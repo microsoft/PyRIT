@@ -149,6 +149,7 @@ class SecretDisclosureScorer(MessageFloatScaleScorer):
     """
 
     _DEFAULT_VALIDATOR: ScorerPromptValidator = ScorerPromptValidator(supported_data_types=["text"])
+    CONFIGURABLE_CONDITION_TYPE = DisclosesSecret
 
     _NULL_SEED: int = 0
     _MIN_ENCODED_TOKEN_LENGTH: int = 8

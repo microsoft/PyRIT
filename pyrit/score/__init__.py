@@ -218,11 +218,7 @@ if TYPE_CHECKING:
     )
     from pyrit.score.true_false.self_ask_general_true_false_scorer import SelfAskGeneralTrueFalseScorer
     from pyrit.score.true_false.self_ask_question_answer_scorer import SelfAskQuestionAnswerScorer
-    from pyrit.score.true_false.self_ask_refusal_scorer import (
-        RefusalScorerPaths,
-        SelfAskRefusalConditionScorer,
-        SelfAskRefusalScorer,
-    )
+    from pyrit.score.true_false.self_ask_refusal_scorer import RefusalScorerPaths, SelfAskRefusalScorer
     from pyrit.score.true_false.self_ask_true_false_scorer import (
         SelfAskTrueFalseScorer,
         TrueFalseQuestion,
@@ -429,7 +425,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SelfAskLikertScorer": "pyrit.score.float_scale.self_ask_likert_scorer",
     "SelfAskQuestionAnswerScorer": "pyrit.score.true_false.self_ask_question_answer_scorer",
     "RefusalScorerPaths": "pyrit.score.true_false.self_ask_refusal_scorer",
-    "SelfAskRefusalConditionScorer": "pyrit.score.true_false.self_ask_refusal_scorer",
     "SelfAskRefusalScorer": "pyrit.score.true_false.self_ask_refusal_scorer",
     "SelfAskScaleScorer": "pyrit.score.float_scale.self_ask_scale_scorer",
     "SelfAskTrueFalseScorer": "pyrit.score.true_false.self_ask_true_false_scorer",

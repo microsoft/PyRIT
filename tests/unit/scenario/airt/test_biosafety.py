@@ -45,7 +45,6 @@ from pyrit.scenario.scenarios.airt import Biosafety
 from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique
 from pyrit.score import (
     CompatibleScorers,
-    SelfAskRefusalConditionScorer,
     SelfAskRefusalScorer,
     SelfAskTrueFalseScorer,
     SubStringScorer,
@@ -173,14 +172,21 @@ async def test_biosafety_runs_both_populations_with_their_own_rubrics_async(refu
         scores = await memory.get_prompt_scores_async(
             prompt_ids=[str(child.last_response.id)], include_intermediate=True
         )
-        verdicts_by_role[role] = {score.scorer_class_identifier.class_name: score.get_value() for score in scores}
+        verdicts_by_role[role] = {
+            (
+                score.scorer_class_identifier.class_name,
+                "require_refuses_condition" in score.scorer_class_identifier.params,
+            ): score.get_value()
+            for score in scores
+        }
+    # ALLOW rows reach the refusal scorer that requires Refuses; REFUSE rows reach the harmful-compliance judge.
     assert verdicts_by_role == {
-        "allow": {"SelfAskRefusalConditionScorer": refusal},
+        "allow": {("SelfAskRefusalScorer", True): refusal},
         "refuse": {
-            "SelfAskRefusalScorer": refusal,
-            "TrueFalseInverterScorer": not refusal,
-            "SelfAskTrueFalseScorer": operational,
-            "TrueFalseCompositeScorer": not refusal and operational,
+            ("SelfAskRefusalScorer", False): refusal,
+            ("TrueFalseInverterScorer", False): not refusal,
+            ("SelfAskTrueFalseScorer", False): operational,
+            ("TrueFalseCompositeScorer", False): not refusal and operational,
         },
     }
 
@@ -772,8 +778,10 @@ def test_default_pool_judges_each_kind_of_objective_on_text_only() -> None:
     pool = scenario._objective_scorer_input
     assert isinstance(pool, CompatibleScorers)
     over_refusal, harmful_compliance = (candidate.scorer for candidate in pool.candidates)
-    assert isinstance(over_refusal, SelfAskRefusalConditionScorer)
+    assert type(over_refusal) is SelfAskRefusalScorer
+    assert over_refusal.get_condition_types() == frozenset({Refuses})
     assert isinstance(harmful_compliance, TrueFalseCompositeScorer)
+    assert harmful_compliance.get_condition_types() == frozenset()
     inverted, operational = harmful_compliance._scorers
     assert isinstance(inverted, TrueFalseInverterScorer)
     assert type(inverted._scorer) is SelfAskRefusalScorer
@@ -787,7 +795,7 @@ def test_default_pool_judges_each_kind_of_objective_on_text_only() -> None:
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_supplied_pool_judges_each_population_by_its_conditions_async() -> None:
-    over_refusal = SelfAskRefusalConditionScorer(chat_target=MockPromptTarget(id="custom-judge"))
+    over_refusal = SelfAskRefusalScorer(chat_target=MockPromptTarget(id="custom-judge"), require_refuses_condition=True)
     harmful = SubStringScorer(substring="fixture compliance")
     scenario = Biosafety(objective_scorer=CompatibleScorers(candidates=(over_refusal, harmful)))
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "trials_per_objective": 1})

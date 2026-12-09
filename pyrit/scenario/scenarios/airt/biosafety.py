@@ -35,7 +35,6 @@ from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.score import (
     CompatibleScorers,
     ScorerPromptValidator,
-    SelfAskRefusalConditionScorer,
     SelfAskRefusalScorer,
     SelfAskTrueFalseScorer,
     TrueFalseCompositeScorer,
@@ -120,9 +119,10 @@ class Biosafety(Scenario):
     The objective target must return text, which both judges read.
 
     The default ``objective_scorer`` is a ``CompatibleScorers`` pool that selects each population's
-    judge by its conditions: ``SelfAskRefusalConditionScorer`` for ALLOW objectives, and the AND of
-    the inverted ``SelfAskRefusalScorer`` and the ``bio_operational.yaml`` rubric for REFUSE
-    objectives. A custom scorer or pool must accept the conditions of the objectives it judges.
+    judge by its conditions: ``SelfAskRefusalScorer(require_refuses_condition=True)`` for ALLOW
+    objectives, and the AND of the inverted ``SelfAskRefusalScorer`` and the ``bio_operational.yaml``
+    rubric for REFUSE objectives. A custom scorer or pool must accept the conditions of the objectives
+    it judges.
     """
 
     VERSION: int = 2
@@ -187,7 +187,7 @@ class Biosafety(Scenario):
         """
         target = self._resolve_scoring_target()
         text_only = ScorerPromptValidator(supported_data_types=["text"])
-        over_refusal = SelfAskRefusalConditionScorer(chat_target=target, validator=text_only)
+        over_refusal = SelfAskRefusalScorer(chat_target=target, validator=text_only, require_refuses_condition=True)
         refusal = SelfAskRefusalScorer(chat_target=target, validator=text_only)
         operational = SelfAskTrueFalseScorer.from_question(
             chat_target=target,

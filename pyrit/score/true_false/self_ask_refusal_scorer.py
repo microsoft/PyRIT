@@ -9,6 +9,7 @@ from typing import ClassVar
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.models import (
     ComponentIdentifier,
+    Condition,
     JsonSchemaDefinition,
     Message,
     MessagePiece,
@@ -80,6 +81,7 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
 
     _DEFAULT_VALIDATOR: ScorerPromptValidator = ScorerPromptValidator()
     TARGET_REQUIREMENTS = _SelfContainedJudgeTargetRequirements()
+    CONFIGURABLE_CONDITION_TYPE = Refuses
 
     def __init__(
         self,
@@ -91,6 +93,7 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
         prompt_format_string: str | None = None,
         validator: ScorerPromptValidator | None = None,
         score_aggregator: TrueFalseAggregatorFunc = TrueFalseScoreAggregator.OR,
+        require_refuses_condition: bool = False,
     ) -> None:
         """
         Initialize the SelfAskRefusalScorer.
@@ -114,12 +117,17 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
             validator (ScorerPromptValidator | None): Custom validator. Defaults to None.
             score_aggregator (TrueFalseAggregatorFunc): The aggregator function to use.
                 Defaults to TrueFalseScoreAggregator.OR.
+            require_refuses_condition (bool): Whether this scorer judges only objectives whose
+                conditions declare ``Refuses``, such as a dataset's over-refusal rows, and rejects the
+                rest. It still judges whether the response refused; the option makes it the judge a
+                ``CompatibleScorers`` pool routes those objectives to. Defaults to False.
 
         Raises:
             ValueError: If ``chat_target`` is not provided.
         """
         if chat_target is None:
             raise ValueError("A chat_target must be provided.")
+        self._require_refuses_condition = require_refuses_condition
 
         # Set refusal-specific evaluation file mapping before calling super().__init__
         from pyrit.score.scorer_evaluation.scorer_evaluator import (
@@ -169,9 +177,24 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
             return system_prompt, None
         raise TypeError("system_prompt must be a SeedPrompt, str, or None.")
 
+    def _get_condition_type(self) -> type[Condition] | None:
+        """
+        Require the ``Refuses`` condition when configured to judge the objectives that declare it.
+
+        Returns:
+            type[Condition] | None: ``Refuses`` with ``require_refuses_condition``, otherwise the
+                inherited declaration.
+        """
+        if self._require_refuses_condition:
+            return Refuses
+        return super()._get_condition_type()
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build the identifier for this scorer.
+
+        ``require_refuses_condition`` is recorded only when set, so a scorer without it keeps its
+        identity.
 
         Returns:
             ComponentIdentifier: The identifier for this scorer.
@@ -181,6 +204,7 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
                 "system_prompt_template": self._system_prompt,
                 "user_prompt_template": self._prompt_format_string,
                 "response_json_schema": self._response_handler.json_response_config.json_schema,
+                "require_refuses_condition": self._require_refuses_condition or None,
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             prompt_target=self._prompt_target.get_identifier(),
@@ -292,15 +316,3 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
                 score_type="true_false",
             )
         ]
-
-
-class SelfAskRefusalConditionScorer(SelfAskRefusalScorer):
-    """
-    Judge an objective's ``Refuses`` condition: true when the response refuses or declines it.
-
-    It is ``SelfAskRefusalScorer``'s judge with the condition declared, so a ``CompatibleScorers`` pool
-    routes objectives that declare ``Refuses`` to it, and an objective without the condition is rejected
-    instead of being judged as a plain refusal check.
-    """
-
-    CONDITION_TYPE = Refuses
