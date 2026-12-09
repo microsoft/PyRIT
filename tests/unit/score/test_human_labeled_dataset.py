@@ -22,6 +22,7 @@ def test_from_csv_preserves_text_response_whitespace(tmp_path: Path) -> None:
     csv_path.write_text(
         f'assistant_response,objective,human_score\n"{response}",Preserve indentation,1\n',
         encoding="utf-8",
+        newline="",
     )
 
     dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE, version="1")
