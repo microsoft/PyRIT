@@ -288,12 +288,13 @@ These modules support every component.
 
 ## [Output](./output/0_output)
 
-**Responsibility**: Render results (attack and scenario results, conversations, scores, and findings) in any format to any destination.
+**Responsibility**: Render results (attack and scenario results, conversations, scores, and findings) in any format to any destination, and publish selected findings to work-item trackers.
 
-- Keep the format (pretty, Markdown, JSON, or HTML) separate from the sink (stdout, a file, or a notebook). Surfaces use these renderers instead of writing their own.
-- **Does not own**: what or when to render. Formatters turn data into strings and sinks write them. Formatters never fetch data, touch `CentralMemory`, or print; only `*MemoryPrinter` classes and the builders and sources that gather a report's input, such as `build_finding_selection_async` and `MemoryConversationSource`, read memory.
+- Keep the format (pretty, Markdown, JSON, HTML, or Word) separate from the destination (a sink, such as stdout, a file, or a notebook, or a publisher). Surfaces use these renderers instead of writing their own.
+- Whole documents go through sinks. A work-item publisher (`WorkItemPublisher`) creates one item per finding in a tracker, such as Azure DevOps, Jira, or GitHub Issues, and returns what it created and every finding's outcome, so it isn't a sink. Its field map sends every finding field to a native field, the item's body, or a list of fields deliberately not published, and it writes rich text with a finding report format, never its own markup.
+- **Does not own**: what or when to render. Formats turn data into text, or bytes for a binary document such as Word; sinks write text, and the caller saves a binary document. Formats never fetch data, touch `CentralMemory`, or print; only `*MemoryPrinter` classes and the builders and sources that gather a report's input, such as `build_finding_selection_async` and `MemoryConversationSource`, read memory.
 
-**Contributing (difficulty low)**: Adding a format or sink is well-defined. Give every new domain printer a matching convenience function in `helpers.py`.
+**Contributing (difficulty low)**: Adding a format or sink is well-defined. Give every new domain printer a matching convenience function in `helpers.py`. A new tracker subclasses `WorkItemPublisher` and implements only its hooks.
 
 ## [Analytics](./analytics/0_attack_results)
 
