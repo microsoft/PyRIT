@@ -92,7 +92,6 @@ pyrit.memory.alembic.versions.e5f7a9c1b3d2_add_identifiers_tables:IdentifierGrap
 pyrit.memory.attack_analytics:AttackAnalyticsReader._session_async.<locals>.before_cursor_execute
 pyrit.memory.attack_analytics:AttackAnalyticsReader._session_async.<locals>.before_statement
 pyrit.memory.azure_sql_memory:AzureSQLMemory._enable_azure_authorization.<locals>.provide_token
-pyrit.memory.azure_sql_memory:AzureSQLMemory._resolve_sas_token
 pyrit.memory.memory_interface:MemoryInterface._dispatch_memory_operation
 pyrit.memory.memory_session:_release_dataset_lock_state
 pyrit.memory.migration:_include_name_for_memory_schema
