@@ -17,7 +17,7 @@ import {
   formatScorerComparisonMetric, scorerComparisonValue, scorerEvidenceLabel, scorerMetricDescription, scorerMetricLabel,
 } from '@/utils/scorerPresentation'
 
-import DeleteSavedEntryButton from './DeleteSavedEntryButton'
+import DeleteEntryButton from './DeleteEntryButton'
 import { useConverterRegistryStyles } from './Registry.styles'
 import RegistryIdentityRow from './RegistryIdentityRow'
 import CreateScorerDialog from './CreateScorerDialog'
@@ -148,9 +148,9 @@ function ScorerTable({ title, family, metrics, scorers, onDeleted }: ScorerTable
               expanded={expanded.has(scorer.scorer_registry_name)}
               onToggle={() => toggleDetails(scorer.scorer_registry_name)}
               identityHeading={originHeading(scorer.origin, 'scorer')}
-              nameContent={scorer.origin === 'saved' && (
-                <DeleteSavedEntryButton kind="scorers" name={scorer.scorer_registry_name} onDeleted={onDeleted} />
-              )}>
+              nameContent={
+                <DeleteEntryButton kind="scorers" name={scorer.scorer_registry_name} onDeleted={onDeleted} />
+              }>
               <TableCell>
                 <Text className={scorerStyles.type}>
                   {(scorer.display_type ?? scorer.identifier.class_name).split('(').map((part: string, index: number) => (

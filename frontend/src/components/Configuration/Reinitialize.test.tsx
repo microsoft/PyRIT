@@ -14,7 +14,7 @@ jest.mock('@/services/api', () => ({
     getRuntimeStatus: jest.fn(),
     reinitialize: jest.fn(),
   },
-  savedEntriesApi: { get: jest.fn(), delete: jest.fn() },
+  savedEntriesApi: { delete: jest.fn() },
 }))
 
 function TestWrapper({ children }: { children: ReactNode }) {
@@ -218,10 +218,6 @@ describe('Reinitialize', () => {
       message: "2 saved registry entries couldn't be restored.",
       restore_failures: [ghost, folder],
     })
-    jest.mocked(savedEntriesApi.get).mockResolvedValue({
-      kind: 'targets', name: 'ghost', version: 'v1', problem: 'unknown_class',
-      can_change: true,
-    })
     jest.mocked(savedEntriesApi.delete).mockResolvedValue()
     render(
       <TestWrapper>
@@ -232,11 +228,11 @@ describe('Reinitialize', () => {
     const region = await screen.findByRole('region', { name: "Saved entries that couldn't be restored" })
     // A folder that couldn't be read isn't one saved entry, so it has nothing to delete.
     expect(within(region).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([
-      'Delete saved target ghost',
+      'Delete target ghost',
     ])
-    await user.click(within(region).getByRole('button', { name: 'Delete saved target ghost' }))
-    const dialog = await screen.findByRole('dialog', { name: "Delete saved target 'ghost'?" })
-    await within(dialog).findByText(/deleted for everyone/)
+    await user.click(within(region).getByRole('button', { name: 'Delete target ghost' }))
+    const dialog = await screen.findByRole('dialog', { name: "Delete target 'ghost'?" })
+    expect(within(dialog).getByText("Its saved file couldn't be restored, so it's deleted as it is.")).toBeInTheDocument()
     api.getRuntimeStatus.mockResolvedValue({ ...ready, state: 'failed', restore_failures: [folder] })
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 

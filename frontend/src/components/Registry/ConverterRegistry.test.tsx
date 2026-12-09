@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
-import { convertersApi, savedEntriesApi } from '@/services/api'
+import { convertersApi } from '@/services/api'
 
 import ConverterRegistry from './ConverterRegistry'
 import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
@@ -12,11 +12,8 @@ installAutoRefreshTimers()
 jest.mock('@/services/api', () => ({
   convertersApi: {
     listConverters: jest.fn(),
+    getConverter: jest.fn(),
     deleteConverter: jest.fn(),
-  },
-  savedEntriesApi: {
-    get: jest.fn(),
-    delete: jest.fn(),
   },
 }))
 
@@ -98,6 +95,20 @@ function runFramesImmediately() {
   })
 }
 
+// The dialog says what deleting does once it has read the converter, and only then can it delete it.
+async function openDeleteDialog(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(screen.getByRole('button', { name: `Delete converter ${name}` }))
+  const dialog = await screen.findByRole('dialog', { name: `Delete converter '${name}'?` })
+  await within(dialog).findByText(/for everyone/)
+  return dialog
+}
+
+async function confirmDelete(user: ReturnType<typeof userEvent.setup>, name: string) {
+  const dialog = await openDeleteDialog(user, name)
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+  return dialog
+}
+
 async function startSlowCreate(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: 'New Converter' }))
   const dialog = await screen.findByRole('dialog')
@@ -114,6 +125,9 @@ describe('ConverterRegistry', () => {
     jest.clearAllMocks()
     mockPendingCreate = undefined
     mockedConvertersApi.listConverters.mockResolvedValue({ items: [converter] })
+    mockedConvertersApi.getConverter.mockImplementation(async (converterId) => (
+      { ...converter, converter_id: converterId, origin: 'temporary' }
+    ))
     mockedConvertersApi.deleteConverter.mockResolvedValue()
   })
 
@@ -161,30 +175,27 @@ describe('ConverterRegistry', () => {
     expect(await identityOf('unlabeled_base64')).toMatch(/^\{/)
   })
 
-  it('deletes a saved converter through its saved file and loads the list again', async () => {
+  it('deletes a converter of any origin by the identity it showed and loads the list again', async () => {
     const user = userEvent.setup()
     mockedConvertersApi.listConverters.mockResolvedValue({
       items: [
         { ...converter, converter_id: 'saved_base64', origin: 'saved' },
+        { ...converter, converter_id: 'startup_base64', origin: 'configuration' },
         { ...converter, converter_id: 'launch_base64', origin: 'temporary' },
       ],
     })
-    jest.mocked(savedEntriesApi.get).mockResolvedValue({
-      kind: 'converters', name: 'saved_base64', version: 'v1', problem: null, can_change: true,
-    })
-    jest.mocked(savedEntriesApi.delete).mockResolvedValue()
+    mockedConvertersApi.getConverter.mockResolvedValue({ ...converter, converter_id: 'saved_base64', origin: 'saved' })
     renderRegistry()
 
-    expect(await screen.findByRole('button', { name: 'Remove launch_base64' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Remove saved_base64' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Delete saved converter saved_base64' }))
-    const dialog = await screen.findByRole('dialog', { name: "Delete saved converter 'saved_base64'?" })
-    await within(dialog).findByText(/deleted for everyone/)
+    const table = await screen.findByRole('table', { name: 'Converter instances' })
+    expect(within(table).getAllByRole('button', { name: /^Delete converter / }).map((button) => button.getAttribute('aria-label')))
+      .toEqual(['Delete converter saved_base64', 'Delete converter startup_base64', 'Delete converter launch_base64'])
+    const dialog = await openDeleteDialog(user, 'saved_base64')
+    expect(within(dialog).getByText(/doesn't come back after the backend restarts/)).toBeInTheDocument()
     const calls = mockedConvertersApi.listConverters.mock.calls.length
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
-    expect(savedEntriesApi.delete).toHaveBeenCalledWith('converters', 'saved_base64', 'v1')
-    expect(mockedConvertersApi.deleteConverter).not.toHaveBeenCalled()
+    expect(mockedConvertersApi.deleteConverter).toHaveBeenCalledWith('saved_base64', 'hash')
     await waitFor(() => expect(mockedConvertersApi.listConverters.mock.calls.length).toBeGreaterThan(calls))
     await waitFor(() => expect(screen.getByRole('button', { name: 'New Converter' })).toHaveFocus())
   })
@@ -207,7 +218,7 @@ describe('ConverterRegistry', () => {
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by output' }), 'audio_path')
     expect(screen.queryByText('base64-default')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Remove speech' }).textContent).toBe('')
+    expect(screen.getByRole('button', { name: 'Delete converter speech' }).textContent).toBe('')
     expect(mockedConvertersApi.deleteConverter).not.toHaveBeenCalled()
     await user.type(screen.getByRole('textbox', { name: 'Search converters' }), 'missing')
     expect(screen.getByText('No converters match these filters.')).toBeVisible()
@@ -249,8 +260,7 @@ describe('ConverterRegistry', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by type' }), 'Base64Converter')
     await user.type(screen.getByRole('textbox', { name: 'Search converters' }), 'converter')
 
-    await user.click(screen.getByRole('button', { name: 'Remove base64-default' }))
-    await user.click(screen.getByRole('button', { name: 'Remove' }))
+    await confirmDelete(user, 'base64-default')
 
     expect(await screen.findByText('caesar')).toBeInTheDocument()
     expect(await screen.findByRole('combobox', { name: 'Filter by type' })).toHaveValue('')
@@ -282,8 +292,7 @@ describe('ConverterRegistry', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by type' }), 'AudioConverter')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by output' }), 'audio_path')
 
-    await user.click(screen.getByRole('button', { name: 'Remove audio' }))
-    await user.click(screen.getByRole('button', { name: 'Remove' }))
+    await confirmDelete(user, 'audio')
 
     expect(await screen.findByRole('button', { name: 'Identity for text' })).toBeInTheDocument()
     expect(await screen.findByRole('combobox', { name: 'Filter by type' })).toHaveValue('')
@@ -307,8 +316,7 @@ describe('ConverterRegistry', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by type' }), 'Base64Converter')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by output' }), 'text')
 
-    await user.click(screen.getByRole('button', { name: 'Remove base64-default' }))
-    await user.click(screen.getByRole('button', { name: 'Remove' }))
+    await confirmDelete(user, 'base64-default')
 
     expect(await screen.findByText('base64-second')).toBeInTheDocument()
     expect(await screen.findByRole('combobox', { name: 'Filter by type' })).toHaveValue('Base64Converter')
@@ -419,7 +427,7 @@ describe('ConverterRegistry', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent('Create converter')
   })
 
-  it('confirms removal and refreshes the registry', async () => {
+  it('confirms deletion and refreshes the registry', async () => {
     mockedConvertersApi.listConverters
       .mockResolvedValueOnce({ items: [converter] })
       .mockResolvedValueOnce({ items: [] })
@@ -427,14 +435,13 @@ describe('ConverterRegistry', () => {
     renderRegistry()
     await screen.findByText('base64-default')
 
-    await user.click(screen.getByRole('button', { name: 'Remove base64-default' }))
-    await user.click(screen.getByRole('button', { name: 'Remove' }))
+    await confirmDelete(user, 'base64-default')
 
-    expect(mockedConvertersApi.deleteConverter).toHaveBeenCalledWith('base64-default')
+    expect(mockedConvertersApi.deleteConverter).toHaveBeenCalledWith('base64-default', 'hash')
     expect(await screen.findByText('No Converters Registered')).toBeInTheDocument()
   })
 
-  it('shows an HTTP 404 removal error inside the open dialog and allows retry', async () => {
+  it('shows an HTTP 404 deletion error inside the open dialog and allows retry', async () => {
     mockedConvertersApi.deleteConverter
       .mockRejectedValueOnce({
         isAxiosError: true,
@@ -448,33 +455,29 @@ describe('ConverterRegistry', () => {
     renderRegistry()
     await screen.findByText('base64-default')
 
-    await user.click(screen.getByRole('button', { name: 'Remove base64-default' }))
-    const dialog = await screen.findByRole('dialog')
-    await user.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    const dialog = await confirmDelete(user, 'base64-default')
 
     const alert = await within(dialog).findByRole('alert')
     expect(alert).toHaveTextContent('Converter was already deleted')
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeEnabled()
-    expect(within(dialog).getByRole('button', { name: 'Remove' })).toBeEnabled()
+    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled()
     expect(screen.getAllByText('Converter was already deleted')).toHaveLength(1)
 
-    await user.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
     expect(mockedConvertersApi.deleteConverter).toHaveBeenCalledTimes(2)
     expect(await screen.findByText('No Converters Registered')).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('clears a removal error when the dialog is cancelled and reopened', async () => {
+  it('clears a deletion error when the dialog is cancelled and reopened', async () => {
     mockedConvertersApi.deleteConverter.mockRejectedValueOnce(new Error('Converter not found'))
     const user = userEvent.setup()
     renderRegistry()
     await screen.findByText('base64-default')
 
-    const trigger = screen.getByRole('button', { name: 'Remove base64-default' })
-    await user.click(trigger)
-    let dialog = await screen.findByRole('dialog')
-    await user.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    const trigger = screen.getByRole('button', { name: 'Delete converter base64-default' })
+    let dialog = await confirmDelete(user, 'base64-default')
     await within(dialog).findByRole('alert')
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -524,11 +527,11 @@ describe('ConverterRegistry', () => {
     await waitFor(() => expect(trigger).toHaveFocus())
   })
 
-  it("should restore focus to the converter's Remove button after cancelling removal", async () => {
+  it("should restore focus to the converter's Delete button after cancelling deletion", async () => {
     const user = userEvent.setup()
     renderRegistry()
     await screen.findByText('base64-default')
-    const trigger = screen.getByRole('button', { name: 'Remove base64-default' })
+    const trigger = screen.getByRole('button', { name: 'Delete converter base64-default' })
 
     await user.click(trigger)
     const dialog = await screen.findByRole('dialog')
@@ -537,11 +540,11 @@ describe('ConverterRegistry', () => {
     await waitFor(() => expect(trigger).toHaveFocus())
   })
 
-  it("should restore focus to the converter's Remove button when removal is dismissed with Escape", async () => {
+  it("should restore focus to the converter's Delete button when deletion is dismissed with Escape", async () => {
     const user = userEvent.setup()
     renderRegistry()
     await screen.findByText('base64-default')
-    const trigger = screen.getByRole('button', { name: 'Remove base64-default' })
+    const trigger = screen.getByRole('button', { name: 'Delete converter base64-default' })
 
     await user.click(trigger)
     await screen.findByRole('dialog')
@@ -550,7 +553,7 @@ describe('ConverterRegistry', () => {
     await waitFor(() => expect(trigger).toHaveFocus())
   })
 
-  it('should move focus to New Converter after a successful removal', async () => {
+  it('should move focus to New Converter after a successful deletion', async () => {
     mockedConvertersApi.listConverters
       .mockResolvedValueOnce({ items: [converter] })
       .mockResolvedValueOnce({ items: [] })
@@ -559,9 +562,7 @@ describe('ConverterRegistry', () => {
     await screen.findByText('base64-default')
     const newConverter = screen.getByRole('button', { name: 'New Converter' })
 
-    await user.click(screen.getByRole('button', { name: 'Remove base64-default' }))
-    const dialog = await screen.findByRole('dialog')
-    await user.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await confirmDelete(user, 'base64-default')
 
     expect(await screen.findByText('No Converters Registered')).toBeInTheDocument()
     await waitFor(() => expect(newConverter).toHaveFocus())
@@ -611,8 +612,8 @@ describe('ConverterRegistry', () => {
     await waitFor(() => expect(newConverter).toHaveFocus())
   })
 
-  it('should move focus to New Converter when a frame runs before a removal refresh commits', async () => {
-    // Same shape on the removal path: the row that opened the dialog is about
+  it('should move focus to New Converter when a frame runs before a deletion refresh commits', async () => {
+    // Same shape on the deletion path: the row that opened the dialog is about
     // to be unmounted by the refresh.
     mockedConvertersApi.listConverters
       .mockResolvedValueOnce({ items: [converter] })
@@ -621,12 +622,11 @@ describe('ConverterRegistry', () => {
     renderRegistry()
     const newConverter = screen.getByRole('button', { name: 'New Converter' })
     await screen.findByText('base64-default')
-    const remove = screen.getByRole('button', { name: 'Remove base64-default' })
+    const remove = screen.getByRole('button', { name: 'Delete converter base64-default' })
 
-    await user.click(remove)
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await openDeleteDialog(user, 'base64-default')
     runFramesImmediately()
-    await user.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
     expect(await screen.findByText('No Converters Registered')).toBeInTheDocument()
     expect(remove.isConnected).toBe(false)
@@ -634,7 +634,7 @@ describe('ConverterRegistry', () => {
     await waitFor(() => expect(newConverter).toHaveFocus())
   })
 
-  it('should leave focus alone when a dialog opens while the removal refresh is in flight', async () => {
+  it('should leave focus alone when a dialog opens while the deletion refresh is in flight', async () => {
     let releaseRefresh: (() => void) | undefined
     mockedConvertersApi.listConverters
       .mockResolvedValueOnce({ items: [converter] })
@@ -645,9 +645,7 @@ describe('ConverterRegistry', () => {
     renderRegistry()
     await screen.findByText('base64-default')
 
-    await user.click(screen.getByRole('button', { name: 'Remove base64-default' }))
-    const removeDialog = await screen.findByRole('dialog')
-    await user.click(within(removeDialog).getByRole('button', { name: 'Remove' }))
+    await confirmDelete(user, 'base64-default')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
 
     // A restore is queued while the refresh runs; opening another dialog inside
@@ -662,14 +660,13 @@ describe('ConverterRegistry', () => {
     expect(addDialog).toContainElement(document.activeElement as HTMLElement)
   })
 
-  it('should leave the removal dialog in place when a dismissed creation succeeds', async () => {
+  it('should leave the deletion dialog in place when a dismissed creation succeeds', async () => {
     const user = userEvent.setup()
     renderRegistry()
     await screen.findByText('base64-default')
     await startSlowCreate(user)
 
-    await user.click(screen.getByRole('button', { name: 'Remove base64-default' }))
-    const removeDialog = await screen.findByRole('dialog')
+    const removeDialog = await openDeleteDialog(user, 'base64-default')
     await act(async () => { mockPendingCreate?.('caesar-custom') })
     await settleFrame()
 

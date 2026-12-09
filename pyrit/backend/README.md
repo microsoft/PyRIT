@@ -73,6 +73,7 @@ its database collation.
   `private`, and `allow_credential_updates`), and the target's own constructor checks don't run, so null doesn't
   mean the create succeeds: a round robin with one member gets null here and a 400 from create
 - `PUT /api/targets/{id}/credentials` - Update the API key or request headers of a target that allows it
+- `DELETE /api/targets/{id}` - Delete a target (see [Deleting registry entries](#deleting-registry-entries))
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
   Detection probes the registered target with task-local probe settings, so
@@ -218,8 +219,9 @@ PUT /api/targets/my-claude/credentials
   null when the save checks pass. It runs the checks saving runs before the converter is built, and an unknown type or
   a parameter those checks refuse gets the same **400** as create. It doesn't check the name, and the converter's own
   constructor checks don't run, so null doesn't mean the create succeeds.
-- `DELETE /api/converters/{converter_id}` - Remove a converter
+- `DELETE /api/converters/{converter_id}` - Delete a converter (see [Deleting registry entries](#deleting-registry-entries))
 - `POST /api/scorers` - Create a scorer
+- `DELETE /api/scorers/{id}` - Delete a scorer (see [Deleting registry entries](#deleting-registry-entries))
 
 A created converter or scorer is Temporary unless the request sets `"persist": true`, which works as it does for
 targets: it needs `register` left on and a name of lowercase letters, digits, and underscores (otherwise **422**), the
@@ -236,18 +238,48 @@ converter sends requests and how it signs in. A private converter or scorer can'
 converter name receives **409** with or without `persist`, a taken scorer name receives **409** when saving and
 **400** otherwise, and storage that can't be written receives **503**. Each listed converter's and scorer's
 `origin` is `saved`, `configuration`, or
-`temporary`, as for targets. `DELETE /api/converters/{id}`
-refuses a saved converter (**409**); delete it with `DELETE /api/saved-entries/converters/{id}` instead.
+`temporary`, as for targets.
 
-### Saved entries
+### Deleting registry entries
 
-Saved targets, converters, scorers, and techniques are addressed by their saved files, where `kind` is `targets`,
-`converters`, `scorers`, or `techniques`. These routes answer while the runtime isn't ready, so an entry that keeps it
-from starting can be deleted.
+`DELETE /api/targets/{id}`, `DELETE /api/converters/{id}`, `DELETE /api/scorers/{id}`, and
+`DELETE /api/techniques/{name}` delete an entry of any origin that the caller can see (**204**; **404** otherwise).
+Send `expected_hash` with the identifier hash that was read, so an entry that changed since isn't deleted (**409**).
+What deleting does depends on the entry's `origin`:
 
-- `GET /api/saved-entries/{kind}/{name}` - The file's `version`, why it can't be used if it can't (`problem`),
-  whether the caller may change or delete it (`can_change`), and, for an administrator, what it saves (`recipe`).
-  **404** when no saved file has the name, including a name only a startup entry has.
+- `saved`: its file is deleted too, so it doesn't come back after a restart. It waits up to 2 seconds for requests in
+  flight and is refused (**409**) while a request, run, send, or estimate could still be using it.
+- `configuration`: it's removed until the configuration is applied again or the backend restarts.
+- `temporary`: it's removed and doesn't come back.
+
+**409** when a saved entry names it, or a registered entry of any origin holds it. Both are listed, except another
+user's private entry, which is counted without its name; a temporary one is gone after the next restart or
+configuration apply. **503** when saved entries can't be read or written. Saved entries are shared like the others,
+and the person who saved one, kept in its file, is attribution only. Saving, changing, and deleting take turns, and a
+save checks again that the entries it names still come back after a restart (**409** otherwise). A save whose entry then
+can't be registered deletes its file again, unless another writer has replaced the file since. Deleting a converter
+also deletes the uploaded files no other converter uses.
+
+A saved file that couldn't be restored keeps the runtime from becoming ready, so an administrator deletes it through a
+route that answers while the runtime isn't ready (**403** for anyone else; in local mode that needs
+`PYRIT_ALLOW_UNAUTHENTICATED_ADMIN=true`):
+
+- `DELETE /api/saved-entries/{kind}/{name}?expected_version=<version>` - Delete the file of an entry listed in
+  `restore_failures` of `GET /api/config/runtime`, where `kind` is `targets`, `converters`, `scorers`, or
+  `techniques`, and take it off that list; a registered entry with the same name stays. Send the listed `version`,
+  and leave it out only for a file that couldn't be read. **404** when the runtime doesn't list it, **409** when the
+  file changed since or another saved entry names it, and **503** when storage can't be read or written or the
+  runtime is starting. Apply the configuration or restart the backend to finish recovering.
+
+### Changing saved entries
+
+Saved targets, converters, scorers, and techniques are read and changed through their saved files, where `kind` is
+`targets`, `converters`, `scorers`, or `techniques`. Anyone signed in can change one, as anyone can save one. These
+routes answer while the runtime isn't ready, so a file that keeps it from starting can be fixed.
+
+- `GET /api/saved-entries/{kind}/{name}` - The file's `version`, why it can't be used if it can't (`problem`), and
+  what it saves, without who saved it (`recipe`). **404** when no saved file has the name, including a name only a
+  startup entry has, and **503** when storage can't be read.
 - `PUT /api/saved-entries/{kind}/{name}` - Change a saved entry: send back the `recipe` GET returned, changed, as
   `{"expected_version": "<version>", "recipe": {...}}`. A target changes its `params`, `auth_mode`, and
   `server_credential`, and a converter or scorer its `params`; a technique changes anything its create request takes
@@ -256,25 +288,12 @@ from starting can be deleted.
   stays a copy of the converter its `source` names, rebuilt from that converter as it is now (**400** while that
   converter isn't registered). Its name, class or attack type, and who saved it stay the same, and it stays saved
   (**422** otherwise). The entry is rebuilt through the API that creates one, so the same checks and codes apply, such
-  as the typed **400** for settings that can't be saved and the checks for a server credential this server lists. The
-  running entry is replaced; registered entries that hold it keep its old settings until the next apply or restart, and
-  the response lists them in `still_using_old`. An entry that wasn't restored is only saved (`running` is false); apply
-  the configuration or restart the backend to restore it. Who may change it, and the **403**, **404**, **409** for a
-  changed file, and **503** codes, are as for DELETE. A file that can't be read or isn't a valid entry can't be changed
-  (**409**); delete it and save it again.
-- `DELETE /api/saved-entries/{kind}/{name}?expected_version=<version>` - Delete the file and remove the entry it
-  restored, so it doesn't come back after a restart; a startup entry with the same name stays. Saved entries are
-  shared, so only an administrator can delete one, as for scenario presets (**403** otherwise; in local mode that
-  needs `PYRIT_ALLOW_UNAUTHENTICATED_ADMIN=true`). The person who saved it, kept in its file, is attribution only.
-  `expected_version` is required (**422**) unless the file can't be read. **409** when the file changed since that
-  version, another saved entry names this one (they're listed), a registered entry of any origin holds it (they're
-  listed, except another user's private entry, which is counted without its name; a Temporary one is gone after the
-  next restart or configuration apply), or a request, run,
-  send, or estimate is in progress. **503** when storage can't be read or written, or while the runtime is starting.
-  Deleting an entry that couldn't be restored takes it off `restore_failures` in `GET /api/config/runtime`; apply the
-  configuration or restart the backend to finish recovering. Saving and deleting take turns, and a save checks again
-  that the entries it names still come back after a restart (**409** otherwise). A save whose entry then can't be
-  registered deletes its file again, unless another writer has replaced the file since.
+  as the typed **400** for settings that can't be saved, the **403** for settings only an administrator can use, and
+  the checks for a server credential this server lists. The running entry is replaced; registered entries that hold it
+  keep its old settings until the next apply or restart, and the response lists them in `still_using_old`. An entry
+  that wasn't restored is only saved (`running` is false); apply the configuration or restart the backend to restore
+  it. **409** when the file changed since that version, or can't be read or isn't a valid entry (delete it and save it
+  again), and **503** when storage can't be read or written.
 
 ### Scenario dataset preparation
 
@@ -846,6 +865,7 @@ IDs remain available through the single-node and saved-conversation APIs.
 | `GET /api/techniques/{name}` | Safe settings for one factory; 404 if not registered |
 | `POST /api/techniques` | Validate and register a basic runtime technique, saving it with `persist`; 201 on success |
 | `POST /api/techniques/saveability` | Say whether a technique could be saved, without building or saving it |
+| `DELETE /api/techniques/{name}` | Delete a technique (see [Deleting registry entries](#deleting-registry-entries)) |
 
 The list accepts `limit` (default 50, range 1-200) and `cursor` (the last returned
 registry name). Results use registry-name order. Follow `pagination.next_cursor`

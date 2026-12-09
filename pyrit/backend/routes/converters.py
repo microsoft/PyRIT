@@ -26,12 +26,14 @@ from pyrit.backend.models.converters import (
     UnregisteredConverter,
 )
 from pyrit.backend.routes.common import (
+    DELETE_ENTRY_RESPONSES,
     NOT_SAVEABLE_PROBLEM_TYPE,
+    ExpectedHash,
+    delete_refusals_as_http,
     not_saveable_response,
     saved_entry_owner_from_request,
 )
 from pyrit.backend.services import get_converter_service
-from pyrit.backend.services.saved_entries import SavedEntryRemovalError
 from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
 from pyrit.registry.instance_registry import RegistryNameTakenError
 
@@ -184,21 +186,27 @@ async def get_converter(converter_id: IdentifierStr) -> ConverterInstance:  # py
     return converter
 
 
-@router.delete(
-    "/{converter_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    responses={
-        404: {"model": ProblemDetail, "description": "Converter not found"},
-        409: {"model": ProblemDetail, "description": "The converter is saved, so it can't be removed yet"},
-    },
-)
-async def delete_converter(converter_id: IdentifierStr) -> None:  # pyrit-async-suffix-exempt
-    """Delete a converter instance by registry name."""
+@router.delete("/{converter_id}", status_code=status.HTTP_204_NO_CONTENT, responses=DELETE_ENTRY_RESPONSES)
+async def delete_converter(  # pyrit-async-suffix-exempt
+    *, converter_id: IdentifierStr, request: Request, expected_hash: ExpectedHash = None
+) -> None:
+    """
+    Delete a converter for everyone, with its saved file if it was saved.
+
+    A startup converter comes back when the configuration is applied again or the backend restarts.
+
+    Raises:
+        HTTPException: 404 if no converter you can see has the name, 409 if it changed or something uses it, or 503
+            if saved entries can't be read or written.
+    """
     service = get_converter_service()
-    try:
-        removed = await service.delete_converter_async(converter_id=converter_id)
-    except SavedEntryRemovalError as e:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+    with delete_refusals_as_http():
+        removed = await service.delete_converter_async(
+            converter_id=converter_id,
+            expected_hash=expected_hash,
+            recipes_source=getattr(request.app.state, "registry_recipes_source", None),
+            runtime=getattr(request.app.state, "runtime_lifecycle", None),
+        )
     if not removed:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

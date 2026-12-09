@@ -42,7 +42,7 @@ import {
 
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
-import DeleteSavedEntryButton from '@/components/Registry/DeleteSavedEntryButton'
+import DeleteEntryButton from '@/components/Registry/DeleteEntryButton'
 import RegistryIdentityRow from '@/components/Registry/RegistryIdentityRow'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import type { TargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
@@ -677,8 +677,8 @@ export default function TargetTable({
                     >
                       {hidden ? 'Show' : 'Hide'}
                     </Button>
-                    {target.origin === 'saved' && onTargetDeleted && (
-                      <DeleteSavedEntryButton
+                    {target.origin && onTargetDeleted && (
+                      <DeleteEntryButton
                         kind="targets"
                         name={target.target_registry_name}
                         iconOnly

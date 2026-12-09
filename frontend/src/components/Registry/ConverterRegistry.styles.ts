@@ -63,9 +63,6 @@ export const useConverterRegistryPageStyles = makeStyles({
       color: tokens.colorPaletteRedForeground1,
     },
   },
-  dismissIcon: {
-    fontSize: tokens.fontSizeBase200,
-  },
   type: {
     display: 'flex',
     flexWrap: 'wrap',

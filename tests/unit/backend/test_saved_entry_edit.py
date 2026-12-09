@@ -21,14 +21,12 @@ from pyrit.backend.services import ConverterService, TargetService, get_converte
 from pyrit.backend.services.component_lifecycle import release_component_async
 from pyrit.backend.services.configuration_file_service import ConfigurationFileService
 from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
-from pyrit.backend.services.saved_entries import hold_saved_entry_lock_async, save_then_register_locked_async
-from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
-from pyrit.backend.services.saved_entry_service import (
-    SavedEntryForbiddenError,
-    SavedEntryInUseError,
+from pyrit.backend.services.saved_entry_edit import (
     SavedEntryRequestError,
-    SavedEntryService,
+    get_saved_entry_async,
+    update_saved_entry_async,
 )
+from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
 from pyrit.backend.services.scorer_service import ScorerService, get_scorer_service
 from pyrit.backend.services.technique_service import TechniqueService, get_technique_service
 from pyrit.converter import SearchReplaceConverter, ToneConverter
@@ -47,10 +45,13 @@ from pyrit.registry import (
     AttackTechniqueRegistry,
     ConverterRegistry,
     NotSaveableError,
+    RegistryEntryChangedError,
     SavedEntryConflictError,
     SavedEntryReplacement,
+    SavedEntryUnusableError,
     ScorerRegistry,
     TargetRegistry,
+    save_then_register_async,
 )
 from pyrit.registry.instance_registry import (
     RegistryNameTakenError,
@@ -164,10 +165,8 @@ async def _save_listed_chat(root: Path) -> None:
     )
 
 
-async def _read(root: Path, kind: RegistryRecipeKind, name: str, *, is_admin: bool = True) -> Any:
-    return await SavedEntryService().get_saved_entry_async(
-        kind=kind, name=name, recipes_source=str(root), is_admin=is_admin
-    )
+async def _read(root: Path, kind: RegistryRecipeKind, name: str) -> Any:
+    return await get_saved_entry_async(kind=kind, name=name, recipes_source=str(root))
 
 
 async def _edit(
@@ -181,7 +180,7 @@ async def _edit(
     runtime: RuntimeLifecycle | None = None,
     server_credentials: tuple[ServerCredential, ...] = (),
 ) -> Any:
-    return await SavedEntryService().update_saved_entry_async(
+    return await update_saved_entry_async(
         kind=kind,
         name=name,
         request=UpdateSavedEntryRequest(expected_version=version, recipe=recipe),
@@ -192,7 +191,7 @@ async def _edit(
     )
 
 
-async def test_an_administrator_changes_a_saved_converter_and_a_restart_keeps_the_change(tmp_path: Path) -> None:
+async def test_anyone_signed_in_changes_a_saved_converter_and_a_restart_keeps_the_change(tmp_path: Path) -> None:
     await _save_replace(tmp_path)
     old = ConverterRegistry.get_registry_singleton().instances.get("cat_replace")
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
@@ -232,7 +231,7 @@ async def test_an_administrator_changes_a_saved_converter_and_a_restart_keeps_th
     assert restored.get_identifier().params["replace_list"] == ["bird"]
 
 
-async def test_an_administrator_changes_a_saved_target_and_who_saved_it_stays_in_its_file(tmp_path: Path) -> None:
+async def test_anyone_signed_in_changes_a_saved_target_and_who_saved_it_stays_in_its_file(tmp_path: Path) -> None:
     _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
     assert (await _restore(tmp_path)).failures == []
     details = await _read(tmp_path, TARGETS, "saved_chat")
@@ -253,7 +252,7 @@ async def test_an_administrator_changes_a_saved_target_and_who_saved_it_stays_in
 
 
 @pytest.mark.parametrize("send_source", [True, False])
-async def test_an_administrator_changes_a_saved_copy_and_a_restart_rebuilds_it_from_its_source(
+async def test_anyone_signed_in_changes_a_saved_copy_and_a_restart_rebuilds_it_from_its_source(
     tmp_path: Path, send_source: bool
 ) -> None:
     await _save_copy(tmp_path)
@@ -337,7 +336,7 @@ async def test_a_saved_copy_whose_converter_isnt_registered_cant_change(tmp_path
 
 
 @pytest.mark.parametrize("send_credential", [True, False])
-async def test_an_administrator_changes_a_saved_target_that_uses_a_server_credential(
+async def test_anyone_signed_in_changes_a_saved_target_that_uses_a_server_credential(
     tmp_path: Path, send_credential: bool
 ) -> None:
     with patch.dict("os.environ", {"CONTOSO_TEST_KEY": "listed-key"}):
@@ -501,7 +500,7 @@ async def test_replacing_a_saved_entry_needs_the_lock_an_edit_holds(tmp_path: Pa
     register = AsyncMock()
 
     with pytest.raises(RuntimeError):
-        await save_then_register_locked_async(
+        await save_then_register_async(
             kind=CONVERTERS,
             name="cat_replace",
             recipe=recipe,
@@ -513,34 +512,21 @@ async def test_replacing_a_saved_entry_needs_the_lock_an_edit_holds(tmp_path: Pa
     register.assert_not_called()
 
 
-async def test_a_task_that_holds_the_saved_entry_lock_cant_wait_on_it_again() -> None:
-    async def take_again() -> None:
-        async with hold_saved_entry_lock_async():
-            pass
-
-    async with hold_saved_entry_lock_async():
-        # Without the check this would wait forever; the timeout turns that into a different error.
-        with pytest.raises(RuntimeError):
-            await asyncio.wait_for(take_again(), timeout=2)
-
-    async with hold_saved_entry_lock_async():
-        pass
-
-
-async def test_an_edit_needs_the_version_it_read_and_an_administrator(tmp_path: Path) -> None:
+async def test_an_edit_needs_the_version_it_read_and_anyone_signed_in_can_make_it(tmp_path: Path) -> None:
     await _save_replace(tmp_path)
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
     changed = {**details.recipe, "params": {"pattern": "cat", "replace": "bird"}}
 
-    with pytest.raises(SavedEntryInUseError):
+    with pytest.raises(RegistryEntryChangedError) as refusal:
         await _edit(tmp_path, CONVERTERS, "cat_replace", version="0" * 64, recipe=changed)
-    with pytest.raises(SavedEntryForbiddenError) as refusal:
-        await _edit(tmp_path, CONVERTERS, "cat_replace", version=details.version, recipe=changed, is_admin=False)
-
-    assert str(refusal.value) == "Only an administrator can change saved converter 'cat_replace'."
-    other = await _read(tmp_path, CONVERTERS, "cat_replace", is_admin=False)
-    assert (other.can_change, other.recipe) == (False, None)
+    assert str(refusal.value) == (
+        "Saved converter 'cat_replace' changed since it was read. Look at it again before changing it."
+    )
     assert json.loads(_file(tmp_path, CONVERTERS, "cat_replace").read_text())["params"]["replace"] == "dog"
+
+    await _edit(tmp_path, CONVERTERS, "cat_replace", version=details.version, recipe=changed, is_admin=False)
+
+    assert json.loads(_file(tmp_path, CONVERTERS, "cat_replace").read_text())["params"]["replace"] == "bird"
 
 
 @pytest.mark.parametrize(
@@ -609,7 +595,7 @@ async def test_an_entry_that_holds_the_edited_one_keeps_the_old_object_until_a_r
     ConverterRegistry.get_registry_singleton().instances.register(tone, name="formal_tone")
     details = await _read(tmp_path, TARGETS, "saved_chat")
 
-    with patch("pyrit.backend.services.saved_entry_service.release_component_async", AsyncMock()) as release:
+    with patch("pyrit.backend.services.saved_entry_edit.release_component_async", AsyncMock()) as release:
         edited = await _edit(
             tmp_path,
             TARGETS,
@@ -639,7 +625,7 @@ async def test_an_entry_registered_while_the_edit_rebuilds_keeps_the_old_object(
 
     with (
         patch.object(RegistryRecipeStorage, "replace_recipe", replace_while_a_request_registers_a_holder),
-        patch("pyrit.backend.services.saved_entry_service.release_component_async", AsyncMock()) as release,
+        patch("pyrit.backend.services.saved_entry_edit.release_component_async", AsyncMock()) as release,
     ):
         edited = await _edit(
             tmp_path,
@@ -700,7 +686,7 @@ async def test_the_old_entry_is_released_only_when_nothing_could_use_it(tmp_path
 
     with (
         patch.object(runtime, "_has_active_work", return_value=held),
-        patch("pyrit.backend.services.saved_entry_service.release_component_async", AsyncMock()) as release,
+        patch("pyrit.backend.services.saved_entry_edit.release_component_async", AsyncMock()) as release,
     ):
         await _edit(
             tmp_path,
@@ -815,7 +801,7 @@ async def test_a_file_that_cant_be_read_cant_be_changed(tmp_path: Path) -> None:
     _write(tmp_path, CONVERTERS, "broken", "not json")
     details = await _read(tmp_path, CONVERTERS, "broken")
 
-    with pytest.raises(SavedEntryInUseError) as refusal:
+    with pytest.raises(SavedEntryUnusableError) as refusal:
         await _edit(tmp_path, CONVERTERS, "broken", version=details.version, recipe={})
 
     assert "can't be read or isn't a valid entry, so it can't be changed" in str(refusal.value)

@@ -18,7 +18,7 @@ class SavedEntryResponse(BaseModel):
     version: str | None = Field(
         None,
         description=(
-            "The file's version, to send back as expected_version when deleting it; null when the file can't be read"
+            "The file's version, to send back as expected_version when changing it; null when the file can't be read"
         ),
     )
     problem: RestoreFailureReason | None = Field(
@@ -27,15 +27,8 @@ class SavedEntryResponse(BaseModel):
     recipe: dict[str, Any] | None = Field(
         None,
         description=(
-            "What the file saves, without who saved it, for a caller who may change it; null for anyone else and "
-            "when the file can't be used. Send it back changed to edit the entry."
-        ),
-    )
-    can_change: bool = Field(
-        ...,
-        description=(
-            "Whether the caller may change or delete it, which takes an administrator. In local mode that needs "
-            "PYRIT_ALLOW_UNAUTHENTICATED_ADMIN=true"
+            "What the file saves, without who saved it; null when the file can't be used. Send it back changed to "
+            "edit the entry."
         ),
     )
 
@@ -67,8 +60,8 @@ class SavedEntryUpdateResponse(SavedEntryResponse):
     running: bool = Field(
         ...,
         description=(
-            "Whether the entry was running before the edit. False when it hadn't been restored; the edit registers "
-            "it once its new settings work."
+            "Whether the entry was running before the edit. False when it hadn't been restored, so the edit only "
+            "saved it and the next apply or restart restores it."
         ),
     )
     still_using_old: list[str] = Field(

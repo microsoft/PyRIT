@@ -17,7 +17,7 @@ import { fetchAllPages } from '@/utils/fetchAllPages'
 import { originHeading } from '@/utils/registryOrigin'
 
 import CreateTechniqueDialog from './CreateTechniqueDialog'
-import DeleteSavedEntryButton from './DeleteSavedEntryButton'
+import DeleteEntryButton from './DeleteEntryButton'
 import RegistryIdentityRow from './RegistryIdentityRow'
 import { useTechniqueRegistryStyles } from './TechniqueRegistry.styles'
 import { fluentRef } from '@/utils/fluentRef'
@@ -159,12 +159,12 @@ function TechniqueRegistryPage({ ready, runtimeKey }: TechniqueRegistryPageProps
               <RegistryIdentityRow key={item.name} name={item.name} identity={item.identifier} columns={4}
                 expanded={expanded.has(item.name)} onToggle={() => toggleDetails(item.name)}
                 identityHeading={originHeading(item.origin, 'technique')}
-                nameContent={item.origin === 'saved' && (
-                  <DeleteSavedEntryButton kind="techniques" name={item.name} onDeleted={() => {
+                nameContent={
+                  <DeleteEntryButton kind="techniques" name={item.name} onDeleted={() => {
                     setFocusRestore((current) => current + 1)
                     void load()
                   }} />
-                )}>
+                }>
                 <TableCell>{item.description ?? 'No description'}</TableCell>
                 <TableCell className={styles.nameCell}>{item.attack_type}</TableCell>
                 <TableCell><div className={styles.tags}>{item.tags.map((tag) => <Badge key={tag}>{tag}</Badge>)}</div></TableCell>

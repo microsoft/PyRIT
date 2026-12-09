@@ -445,9 +445,8 @@ describe('TechniqueRegistry', () => {
     expect(await identityOf('saved_one')).toMatch(/^saved_technique\n\{/)
     expect(await identityOf('startup_one')).toMatch(/^from_configuration\n\{/)
     expect(await identityOf('temporary_one')).toMatch(/^temporary_technique\n\{/)
-    // Only a saved technique has a file to delete.
-    expect(within(table).getAllByRole('button', { name: /^Delete saved technique/ }).map((button) => button.getAttribute('aria-label')))
-      .toEqual(['Delete saved technique saved_one'])
+    expect(within(table).getAllByRole('button', { name: /^Delete technique/ }).map((button) => button.getAttribute('aria-label')))
+      .toEqual(['Delete technique saved_one', 'Delete technique startup_one', 'Delete technique temporary_one'])
   })
 
   it('creates a Temporary technique when a converter it uses is Temporary', async () => {
