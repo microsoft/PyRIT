@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import os
+from pathlib import Path
 
 import pytest
 from PIL import Image, ImageFont
@@ -274,8 +275,10 @@ def test_add_image_text_converter_rejects_non_finite_rotation(
 
 
 @pytest.mark.parametrize("converter_cls", [AddImageTextConverter, AddTextImageConverter])
-def test_image_text_converters_composite_transparent_image_onto_white(tmp_path, converter_cls):
-    img_path = str(tmp_path / "transparent.png")
+def test_image_text_converters_composite_transparent_image_onto_white(
+    tmp_path: Path, converter_cls: type[AddImageTextConverter] | type[AddTextImageConverter]
+) -> None:
+    img_path = tmp_path / "transparent.png"
     Image.new("RGBA", (100, 100), color=(0, 0, 0, 0)).save(img_path)
 
     if converter_cls is AddImageTextConverter:
@@ -287,7 +290,9 @@ def test_image_text_converters_composite_transparent_image_onto_white(tmp_path, 
             updated_image = converter._add_text_to_image(image=image)
 
     assert updated_image.mode == "RGB"
-    colors = {color for _, color in updated_image.getcolors(maxcolors=100 * 100)}
+    color_counts = updated_image.getcolors(maxcolors=100 * 100)
+    assert color_counts is not None
+    colors = {color for _, color in color_counts}
     # Transparent background is flattened to white, so the black text stays visible.
     assert (255, 255, 255) in colors
     assert (0, 0, 0) in colors
