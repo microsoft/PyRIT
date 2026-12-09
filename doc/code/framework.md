@@ -334,7 +334,7 @@ The backend is an adapter, not a second library. It owns HTTP and process concer
 
 **Framework Plans**:
 
-- Move domain logic that has accumulated in backend services into the library. Examples include chat scoring selection and result reuse in `ChatScoringService`, and the Word finding export in `finding_export.py`, which belongs in `pyrit.output`.
+- Move domain logic that has accumulated in backend services into the library. An example is chat scoring selection and result reuse in `ChatScoringService`.
 
 ## [Frontend](../gui/0_gui)
 
