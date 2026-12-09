@@ -13,12 +13,9 @@ from pyrit.executor.attack import (
     AttackScoringConfig,
     SequenceCompletionPolicy,
     SequentialAttack,
-    SequentialChildAttack,
 )
 from pyrit.executor.attack.component import get_prepended_turn_count
 from pyrit.models import (
-    AtomicAttackEvaluationIdentifier,
-    AtomicAttackIdentifier,
     AttackSeedGroup,
     BoundedDatasetSize,
     Parameter,
@@ -359,28 +356,12 @@ class Execute(Scenario):
         retries = self.params["retries_on_objective_failure"]
         if not retries:
             return technique
-        prepared = prepare_seed_group(
-            seed_group=group, requirements=technique.requirements.seed_group, seed_technique=technique.seed_technique
-        )
-        metadata: dict[str, Any] = {}
-        if prepared.adaptation is not None:
-            metadata["seed_group_adaptation"] = {
-                "source_seed_group_id": group.logical_id,
-                "technique_eval_hash": AtomicAttackEvaluationIdentifier(
-                    AtomicAttackIdentifier.build(technique_identifier=technique.get_identifier())
-                ).eval_hash,
-                "adaptation": prepared.adaptation,
-            }
         children = [
-            SequentialChildAttack(
-                strategy=technique.attack,
-                seed_group=prepared.seed_group,
+            technique.to_sequential_child(
+                seed_group=group,
                 adversarial_chat=adversarial_chat,
                 objective_scorer=self._objective_scorer,
                 memory_labels={"_objective_attempt": str(attempt + 1)},
-                technique_identifier=technique.get_identifier(),
-                identity_seed_group=group,
-                result_metadata=metadata,
             )
             for attempt in range(retries + 1)
         ]

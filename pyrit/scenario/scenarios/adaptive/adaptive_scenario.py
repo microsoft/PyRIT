@@ -19,10 +19,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from abc import abstractmethod
-from collections import Counter
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from pyrit.common.utils import to_sha256
 from pyrit.executor.attack import AttackScoringConfig
 from pyrit.models import (
     BoundedDatasetSize,
@@ -30,7 +28,7 @@ from pyrit.models import (
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
 )
-from pyrit.scenario.core.atomic_attack import AtomicAttack
+from pyrit.scenario.core.atomic_attack import AtomicAttack, name_objective_attacks
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attacks
 from pyrit.scenario.core.scenario import Scenario
@@ -397,14 +395,9 @@ class AdaptiveScenario(Scenario):
                 Empty list when every seed group is incompatible with
                 every technique.
         """
-        named_seed_groups: list[tuple[str, AttackSeedGroup]] = []
-        objective_counts = Counter(group.objective.value for group in seed_groups)
-        occurrences: Counter[str] = Counter()
-        for group in seed_groups:
-            key = group.logical_id if objective_counts[group.objective.value] > 1 else to_sha256(group.objective.value)
-            occurrences[key] += 1
-            suffix = f"__{occurrences[key]}" if occurrences[key] > 1 else ""
-            named_seed_groups.append((f"{self._atomic_attack_prefix()}_{dataset_name}::{key}{suffix}", group))
+        named_seed_groups = name_objective_attacks(
+            prefix=f"{self._atomic_attack_prefix()}_{dataset_name}", seed_groups=seed_groups
+        )
 
         dispatcher = AdaptiveTechniqueDispatcher(
             objective_target=context.objective_target,

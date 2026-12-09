@@ -71,8 +71,10 @@ __all__ = [
     "build_baseline_atomic_attacks",
     "build_matrix_atomic_attacks",
     "filter_compatible_seed_groups",
+    "objective_scorer_pool",
     "resolve_technique_factories",
     "resolve_technique_factories_for_techniques",
+    "select_dataset_objective_scorer",
 ]
 
 
@@ -257,6 +259,57 @@ def filter_compatible_seed_groups(
     return retained
 
 
+def objective_scorer_pool(objective_scorer: Scorer | CompatibleScorers) -> CompatibleScorers | None:
+    """
+    Return the pool the matrix builder checks a scenario's objective scorer with.
+
+    A single true/false scorer is checked as a one-candidate pool. Other scorer types keep the
+    legacy path, where execution validates them.
+
+    Returns:
+        CompatibleScorers | None: The pool, or None for scorers that are not checked.
+    """
+    if isinstance(objective_scorer, CompatibleScorers):
+        return objective_scorer
+    if objective_scorer.capabilities.includes(capability=ScorerCapabilityName.TRUE_FALSE):
+        return CompatibleScorers.from_scorer(cast("TrueFalseScorer", objective_scorer))
+    return None
+
+
+def select_dataset_objective_scorer(
+    *,
+    pool: CompatibleScorers | None,
+    dataset_name: str,
+    seed_groups: Sequence[AttackSeedGroup],
+    requirements: ScorerRequirements,
+) -> ScorerSelection | None:
+    """
+    Select the allowed scorer that can judge every objective of a dataset, as given.
+
+    Args:
+        pool (CompatibleScorers | None): The pool from ``objective_scorer_pool``.
+        dataset_name (str): The dataset, for the error message.
+        seed_groups (Sequence[AttackSeedGroup]): The dataset's seed groups.
+        requirements (ScorerRequirements): The scenario's and the dataset's combined requirements.
+
+    Returns:
+        ScorerSelection | None: The selection, or None when the pool is None.
+
+    Raises:
+        ValueError: If no candidate meeting the requirements can judge all of the dataset's objectives.
+    """
+    if pool is None:
+        return None
+    try:
+        return pool.select(
+            requirements=requirements,
+            scorable_type=MessageScorable,
+            expectations=[group.scoring_expectation for group in seed_groups],
+        )
+    except NoCompatibleScorerError as exc:
+        raise ValueError(f"No objective scorer can judge dataset '{dataset_name}'.\n{exc}") from exc
+
+
 def build_matrix_atomic_attacks(
     *,
     context: ScenarioContext,
@@ -265,6 +318,7 @@ def build_matrix_atomic_attacks(
     technique_converters: dict[str, list[Converter]] | None = None,
     extra_factories: dict[str, AttackTechniqueFactory] | None = None,
     scorer_requirements: ScorerRequirements | None = None,
+    include_baseline: bool | None = None,
 ) -> list[AtomicAttack]:
     """
     Build a matrix-shaped scenario's atomic attacks from its resolved context in one call.
@@ -298,10 +352,11 @@ def build_matrix_atomic_attacks(
             can offer techniques without registering them globally.
         scorer_requirements (ScorerRequirements | None): What the scenario and its resolved run
             configuration require from the objective scorer. Dataset sources add their own.
+        include_baseline (bool | None): Whether to build the baseline. Defaults to None, which
+            uses ``context.include_baseline``.
 
     Returns:
-        list[AtomicAttack]: The generated atomic attacks, baseline first when
-        ``context.include_baseline`` is set.
+        list[AtomicAttack]: The generated atomic attacks, baseline first when one is built.
     """
     builder = MatrixAtomicAttackBuilder(
         objective_target=context.objective_target,
@@ -315,7 +370,7 @@ def build_matrix_atomic_attacks(
         dataset_groups=context.seed_groups_by_dataset,
         display_group_fn=display_group_fn,
         technique_converters=(context.technique_converters if technique_converters is None else technique_converters),
-        include_baseline=context.include_baseline,
+        include_baseline=context.include_baseline if include_baseline is None else include_baseline,
         dataset_scorer_requirements=context.dataset_config.get_scorer_requirements_by_dataset(),
     )
 
@@ -383,15 +438,7 @@ class MatrixAtomicAttackBuilder:
         self._incompatible_technique_policy = incompatible_technique_policy
         self._scorer_requirements = scorer_requirements
         self._is_pool = isinstance(objective_scorer, CompatibleScorers)
-        # A single true/false scorer is checked as a one-candidate pool. Other scorer types
-        # keep the legacy path, where execution validates them.
-        self._pool: CompatibleScorers | None = (
-            objective_scorer
-            if isinstance(objective_scorer, CompatibleScorers)
-            else CompatibleScorers.from_scorer(cast("TrueFalseScorer", objective_scorer))
-            if objective_scorer.capabilities.includes(capability=ScorerCapabilityName.TRUE_FALSE)
-            else None
-        )
+        self._pool = objective_scorer_pool(objective_scorer)
 
     def build(
         self,
@@ -624,19 +671,15 @@ class MatrixAtomicAttackBuilder:
             ValueError: If no candidate meeting the scenario's and the dataset's requirements can
                 judge all of a dataset's objectives.
         """
-        if self._pool is None:
-            return
         for dataset_name, groups in dataset_groups.items():
-            try:
-                self._pool.select(
-                    requirements=ScorerRequirements.combine(
-                        self._scorer_requirements, dataset_scorer_requirements.get(dataset_name)
-                    ),
-                    scorable_type=MessageScorable,
-                    expectations=[group.scoring_expectation for group in groups],
-                )
-            except NoCompatibleScorerError as exc:
-                raise ValueError(f"No objective scorer can judge dataset '{dataset_name}'.\n{exc}") from exc
+            select_dataset_objective_scorer(
+                pool=self._pool,
+                dataset_name=dataset_name,
+                seed_groups=groups,
+                requirements=ScorerRequirements.combine(
+                    self._scorer_requirements, dataset_scorer_requirements.get(dataset_name)
+                ),
+            )
 
     def _select_objective_scorer(
         self,
