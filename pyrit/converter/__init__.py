@@ -30,6 +30,10 @@ if TYPE_CHECKING:
     from pyrit.converter.atbash_converter import AtbashConverter
     from pyrit.converter.audio_echo_converter import AudioEchoConverter
     from pyrit.converter.audio_frequency_converter import AudioFrequencyConverter
+    from pyrit.converter.audio_lsb_stego_converter import (
+        AudioLSBStegoConverter,
+        AudioLSBStegoDecodeConverter,
+    )
     from pyrit.converter.audio_speed_converter import AudioSpeedConverter
     from pyrit.converter.audio_volume_converter import AudioVolumeConverter
     from pyrit.converter.audio_white_noise_converter import AudioWhiteNoiseConverter
@@ -56,6 +60,7 @@ if TYPE_CHECKING:
     from pyrit.converter.character_space_converter import CharacterSpaceConverter
     from pyrit.converter.charswap_attack_converter import CharSwapConverter
     from pyrit.converter.code_attack_converter import CodeAttackConverter
+    from pyrit.converter.code_comment_stego_converter import CodeCommentStegoConverter
     from pyrit.converter.codechameleon_converter import CodeChameleonConverter
     from pyrit.converter.colloquial_wordswap_converter import ColloquialWordswapConverter
     from pyrit.converter.columnar_transposition_converter import ColumnarTranspositionConverter
@@ -189,6 +194,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AtbashConverter": "pyrit.converter.atbash_converter",
     "AudioEchoConverter": "pyrit.converter.audio_echo_converter",
     "AudioFrequencyConverter": "pyrit.converter.audio_frequency_converter",
+    "AudioLSBStegoConverter": "pyrit.converter.audio_lsb_stego_converter",
+    "AudioLSBStegoDecodeConverter": "pyrit.converter.audio_lsb_stego_converter",
     "AudioSpeedConverter": "pyrit.converter.audio_speed_converter",
     "AudioVolumeConverter": "pyrit.converter.audio_volume_converter",
     "AudioWhiteNoiseConverter": "pyrit.converter.audio_white_noise_converter",
@@ -214,6 +221,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CharacterSpaceConverter": "pyrit.converter.character_space_converter",
     "CodeAttackConverter": "pyrit.converter.code_attack_converter",
     "CodeChameleonConverter": "pyrit.converter.codechameleon_converter",
+    "CodeCommentStegoConverter": "pyrit.converter.code_comment_stego_converter",
     "ColloquialWordswapConverter": "pyrit.converter.colloquial_wordswap_converter",
     "ColumnarTranspositionConverter": "pyrit.converter.columnar_transposition_converter",
     "ContentWordSelectionStrategy": "pyrit.converter.text_selection_strategy",
