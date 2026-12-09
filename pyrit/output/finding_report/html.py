@@ -6,6 +6,7 @@
 import html
 import re
 
+from pyrit.output.base import PrinterBase
 from pyrit.output.finding_report.format import (
     FindingReportEvidenceView,
     FindingReportFormat,
@@ -15,10 +16,12 @@ from pyrit.output.finding_report.format import (
 from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
     PATH_STEP_SEPARATOR,
+    FindingReport,
     FindingReportColumn,
     FindingReportField,
     plain_text,
 )
+from pyrit.output.sink import Sink
 
 # The report title is h1, so findings start at h2 and sub-findings nest until HTML's deepest heading.
 _FINDING_HEADING_LEVEL = 2
@@ -27,11 +30,11 @@ _DEEPEST_HEADING_LEVEL = 6
 
 class HtmlFindingReportFormat(FindingReportFormat[str]):
     """
-    The finding report layout as an HTML fragment, such as for a work item's rich-text field.
+    The finding report layout as an HTML fragment, to place in a page or a rich-text field.
 
     Lays a finding out like the Markdown format, Assessment first, with paragraphs, lists, and headings. Every
-    authored text is escaped, line breaks become ``<br>``, and links come from the report, which keeps only ``http``
-    and ``https`` links.
+    authored text is escaped, line breaks become ``<br>``, and links are those of ``FindingReportEvidence``, which
+    accepts only ``http`` and ``https`` links.
     """
 
     def start(self) -> None:
@@ -68,15 +71,6 @@ class HtmlFindingReportFormat(FindingReportFormat[str]):
             column (FindingReportColumn): Unused: HTML has one column, which the layout orders.
         """
         self._parts.extend(f"<p>{_html_field(field)}</p>" for field in fields)
-
-    def write_value(self, value: str) -> None:
-        """
-        Write a value as an escaped paragraph.
-
-        Args:
-            value (str): The authored text.
-        """
-        self._parts.append(f"<p>{_html(value)}</p>")
 
     def write_paths(self, paths: tuple[FindingReportPathView, ...], *, label: str) -> None:
         """
@@ -127,6 +121,39 @@ class HtmlFindingReportFormat(FindingReportFormat[str]):
             str: The HTML fragment, or an empty string if nothing was written.
         """
         return "".join(self._parts)
+
+
+class HtmlFindingReportPrinter(PrinterBase):
+    """
+    HTML printer for a report of an Operation's findings.
+
+    Renders the report with ``HtmlFindingReportFormat`` and writes the HTML fragment to a sink.
+    """
+
+    def __init__(self, *, sink: Sink | None = None) -> None:
+        """
+        Initialize the HTML finding report printer.
+
+        Args:
+            sink (Sink | None): Output sink. Defaults to StdoutSink().
+        """
+        super().__init__(sink=sink)
+        self._format = HtmlFindingReportFormat()
+
+    async def render_async(self, report: FindingReport) -> str:
+        """
+        Render the report as an HTML fragment.
+
+        Each finding lists its severity, status, and Assessment fields, then its Finding fields, its paths, and its
+        evidence as list items, followed by its sub-findings under deeper headings.
+
+        Args:
+            report (FindingReport): The findings to render.
+
+        Returns:
+            str: The HTML fragment.
+        """
+        return self._format.render_report(report)
 
 
 def _html_step(step: FindingReportStepView) -> str:

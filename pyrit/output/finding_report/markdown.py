@@ -73,15 +73,6 @@ class MarkdownFindingReportFormat(FindingReportFormat[str]):
         """
         self._blocks.extend(_markdown_field(field) for field in fields)
 
-    def write_value(self, value: str) -> None:
-        """
-        Write a value as a block of escaped prose.
-
-        Args:
-            value (str): The authored text.
-        """
-        self._blocks.append(_markdown_text(value))
-
     def write_paths(self, paths: tuple[FindingReportPathView, ...], *, label: str) -> None:
         """
         Write the paths as a numbered list, each with its steps and, below it, its description.

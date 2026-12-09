@@ -52,17 +52,11 @@ class FindingReportColumn(StrEnum):
 
 @dataclass(frozen=True)
 class FindingReportField:
-    """
-    A labelled value, such as a finding's severity or an evidence item's score.
-
-    ``key`` is the finding field's key for a finding's own values, including retired ones, and ``None`` for other
-    values. Labels aren't unique, so code that picks fields, such as a format's ``omit``, matches keys.
-    """
+    """A labelled value, such as a finding's severity or an evidence item's score."""
 
     label: str
     value: str
     column: FindingReportColumn = FindingReportColumn.FINDING
-    key: str | None = None
 
 
 NO_EVIDENCE = FindingReportField(label=EVIDENCE_LABEL, value="none attached")
@@ -77,7 +71,8 @@ class FindingReportEvidence:
     The ``summary`` fields share one line, and each of the ``details`` has its own. ``available`` is whether the
     attack result exists and its conversation has messages, whether or not the report links to it.
     ``build_finding_report`` always sets it. ``None`` infers it from ``link_url``, as before: evidence without a link
-    is unavailable.
+    is unavailable. ``link_url`` must be an absolute ``http`` or ``https`` URL with a host, without control characters
+    or surrounding whitespace, so every format can write it as a link.
     """
 
     title: str
@@ -85,6 +80,20 @@ class FindingReportEvidence:
     details: tuple[FindingReportField, ...]
     link_url: str | None
     available: bool | None = None
+
+    def __post_init__(self) -> None:
+        """
+        Check the evidence's link.
+
+        Raises:
+            ValueError: If ``link_url`` is not an absolute ``http`` or ``https`` URL with a host, without control
+                characters or surrounding whitespace.
+        """
+        if self.link_url is not None and not _is_safe_link(self.link_url):
+            raise ValueError(
+                "Evidence links must be absolute http or https URLs with a host, without control characters or "
+                f"surrounding whitespace, got {self.link_url!r}."
+            )
 
     @property
     def unavailable(self) -> bool:
@@ -196,8 +205,7 @@ def finding_report_entry(
     Lay out a finding for a report, labelled by finding fields.
 
     Multi-line fields go in the Finding column; choices and single-line text go in the Assessment column. Values that
-    no configured field uses are retired values in the Finding column, labelled by their stored keys. Every field
-    carries its key.
+    no configured field uses are retired values in the Finding column, labelled by their stored keys.
 
     Args:
         finding (FindingCreate): The finding's title, severity, field values and demonstrated flag.
@@ -214,19 +222,16 @@ def finding_report_entry(
             label=row.label,
             value=row.value,
             column=FindingReportColumn.FINDING if row.multiline else FindingReportColumn.ASSESSMENT,
-            key=row.key,
         )
         for row in description.rows
     )
     return FindingReportEntry(
         title=finding.title,
-        severity=FindingReportField(
-            label=fields.severity.label, value=description.severity_label, key=fields.severity.key
-        ),
+        severity=FindingReportField(label=fields.severity.label, value=description.severity_label),
         fields=tuple(current),
         evidence=tuple(evidence),
         demonstrated=finding.demonstrated,
-        retired=tuple(FindingReportField(label=key, value=value, key=key) for key, value in description.retired),
+        retired=tuple(FindingReportField(label=key, value=value) for key, value in description.retired),
     )
 
 
@@ -247,12 +252,15 @@ def build_finding_report(
         fields (FindingFields): The finding fields that label each finding's values.
         link_for (Callable[[ResolvedFindingEvidence, str], str] | None): Returns a link that opens the evidence in a
             PyRIT dashboard, given the resolved evidence and the ID of the conversation to open. It is called only for
-            evidence whose conversation can be opened. The report keeps a link only if it is an absolute ``http`` or
-            ``https`` URL without whitespace or control characters; otherwise the evidence is listed without a link,
-            still available. Defaults to None, for a report without links.
+            evidence whose conversation can be opened. Each link must be an absolute ``http`` or ``https`` URL with
+            a host, without control characters or surrounding whitespace. Defaults to None, for a report without
+            links.
 
     Returns:
         FindingReport: The report, ready for a formatter without further data access.
+
+    Raises:
+        ValueError: If ``link_for`` returns a link that ``FindingReportEvidence`` rejects.
     """
     findings = selection.findings
     by_id = {finding.id: finding for finding in findings}
@@ -311,7 +319,7 @@ def _project_evidence(
         )
     link_url = None
     if link_for is not None and resolved.available and resolved.conversation_id is not None:
-        link_url = _checked_link(link_for(resolved, resolved.conversation_id))
+        link_url = link_for(resolved, resolved.conversation_id)
     return FindingReportEvidence(
         title=objective,
         summary=summary,
@@ -321,21 +329,23 @@ def _project_evidence(
     )
 
 
-def _checked_link(url: str) -> str | None:
+def _is_safe_link(url: str) -> bool:
     """
-    Keep a link only if every format can write it safely.
+    Check that every format can write a link safely.
 
     Returns:
-        str | None: The link if it is an absolute ``http`` or ``https`` URL without whitespace or control characters,
-            otherwise None.
+        bool: Whether the link is an absolute ``http`` or ``https`` URL with a host, without control characters or
+            surrounding whitespace. Spaces inside it are allowed: Markdown percent-encodes them, and HTML and Word
+            write them as given.
     """
-    if any(character.isspace() or unicodedata.category(character) in ("Cc", "Cs") for character in url):
-        return None
+    # Control characters include tabs and line breaks, which browsers and urlsplit remove before reading the scheme.
+    if url != url.strip() or any(unicodedata.category(character) in ("Cc", "Cs") for character in url):
+        return False
     try:
         parts = urlsplit(url)
     except ValueError:
-        return None
-    return url if parts.scheme.casefold() in _LINK_SCHEMES and parts.netloc else None
+        return False
+    return parts.scheme.casefold() in _LINK_SCHEMES and bool(parts.hostname)
 
 
 def _score_text(score: Score | None) -> str:

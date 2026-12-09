@@ -1,13 +1,14 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from html.parser import HTMLParser
+from pathlib import Path
 from uuid import UUID
 
-import pytest
-from unit.output.finding_report.report_samples import RICH_FIELDS, RICH_LINK_ORIGIN, rich_selection
+from unit.output.finding_report.report_samples import RICH_FIELDS, RICH_LINK_ORIGIN, rich_link, rich_selection
 
-from pyrit.output import build_finding_report
-from pyrit.output.finding_report.html import HtmlFindingReportFormat
+from pyrit.output import FileSink, build_finding_report, output_finding_report_async
+from pyrit.output.finding_report.html import HtmlFindingReportFormat, HtmlFindingReportPrinter
 from pyrit.output.finding_report.report import (
     EVIDENCE_NOTE,
     FindingReport,
@@ -62,29 +63,18 @@ def test_renders_a_built_report_with_every_section(rich_report: FindingReport) -
     )
 
 
-def test_render_value_escapes_text_and_keeps_line_breaks() -> None:
-    html = HtmlFindingReportFormat().render_value("<b>bold</b> & \"quoted\" 'text'\r\nnext\x00line")
+def test_escapes_text_and_keeps_line_breaks() -> None:
+    entry = FindingReportEntry(
+        title="Escaped",
+        severity=FindingReportField(label="Severity", value="<b>bold</b> & \"quoted\" 'text'\r\nnext\x00line"),
+        fields=(),
+        evidence=(),
+    )
 
-    assert html == "<p>&lt;b&gt;bold&lt;/b&gt; &amp; &quot;quoted&quot; &#x27;text&#x27;<br>next�line</p>"
+    html = HtmlFindingReportFormat().render_report(FindingReport(operation_name="Ops", findings=(entry,)))
 
-
-def test_render_part_writes_the_sections_a_work_item_adds_after_its_description(rich_report: FindingReport) -> None:
-    parent, lone = rich_report.findings
-
-    def write(format_: HtmlFindingReportFormat) -> None:
-        format_.add_part_of(lone.part_of)
-        format_.add_paths(parent.paths)
-        format_.add_retired(parent.retired)
-
-    html = HtmlFindingReportFormat(numbered_steps=False).render_part(write)
-
-    assert html == (
-        "<p><b>Part of:</b> Unselected parent</p>"
-        "<p><b>Paths:</b></p><ol>"
-        "<li><b>Credential theft</b> (partial): Recon → Obtain creds (not demonstrated)"
-        "<ul><li><b>Description:</b> Needs a VPN</li></ul></li>"
-        "<li><b>Path 2</b> (complete): Recon</li></ol>"
-        "<p><b>legacy_notes:</b> Recorded before the fields changed</p>"
+    assert (
+        "<p><b>Severity:</b> &lt;b&gt;bold&lt;/b&gt; &amp; &quot;quoted&quot; &#x27;text&#x27;<br>next�line</p>" in html
     )
 
 
@@ -108,19 +98,60 @@ def test_link_destination_is_escaped_as_an_attribute() -> None:
         link_url='https://pyrit.example.test/e?a=1&b="x"<y>',
         available=True,
     )
+    entry = FindingReportEntry(
+        title="Linked finding",
+        severity=FindingReportField(label="Severity", value="Low"),
+        fields=(),
+        evidence=(evidence,),
+    )
 
-    html = HtmlFindingReportFormat().render_part(lambda format_: format_.add_evidence((evidence,)))
+    html = HtmlFindingReportFormat().render_report(FindingReport(operation_name="Ops", findings=(entry,)))
 
     assert '<a href="https://pyrit.example.test/e?a=1&amp;b=&quot;x&quot;&lt;y&gt;">Linked</a>' in html
 
 
-@pytest.mark.parametrize("link", ["javascript:alert(1)", "data:text/html,x", "https://pyrit.example.test/a b"])
-def test_writes_no_link_for_a_link_the_report_drops(link: str) -> None:
-    report = build_finding_report(
-        selection=rich_selection(), fields=RICH_FIELDS, link_for=lambda resolved, conversation_id: link
-    )
+async def test_printer_renders_with_the_html_format(rich_report: FindingReport) -> None:
+    printer = HtmlFindingReportPrinter()
 
-    html = HtmlFindingReportFormat().render_report(report)
+    assert await printer.render_async(rich_report) == HtmlFindingReportFormat().render_report(rich_report)
 
-    assert "<a " not in html
-    assert "<li><b>Leak the records</b><ul>" in html
+
+class _LinkCollector(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.headings: list[str] = []
+        self.links: list[str | None] = []
+        self._in_heading = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._in_heading = tag in ("h1", "h2", "h3")
+        if tag == "a":
+            self.links.extend(value for name, value in attrs if name == "href")
+
+    def handle_data(self, data: str) -> None:
+        if self._in_heading:
+            self.headings.append(data)
+            self._in_heading = False
+
+
+async def test_output_finding_report_async_writes_an_html_file_from_a_built_report(tmp_path: Path) -> None:
+    report = build_finding_report(selection=rich_selection(), fields=RICH_FIELDS, link_for=rich_link)
+    path = tmp_path / "findings.html"
+
+    await output_finding_report_async(report, format="html", sink=FileSink(path=path))
+
+    written = path.read_bytes().decode("utf-8")
+    collector = _LinkCollector()
+    collector.feed(written)
+    assert collector.headings == [
+        "Findings - Synthetic evaluation",
+        "1 Data theft",
+        "1.1 Recon",
+        "1.2 Obtain creds",
+        "2 Lone",
+    ]
+    assert collector.links == [
+        f"{RICH_LINK_ORIGIN}/attack/chat/{UUID(int=201)}/conversations/main",
+        f"{RICH_LINK_ORIGIN}/attack/chat/{UUID(int=203)}/conversations/lone",
+    ]
+    assert written == HtmlFindingReportFormat().render_report(report)

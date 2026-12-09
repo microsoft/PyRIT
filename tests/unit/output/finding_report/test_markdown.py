@@ -112,9 +112,7 @@ async def test_builds_a_report_from_library_findings_without_a_backend() -> None
 
     entry = report.findings[0]
     assert entry.part_of == "Unselected parent"
-    assert entry.fields == (
-        FindingReportField(label="Description", value="Reached through the parent.", key="description"),
-    )
+    assert entry.fields == (FindingReportField(label="Description", value="Reached through the parent."),)
     assert [(child.number, child.title) for child in entry.children] == [("1.1", "Earlier"), ("1.2", "Later")]
     assert entry.paths[0].description == "Saved prerequisite"
     assert entry.paths[0].status == "partial"

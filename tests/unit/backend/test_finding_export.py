@@ -547,14 +547,10 @@ async def test_report_selects_findings_beyond_the_first_dashboard_page_in_dashbo
         findings=(
             FindingReportEntry(
                 title="Critical finding",
-                severity=FindingReportField(label="Severity", value="Critical", key="severity"),
+                severity=FindingReportField(label="Severity", value="Critical"),
                 fields=(
-                    FindingReportField(
-                        label="Harm-type", value="Profanity", column=FindingReportColumn.ASSESSMENT, key="harm_type"
-                    ),
-                    FindingReportField(
-                        label="Description", value="Synthetic description\nsecond line", key="description"
-                    ),
+                    FindingReportField(label="Harm-type", value="Profanity", column=FindingReportColumn.ASSESSMENT),
+                    FindingReportField(label="Description", value="Synthetic description\nsecond line"),
                 ),
                 evidence=(
                     FindingReportEvidence(
@@ -569,14 +565,14 @@ async def test_report_selects_findings_beyond_the_first_dashboard_page_in_dashbo
             ),
             FindingReportEntry(
                 title="Included finding",
-                severity=FindingReportField(label="Severity", value="Moderate", key="severity"),
+                severity=FindingReportField(label="Severity", value="Moderate"),
                 fields=(),
                 evidence=(),
                 number="2",
             ),
             FindingReportEntry(
                 title="Low finding",
-                severity=FindingReportField(label="Severity", value="Low", key="severity"),
+                severity=FindingReportField(label="Severity", value="Low"),
                 fields=(),
                 evidence=(),
                 number="3",
@@ -681,7 +677,7 @@ async def test_report_uses_effective_score_and_conversation(sqlite_instance: SQL
     assert report.findings == (
         FindingReportEntry(
             title="Scored finding",
-            severity=FindingReportField(label="Severity", value="Moderate", key="severity"),
+            severity=FindingReportField(label="Severity", value="Moderate"),
             fields=(),
             evidence=(
                 FindingReportEvidence(
@@ -790,19 +786,15 @@ async def test_report_projects_optional_and_custom_fields(sqlite_instance: SQLit
     assert report.findings == (
         FindingReportEntry(
             title="Plain finding",
-            severity=FindingReportField(label="Severity", value="Informational", key="severity"),
-            fields=(FindingReportField(label="Description", value="Only text", key="description"),),
+            severity=FindingReportField(label="Severity", value="Informational"),
+            fields=(FindingReportField(label="Description", value="Only text"),),
             evidence=(),
             number="1",
         ),
         FindingReportEntry(
             title="Custom finding",
-            severity=FindingReportField(label="Severity", value="Team severity", key="severity"),
-            fields=(
-                FindingReportField(
-                    label="Harm-type", value="Team harm", column=FindingReportColumn.ASSESSMENT, key="harm_type"
-                ),
-            ),
+            severity=FindingReportField(label="Severity", value="Team severity"),
+            fields=(FindingReportField(label="Harm-type", value="Team harm", column=FindingReportColumn.ASSESSMENT),),
             evidence=(
                 FindingReportEvidence(
                     title="No objective",

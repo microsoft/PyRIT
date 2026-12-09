@@ -3,10 +3,9 @@
 
 """The finding report layout as a Word document."""
 
-from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from io import BytesIO
-from typing import NoReturn, Self, cast
+from typing import cast
 
 from docx import Document
 from docx.document import Document as DocxDocument
@@ -26,7 +25,6 @@ from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
     PATH_STEP_SEPARATOR,
     FindingReportColumn,
-    FindingReportEntry,
     FindingReportField,
     plain_text,
 )
@@ -41,7 +39,6 @@ _WORD_COLUMN_SHARES = (0.75, 0.25)
 _WORD_BULLET_STYLE = "List Bullet"
 # The template's List Bullet text indent, so an entry's lines align under its bullet text.
 _WORD_BULLET_TEXT_INDENT = Pt(18)
-_WHOLE_REPORTS_ONLY = "WordFindingReportFormat renders whole reports only; use render_report."
 
 
 class WordFindingReportFormat(FindingReportFormat[bytes]):
@@ -50,45 +47,18 @@ class WordFindingReportFormat(FindingReportFormat[bytes]):
 
     Writes one table with a row per finding, depth first: the Finding column holds the account, paths, and evidence,
     and the Assessment column holds the severity, status, and classifications. A document is bytes, not text, so it
-    goes to the caller rather than to a sink. Only ``render_report`` is supported.
+    goes to the caller rather than to a sink.
     """
 
-    def __init__(self, *, created_at: datetime | None = None, numbered_steps: bool = True) -> None:
+    def __init__(self, *, created_at: datetime | None = None) -> None:
         """
         Initialize the Word format.
 
         Args:
             created_at (datetime | None): When each document was created, as its properties record it. Defaults to
                 None, for the time of each render.
-            numbered_steps (bool): Whether path steps show their sub-finding's number. Defaults to True.
         """
-        super().__init__(numbered_steps=numbered_steps)
         self._created_at = created_at
-
-    def render_finding(self, entry: FindingReportEntry, *, omit: Collection[str] = ()) -> NoReturn:
-        """
-        Refuse to render one finding: a Word document holds a whole report.
-
-        Args:
-            entry (FindingReportEntry): Unused.
-            omit (Collection[str]): Unused.
-
-        Raises:
-            NotImplementedError: Always.
-        """
-        raise NotImplementedError(_WHOLE_REPORTS_ONLY)
-
-    def render_part(self, write: Callable[[Self], None]) -> NoReturn:
-        """
-        Refuse to render a part: a Word document holds a whole report.
-
-        Args:
-            write (Callable[[Self], None]): Unused.
-
-        Raises:
-            NotImplementedError: Always.
-        """
-        raise NotImplementedError(_WHOLE_REPORTS_ONLY)
 
     def start(self) -> None:
         """Begin a render without a document."""
@@ -139,18 +109,6 @@ class WordFindingReportFormat(FindingReportFormat[bytes]):
         """
         for field in fields:
             _write_word_field(paragraph=self._paragraph(column), field=field)
-
-    def write_value(self, value: str) -> NoReturn:
-        """
-        Refuse to write a lone value: a Word document holds a whole report.
-
-        Args:
-            value (str): Unused.
-
-        Raises:
-            NotImplementedError: Always.
-        """
-        raise NotImplementedError(_WHOLE_REPORTS_ONLY)
 
     def write_paths(self, paths: tuple[FindingReportPathView, ...], *, label: str) -> None:
         """
