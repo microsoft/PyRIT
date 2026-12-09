@@ -135,9 +135,9 @@ describe('AgentPane', () => {
   })
 
   describe('Agent target', () => {
-    it("should list every registered target, with the reason one can't act as the agent, and help on the label", async () => {
+    it("should list every registered target, usable ones first, with the reason one can't act as the agent, and help on the label", async () => {
       const user = userEvent.setup()
-      renderPane()
+      renderPane({ targets: [IMAGE, RESPONSES, CHAT] })
       const picker = await waitForTargets()
 
       expect(within(picker).getAllByRole('option').map((option) => option.textContent)).toEqual([

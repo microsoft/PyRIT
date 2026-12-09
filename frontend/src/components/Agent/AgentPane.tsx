@@ -73,10 +73,10 @@ export default function AgentPane({
     (item: ExcludedAgentTarget): [string, string] => [item.name, item.reason],
   ))
   // A target registered after the status was read is left out until the status is read again.
-  const pickerTargets = targets.filter((item: TargetInstance) =>
-    eligibleNames.has(item.target_registry_name) || excludedReasons.has(item.target_registry_name))
-  const agentTargets = pickerTargets.filter((item: TargetInstance) => eligibleNames.has(item.target_registry_name))
-  const excludedCount = pickerTargets.length - agentTargets.length
+  const agentTargets = targets.filter((item: TargetInstance) => eligibleNames.has(item.target_registry_name))
+  const excludedTargets = targets.filter((item: TargetInstance) => excludedReasons.has(item.target_registry_name))
+  const pickerTargets = [...agentTargets, ...excludedTargets]
+  const excludedCount = excludedTargets.length
   const chosenTarget = resolveTargetReference(target, agentTargets)
   const pickerLoading = targetsLoading || (!status && !agent.error)
   const pickerError = targetsError ?? agent.error
