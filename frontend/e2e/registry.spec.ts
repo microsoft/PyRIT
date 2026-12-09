@@ -191,14 +191,16 @@ test("saves a converter from the New Converter dialog and still lists it as save
 
   const row = page.getByRole("row", { name: new RegExp(name) });
   await expect(await openIdentity(page, name)).toContainText("saved_converter");
-  // A saved converter is deleted through its saved file, not removed from the live registry.
-  await expect(row.getByRole("button", { name: `Delete saved converter ${name}` })).toBeEnabled();
-  await expect(row.getByRole("button", { name: `Remove ${name}` })).toHaveCount(0);
+  await expect(row.getByRole("button", { name: `Delete converter ${name}` })).toBeEnabled();
   const saved = await request.get(`/api/converters/${name}`, { headers: compatibilityHeaders() });
   expect(saved.ok(), await saved.text()).toBe(true);
   expect((await saved.json()).origin).toBe("saved");
-  const removal = await request.delete(`/api/converters/${name}`, { headers: compatibilityHeaders() });
-  expect(removal.status()).toBe(409);
+  // A delete that names an identity it didn't read is refused, so the saved converter stays.
+  const stale = await request.delete(`/api/converters/${name}`, {
+    headers: compatibilityHeaders(),
+    params: { expected_hash: "not-its-hash" },
+  });
+  expect(stale.status(), await stale.text()).toBe(409);
 
   await page.reload();
   await expect(await openIdentity(page, name)).toContainText("saved_converter");
@@ -248,15 +250,14 @@ test("deletes a saved target from the Targets table so it doesn't come back @see
   await page.goto("/registry/targets");
   const row = page.getByTestId(`target-row-${name}`);
   await expect(await openIdentity(page, name)).toContainText("saved_target");
-  await row.getByRole("button", { name: `Delete saved target ${name}` }).click();
-  const dialog = page.getByRole("dialog", { name: `Delete saved target '${name}'?` });
+  await row.getByRole("button", { name: `Delete target ${name}` }).click();
+  const dialog = page.getByRole("dialog", { name: `Delete target '${name}'?` });
   await expect(dialog.getByText(/deleted for everyone/)).toBeVisible();
   await dialog.getByRole("button", { name: "Delete" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(row).toHaveCount(0);
 
   expect((await request.get(`/api/targets/${name}`, { headers })).status()).toBe(404);
-  expect((await request.get(`/api/saved-entries/targets/${name}`, { headers })).status()).toBe(404);
   await page.reload();
   await expect(page.getByRole("button", { name: "New Target", exact: true })).toBeVisible();
   await expect(page.getByTestId(`target-row-${name}`)).toHaveCount(0);
@@ -454,18 +455,16 @@ async function installRegistryMocks(page: Page): Promise<void> {
       body: JSON.stringify(CONVERTER_TYPES),
     });
   });
-  await page.route(/\/api\/converters\/[^/]+$/, async (route) => {
-    if (route.request().method() !== "DELETE") {
-      await route.fallback();
+  await page.route(/\/api\/converters\/[^/?]+(?:\?.*)?$/, async (route) => {
+    const converterId = decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop() ?? "");
+    const registered = registeredConverters.find((converter) => converter.converter_id === converterId);
+    // The delete dialog reads the converter first; other GETs here are the type and save-check routes.
+    if (route.request().method() === "GET" && registered) {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(registered) });
       return;
     }
-    const converterId = decodeURIComponent(route.request().url().split("/").pop() ?? "");
-    if (registeredConverters.some((converter) => converter.converter_id === converterId && converter.origin === "saved")) {
-      await route.fulfill({
-        status: 409,
-        contentType: "application/json",
-        body: JSON.stringify({ detail: `Saved converter '${converterId}' can't be removed yet.` }),
-      });
+    if (route.request().method() !== "DELETE") {
+      await route.fallback();
       return;
     }
     registeredConverters = registeredConverters.filter(
@@ -603,14 +602,16 @@ test.describe("Converter Registry", () => {
     await createTemporaryConverter(page, "temporary_custom");
 
     await expect(await openIdentity(page, "temporary_custom")).toContainText("temporary_converter");
-    await page.getByRole("button", { name: "Remove temporary_custom" }).click();
-    await page.getByRole("button", { name: "Remove", exact: true }).click();
+    await page.getByRole("button", { name: "Delete converter temporary_custom" }).click();
+    const dialog = page.getByRole("dialog", { name: "Delete converter 'temporary_custom'?" });
+    await expect(dialog.getByText(/It's temporary/)).toBeVisible();
+    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
 
     await expect(page.getByText("temporary_custom")).toHaveCount(0);
     await expect(page.getByText("No Converters Registered")).toBeVisible();
   });
 
-  test("saves a named converter and offers to delete its saved file instead of removing it", async ({ page }) => {
+  test("saves a named converter and deletes it from its row", async ({ page }) => {
     await page.getByRole("button", { name: "New Converter" }).click();
     const createRequest = page.waitForRequest(
       (request) => request.method() === "POST" && /\/api\/converters$/.test(request.url()),
@@ -622,8 +623,14 @@ test.describe("Converter Registry", () => {
     });
     await expect(await openIdentity(page, "caesar_custom")).toContainText("saved_converter");
     const row = page.getByRole("row", { name: /caesar_custom/ });
-    await expect(row.getByRole("button", { name: "Delete saved converter caesar_custom" })).toBeEnabled();
-    await expect(row.getByRole("button", { name: "Remove caesar_custom" })).toHaveCount(0);
+    const deleteRequest = page.waitForRequest((request) => request.method() === "DELETE");
+    await row.getByRole("button", { name: "Delete converter caesar_custom" }).click();
+    const dialog = page.getByRole("dialog", { name: "Delete converter 'caesar_custom'?" });
+    await expect(dialog.getByText(/doesn't come back after the backend restarts/)).toBeVisible();
+    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+
+    expect(new URL((await deleteRequest).url()).searchParams.get("expected_hash")).toBe("caesar_custom-hash");
+    await expect(page.getByText("No Converters Registered")).toBeVisible();
   });
 
   test("restores focus to the trigger when the add dialog is dismissed", async ({ page }) => {
@@ -678,7 +685,7 @@ test.describe("Converter Registry", () => {
     await expect(page.getByRole("dialog")).toBeHidden();
   });
 
-  test("leaves the removal dialog in place when a dismissed creation succeeds", async ({ page }) => {
+  test("leaves the delete dialog in place when a dismissed creation succeeds", async ({ page }) => {
     await page.getByRole("button", { name: "Create First Converter" }).click();
     await createTemporaryConverter(page, "temporary_first");
     await expect(page.getByText("temporary_first")).toBeVisible();
@@ -687,7 +694,7 @@ test.describe("Converter Registry", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toBeHidden();
 
-    const removeTrigger = page.getByRole("button", { name: "Remove temporary_first" });
+    const removeTrigger = page.getByRole("button", { name: "Delete converter temporary_first" });
     await removeTrigger.click();
     const removeDialog = page.getByRole("dialog");
     await expect(removeDialog).toBeVisible();
@@ -697,7 +704,7 @@ test.describe("Converter Registry", () => {
 
     // Moving focus out makes Tabster mark the still-visible dialog aria-hidden,
     // and Escape then stops dismissing it, so the late response has to leave
-    // both the removal dialog's state and its focus alone.
+    // both the delete dialog's state and its focus alone.
     await expect(removeDialog.locator(":focus")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(removeDialog).toBeHidden();

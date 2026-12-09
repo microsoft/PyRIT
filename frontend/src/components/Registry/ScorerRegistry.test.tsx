@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
-import { savedEntriesApi } from '@/services/api'
+import { scorersApi } from '@/services/api'
 import { readUserPreferences } from '@/utils/userPreferences'
 import type { ScorerInstance } from '@/types'
 
@@ -82,33 +82,30 @@ describe('ScorerRegistry', () => {
     expect(await identityOf('saved_judge')).toMatch(/^saved_scorer\n\{/)
     expect(await identityOf('startup_judge')).toMatch(/^from_configuration\n\{/)
     expect(await identityOf('launch_judge')).toMatch(/^temporary_scorer\n\{/)
-    // Only a saved scorer has a file to delete.
-    expect(screen.getAllByRole('button', { name: /^Delete saved scorer/ }).map((button) => button.getAttribute('aria-label')))
-      .toEqual(['Delete saved scorer saved_judge'])
+    expect(screen.getAllByRole('button', { name: /^Delete scorer/ }).map((button) => button.getAttribute('aria-label')))
+      .toEqual(['Delete scorer launch_judge', 'Delete scorer saved_judge', 'Delete scorer startup_judge'])
   })
 
-  it('moves focus to New Scorer after a saved scorer is deleted', async () => {
+  it('moves focus to New Scorer after a scorer is deleted', async () => {
     const user = userEvent.setup()
-    jest.spyOn(savedEntriesApi, 'get').mockResolvedValue({
-      kind: 'scorers', name: 'saved_judge', version: 'v1', problem: null,
-      can_change: true,
-    })
-    const deleteEntry = jest.spyOn(savedEntriesApi, 'delete').mockResolvedValue()
-    const onRefresh = jest.fn()
     const saved: ScorerInstance[] = [{ ...scorers[0], scorer_registry_name: 'saved_judge', origin: 'saved' }]
+    jest.spyOn(scorersApi, 'getScorer').mockResolvedValue(saved[0])
+    const deleteScorer = jest.spyOn(scorersApi, 'deleteScorer').mockResolvedValue()
+    const onRefresh = jest.fn()
     const tree = (items: ScorerInstance[]) => <FluentProvider theme={webLightTheme}><UserPreferencesProvider accountKey="alice">
       <ScorerRegistry scorers={items} loading={false} error={null} onRefresh={onRefresh} />
     </UserPreferencesProvider></FluentProvider>
     const { rerender } = render(tree(saved))
 
-    await user.click(screen.getByRole('button', { name: 'Delete saved scorer saved_judge' }))
-    const dialog = await screen.findByRole('dialog', { name: "Delete saved scorer 'saved_judge'?" })
-    await user.click(await within(dialog).findByRole('button', { name: 'Delete' }))
+    await user.click(screen.getByRole('button', { name: 'Delete scorer saved_judge' }))
+    const dialog = await screen.findByRole('dialog', { name: "Delete scorer 'saved_judge'?" })
+    await within(dialog).findByText(/deleted for everyone/)
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
     // The refreshed list no longer has the scorer, so its table unmounts.
     rerender(tree([]))
 
-    expect(deleteEntry).toHaveBeenCalledWith('scorers', 'saved_judge', 'v1')
+    expect(deleteScorer).toHaveBeenCalledWith('saved_judge', 'judge-hash')
     await waitFor(() => expect(screen.getByRole('button', { name: 'New Scorer' })).toHaveFocus())
     jest.restoreAllMocks()
   })

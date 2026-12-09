@@ -217,20 +217,19 @@ default. Existing chats and runs keep their settings.
 Expand a target, scorer, technique, or converter name to inspect its identity
 JSON. Target identity inspection is independent of expanding composite target
 members; defaults, visibility, and the target's configuration columns remain
-available. Converter inputs and outputs stay visible in the table. Use the small
-red X to remove a converter from the live registry; confirmation is required.
+available. Converter inputs and outputs stay visible in the table.
 
-**Delete** on a saved target, converter, scorer, or technique deletes its saved
-file and removes it from the registry, so it doesn't come back after a restart.
-Saved entries are shared, so only an administrator can delete one, as for
-scenario presets. In local mode that needs `PYRIT_ALLOW_UNAUTHENTICATED_ADMIN=true`.
-An entry that another saved entry
-uses, or that a registered entry holds, isn't deleted until that one is deleted
-or changed, and an entry isn't deleted while a run, send, or request could be
-using it. If the file changed since the dialog read it, **Look again** shows the
-current one. A saved entry that couldn't be restored keeps PyRIT from becoming
-ready; an administrator can delete it from the list on the **Configuration**
-page, then select **Reinitialize PyRIT** or restart the backend.
+**Delete** on a target, converter, scorer, or technique opens one dialog for
+every origin, which says what deleting it does. A saved entry's file is deleted
+too, so it doesn't come back after a restart. An entry from configuration comes
+back when PyRIT is reinitialized or the backend restarts, and a temporary one
+doesn't come back. An entry that a saved entry uses, or that another registered
+entry holds, isn't deleted until that one is deleted or changed, and a saved
+entry isn't deleted while a run, send, or request could be using it. If the entry
+changed since the dialog read it, **Look again** shows the current one. A saved
+entry that couldn't be restored keeps PyRIT from becoming ready; an administrator
+can delete it from the list on the **Configuration** page, then select
+**Reinitialize PyRIT** or restart the backend.
 
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.

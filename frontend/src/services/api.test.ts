@@ -906,12 +906,12 @@ describe("api service", () => {
       expect(apiClient.post).toHaveBeenCalledWith("/converters", request);
     });
 
-    it("should delete an encoded converter registry name", async () => {
+    it("should delete an encoded converter registry name only while it has the identity it showed", async () => {
       (apiClient.delete as jest.Mock).mockResolvedValueOnce({ status: 204 });
 
-      await expect(convertersApi.deleteConverter("custom/name")).resolves.toBeUndefined();
+      await expect(convertersApi.deleteConverter("custom/name", "h1")).resolves.toBeUndefined();
 
-      expect(apiClient.delete).toHaveBeenCalledWith("/converters/custom%2Fname");
+      expect(apiClient.delete).toHaveBeenCalledWith("/converters/custom%2Fname", { params: { expected_hash: "h1" } });
     });
   });
 
