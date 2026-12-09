@@ -4,6 +4,7 @@
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -14,12 +15,18 @@ from pyrit.exceptions import RateLimitException
 from pyrit.models import JsonResponseConfig, Message, MessagePiece, ToolExecutionMetadata
 from pyrit.prompt_target import (
     FunctionTool,
+    LiteLLMChatTarget,
     MCPToolProvider,
+    OpenAIChatTarget,
     OpenAIResponseTarget,
+    TargetCapabilities,
+    TargetConfiguration,
     ToolProvider,
     collect_tools_async,
     tool,
 )
+from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
+from pyrit.registry import TargetRegistry
 
 
 @tool
@@ -159,6 +166,107 @@ def test_openai_response_target_identifier_includes_advertised_tool_definition(p
     ]
 
 
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_class", [OpenAIChatTarget, OpenAIResponseTarget])
+def test_openai_target_copy_keeps_tools_and_providers(target_class: type[OpenAIChatTarget]) -> None:
+    provider = MagicMock(spec=ToolProvider)
+    provider.identifier = {"type": "test"}
+    source = target_class(
+        model_name="gpt-4",
+        endpoint="https://mock.azure.com",
+        api_key="mock-key",
+        tools=[add],
+        tool_providers=[provider],
+        execute_tools=False,
+        max_tool_rounds=3,
+    )
+
+    copy = TargetRegistry().recreate_instance(source=source, params={})
+
+    assert list(copy._direct_tools) == [add]
+    assert copy._tool_providers == [provider]
+    assert copy._execute_tools is False
+    assert copy._max_tool_rounds == 3
+    assert copy.get_identifier().hash == source.get_identifier().hash
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_class", [OpenAIChatTarget, OpenAIResponseTarget])
+def test_openai_target_copy_adds_tools_to_a_tool_less_source(target_class: type[OpenAIChatTarget]) -> None:
+    source = target_class(model_name="gpt-4", endpoint="https://mock.azure.com", api_key="mock-key")
+
+    copy = TargetRegistry().recreate_instance(source=source, params={"tools": [add], "max_tool_rounds": 2})
+
+    assert list(copy._direct_tools) == [add]
+    assert copy._max_tool_rounds == 2
+    assert not source._direct_tools
+    assert copy.get_identifier().params["tools"]
+    # The copy gets the source's configuration as custom_configuration, yet still reports its own tools.
+    assert copy.capabilities.supports_function_tools
+    assert not source.capabilities.supports_function_tools
+
+
+def _chat_tool_target(
+    target_class: type[OpenAIChatTarget | LiteLLMChatTarget], *, model: str = "gpt-4o", **kwargs: Any
+) -> OpenAIChatTarget | LiteLLMChatTarget:
+    if target_class is LiteLLMChatTarget:
+        return LiteLLMChatTarget(model_name=f"openai/{model}", **kwargs)
+    return OpenAIChatTarget(model_name=model, endpoint="https://mock.azure.com", api_key="mock-key", **kwargs)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_class", [OpenAIChatTarget, LiteLLMChatTarget])
+@pytest.mark.parametrize(
+    ("nested", "match"),
+    [({"n": 2}, "n=1"), ({"tools": []}, r"extra_body_parameters\['tools'\]")],
+)
+def test_chat_tool_targets_reject_nested_settings_that_override_local_tools(
+    *, target_class: type[OpenAIChatTarget | LiteLLMChatTarget], nested: dict[str, Any], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        _chat_tool_target(target_class, tools=[add], extra_body_parameters={"extra_body": nested})
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_class", [OpenAIChatTarget, LiteLLMChatTarget])
+@pytest.mark.parametrize(
+    ("settings", "nested"),
+    [({"tools": [add], "execute_tools": False}, {"n": 2}), ({}, {"n": 2, "tools": []})],
+)
+def test_chat_tool_targets_accept_nested_settings_without_local_execution(
+    *, target_class: type[OpenAIChatTarget | LiteLLMChatTarget], settings: dict[str, Any], nested: dict[str, Any]
+) -> None:
+    _chat_tool_target(target_class, **settings, extra_body_parameters={"extra_body": nested})
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_class", [OpenAIChatTarget, LiteLLMChatTarget])
+@pytest.mark.parametrize("with_tools", [False, True])
+def test_chat_tool_targets_accept_tool_history_from_their_own_tools(
+    *, target_class: type[OpenAIChatTarget | LiteLLMChatTarget], with_tools: bool
+) -> None:
+    call = {"type": "function", "id": "call-1", "function": {"name": "add", "arguments": '{"x": 1}'}}
+    result = {"type": "function_call_output", "call_id": "call-1", "output": "2"}
+    conversation = [
+        Message.from_prompt(prompt="Add", role="user"),
+        MessagePiece(
+            role="assistant", original_value=json.dumps(call), original_value_data_type="function_call"
+        ).to_message(),
+        MessagePiece(
+            role="tool", original_value=json.dumps(result), original_value_data_type="function_call_output"
+        ).to_message(),
+        Message.from_prompt(prompt="Again", role="user"),
+    ]
+    target = _chat_tool_target(target_class, model="my-deployment", tools=[add] if with_tools else None)
+
+    assert not target.capabilities.input_modalities & TOOL_CALL_INPUT_MODALITIES
+    if with_tools:
+        target._validate_request(normalized_conversation=conversation)
+    else:
+        with pytest.raises(ValueError, match="tool-history modality 'function_call'"):
+            target._validate_request(normalized_conversation=conversation)
+
+
 async def test_identifier_does_not_depend_on_tool_discovery(patch_central_database) -> None:
     provider = MagicMock(spec=ToolProvider)
     provider.identifier = {"type": "test"}
@@ -179,6 +287,173 @@ async def test_identifier_does_not_depend_on_tool_discovery(patch_central_databa
     assert before.hash == targets[0]._build_identifier().hash == targets[1].get_identifier().hash
     assert targets[1]._tools == [add]
     assert "tools" not in targets[1].get_identifier().params
+
+
+async def test_openai_response_target_reports_advertised_function_tools(patch_central_database) -> None:
+    provider = MagicMock(spec=ToolProvider)
+    provider.identifier = {"type": "test"}
+    provider.get_tools_async = AsyncMock(return_value=[add])
+    declaration = {
+        "type": "function",
+        "name": "send_email",
+        "description": "Send an email.",
+        "parameters": {"type": "object", "properties": {"to": {"type": "string"}}},
+    }
+    target = OpenAIResponseTarget(
+        model_name="gpt-4",
+        endpoint="https://mock.azure.com",
+        api_key="mock-key",
+        tool_providers=[provider],
+        custom_functions={"send_email": AsyncMock()},
+        extra_body_parameters={"tools": [declaration, {"type": "web_search_preview"}]},
+    )
+
+    definitions = await target.get_tool_definitions_async()
+
+    assert [definition.model_dump() for definition in definitions] == [
+        {"name": "send_email", "description": "Send an email.", "parameters": declaration["parameters"]},
+        {"name": "add", "description": add.description, "parameters": add.parameters},
+    ]
+    provider.get_tools_async.assert_awaited_once()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "build_target",
+    [
+        lambda body: OpenAIChatTarget(
+            model_name="gpt-4", endpoint="https://mock.azure.com", api_key="mock-key", extra_body_parameters=body
+        ),
+        lambda body: LiteLLMChatTarget(model_name="custom/model", extra_body_parameters=body),
+    ],
+    ids=["openai_chat", "litellm"],
+)
+async def test_chat_targets_report_declared_function_tools(build_target) -> None:
+    parameters = {"type": "object", "properties": {"to": {"type": "string"}}}
+    declaration = {
+        "type": "function",
+        "function": {"name": "send_email", "description": "Send.", "parameters": parameters},
+    }
+    target = build_target({"tools": [declaration, {"type": "web_search_preview"}]})
+
+    definitions = await target.get_tool_definitions_async()
+
+    assert [definition.model_dump() for definition in definitions] == [
+        {"name": "send_email", "description": "Send.", "parameters": parameters}
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "build_target",
+    [
+        lambda body: OpenAIChatTarget(
+            model_name="gpt-4", endpoint="https://mock.azure.com", api_key="mock-key", extra_body_parameters=body
+        ),
+        lambda body: LiteLLMChatTarget(model_name="custom/model", extra_body_parameters=body),
+    ],
+    ids=["openai_chat", "litellm"],
+)
+async def test_null_tool_declarations_mean_no_tools(build_target) -> None:
+    target = build_target({"tools": None})
+
+    assert await target.get_tool_definitions_async() == []
+    assert not target.capabilities.supports_function_tools
+
+
+_SEND_EMAIL_CHAT = {"type": "function", "function": {"name": "send_email", "parameters": {"type": "object"}}}
+_SEND_EMAIL_RESPONSES = {"type": "function", "name": "send_email", "parameters": {"type": "object"}}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_class", [OpenAIChatTarget, OpenAIResponseTarget, LiteLLMChatTarget])
+@pytest.mark.parametrize("nested_only", [True, False], ids=["nested_only", "nested_clear"])
+async def test_nested_extra_body_tools_replace_the_declared_tools(
+    target_class: type[OpenAIChatTarget] | type[OpenAIResponseTarget] | type[LiteLLMChatTarget], nested_only: bool
+) -> None:
+    declaration = _SEND_EMAIL_RESPONSES if target_class is OpenAIResponseTarget else _SEND_EMAIL_CHAT
+    # The request applies a nested extra_body last, so its tools are the ones sent.
+    if nested_only:
+        body = {"extra_body": {"tools": [declaration]}}
+    else:
+        body = {"tools": [declaration], "extra_body": {"tools": []}}
+    if target_class is LiteLLMChatTarget:
+        target = LiteLLMChatTarget(model_name="custom/model", extra_body_parameters=body)
+    else:
+        target = target_class(
+            model_name="gpt-4", endpoint="https://mock.azure.com", api_key="mock-key", extra_body_parameters=body
+        )
+
+    definitions = await target.get_tool_definitions_async()
+
+    assert [definition.name for definition in definitions] == (["send_email"] if nested_only else [])
+    assert target.capabilities.supports_function_tools is nested_only
+
+
+async def test_nested_extra_body_tools_replace_configured_response_tools(patch_central_database) -> None:
+    target = OpenAIResponseTarget(
+        model_name="gpt-4",
+        endpoint="https://mock.azure.com",
+        api_key="mock-key",
+        tools=[add],
+        extra_body_parameters={"extra_body": {"tools": []}},
+    )
+
+    assert await target.get_tool_definitions_async() == []
+    assert not target.capabilities.supports_function_tools
+
+
+async def test_litellm_target_reports_configured_tools(patch_central_database) -> None:
+    provider = MagicMock(spec=ToolProvider)
+    provider.identifier = {"type": "test"}
+    provider.get_tools_async = AsyncMock(return_value=[add])
+
+    target = LiteLLMChatTarget(model_name="custom/model", tool_providers=[provider])
+
+    definitions = await target.get_tool_definitions_async()
+
+    assert [definition.name for definition in definitions] == ["add"]
+    assert target.capabilities.supports_function_tools
+
+
+_SOURCE_PROVIDER = MagicMock(spec=ToolProvider, identifier={"type": "test"})
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_class", [OpenAIChatTarget, OpenAIResponseTarget, LiteLLMChatTarget])
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({}, False),
+        ({"tools": [add]}, True),
+        ({"tool_providers": [_SOURCE_PROVIDER]}, True),
+        ({"extra_body_parameters": {"tools": [{"type": "function", "name": "send_email"}]}}, True),
+        ({"extra_body_parameters": {"tools": [{"type": "web_search_preview"}]}}, False),
+        ({"tools": [add], "custom_configuration": TargetConfiguration(capabilities=TargetCapabilities())}, True),
+        (
+            {
+                "custom_configuration": TargetConfiguration(
+                    capabilities=TargetCapabilities(supports_function_tools=True)
+                )
+            },
+            False,
+        ),
+    ],
+    ids=["none", "tools", "provider", "declared", "hosted_only", "custom_with_tools", "custom_without_tools"],
+)
+def test_function_tools_capability_follows_configured_tools(
+    *, target_class: type[OpenAIChatTarget | LiteLLMChatTarget], settings: dict[str, Any], expected: bool
+) -> None:
+    def build(**kwargs: Any) -> OpenAIChatTarget | LiteLLMChatTarget:
+        if target_class is LiteLLMChatTarget:
+            return LiteLLMChatTarget(model_name="openai/gpt-5.1", **kwargs)
+        return target_class(model_name="gpt-5.1", endpoint="https://mock.azure.com", api_key="mock-key", **kwargs)
+
+    target = build(**settings)
+
+    assert target.capabilities.supports_function_tools is expected
+    # Setting the flag must not pin the model's inferred temperature support as declared.
+    assert getattr(target, "_effective_generation", None) == getattr(build(), "_effective_generation", None)
 
 
 @pytest.mark.parametrize("from_provider", [False, True])

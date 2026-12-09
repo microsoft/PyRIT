@@ -14,7 +14,7 @@ canonical models.
 """
 
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from math import prod
 from typing import Annotated, Any, Literal, Self
 from uuid import UUID
@@ -133,7 +133,7 @@ class ScenarioLaunchConfiguration(_ScenarioLaunchOptions):
     target_name: _RequestName = Field(..., min_length=1, description="Registered objective target name")
 
 
-class ScenarioRunSizeEstimateStatus(str, Enum):
+class ScenarioRunSizeEstimateStatus(StrEnum):
     """Confidence level for a scenario run-size estimate."""
 
     Exact = "exact"
@@ -181,7 +181,7 @@ class _DatasetRequestModel(BaseModel):
         return bool(self.dataset_names) or self.max_dataset_size != "default" or bool(self.dataset_filters)
 
 
-class ScenarioRunSizeEstimateCondition(str, Enum):
+class ScenarioRunSizeEstimateCondition(StrEnum):
     """Reason an estimate remains conditional until launch."""
 
     TargetCapabilities = "target_capabilities"
@@ -206,7 +206,7 @@ class ScenarioRunSizeComponent(BaseModel):
     note: str | None = None
 
     @model_validator(mode="after")
-    def validate_factor_product(self) -> "ScenarioRunSizeComponent":
+    def validate_factor_product(self) -> Self:
         """
         Require known component totals to equal their ordered factor product.
 
@@ -351,7 +351,7 @@ class ScenarioRunSizeEstimate(BaseModel):
         return normalized
 
     @model_validator(mode="after")
-    def validate_estimate(self) -> "ScenarioRunSizeEstimate":
+    def validate_estimate(self) -> Self:
         """
         Ensure status, bounds, and additive components describe one estimate.
 
@@ -436,10 +436,22 @@ class ScenarioRunSizeEstimate(BaseModel):
 ScenarioDefaultRunSizeEstimate = ScenarioRunSizeEstimate
 
 
+class ScenarioModuleSummary(BaseModel):
+    """A built-in scenario package, such as ``garak``, that groups related scenarios."""
+
+    name: str = Field(..., description="Package name, which prefixes its scenario names (e.g., 'garak')")
+    display_name: str = Field(..., description="Human-readable package name (e.g., 'AI Red Team')")
+    description: str = Field("", description="One-line summary of the package's scenarios")
+
+
 class RegisteredScenario(BaseModel):
     """Summary of a registered scenario."""
 
     scenario_name: str = Field(..., description="Scenario name  (e.g., 'foundry.red_team_agent')")
+    module: str | None = Field(
+        None,
+        description="Built-in scenario package (e.g., 'foundry'); None for scenarios registered outside PyRIT",
+    )
     scenario_type: str = Field(..., description="Scenario type identifier (e.g., 'RedTeamAgentScenario')")
     scenario_version: int = Field(1, ge=1, description="Scenario definition version used for default metadata")
     supports_objective_scorer: bool = False
@@ -531,6 +543,9 @@ class RunScenarioRequest(_DatasetRequestModel, _ScenarioLaunchOptions):
 
     technique_override: TechniqueOverride | None = None
     objective_scorer: RegisteredComponentReference | None = None
+    prepare_in_background: bool = Field(
+        False, description="For a fresh run, save a preparing run first and load its datasets while it starts."
+    )
 
     scenario_name: _RequestName = Field(..., description="Scenario name (e.g., 'foundry.red_team_agent')")
     target_name: _RequestName | None = Field(
@@ -597,6 +612,7 @@ class ScenarioRunSummary(BaseModel):
     scenario_registry_name: str | None = Field(None, description="Requested scenario registry key when available")
     scenario_version: int = Field(0, ge=0, description="Version of the scenario")
     status: ScenarioRunState = Field(..., description="Current run status")
+    dataset_preparation_pending: bool = Field(False, description="The run has not yet finished preparing its datasets")
     created_at: datetime = Field(..., description="When the run was created")
     started_at: datetime | None = Field(None, description="When active scenario execution started")
     updated_at: datetime = Field(..., description="When the run status last changed")
@@ -658,6 +674,7 @@ class ScenarioRunListItem(BaseModel):
     scenario_registry_name: str | None = Field(None, description="Requested scenario registry key when available")
     scenario_version: int = Field(0, ge=0, description="Version of the scenario")
     status: ScenarioRunState = Field(..., description="Current run status")
+    dataset_preparation_pending: bool = Field(False, description="The run has not yet finished preparing its datasets")
     created_at: datetime = Field(..., description="When the run was created")
     started_at: datetime | None = Field(None, description="When active scenario execution started")
     updated_at: datetime = Field(..., description="When the run status last changed")
@@ -679,6 +696,13 @@ class ScenarioRunListItem(BaseModel):
     completed_at: datetime | None = Field(None, description="When the scenario finished")
     pyrit_version: str | None = Field(None, description="PyRIT version that created the run")
     target: "ScenarioTargetSummary | None" = Field(None, description="Safe objective-target identity")
+    scorer: "ScenarioScorerSummary | None" = Field(
+        None, description="Objective scorer the run recorded, or None for runs that recorded none"
+    )
+    scorer_error: str | None = Field(
+        None,
+        description="Why the recorded objective scorer could not be read, or None when it was read or never recorded",
+    )
     datasets_used: list[str] = Field(default_factory=list, description="Resolved datasets selected for the run")
     scenario_parameters: dict[str, Any] = Field(
         default_factory=dict,
@@ -704,6 +728,14 @@ class ScenarioTargetSummary(BaseModel):
     endpoint: str | None = Field(None, description="Configured endpoint, when present")
     model_name: str | None = Field(None, description="Configured model or deployment name")
     identifier_hash: str | None = Field(None, description="Canonical target identifier hash")
+
+
+class ScenarioScorerSummary(BaseModel):
+    """Secret-free objective-scorer identity suitable for scenario history."""
+
+    scorer_type: str = Field(..., description="Scorer implementation type")
+    display_type: str = Field(..., description="Scorer type including any wrapped sub-scorer types")
+    identifier_hash: str = Field(..., description="Canonical scorer identifier hash, matching registered scorers")
 
 
 ScenarioRunSummary.model_rebuild()

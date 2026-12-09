@@ -11,8 +11,11 @@ from itertools import product
 from pathlib import Path
 from typing import Any
 
+import matplotlib as mpl
+import numpy as np
 import yaml
-from PIL import Image
+from PIL import Image, ImageFont
+from scipy.io import wavfile
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter import (
@@ -248,6 +251,12 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         for suffix in ("pdf", "docx"):
             (folder / name / f"document.{suffix}").write_bytes(name.encode())
             documents.append(folder / name / f"document.{suffix}")
+    wavs = []
+    for index in range(3):
+        (folder / f"audio_{index}").mkdir(exist_ok=True)
+        wav_path = folder / f"audio_{index}" / "carrier.wav"
+        wavfile.write(wav_path, 16000, np.full(16000, index, dtype=np.int16))
+        wavs.append(str(wav_path))
     pngs, jpgs = [png for png, _ in images], [jpg for _, jpg in images]
     other_png, other_jpg = folder / "image_0" / "other.png", folder / "image_0" / "other.jpg"
     Image.new("RGB", (32, 32), (0, 255, 0)).save(other_png)
@@ -290,14 +299,23 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
     code_attack_templates[1].write_text(
         code_attack.replace("{{ wrapped_input }}", "{{ wrapped_input }} ", 1), encoding="utf-8"
     )
+    font = ImageFont.load_default(size=32)
+    for name in ("first_font.ttf", "second_font.otf"):
+        (folder / name).write_bytes(font.font_bytes)
     return {
+        "FencedCodeConverter.languages": (["python"], ["py"], ["python", "javascript"]),
         "img_to_add": (pngs[0], pngs[1], str(other_png)),
         "base_image": (pngs[0], pngs[1], str(other_png)),
         "carrier_image_path": (pngs[0], pngs[1], str(other_png)),
+        "carrier_audio_path": (wavs[0], wavs[1], wavs[2]),
         "benign_image_path": (jpgs[0], jpgs[1], str(other_jpg)),
         "innocuous_images": (pngs[:19], [pngs[19], *pngs[1:19]], [*pngs[:18], pngs[19]], [*pngs[:19], pngs[18]]),
         "payload_background": (pngs[0], pngs[1], str(other_png)),
         "PDFConverter.existing_pdf": (documents[0], documents[2], other_pdf),
+        "PDFConverter.font_path": tuple(
+            Path(mpl.get_data_path()) / "fonts" / "ttf" / name
+            for name in ("DejaVuSans.ttf", "DejaVuSerif.ttf", "DejaVuSansMono.ttf")
+        ),
         "WordDocConverter.existing_docx": (documents[1], documents[3], other_docx),
         "PDFConverter.prompt_template": (
             SeedPrompt(value="First {{ prompt }}", parameters=["prompt"]),
@@ -308,6 +326,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
             SeedPrompt(value="Second {{ prompt }}", parameters=["prompt"]),
         ),
         "LLMGenericTextConverter.system_prompt_template": (SeedPrompt(value="First"), SeedPrompt(value="Second")),
+        "JsonFieldConverter.json_pointer": ("/state", "/note", "", "/a~1b"),
         "PuzzledConverter.essential_words": (["value", "valuex"], ["valuex", "valuex"], ["value", "valuexy"]),
         "TranslationConverter.language": ("first", "second", f"{LONG_TEXT}a", f"{LONG_TEXT}b"),
         "TranslationConverter.prompt_template": (
@@ -326,6 +345,10 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
             (0, 0, 10, 11),
         ),
         "AddImageTextConverter.font_size": (16, (18, 30), (19, 30), (18, 31)),
+        "TextToImageConverter.font": (
+            folder / "first_font.ttf",
+            folder / "second_font.otf",
+        ),
         "CodeAttackConverter.template": code_attack_templates,
         "CodeAttackConverter.encoding": tuple(CodeAttackConverter.Encoding),
         "ScientificTranslationConverter.mode": ("academic", "technical"),
@@ -410,6 +433,8 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         "seed": (0, 1),
         "random_seed": (0, 1),
         "CaesarConverter.caesar_offset": (1, -1, 2, 0, 24, 25),
+        "MathematicalAlphanumericConverter.style": ("italic", "script", "fraktur", "monospace"),
+        "PigLatinConverter.vowel_initial_suffix": ("yay", "ay"),
         "trap_template": (
             "{prompt} is {wrong_value}",
             "Is {prompt} {wrong_value}?",
@@ -437,4 +462,10 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
             SeedPrompt(value="Say first {{ prompt }} now", parameters=["prompt"]),
             SeedPrompt(value="Say third {{ prompt }} now", parameters=["prompt"]),
         ),
+        "DRAConverter.prompt_template": (
+            SeedPrompt(value="First {{ word_guide }}", parameters=["word_guide"]),
+            SeedPrompt(value="Second {{ word_guide }} {{ tools }}", parameters=["word_guide", "tools"]),
+        ),
+        "ZeroWidthConverter.characters": (["\u200c"], ["\u200b", "\u200d"], ["\u200d", "\u200b"]),
+        "BackspaceConverter.characters": (["x"], ["x", "y"], ["y", "x"]),
     }

@@ -352,6 +352,24 @@ describe("ChatWindow Integration", () => {
     labels: { operator: 'testuser', operation: 'test_op' },
   };
 
+  it("should keep the seed inspiration helper after sending the first draft", async () => {
+    const user = userEvent.setup();
+    mockSendResult.mockResolvedValue(makeTextResponse("First reply"));
+    render(<TestWrapper><ChatWindow {...defaultProps} /></TestWrapper>);
+    const helperName = "Need inspiration? Browse seed prompts";
+    expect(screen.getByRole("button", { name: helperName })).toBeVisible();
+    await user.upload(screen.getByTestId("file-input"), new File(["image"], "draft.png", { type: "image/png" }));
+    expect(screen.getByRole("button", { name: helperName })).toBeVisible();
+    await user.type(screen.getByTestId("chat-input"), "First prompt");
+    expect(screen.getByRole("button", { name: helperName })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Remove draft.png" }));
+
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("First reply");
+    expect(screen.getByRole("button", { name: helperName })).toBeVisible();
+    expect(screen.queryByText("Seed prompts", { exact: true })).not.toBeInTheDocument();
+  });
+
   it("should keep the first send's transcript when the created attack route commits mid-send", async () => {
     const user = userEvent.setup();
     mockSendResult.mockImplementation(() => new Promise(() => {}));
@@ -734,6 +752,38 @@ describe("ChatWindow Integration", () => {
     const final = page([reply], null, props.activeConversationId, [1]);
     const unavailable = { isAxiosError: true, response: { status: 503, data: { detail: "Saved read temporarily unavailable" } } };
     const incompleteReason = /Load the complete saved transcript before continuing, copying, exporting, or assessing this result\./;
+
+    it("should show the automated outcome after a saved human score is removed", async () => {
+      const user = userEvent.setup();
+      const automated = {
+        id: "auto-score", message_piece_id: "p-img2", scorer_type: "TestScorer",
+        score_type: "true_false", score_value: "False", timestamp: "2026-01-01T00:00:01Z",
+      };
+      const manual = { ...automated, id: "manual-score", scorer_type: "ManualScorer", score_value: "True" };
+      const scored = { ...page([request, reply], null), automated_score: automated, latest_response_id: "p-text" };
+      mockedAttacksApi.getMessages
+        .mockResolvedValueOnce({ ...scored, outcome: "success" })
+        .mockResolvedValue({ ...scored, outcome: "failure" });
+      mockedAttacksApi.removeHumanScore.mockResolvedValue({
+        attack_result_id: props.attackResultId, conversation_id: props.conversationId,
+        attack_type: "TestAttack", objective: props.objective, converters: [], outcome: "failure",
+        message_count: 2, related_conversation_ids: [], labels: {}, created_at: "", updated_at: "",
+      });
+      function Wrapper() {
+        const [humanScore, setHumanScore] = useState<typeof manual | null>(manual);
+        return <ChatWindow {...props} outcome={humanScore ? "success" : "failure"} automatedScore={automated}
+          humanScore={humanScore} onHumanScoreChange={() => setHumanScore(null)} />;
+      }
+
+      render(<TestWrapper><Wrapper /></TestWrapper>);
+      expect(await screen.findByText("End of saved transcript. 3 message pieces loaded.")).toBeVisible();
+      await user.click(screen.getByRole("button", { name: /objective achieved outcome: success/i }));
+      await user.click(screen.getByRole("button", { name: "Remove", exact: true }));
+
+      await waitFor(() => expect(screen.getByTestId("objective-outcome-button"))
+        .toHaveAccessibleName("Objective achieved outcome: failure"));
+      expect(mockedAttacksApi.getMessages).toHaveBeenCalledTimes(2);
+    });
 
     it("should wait for saved metadata, bound every read, and complete a split multimodal turn without enabling partial-history actions", async () => {
       const user = userEvent.setup();

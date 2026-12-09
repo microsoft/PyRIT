@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useLayoutEffect, useRef, useMemo, useTransition } from 'react'
+import { lazy, startTransition, Suspense, useState, useCallback, useEffect, useLayoutEffect, useRef, useMemo, useTransition } from 'react'
 import { Routes, Route, Navigate, useNavigate, useLocation, useParams, useSearchParams, matchPath } from 'react-router'
 import { useMsal } from '@azure/msal-react'
 import { Button, MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
@@ -8,47 +8,24 @@ import { UserPreferencesProvider, useUserPreferences } from './hooks/useUserPref
 import { RuntimeBanner, RuntimeProvider, useRuntime } from '@/hooks/useRuntime'
 import MainLayout from './components/Layout/MainLayout'
 import PageNotFound from './components/Layout/PageNotFound'
-import ChatWindow from './components/Chat/ChatWindow'
 import AttackNotFound from './components/Chat/AttackNotFound'
 import Home from './components/Home/Home'
-import TargetConfig from './components/Config/TargetConfig'
-import ConverterRegistry from './components/Registry/ConverterRegistry'
-import TechniqueRegistry from './components/Registry/TechniqueRegistry'
-import RegistryLayout from './components/Registry/RegistryLayout'
-import ScorerRegistry from './components/Registry/ScorerRegistry'
-import ScenarioPresetRegistry from './components/Registry/ScenarioPresetRegistry'
 import { useScorerRegistry } from './hooks/useScorerRegistry'
 import type { RegisteredComponentReference, ManualContinuation } from './types'
-import Configuration from './components/Configuration/Configuration'
-import AttackHistory from './components/History/AttackHistory'
-import AnalyticsPage from './components/Analytics/AnalyticsPage'
 import FeatureNavigation from './components/Layout/FeatureNavigation'
-import OperationDetailPage from './components/Operations/OperationDetailPage'
-import OperationsPage from './components/Operations/OperationsPage'
-import ScenarioHistory from './components/History/ScenarioHistory'
-import ScenarioCatalog from './components/Scenarios/ScenarioCatalog'
-import ScenarioDetail from './components/Scenarios/ScenarioDetail'
-import ScenarioRunPage from './components/Scenarios/ScenarioRunPage'
-import ScanConversationRedirect from './components/Scenarios/ScanConversationRedirect'
-import ScenarioQueuePage from './components/Scenarios/ScenarioQueuePage'
-import ScenarioPresetEditor from './components/ScenarioPresets/ScenarioPresetEditor'
-import { presetEditorRoutePath } from './components/ScenarioPresets/presetRoutes'
-import ScenarioSuiteEditor from './components/ScenarioSuites/ScenarioSuiteEditor'
-import ScenarioSuiteExecutionPage from './components/ScenarioSuites/ScenarioSuiteExecutionPage'
-import DatasetCatalog from './components/Datasets/DatasetCatalog'
-import DatasetSelection from './components/Datasets/DatasetSelection'
-import NewPromptGenerationPage from './components/PromptGeneration/NewPromptGenerationPage'
-import PromptGenerationPage from './components/PromptGeneration/PromptGenerationPage'
-import PromptGenerationsPage from './components/PromptGeneration/PromptGenerationsPage'
+import { NEW_PRESET_ROUTE, PRESETS_ROUTE, presetEditorRoutePath } from './components/ScenarioPresets/presetRoutes'
+import { SCANNER_PRESETS_ROUTE } from './components/ScenarioSuites/suiteRoutes'
 import {
   NEW_PROMPT_GENERATION_PATH,
   PROMPT_GENERATION_ROUTE,
   PROMPT_GENERATIONS_PATH,
 } from './components/PromptGeneration/promptGenerationRoutes'
-import FeedbackDialog from './components/Feedback/FeedbackDialog'
 import type { HistoryFilters } from './components/History/historyFilters'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { ScreenLoading, ScreenLoadingProvider } from './components/ScreenLoading'
+import { useScreenLoadingTracker } from './hooks/useScreenLoadingTracker'
+import FeedbackDialogLoading from './components/Feedback/FeedbackDialogLoading'
 import { useAttackTargetResolution } from './hooks/useAttackTargetResolution'
 import { useAuthConfig } from './auth/AuthConfigContext'
 import { useTargetPreferences } from './hooks/useTargetPreferences'
@@ -86,10 +63,14 @@ import { generateClientId } from './utils/clientId'
 import { resolveChatScorerReference } from '@/utils/scorerPresentation'
 import { getOperationWarning } from '@/utils/operationWarnings'
 import { useTour } from './hooks/useTour'
+import { PREFETCH_ORDER, screenLoaders } from './screenLoaders'
+import { scheduleIdlePrefetch } from './utils/idlePrefetch'
 import { ChatDraftProvider, useChatDraftHandoff } from './hooks/useChatDraftHandoff'
 import {
   attackConversationRoutePath,
   attackRoutePath,
+  catalogPathFromNavigationState,
+  chatOriginFromNavigationState,
   DATASET_DETAIL_PATH,
   DATASETS_PATH,
   isChatPath,
@@ -99,6 +80,36 @@ import {
   findingEvidenceOrigin,
   scenarioRunRoutePath,
 } from './utils/routeParams'
+
+// Screens load on first visit, so the startup bundle carries only the layout and Home. After
+// startup, a few likely next screens are fetched in the background with the same loaders.
+const ChatWindow = lazy(screenLoaders.chatWindow)
+const TargetConfig = lazy(screenLoaders.targetConfig)
+const ConverterRegistry = lazy(screenLoaders.converterRegistry)
+const TechniqueRegistry = lazy(screenLoaders.techniqueRegistry)
+const RegistryLayout = lazy(screenLoaders.registryLayout)
+const ScorerRegistry = lazy(screenLoaders.scorerRegistry)
+const ScenarioPresetRegistry = lazy(screenLoaders.scenarioPresetRegistry)
+const Configuration = lazy(screenLoaders.configuration)
+const AttackHistory = lazy(screenLoaders.attackHistory)
+const AnalyticsPage = lazy(screenLoaders.analyticsPage)
+const OperationDetailPage = lazy(screenLoaders.operationDetailPage)
+const OperationsPage = lazy(screenLoaders.operationsPage)
+const ScenarioHistory = lazy(screenLoaders.scenarioHistory)
+const ScenarioCatalog = lazy(screenLoaders.scenarioCatalog)
+const ScenarioDetail = lazy(screenLoaders.scenarioDetail)
+const ScenarioRunPage = lazy(screenLoaders.scenarioRunPage)
+const ScanConversationRedirect = lazy(screenLoaders.scanConversationRedirect)
+const ScenarioQueuePage = lazy(screenLoaders.scenarioQueuePage)
+const ScenarioPresetEditor = lazy(screenLoaders.scenarioPresetEditor)
+const ScannerPresetsPage = lazy(screenLoaders.scannerPresetsPage)
+const ScenarioSuiteExecutionPage = lazy(screenLoaders.scenarioSuiteExecutionPage)
+const DatasetCatalog = lazy(screenLoaders.datasetCatalog)
+const DatasetSelection = lazy(screenLoaders.datasetSelection)
+const PromptGenerationsPage = lazy(screenLoaders.promptGenerationsPage)
+const NewPromptGenerationPage = lazy(screenLoaders.newPromptGenerationPage)
+const PromptGenerationPage = lazy(screenLoaders.promptGenerationPage)
+const FeedbackDialog = lazy(screenLoaders.feedbackDialog)
 
 const AUTO_DISMISS_MS = 5_000
 const HISTORY_ATTACKS_PATH = '/attack/history'
@@ -132,10 +143,7 @@ function viewFromPath(pathname: string): ViewName {
   if (pathname.startsWith(`${VIEW_PATHS.operations}/`)) {
     return 'operations'
   }
-  if (
-    pathname === '/scanner/launch'
-    || pathname.startsWith('/scanner/')
-  ) {
+  if (pathname === '/scanner' || pathname.startsWith('/scanner/')) {
     return 'scenarios'
   }
   if (
@@ -150,6 +158,25 @@ function viewFromPath(pathname: string): ViewName {
   return match ? match[0] : 'home'
 }
 
+// Screens with ids in the URL. Matching on the pattern keeps the ids out of the screen key, so
+// moving between attacks, conversations or runs doesn't remount the screen. Add every new route
+// with an id in its path here; otherwise each id gets its own key and remounts the screen.
+const SCREEN_PATHS = [
+  '/attack/chat/*',
+  '/registry/*',
+  '/scanner/launch/:scenarioName',
+  '/scanner/history/suites/executions/:executionId',
+  '/scanner/history/:scenarioResultId/*',
+  '/operations/:operationId',
+  // Listed before the `:generationId` pattern, which would otherwise also match `new`.
+  NEW_PROMPT_GENERATION_PATH,
+  PROMPT_GENERATION_ROUTE,
+]
+
+function screenKey(pathname: string): string {
+  return SCREEN_PATHS.find((path) => matchPath(path, pathname)) ?? pathname
+}
+
 function LegacyPresetEditorRedirect() {
   const { presetName } = useParams<{ presetName: string }>()
   return <Navigate replace to={presetEditorRoutePath(routerPathParamValue(presetName))} />
@@ -162,7 +189,7 @@ function LegacyAttackRedirect() {
     ? attackRoutePath(routerPathParamValue(attackId))
     : attackConversationRoutePath(routerPathParamValue(attackId), routerPathParamValue(conversationId))
 
-  return <Navigate replace to={`${path}${location.search}${location.hash}`} state={location.state} />
+  return <Navigate replace to={`${path}${location.search}${location.hash}`} state={location.state as unknown} />
 }
 
 /** Status of the in-flight attack load for an /attack/chat/:id route. */
@@ -194,7 +221,7 @@ interface LoadedAttack {
   /** The scan run that produced this attack. */
   scenarioResultId?: string | null
   /** Verified SDK provenance for interrupted evidence that has no saved attack result. */
-  recordedConversations?: ScenarioActiveConversation[]
+  recordedConversations?: ScenarioActiveConversation[] | undefined
   manualContinuation?: ManualContinuation | null
   lastResponseMessagePieceId: string | null
   status: AttackLoadStatus
@@ -234,6 +261,20 @@ interface ServerDefaults {
   /** A configured Operation name to propose; it is never resolved to a saved Operation automatically. */
   operation: string | null
   error: string | null
+}
+
+/**
+ * Renders nothing. As a sibling of the routes inside their Suspense boundary, its effect runs only
+ * when the boundary commits its content rather than its loading spinner. A nested boundary, such
+ * as a Registry tab, can still show its own spinner, and a redirect route commits before the
+ * screen it leads to, so callers also check for loading spinners.
+ */
+function ScreenCommitted({ onCommit }: { onCommit: () => void }) {
+  useEffect(() => {
+    // A transition, so a redirect issued in this commit renders together with this update.
+    startTransition(onCommit)
+  }, [onCommit])
+  return null
 }
 
 function ConnectionBannerContainer() {
@@ -318,6 +359,23 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   const routeConversationId = conversationMatch?.params.conversationId ?? null
   const currentView: ViewName = routeAttackId !== null ? 'chat' : viewFromPath(location.pathname)
   const [canManageConfiguration, setCanManageConfiguration] = useState(false)
+
+  // Warm up likely next screens once the runtime is ready and the first screen has rendered.
+  // On a cold deep link the first screen is itself a lazy chunk, so wait until it has committed
+  // and no loading spinner is showing, including a Registry tab's; otherwise prefetch competes
+  // with its download. Loading spinners are only tracked until then.
+  // Only code is fetched; screens are not mounted and their data is not requested.
+  const [screenCommitted, setScreenCommitted] = useState(false)
+  const markScreenCommitted = useCallback(() => setScreenCommitted(true), [])
+  const { loadingCount: screensLoading, isLoading: isScreenLoading, track: trackScreenLoading } = useScreenLoadingTracker()
+  const [initialScreenShown, setInitialScreenShown] = useState(false)
+  useEffect(() => {
+    if (screenCommitted && screensLoading === 0 && !isScreenLoading()) setInitialScreenShown(true)
+  }, [screenCommitted, screensLoading, isScreenLoading])
+  useEffect(() => {
+    if (!ready || !initialScreenShown) return
+    return scheduleIdlePrefetch(PREFETCH_ORDER.map((name) => screenLoaders[name]))
+  }, [ready, initialScreenShown])
   const [chatToolbarContainer, setChatToolbarContainer] = useState<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -388,15 +446,15 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
     const changedKeys = Object.keys({ ...globalLabels, ...labels })
       .filter((key: string) => !(operatorAlias && key === 'operator') && labels[key] !== globalLabels[key])
     updatePreferences((current: UserPreferences) => {
-      const overrides = { ...current.labels }
+      const overrides = new Map(Object.entries(current.labels))
       for (const key of changedKeys) {
         if (labels[key] === defaultLabels[key]) {
-          delete overrides[key]
+          overrides.delete(key)
         } else {
-          overrides[key] = labels[key] ?? null
+          overrides.set(key, labels[key] ?? null)
         }
       }
-      return { ...current, labels: overrides }
+      return { ...current, labels: Object.fromEntries(overrides) }
     })
   }, [defaultLabels, globalLabels, operatorAlias, rerun.active, updateRerunAttribution, updatePreferences])
 
@@ -585,7 +643,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
           status: 'success',
         })
       })
-      .catch(err => {
+      .catch((err: unknown) => {
         if (cancelled) return
         // A genuine 404 means the id is wrong/deleted; any other failure
         // (network, timeout, 5xx) is transient and must not be reported as
@@ -690,26 +748,31 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
         routeConversationId === readyAttack.mainConversationId ||
         readyAttack.knownConversationIds.includes(routeConversationId)
       if (!isKnown && !findingEvidenceId) {
-        navigate(attackRoutePath(readyAttack.id, scenarioResultId), { replace: true, state: location.state })
+        void navigate(attackRoutePath(readyAttack.id, scenarioResultId), { replace: true, state: location.state as unknown })
       }
     }
   }, [readyAttack, routeConversationId, routeAttackKey, navigate, scenarioResultId, findingEvidenceId, location.state])
 
   const handleNavigate = useCallback((view: ViewName) => {
     if (view === 'analytics') {
-      navigate(VIEW_PATHS.analytics + lastAnalyticsLocation.current)
+      void navigate(VIEW_PATHS.analytics + lastAnalyticsLocation.current)
       return
     }
     if (view === 'datasets') {
-      if (isChatPath(location.pathname)) {
+      if (matchPath(DATASET_DETAIL_PATH, location.pathname)) {
+        const chatOrigin = chatOriginFromNavigationState(location.state)
+        void navigate(catalogPathFromNavigationState(location.state), {
+          state: chatOrigin ? { chatOrigin } : null,
+        })
+      } else if (isChatPath(location.pathname)) {
         const previousState = lastDatasetsLocation.current.state
         const inheritedState = previousState !== null && typeof previousState === 'object' ? previousState : {}
-        navigate(lastDatasetsLocation.current.path || VIEW_PATHS.datasets, {
+        void navigate(lastDatasetsLocation.current.path || VIEW_PATHS.datasets, {
           state: {
             ...inheritedState,
             chatOrigin: {
               path: location.pathname + location.search + location.hash,
-              state: location.state,
+              state: location.state as unknown,
               attackId: routeAttackId,
               conversationId: activeConversationId,
             },
@@ -717,12 +780,12 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
         })
       } else if (lastDatasetsLocation.current.path) {
         const state = lastDatasetsLocation.current.state
-        navigate(lastDatasetsLocation.current.path, {
+        void navigate(lastDatasetsLocation.current.path, {
           state: isDatasetsPath(location.pathname) ? state
             : state !== null && typeof state === 'object' ? { ...state, chatOrigin: undefined } : state,
         })
       } else {
-        navigate(VIEW_PATHS.datasets)
+        void navigate(VIEW_PATHS.datasets)
       }
       return
     }
@@ -730,23 +793,23 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       if (matchPath(VIEW_PATHS.chat, location.pathname) || routeAttackId !== null) return
       const targetDraft = draftHandoff.getPreservedDraft()
       if (targetDraft?.originatingPath) {
-        navigate(targetDraft.originatingPath, { state: targetDraft.originatingState })
+        void navigate(targetDraft.originatingPath, { state: targetDraft.originatingState })
         return
       }
       if (lastChatLocation.current.path) {
-        navigate(lastChatLocation.current.path, { state: lastChatLocation.current.state })
+        void navigate(lastChatLocation.current.path, { state: lastChatLocation.current.state })
         return
       }
-      navigate(VIEW_PATHS.chat)
+      void navigate(VIEW_PATHS.chat)
       return
     }
-    navigate(VIEW_PATHS[view])
+    void navigate(VIEW_PATHS[view])
   }, [navigate, draftHandoff, location.pathname, location.search, location.hash, location.state, routeAttackId, activeConversationId])
 
   const handleNewAttack = useCallback(() => {
     const id = generateClientId()
     pendingNewAttack.current = { id, fromKey: location.key }
-    navigate(VIEW_PATHS.chat, { state: { newAttackRequestId: id } })
+    void navigate(VIEW_PATHS.chat, { state: { newAttackRequestId: id } })
   }, [location.key, navigate])
 
   useLayoutEffect(() => {
@@ -782,7 +845,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
           endpoint: targetEndpoint(createdTarget),
           model_name: targetModelName(createdTarget),
           identifier_hash: targetIdentifierHash(createdTarget),
-          binding: createdTarget.binding,
+          ...(createdTarget.binding !== undefined ? { binding: createdTarget.binding } : {}),
         }
       : null
     skipNextLoadForAttackId.current = arId
@@ -799,7 +862,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       operator: null,
       target,
       targetUnbound: createdTarget === null,
-      createdTarget: createdTarget ?? undefined,
+      ...(createdTarget ? { createdTarget } : {}),
       knownConversationIds: [convId],
       relatedConversationCount: 0,
       objective: objective ?? '',
@@ -813,7 +876,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
     // push when branching from an existing attack so Back returns to the source.
     // Keep sends blocked until the new route exposes the created attack's identity.
     startCreatedAttackTransition(() => {
-      navigate(attackConversationRoutePath(arId, convId), { replace: routeAttackId === null })
+      void navigate(attackConversationRoutePath(arId, convId), { replace: routeAttackId === null })
     })
   }, [activeTarget, generation, routeAttackId, navigate, startCreatedAttackTransition])
 
@@ -857,15 +920,15 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
         ? { ...current, knownConversationIds: [...current.knownConversationIds, convId] }
         : current
     ))
-    navigate(attackConversationRoutePath(routeAttackId, convId, scenarioResultId), { state: location.state })
+    void navigate(attackConversationRoutePath(routeAttackId, convId, scenarioResultId), { state: location.state as unknown })
   }, [routeAttackId, navigate, scenarioResultId, location.state])
 
   const handleOpenAttack = useCallback((openAttackResultId: string) => {
-    navigate(attackRoutePath(openAttackResultId))
+    void navigate(attackRoutePath(openAttackResultId))
   }, [navigate])
 
   const handleOpenScenarioRun = useCallback((scenarioResultId: string) => {
-    navigate(scenarioRunRoutePath(scenarioResultId), {
+    void navigate(scenarioRunRoutePath(scenarioResultId), {
       state: {
         fromScenarioHistory: true,
         scenarioHistorySearch: location.search,
@@ -900,9 +963,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       variant={isAttackError ? 'error' : isEvidenceConversationMissing ? 'evidence-missing' : 'not-found'}
       findingEvidenceId={findingEvidenceId}
       onStartNew={handleNewAttack}
-      onBackToHistory={() => navigate(HISTORY_ATTACKS_PATH + lastHistorySearch.current)}
+      onBackToHistory={() => { void navigate(HISTORY_ATTACKS_PATH + lastHistorySearch.current) }}
       onViewAttack={isEvidenceConversationMissing && routeAttackId ? () => {
-        navigate(attackRoutePath(routeAttackId, scenarioResultId), { state: location.state })
+        void navigate(attackRoutePath(routeAttackId, scenarioResultId), { state: location.state as unknown })
       } : undefined}
     />
   ) : (
@@ -966,8 +1029,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       scenarioResultId={readyAttack ? scenarioResultId : null}
       onReturnToScan={() => {
         if (scenarioResultId) {
-          navigate(scenarioRunRoutePath(scenarioResultId), {
-            state: location.state ?? {
+          void navigate(scenarioRunRoutePath(scenarioResultId), {
+            state: (location.state as unknown) ?? {
               fromScenarioHistory: true, scenarioHistorySearch: lastScenarioHistorySearch.current,
             },
           })
@@ -1012,11 +1075,14 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
               <FeatureNavigation
                 feature={currentView === 'chat' ? 'attacks' : 'scanner'}
                 selectedTab={location.pathname === HISTORY_ATTACKS_PATH || location.pathname.startsWith(HISTORY_SCANNER_PATH)
-                  ? 'history' : currentView === 'chat' ? 'chat' : 'launch'}
-                onTabChange={(tab: 'chat' | 'launch' | 'history') => {
+                  ? 'history'
+                  : currentView === 'chat' ? 'chat'
+                  : location.pathname === SCANNER_PRESETS_ROUTE ? 'presets' : 'launch'}
+                onTabChange={(tab) => {
                   if (tab === 'chat') handleNavigate('chat')
                   else if (tab === 'launch') handleNavigate('scenarios')
-                  else navigate(currentView === 'chat'
+                  else if (tab === 'presets') void navigate(SCANNER_PRESETS_ROUTE)
+                  else void navigate(currentView === 'chat'
                     ? HISTORY_ATTACKS_PATH + lastHistorySearch.current
                     : HISTORY_SCANNER_PATH + lastScenarioHistorySearch.current)
                 }}
@@ -1055,6 +1121,13 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                 </MessageBarBody>
               </MessageBar>
             )}
+            {/* Keyed by screen so a switch to a screen that is still loading shows the spinner
+                right away. Otherwise React keeps the old screen until the chunk arrives, and
+                currentView lags behind the URL (the tour reads it to decide where to go).
+                The boundary keeps a failed screen inside the shell, so navigation still works. */}
+            <ScreenLoadingProvider track={initialScreenShown ? null : trackScreenLoading}>
+            <ErrorBoundary variant="section" resetKeys={[screenKey(location.pathname)]}>
+            <Suspense key={screenKey(location.pathname)} fallback={<ScreenLoading />}>
             <Routes>
               <Route
                 path="/"
@@ -1065,8 +1138,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                     onNavigate={handleNavigate}
                     onNewAttack={handleNewAttack}
                     onOpenAttack={handleOpenAttack}
-                    onOpenAttackHistory={() => navigate(HISTORY_ATTACKS_PATH + lastHistorySearch.current)}
-                    onOpenScannerHistory={() => navigate(HISTORY_SCANNER_PATH + lastScenarioHistorySearch.current)}
+                    onOpenAttackHistory={() => { void navigate(HISTORY_ATTACKS_PATH + lastHistorySearch.current) }}
+                    onOpenScannerHistory={() => { void navigate(HISTORY_SCANNER_PATH + lastScenarioHistorySearch.current) }}
                   />
                 }
               />
@@ -1104,24 +1177,33 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                 <Route path="scorers" element={<ScorerRegistry scorers={scorerRegistry.scorers}
                   loading={scorerRegistry.loading} error={scorerRegistry.error} onRefresh={scorerRegistry.refresh} />} />
                 <Route path="techniques" element={<TechniqueRegistry />} />
-                <Route path="scenario-presets" element={<ScenarioPresetRegistry />} />
-                <Route path="scenario-presets/new" element={<ScenarioPresetEditor mode="create" />} />
-                <Route path="scenario-presets/:presetName/edit" element={<ScenarioPresetEditor mode="edit" />} />
-                <Route path="scenario-suites" element={<Navigate to="/registry/scenario-presets" replace />} />
-                <Route path="scenario-suites/new" element={<ScenarioSuiteEditor mode="create" />} />
-                <Route path="scenario-suites/:suiteName/edit" element={<ScenarioSuiteEditor mode="edit" />} />
+                {/* One route for the page and its New preset dialog, so closing the dialog keeps page state. */}
+                <Route path="scenario-presets/new?" element={<ScenarioPresetRegistry />} />
+                <Route path="scenario-presets/:presetName/edit" element={<ScenarioPresetEditor
+                  scorers={scorerRegistry.scorers} scorersLoading={scorerRegistry.loading} scorersError={scorerRegistry.error} />} />
+                {/* Presets used to have their own suite editor; old links land on the Scenario presets page. */}
+                <Route path="scenario-suites/*" element={<Navigate to={PRESETS_ROUTE} replace />} />
               </Route>
               <Route path="/targets" element={<Navigate to="/registry/targets" replace />} />
               <Route
-                path="/scanner/launch"
+                path="/scanner"
+                element={<Navigate to={VIEW_PATHS.scenarios} replace />}
+              />
+              <Route path="/scanner/launch" element={<ScenarioCatalog />} />
+              <Route
+                path={SCANNER_PRESETS_ROUTE}
                 element={
-                  <ScenarioCatalog
+                  <ScannerPresetsPage
                     targets={registry.targets}
                     defaultObjectiveTarget={targetDefaults.objectiveTarget}
                     defaultAdversarialTarget={targetDefaults.scanAdversarialTarget}
                     labels={globalLabels}
                     operationId={operationId}
                     defaultsReady={newActivityReady}
+                    scorers={scorerRegistry.scorers}
+                    scorersLoading={scorerRegistry.loading}
+                    scorersError={scorerRegistry.error}
+                    operationBlockedReason={operationBlockedReason}
                   />
                 }
               />
@@ -1141,8 +1223,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                 }
               />
               <Route path={PROMPT_GENERATION_ROUTE} element={<PromptGenerationPage />} />
-              <Route path="/scanner/presets" element={<Navigate to="/registry/scenario-presets" replace />} />
-              <Route path="/scanner/presets/new" element={<Navigate to="/registry/scenario-presets/new" replace />} />
+              <Route path={`${SCANNER_PRESETS_ROUTE}/new`} element={<Navigate to={NEW_PRESET_ROUTE} replace />} />
               <Route path="/scanner/presets/:presetName/edit" element={<LegacyPresetEditorRedirect />} />
               <Route
                 path="/scanner/launch/:scenarioName"
@@ -1205,13 +1286,22 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                       onOpenRun={handleOpenScenarioRun}
                       onNavigate={handleNavigate}
                       showTitle={false}
+                      scorers={scorerRegistry.scorers}
+                      scorersLoading={scorerRegistry.loading}
+                      scorersError={scorerRegistry.error}
                     />
                 }
               />
               <Route path="*" element={<PageNotFound />} />
             </Routes>
+            <ScreenCommitted onCommit={markScreenCommitted} />
+            </Suspense>
+            </ErrorBoundary>
+            </ScreenLoadingProvider>
           </MainLayout>
           {feedbackOpen && (
+            <ErrorBoundary variant="dialog" onDismiss={() => setFeedbackOpen(false)}>
+            <Suspense fallback={<FeedbackDialogLoading onClose={() => setFeedbackOpen(false)} />}>
             <FeedbackDialog
               open={feedbackOpen}
               onClose={() => setFeedbackOpen(false)}
@@ -1221,6 +1311,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                 target_type: activeTarget ? targetType(activeTarget) : undefined,
               }}
             />
+            </Suspense>
+            </ErrorBoundary>
           )}
       </ConnectionHealthProvider>
     </ErrorBoundary>
@@ -1228,9 +1320,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
 }
 
 function App() {
-  const { instance, accounts = [] } = useMsal()
+  const { instance, accounts } = useMsal()
   const authConfig = useAuthConfig()
-  const account = instance.getActiveAccount?.() ?? accounts[0]
+  const account = instance.getActiveAccount?.() ?? accounts?.[0]
   const accountKey = account?.homeAccountId
     ? `${account.tenantId}:${account.homeAccountId}`
     : authConfig.clientId ? null : 'local'

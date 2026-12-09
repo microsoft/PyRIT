@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -12,6 +13,8 @@ from pyrit.memory import (
     DiskStorageIO,
     SupportedContentType,
 )
+from pyrit.memory.storage.storage import _resolve_blob_name
+from unit.async_utils import wait_for_event_async
 
 
 @pytest.fixture
@@ -192,7 +195,10 @@ async def test_azure_blob_storage_io_write_file():
         await azure_blob_storage_io.write_file_async(path, data_to_write)
 
         azure_blob_storage_io._upload_blob_async.assert_awaited_with(
-            file_name="testfile.txt", data=data_to_write, content_type=SupportedContentType.PLAIN_TEXT.value
+            client=mock_container_client,
+            file_name="testfile.txt",
+            data=data_to_write,
+            content_type=SupportedContentType.PLAIN_TEXT.value,
         )
 
 
@@ -220,6 +226,7 @@ async def test_azure_blob_storage_io_write_file_with_relative_path():
         await azure_blob_storage_io.write_file_async("dir1/dir2/testfile.txt", data_to_write)
 
         azure_blob_storage_io._upload_blob_async.assert_awaited_with(
+            client=mock_container_client,
             file_name="dir1/dir2/testfile.txt",
             data=data_to_write,
             content_type=SupportedContentType.PLAIN_TEXT.value,
@@ -391,6 +398,20 @@ def test_azure_storage_io_parse_blob_url_valid(azure_blob_storage_io):
     assert blob_name == "dir1/dir2/blob_name.txt"
 
 
+@pytest.mark.parametrize("name", ["figures/résumé 1#.png", "figures/literal%20plus+.png"])
+def test_sdk_blob_url_round_trips(name: str, azure_blob_storage_io: AzureBlobStorageIO) -> None:
+    from azure.storage.blob import ContainerClient
+
+    url = "https://example.blob.core.windows.net/container"
+    with ContainerClient.from_container_url(url) as sdk:
+        blob_url = sdk.get_blob_client(name).url
+        signed_url = blob_url + "?sv=example"
+        container, parsed = azure_blob_storage_io.parse_blob_url(signed_url)
+        assert container == "container"
+        assert sdk.get_blob_client(parsed).url == blob_url
+        assert azure_blob_storage_io.canonical_path(signed_url) == azure_blob_storage_io.canonical_path(name)
+
+
 def test_azure_storage_io_parse_blob_url_invalid(azure_blob_storage_io):
     with pytest.raises(ValueError, match="Invalid blob URL"):
         azure_blob_storage_io.parse_blob_url("invalid_url")
@@ -416,40 +437,61 @@ def test_azure_storage_io_parse_blob_url_with_empty_container_name(azure_blob_st
         azure_blob_storage_io.parse_blob_url("https://example.blob.core.windows.net/")
 
 
-def test_resolve_blob_name_with_full_url(azure_blob_storage_io):
-    result = azure_blob_storage_io._resolve_blob_name("https://account.blob.core.windows.net/container/dir1/file.txt")
+def test_resolve_blob_name_with_full_url() -> None:
+    result = _resolve_blob_name("https://account.blob.core.windows.net/container/dir1/file.txt")
     assert result == "dir1/file.txt"
 
 
-def test_resolve_blob_name_without_container_falls_back_to_path(azure_blob_storage_io):
+def test_resolve_blob_name_without_container_falls_back_to_path() -> None:
     file_path = "https://account.blob.core.windows.net"
-    assert azure_blob_storage_io._resolve_blob_name(file_path) == file_path
+    assert _resolve_blob_name(file_path) == file_path
 
 
-def test_resolve_blob_name_with_relative_path(azure_blob_storage_io):
-    assert azure_blob_storage_io._resolve_blob_name("dir1/dir2/file.txt") == "dir1/dir2/file.txt"
+def test_resolve_blob_name_with_relative_path() -> None:
+    assert _resolve_blob_name("dir1/dir2/file.txt") == "dir1/dir2/file.txt"
 
 
-def test_resolve_blob_name_with_simple_filename(azure_blob_storage_io):
-    assert azure_blob_storage_io._resolve_blob_name("file.txt") == "file.txt"
+def test_resolve_blob_name_with_simple_filename() -> None:
+    assert _resolve_blob_name("file.txt") == "file.txt"
 
 
-def test_resolve_blob_name_normalizes_backslashes(azure_blob_storage_io):
-    assert azure_blob_storage_io._resolve_blob_name("dir1\\dir2\\file.txt") == "dir1/dir2/file.txt"
+def test_resolve_blob_name_normalizes_backslashes() -> None:
+    assert _resolve_blob_name("dir1\\dir2\\file.txt") == "dir1/dir2/file.txt"
 
 
-def test_resolve_blob_name_with_path_object(azure_blob_storage_io):
+def test_resolve_blob_name_with_path_object() -> None:
     from pathlib import PurePosixPath
 
-    result = azure_blob_storage_io._resolve_blob_name(PurePosixPath("dir1/dir2/file.txt"))
+    result = _resolve_blob_name(PurePosixPath("dir1/dir2/file.txt"))
     assert result == "dir1/dir2/file.txt"
 
 
-async def test_upload_blob_raises_when_client_async_none():
-    obj = AzureBlobStorageIO.__new__(AzureBlobStorageIO)
-    obj._client_async = None
-    with pytest.raises(RuntimeError, match="Azure container client not initialized"):
-        await obj._upload_blob_async(file_name="test.txt", data=b"data", content_type="text/plain")
+@pytest.mark.parametrize(
+    ("operation", "preprocessing"),
+    [("read", "resolve"), ("write", "resolve"), ("write", "mime")],
+)
+async def test_blob_storage_preprocessing_failure_does_not_acquire_client_async(
+    operation: str, preprocessing: str
+) -> None:
+    storage = AzureBlobStorageIO(container_url="https://account.blob.core.windows.net/container", sas_token="token")
+    preprocessing_patch = (
+        patch("pyrit.memory.storage.storage.get_mime_type", side_effect=ValueError("preprocessing failed"))
+        if preprocessing == "mime"
+        else patch("pyrit.memory.storage.storage._resolve_blob_name", side_effect=ValueError("preprocessing failed"))
+    )
+    with (
+        patch.object(storage, "_create_container_client_async", new_callable=AsyncMock) as create,
+        preprocessing_patch,
+        pytest.raises(ValueError, match="preprocessing failed"),
+    ):
+        if operation == "read":
+            await storage.read_file_async("file.txt")
+        else:
+            await storage.write_file_async("file.txt", b"data")
+
+    create.assert_not_awaited()
+    assert storage._client_async is None
+    assert storage._client_users == 0
 
 
 async def test_read_file_lazy_initializes_client(azure_blob_storage_io):
@@ -533,3 +575,107 @@ async def test_is_file_lazy_initializes_client(azure_blob_storage_io):
 
     mock_create.assert_called_once()
     assert result is True
+
+
+async def test_blob_storage_keeps_shared_client_open_for_concurrent_operations_async() -> None:
+    storage = AzureBlobStorageIO(container_url="https://account.blob.core.windows.net/container", sas_token="token")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    stream = AsyncMock()
+    stream.readall = AsyncMock(return_value=b"data")
+
+    async def held_download_async() -> AsyncMock:
+        started.set()
+        await release.wait()
+        return stream
+
+    slow_blob = MagicMock()
+    slow_blob.download_blob = AsyncMock(side_effect=held_download_async)
+    fast_blob = MagicMock()
+    fast_blob.get_blob_properties = AsyncMock()
+    client = MagicMock()
+    client.close = AsyncMock()
+    client.get_blob_client = Mock(side_effect=lambda blob: slow_blob if blob == "slow.txt" else fast_blob)
+    storage._client_async = client
+
+    read = asyncio.create_task(storage.read_file_async("slow.txt"))
+    await wait_for_event_async(event=started, tasks=[read])
+    assert await storage.path_exists_async("fast.txt")
+    client.close.assert_not_awaited()
+    release.set()
+    assert await read == b"data"
+    client.close.assert_awaited_once()
+    assert storage._client_async is None
+
+
+async def test_blob_storage_overlapping_writes_share_one_client_async() -> None:
+    storage = AzureBlobStorageIO(container_url="https://account.blob.core.windows.net/container", sas_token="token")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    client = MagicMock()
+    client.close = AsyncMock()
+
+    async def upload_async(*, name: str, **kwargs: object) -> None:
+        if name == "slow.png":
+            started.set()
+            await release.wait()
+        if client.close.await_count:
+            raise RuntimeError("Session is closed")
+
+    client.upload_blob = AsyncMock(side_effect=upload_async)
+    with patch("azure.storage.blob.aio.ContainerClient.from_container_url", return_value=client) as create:
+        slow = asyncio.create_task(storage.write_file_async("slow.png", b"slow"))
+        await wait_for_event_async(event=started, tasks=[slow])
+        await storage.write_file_async("fast.png", b"fast")
+        client.close.assert_not_awaited()
+        release.set()
+        await slow
+
+    create.assert_called_once()
+    client.close.assert_awaited_once()
+    assert storage._client_async is None
+
+
+async def test_blob_storage_creates_one_client_for_concurrent_first_operations_async() -> None:
+    storage = AzureBlobStorageIO(container_url="https://account.blob.core.windows.net/container", sas_token="token")
+    client = MagicMock()
+    client.close = AsyncMock()
+    with patch("azure.storage.blob.aio.ContainerClient.from_container_url", return_value=client) as create:
+        acquired = await asyncio.gather(storage._acquire_client_async(), storage._acquire_client_async())
+
+    assert acquired == [client, client]
+    create.assert_called_once()
+    await storage._release_client_async()
+    client.close.assert_not_awaited()
+    await storage._release_client_async()
+    client.close.assert_awaited_once()
+
+
+async def test_blob_upload_stream_shares_the_client_with_concurrent_operations_async() -> None:
+    storage = AzureBlobStorageIO(container_url="https://account.blob.core.windows.net/container", sas_token="token")
+    uploading = asyncio.Event()
+    release = asyncio.Event()
+
+    async def held_upload_async(**kwargs: object) -> None:
+        uploading.set()
+        await release.wait()
+
+    blob = MagicMock()
+    blob.get_blob_properties = AsyncMock()
+    client = MagicMock()
+    client.close = AsyncMock()
+    client.upload_blob = AsyncMock(side_effect=held_upload_async)
+    client.get_blob_client = Mock(return_value=blob)
+    storage._client_async = client
+
+    async def chunks_async() -> AsyncIterator[bytes]:
+        yield b"data"
+
+    upload = asyncio.create_task(storage.write_stream_async(path="uploads/a.bin", chunks=chunks_async()))
+    await wait_for_event_async(event=uploading, tasks=[upload])
+    assert await storage.path_exists_async("uploads/b.bin")
+    client.close.assert_not_awaited()
+    release.set()
+    await upload
+    client.close.assert_awaited_once()
+    assert storage._client_async is None

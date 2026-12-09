@@ -101,6 +101,15 @@ def generation_response(path: str) -> dict[str, Any]:
     }
 
 
+def retried_request(target: OpenAIChatTarget | OpenAICompletionTarget | OpenAIResponseTarget) -> Any:
+    """Return the method ``pyrit_target_retry`` wraps for one model request."""
+    if isinstance(target, OpenAIResponseTarget):
+        return target._send_model_request_async
+    if isinstance(target, OpenAIChatTarget):
+        return target._send_completion_async
+    return target._send_prompt_to_target_async
+
+
 @pytest.mark.parametrize(
     ("default", "temperature", "expected", "source"),
     [
@@ -283,15 +292,10 @@ async def test_openai_adapters_retry_once_resolved_async(
             temperature=0.2,
             httpx_client_kwargs={"http_client": client, "max_retries": 0},
         )
-        transport = (
-            target._send_model_request_async
-            if isinstance(target, OpenAIResponseTarget)
-            else target._send_prompt_to_target_async
-        )
         with (
             patch.dict(os.environ, {"RETRY_MAX_NUM_ATTEMPTS": "2"}),
-            patch.object(transport.retry, "sleep", new_callable=AsyncMock),
-            patch.object(target, "_resolve_request_temperature", wraps=target._resolve_request_temperature) as resolve,
+            patch.object(retried_request(target).retry, "sleep", new_callable=AsyncMock),
+            patch.object(target, "_resolve_request_generation", wraps=target._resolve_request_generation) as resolve,
         ):
             await target.send_prompt_async(message=message)
         expected = 0.2 if temperature is None else temperature
@@ -405,7 +409,7 @@ async def test_responses_tool_continuations_and_retries_keep_initial_temperature
         message = request(temperature)
         with (
             patch.object(target._send_model_request_async.retry, "sleep", new_callable=AsyncMock),
-            patch.object(target, "_resolve_request_temperature", wraps=target._resolve_request_temperature) as resolve,
+            patch.object(target, "_resolve_request_generation", wraps=target._resolve_request_generation) as resolve,
         ):
             result = await PromptNormalizer().send_prompt_async(message=message, target=target)
         resolve.assert_called_once()
@@ -985,7 +989,14 @@ def test_sampling_resolution_does_not_modify_shared_model_profiles(patch_central
         api_key="test-only-key",
     )
     assert target.capabilities.supports_temperature
-    assert target.capabilities == profile.model_copy(update={"supports_temperature": True, "supports_prefill": True})
+    assert target.capabilities == profile.model_copy(
+        update={
+            "supports_temperature": True,
+            "supports_logprobs": profile.supports_logprobs,
+            "supports_prefill": True,
+            "input_file_types": OpenAIChatTarget._DEFAULT_CONFIGURATION.capabilities.input_file_types,
+        }
+    )
     assert get_known_capabilities(model) is profile
     assert not profile.supports_temperature
 
@@ -1316,19 +1327,14 @@ async def test_round_robin_fallback_resolves_its_own_temperature_async(
         target = RoundRobinTarget(targets=[first, second])
         message = request(temperature)
         message.get_piece().prompt_metadata["custom"] = "preserved"
-        transport = (
-            first._send_model_request_async
-            if isinstance(first, OpenAIResponseTarget)
-            else first._send_prompt_to_target_async
-        )
         with (
             patch.dict(os.environ, {"RETRY_MAX_NUM_ATTEMPTS": "2"}),
-            patch.object(transport.retry, "sleep", new_callable=AsyncMock),
+            patch.object(retried_request(first).retry, "sleep", new_callable=AsyncMock),
             patch.object(
-                first, "_resolve_request_temperature", wraps=first._resolve_request_temperature
+                first, "_resolve_request_generation", wraps=first._resolve_request_generation
             ) as first_resolve,
             patch.object(
-                second, "_resolve_request_temperature", wraps=second._resolve_request_temperature
+                second, "_resolve_request_generation", wraps=second._resolve_request_generation
             ) as second_resolve,
         ):
             result = await PromptNormalizer().send_prompt_async(
@@ -1438,7 +1444,7 @@ async def test_retry_preserves_default_payload_at_http_boundary_async(
             extra_body_parameters=extras,
             httpx_client_kwargs={"http_client": client},
         )
-        with patch.object(target._send_prompt_to_target_async.retry, "sleep", new_callable=AsyncMock):
+        with patch.object(target._send_completion_async.retry, "sleep", new_callable=AsyncMock):
             await target.send_prompt_async(message=request())
     assert len(bodies) == 2
     assert bodies[0] == bodies[1]
@@ -1479,7 +1485,7 @@ async def test_normalizer_error_response_retains_evidence_without_request_option
     failure = EmptyResponseException(message="No content") if empty_response else RuntimeError("Transport failed")
     with (
         patch.object(target._client.chat.completions, "create", new_callable=AsyncMock, side_effect=failure),
-        patch.object(target._send_prompt_to_target_async.retry, "sleep", new_callable=AsyncMock),
+        patch.object(target._send_completion_async.retry, "sleep", new_callable=AsyncMock),
     ):
         if empty_response:
             response = await PromptNormalizer().send_prompt_async(
@@ -1949,7 +1955,7 @@ def test_round_robin_distinguishes_unknown_and_disjoint_ranges(
 async def test_no_override_preserves_request_body_async(target: OpenAIChatTarget) -> None:
     body = await target._construct_request_body_async(conversation=[request()], json_config=JsonResponseConfig())
     original = deepcopy(body)
-    target._resolve_request_temperature(body=body, config=RequestGenerationConfig())
+    target._resolve_request_generation(body=body, config=RequestGenerationConfig())
     assert body == original
 
 
@@ -1982,11 +1988,11 @@ async def test_transport_retry_retains_resolved_value_and_paces_each_attempt_asy
 
     with (
         patch.object(target, "_get_normalized_conversation_async", new_callable=AsyncMock, return_value=[message]),
-        patch.object(target, "_resolve_request_temperature", wraps=target._resolve_request_temperature) as resolve,
+        patch.object(target, "_resolve_request_generation", wraps=target._resolve_request_generation) as resolve,
         patch.object(
             target._client.chat.completions, "create", new_callable=AsyncMock, side_effect=respond_async
         ) as send,
-        patch.object(target._send_prompt_to_target_async.retry, "sleep", new_callable=AsyncMock),
+        patch.object(target._send_completion_async.retry, "sleep", new_callable=AsyncMock),
         patch.object(target_utils.asyncio, "sleep", new_callable=AsyncMock) as pace,
     ):
         await target.send_prompt_async(message=message)

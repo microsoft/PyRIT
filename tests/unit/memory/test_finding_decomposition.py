@@ -13,7 +13,7 @@ from pyrit.memory import SQLiteMemory
 from pyrit.memory._finding_decomposition import lock_finding_tree_async
 from pyrit.memory.memory_interface import FindingHierarchyError
 from pyrit.memory.memory_models import FindingEntry, FindingEvidenceEntry
-from pyrit.models import DecompositionPath, Finding, FindingCreate, FindingEvidence, Operation
+from pyrit.models import DEFAULT_FINDING_FIELDS, DecompositionPath, Finding, FindingCreate, FindingEvidence, Operation
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
@@ -95,10 +95,14 @@ async def test_findings_filter_by_parent_and_top_level(sqlite_instance: SQLiteMe
 
     everything = await sqlite_instance.get_findings_async(operation_id=operation.id)
     assert {finding.id for finding in everything} == {root.id, first.id, second.id, nested.id, standalone.id}
-    top_level = await sqlite_instance.get_findings_async(operation_id=operation.id, top_level_only=True)
+    top_level = await sqlite_instance.get_findings_async(
+        operation_id=operation.id, top_level_only=True, severity_order=DEFAULT_FINDING_FIELDS.severity_order
+    )
     assert [finding.title for finding in top_level] == ["Root", "Standalone"]
     # Sub-findings read in the order they were written, not by severity.
-    children = await sqlite_instance.get_findings_async(operation_id=operation.id, parent_finding_id=root.id)
+    children = await sqlite_instance.get_findings_async(
+        operation_id=operation.id, parent_finding_id=root.id, severity_order=DEFAULT_FINDING_FIELDS.severity_order
+    )
     assert [finding.title for finding in children] == ["First", "Second"]
     later_page = await sqlite_instance.get_findings_async(parent_finding_id=root.id, limit=1, offset=1)
     assert [finding.title for finding in later_page] == ["Second"]
@@ -155,10 +159,16 @@ async def test_update_finding_never_changes_paths(sqlite_instance: SQLiteMemory)
     await sqlite_instance.replace_finding_paths_async(operation_id=operation.id, finding_id=root.id, paths=paths)
 
     updated = await sqlite_instance.update_finding_async(
-        operation_id=operation.id, finding_id=root.id, request=_edit(root, title="Renamed", demonstrated=False)
+        expected_version=root.version,
+        operation_id=operation.id,
+        finding_id=root.id,
+        request=_edit(root, title="Renamed", demonstrated=False),
     )
     marked = await sqlite_instance.update_finding_async(
-        operation_id=operation.id, finding_id=step.id, request=_edit(step, demonstrated=False)
+        expected_version=step.version,
+        operation_id=operation.id,
+        finding_id=step.id,
+        request=_edit(step, demonstrated=False),
     )
 
     assert (updated.title, updated.demonstrated, updated.paths) == ("Renamed", False, paths)
@@ -181,11 +191,17 @@ async def test_move_keeps_sub_findings_and_rejects_cycles(sqlite_instance: SQLit
     ]:
         with pytest.raises(FindingHierarchyError, match=message):
             await sqlite_instance.update_finding_async(
-                operation_id=operation.id, finding_id=child.id, request=_edit(child, parent_finding_id=parent_id)
+                expected_version=child.version,
+                operation_id=operation.id,
+                finding_id=child.id,
+                request=_edit(child, parent_finding_id=parent_id),
             )
 
     moved = await sqlite_instance.update_finding_async(
-        operation_id=operation.id, finding_id=child.id, request=_edit(child, parent_finding_id=second.id)
+        expected_version=child.version,
+        operation_id=operation.id,
+        finding_id=child.id,
+        request=_edit(child, parent_finding_id=second.id),
     )
 
     assert moved.parent_finding_id == second.id
@@ -193,7 +209,10 @@ async def test_move_keeps_sub_findings_and_rejects_cycles(sqlite_instance: SQLit
     assert await sqlite_instance.get_finding_child_counts_async(finding_ids=[first.id, second.id]) == {second.id: 1}
 
     promoted = await sqlite_instance.update_finding_async(
-        operation_id=operation.id, finding_id=child.id, request=_edit(moved, parent_finding_id=None)
+        expected_version=moved.version,
+        operation_id=operation.id,
+        finding_id=child.id,
+        request=_edit(moved, parent_finding_id=None),
     )
 
     assert promoted.parent_finding_id is None
@@ -216,7 +235,10 @@ async def test_a_path_step_cannot_move_or_be_deleted_until_the_paths_change(sqli
 
     with pytest.raises(FindingHierarchyError, match="'Only way'.*moved"):
         await sqlite_instance.update_finding_async(
-            operation_id=operation.id, finding_id=step.id, request=_edit(step, parent_finding_id=other_root.id)
+            expected_version=step.version,
+            operation_id=operation.id,
+            finding_id=step.id,
+            request=_edit(step, parent_finding_id=other_root.id),
         )
     with pytest.raises(FindingHierarchyError, match="'Only way'.*deleted"):
         await sqlite_instance.delete_finding_async(operation_id=operation.id, finding_id=step.id)

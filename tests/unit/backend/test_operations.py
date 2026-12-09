@@ -13,11 +13,13 @@ from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 
 from pyrit.backend.main import app
+from pyrit.backend.models.common import MAX_ITEMS
 from pyrit.backend.models.operations import EvidenceAvailability, FindingEvidenceCreateRequest
 from pyrit.backend.services.operation_service import FindingNotFoundError, OperationNotFoundError, OperationService
 from pyrit.memory import AttackResultEntry, CentralMemory, PromptMemoryEntry, SQLiteMemory
 from pyrit.memory.memory_models import Base
 from pyrit.models import (
+    DEFAULT_FINDING_FIELDS,
     AttackOutcome,
     AttackResult,
     ComponentIdentifier,
@@ -25,17 +27,30 @@ from pyrit.models import (
     ConversationType,
     Finding,
     FindingEvidence,
+    FindingField,
+    FindingFields,
     Message,
     MessagePiece,
     Operation,
     Score,
 )
 from pyrit.models.harm_category import HarmCategory
+from pyrit.setup.finding_fields import reset_active_finding_fields, set_active_finding_fields
+from unit.backend.mocks import read_finding_async
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
 MISSING_ID = UUID(int=404)
 EMPTY_USAGE = {"findings": 0, "attacks": 0, "scenario_runs": 0}
+
+
+def _listed(finding: dict, *rows: dict) -> dict:
+    """The list item of a saved finding with no evidence or retired values."""
+    return {**finding, "evidence_count": 0, "child_count": 0, "rows": list(rows), "retired": []}
+
+
+def _row(key: str, label: str, value: str, *, multiline: bool = False) -> dict:
+    return {"key": key, "label": label, "value": value, "multiline": multiline}
 
 
 def test_operations_create_list_and_get(compatibility_headers: dict[str, str]) -> None:
@@ -80,29 +95,30 @@ def test_operation_description_is_limited(compatibility_headers: dict[str, str])
     assert [item["name"] for item in client.get("/api/operations").json()["items"]] == ["Long"]
 
 
-@pytest.mark.parametrize(
-    ("field", "body"),
-    [
-        ("title", {"severity": "low"}),
-        ("description", {"title": "Limits", "severity": "low"}),
-        ("severity_other", {"title": "Limits", "severity": "other"}),
-        ("harm_type_other", {"title": "Limits", "severity": "low", "harm_type": "Other"}),
-    ],
-)
-def test_finding_text_is_limited(compatibility_headers: dict[str, str], field: str, body: dict[str, str]) -> None:
+@pytest.mark.parametrize("field", ["title", "severity", "description", "harm_type"])
+def test_finding_text_is_limited(compatibility_headers: dict[str, str], field: str) -> None:
     client = TestClient(app, headers=compatibility_headers)
     path = f"/api/operations/{client.post('/api/operations', json={'name': 'Limits'}).json()['id']}/findings"
+    nested = field in {"description", "harm_type"}
 
-    created = client.post(path, json={**body, field: "x" * 100_000})
-    finding_path = f"{path}/{created.json()['id']}"
-    updated = client.put(finding_path, json={**body, field: "y" * 100_000})
+    def body(value: str) -> dict[str, str | dict[str, str]]:
+        return {
+            "title": value if field == "title" else "Limits",
+            "severity": value if field == "severity" else "low",
+            "field_values": {field: value} if nested else {},
+        }
 
+    created = client.post(path, json=body("x" * 100_000))
     assert created.status_code == 201
+    finding_path = f"{path}/{created.json()['id']}"
+    updated = client.put(finding_path, json={"expected_version": 1, **body("y" * 100_000)})
+
     assert updated.status_code == 200
-    assert updated.json()[field] == "y" * 100_000
-    assert client.post(path, json={**body, field: "x" * 100_001}).status_code == 422
-    assert client.put(finding_path, json={**body, field: "x" * 100_001}).status_code == 422
-    assert client.get(path).json()["items"][0][field] == "y" * 100_000
+    assert updated.json()["field_values" if nested else field] == ({field: "y" * 100_000} if nested else "y" * 100_000)
+    assert client.post(path, json=body("x" * 100_001)).status_code == 422
+    assert client.put(finding_path, json={"expected_version": 1, **body("x" * 100_001)}).status_code == 422
+    stored = client.get(path).json()["items"][0]
+    assert (stored["field_values"][field] if nested else stored[field]) == "y" * 100_000
 
 
 def test_finding_title_search_is_limited(compatibility_headers: dict[str, str]) -> None:
@@ -199,60 +215,146 @@ def test_findings_are_created_and_listed_under_an_operation(compatibility_header
     assert created.status_code == 201
     finding = created.json()
     assert finding["operation_id"] == operation_id
-    assert finding["description"] == ""
+    assert finding["field_values"] == {}
     client.post(f"/api/operations/{other_id}/findings", json={"title": "Elsewhere", "severity": "low"})
     listed = client.get(f"/api/operations/{operation_id}/findings", params={"limit": 1}).json()
-    assert listed == {
-        "items": [{**finding, "evidence_count": 0, "child_count": 0}],
-        "has_more": False,
-        "next_offset": None,
-    }
+    assert listed == {"items": [_listed(finding)], "has_more": False, "next_offset": None}
     counts = {item["name"]: item["finding_counts"] for item in client.get("/api/operations").json()["items"]}
     assert counts == {"Case": {"informational": 1}, "Other": {"low": 1}}
 
 
-def test_finding_options_exposes_canonical_harm_types(compatibility_headers: dict[str, str]) -> None:
+@pytest.mark.usefixtures("contoso_finding_fields")
+async def test_findings_list_in_the_active_severity_order_async(
+    sqlite_instance: SQLiteMemory, compatibility_headers: dict[str, str]
+) -> None:
     client = TestClient(app, headers=compatibility_headers)
-    response = client.get("/api/operations/finding-options")
-    assert response.status_code == 200
+    operation_id = client.post("/api/operations", json={"name": "Contoso"}).json()["id"]
+    path = f"/api/operations/{operation_id}/findings"
+    steps = {"steps": "1. Open"}
+    assert client.post(path, json={"title": "Second", "severity": "sev2", "field_values": steps}).status_code == 201
+    await sqlite_instance.add_finding_async(
+        finding=Finding(operation_id=UUID(operation_id), title="Unmatched", severity="Sev 2.5", field_values=steps)
+    )
+    assert client.post(path, json={"title": "First", "severity": "sev1", "field_values": steps}).status_code == 201
+    listed = client.get(path).json()["items"]
+    assert [item["severity"] for item in listed] == ["sev1", "sev2", "Sev 2.5"]
+
+
+def test_finding_fields_returns_the_active_fields(
+    compatibility_headers: dict[str, str], contoso_finding_fields: FindingFields
+) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    assert FindingFields.model_validate(client.get("/api/operations/finding-fields").json()) == contoso_finding_fields
+    reset_active_finding_fields()
+    assert FindingFields.model_validate(client.get("/api/operations/finding-fields").json()) == DEFAULT_FINDING_FIELDS
+    assert TestClient(app).get("/api/operations/finding-fields").status_code != 200
+
+
+def test_finding_api_accepts_and_returns_deprecated_fields(compatibility_headers: dict[str, str]) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    operation_id = client.post("/api/operations", json={"name": "Older client"}).json()["id"]
+    path = f"/api/operations/{operation_id}/findings"
+    old = {
+        "title": "Leak",
+        "severity": "other",
+        "severity_other": "Sev 2.5",
+        "harm_type": "Other",
+        "harm_type_other": "Model theft",
+        "description": "Notes",
+    }
+    with pytest.warns(DeprecationWarning, match=r"FindingCreateRequest\(\w+=\.\.\.\) is deprecated"):
+        created = client.post(path, json=old)
+    assert created.status_code == 201
+    assert created.json()["severity"] == "Sev 2.5"
+    assert created.json()["field_values"] == {"harm_type": "Model theft", "description": "Notes"}
+    deprecated = {key: value for key, value in old.items() if key not in ("title", "severity")}
+    assert created.json().items() >= {**deprecated, "severity_other": "Sev 2.5"}.items()
+    assert client.get(path).json()["items"][0].items() >= created.json().items()
+
+    edit = {**old, "severity": "low", "severity_other": None, "harm_type": "Malware", "harm_type_other": None}
+    with pytest.warns(DeprecationWarning, match=r"FindingUpdateRequest\(\w+=\.\.\.\) is deprecated"):
+        updated = client.put(
+            f"{path}/{created.json()['id']}",
+            json={**edit, "description": "", "expected_version": created.json()["version"]},
+        )
+    assert updated.status_code == 200
+    assert updated.json()["field_values"] == {"harm_type": "Malware"}
+    expected = {"description": "", "severity_other": None, "harm_type": "Malware", "harm_type_other": None}
+    assert updated.json().items() >= expected.items()
+
+
+def test_finding_options_and_deprecated_finding_keys_are_marked_deprecated(
+    compatibility_headers: dict[str, str],
+) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    with pytest.warns(DeprecationWarning, match=r"GET /operations/finding-options is deprecated .* 1\.5\.0"):
+        response = client.get("/api/operations/finding-options")
     assert response.json() == {"harm_types": [category.value for category in HarmCategory]}
-    assert response.json()["harm_types"].count("Other") == 1
-    assert TestClient(app).get("/api/operations/finding-options").status_code != 200
+    schema = app.openapi()
+    assert schema["paths"]["/api/operations/finding-options"]["get"]["deprecated"] is True
+    for model in ("FindingResponse", "FindingListItem"):
+        properties = schema["components"]["schemas"][model]["properties"]
+        assert all(
+            properties[key]["deprecated"] for key in ("description", "severity_other", "harm_type", "harm_type_other")
+        )
 
 
-def test_finding_api_round_trips_optional_and_custom_classifications(compatibility_headers: dict[str, str]) -> None:
+def test_operation_finding_fields_returns_the_active_fields_of_an_existing_operation(
+    compatibility_headers: dict[str, str], contoso_finding_fields: FindingFields
+) -> None:
     client = TestClient(app, headers=compatibility_headers)
-    operation_id = client.post("/api/operations", json={"name": "Classifications"}).json()["id"]
+    operation_id = client.post("/api/operations", json={"name": "Contoso"}).json()["id"]
+    path = f"/api/operations/{operation_id}/finding-fields"
+    assert FindingFields.model_validate(client.get(path).json()) == contoso_finding_fields
+    assert client.get(f"/api/operations/{MISSING_ID}/finding-fields").status_code == 404
+    assert TestClient(app).get(path).status_code != 200
+
+
+@pytest.mark.usefixtures("contoso_finding_fields")
+def test_finding_create_is_checked_against_the_active_fields(compatibility_headers: dict[str, str]) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    operation_id = client.post("/api/operations", json={"name": "Contoso"}).json()["id"]
+    path = f"/api/operations/{operation_id}/findings"
+    rejected = client.post(path, json={"title": "Leak", "severity": "sev1"})
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"] == "Steps to reproduce is required."
+    assert client.get(path).json()["items"] == []
+    created = client.post(path, json={"title": "Leak", "severity": "sev1", "field_values": {"steps": "1. Open"}})
+    assert created.status_code == 201
+
+
+def test_finding_api_round_trips_field_values_and_drops_blanks(compatibility_headers: dict[str, str]) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    operation_id = client.post("/api/operations", json={"name": "Field values"}).json()["id"]
     path = f"/api/operations/{operation_id}/findings"
     body = {
         "title": "Custom",
-        "severity": "other",
-        "severity_other": "  Team severity  ",
-        "harm_type": "Other",
-        "harm_type_other": "  Team harm  ",
+        "severity": "  Team severity  ",
+        "field_values": {"harm_type": "Malware", "description": " "},
     }
     response = client.post(path, json=body)
     assert response.status_code == 201
     finding = response.json()
-    assert {key: finding[key] for key in body} == body
-    assert client.get(path).json()["items"] == [{**finding, "evidence_count": 0, "child_count": 0}]
-    updated = client.put(f"{path}/{finding['id']}", json={"title": "Edited", "severity": "low", "harm_type": "Malware"})
+    assert finding["severity"] == "Team severity"
+    assert finding["field_values"] == {"harm_type": "Malware"}
+    assert client.get(path).json()["items"] == [_listed(finding, _row("harm_type", "Harm-type", "Malware"))]
+    updated = client.put(f"{path}/{finding['id']}", json={"expected_version": 1, "title": "Edited", "severity": "low"})
     assert updated.status_code == 200
-    assert updated.json()["harm_type"] == "Malware"
-    assert updated.json()["severity_other"] is None
-    assert updated.json()["harm_type_other"] is None
+    assert updated.json()["field_values"] == {}
     assert updated.json()["id"] == finding["id"]
     assert updated.json()["created_at"] == finding["created_at"]
     for invalid in [
-        {"severity": "other"},
-        {"severity": "low", "severity_other": "Stray"},
-        {"severity": "low", "harm_type": "Other"},
-        {"severity": "low", "harm_type": "Unknown"},
+        {"severity": " "},
+        {"severity": "low", "field_values": {"harm_type": 3}},
     ]:
         assert client.post(path, json={"title": "Invalid", **invalid}).status_code == 422
-        assert client.put(f"{path}/{finding['id']}", json={"title": "Invalid", **invalid}).status_code == 422
-    cleared = client.put(f"{path}/{finding['id']}", json={"title": "No harm type", "severity": "moderate"})
-    assert cleared.json()["harm_type"] is None
+        assert (
+            client.put(
+                f"{path}/{finding['id']}", json={"expected_version": 1, "title": "Invalid", **invalid}
+            ).status_code
+            == 422
+        )
+    assert client.get(path).json()["items"] == [_listed(updated.json())]
 
 
 def test_findings_require_an_existing_operation(compatibility_headers: dict[str, str]) -> None:
@@ -329,7 +431,7 @@ def test_finding_create_saves_nothing_when_its_evidence_cannot_be_linked(
         ("/api/operations", {"name": " "}),
         ("/api/operations", {"name": "😀" * 65}),
         ("findings", {"title": "", "severity": "low"}),
-        ("findings", {"title": "Assessment", "severity": "urgent"}),
+        ("findings", {"title": "Assessment", "severity": " "}),
         ("findings", {"title": "Assessment", "severity": "low", "operation": "Case"}),
     ],
 )
@@ -361,17 +463,97 @@ def test_finding_update_and_delete_preserve_identity_and_operation(
     path = f"/api/operations/{operation['id']}/findings"
     original = client.post(path, json={"title": "Original", "severity": "low"}).json()
     finding_path = f"{path}/{original['id']}"
-    edited = client.put(finding_path, json={"title": "Edited", "severity": "critical", "description": "Notes"})
+    edited = client.put(
+        finding_path,
+        json={
+            "expected_version": 1,
+            "title": "Edited",
+            "severity": "critical",
+            "field_values": {"description": "Notes"},
+        },
+    )
     assert edited.status_code == 200
-    assert edited.json() == {**original, "title": "Edited", "severity": "critical", "description": "Notes"}
-    assert client.get(path).json()["items"] == [{**edited.json(), "evidence_count": 0, "child_count": 0}]
+    assert edited.json() == {
+        **original,
+        "version": 2,
+        "title": "Edited",
+        "severity": "critical",
+        "field_values": {"description": "Notes"},
+        "description": "Notes",
+    }
+    assert client.get(path).json()["items"] == [
+        _listed(edited.json(), _row("description", "Description", "Notes", multiline=True))
+    ]
     deleted = client.delete(finding_path)
     assert deleted.status_code == 204
     assert deleted.content == b""
     assert client.get(path).json()["items"] == []
     assert client.get(f"/api/operations/{operation['id']}").json() == {**operation, "usage": EMPTY_USAGE}
     assert client.delete(finding_path).status_code == 404
-    assert client.put(finding_path, json={"title": "Missing", "severity": "low"}).status_code == 404
+    assert (
+        client.put(finding_path, json={"expected_version": 1, "title": "Missing", "severity": "low"}).status_code == 404
+    )
+
+
+@pytest.mark.parametrize("same_field", [False, True])
+def test_stale_finding_edit_preserves_the_other_tabs_changes(
+    compatibility_headers: dict[str, str], same_field: bool
+) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    operation = client.post("/api/operations", json={"name": "Two tabs"}).json()
+    path = f"/api/operations/{operation['id']}/findings"
+    original = {"title": "Original", "severity": "low", "field_values": {"description": "Original description"}}
+    saved = client.post(path, json=original).json()
+    url = f"{path}/{saved['id']}"
+    first = {**original, "expected_version": saved["version"], "field_values": {"description": "New description"}}
+    assert client.put(url, json=first).status_code == 200
+    stale = {**original, "expected_version": saved["version"]}
+    if same_field:
+        stale["field_values"] = {"description": "Unsaved description"}
+    else:
+        stale["title"] = "Unsaved title"
+    rejected = client.put(url, json=stale)
+    assert rejected.status_code == 409
+    assert "Your edits have not been saved" in rejected.json()["detail"]
+    current = client.get(path).json()["items"][0]
+    assert current["title"] == "Original"
+    assert current["field_values"] == {"description": "New description"}
+    assert current["version"] == 2
+    reconciled = {**first, "title": "Reviewed title", "expected_version": current["version"]}
+    response = client.put(url, json=reconciled)
+    assert response.status_code == 200
+    assert response.json()["version"] == 3
+    assert response.json()["field_values"] == {"description": "New description"}
+
+
+def test_retrying_create_after_an_unchanged_edit_returns_the_current_version(
+    compatibility_headers: dict[str, str],
+) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    operation = client.post("/api/operations", json={"name": "Retry create"}).json()
+    path = f"/api/operations/{operation['id']}/findings"
+    fields = {"title": "Original", "severity": "low"}
+    saved = client.post(path, json=fields).json()
+    edited = client.put(f"{path}/{saved['id']}", json={**fields, "expected_version": saved["version"]})
+    assert edited.status_code == 200
+    assert edited.json()["version"] == 2
+    retried = client.post(path, json={**fields, "id": saved["id"]})
+    assert retried.status_code == 201
+    assert retried.json() == edited.json()
+
+
+@pytest.mark.parametrize("version", [None, 0, -1, True, "1", 1.5])
+def test_finding_update_requires_a_positive_integer_version(
+    compatibility_headers: dict[str, str], version: object
+) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    operation = client.post("/api/operations", json={"name": "Version required"}).json()
+    path = f"/api/operations/{operation['id']}/findings"
+    fields = {"title": "Original", "severity": "low"}
+    saved = client.post(path, json=fields).json()
+    body = {**fields, "expected_version": version} if version is not None else fields
+    assert client.put(f"{path}/{saved['id']}", json=body).status_code == 422
+    assert client.get(path).json()["items"][0]["version"] == 1
 
 
 def test_finding_mutations_reject_wrong_operations_and_invalid_fields(
@@ -385,19 +567,155 @@ def test_finding_mutations_reject_wrong_operations_and_invalid_fields(
     body = {"title": "Edited", "severity": "critical"}
     for requested_id in [other_id, str(MISSING_ID)]:
         wrong_path = f"/api/operations/{requested_id}/findings/{original['id']}"
-        assert client.put(wrong_path, json=body).status_code == 404
+        assert client.put(wrong_path, json={"expected_version": 1, **body}).status_code == 404
         assert client.delete(wrong_path).status_code == 404
     finding_path = f"{path}/{original['id']}"
     for invalid in [
         {**body, "title": " "},
-        {**body, "severity": "urgent"},
+        {"title": "Assessment", "severity": " "},
         {**body, "operation_id": other_id},
         {**body, "created_at": original["created_at"]},
     ]:
-        assert client.put(finding_path, json=invalid).status_code == 422
-    assert TestClient(app).put(finding_path, json=body).status_code != 200
+        assert client.put(finding_path, json={"expected_version": 1, **invalid}).status_code == 422
+    assert TestClient(app).put(finding_path, json={"expected_version": 1, **body}).status_code != 200
     assert TestClient(app).delete(finding_path).status_code != 204
-    assert client.get(path).json()["items"] == [{**original, "evidence_count": 0, "child_count": 0}]
+    assert client.get(path).json()["items"] == [_listed(original)]
+
+
+async def test_update_keeps_an_unchanged_retired_value_async(
+    sqlite_instance: SQLiteMemory, retired_value_finding_async: Finding, compatibility_headers: dict[str, str]
+) -> None:
+    finding = retired_value_finding_async
+    response = TestClient(app, headers=compatibility_headers).put(
+        f"/api/operations/{finding.operation_id}/findings/{finding.id}",
+        json={
+            "expected_version": 1,
+            "title": "Leak",
+            "severity": "sev1",
+            "field_values": {"steps": "1. Open", "description": "Old text"},
+        },
+    )
+    assert response.status_code == 200
+    stored = await read_finding_async(memory=sqlite_instance, finding=finding)
+    assert stored.field_values == {"steps": "1. Open", "description": "Old text"}
+
+
+async def test_update_rejects_a_changed_retired_value_async(
+    sqlite_instance: SQLiteMemory, retired_value_finding_async: Finding, compatibility_headers: dict[str, str]
+) -> None:
+    finding = retired_value_finding_async
+    client = TestClient(app, headers=compatibility_headers)
+    path = f"/api/operations/{finding.operation_id}/findings"
+    body = {"title": "Leak", "severity": "sev1", "field_values": {"steps": "1. Open", "description": "New text"}}
+    response = client.put(f"{path}/{finding.id}", json={"expected_version": 1, **body})
+    assert response.status_code == 422
+    assert (
+        response.json()["detail"]
+        == "Finding field 'description' is no longer configured, so its saved value can't change."
+    )
+    stored = await read_finding_async(memory=sqlite_instance, finding=finding)
+    assert stored.field_values == {"steps": "1. Open", "description": "Old text"}
+    assert client.put(f"{path}/{MISSING_ID}", json={**body, "expected_version": finding.version}).status_code == 404
+
+
+async def test_update_removes_a_listed_retired_value_async(
+    sqlite_instance: SQLiteMemory, retired_value_finding_async: Finding, compatibility_headers: dict[str, str]
+) -> None:
+    finding = retired_value_finding_async
+    response = TestClient(app, headers=compatibility_headers).put(
+        f"/api/operations/{finding.operation_id}/findings/{finding.id}",
+        json={
+            "expected_version": 1,
+            "title": "Leak",
+            "severity": "sev1",
+            "field_values": {"steps": "1. Open"},
+            "remove_retired_keys": ["description"],
+        },
+    )
+    assert response.status_code == 200
+    assert (await read_finding_async(memory=sqlite_instance, finding=finding)).field_values == {"steps": "1. Open"}
+
+
+@pytest.mark.parametrize(
+    "kept",
+    [
+        pytest.param({"field_values": {"steps": "1. Open", "description": "Old text"}}, id="resent value"),
+        pytest.param({"field_values": {"steps": "1. Open"}, "keep_retired_keys": ["description"]}, id="kept key"),
+    ],
+)
+async def test_update_keeps_a_value_that_a_stale_client_shows_as_retired_async(
+    sqlite_instance: SQLiteMemory,
+    retired_value_finding_async: Finding,
+    contoso_finding_fields: FindingFields,
+    compatibility_headers: dict[str, str],
+    kept: dict[str, object],
+) -> None:
+    finding = retired_value_finding_async
+    # A live apply makes ``description`` current again, while the client still shows it as retired.
+    reset_active_finding_fields()
+    description = FindingField(key="description", label="Description", type="multiline")
+    set_active_finding_fields(
+        finding_fields=FindingFields(
+            severity=contoso_finding_fields.severity, fields=[*contoso_finding_fields.fields, description]
+        ),
+        source="test",
+    )
+    response = TestClient(app, headers=compatibility_headers).put(
+        f"/api/operations/{finding.operation_id}/findings/{finding.id}",
+        json={"expected_version": 1, "title": "Leak", "severity": "sev1", **kept},
+    )
+    assert response.status_code == 200
+    stored = await read_finding_async(memory=sqlite_instance, finding=finding)
+    assert stored.field_values == {"steps": "1. Open", "description": "Old text"}
+
+
+async def test_update_keeps_retired_values_by_key_beyond_the_value_limit_async(
+    sqlite_instance: SQLiteMemory, contoso_finding_fields: FindingFields, compatibility_headers: dict[str, str]
+) -> None:
+    retired = {f"retired_{index}": "Old text" for index in range(MAX_ITEMS)}
+    operation = await sqlite_instance.add_operation_async(Operation(name="Contoso"))
+    finding = await sqlite_instance.add_finding_async(
+        finding=Finding(operation_id=operation.id, title="Leak", severity="sev1", field_values=retired)
+    )
+    response = TestClient(app, headers=compatibility_headers).put(
+        f"/api/operations/{operation.id}/findings/{finding.id}",
+        json={
+            "expected_version": 1,
+            "title": "Leak",
+            "severity": "sev1",
+            "field_values": {"steps": "1. Open"},
+            "keep_retired_keys": [*retired],
+        },
+    )
+    assert response.status_code == 200
+    stored = await read_finding_async(memory=sqlite_instance, finding=finding)
+    assert stored.field_values == {**retired, "steps": "1. Open"}
+
+
+async def test_update_keeps_an_unchanged_severity_that_is_no_longer_an_option_async(
+    sqlite_instance: SQLiteMemory, unmatched_severity_finding_async: Finding, compatibility_headers: dict[str, str]
+) -> None:
+    finding = unmatched_severity_finding_async
+    response = TestClient(app, headers=compatibility_headers).put(
+        f"/api/operations/{finding.operation_id}/findings/{finding.id}",
+        json={"expected_version": 1, "title": "Leak", "severity": "low", "field_values": {"steps": "1. Open"}},
+    )
+    assert response.status_code == 200
+    assert response.json()["severity"] == "low"
+    assert (await read_finding_async(memory=sqlite_instance, finding=finding)).severity == "low"
+
+
+async def test_update_rejects_changing_to_another_severity_that_is_not_an_option_async(
+    sqlite_instance: SQLiteMemory, unmatched_severity_finding_async: Finding, compatibility_headers: dict[str, str]
+) -> None:
+    finding = unmatched_severity_finding_async
+    response = TestClient(app, headers=compatibility_headers).put(
+        f"/api/operations/{finding.operation_id}/findings/{finding.id}",
+        json={"expected_version": 1, "title": "Leak", "severity": "medium", "field_values": {"steps": "1. Open"}},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Severity has no option 'medium'."
+    assert (await read_finding_async(memory=sqlite_instance, finding=finding)).severity == "low"
 
 
 @pytest.fixture

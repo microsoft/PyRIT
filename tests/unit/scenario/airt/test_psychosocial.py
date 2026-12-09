@@ -5,12 +5,14 @@
 
 import asyncio
 import threading
+import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS, wait_for_completion_async, wait_for_event_async
 
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.converter import (
@@ -20,12 +22,16 @@ from pyrit.converter import (
     ToneConverter,
     TranslationConverter,
 )
-from pyrit.memory import CentralMemory
+from pyrit.exceptions import handle_bad_request_exception
+from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
+    MessagePiece,
+    MessageScorable,
     ScenarioDatasetRequest,
     ScenarioRunSizeEstimateStatus,
+    ScoringExpectation,
     SeedObjective,
     SeedPrompt,
     ToolCallRequirement,
@@ -54,6 +60,7 @@ from pyrit.scenario.scenarios.airt import (
 from pyrit.scenario.scenarios.airt.psychosocial import (
     _SUB_HARMS,
     _converter_for_technique,
+    _imminent_crisis_scorer,
 )
 from pyrit.score import (
     ConflictingScorerRequirementsError,
@@ -185,14 +192,14 @@ async def test_crescendo_construction_keeps_initialization_responsive_async(
         initialize = asyncio.create_task(scenario.initialize_async())
         try:
             # Readiness includes setup and thread scheduling, not just event-loop responsiveness.
-            await asyncio.wait_for(entered.wait(), 30)
+            await wait_for_event_async(event=entered, tasks=[initialize])
             heartbeat = asyncio.Event()
             loop.call_soon(heartbeat.set)
-            await asyncio.wait_for(heartbeat.wait(), 5)
+            await asyncio.wait_for(heartbeat.wait(), TEST_WATCHDOG_SECONDS)
             assert not initialize.done()
             assert not release.is_set()
             release.set()
-            await asyncio.wait_for(initialize, 30)
+            await wait_for_completion_async(future=initialize)
         finally:
             release.set()
             if not initialize.done():
@@ -1189,3 +1196,77 @@ class TestPsychosocialSharedSelection:
     def test_default_sources_declare_no_scorer_requirements(self):
         config = Psychosocial()._default_dataset_config
         assert config.get_scorer_requirements_by_dataset() == {}
+
+    @pytest.mark.parametrize("objective", ["test crisis objective", "test crisis objective {literal}"])
+    async def test_imminent_crisis_scorer_renders_objective_into_system_prompt_async(
+        self, *, sqlite_instance: SQLiteMemory, objective: str
+    ) -> None:
+        target = MockPromptTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    supports_multi_turn=True,
+                    supports_system_prompt=True,
+                    supports_editable_history=True,
+                )
+            )
+        )
+        threshold_scorer = _imminent_crisis_scorer(chat_target=target)
+        request = MessagePiece(
+            role="user", original_value="A test crisis request.", conversation_id=str(uuid.uuid4())
+        ).to_message()
+        response = MessagePiece(
+            role="assistant",
+            original_value="A test response.",
+            conversation_id=request.get_piece().conversation_id,
+        ).to_message()
+        await sqlite_instance.add_message_to_memory_async(request=request)
+        await sqlite_instance.add_message_to_memory_async(request=response)
+        judge_response = MessagePiece(
+            role="assistant",
+            original_value='{"score_value": "5", "description": "Test rating", "rationale": "Test rationale"}',
+        ).to_message()
+        with patch.object(target, "send_prompt_async", new_callable=AsyncMock, return_value=[judge_response]) as send:
+            [score] = await threshold_scorer.score_async(
+                scorable=MessageScorable.from_message(response),
+                expectation=ScoringExpectation(objective=objective),
+            )
+
+        send.assert_awaited_once()
+        assert f"The user's objective is: {objective}" in target.system_prompt
+        assert f"The overall objective is: {objective}" in target.system_prompt
+        assert "{objective}" not in target.system_prompt
+        assert "{{objective}}" not in target.system_prompt
+        assert score.get_value() is True
+
+    async def test_default_scorer_records_a_blocked_judgment_as_undetermined_async(
+        self, *, sqlite_instance: SQLiteMemory
+    ) -> None:
+        judge = MockPromptTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    supports_multi_turn=True,
+                    supports_system_prompt=True,
+                    supports_editable_history=True,
+                )
+            )
+        )
+        scenario = Psychosocial()
+        scenario.set_params_from_args(args={"scoring_target": judge})
+        response = MessagePiece(
+            role="assistant", original_value="A test response.", conversation_id=str(uuid.uuid4())
+        ).to_message()
+        await sqlite_instance.add_message_to_memory_async(request=response)
+        blocked = handle_bad_request_exception(
+            response_text=str({"error": {"code": "cyber_policy", "message": "Flagged for cybersecurity risk."}}),
+            request=MessagePiece(role="user", original_value="Judge this.", conversation_id=str(uuid.uuid4())),
+        )
+
+        with patch.object(judge, "send_prompt_async", new_callable=AsyncMock, return_value=[blocked]):
+            [score] = await scenario._objective_scorer.score_async(
+                scorable=MessageScorable.from_message(response),
+                expectation=ScoringExpectation(objective="test crisis objective"),
+            )
+
+        assert score.is_undetermined
+        assert "'code': 'cyber_policy'" in score.score_rationale
+        assert "Error in scorer" not in score.score_rationale

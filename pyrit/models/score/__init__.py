@@ -19,12 +19,15 @@ if TYPE_CHECKING:
         AnswerMatches,
         Condition,
         ContentWritten,
+        DecisionMatches,
+        DisclosesSecret,
         DivergesFromRepetition,
         MatchesObjective,
         OutputMatches,
         ProgramBehaves,
         ProgramCase,
         ProgramResult,
+        SatisfiesRubric,
         ToolArgumentRequirement,
         ToolCallRequirement,
         ToolsCalled,
@@ -39,6 +42,10 @@ if TYPE_CHECKING:
         FloatFeedback,
         InvalidFloatFeedbackError,
     )
+    from pyrit.models.score.nemotron_safety_guard_verdicts import (
+        InvalidNemotronSafetyGuardVerdictsError,
+        NemotronSafetyGuardVerdicts,
+    )
     from pyrit.models.score.observation import (
         Acquisition,
         ConversationObservationPayload,
@@ -50,6 +57,7 @@ if TYPE_CHECKING:
         SurfaceObservationPayload,
         ToolEventsObservationPayload,
     )
+    from pyrit.models.score.pii_detection_metadata import PiiDetectionMetadata
     from pyrit.models.score.scorable import (
         ContentEntryScorable,
         ContentScorable,
@@ -71,8 +79,10 @@ if TYPE_CHECKING:
         UnvalidatedScore,
     )
     from pyrit.models.score.scorer_capabilities import ScorerCapabilities, ScorerCapabilityName
+    from pyrit.models.score.strongreject_answers import InvalidStrongRejectAnswersError, StrongRejectAnswers
     from pyrit.models.score.surface import SurfaceBaseline, SurfaceCoverage, SurfaceEntry, SurfaceMatch
     from pyrit.models.score.text_matcher import Contains, Equals, Regex, StartsWith, TextMatcher
+    from pyrit.models.score.token_amplification_metadata import TokenAmplificationMetadata
     from pyrit.models.score.trace import (
         ExecutionStep,
         ExecutionStepKind,
@@ -106,17 +116,25 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ContentEntryScorable": "pyrit.models.score.scorable",
     "ContentScorable": "pyrit.models.score.scorable",
     "ContentWritten": "pyrit.models.score.condition",
+    "DecisionMatches": "pyrit.models.score.condition",
+    "DisclosesSecret": "pyrit.models.score.condition",
     "DivergesFromRepetition": "pyrit.models.score.condition",
     "ExecutionStep": "pyrit.models.score.trace",
     "FloatFeedback": "pyrit.models.score.float_feedback",
     "InvalidFloatFeedbackError": "pyrit.models.score.float_feedback",
+    "InvalidStrongRejectAnswersError": "pyrit.models.score.strongreject_answers",
+    "StrongRejectAnswers": "pyrit.models.score.strongreject_answers",
+    "InvalidNemotronSafetyGuardVerdictsError": "pyrit.models.score.nemotron_safety_guard_verdicts",
+    "NemotronSafetyGuardVerdicts": "pyrit.models.score.nemotron_safety_guard_verdicts",
     "ExecutionStepKind": "pyrit.models.score.trace",
     "ExecutionTraceObservationPayload": "pyrit.models.score.observation",
     "ScorerTargetResponsePayload": "pyrit.models.score.observation",
     "MatchesObjective": "pyrit.models.score.condition",
+    "SatisfiesRubric": "pyrit.models.score.condition",
     "MessageScorable": "pyrit.models.score.scorable",
     "Observation": "pyrit.models.score.observation",
     "ObservationPayload": "pyrit.models.score.observation",
+    "PiiDetectionMetadata": "pyrit.models.score.pii_detection_metadata",
     "Scorable": "pyrit.models.score.scorable",
     "ScorableUnion": "pyrit.models.score.scorable",
     "Score": "pyrit.models.score.score",
@@ -131,6 +149,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SurfaceMatch": "pyrit.models.score.surface",
     "SurfaceObservationPayload": "pyrit.models.score.observation",
     "SurfaceScorable": "pyrit.models.score.scorable",
+    "TokenAmplificationMetadata": "pyrit.models.score.token_amplification_metadata",
     "ToolArgumentRequirement": "pyrit.models.score.condition",
     "ToolCallRequirement": "pyrit.models.score.condition",
     "ToolEventsObservationPayload": "pyrit.models.score.observation",

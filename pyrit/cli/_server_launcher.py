@@ -235,9 +235,14 @@ def parse_local_server_address(*, base_url: str) -> tuple[str, int] | None:
     Returns:
         tuple[str, int] | None: The loopback host and port, or ``None`` for a non-local or malformed URL.
     """
-    parsed_url = urlparse(base_url)
+    try:
+        parsed_url = urlparse(base_url)
+        port = parsed_url.port
+    except ValueError:
+        return None
     if (
-        parsed_url.scheme != "http"
+        port == 0
+        or parsed_url.scheme != "http"
         or parsed_url.hostname not in {"localhost", "127.0.0.1"}
         or parsed_url.username is not None
         or parsed_url.password is not None
@@ -246,11 +251,7 @@ def parse_local_server_address(*, base_url: str) -> tuple[str, int] | None:
         or parsed_url.fragment
     ):
         return None
-    try:
-        port = parsed_url.port or 80
-    except ValueError:
-        return None
-    return parsed_url.hostname, port
+    return parsed_url.hostname, 80 if port is None else port
 
 
 def _get_pid_directory() -> Path:
@@ -311,14 +312,17 @@ def _parse_netstat_listener_pids(*, output: str, port: int) -> set[int]:
     pids: set[int] = set()
     for line in output.splitlines():
         tokens = line.split()
-        if len(tokens) < 5 or tokens[0].upper() != "TCP" or tokens[3].upper() != "LISTENING":
+        if len(tokens) < 5 or tokens[0].upper() != "TCP":
             continue
         try:
             local_port = int(tokens[1].rsplit(":", maxsplit=1)[1])
+            remote_port = int(tokens[2].rsplit(":", maxsplit=1)[1])
             pid = int(tokens[-1])
         except (IndexError, ValueError):
             continue
-        if local_port == port:
+        # The state column is localized on non-English Windows (e.g. German ABHOEREN),
+        # so identify listeners by their zero remote endpoint (0.0.0.0:0 / [::]:0) instead.
+        if local_port == port and remote_port == 0:
             pids.add(pid)
     return pids
 
@@ -342,9 +346,10 @@ def _find_pid_on_port_windows(*, port: int) -> int | None:
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", powershell_command],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=5,
         )
-        pids = {int(line.strip()) for line in result.stdout.splitlines() if line.strip().isdigit()}
+        pids = {int(line.strip()) for line in (result.stdout or "").splitlines() if line.strip().isdigit()}
         if len(pids) == 1:
             return next(iter(pids))
         if len(pids) > 1:
@@ -357,11 +362,12 @@ def _find_pid_on_port_windows(*, port: int) -> int | None:
             ["netstat", "-ano", "-p", "TCP"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=5,
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    pids = _parse_netstat_listener_pids(output=result.stdout, port=port)
+    pids = _parse_netstat_listener_pids(output=result.stdout or "", port=port)
     return next(iter(pids)) if len(pids) == 1 else None
 
 
@@ -688,7 +694,7 @@ class ServerLauncher:
                     and payload.get("status") == "healthy"
                     and (payload.get("service") == "pyrit-backend")
                 )
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             return False
 
     async def _probe_health_with_timeout_async(self, *, base_url: str, timeout: float) -> bool:

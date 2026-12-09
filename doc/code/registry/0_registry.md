@@ -133,10 +133,11 @@ Use `source.params` to override constructor defaults; do not also supply `params
 keeps the source's other constructor inputs, including authentication, on the
 server. It does not change the source. A copy also keeps the settings that
 choose where requests go and how they sign in, such as `endpoint`, `auth_mode`,
-`api_key` and `headers` for OpenAI targets, and the region, key and resource ID
-for the Azure Speech converters; overriding one of these is an error. Such
-parameters report `copy_locked: true`, and components declare them in
-`COPY_LOCKED_PARAMETER_NAMES`. Missing, changed, or ambiguous sources
+`api_key` and `headers` for OpenAI targets, `model_name`, `endpoint`, `api_key`,
+`headers` and `extra_body_parameters` for LiteLLM targets (including Claude), and
+the region, key and resource ID for the Azure Speech converters; overriding one of
+these is an error. Such parameters report `copy_locked: true`, and components
+declare them in `COPY_LOCKED_PARAMETER_NAMES`. Missing, changed, or ambiguous sources
 produce an error. If a source was renamed, a unique matching hash can resolve it.
 An optional `effective_hash` checks the reconstructed object's identity.
 Converter descriptors expose `reconstructable` and `reconstruction_error`;
@@ -188,7 +189,11 @@ creates one with `POST /api/scorers` (`name`, `type`, and optional `params`). Th
 type response uses the registry's shared `Parameter` contract. Instance responses
 include the complete `ScorerIdentifier`, including nested scorer and target
 identifiers; target identifiers apply their existing credential-exclusion rules.
-Construction and reference resolution remain owned by `ScorerRegistry`.
+Construction and reference resolution remain owned by `ScorerRegistry`: an LLM
+scorer's `chat_target` names a registered target, and a wrapper scorer's `scorer`,
+`fallback_scorer`, `text_capable_scorer`, `image_capable_scorer`, or `audio_scorer`
+names a registered scorer. The registry does not check what kind of scorer the name
+resolves to; each wrapper is responsible for rejecting the wrong kind.
 Scorer list responses build identifiers only for the requested page. Runtime
 replacement clears the cached scorer service so requests use the new registry.
 

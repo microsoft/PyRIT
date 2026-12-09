@@ -8,6 +8,7 @@ import OutcomeBadge from '@/components/OutcomeBadge'
 import IdentityDisclosure from '@/components/Registry/IdentityDisclosure'
 import ScorerEvaluationDetails from '@/components/Scorers/ScorerEvaluationDetails'
 import { useAttackFindings } from '@/hooks/useAttackFindings'
+import { useFindingFields } from '@/hooks/useFindingFields'
 import type {
   AttackDisplayOutcome,
   ScenarioActiveConversation,
@@ -19,23 +20,24 @@ import type {
 } from '@/types'
 import { scoreSummaryFromProgressScore } from '@/utils/scoreSummary'
 
-import { formatAttemptTiming, formatScoreRationale } from './attackAttemptFormatting'
+import { formatAttemptTiming, formatScoreRationale, plannedTechniqueLabel } from './attackAttemptFormatting'
 import { useAttackAttemptDetailsStyles } from './AttackAttemptDetails.styles'
 
 interface AttackAttemptDetailsProps {
   /** A saved result or hierarchy node, a running attack, or null before the attack starts. */
   readonly attempt: ScenarioProgressResult | ScenarioActiveConversation | ScenarioHierarchyNode | null
+  readonly totalRetries?: number | undefined
   /** The attack has not started yet but will; otherwise a missing attempt is unavailable. */
   readonly preparing?: boolean
   readonly objective?: string | null
-  readonly atomicGroup?: ScenarioRunPlanAtomicGroup | null
+  readonly atomicGroup?: ScenarioRunPlanAtomicGroup | null | undefined
   readonly techniqueDetails?: ScenarioAttackTechniqueDetails | null
-  readonly objectiveScorer?: ScenarioObjectiveScorer | null
+  readonly objectiveScorer?: ScenarioObjectiveScorer | null | undefined
   /** Route to the attempt's conversation. Supplied by the host so this stays route-agnostic. */
   readonly conversationPath: string | null
   readonly conversationState?: unknown
   /** Offered first when attaching this attack to a finding. */
-  readonly findingOperationId?: string | null
+  readonly findingOperationId?: string | null | undefined
   /** Frame the details as a standalone card when they are shown inline on a page. */
   readonly framed?: boolean
 }
@@ -43,6 +45,7 @@ interface AttackAttemptDetailsProps {
 /** One attack's objective and outcome, the components it ran with, its findings, and its conversation. */
 export default function AttackAttemptDetails({
   attempt,
+  totalRetries,
   preparing = false,
   objective,
   atomicGroup,
@@ -56,7 +59,11 @@ export default function AttackAttemptDetails({
   const styles = useAttackAttemptDetailsStyles()
   const completed = attempt && 'outcome' in attempt ? attempt : null
   const { findings, loading: findingsLoading, error: findingsError, refresh: refreshFindings } = useAttackFindings(completed?.attack_result_id)
-  const techniqueName = atomicGroup?.technique_name ?? atomicGroup?.display_group ?? attempt?.atomic_attack_name ?? 'Not recorded'
+  const { fields: findingFields, error: findingFieldsError, retry: retryFindingFields } = useFindingFields(
+    undefined, findings.length > 0,
+  )
+  const techniqueName = (atomicGroup ? plannedTechniqueLabel(atomicGroup) : null) ?? atomicGroup?.display_group
+    ?? attempt?.atomic_attack_name ?? 'Not recorded'
   const seeds = attempt && 'seed_identifiers' in attempt ? attempt.seed_identifiers ?? [] : []
   const datasetNames = [...new Set(seeds.flatMap((seed) =>
     typeof seed.parameters.dataset_name === 'string' ? [seed.parameters.dataset_name] : []))]
@@ -79,7 +86,7 @@ export default function AttackAttemptDetails({
             scoreButtonLabel="View attack score" />
           <Text className={styles.rationale}>{rationale}</Text>
           {completed && <Text size={200} className={styles.meta} aria-label="Attack timing">
-            {formatAttemptTiming(completed)}
+            {formatAttemptTiming(completed, totalRetries)}
           </Text>}
           {completed?.outcome === 'error' && <MessageBar intent="error" className={styles.error}>
             <MessageBarBody>
@@ -101,15 +108,21 @@ export default function AttackAttemptDetails({
         </DetailFact>
         {(findings.length > 0 || findingsLoading || findingsError) && <DetailFact label="Findings">
           {findingsLoading && <Text role="status">Loading attached findings...</Text>}
-          {findingsError && <MessageBar intent="error">
+          {findingsError && <MessageBar intent="error" className={styles.error}>
             <MessageBarBody>Could not load attached findings: {findingsError}</MessageBarBody>
             <MessageBarActions><Button className={styles.retry} disabled={findingsLoading} onClick={refreshFindings}>
               Retry findings
             </Button></MessageBarActions>
           </MessageBar>}
+          {findings.length > 0 && findingFieldsError && <MessageBar intent="error" className={styles.error}>
+            <MessageBarBody>Could not load finding fields: {findingFieldsError}</MessageBarBody>
+            <MessageBarActions><Button className={styles.retry} onClick={retryFindingFields}>
+              Retry finding fields
+            </Button></MessageBarActions>
+          </MessageBar>}
           {findings.length > 0 && <ul className={styles.findings} aria-label="Attached findings">
             {findings.map((finding) => <li key={finding.evidence_id} className={styles.finding}>
-              <FindingSeverityBadge finding={finding} />
+              {findingFields !== null && <FindingSeverityBadge fields={findingFields} severity={finding.severity} />}
               <Text>{finding.title}</Text>
             </li>)}
           </ul>}

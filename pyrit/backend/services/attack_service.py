@@ -56,7 +56,7 @@ from pyrit.backend.models import (
 )
 from pyrit.backend.models.attacks import AttackMetadata, SaveConversationRequest
 from pyrit.backend.models.message_sends import MessageSendRequest, MessageSendStatus
-from pyrit.backend.services.chat_scoring_service import get_chat_scoring_service
+from pyrit.backend.services.chat_scoring_service import ConversationScoring, get_chat_scoring_service
 from pyrit.backend.services.component_lifecycle import release_component_async
 from pyrit.backend.services.history_replay import validate_history_replay
 from pyrit.backend.services.live_attack_reader import LiveAttackLookup
@@ -73,7 +73,7 @@ from pyrit.backend.services.pagination import (
     normalize_label_filters,
 )
 from pyrit.backend.services.saved_conversation_read_service import SavedConversationReadService
-from pyrit.backend.services.target_service import get_target_service
+from pyrit.backend.services.target_service import StaleTargetCursorError, get_target_service
 from pyrit.common.utils import to_sha256
 from pyrit.executor.attack import attack_outcome_from_score
 from pyrit.memory import (
@@ -127,6 +127,21 @@ def _get_latest_target_response_status(messages: list[MessageView]) -> TargetRes
         request_turn_number=request.turn_number,
         response_turn_number=latest_response.turn_number,
     )
+
+
+def _scoring_fields(scoring: ConversationScoring) -> dict[str, Any]:
+    """
+    Report a conversation's scoring as the fields of a messages response.
+
+    Returns:
+        dict[str, Any]: The scoring failure, automated score, outcome, and latest response ID.
+    """
+    return {
+        "scoring_failure": scoring.failure,
+        "automated_score": ScoreView.from_domain(scoring.score) if scoring.score else None,
+        "outcome": scoring.outcome,
+        "latest_response_id": str(scoring.latest_response.message_pieces[0].id) if scoring.latest_response else None,
+    }
 
 
 class AttackObjectiveConflictError(Exception):
@@ -594,9 +609,10 @@ class AttackService:
             ValueError: If the conversation does not belong to the attack.
         """
         if limit is not None:
-            return await self._saved_conversation_reader.get_messages_async(
+            page = await self._saved_conversation_reader.get_messages_async(
                 attack_result_id=attack_result_id, conversation_id=conversation_id, limit=limit, cursor=cursor
             )
+            return await self._add_saved_scoring_async(page=page, attack_result_id=attack_result_id) if page else None
         if cursor is not None:
             raise ValueError("A message-page cursor requires a limit.")
 
@@ -627,11 +643,31 @@ class AttackService:
             conversation_id=conversation_id,
             messages=backend_messages,
             target_response_status=_get_latest_target_response_status(backend_messages),
-            scoring_failure=scoring.failure,
-            automated_score=ScoreView.from_domain(scoring.score) if scoring.score else None,
-            outcome=scoring.outcome,
-            latest_response_id=(str(scoring.latest_response.message_pieces[0].id) if scoring.latest_response else None),
+            **_scoring_fields(scoring),
         )
+
+    async def _add_saved_scoring_async(
+        self, *, page: ConversationMessagesResponse, attack_result_id: str
+    ) -> ConversationMessagesResponse:
+        """
+        Add an automated result's scoring to a saved message page, as an unpaged read reports it.
+
+        The scoring belongs to the conversation's latest live response, which may be on another page,
+        so only that response is read. Its own scores are not needed, because an automated result's
+        scoring uses the attack's recorded score.
+
+        Returns:
+            ConversationMessagesResponse: The page, with the scoring filled in for an automated result.
+        """
+        results = await self._memory.get_attack_results_async(attack_result_ids=[attack_result_id])
+        scoring_service = get_chat_scoring_service()
+        if not results or not scoring_service.execution_read_only(results[0]):
+            return page
+        latest = await self._memory.get_latest_message_async(conversation_id=page.conversation_id, role="assistant")
+        scoring = await scoring_service.conversation_scoring_async(
+            attack=results[0], conversation_id=page.conversation_id, messages=[latest] if latest else [], scores=[]
+        )
+        return page.model_copy(update=_scoring_fields(scoring))
 
     async def get_saved_conversation_async(self, *, conversation_id: str) -> AddMessageResponse | None:
         """
@@ -715,11 +751,20 @@ class AttackService:
                 else []
             )
             if source:
+                source_messages = await self._memory.get_conversation_messages_async(
+                    conversation_id=str(request.source_conversation_id)
+                )
+                retained_pieces = [
+                    piece
+                    for message in source_messages
+                    if request.cutoff_index is None or message.sequence <= request.cutoff_index
+                    for piece in message.message_pieces
+                ]
                 get_chat_scoring_service().continue_manually(
                     source=source[0],
                     destination=attack_result,
                     source_conversation_id=str(request.source_conversation_id),
-                    retained_pieces=copied,
+                    retained_pieces=retained_pieces,
                     explicit_selection="chat_scorer" in request.model_fields_set,
                 )
         prepended = list(request.prepended_conversation or [])
@@ -1308,7 +1353,14 @@ class AttackService:
         if not registry_name:
             cursor = None
             while True:
-                page = await service.list_targets_async(cursor=cursor)
+                try:
+                    page = await service.list_targets_async(cursor=cursor)
+                except StaleTargetCursorError:
+                    if cursor is None:
+                        raise
+                    # The cursor's target was removed during the scan, so scan the registry again from the start.
+                    cursor = None
+                    continue
                 target = next((item for item in page.items if item.identifier.hash == target_identifier.hash), None)
                 cursor = page.pagination.next_cursor
                 if target is not None or not cursor:

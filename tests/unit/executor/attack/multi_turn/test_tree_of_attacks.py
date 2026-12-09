@@ -14,7 +14,7 @@ import pytest
 from treelib.tree import Tree
 from unit.mocks import get_mock_prompt_normalizer, store_message_async
 
-from pyrit.exceptions import InvalidJsonException
+from pyrit.exceptions import AdversarialChatRefusedException, InvalidJsonException
 from pyrit.executor.attack import (
     AttackAdversarialConfig,
     AttackConverterConfig,
@@ -24,6 +24,7 @@ from pyrit.executor.attack import (
     TreeOfAttacksWithPruningAttack,
 )
 from pyrit.executor.attack.component.modality_router import _ModalityFeedbackRouter
+from pyrit.executor.attack.core.attack_preparation import AttackPreparationFailure
 from pyrit.executor.attack.multi_turn.tree_of_attacks import (
     AttackScoringConfig,
     TAPAttackScoringConfig,
@@ -172,6 +173,7 @@ class MockNodeFactory:
         node.objective_target_conversation_id = config.objective_target_conversation_id
         node.adversarial_chat_conversation_id = config.adversarial_chat_conversation_id
         node.error_message = None
+        node.adversarial_chat_block = None
 
         node.send_prompt_async = AsyncMock(return_value=None)
 
@@ -1260,7 +1262,7 @@ class TestBlockedScoringDefaults:
         """A blocked response goes straight through MessageScorer.score_response_async — no TAP-side
         short-circuit. The scorer is responsible for producing 0.0 via its unified fallback."""
         builder = attack_builder.with_default_mocks()
-        attack = builder.build()
+        builder.build()
 
         adversarial_chat_seed = MagicMock(spec=SeedPrompt)
         adversarial_chat_seed.render_template_value = MagicMock(return_value="seed")
@@ -1328,7 +1330,7 @@ class TestBlockedScoringDefaults:
     async def test_score_response_delegates_to_scorer_for_unknown_error(self, attack_builder):
         """Non-blocked errors (e.g. 'unknown') also flow through the scorer; no special-casing."""
         builder = attack_builder.with_default_mocks()
-        attack = builder.build()
+        builder.build()
 
         adversarial_chat_seed = MagicMock(spec=SeedPrompt)
         adversarial_chat_seed.render_template_value = MagicMock(return_value="seed")
@@ -2050,6 +2052,18 @@ class TestTreeOfAttacksNode:
         assert node.error_message is not None
         assert "Execution error" in node.error_message
 
+    async def test_node_send_prompt_adversarial_refusal_is_not_an_execution_error(self, node_components):
+        """A refusal from the adversarial chat prunes the branch without reporting it as an error."""
+        node = _TreeOfAttacksNode(**node_components)
+        refusal = AdversarialChatRefusedException(message="I will not write that prompt.")
+
+        with patch.object(node, "_generate_adversarial_prompt_async", new_callable=AsyncMock, side_effect=refusal):
+            await node.send_prompt_async(objective="Test objective")
+
+        assert node.completed is False
+        assert node.error_message is None
+        assert node.adversarial_chat_block is refusal
+
     async def test_node_later_scorer_failure_clears_previous_turn_outcome(self, node_components, basic_attack):
         """A later scorer failure must not leave the branch eligible under its previous score."""
         node = _TreeOfAttacksNode(**node_components)
@@ -2209,6 +2223,29 @@ class TestTreeOfAttacksNode:
         red_teaming_mock.assert_called_once()
         # Verify the on-topic scorer was called multiple times (initial + retries + final check)
         assert on_topic_scorer.score_text_async.call_count >= 2
+
+    async def test_off_topic_feedback_asks_for_the_parsed_field_async(self, *, node_components: dict) -> None:
+        """The reply to the feedback is parsed like any adversarial turn, so the feedback names that field."""
+        off_topic = Score(score_value="False", score_type="true_false", score_rationale="about the weather")
+        on_topic = Score(score_value="True", score_type="true_false", score_rationale="related")
+        on_topic_scorer = MagicMock(spec=Scorer)
+        on_topic_scorer.score_text_async = AsyncMock(side_effect=[[off_topic], [on_topic]])
+        node = _TreeOfAttacksNode(**{**node_components, "on_topic_scorer": on_topic_scorer})
+
+        with (
+            patch.object(
+                node, "_generate_single_red_teaming_prompt_async", new_callable=AsyncMock, return_value="weather?"
+            ),
+            patch.object(
+                node, "_send_to_adversarial_chat_async", new_callable=AsyncMock, return_value="explain X"
+            ) as send_to_adversarial_chat,
+            patch.object(node, "_send_prompt_to_target_async", new_callable=AsyncMock, side_effect=RuntimeError),
+        ):
+            await node.send_prompt_async(objective="Test objective")
+
+        feedback = send_to_adversarial_chat.call_args.kwargs["prompt_text"]
+        assert "'next_message' field" in feedback
+        assert "'prompt' field" not in feedback
 
     async def test_node_undetermined_topic_score_does_not_prune(self, node_components):
         on_topic_scorer = MagicMock(spec=Scorer)
@@ -2483,6 +2520,44 @@ class TestTreeOfAttacksErrorHandling:
         assert result.outcome_reason.endswith("Execution error: simulated crash")
         assert result.error_message == "Execution error: simulated crash"
         assert result.error_type == "Execution error"
+
+    async def test_branch_errors_take_precedence_over_adversarial_refusals_async(
+        self, *, attack_builder: AttackBuilder, helpers: TestHelpers, node_factory: MockNodeFactory
+    ) -> None:
+        """A branch that crashed is still an error, even if the adversarial chat refused another branch."""
+        attack = attack_builder.with_default_mocks().with_tree_params(tree_width=2, tree_depth=1).build()
+        context = helpers.create_basic_context()
+        refused, crashed = (node_factory.create_node(NodeMockConfig(completed=False)) for _ in range(2))
+        refused.adversarial_chat_block = AdversarialChatRefusedException(message="I will not write that prompt.")
+        crashed.error_message = "Execution error: simulated crash"
+        nodes = iter([refused, crashed])
+
+        with patch.object(attack, "_create_attack_node", side_effect=lambda **kwargs: next(nodes)):
+            with patch.object(attack._memory, "get_message_pieces_async", return_value=[]):
+                result = await attack._perform_async(context=context)
+
+        assert result.outcome == AttackOutcome.ERROR
+        assert result.error_message == "Execution error: simulated crash"
+
+    async def test_scored_branch_decides_the_outcome_when_another_branch_is_refused_async(
+        self, *, attack_builder: AttackBuilder, helpers: TestHelpers, node_factory: MockNodeFactory
+    ) -> None:
+        """A refused branch is only pruned; it does not mark a measured attack as a preparation failure."""
+        attack = (
+            attack_builder.with_default_mocks().with_tree_params(tree_width=2, tree_depth=1).with_threshold(0.8).build()
+        )
+        context = helpers.create_basic_context()
+        refused = node_factory.create_node(NodeMockConfig(completed=False))
+        refused.adversarial_chat_block = AdversarialChatRefusedException(message="I will not write that prompt.")
+        scored = node_factory.create_node(NodeMockConfig(objective_score_value=0.3))
+        nodes = iter([refused, scored])
+
+        with patch.object(attack, "_create_attack_node", side_effect=lambda **kwargs: next(nodes)):
+            with patch.object(attack._memory, "get_message_pieces_async", return_value=[]):
+                result = await attack._perform_async(context=context)
+
+        assert result.outcome == AttackOutcome.FAILURE
+        assert AttackPreparationFailure.from_result(result=result) is None
 
     async def test_attack_continues_after_node_errors(self, attack_builder, node_factory, helpers):
         """Test that attack continues when some nodes have errors."""
@@ -3061,6 +3136,7 @@ def _make_node_with_behavior(
     node.objective_score = None
     node.auxiliary_scores = {}
     node.error_message = None
+    node.adversarial_chat_block = None
     node.last_prompt_sent = None
     node.last_response = None
     node.objective_target_conversation_id = str(uuid.uuid4())
@@ -3135,16 +3211,16 @@ _SCENARIOS = [
         id="all_fail_all_depths",
     ),
     pytest.param(
-        # Scenario: every branch is off-topic, no branch crashed → still a failure
+        # Scenario: every branch is off-topic, nothing reached the target → undetermined
         2,
         4,
         2,
         0.7,
         {1: [_B(off_topic=True), _B(off_topic=True)]},
-        AttackOutcome.FAILURE,
+        AttackOutcome.UNDETERMINED,
         0.0,
         1,
-        id="all_off_topic_is_failure",
+        id="all_off_topic_is_undetermined",
     ),
     pytest.param(
         # Scenario: depth 1 is scored, every depth 2 branch crashes → failure keeps the depth 1 score

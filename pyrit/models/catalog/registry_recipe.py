@@ -5,8 +5,8 @@
 
 from __future__ import annotations
 
-from enum import Enum
-from typing import Annotated
+from enum import StrEnum
+from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
@@ -19,7 +19,7 @@ _Identifier = Annotated[str, Field(max_length=MAX_IDENTIFIER_LENGTH)]
 _TechniqueTag = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")]
 
 
-class RegistryEntryOrigin(str, Enum):
+class RegistryEntryOrigin(StrEnum):
     """Where a registered entry comes from, and so whether it is still there after a restart."""
 
     SAVED = "saved"
@@ -27,7 +27,7 @@ class RegistryEntryOrigin(str, Enum):
     TEMPORARY = "temporary"
 
 
-class RegistryRecipeKind(str, Enum):
+class RegistryRecipeKind(StrEnum):
     """The registries whose entries can be saved, named after their storage folders."""
 
     TARGETS = "targets"
@@ -70,6 +70,17 @@ class ComponentRecipe(_RegistryRecipe):
         max_length=MAX_ITEMS,
         description="Constructor parameters as the API accepted them; other entries are named, never embedded",
     )
+    source: _Identifier | None = Field(
+        None,
+        description=(
+            "For a converter copy made with Add to registry, the converter it copies. The copy is rebuilt from that "
+            "converter at every start with params as its changes, so its connection settings aren't stored"
+        ),
+    )
+    server_credential: _Identifier | None = Field(
+        None,
+        description="The server credential from this server's list that supplies the key; the key isn't stored",
+    )
     owner: SavedEntryOwner | None = Field(None, description="Who saved the entry; None when sign-in is off")
 
 
@@ -93,6 +104,7 @@ class TechniqueRecipe(_RegistryRecipe):
     adversarial_system_prompt: str | None = None
     adversarial_seed_prompt: str | None = None
     adversarial_prompt_template: str | None = None
+    owner: SavedEntryOwner | None = Field(None, description="Who saved the entry; None when sign-in is off")
 
     @field_validator("tags")
     @classmethod
@@ -122,11 +134,13 @@ class StoredRecipe(BaseModel):
     version: str = Field(..., description="Opaque version of the document this recipe was read from")
 
     @model_validator(mode="after")
-    def _validate_recipe_kind(self) -> StoredRecipe:
+    def _validate_recipe_kind(self) -> Self:
         """
         Reject a recipe filed under a registry it doesn't fit.
 
-        A technique recipe belongs only under techniques, and only a target has an ``auth_mode``.
+        A technique recipe belongs only under techniques, only a target has an ``auth_mode``, and only a converter
+        has a ``source``: restore rebuilds a copy only for converters, so a target or scorer with one would skip
+        the checks a saved entry gets.
 
         Returns:
             StoredRecipe: The stored recipe.
@@ -141,10 +155,13 @@ class StoredRecipe(BaseModel):
         has_auth_mode = isinstance(self.recipe, ComponentRecipe) and self.recipe.auth_mode is not None
         if has_auth_mode and self.ref.kind is not RegistryRecipeKind.TARGETS:
             raise ValueError(f"Only a saved target has an auth_mode, not a saved {self.ref.kind.value} entry")
+        has_source = isinstance(self.recipe, ComponentRecipe) and self.recipe.source is not None
+        if has_source and self.ref.kind is not RegistryRecipeKind.CONVERTERS:
+            raise ValueError(f"Only a saved converter has a source, not a saved {self.ref.kind.value} entry")
         return self
 
 
-class RestoreFailureReason(str, Enum):
+class RestoreFailureReason(StrEnum):
     """Why a saved entry couldn't be restored."""
 
     UNREADABLE_STORAGE = "unreadable_storage"

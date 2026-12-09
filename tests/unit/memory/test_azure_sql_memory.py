@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import os
 import uuid
 from collections.abc import AsyncGenerator, MutableSequence, Sequence
@@ -161,11 +162,18 @@ def test_metadata_conditions_guard_literal_key_lengths(
         {"payload": "[]"},
         {"payload": "", "count": 7, "enabled": "true"},
         {'branch"."leaf': "{}", r"\u0061": "[]"},
+        {"truncated": True, "kept": False, "count": 2, "note": "2"},
     ],
 )
 def test_metadata_conditions_only_match_scalar_json_types(
     *, uninitialized_memory_interface: AzureSQLMemory, metadata: dict[str, str | int]
 ) -> None:
+    """Each filter value is compared only with the OPENJSON type of its own JSON kind.
+
+    OPENJSON types are 1 for strings, 2 for numbers, and 3 for true or false, and
+    every value is bound as its JSON text, so a bool filter such as the flag
+    mark_as_truncated writes is compared with the lower case text "true" or "false".
+    """
     conditions = [
         *uninitialized_memory_interface._get_message_pieces_prompt_metadata_conditions(prompt_metadata=metadata),
         uninitialized_memory_interface._get_seed_metadata_conditions(metadata=metadata),
@@ -175,9 +183,12 @@ def test_metadata_conditions_only_match_scalar_json_types(
         compiled = condition.compile(dialect=mssql.dialect(paramstyle="qmark"))
         sql = str(compiled)
         for index, (key, value) in enumerate(metadata.items()):
-            assert f"[metadata_{index}].[type] IN (1, 2, 3)" in sql
+            expected_gate = {str: 1, int: 2, bool: 3}[type(value)]
+            expected_value = ("true" if value else "false") if isinstance(value, bool) else str(value)
+            assert f"[metadata_{index}].[type] = {expected_gate}" in sql
+            assert f"[metadata_{index}].[value] = ?" in sql
             assert compiled.params[f"md_key_{index}"] == key
-            assert compiled.params[f"md_value_{index}"] == str(value)
+            assert compiled.params[f"md_value_{index}"] == expected_value
         assert compiled.positiontup == [
             param
             for index in range(len(metadata))
@@ -208,7 +219,7 @@ def test_remove_seeds_metadata_only_matches_scalar_json_types(
     assert removed == 1
     condition = query.filter.call_args_list[-1 if remove_groups else 0].args[0]
     compiled = condition.compile(dialect=mssql.dialect())
-    assert "[metadata_0].[type] IN (1, 2, 3)" in str(compiled)
+    assert "[metadata_0].[type] = 1" in str(compiled)
     assert compiled.params["md_key_0"] == "payload"
     assert compiled.params["md_value_0"] == value
     session.commit.assert_called_once()
@@ -622,6 +633,27 @@ def test_get_conversation_stats_types_created_at_as_utc_datetime(
     assert isinstance(sql.selected_columns.created_at.type, UTCDateTime)
 
 
+def test_get_conversation_stats_orders_the_last_piece_canonically(
+    uninitialized_memory_interface: AzureSQLMemory,
+) -> None:
+    """The last message lookup orders pieces the way the conversation page does.
+
+    SQL Server UUID ordering differs from the SDK string comparison the page
+    uses, so the lookup sorts ids through the same lowered collation, and the
+    timestamp decides between pieces that share a sequence number.
+    """
+    session = MagicMock()
+    session.execute.return_value.fetchall.return_value = []
+
+    with patch.object(uninitialized_memory_interface, "_get_session", return_value=session):
+        uninitialized_memory_interface._execute_get_conversation_stats(conversation_ids=["conversation"])
+
+    sql = str(session.execute.call_args.args[0])
+    assert "p2.sequence DESC" in sql
+    assert "p2.timestamp DESC" in sql
+    assert "LOWER(CAST(p2.id AS VARCHAR(36))) COLLATE Latin1_General_100_BIN2 DESC" in sql
+
+
 def test_get_conversation_stats_uses_one_latest_row_apply(
     uninitialized_memory_interface: AzureSQLMemory,
 ) -> None:
@@ -787,38 +819,6 @@ def test_scenario_history_seed_projection_defaults_to_empty_json(memory_interfac
     assert "INCLUDE_NULL_VALUES" in str(seed_projection)
 
 
-def test_scenario_plan_unit_subqueries_expand_plan_json_server_side(memory_interface: AzureSQLMemory) -> None:
-    """The SQL Server plan expansion uses CROSS APPLY OPENJSON and binds scenario IDs."""
-    scenario_result_id = uuid.uuid4()
-    plan_units, plan_seeds = memory_interface._get_scenario_plan_unit_subqueries(
-        scenario_result_ids=[scenario_result_id]
-    )
-
-    statement = select(plan_units.c.atomic_group_id, plan_seeds.c.seed_group_id).join(
-        plan_seeds, plan_units.c.atomic_group_id == plan_seeds.c.seed_group_id
-    )
-    compiled = statement.compile(dialect=mssql.dialect())
-
-    assert "CROSS APPLY OPENJSON" in str(compiled)
-    assert "JOIN LATERAL" not in str(compiled)
-    assert str(scenario_result_id) in str(compiled.params)
-
-
-def test_scenario_history_attempt_ranking_uses_canonical_uuid_order(
-    uninitialized_memory_interface: AzureSQLMemory,
-) -> None:
-    statement = uninitialized_memory_interface._build_scenario_history_aggregate_statement(
-        entry_ids=[uuid.uuid4()], plan_entry_ids=[]
-    )
-    sql = str(statement.compile(dialect=mssql.dialect())).upper()
-
-    assert (
-        "HISTORY_CLASSIFIED_UNITS.TIMESTAMP DESC, "
-        "LOWER(CAST(HISTORY_CLASSIFIED_UNITS.ATTEMPT_ID AS VARCHAR(36))) COLLATE LATIN1_GENERAL_100_BIN2 DESC"
-    ) in sql
-    assert "HISTORY_CLASSIFIED_UNITS.ATTEMPT_INDEX IS NULL" in sql
-
-
 def test_scenario_progress_cursor_and_order_use_canonical_uuid_order(
     uninitialized_memory_interface: AzureSQLMemory,
 ) -> None:
@@ -887,11 +887,11 @@ def test_get_condition_json_array_match_all_mode_joins_with_and(memory_interface
     assert " OR " not in sql_text
 
 
-def test_get_condition_json_array_match_any_mode_joins_with_or(memory_interface: AzureSQLMemory):
-    """match_mode='any' produces per-element EXISTS clauses joined by OR and wrapped in parens.
+def test_get_condition_json_array_match_any_mode_shreds_json_once(memory_interface: AzureSQLMemory):
+    """match_mode='any' shreds the JSON array once and matches every value with one IN list.
 
-    The outer parens are essential: without them, operator precedence would bind the outer
-    ``ISJSON(...) = 1 AND`` tighter than the inner ``OR``, corrupting the predicate.
+    One EXISTS per value would re-parse each row's JSON once per value, which scales with the
+    length of the id list (score anchors for a whole conversation).
     """
     from pyrit.memory import AttackResultEntry
 
@@ -903,11 +903,30 @@ def test_get_condition_json_array_match_any_mode_joins_with_or(memory_interface:
         match_mode="any",
     )
     sql_text = str(condition.compile(compile_kwargs={"literal_binds": False}))
-    assert sql_text.count("EXISTS(SELECT 1 FROM OPENJSON") == 2
-    assert " OR " in sql_text
-    # The only "AND" in the statement should be the outer ISJSON(...) = 1 AND (...)
-    # wrapper — none of the per-element EXISTS clauses should be AND-joined.
+    assert sql_text.count("EXISTS(SELECT 1 FROM OPENJSON") == 1
+    assert " IN (:mv_" in sql_text
+    assert " OR " not in sql_text
+    # The only "AND" is the outer ISJSON(...) = 1 AND (...) wrapper.
     assert sql_text.count(" AND ") == 1
+    values = sorted(value for key, value in condition.compile().params.items() if key.startswith("mv_"))
+    assert values == ["base64converter", "rot13converter"]
+
+
+def test_get_condition_json_array_match_all_mode_requires_every_value(memory_interface: AzureSQLMemory):
+    """match_mode='all' keeps one EXISTS per value, AND-joined inside the ISJSON wrapper."""
+    from pyrit.memory import AttackResultEntry
+
+    condition = memory_interface._get_condition_json_array_match(
+        json_column=AttackResultEntry.atomic_attack_identifier,
+        property_path="$.children.attack_technique.children.attack.children.request_converters",
+        array_element_path="$.class_name",
+        array_to_match=["Base64Converter", "ROT13Converter"],
+        match_mode="all",
+    )
+    sql_text = str(condition.compile(compile_kwargs={"literal_binds": False}))
+    assert sql_text.count("EXISTS(SELECT 1 FROM OPENJSON") == 2
+    assert " IN (" not in sql_text
+    assert sql_text.count(" AND ") == 2
 
 
 def test_get_condition_json_array_match_any_mode_preserves_empty_absence_overload(
@@ -999,6 +1018,42 @@ def test_provide_token_raises_when_auth_token_none():
     assert captured_fn is not None
     with pytest.raises(RuntimeError, match="Azure auth token is not initialized"):
         captured_fn(None, None, ["some_connection_string"], {})
+
+
+def _construct_memory_with_query_timeout(*, query_timeout_seconds: int | None, env_value: str) -> AzureSQLMemory:
+    with (
+        patch.object(Singleton, "_instances", {}),
+        patch.object(AzureSQLMemory, "_create_engine"),
+        patch.object(AzureSQLMemory, "_enable_azure_authorization"),
+        patch.dict(os.environ, {AzureSQLMemory.AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS: env_value}),
+    ):
+        return cast(
+            "AzureSQLMemory",
+            AzureSQLMemory(
+                connection_string="Server=tcp:dev.database.windows.net;",
+                results_container_url="https://test.blob.core.windows.net/test",
+                results_sas_token="valid_sas_token",
+                query_timeout_seconds=query_timeout_seconds,
+                _defer_initialization=True,
+            ),
+        )
+
+
+@pytest.mark.parametrize(
+    ("query_timeout_seconds", "env_value", "expected"),
+    [(None, "", 300), (None, "45", 45), (10, "45", 10), (0, "45", 0)],
+)
+def test_query_timeout_resolves_argument_then_environment_then_default(
+    *, query_timeout_seconds: int | None, env_value: str, expected: int
+) -> None:
+    memory = _construct_memory_with_query_timeout(query_timeout_seconds=query_timeout_seconds, env_value=env_value)
+    assert memory._query_timeout_seconds == expected
+
+
+@pytest.mark.parametrize(("query_timeout_seconds", "env_value"), [(-1, ""), (None, "-5"), (None, "1.5"), (None, "x")])
+def test_query_timeout_rejects_invalid_value(*, query_timeout_seconds: int | None, env_value: str) -> None:
+    with pytest.raises(ValueError, match="non-negative integer"):
+        _construct_memory_with_query_timeout(query_timeout_seconds=query_timeout_seconds, env_value=env_value)
 
 
 async def test_reset_database_raises_when_engine_none_async() -> None:
@@ -1241,41 +1296,6 @@ def test_init_prod_with_skip_schema_migration_still_checks():
         Singleton._instances.update(saved)
 
 
-def test_scenario_history_aggregate_uses_sql_server_json_value(memory_interface: AzureSQLMemory) -> None:
-    from sqlalchemy.dialects import mssql
-
-    statement = memory_interface._build_scenario_history_aggregate_statement(
-        entry_ids=[uuid.uuid4()], plan_entry_ids=[uuid.uuid4()]
-    )
-    compiled = statement.compile(dialect=memory_interface.engine.dialect)
-    compiled_str = str(compiled).lower()
-    assert "json_value" in compiled_str
-    assert "$.result_role" in compiled.params.values()
-    assert "latin1_general_100_bin2" in compiled_str
-    assert "datalength" in compiled_str
-
-    mssql_compiled = str(statement.compile(dialect=mssql.dialect())).lower()
-    assert "collate latin1_general_100_bin2" in mssql_compiled
-    assert "datalength" in mssql_compiled
-
-
-def test_scenario_role_match_condition_uses_binary_collation_and_datalength_guard(
-    memory_interface: AzureSQLMemory,
-) -> None:
-    from sqlalchemy import column
-    from sqlalchemy.dialects import mssql
-
-    from pyrit.models import AttackResultRole
-
-    col = column("result_role")
-    condition = memory_interface._get_scenario_role_match_condition(
-        role_expression=col, role=AttackResultRole.TARGET_FACING
-    )
-    compiled_mssql = str(condition.compile(dialect=mssql.dialect(), compile_kwargs={"literal_binds": True}))
-    assert "(result_role COLLATE Latin1_General_100_BIN2) = 'target_facing'" in compiled_mssql
-    assert "datalength(result_role) = datalength(N'target_facing')" in compiled_mssql
-
-
 def test_scenario_attack_result_deltas_by_ids_statement_compiles_mssql(
     memory_interface: AzureSQLMemory,
 ) -> None:
@@ -1411,6 +1431,7 @@ def test_metadata_conditions_match_literal_keys_in_all_wrappers(
     *, uninitialized_memory_interface: AzureSQLMemory, key: str, value: str | int
 ) -> None:
     metadata = {key: value, "selected": 1}
+    expected_gates = [1 if isinstance(entry_value, str) else 2 for entry_value in metadata.values()]
     direct = uninitialized_memory_interface._get_metadata_conditions(prompt_metadata=metadata)[0]
     seed = uninitialized_memory_interface._get_seed_metadata_conditions(metadata=metadata)
     message = uninitialized_memory_interface._get_message_pieces_prompt_metadata_conditions(prompt_metadata=metadata)[0]
@@ -1423,7 +1444,7 @@ def test_metadata_conditions_match_literal_keys_in_all_wrappers(
         for index in range(2):
             assert f"[metadata_{index}].[key] = ?" in sql
             assert f"DATALENGTH([metadata_{index}].[key]) = DATALENGTH(CAST(? AS NVARCHAR(MAX)))" in sql
-            assert f"[metadata_{index}].[type] IN (1, 2, 3)" in sql
+            assert f"[metadata_{index}].[type] = {expected_gates[index]}" in sql
             assert f"[metadata_{index}].[value] = ?" in sql
         assert compiled.params == {
             "md_key_0": key,
@@ -1432,3 +1453,97 @@ def test_metadata_conditions_match_literal_keys_in_all_wrappers(
             "md_value_1": "1",
         }
         assert compiled.positiontup == ["md_key_0", "md_key_0", "md_value_0", "md_key_1", "md_key_1", "md_value_1"]
+
+
+POOL_VARIABLES = (AzureSQLMemory.POOL_SIZE_ENV, AzureSQLMemory.MAX_OVERFLOW_ENV, AzureSQLMemory.POOL_TIMEOUT_ENV)
+
+
+@pytest.fixture
+def no_pool_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    for variable in POOL_VARIABLES:
+        monkeypatch.delenv(variable, raising=False)
+
+
+def test_pool_settings_default_to_sqlalchemy_queue_pool(no_pool_overrides: None) -> None:
+    assert AzureSQLMemory._pool_settings() == {"pool_size": 5, "max_overflow": 10, "pool_timeout": 30}
+
+
+def test_pool_settings_read_environment_overrides(no_pool_overrides: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(AzureSQLMemory.POOL_SIZE_ENV, "5")
+    monkeypatch.setenv(AzureSQLMemory.MAX_OVERFLOW_ENV, " 0 ")
+    monkeypatch.setenv(AzureSQLMemory.POOL_TIMEOUT_ENV, "90")
+
+    assert AzureSQLMemory._pool_settings() == {"pool_size": 5, "max_overflow": 0, "pool_timeout": 90}
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "message"),
+    [
+        (AzureSQLMemory.POOL_SIZE_ENV, "0", "at least 1"),
+        (AzureSQLMemory.MAX_OVERFLOW_ENV, "-1", "at least 0"),
+        (AzureSQLMemory.POOL_TIMEOUT_ENV, "soon", "must be an integer"),
+    ],
+)
+def test_pool_settings_reject_invalid_overrides(
+    no_pool_overrides: None, monkeypatch: pytest.MonkeyPatch, variable: str, value: str, message: str
+) -> None:
+    monkeypatch.setenv(variable, value)
+    with pytest.raises(ValueError, match=message):
+        AzureSQLMemory._pool_settings()
+
+
+def test_sync_engine_is_created_with_the_pool_settings(
+    uninitialized_memory_interface: AzureSQLMemory, no_pool_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(AzureSQLMemory.POOL_SIZE_ENV, "7")
+    uninitialized_memory_interface._connection_string = "mssql+pyodbc:///?odbc_connect=DRIVER%3Dunit"
+    uninitialized_memory_interface._engine_pool_settings = AzureSQLMemory._pool_settings()
+    with patch("pyrit.memory.azure_sql_memory.create_engine") as create_engine:
+        engine = uninitialized_memory_interface._create_engine(has_echo=False)
+
+    assert engine is create_engine.return_value
+    create_engine.assert_called_once_with(
+        uninitialized_memory_interface._connection_string,
+        pool_recycle=1800,
+        pool_pre_ping=True,
+        echo=False,
+        pool_size=7,
+        max_overflow=10,
+        pool_timeout=30,
+    )
+
+
+async def test_async_engine_gets_pool_settings_and_one_sql_thread_per_connection_async(
+    uninitialized_memory_interface: AzureSQLMemory, no_pool_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(AzureSQLMemory.POOL_SIZE_ENV, "5")
+    monkeypatch.setenv(AzureSQLMemory.MAX_OVERFLOW_ENV, "3")
+    uninitialized_memory_interface._connection_string = "mssql+pyodbc:///?odbc_connect=DRIVER%3Dunit"
+    uninitialized_memory_interface._verbose = False
+    uninitialized_memory_interface._async_auth = {}
+    uninitialized_memory_interface._async_executors = {}
+    uninitialized_memory_interface._engine_pool_settings = AzureSQLMemory._pool_settings()
+    # Stub the driver so the test does not need a native ODBC library.
+    with (
+        patch.dict("sys.modules", {"aioodbc": MagicMock(), "pyodbc": None}),
+        patch("pyrit.memory.azure_sql_memory.create_async_engine") as create_async_engine,
+    ):
+        engine = uninitialized_memory_interface._create_async_engine()
+
+    executor = uninitialized_memory_interface._async_executors.pop(asyncio.get_running_loop())
+    try:
+        assert engine is create_async_engine.return_value
+        assert create_async_engine.call_args.kwargs | {"async_creator": None} == {
+            "async_creator": None,
+            "pool_recycle": 1800,
+            "pool_pre_ping": True,
+            "echo": False,
+            "pool_size": 5,
+            "max_overflow": 3,
+            "pool_timeout": 30,
+        }
+        # A thread for every connection the pool can hand out, so a lock holder can always commit.
+        assert executor._max_workers == 8
+        assert executor is not asyncio.get_running_loop()._default_executor
+    finally:
+        executor.shutdown(wait=False)

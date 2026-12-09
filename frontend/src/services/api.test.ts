@@ -30,6 +30,7 @@ import {
   targetsApi,
   techniquesApi,
   convertersApi,
+  scorersApi,
   attacksApi,
   labelsApi,
   scenariosApi,
@@ -45,6 +46,7 @@ import {
 import { compatibility, COMPATIBILITY_HEADER } from "./compatibility";
 import { toApiError } from "./errors";
 import { makeAnalyticsFacets, makeAnalyticsReport, makeAnalyticsResults } from "@/test-utils/analyticsFixtures";
+import { DEFAULT_FINDING_FIELDS_FIXTURE } from "@/test-utils/findingFieldsFixtures";
 import type { AttackFindingListResponse, FindingExportRequest } from "@/types";
 import { makeTarget } from "@/test-utils/targetFixtures";
 import { DEFAULT_ANALYTICS_VIEW } from "@/utils/attackAnalytics";
@@ -59,11 +61,15 @@ describe("api service", () => {
   });
 
   describe("operationsApi", () => {
-    it("reads canonical harm categories without copying the taxonomy into the frontend", async () => {
-      const options = { harm_types: ["Malware", "Other"] };
-      (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: options });
-      expect(await operationsApi.getFindingOptions()).toEqual(options);
-      expect(apiClient.get).toHaveBeenCalledWith("/operations/finding-options");
+    it("gets finding fields", async () => {
+      (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: DEFAULT_FINDING_FIELDS_FIXTURE });
+      expect(await operationsApi.getFindingFields()).toEqual(DEFAULT_FINDING_FIELDS_FIXTURE);
+      expect(apiClient.get).toHaveBeenCalledWith("/operations/finding-fields");
+    });
+    it("gets an operation's finding fields", async () => {
+      (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: DEFAULT_FINDING_FIELDS_FIXTURE });
+      expect(await operationsApi.getFindingFields("a/b")).toEqual(DEFAULT_FINDING_FIELDS_FIXTURE);
+      expect(apiClient.get).toHaveBeenCalledWith("/operations/a%2Fb/finding-fields");
     });
     it("encodes evidence scope, searches literally, and preserves duplicate feedback", async () => {
       const page = { items: [], has_more: false, next_offset: null };
@@ -85,7 +91,8 @@ describe("api service", () => {
       expect(apiClient.delete).toHaveBeenCalledWith("/operations/a%2Fb/findings/c%2Fd/evidence/e%2Ff");
     });
     it("nests finding requests under an encoded operation ID", async () => {
-      const request = { title: "Assessment", description: "", severity: "low" as const };
+      const request = { title: "Assessment", severity: "low", field_values: { description: "Notes" } };
+      const update = { ...request, expected_version: 3, keep_retired_keys: ["retired_owner"], remove_retired_keys: ["contoso_ticket"] };
       (apiClient.post as jest.Mock).mockResolvedValueOnce({ data: { name: "Case" } });
       await operationsApi.create({ name: " Case / α% " });
       expect(apiClient.post).toHaveBeenCalledWith("/operations", { name: " Case / α% " });
@@ -98,8 +105,8 @@ describe("api service", () => {
         params: { limit: 20, offset: 0 },
       });
       (apiClient.put as jest.Mock).mockResolvedValueOnce({ data: request });
-      expect(await operationsApi.updateFinding("a/b", "c/d", request)).toEqual(request);
-      expect(apiClient.put).toHaveBeenCalledWith("/operations/a%2Fb/findings/c%2Fd", request);
+      expect(await operationsApi.updateFinding("a/b", "c/d", update)).toEqual(request);
+      expect(apiClient.put).toHaveBeenCalledWith("/operations/a%2Fb/findings/c%2Fd", update);
       (apiClient.delete as jest.Mock).mockResolvedValueOnce({ data: undefined });
       expect(await operationsApi.deleteFinding("a/b", "c/d")).toBeUndefined();
       expect(apiClient.delete).toHaveBeenCalledWith("/operations/a%2Fb/findings/c%2Fd");
@@ -329,6 +336,11 @@ describe("api service", () => {
       });
       await expect(scenarioSuitesApi.launch("a/b", launch)).resolves.toEqual(execution);
       expect(apiClient.post).toHaveBeenCalledWith("/scenario-suites/a%2Fb/launch", launch);
+      const readinessRequest = { expected_version: launch.expected_version, entries: launch.entries };
+      await scenarioSuitesApi.getReadiness("a/b", readinessRequest, controller.signal);
+      expect(apiClient.post).toHaveBeenCalledWith("/scenario-suites/a%2Fb/readiness", readinessRequest, {
+        signal: controller.signal,
+      });
       await expect(scenarioSuitesApi.getExecution("execution/id", controller.signal)).resolves.toEqual(execution);
       expect(apiClient.get).toHaveBeenCalledWith("/scenario-suites/executions/execution%2Fid", {
         signal: controller.signal,
@@ -635,7 +647,7 @@ describe("api service", () => {
 
       const result = await versionApi.getVersion();
 
-      expect(apiClient.get).toHaveBeenCalledWith("/version");
+      expect(apiClient.get).toHaveBeenCalledWith("/version", { timeout: 30_000 });
       expect(result).toEqual({ version: "0.10.1" });
     });
   });
@@ -808,11 +820,13 @@ describe("api service", () => {
       (apiClient.post as jest.Mock).mockResolvedValueOnce(mockResponse);
 
       const result = await targetsApi.createTarget({
+        name: "new-target",
         type: "OpenAIChatTarget",
         params: { endpoint: "https://test.openai.azure.com/" },
       });
 
       expect(apiClient.post).toHaveBeenCalledWith("/targets", {
+        name: "new-target",
         type: "OpenAIChatTarget",
         params: { endpoint: "https://test.openai.azure.com/" },
       });
@@ -1703,5 +1717,22 @@ describe("api service", () => {
         signal: controller.signal,
       });
     });
+  });
+});
+
+describe('scorersApi creation', () => {
+  it('loads type contracts and forwards cancellation', async () => {
+    const signal = new AbortController().signal;
+    const data = { items: [] };
+    (apiClient.get as jest.Mock).mockResolvedValueOnce({ data });
+    expect(await scorersApi.listTypes(signal)).toEqual(data);
+    expect(apiClient.get).toHaveBeenCalledWith('/scorers/types', { signal });
+  });
+  it('posts a named runtime scorer', async () => {
+    const request = { name: 'local', type: 'SubStringScorer', params: { substring: 'yes' }, register: true as const, persist: false as const };
+    const data = { scorer_registry_name: 'local' };
+    (apiClient.post as jest.Mock).mockResolvedValueOnce({ data });
+    expect(await scorersApi.createScorer(request)).toEqual(data);
+    expect(apiClient.post).toHaveBeenCalledWith('/scorers', request);
   });
 });
