@@ -327,7 +327,7 @@ choices must identify the full technique, including its prompts, not only its in
 ### Zero-boilerplate matrix scenarios
 
 Scenarios whose construction is the plain technique × dataset cross-product delegate to the
-`build_matrix_atomic_attacks` helper in one line (see `Cyber`, `Sweep`):
+`build_matrix_atomic_attacks` helper in one line (see `Cyber`):
 
 ```python
 from pyrit.common.async_compatibility import run_legacy_sync_async

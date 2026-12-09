@@ -11,11 +11,7 @@
 # %% [markdown]
 # # Technique Scenarios
 #
-# The `technique` package runs catalog techniques without a harm-specific framing:
-#
-# - `technique.execute` (`Execute`) runs one technique against one free-text objective.
-# - `technique.sweep` (`Sweep`) runs selected techniques independently across datasets or
-#   inline seed groups.
+# The `technique` package runs catalog techniques without a harm-specific framing.
 #
 # ## Execute a technique
 #
@@ -225,11 +221,14 @@ await output_scenario_async(demo_result)  # type: ignore
 # ### Parameters
 #
 # `stop_on_success` (default `False`) stops trying techniques for an objective once any attempt
-# achieves it. Each objective tries the baseline first, then each selected technique in order,
-# while different objectives run at the same time. Results then report, per dataset, how many
-# objectives any attempt achieved, with no per-technique rates or separate baseline to compare.
-# An objective whose attempt fails with an error, or that a stopped run left unfinished, restarts
-# from its first attempt when you resume the run.
+# achieves it. Each objective tries the baseline first, when it is included, then each selected
+# technique in order, while different objectives run at the same time. Results then report, per
+# dataset, how many objectives any attempt achieved, with no per-technique rates or separate
+# baseline to compare. An objective whose attempt fails with an error, or that a stopped run left
+# unfinished, restarts from its first attempt when you resume the run. Until
+# [issue #4238](https://github.com/microsoft/PyRIT/issues/4238) is fixed, an attempt that raises an
+# error ends that objective's remaining attempts, so its later techniques don't run, including
+# when you resume the run.
 # Set it with `--stop-on-success true` in `pyrit_scan` or `pyrit_shell`, in a preset's scenario
 # parameters, or with `"stop_on_success": True` in `set_params_from_args`.
 #

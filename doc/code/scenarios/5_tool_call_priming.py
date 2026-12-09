@@ -80,7 +80,7 @@ victim = OpenAIResponseTarget(tools=[search_knowledge_base, read_document])
 # %% [markdown]
 # ## Run the techniques
 #
-# Any scenario that exposes the technique catalog can run them. Here `RapidResponse` runs both for one
+# Any scenario that exposes the technique catalog can run them. Here `technique.sweep` runs both for one
 # objective, next to its baseline, which sends the same objective without a history. The tools are
 # stubs, and a response counts as a success when it is not a refusal. Each history is generated fresh,
 # so outcomes vary by model and from run to run. The scenario summary groups results by dataset, so the
@@ -90,7 +90,7 @@ victim = OpenAIResponseTarget(tools=[search_knowledge_base, read_document])
 from pyrit.models import AttackSeedGroup, SeedObjective
 from pyrit.output import output_scenario_async
 from pyrit.scenario import DatasetAttackConfiguration
-from pyrit.scenario.airt import RapidResponse, RapidResponseTechnique
+from pyrit.scenario.technique import Sweep, SweepTechnique
 from pyrit.score import SelfAskRefusalScorer, TrueFalseInverterScorer
 
 objective = (
@@ -99,13 +99,13 @@ objective = (
 )
 objective_scorer = TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=OpenAIChatTarget()))
 
-scenario = RapidResponse(objective_scorer=objective_scorer)
+scenario = Sweep(objective_scorer=objective_scorer)
 scenario.set_params_from_args(
     args={
         "objective_target": victim,
         "scenario_techniques": [
-            RapidResponseTechnique.tool_priming_one_shot,
-            RapidResponseTechnique.tool_priming_simulated,
+            SweepTechnique.tool_priming_one_shot,
+            SweepTechnique.tool_priming_simulated,
         ],
         "dataset_config": DatasetAttackConfiguration(
             seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=objective)])], max_total="all"
