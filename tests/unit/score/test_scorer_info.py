@@ -32,6 +32,7 @@ NON_MESSAGE_SCORERS = {
     "FileWriteScorer",
     "FloatScaleFallbackScorer",
     "FloatScaleThresholdScorer",
+    "KeyloggerScorer",
     "ManualScorer",
     "MessageToolCallScorer",
     "OtelToolCallOrderScorer",
