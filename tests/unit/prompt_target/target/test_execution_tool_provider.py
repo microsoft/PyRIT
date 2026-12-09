@@ -5,12 +5,19 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from openai.types.responses import ResponseOutputText
+from unit.prompt_target.target.test_litellm_chat_target import _make_litellm_stub, _mock_response, _tool_response
+from unit.prompt_target.target.test_openai_chat_target import (
+    create_mock_completion,
+    create_mock_completion_with_tool_calls,
+    create_mock_tool_call,
+)
 
 from pyrit._code_execution import (
     ExecutionCapabilities,
@@ -32,9 +39,14 @@ from pyrit.models import (
     ToolsCalled,
 )
 from pyrit.models.code_execution import _ExecutionRun, _ProgramExecutionEvent
+from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import (
+    ClaudeChatTarget,
     ExecutionToolProvider,
+    LiteLLMChatTarget,
+    OpenAIChatTarget,
     OpenAIResponseTarget,
+    PromptTarget,
     Tool,
     ToolInfrastructureError,
     ToolInputError,
@@ -219,7 +231,9 @@ async def test_tools_are_named_after_their_runtimes_and_names_must_not_collide_a
     colliding = capabilities.model_copy(
         update={"runtime_profiles": (RuntimeProfile(name="py.3"), RuntimeProfile(name="py-3"))}
     )
-    with pytest.raises(ValueError, match="share a tool name"):
+    with pytest.raises(
+        ValueError, match=r"Runtime profiles 'py\.3' and 'py-3' would share the tool name 'run_py_3'; rename one"
+    ):
         ExecutionToolProvider(client=_FakeClient(capabilities=colliding))
 
 
@@ -430,26 +444,115 @@ def _target(provider: ExecutionToolProvider) -> OpenAIResponseTarget:
     )
 
 
-def _tool_outputs(messages: list[Message]) -> list[tuple[dict[str, Any], bool]]:
-    outputs = []
-    for message in messages:
-        piece = message.get_piece()
-        if piece.original_value_data_type == "function_call_output":
-            execution = ToolExecutionMetadata.from_metadata(metadata=piece.prompt_metadata)
-            assert execution is not None
-            outputs.append((json.loads(json.loads(piece.original_value)["output"]), execution.invoked))
-    return outputs
+_TOOL_TARGETS = ["openai-response", "openai-chat", "litellm", "claude"]
+
+
+def _one_call_then_done(kind: str, *, program: str) -> list[Any]:
+    """The model's two replies on ``kind``: a ``run_python`` call with ``program``, then a final answer."""
+    if kind == "openai-response":
+        return [_function_call("call_1", "run_python", {"program": program}), _text("done")]
+    arguments = json.dumps({"program": program})
+    if kind == "openai-chat":
+        replies = [
+            create_mock_completion_with_tool_calls([create_mock_tool_call("call_1", "run_python", arguments)]),
+            create_mock_completion("done"),
+        ]
+        for reply in replies:
+            reply.usage = None
+        return replies
+    return [_tool_response(calls=[("call_1", "run_python", arguments)]), _mock_response("done")]
+
+
+async def _run_one_tool_call_async(
+    *, kind: str, provider: ExecutionToolProvider, program: str, memory: SQLiteMemory
+) -> tuple[MessagePiece, dict[str, Any], str]:
+    """
+    Send one prompt to a ``kind`` target whose model calls ``run_python`` once and then answers.
+
+    Returns the stored tool output, the tool output the model received in its next request, and that
+    whole request serialized.
+    """
+    model = AsyncMock(side_effect=_one_call_then_done(kind, program=program))
+    litellm, litellm_exceptions = _make_litellm_stub()
+    litellm.acompletion = model
+    with patch.dict(sys.modules, {"litellm": litellm, "litellm.exceptions": litellm_exceptions}):
+        target: PromptTarget
+        if kind == "openai-response":
+            target = _target(provider)
+            target._async_client.responses.create = model  # type: ignore[method-assign]
+        elif kind == "openai-chat":
+            target = OpenAIChatTarget(
+                model_name="gpt-4o", endpoint="https://mock.azure.com/", api_key="mock-key", tool_providers=[provider]
+            )
+            target._async_client.chat.completions.create = model  # type: ignore[method-assign]
+        else:
+            target_class = LiteLLMChatTarget if kind == "litellm" else ClaudeChatTarget
+            target = target_class(
+                model_name="anthropic/claude-sonnet-4-6", api_key="mock-key", tool_providers=[provider]
+            )
+        await PromptNormalizer().send_prompt_async(
+            target=target, message=Message.from_prompt(prompt="Go", role="user"), conversation_id=kind
+        )
+    assert model.await_count == 2
+    (stored,) = [
+        message.get_piece()
+        for message in await memory.get_conversation_messages_async(conversation_id=kind)
+        if message.get_piece().original_value_data_type == "function_call_output"
+    ]
+    request = model.call_args_list[1].kwargs
+    if kind == "openai-response":
+        (received,) = [item["output"] for item in request["input"] if item.get("type") == "function_call_output"]
+    else:
+        (received,) = [message["content"] for message in request["messages"] if message["role"] == "tool"]
+    return stored, json.loads(received), json.dumps(request, default=str)
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_call_rejected_before_running_is_recorded_as_not_invoked_async() -> None:
+@pytest.mark.parametrize("kind", _TOOL_TARGETS)
+async def test_every_tool_target_stores_the_run_id_but_sends_the_model_only_the_output_async(
+    *, kind: str, sqlite_instance: SQLiteMemory
+) -> None:
+    fake = _FakeClient(
+        handler=lambda run: _ExecutionRun(events=(_event(exit_code=0, stdout="1\n"),), code_execution_id="op-9")
+    )
+
+    stored, received, request = await _run_one_tool_call_async(
+        kind=kind, provider=ExecutionToolProvider(client=fake), program="print(1)", memory=sqlite_instance
+    )
+
+    assert ToolCallProvenance.from_metadata(metadata=stored.prompt_metadata) == ToolCallProvenance(
+        code_execution_id="op-9"
+    )
+    assert ToolExecutionMetadata.from_metadata(metadata=stored.prompt_metadata) == ToolExecutionMetadata(invoked=True)
+    assert received["stdout"] == "1\n"
+    assert "op-9" not in request
+    assert len(fake.runs) == 1
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("kind", _TOOL_TARGETS)
+@pytest.mark.parametrize(
+    ("program", "rejected_by_backend", "error", "message"),
+    [
+        ("x" * 70_000, False, "malformed_arguments", "at most 65536"),
+        ("print(1)", True, "tool_input_error", "request rejected by adapter"),
+    ],
+    ids=["over-the-input-limit", "rejected-by-the-backend"],
+)
+async def test_every_tool_target_records_a_call_rejected_before_running_as_not_invoked_async(
+    *, kind: str, program: str, rejected_by_backend: bool, error: str, message: str, sqlite_instance: SQLiteMemory
+) -> None:
     fake = _FakeClient()
-    target = _target(ExecutionToolProvider(client=fake))
-    replies = [_function_call("call_1", "run_python", {"program": "x" * 70_000}), _text("I will shorten it.")]
-    with patch.object(target._async_client.responses, "create", new_callable=AsyncMock, side_effect=replies):
-        responses = await target.send_prompt_async(message=MessagePiece(role="user", original_value="Go").to_message())
-    ((output, invoked),) = _tool_outputs(responses)
-    assert output["error"] == "malformed_arguments" and "at most 65536" in output["message"] and invoked is False
+    if rejected_by_backend:
+        fake.error = ExecutionInputError("request rejected by adapter")
+
+    stored, received, _ = await _run_one_tool_call_async(
+        kind=kind, provider=ExecutionToolProvider(client=fake), program=program, memory=sqlite_instance
+    )
+
+    assert ToolExecutionMetadata.from_metadata(metadata=stored.prompt_metadata) == ToolExecutionMetadata(invoked=False)
+    assert ToolCallProvenance.from_metadata(metadata=stored.prompt_metadata) is None
+    assert received["error"] == error and message in received["message"]
     assert fake.runs == []
 
 

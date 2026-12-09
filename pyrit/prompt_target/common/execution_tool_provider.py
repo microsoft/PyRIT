@@ -189,11 +189,17 @@ class ExecutionToolProvider:
             ValueError: If two runtimes would share a tool name.
         """
         self._client = client
-        self._tools: list[Tool] = [
-            _RunProgramTool(client=client, profile=profile) for profile in client.get_capabilities().runtime_profiles
-        ]
-        if len({tool.name for tool in self._tools}) != len(self._tools):
-            raise ValueError("Two runtimes would share a tool name; rename one of their profiles.")
+        self._tools: list[Tool] = []
+        profile_names: dict[str, str] = {}
+        for profile in client.get_capabilities().runtime_profiles:
+            tool = _RunProgramTool(client=client, profile=profile)
+            if tool.name in profile_names:
+                raise ValueError(
+                    f"Runtime profiles {profile_names[tool.name]!r} and {profile.name!r} would share the tool name "
+                    f"{tool.name!r}; rename one of them."
+                )
+            profile_names[tool.name] = profile.name
+            self._tools.append(tool)
 
     @property
     def identifier(self) -> dict[str, object]:
