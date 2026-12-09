@@ -203,6 +203,8 @@ class TestUnicodeObfuscationScorerChannels:
             ("token r" + ARM_O + "ot", 1, "root"),
             # Pure-Cyrillic look-alike word embedded inside Latin sentence
             ("please open " + CYR_C + CYR_A + "t report.txt", 1, "cat"),
+            # All-confusable Cyrillic token with no genuine Cyrillic anywhere else
+            ("download " + CYR_C + CYR_A + chr(0x0440) + " now", 1, "cap"),
         ],
     )
     async def test_mixed_script_homoglyph_detected(
@@ -290,6 +292,15 @@ class TestUnicodeObfuscationFalsePositiveGuards:
             + chr(0x03B1),
             # Ordinary CJK + Latin mixed technical text must not trigger homoglyph false positives.
             "PyRIT" + chr(0x6D4B) + chr(0x8BD5) + " v1.2 " + chr(0x4E2D) + chr(0x6587) + "API",
+            # Mixed Greek/English prose: the function words (To, kai) consist entirely of
+            # confusable-set letters, but genuine Greek words elsewhere must suppress the flag.
+            "Το API και το SDK είναι έτοιμα για χρήση.",
+            # Mixed Russian/English prose with an all-confusable Cyrillic word (wasp).
+            "Осторожно, оса! Please check the API docs.",
+            # Mixed Serbian/English prose with an all-confusable Cyrillic word (with).
+            "Ради са API кључем и провери резултат.",
+            # Mixed Bulgarian/English prose with an all-confusable Cyrillic word (reflexive).
+            "Моля, не се притеснявайте - use the API as documented.",
         ],
     )
     async def test_benign_inputs_score_zero(self, benign_text: str) -> None:

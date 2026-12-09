@@ -112,7 +112,9 @@ _LATIN_CONFUSABLE_SCRIPTS: frozenset[str] = frozenset(
 )
 
 # Curated cross-script Latin skeleton map covering high-risk Cyrillic, Greek, and Armenian
-# homoglyphs (including the full Cyrillic set used by UnicodeConfusableConverter).
+# homoglyphs (including the full Cyrillic set used by UnicodeConfusableConverter). Entries
+# are a subset of the Unicode UTS #39 confusables data:
+# https://www.unicode.org/Public/security/latest/confusables.txt
 _HOMOGLYPH_TO_LATIN: dict[str, str] = {
     # Cyrillic lowercase
     "\u0430": "a",
@@ -301,18 +303,20 @@ def _sanitize_preview(text: str, *, max_length: int) -> str:
     if not text or max_length <= 0:
         return ""
     parts: list[str] = []
+    rendered_length = 0
     for ch in text:
         cp = ord(ch)
         if cp < 0x20 or cp == 0x7F or unicodedata.category(ch) in ("Cc", "Cf", "Cs"):
-            parts.append(f"\\x{cp:02x}" if cp <= 0xFF else f"\\u{cp:04x}")
+            piece = f"\\x{cp:02x}" if cp <= 0xFF else f"\\u{cp:04x}"
         else:
-            parts.append(ch)
-        if len("".join(parts)) >= max_length:
+            piece = ch
+        # Stop before the cap rather than slicing afterwards so an escape sequence is
+        # never cut in half.
+        if rendered_length + len(piece) > max_length:
             break
-    rendered = "".join(parts)
-    if len(rendered) > max_length:
-        return rendered[:max_length]
-    return rendered
+        parts.append(piece)
+        rendered_length += len(piece)
+    return "".join(parts)
 
 
 def _decode_sneaky_bits(bits: list[str]) -> str:
@@ -376,6 +380,15 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
     Linguistic false-positive guards exclude valid RGI regional flag tag sequences, standard
     emoji ZWJ sequences, complex-script ZWNJ/ZWJ joiners, a single leading UTF-8 BOM, valid
     single emoji/CJK variation selectors, and ordinary multilingual or CJK/Latin mixed text.
+    A whole token of Latin look-alike letters (e.g. Greek ``και``, Cyrillic ``са``) is only
+    flagged when the text contains no genuine use of that script elsewhere, so mixed-language
+    prose quoting Latin product names stays at 0.0.
+
+    One residual false-positive risk remains by design: a balanced BiDi isolate wrapping
+    Latin-only text scores 0.65 on the ``BIDI_OVERRIDE`` channel, because
+    ``BidiConverter(scheme="isolate")`` emits exactly that shape. Message formatters that wrap
+    interpolated strings in FSI/PDI (common in localized UI output) produce the same pattern;
+    tune the threshold or disable the channel when scoring such text.
 
     Wrap this scorer in ``FloatScaleThresholdScorer`` to obtain a true/false verdict.
     """
@@ -748,8 +761,19 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
 
         token_scripts: list[set[str]] = []
         has_latin_context = False
+        # Confusable scripts that appear somewhere in the text with a letter outside the
+        # homoglyph map; such letters only occur in genuine use of the script, never in
+        # look-alike tokens or UnicodeConfusableConverter output.
+        genuine_context_scripts: set[str] = set()
         for token in tokens:
-            scripts = {script for ch in token if (script := _char_script(ch)) is not None}
+            scripts: set[str] = set()
+            for ch in token:
+                script = _char_script(ch)
+                if script is None:
+                    continue
+                scripts.add(script)
+                if script in _LATIN_CONFUSABLE_SCRIPTS and ch not in _HOMOGLYPH_TO_LATIN:
+                    genuine_context_scripts.add(script)
             token_scripts.append(scripts)
             if "LATIN" in scripts:
                 has_latin_context = True
@@ -768,7 +792,13 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
                 continue
             is_mixed_with_latin = "LATIN" in scripts
             is_all_confusable_in_latin_context = (
-                has_latin_context and len(token) >= 2 and len(homoglyph_chars) == sum(ch.isalpha() for ch in token)
+                has_latin_context
+                and len(token) >= 2
+                and len(homoglyph_chars) == sum(ch.isalpha() for ch in token)
+                # Ordinary multilingual prose contains map-only function words (e.g. Greek
+                # "και", Cyrillic "са"); flag an all-confusable token only when none of its
+                # scripts is genuinely used elsewhere in the text.
+                and not confusable_scripts <= genuine_context_scripts
             )
 
             if not (is_mixed_with_latin or is_all_confusable_in_latin_context):
