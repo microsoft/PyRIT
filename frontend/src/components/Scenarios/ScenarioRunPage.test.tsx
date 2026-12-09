@@ -179,11 +179,10 @@ describe('ScenarioRunPage', () => {
     await user.click(button)
     expect(scenariosApi.getRunArtifacts).toHaveBeenCalledWith(RUN_ID, expect.any(AbortSignal))
     await waitFor(() => expect(downloadFile).toHaveBeenCalledWith(artifact, `copyrit-scenario-${RUN_ID}.json`))
-    const confirmation = screen.getByLabelText('Artifact download confirmation')
-    expect(within(confirmation).getByText(`copyrit-scenario-${RUN_ID}.json`)).toBeInTheDocument()
-    expect(confirmation).toHaveTextContent('Download started:')
-    expect(confirmation).toHaveTextContent("Check your browser's download location")
-    expect(confirmation).toHaveTextContent('The browser does not expose the exact saved path to this page.')
+    // The browser's own download UI confirms the file; the page adds no message of its own.
+    expect(await screen.findByRole('button', { name: 'Download artifacts' })).toBeEnabled()
+    expect(screen.queryByText(/Download started/)).not.toBeInTheDocument()
+    expect(screen.queryByText(`copyrit-scenario-${RUN_ID}.json`, { exact: false })).not.toBeInTheDocument()
     expect(scenariosApi.startRun).not.toHaveBeenCalled()
   })
 
@@ -202,32 +201,19 @@ describe('ScenarioRunPage', () => {
     jest.mocked(scenariosApi.getRunArtifacts).mockRejectedValueOnce(new Error('Artifacts unavailable'))
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     await user.click(screen.getByRole('button', { name: 'Download artifacts' }))
-    expect(await screen.findByText('Artifacts unavailable')).toBeInTheDocument()
+    expect(await screen.findByText('Could not download artifacts: Artifacts unavailable')).toBeInTheDocument()
     expect(downloadFile).not.toHaveBeenCalled()
-    expect(screen.queryByLabelText('Artifact download confirmation')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Download artifacts' })).toBeEnabled()
   })
 
-  it('allows dismissing the artifacts download confirmation', async () => {
-    const user = userEvent.setup()
-    state = makeState({ run: { ...RUN, status: 'COMPLETED' } })
-    jest.mocked(scenariosApi.getRunArtifacts).mockResolvedValue(new Blob(['{}'], { type: 'application/json' }))
-    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
-    await user.click(screen.getByRole('button', { name: 'Download artifacts' }))
-    expect(await screen.findByLabelText('Artifact download confirmation')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Dismiss download confirmation' }))
-    expect(screen.queryByLabelText('Artifact download confirmation')).not.toBeInTheDocument()
-  })
-
-  it('does not confirm artifacts when the browser cannot start the download', async () => {
+  it('reports artifacts the browser cannot start downloading', async () => {
     const user = userEvent.setup()
     state = makeState({ run: { ...RUN, status: 'COMPLETED' } })
     jest.mocked(scenariosApi.getRunArtifacts).mockResolvedValue(new Blob(['{}'], { type: 'application/json' }))
     jest.mocked(downloadFile).mockImplementationOnce(() => { throw new Error('Downloads blocked') })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     await user.click(screen.getByRole('button', { name: 'Download artifacts' }))
-    expect(await screen.findByText('Downloads blocked')).toBeInTheDocument()
-    expect(screen.queryByLabelText('Artifact download confirmation')).not.toBeInTheDocument()
+    expect(await screen.findByText('Could not download artifacts: Downloads blocked')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Download artifacts' })).toBeEnabled()
   })
 
@@ -250,7 +236,7 @@ describe('ScenarioRunPage', () => {
     if (!resolve) throw new Error('The artifact request did not start.')
     await act(async () => { resolve(new Blob(['{}'], { type: 'application/json' })) })
     expect(downloadFile).not.toHaveBeenCalled()
-    expect(screen.queryByLabelText('Artifact download confirmation')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Could not download artifacts/)).not.toBeInTheDocument()
     if (navigation === 'Open attempt') {
       await user.click(screen.getByRole('button', { name: 'Close attack details' }))
       expect(await screen.findByRole('button', { name: 'Download artifacts' })).toBeEnabled()
@@ -668,10 +654,10 @@ describe('ScenarioRunPage', () => {
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
     expect(objectives.getByRole('row', { name: /First objective/ })).toHaveTextContent('100%')
     expect(within(objectives.getByRole('row', { name: /First objective/ })).getByText('100%'))
-      .toHaveAttribute('title', '1/1 completed attacks')
+      .toHaveAttribute('title', '1 success / 1 all results')
     expect(objectives.getByRole('row', { name: /Second objective/ })).toHaveTextContent('0%')
     expect(within(objectives.getByRole('row', { name: /Second objective/ })).getByText('0%'))
-      .toHaveAttribute('title', '0/1 completed attacks')
+      .toHaveAttribute('title', '0 success / 1 all results')
     expect(objectives.queryByRole('columnheader', { name: 'Objective verdict' })).not.toBeInTheDocument()
     expect(objectives.queryByRole('button', { name: 'Attack success', exact: true })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Paired outcomes' })).not.toBeInTheDocument()
@@ -686,7 +672,8 @@ describe('ScenarioRunPage', () => {
           completed: 5, planned: 5, succeeded: 3,
           objective_summaries: [{
             seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct',
-            atomic_group_ids: ['trial-1'], outcome: 'success', planned: 5, pending: 0,
+            atomic_group_ids: ['trial-1'], display_group: 'Direct', outcome: 'success', planned: 5, pending: 0,
+            latest_result_ids: {},
             outcomes: { successes: 3, failures: 2, errors: 0, undetermined: 0, total_results: 5,
               total_decided: 5, decided_share: 1, success_rate: 0.6, success_rate_decided: 0.6, success_rate_all: 0.6,
               outcome_shares: { success: 0.6, failure: 0.4, error: 0, undetermined: 0 } },
@@ -726,7 +713,8 @@ describe('ScenarioRunPage', () => {
           outcomes: trialOutcomes,
           objective_summaries: [{
             seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct',
-            atomic_group_ids: ['trial-1'], outcome: 'success', planned: 5, pending: 0, outcomes: trialOutcomes,
+            atomic_group_ids: ['trial-1'], display_group: 'Direct', outcome: 'success', planned: 5, pending: 0,
+            outcomes: trialOutcomes, latest_result_ids: {},
           }],
         }],
       },
@@ -734,15 +722,15 @@ describe('ScenarioRunPage', () => {
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
     expect(objectives.getByText('50%', { exact: true })).toBeInTheDocument()
-    expect(objectives.getByText('50%', { exact: true })).toHaveAttribute('title', '1/2 completed attacks')
-    expect(objectives.queryByText(/completed attacks/)).not.toBeInTheDocument()
+    expect(objectives.getByText('50%', { exact: true })).toHaveAttribute('title', '1 success / 2 decided')
+    expect(objectives.queryByText(/decided/)).not.toBeInTheDocument()
     expect(objectives.getByRole('columnheader', { name: 'Attack success', exact: true })).toBeInTheDocument()
     expect(objectives.queryByRole('button', { name: 'Attack success', exact: true })).not.toBeInTheDocument()
     const attacks = within(screen.getByRole('table', { name: 'Direct attack results' }))
     for (const cell of attacks.getAllByRole('cell', { name: 'Errors' })) expect(cell).toBeEmptyDOMElement()
   })
 
-  it('opens only the five latest trials from an objective and keeps retried conversations in separate history', async () => {
+  it('opens an objective with its trials in plan order and earlier executions under their trial', async () => {
     const user = userEvent.setup()
     const trialIds = Array.from({ length: 5 }, (_, index) => `trial-${index + 1}`)
     const latest = trialIds.map((id, index) => ({
@@ -761,43 +749,51 @@ describe('ScenarioRunPage', () => {
       outcome_shares: { success: 0.2, failure: 0.8, error: 0, undetermined: 0 },
     }
     state = makeState({
-      results: [...earlier, ...latest],
+      // Results arrive newest first, so loaded order cannot decide the trial order.
+      results: [...latest].reverse().concat(earlier),
       summary: { ...SUMMARY, seed_groups: [{
         ...SUMMARY.seed_groups[0], outcomes, objective_summaries: [{
           seed_group_id: 'seed-1', technique_name: 'direct', technique_eval_hash: 'direct',
-          atomic_group_ids: trialIds, outcome: 'success', planned: 5, pending: 0, outcomes,
+          atomic_group_ids: trialIds, display_group: 'Direct', outcome: 'success', planned: 5, pending: 0, outcomes,
           trial_retries: Object.fromEntries(trialIds.map((id, index) => [id, index === 0 ? 2 : 0])),
+          latest_result_ids: Object.fromEntries(trialIds.map((id) => [id, `latest-${id}`])),
         }],
       }] },
     })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     await user.click(screen.getByRole('button', { name: 'First objective', exact: true }))
     const dialog = within(await screen.findByRole('dialog', { name: 'Objective' }))
-    const trials = within(dialog.getByRole('table', { name: 'Trials for direct: First objective' }))
-    expect(trials.getAllByRole('row')).toHaveLength(6)
-    expect(trials.getAllByRole('link', { name: 'Conversation' })).toHaveLength(5)
-    expect(trials.queryByText('Previous scorer error')).not.toBeInTheDocument()
-    const recovered = within(trials.getByRole('row', { name: 'View attack details for Trial 1: First objective' }))
+    // The heading sits on its own line rather than running into the text after it.
+    expect(dialog.getByRole('heading', { name: 'Seed prompt group' })).toHaveStyle({ display: 'block' })
+    const table = within(dialog.getByRole('table', { name: 'Atomic attacks' }))
+    expect(table.getByRole('button', { name: 'Collapse trials for direct: First objective' })).toBeInTheDocument()
+    expect(table.getByRole('cell', { name: 'Objective verdict' })).toHaveTextContent('True')
+    expect(within(table.getByRole('group', { name: 'Trial ASR' })).getByText('20%')).toHaveAttribute('title', '1 success / 5 decided')
+    const trials = table.getAllByRole('row', { name: /^View attack details for Trial \d: First objective$/ })
+    expect(trials.map((row) => row.getAttribute('aria-label')))
+      .toEqual(trialIds.map((_, index) => `View attack details for Trial ${index + 1}: First objective`))
+    expect(table.queryByText('Previous scorer error')).not.toBeInTheDocument()
+    const recovered = within(trials[0])
     expect(recovered.getByRole('cell', { name: 'Retries' })).toHaveTextContent('2 retries')
     expect(recovered.getByRole('cell', { name: 'Errors' })).toBeEmptyDOMElement()
-    expect(dialog.queryByRole('table', { name: /Earlier executions/ })).not.toBeInTheDocument()
-    await user.click(dialog.getByRole('button', { name: 'Earlier executions (2 loaded)' }))
-    const history = within(dialog.getByRole('table', { name: 'Earlier executions for direct: First objective' }))
-    expect(history.getAllByRole('row')).toHaveLength(3)
-    expect(history.getAllByRole('link', { name: 'Conversation' })[0]).toHaveAttribute(
-      'href', expect.stringContaining('earlier-conversation-2'),
-    )
-    expect(trials.getAllByRole('row')).toHaveLength(6)
-    await user.click(history.getAllByRole('row')[1])
+
+    await user.click(table.getByRole('button', { name: 'Expand executions of Trial 1: First objective' }))
+    const executions = table.getAllByRole('row', { name: /^View attack details for Trial 1: First objective \(/ })
+    expect(executions).toHaveLength(3)
+    for (const execution of executions) {
+      expect(within(execution).getByRole('cell', { name: 'Retries' })).toHaveTextContent('No retries')
+    }
+    expect(within(executions[2]).getByText('Previous scorer error')).toBeInTheDocument()
+    await user.click(executions[2])
     const earlierDetails = within(await screen.findByRole('dialog', { name: ATTEMPT.atomic_attack_name }))
     expect(earlierDetails.getByLabelText('Attack timing')).toHaveTextContent('No retries')
     await user.click(earlierDetails.getByRole('button', { name: 'Close attack details' }))
     await user.click(await screen.findByRole('button', { name: 'First objective', exact: true }))
     const objectiveDetails = within(await screen.findByRole('dialog', { name: 'Objective' }))
-    const latestTrials = within(objectiveDetails.getByRole('table', { name: 'Trials for direct: First objective' }))
-    await user.click(latestTrials.getByRole('row', { name: 'View attack details for Trial 1: First objective' }))
+    await user.click(objectiveDetails.getByRole('row', { name: 'View attack details for Trial 1: First objective' }))
+    // The trial's retry total stays on its row; the attack's details show that execution's own retries.
     const latestDetails = within(await screen.findByRole('dialog', { name: ATTEMPT.atomic_attack_name }))
-    expect(latestDetails.getByLabelText('Attack timing')).toHaveTextContent('2 retries')
+    expect(latestDetails.getByLabelText('Attack timing')).toHaveTextContent('No retries')
   })
 
   it('keeps verdict and pending breakdowns out of the objectives table for repeated techniques', () => {
@@ -808,13 +804,15 @@ describe('ScenarioRunPage', () => {
           ...SUMMARY.seed_groups[0],
           objective_summaries: [{
             seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct',
-            atomic_group_ids: ['trial-1'], outcome: null, planned: 5, pending: 1,
+            atomic_group_ids: ['trial-1'], display_group: 'Direct', outcome: null, planned: 5, pending: 1,
+            latest_result_ids: {},
             outcomes: { successes: 0, failures: 3, errors: 1, undetermined: 0, total_results: 4,
               total_decided: 3, decided_share: 0.75, success_rate: 0, success_rate_decided: 0, success_rate_all: 0,
               outcome_shares: { success: 0, failure: 0.75, error: 0.25, undetermined: 0 } },
           }, {
             seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'other', technique_eval_hash: 'other',
-            atomic_group_ids: ['other-trial-1'], outcome: null, planned: 5, pending: 5,
+            atomic_group_ids: ['other-trial-1'], display_group: 'Direct', outcome: null, planned: 5, pending: 5,
+            latest_result_ids: {},
             outcomes: { successes: 0, failures: 0, errors: 0, undetermined: 0, total_results: 0,
               total_decided: 0, decided_share: null, success_rate: null, success_rate_decided: null, success_rate_all: null,
               outcome_shares: { success: 0, failure: 0, error: 0, undetermined: 0 } },

@@ -128,7 +128,6 @@ function HierarchyHarness({
             label={`${group.display_group} saved results`}
             roots={group.roots}
             attempts={[]}
-            totalAttempts={0}
             hierarchy={hierarchy}
             seedObjectives={new Map()}
             onOpenDetails={onOpenResult}

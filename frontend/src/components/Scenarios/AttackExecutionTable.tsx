@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import { useState, type CSSProperties, type ReactNode } from 'react'
 
 import {
   Button,
@@ -12,11 +12,13 @@ import {
   TableHeaderCell,
   TableRow,
   Text,
+  mergeClasses,
 } from '@fluentui/react-components'
 import { ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
 import { Link, useLocation } from 'react-router'
 
 import {
+  formatDecidedSuccess,
   formatDuration,
   formatRetries,
   formatTimestamp,
@@ -24,8 +26,10 @@ import {
 } from '@/components/AttackResults/attackAttemptFormatting'
 import OutcomeBadge from '@/components/OutcomeBadge'
 import type { HierarchyChildrenState, UseScenarioResultHierarchyResult } from '@/hooks/useScenarioResultHierarchy'
-import type { ScenarioHierarchyNode, ScenarioProgressResult } from '@/types'
+import type { ScenarioHierarchyNode, ScenarioObjectiveSummary, ScenarioProgressResult } from '@/types'
+import { analyticsSuccessCountsLabel } from '@/utils/attackAnalytics'
 import { attackConversationRoutePath } from '@/utils/routeParams'
+import { compareAttempts } from '@/utils/scenarioRunProgress'
 import { scoreSummaryFromProgressScore } from '@/utils/scoreSummary'
 
 import { useAttackExecutionTableStyles } from './AttackExecutionTable.styles'
@@ -36,63 +40,94 @@ type AttackExecution = ScenarioProgressResult | ScenarioHierarchyNode
 interface AttackExecutionTableProps {
   readonly scenarioResultId: string
   readonly label: string
+  /** Loaded progress results, newest first. */
   readonly attempts: ScenarioProgressResult[]
-  readonly totalAttempts: number
   readonly roots: ScenarioHierarchyNode[]
   readonly hierarchy: UseScenarioResultHierarchyResult
   readonly seedObjectives: ReadonlyMap<string, string>
   readonly onOpenDetails: (result: AttackExecution, trigger: HTMLElement) => void
   /** Technique shorthand per atomic group, shown under each objective instead of the attack class. */
   readonly techniqueNames?: ReadonlyMap<string, string>
-  /** Stable trial labels from the objective summary's planned atomic groups, not loaded row positions. */
-  readonly trialLabels?: ReadonlyMap<string, string>
-  /** Run-wide trial counts, independent of how much execution history is loaded. */
-  readonly trialRetries?: ReadonlyMap<string, number>
+  /** Library-computed objectives, one row each, ahead of any loaded result they don't cover. */
+  readonly objectives?: readonly ScenarioObjectiveSummary[]
+  /** Shows each objective's trial success rate, for runs that repeat objectives. */
+  readonly showTrialSuccess?: boolean
+  /** Opens every objective that has several trials. */
+  readonly initiallyExpanded?: boolean
   readonly showTimestamp?: boolean
   readonly showConversationLink?: boolean
   readonly booleanOutcome?: boolean
 }
 
-/** How every row in one table renders, shared by top-level and child rows. */
+/** How every row in one table renders, shared by objective, trial, execution, and child rows. */
 interface RowOptions {
   readonly scenarioResultId: string
   readonly hierarchy: UseScenarioResultHierarchyResult
   readonly onOpenDetails: AttackExecutionTableProps['onOpenDetails']
   readonly techniqueNames?: ReadonlyMap<string, string> | undefined
-  readonly trialLabels?: ReadonlyMap<string, string> | undefined
-  readonly trialRetries?: ReadonlyMap<string, number> | undefined
+  readonly showTrialSuccess: boolean
   readonly showTimestamp: boolean
   readonly showConversationLink: boolean
   readonly booleanOutcome: boolean
   readonly columnCount: number
+  readonly isExpanded: (key: string, initially: boolean) => boolean
+  readonly toggleRow: (key: string) => void
 }
 
-/** Attack executions as compact rows that open their details; compound parents expand to their saved children. */
+/** The top-level executions a table has loaded, saved relationships first, then live progress. */
+interface LoadedExecutions {
+  readonly byId: ReadonlyMap<string, AttackExecution>
+  /** Newest first for each planned trial of an objective. */
+  readonly byUnit: ReadonlyMap<string, AttackExecution[]>
+}
+
+const MAX_VISIBLE_ATTEMPTS = 100
+
+/**
+ * Attack executions as compact rows that open their details. With objectives, each objective is a
+ * row; it expands to its trials, a trial to its executions, and a compound result to its saved children.
+ */
 export default function AttackExecutionTable({
   scenarioResultId,
   label,
   attempts,
-  totalAttempts,
   roots,
   hierarchy,
   seedObjectives,
   onOpenDetails,
   techniqueNames,
-  trialLabels,
-  trialRetries,
+  objectives = [],
+  showTrialSuccess = false,
+  initiallyExpanded = false,
   showTimestamp = true,
   showConversationLink = false,
   booleanOutcome = false,
 }: AttackExecutionTableProps) {
   const styles = useAttackExecutionTableStyles()
+  const [toggledRows, setToggledRows] = useState<ReadonlySet<string>>(new Set())
   const options: RowOptions = {
-    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, trialLabels, trialRetries, showTimestamp, showConversationLink, booleanOutcome,
-    columnCount: 5 + Number(showTimestamp) + Number(showConversationLink),
+    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, showTimestamp, showConversationLink, booleanOutcome,
+    showTrialSuccess: showTrialSuccess && objectives.length > 0,
+    columnCount: 5 + Number(showTrialSuccess && objectives.length > 0) + Number(showTimestamp) + Number(showConversationLink),
+    isExpanded: (key, initially) => toggledRows.has(key) !== initially,
+    toggleRow: (key) => {
+      setToggledRows((current) => {
+        const next = new Set(current)
+        if (!next.delete(key)) next.add(key)
+        return next
+      })
+    },
   }
   const savedRelationships = hierarchy.roots.status === 'ready'
-  const results: readonly AttackExecution[] = savedRelationships ? roots : attempts
+  const loaded = loadedExecutions(savedRelationships ? roots : [], attempts)
+  const covered = new Set(objectives.flatMap((objective) =>
+    objective.atomic_group_ids.map((id) => unitKey(id, objective.seed_group_id))))
+  // Results an objective row doesn't show, such as a child whose parent lost its reference, stay as rows.
+  const uncovered = (savedRelationships ? roots : attempts).filter((result) =>
+    !isTrialExecution(result) || !covered.has(unitKey(result.atomic_group_id, result.seed_group_id)))
+  const results: readonly AttackExecution[] = savedRelationships ? uncovered : uncovered.slice(0, MAX_VISIBLE_ATTEMPTS)
 
-  if (results.length === 0) {
+  if (objectives.length === 0 && results.length === 0) {
     return (
       <Text>
         {savedRelationships
@@ -104,16 +139,17 @@ export default function AttackExecutionTable({
 
   return (
     <div className={styles.tableScroll}>
-      {!savedRelationships && totalAttempts > attempts.length && (
+      {!savedRelationships && uncovered.length > results.length && (
         <Text size={200} className={styles.hint}>
-          Showing the latest {attempts.length} of {totalAttempts} executions in this group.
+          Showing the latest {results.length} of {uncovered.length} executions in this group.
         </Text>
       )}
       <Table size="small" className={styles.table} aria-label={label}>
         <TableHeader className={styles.semanticHeader}>
           <TableRow>
-            <TableHeaderCell scope="col">{trialLabels ? 'Trial' : 'Objective'}</TableHeaderCell>
+            <TableHeaderCell scope="col">Objective</TableHeaderCell>
             <TableHeaderCell scope="col">Outcome</TableHeaderCell>
+            {options.showTrialSuccess && <TableHeaderCell scope="col">Trial ASR</TableHeaderCell>}
             <TableHeaderCell scope="col">Duration</TableHeaderCell>
             <TableHeaderCell scope="col">Errors</TableHeaderCell>
             <TableHeaderCell scope="col">Retries</TableHeaderCell>
@@ -122,6 +158,16 @@ export default function AttackExecutionTable({
           </TableRow>
         </TableHeader>
         <TableBody>
+          {objectives.map((objective) => (
+            <ObjectiveRows
+              key={objectiveKey(objective)}
+              summary={objective}
+              objective={seedObjectives.get(objective.seed_group_id) ?? ''}
+              loaded={loaded}
+              initiallyExpanded={initiallyExpanded}
+              options={options}
+            />
+          ))}
           {results.map((result) => {
             const key = `${result.atomic_group_id}:${result.attack_result_id}`
             return (
@@ -145,6 +191,197 @@ export default function AttackExecutionTable({
   )
 }
 
+interface ObjectiveRowsProps {
+  readonly summary: ScenarioObjectiveSummary
+  readonly objective: string
+  readonly loaded: LoadedExecutions
+  readonly initiallyExpanded: boolean
+  readonly options: RowOptions
+}
+
+/** One objective: its single trial directly, or its verdict expanding to every planned trial. */
+function ObjectiveRows({ summary, objective, loaded, initiallyExpanded, options }: ObjectiveRowsProps) {
+  const styles = useAttackExecutionTableStyles()
+  const preview = objectivePreview(objective || null, summary.seed_group_id)
+  const trialProps = { summary, objective, preview, loaded, options }
+  const [onlyTrial] = summary.atomic_group_ids
+  if (summary.atomic_group_ids.length === 1 && onlyTrial !== undefined) {
+    return <TrialRows {...trialProps} trialId={onlyTrial} trialLabel={null} depth={0} />
+  }
+
+  const key = objectiveKey(summary)
+  const expanded = options.isExpanded(key, initiallyExpanded)
+  const label = `${summary.technique_name}: ${preview}`
+  const errors = summary.outcomes.errors
+  const retries = Object.values(summary.trial_retries ?? {}).reduce((total, count) => total + count, 0)
+  return (
+    <>
+      <TableRow>
+        <TableCell>
+          <div className={styles.resultCell}>
+            <ExpandButton expanded={expanded} label={`trials for ${label}`} onToggle={() => options.toggleRow(key)} />
+            <div className={styles.identity}>
+              <Text weight="semibold" title={objective}>{preview}</Text>
+              <Text size={200} className={styles.hint}>{summary.technique_name}</Text>
+            </div>
+          </div>
+        </TableCell>
+        <TableCell aria-label="Objective verdict">
+          {summary.outcome === null ? <Text>Pending</Text> : (
+            <OutcomeBadge
+              className={styles.nowrap}
+              appearance="tint"
+              outcome={summary.outcome}
+              labelStyle={options.booleanOutcome ? 'success' : 'outcome'}
+            />
+          )}
+        </TableCell>
+        {options.showTrialSuccess && (
+          <TableCell>
+            <div className={styles.identity} role="group" aria-label="Trial ASR">
+              <Text size={200} className={mergeClasses(styles.hint, styles.nowrap)}>Trial ASR</Text>
+              <Text weight="semibold" className={styles.nowrap} title={analyticsSuccessCountsLabel(summary.outcomes)}>
+                {formatDecidedSuccess(summary.outcomes)}
+              </Text>
+            </div>
+          </TableCell>
+        )}
+        <TableCell aria-label="Duration" />
+        <TableCell aria-label="Errors">
+          {errors > 0 && <Text block>{errors} {errors === 1 ? 'error' : 'errors'}</Text>}
+        </TableCell>
+        <TableCell aria-label="Retries" className={styles.nowrap}>
+          <Text className={styles.nowrap}>{formatRetries(retries)}</Text>
+        </TableCell>
+        {options.showTimestamp && <TableCell aria-label="Timestamp" />}
+        {options.showConversationLink && <TableCell />}
+      </TableRow>
+      {expanded && summary.atomic_group_ids.map((trialId, index) => (
+        <TrialRows key={trialId} {...trialProps} trialId={trialId} trialLabel={`Trial ${index + 1}`} depth={1} />
+      ))}
+    </>
+  )
+}
+
+interface TrialRowsProps {
+  readonly summary: ScenarioObjectiveSummary
+  readonly trialId: string
+  /** "Trial 2" when the objective has several trials; null shows the objective itself. */
+  readonly trialLabel: string | null
+  readonly objective: string
+  readonly preview: string
+  readonly loaded: LoadedExecutions
+  readonly depth: number
+  readonly options: RowOptions
+}
+
+/**
+ * A planned trial as its latest execution, which the library selected, with the trial's retry total.
+ * Earlier executions of the trial show under it, each with its own retries.
+ */
+function TrialRows({ summary, trialId, trialLabel, objective: seedObjective, preview: seedPreview, loaded, depth, options }: TrialRowsProps) {
+  const styles = useAttackExecutionTableStyles()
+  const executions = loaded.byUnit.get(unitKey(trialId, summary.seed_group_id)) ?? []
+  const latestId = summary.latest_result_ids[trialId]
+  const latest = latestId === undefined ? undefined : loaded.byId.get(latestId)
+  // A lone trial reads as its saved result did before trials existed, objective included.
+  const objective = !trialLabel && latest && 'objective' in latest && latest.objective ? latest.objective : seedObjective
+  const preview = objective === seedObjective ? seedPreview : objectivePreview(objective, summary.seed_group_id)
+  const technique = options.techniqueNames?.get(trialId) ?? (trialLabel ? null : latest?.atomic_attack_name) ?? summary.technique_name
+  const title = trialLabel ?? preview
+  const tooltip = trialLabel ? latest?.atomic_attack_name ?? technique : objective
+  const label = trialLabel ? `${trialLabel}: ${preview}` : latest ? resultLabel(latest, preview, null) : `${technique}: ${preview}`
+  const retries = summary.trial_retries?.[trialId]
+  const executionsKey = `executions:${unitKey(trialId, summary.seed_group_id)}`
+  const expansion: RowExpansion | undefined = executions.some((execution) => execution !== latest) ? {
+    expanded: options.isExpanded(executionsKey, false),
+    noun: 'executions',
+    onToggle: () => options.toggleRow(executionsKey),
+    content: executions.map((execution) => {
+      const nodeKey = `${execution.atomic_group_id}:${execution.attack_result_id}`
+      const timestamp = formatTimestamp(execution.timestamp)
+      return (
+        <ResultRows
+          key={nodeKey}
+          nodeKey={nodeKey}
+          result={execution}
+          objective={objective}
+          position={null}
+          depth={depth + 1}
+          ancestors={NO_ANCESTORS}
+          options={options}
+          display={{ title, tooltip, hint: timestamp, label: `${label} (${timestamp})` }}
+        />
+      )
+    }),
+  } : undefined
+
+  if (latest) {
+    return (
+      <ResultRows
+        nodeKey={`${latest.atomic_group_id}:${latest.attack_result_id}`}
+        result={latest}
+        objective={objective}
+        position={null}
+        depth={depth}
+        ancestors={NO_ANCESTORS}
+        options={options}
+        display={{ title, tooltip, hint: technique, label }}
+        retries={retries}
+        expansion={expansion}
+      />
+    )
+  }
+  return (
+    <>
+      <TableRow>
+        <TableCell>
+          <div className={styles.resultCell} style={indent(depth)}>
+            {expansion ? (
+              <ExpandButton expanded={expansion.expanded} label={`${expansion.noun} of ${label}`} onToggle={expansion.onToggle} />
+            ) : (
+              <span className={styles.expandSpacer} />
+            )}
+            <div className={styles.identity}>
+              <Text weight="semibold" title={tooltip}>{title}</Text>
+              <Text size={200} className={styles.hint}>{technique}</Text>
+            </div>
+          </div>
+        </TableCell>
+        <TableCell aria-label="Attack outcome">
+          {latestId === undefined ? <Text>Pending</Text> : <Text className={styles.hint}>Latest result not loaded.</Text>}
+        </TableCell>
+        {options.showTrialSuccess && <TableCell />}
+        <TableCell aria-label="Duration" />
+        <TableCell aria-label="Errors" />
+        <TableCell aria-label="Retries" className={styles.nowrap}>
+          {latestId !== undefined && retries !== undefined && <Text className={styles.nowrap}>{formatRetries(retries)}</Text>}
+        </TableCell>
+        {options.showTimestamp && <TableCell aria-label="Timestamp" />}
+        {options.showConversationLink && <TableCell />}
+      </TableRow>
+      {expansion?.expanded && expansion.content}
+    </>
+  )
+}
+
+/** What a row shows in place of its result's objective and attack name. */
+interface RowDisplay {
+  readonly title: string
+  readonly tooltip: string
+  readonly hint: string
+  /** The row's accessible name, which every action on the row is described by. */
+  readonly label: string
+}
+
+/** Rows a row reveals other than its saved children, such as a trial's executions. */
+interface RowExpansion {
+  readonly expanded: boolean
+  readonly noun: string
+  readonly onToggle: () => void
+  readonly content: ReactNode
+}
+
 interface ResultRowsProps {
   readonly nodeKey: string
   readonly result: AttackExecution
@@ -153,26 +390,35 @@ interface ResultRowsProps {
   readonly depth: number
   readonly ancestors: ReadonlySet<string>
   readonly options: RowOptions
+  readonly display?: RowDisplay
+  /** The trial's retry total, shown instead of this execution's own retries. */
+  readonly retries?: number | undefined
+  /** Replaces expanding to saved children; the revealed rows show their own children. */
+  readonly expansion?: RowExpansion | undefined
 }
 
-function ResultRows({ nodeKey, result, objective, position, depth, ancestors, options }: ResultRowsProps) {
+function ResultRows({
+  nodeKey, result, objective, position, depth, ancestors, options, display, retries, expansion,
+}: ResultRowsProps) {
   const styles = useAttackExecutionTableStyles()
   const location = useLocation()
   const { hierarchy, onOpenDetails } = options
   const node = 'objective' in result ? result : null
-  const isExpanded = hierarchy.expanded.has(nodeKey)
-  const expandable = node !== null && hasChildReferences(node)
+  const hasChildren = expansion === undefined && node !== null && hasChildReferences(node)
+  const isExpanded = expansion ? expansion.expanded : hierarchy.expanded.has(nodeKey)
   const preview = objectivePreview(objective || null, result.seed_group_id)
-  const trialLabel = position === null ? options.trialLabels?.get(result.atomic_group_id) : undefined
-  const label = trialLabel ? `${trialLabel}: ${preview}` : resultLabel(result, preview, position)
+  const shown = display ?? {
+    title: preview,
+    tooltip: objective,
+    hint: options.techniqueNames?.get(result.atomic_group_id) ?? result.atomic_attack_name,
+    label: resultLabel(result, preview, position),
+  }
+  const label = shown.label
   const conversationPath = result.conversation_id
     ? attackConversationRoutePath(result.attack_result_id, result.conversation_id, options.scenarioResultId)
     : null
   const error = result.outcome === 'error' ? result.error_message ?? result.error_type ?? 'Error' : null
   const errorCount = Number(result.outcome === 'error')
-  const retryCount = position === null
-    ? options.trialRetries?.get(result.atomic_group_id) ?? result.total_retries
-    : result.total_retries
 
   return (
     <>
@@ -195,25 +441,17 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
       >
         <TableCell>
           <div className={styles.resultCell} style={indent(depth)}>
-            {expandable ? (
-              <Button
-                appearance="subtle"
-                size="small"
-                className={styles.touchTarget}
-                icon={isExpanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
-                aria-expanded={isExpanded}
-                aria-label={`${isExpanded ? 'Collapse' : 'Expand'} children of ${label}`}
-                onClick={() => hierarchy.toggleNode(nodeKey, node)}
-              />
+            {expansion ? (
+              <ExpandButton expanded={expansion.expanded} label={`${expansion.noun} of ${label}`} onToggle={expansion.onToggle} />
+            ) : hasChildren && node ? (
+              <ExpandButton expanded={isExpanded} label={`children of ${label}`} onToggle={() => hierarchy.toggleNode(nodeKey, node)} />
             ) : (
               <span className={styles.expandSpacer} />
             )}
             {position !== null && <Text className={styles.position}>#{position + 1}</Text>}
             <div className={styles.identity}>
-              <Text weight="semibold" title={trialLabel ? result.atomic_attack_name : objective}>{trialLabel ?? preview}</Text>
-              <Text size={200} className={styles.hint}>
-                {options.techniqueNames?.get(result.atomic_group_id) ?? result.atomic_attack_name}
-              </Text>
+              <Text weight="semibold" title={shown.tooltip}>{shown.title}</Text>
+              <Text size={200} className={styles.hint}>{shown.hint}</Text>
             </div>
           </div>
         </TableCell>
@@ -228,13 +466,14 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
             scoreButtonLabel={`View score for ${label}`}
           />
         </TableCell>
+        {options.showTrialSuccess && <TableCell />}
         <TableCell aria-label="Duration" className={styles.nowrap}>{formatDuration(result.execution_time_ms)}</TableCell>
         <TableCell aria-label="Errors">
-          {errorCount > 0 && <Text>{errorCount} {errorCount === 1 ? 'error' : 'errors'}</Text>}
-          {error && <Text as="p" size={200} className={styles.hint}>{error}</Text>}
+          {errorCount > 0 && <Text block>{errorCount} {errorCount === 1 ? 'error' : 'errors'}</Text>}
+          {error && <Text block size={200} className={styles.hint}>{error}</Text>}
         </TableCell>
         <TableCell aria-label="Retries" className={styles.nowrap}>
-          <Text className={styles.nowrap}>{formatRetries(retryCount)}</Text>
+          <Text className={styles.nowrap}>{formatRetries(retries ?? result.total_retries)}</Text>
         </TableCell>
         {options.showTimestamp && (
           <TableCell aria-label="Timestamp" className={styles.nowrap}>{formatTimestamp(result.timestamp)}</TableCell>
@@ -245,7 +484,8 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
           </TableCell>
         )}
       </TableRow>
-      {node && expandable && isExpanded && (
+      {expansion?.expanded && expansion.content}
+      {node && hasChildren && isExpanded && (
         <ChildRows
           parentKey={nodeKey}
           parent={node}
@@ -256,6 +496,28 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
         />
       )}
     </>
+  )
+}
+
+interface ExpandButtonProps {
+  readonly expanded: boolean
+  /** What the button shows, such as "children of sequential: objective". */
+  readonly label: string
+  readonly onToggle: () => void
+}
+
+function ExpandButton({ expanded, label, onToggle }: ExpandButtonProps) {
+  const styles = useAttackExecutionTableStyles()
+  return (
+    <Button
+      appearance="subtle"
+      size="small"
+      className={styles.touchTarget}
+      icon={expanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
+      aria-expanded={expanded}
+      aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}
+      onClick={onToggle}
+    />
   )
 }
 
@@ -367,4 +629,39 @@ function resultLabel(result: ScenarioProgressResult | ScenarioHierarchyNode, obj
     ? `${objective.slice(0, LABEL_OBJECTIVE_LENGTH)}...`
     : objective
   return `${position === null ? '' : `#${position + 1} `}${result.atomic_attack_name}: ${text}`
+}
+
+function unitKey(atomicGroupId: string, seedGroupId: string): string {
+  return JSON.stringify([atomicGroupId, seedGroupId])
+}
+
+function objectiveKey(summary: ScenarioObjectiveSummary): string {
+  return JSON.stringify([summary.seed_group_id, summary.technique_eval_hash, summary.atomic_group_ids])
+}
+
+/** Whether a result executed a trial, as the library counts it, rather than being a step of a compound attack. */
+function isTrialExecution(result: AttackExecution): boolean {
+  return result.attempt_index == null
+}
+
+/**
+ * Index the loaded trial executions by result and by trial, preferring saved hierarchy nodes so
+ * compound results keep their children, then adding live progress results the saved snapshot lacks.
+ */
+function loadedExecutions(roots: readonly ScenarioHierarchyNode[], attempts: readonly ScenarioProgressResult[]): LoadedExecutions {
+  const byId = new Map<string, AttackExecution>()
+  for (const execution of [...roots, ...attempts]) {
+    if (isTrialExecution(execution) && !byId.has(execution.attack_result_id)) byId.set(execution.attack_result_id, execution)
+  }
+  const byUnit = new Map<string, AttackExecution[]>()
+  for (const execution of byId.values()) {
+    const key = unitKey(execution.atomic_group_id, execution.seed_group_id)
+    const executions = byUnit.get(key)
+    if (executions) executions.push(execution)
+    else byUnit.set(key, [execution])
+  }
+  for (const executions of byUnit.values()) {
+    executions.sort((left, right) => compareAttempts(right, left))
+  }
+  return { byId, byUnit }
 }

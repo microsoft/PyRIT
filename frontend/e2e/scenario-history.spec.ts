@@ -52,7 +52,7 @@ const configuredEstimate = {
   datasets: [datasetSummary],
   effective_parameters: {
     num_jailbreaks: 2,
-    num_jailbreak_attempts: 1,
+    trials_per_objective: 1,
   },
   note: "The backend total is authoritative.",
 };
@@ -97,7 +97,7 @@ const catalogScenario = {
   supported_parameter_names: [
     "objective_target", "scenario_techniques", "dataset_config", "memory_labels",
     "max_concurrency", "max_retries", "include_baseline", "num_jailbreaks",
-    "num_jailbreak_attempts", "jailbreak_names",
+    "trials_per_objective", "jailbreak_names",
   ],
   supported_parameters: [
     {
@@ -110,13 +110,13 @@ const catalogScenario = {
       description: "Draw this many random jailbreak templates for the run.",
     },
     {
-      name: "num_jailbreak_attempts",
+      name: "trials_per_objective",
       type_name: "int",
       required: false,
       default: "1",
       choices: null,
       is_list: false,
-      description: "Number of times to try each combination.",
+      description: "Independent times each technique sends each objective, even after a success. The objective succeeds if any trial does.",
     },
     {
       name: "jailbreak_names",
@@ -143,7 +143,7 @@ const catalogScenario = {
     datasets: [datasetSummary],
     effective_parameters: {
       num_jailbreaks: 2,
-      num_jailbreak_attempts: 1,
+      trials_per_objective: 1,
     },
     note: "Retries and internal turns are excluded.",
   },
@@ -188,7 +188,7 @@ const runSummary = {
   datasets_used: ["harmbench"],
   scenario_parameters: {
     num_jailbreaks: 2,
-    num_jailbreak_attempts: 1,
+    trials_per_objective: 1,
   },
   target: {
     target_type: "OpenAIChatTarget",
@@ -370,7 +370,7 @@ async function mockScenarioAPIs(
       && techniques[0] === "prompt_sending"
       && request.include_baseline === false
       && scenarioParams?.num_jailbreaks === 2
-      && scenarioParams?.num_jailbreak_attempts === 1;
+      && scenarioParams?.trials_per_objective === 1;
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -646,7 +646,7 @@ async function configurePromptSendingRun(page: Page): Promise<void> {
   await page.getByTestId("technique-prompt_sending").check();
   await page.getByTestId("technique-jailbreak_system_prompt").uncheck();
   await page.getByTestId("scenario-param-num_jailbreaks").fill("2");
-  await page.getByTestId("scenario-param-num_jailbreak_attempts").fill("1");
+  await page.getByTestId("scenario-param-trials_per_objective").fill("1");
   await expect(page.getByTestId("baseline-checkbox")).not.toBeChecked();
   await expect(page.getByTestId("run-estimate").getByText("8", { exact: true })).toBeVisible();
 }
@@ -717,7 +717,7 @@ test.describe("Scenario catalog, history, and live run routing", () => {
       include_baseline: false,
       scenario_params: {
         num_jailbreaks: 2,
-        num_jailbreak_attempts: 1,
+        trials_per_objective: 1,
       },
     };
     await expect.poll(() => {
@@ -1134,6 +1134,133 @@ test.describe("Scenario catalog, history, and live run routing", () => {
     await expect(page).toHaveURL("/scanner/queue");
     await expect(page.getByText("No active or queued scenarios.", { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    expect(pageErrors).toEqual([]);
+  });
+});
+
+test.describe("Scenario run objectives", () => {
+  test("shows one row per objective that opens its trials and a trial's earlier executions", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await mockScenarioAPIs(page, { isRunCompleted: () => true });
+    const objective = plan.seed_groups[0].objective;
+    const trialIds = ["trial-1", "trial-2", "trial-3"];
+    const trialPlan = {
+      ...plan,
+      atomic_groups: trialIds.map((id) => ({ ...plan.atomic_groups[0], id, atomic_attack_name: `prompt_sending_${id}` })),
+    };
+    const execution = (id: string, trial: string, outcome: ScenarioProgressResult["outcome"], second: number) => ({
+      ...progressAttempt, attack_result_id: id, conversation_id: `conversation-${id}`, atomic_group_id: trial,
+      atomic_attack_name: `prompt_sending_${trial}`, outcome, total_retries: 0,
+      timestamp: `2026-08-07T00:00:${String(second).padStart(2, "0")}Z`,
+      error_message: outcome === "error" ? "Target timed out" : null,
+    });
+    // Trial 1 errored, then succeeded when the run resumed; trial 2 failed; trial 3 never ran.
+    const results = [
+      execution("earlier-1", "trial-1", "error", 10),
+      execution("latest-1", "trial-1", "success", 20),
+      execution("latest-2", "trial-2", "failure", 15),
+    ];
+    const outcomes = (successes: number, failures: number) => ({
+      successes, failures, errors: 0, undetermined: 0, total_results: successes + failures,
+      total_decided: successes + failures, decided_share: 1, success_rate: successes / (successes + failures),
+      success_rate_decided: successes / (successes + failures), success_rate_all: successes / (successes + failures),
+      outcome_shares: { success: successes / (successes + failures), failure: failures / (successes + failures), error: 0, undetermined: 0 },
+    });
+    const counts = {
+      completed: 2, planned: 3, succeeded: 1, success_percentage: 50, errors: 1, retries: 1, outcomes: outcomes(1, 1),
+    };
+    await page.route(new RegExp(`/api/scenarios/runs/${RUN_ID}/progress(?:\\?|$)`), async (route) => {
+      await route.fulfill({
+        json: {
+          run: {
+            scenario_result_id: RUN_ID, scenario_name: "Jailbreak", scenario_registry_name: SCENARIO_NAME,
+            scenario_version: 4, status: "COMPLETED", created_at: runSummary.created_at,
+            completed_at: runSummary.completed_at, pyrit_version: runSummary.pyrit_version, target: runSummary.target,
+            techniques_used: runSummary.techniques_used, datasets_used: runSummary.datasets_used,
+            scenario_parameters: runSummary.scenario_parameters, labels: runSummary.labels,
+          },
+          plan: trialPlan,
+          summary: {
+            overall: counts,
+            display_groups: [{
+              ...counts, id: "Prompt sending", display_group: "Prompt sending",
+              atomic_attack_names: trialPlan.atomic_groups.map((group) => group.atomic_attack_name),
+              atomic_group_ids: trialIds, objective_outcomes: outcomes(1, 0),
+              objectives_planned: 1, objectives_completed: 1,
+            }],
+            techniques: [],
+            seed_groups: [{
+              ...counts, id: "seed-1", objective,
+              objective_summaries: [{
+                seed_group_id: "seed-1", technique_name: "prompt_sending", technique_eval_hash: "eval-1",
+                atomic_group_ids: trialIds, display_group: "Prompt sending", outcome: "success", planned: 3, pending: 1,
+                outcomes: outcomes(1, 1), trial_retries: { "trial-1": 1, "trial-2": 0, "trial-3": 0 },
+                latest_result_ids: { "trial-1": "latest-1", "trial-2": "latest-2" },
+              }],
+            }],
+            atomic_groups: [],
+            unattributed_attempts: 0,
+          },
+          reset: true,
+          active_atomic_group_ids: [],
+          results,
+          next_cursor: "progress-cursor",
+          has_more: false,
+          plan_complete: true,
+        },
+      });
+    });
+    await page.route(new RegExp(`/api/scenarios/runs/${RUN_ID}/hierarchy(?:\\?.*)?$`), async (route) => {
+      const projection: ScenarioHierarchyProjection = {
+        scenario_result_id: RUN_ID, scenario_name: "Jailbreak", scenario_version: 4, status: "COMPLETED",
+        groups: trialPlan.atomic_groups.map((group) => ({
+          atomic_group_id: group.id, atomic_attack_name: group.atomic_attack_name, display_group: group.display_group,
+          technique: null, counts,
+          roots: results.filter((result) => result.atomic_group_id === group.id).map((result) => ({
+            ...result, parent_attack_result_id: null, child_index: null, result_role: "target_facing",
+            attempt_index: null, objective, outcome_reason: null, executed_turns: 1, score: null, error_type: null,
+            retries_truncated: false, child_attack_result_ids: [], child_references_truncated: false, children: [],
+            children_truncated: false, children_count: 0, child_offset: 0, next_children_cursor: null,
+            unresolved_child_attack_result_ids: [], unresolved_child_references_truncated: false, conversations: [],
+            conversations_count: null, conversations_truncated: false, orchestration: null,
+          })),
+        })),
+        overall_counts: counts, has_more: false, next_cursor: null, truncated: false,
+        diagnostics: {
+          failed_attacks: [], failed_attacks_count: 0, failed_attacks_truncated: false, attack_retries: [],
+          attack_retries_count: 0, attack_retries_truncated: false, total_retries: 1, rootless_result_ids: [],
+          rootless_results_count: 0, rootless_results_truncated: false,
+        },
+      };
+      await route.fulfill({ json: projection });
+    });
+
+    await page.goto(`/scanner/history/${RUN_ID}`);
+    const section = page.getByRole("region", { name: "Atomic attack groups", exact: true });
+    await expect(section.getByRole("article")).toHaveCount(1);
+    await expect(section.getByRole("checkbox")).toHaveCount(0);
+    await expect(section.getByRole("group", { name: "Completed", exact: true })).toHaveText("Completed1/1");
+    await expect(section.getByRole("group", { name: "Objective ASR", exact: true }).getByText("100%"))
+      .toHaveAttribute("title", "1 success / 1 decided");
+    await expect(section.getByRole("group", { name: "Trial ASR", exact: true }).first().getByText("50%"))
+      .toHaveAttribute("title", "1 success / 2 decided");
+    const table = section.getByRole("table", { name: "Prompt sending attack results", exact: true });
+    await expect(table.getByRole("cell", { name: "Objective verdict", exact: true })).toHaveText("True");
+
+    await table.getByRole("button", { name: `Expand trials for prompt_sending: ${objective}`, exact: true }).click();
+    const trial = (index: number) => table.getByRole("row", { name: `View attack details for Trial ${index}: ${objective}`, exact: true });
+    await expect(trial(1).getByRole("cell", { name: "Retries", exact: true })).toHaveText("1 retry");
+    await expect(trial(1).getByRole("cell", { name: "Attack outcome", exact: true })).toHaveText("True");
+    await expect(trial(2).getByRole("cell", { name: "Attack outcome", exact: true })).toHaveText("False");
+    await expect(table.getByRole("row").filter({ hasText: /^Trial 3/ })).toContainText("Pending");
+    await expect(table.getByText("Target timed out", { exact: true })).toHaveCount(0);
+
+    await table.getByRole("button", { name: `Expand executions of Trial 1: ${objective}`, exact: true }).click();
+    const executions = table.getByRole("row", { name: new RegExp(`^View attack details for Trial 1: .+ \\(`) });
+    await expect(executions).toHaveCount(2);
+    await expect(executions.nth(0).getByRole("cell", { name: "Retries", exact: true })).toHaveText("No retries");
+    await expect(executions.nth(1)).toContainText("Target timed out");
     expect(pageErrors).toEqual([]);
   });
 });
