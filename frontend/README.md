@@ -183,14 +183,16 @@ metrics have an explicit unavailable state and a link to the scorer-metrics guid
 
 Each objective is one row in its display group, including objectives that have not
 run yet; a group lists its first 100, and **Datasets & objectives** lists them all.
-An objective with several trials expands to its numbered trials in plan order; a
-trial with earlier executions or saved compound children expands to them. When a
+An objective with several trials expands to its numbered trials in plan order. A
+trial shows its latest execution, which expands to its saved compound children;
+**Attack history** lists every execution. When a
 run repeats objectives, groups show objective completion, **Objective ASR**, and
 **Trial ASR**, and **Datasets & objectives** shows **Trial ASR** and **Completed
 trials**; other runs show completion and **Attack success**. Hover over a
 percentage to see its fraction and denominator. Objective and trial rows show
-retry totals, including resumed executions, and each execution shows its own. Error
-notices reflect current outcomes. See the
+retry and error totals, including resumed executions; a trial whose latest execution
+did not error names its most recent earlier error. Error notices reflect current
+outcomes. See the
 [scenario analytics guide](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
 for verdicts, denominators, and historical counts.
 

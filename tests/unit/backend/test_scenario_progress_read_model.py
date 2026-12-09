@@ -1334,6 +1334,8 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
     for index, row in enumerate(rows):
         row.attribution_parent_id = str(scenario.id)
         row.timestamp = datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=index)
+        if row.outcome == AttackOutcome.ERROR:
+            row.error_message = "Target timed out"
     await sqlite_instance.add_attack_results_to_memory_async(attack_results=rows)
     service = ScenarioRunService()
     try:
@@ -1361,10 +1363,15 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
         assert direct.latest_result_ids == {
             f"direct_trial_{index}": rows[5 + index].attack_result_id for index in range(5)
         }
+        errored = non_decided is AttackOutcome.ERROR
+        # Trial errors also cover the whole saved run, and the objective's total agrees with its group's.
+        assert direct.trial_errors == {f"direct_trial_{index}": int(errored and index == 4) for index in range(5)}
+        assert direct.trial_error_messages == ({"direct_trial_4": "Target timed out"} if errored else {})
         if other_technique:
             other = next(summary for summary in seed.objective_summaries if summary.technique_name == "other")
             assert other.trial_retries == {f"other_trial_{index}": 0 for index in range(10)}
         display = next(group for group in progress.summary.display_groups if group.display_group == "direct")
+        assert direct.errors == display.errors == int(errored)
         assert display.objective_outcomes is not None
         assert display.objective_outcomes.successes == display.objective_outcomes.total_decided == 1
     finally:

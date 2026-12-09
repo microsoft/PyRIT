@@ -1139,7 +1139,7 @@ test.describe("Scenario catalog, history, and live run routing", () => {
 });
 
 test.describe("Scenario run objectives", () => {
-  test("shows one row per objective that opens its trials and a trial's earlier executions", async ({ page }) => {
+  test("shows one row per objective that opens its trials, each its latest execution with earlier errors", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await mockScenarioAPIs(page, { isRunCompleted: () => true });
@@ -1196,6 +1196,8 @@ test.describe("Scenario run objectives", () => {
                 seed_group_id: "seed-1", technique_name: "prompt_sending", technique_eval_hash: "eval-1",
                 atomic_group_ids: trialIds, display_group: "Prompt sending", outcome: "success", planned: 3, pending: 1,
                 outcomes: outcomes(1, 1), retries: 1, trial_retries: { "trial-1": 1, "trial-2": 0, "trial-3": 0 },
+                errors: 1, trial_errors: { "trial-1": 1, "trial-2": 0, "trial-3": 0 },
+                trial_error_messages: { "trial-1": "Target timed out" },
                 latest_result_ids: { "trial-1": "latest-1", "trial-2": "latest-2" },
               }],
             }],
@@ -1247,20 +1249,19 @@ test.describe("Scenario run objectives", () => {
       .toHaveAttribute("title", "1 success / 2 decided");
     const table = section.getByRole("table", { name: "Prompt sending attack results", exact: true });
     await expect(table.getByRole("cell", { name: "Objective verdict", exact: true })).toHaveText("True");
+    await expect(table.getByRole("cell", { name: "Errors", exact: true })).toHaveText("1 error");
 
     await table.getByRole("button", { name: `Expand trials for prompt_sending: ${objective}`, exact: true }).click();
     const trial = (index: number) => table.getByRole("row", { name: `View attack details for Trial ${index}: ${objective}`, exact: true });
     await expect(trial(1).getByRole("cell", { name: "Retries", exact: true })).toHaveText("1 retry");
     await expect(trial(1).getByRole("cell", { name: "Attack outcome", exact: true })).toHaveText("True");
+    // Trial 1 shows its latest execution once, with the error it recovered from under its error count.
+    await expect(trial(1).getByRole("cell", { name: "Errors", exact: true })).toHaveText("1 earlier errorTarget timed out");
+    await expect(table.getByRole("row", { name: /^View attack details for Trial 1/ })).toHaveCount(1);
+    await expect(table.getByRole("button", { name: /^Expand/ })).toHaveCount(0);
     await expect(trial(2).getByRole("cell", { name: "Attack outcome", exact: true })).toHaveText("False");
+    await expect(trial(2).getByRole("cell", { name: "Errors", exact: true })).toBeEmpty();
     await expect(table.getByRole("row").filter({ hasText: /^Trial 3/ })).toContainText("Pending");
-    await expect(table.getByText("Target timed out", { exact: true })).toHaveCount(0);
-
-    await table.getByRole("button", { name: `Expand executions of Trial 1: ${objective}`, exact: true }).click();
-    const executions = table.getByRole("row", { name: new RegExp(`^View attack details for Trial 1: .+ \\(`) });
-    await expect(executions).toHaveCount(2);
-    await expect(executions.nth(0).getByRole("cell", { name: "Retries", exact: true })).toHaveText("No retries");
-    await expect(executions.nth(1)).toContainText("Target timed out");
     expect(pageErrors).toEqual([]);
   });
 });

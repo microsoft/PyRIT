@@ -744,8 +744,8 @@ logical execution units; producer counts track raw attempts. Missing or duplicat
 child references occupy saved positions, not additional results.
 
 For complete saved plans, each seed's `objective_summaries` contains verdicts,
-trial membership, the display group, retry totals, and each finished trial's
-latest result ID.
+trial membership, the display group, retry and error totals, each trial's most
+recent error message, and each finished trial's latest result ID.
 Display-group `objective_outcomes`, `objectives_planned`, and
 `objectives_completed` aggregate the summaries in that group; latest-unit
 `outcomes` describes trial results. See the

@@ -2641,6 +2641,12 @@ export interface ScenarioObjectiveSummary {
   retries: number
   /** Library-computed retry pressure per trial, including scenario re-executions. */
   trial_retries?: Record<string, number>
+  /** Library-computed errored executions across every trial, counted like the group's errors. */
+  errors: number
+  /** Library-computed errored executions per trial, including trials without errors. */
+  trial_errors?: Record<string, number>
+  /** The most recent errored execution's message (or error type) for each trial that has one. */
+  trial_error_messages?: Record<string, string>
   /** Library-selected latest top-level result per trial; pending trials have none. */
   latest_result_ids: Record<string, string>
 }

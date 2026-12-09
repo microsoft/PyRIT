@@ -673,7 +673,7 @@ describe('ScenarioRunPage', () => {
           ...SUMMARY.seed_groups[0],
           completed: 5, planned: 5, succeeded: 3,
           objective_summaries: [{
-            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct', retries: 0,
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct', retries: 0, errors: 0,
             atomic_group_ids: ['trial-1'], display_group: 'Direct', outcome: 'success', planned: 5, pending: 0,
             latest_result_ids: {},
             outcomes: { successes: 3, failures: 2, errors: 0, undetermined: 0, total_results: 5,
@@ -714,7 +714,7 @@ describe('ScenarioRunPage', () => {
           ...SUMMARY.seed_groups[0],
           outcomes: trialOutcomes,
           objective_summaries: [{
-            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct', retries: 0,
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct', retries: 0, errors: 0,
             atomic_group_ids: ['trial-1'], display_group: 'Direct', outcome: 'success', planned: 5, pending: 0,
             outcomes: trialOutcomes, latest_result_ids: {},
           }],
@@ -733,7 +733,7 @@ describe('ScenarioRunPage', () => {
     for (const cell of attacks.getAllByRole('cell', { name: 'Errors' })) expect(cell).toBeEmptyDOMElement()
   })
 
-  it('opens an objective with its trials in plan order and earlier executions under their trial', async () => {
+  it('opens an objective with each trial in plan order as its latest execution with its earlier errors', async () => {
     const user = userEvent.setup()
     const trialIds = Array.from({ length: 5 }, (_, index) => `trial-${index + 1}`)
     const latest = trialIds.map((id, index) => ({
@@ -756,9 +756,11 @@ describe('ScenarioRunPage', () => {
       results: [...latest].reverse().concat(earlier),
       summary: { ...SUMMARY, seed_groups: [{
         ...SUMMARY.seed_groups[0], outcomes, objective_summaries: [{
-          seed_group_id: 'seed-1', technique_name: 'direct', technique_eval_hash: 'direct', retries: 2,
+          seed_group_id: 'seed-1', technique_name: 'direct', technique_eval_hash: 'direct', retries: 2, errors: 2,
           atomic_group_ids: trialIds, display_group: 'Direct', outcome: 'success', planned: 5, pending: 0, outcomes,
           trial_retries: Object.fromEntries(trialIds.map((id, index) => [id, index === 0 ? 2 : 0])),
+          trial_errors: Object.fromEntries(trialIds.map((id, index) => [id, index === 0 ? 2 : 0])),
+          trial_error_messages: { [trialIds[0]]: 'Previous scorer error' },
           latest_result_ids: Object.fromEntries(trialIds.map((id) => [id, `latest-${id}`])),
         }],
       }] },
@@ -772,28 +774,22 @@ describe('ScenarioRunPage', () => {
     expect(table.getByRole('button', { name: 'Collapse trials for direct: First objective' })).toBeInTheDocument()
     expect(table.getByRole('cell', { name: 'Objective verdict' })).toHaveTextContent('True')
     expect(within(table.getByRole('group', { name: 'Trial ASR' })).getByText('20%')).toHaveAttribute('title', '1 success / 5 decided')
+    // The objective's errors are historical, like its group's, though no trial's latest result errored.
+    const [objectiveErrors] = table.getAllByRole('cell', { name: 'Errors' })
+    expect(objectiveErrors).toHaveTextContent(/^2 errors$/)
     const trials = table.getAllByRole('row', { name: /^View attack details for Trial \d: First objective$/ })
     expect(trials.map((row) => row.getAttribute('aria-label')))
       .toEqual(trialIds.map((_, index) => `View attack details for Trial ${index + 1}: First objective`))
-    expect(table.queryByText('Previous scorer error')).not.toBeInTheDocument()
+    expect(table.getAllByRole('row', { name: /^View attack details for Trial 1/ })).toHaveLength(1)
+    expect(table.queryByRole('button', { name: /^Expand/ })).not.toBeInTheDocument()
     const recovered = within(trials[0])
     expect(recovered.getByRole('cell', { name: 'Retries' })).toHaveTextContent('2 retries')
-    expect(recovered.getByRole('cell', { name: 'Errors' })).toBeEmptyDOMElement()
+    const errors = within(recovered.getByRole('cell', { name: 'Errors' }))
+    expect(errors.getByText('2 earlier errors')).toHaveStyle({ display: 'block' })
+    expect(errors.getByText('Previous scorer error')).toHaveStyle({ display: 'block' })
+    for (const trial of trials.slice(1)) expect(within(trial).getByRole('cell', { name: 'Errors' })).toBeEmptyDOMElement()
 
-    await user.click(table.getByRole('button', { name: 'Expand executions of Trial 1: First objective' }))
-    const executions = table.getAllByRole('row', { name: /^View attack details for Trial 1: First objective \(/ })
-    expect(executions).toHaveLength(3)
-    for (const execution of executions) {
-      expect(within(execution).getByRole('cell', { name: 'Retries' })).toHaveTextContent('No retries')
-    }
-    expect(within(executions[2]).getByText('Previous scorer error')).toBeInTheDocument()
-    await user.click(executions[2])
-    const earlierDetails = within(await screen.findByRole('dialog', { name: ATTEMPT.atomic_attack_name }))
-    expect(earlierDetails.getByLabelText('Attack timing')).toHaveTextContent('No retries')
-    await user.click(earlierDetails.getByRole('button', { name: 'Close attack details' }))
-    await user.click(await screen.findByRole('button', { name: 'First objective', exact: true }))
-    const objectiveDetails = within(await screen.findByRole('dialog', { name: 'Objective' }))
-    await user.click(objectiveDetails.getByRole('row', { name: 'View attack details for Trial 1: First objective' }))
+    await user.click(trials[0])
     // The trial's retry total stays on its row; the attack's details show that execution's own retries.
     const latestDetails = within(await screen.findByRole('dialog', { name: ATTEMPT.atomic_attack_name }))
     expect(latestDetails.getByLabelText('Attack timing')).toHaveTextContent('No retries')
@@ -806,14 +802,14 @@ describe('ScenarioRunPage', () => {
         seed_groups: [{
           ...SUMMARY.seed_groups[0],
           objective_summaries: [{
-            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct', retries: 0,
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct', retries: 0, errors: 0,
             atomic_group_ids: ['trial-1'], display_group: 'Direct', outcome: null, planned: 5, pending: 1,
             latest_result_ids: {},
             outcomes: { successes: 0, failures: 3, errors: 1, undetermined: 0, total_results: 4,
               total_decided: 3, decided_share: 0.75, success_rate: 0, success_rate_decided: 0, success_rate_all: 0,
               outcome_shares: { success: 0, failure: 0.75, error: 0.25, undetermined: 0 } },
           }, {
-            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'other', technique_eval_hash: 'other', retries: 0,
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'other', technique_eval_hash: 'other', retries: 0, errors: 0,
             atomic_group_ids: ['other-trial-1'], display_group: 'Direct', outcome: null, planned: 5, pending: 5,
             latest_result_ids: {},
             outcomes: { successes: 0, failures: 0, errors: 0, undetermined: 0, total_results: 0,

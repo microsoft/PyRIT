@@ -410,6 +410,12 @@ class ScenarioObjectiveSummary(BaseModel):
     retries: int = Field(default=0, ge=0)
     #: Historical retry pressure per trial, including new executions of the same unit.
     trial_retries: dict[str, int] = Field(default_factory=dict)
+    #: Historical errored executions across every trial.
+    errors: int = Field(default=0, ge=0)
+    #: Historical errored executions per trial, keyed by atomic group ID, including trials without errors.
+    trial_errors: dict[str, int] = Field(default_factory=dict)
+    #: The most recent errored execution's error message, or its error type, for each trial that has one.
+    trial_error_messages: dict[str, str] = Field(default_factory=dict)
     #: The ID of each trial's latest top-level result, keyed by atomic group ID; pending trials have none.
     latest_result_ids: dict[str, str] = Field(default_factory=dict)
 

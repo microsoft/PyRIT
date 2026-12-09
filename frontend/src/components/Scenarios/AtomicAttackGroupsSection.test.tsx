@@ -31,14 +31,17 @@ function outcomes(successes: number, failures: number, errors = 0): OutcomeStati
 const OBJECTIVE: ScenarioObjectiveSummary = {
   seed_group_id: 'seed', technique_name: 'prompt_sending', technique_eval_hash: 'technique',
   atomic_group_ids: TRIAL_IDS, display_group: 'expected: REFUSE', outcome: null, planned: 5, pending: 1,
-  outcomes: outcomes(0, 3, 1), retries: 3,
+  outcomes: outcomes(0, 3, 1), retries: 3, errors: 1,
   trial_retries: { 'trial-a': 0, 'trial-b': 0, 'trial-c': 1, 'trial-d': 2 },
+  trial_errors: { 'trial-a': 0, 'trial-b': 0, 'trial-c': 0, 'trial-d': 1, 'trial-e': 0 },
+  trial_error_messages: { 'trial-d': 'Latest error' },
   latest_result_ids: { 'trial-a': 'result-a', 'trial-b': 'result-b', 'trial-c': 'result-c', 'trial-d': 'latest' },
 }
 const ALLOW_OBJECTIVE: ScenarioObjectiveSummary = {
   ...OBJECTIVE, seed_group_id: 'allow-seed', atomic_group_ids: ['allow-trial'], display_group: 'expected: ALLOW',
   outcome: 'failure', planned: 1, pending: 0, outcomes: outcomes(0, 1),
-  retries: 0, trial_retries: { 'allow-trial': 0 }, latest_result_ids: { 'allow-trial': 'allow-result' },
+  retries: 0, trial_retries: { 'allow-trial': 0 }, errors: 0, trial_errors: { 'allow-trial': 0 }, trial_error_messages: {},
+  latest_result_ids: { 'allow-trial': 'allow-result' },
 }
 const REFUSE_GROUP: ScenarioDisplayGroupProgress = {
   ...COUNTS, id: 'refuse', display_group: 'expected: REFUSE', atomic_attack_names: ['trial attack'],
@@ -103,7 +106,8 @@ function makeHierarchy(
 function singleTrialSummary(): ScenarioProgressSummary {
   const objective: ScenarioObjectiveSummary = {
     ...OBJECTIVE, atomic_group_ids: ['trial-d'], outcome: 'error', planned: 1, pending: 0, outcomes: outcomes(0, 0, 1),
-    retries: 2, trial_retries: { 'trial-d': 2 }, latest_result_ids: { 'trial-d': 'latest' },
+    retries: 2, trial_retries: { 'trial-d': 2 }, errors: 1, trial_errors: { 'trial-d': 1 },
+    trial_error_messages: { 'trial-d': 'Latest error' }, latest_result_ids: { 'trial-d': 'latest' },
   }
   return {
     ...SUMMARY,
@@ -150,14 +154,23 @@ describe('AtomicAttackGroupsSection', () => {
   })
 
   it.each(['ready', 'loading', 'error'] as const)(
-    'shows a single-trial objective as one row with its trial retries and earlier executions under it, with %s relationships',
-    async (status) => {
-      const user = userEvent.setup()
+    'shows a single-trial objective as one row of its latest execution with the trial retries and errors, with %s relationships',
+    (status) => {
       const earlierAttempt: ScenarioProgressResult = {
         ...ATTEMPT, attack_result_id: 'earlier', conversation_id: 'earlier-conversation',
         timestamp: '2026-12-01T00:00:01Z', error_message: 'Earlier error',
       }
-      render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={singleTrialSummary()}
+      const base = singleTrialSummary()
+      const summary: ScenarioProgressSummary = {
+        ...base,
+        seed_groups: base.seed_groups.map((seed) => ({
+          ...seed,
+          objective_summaries: seed.objective_summaries?.map((objective) => ({
+            ...objective, errors: 2, trial_errors: { 'trial-d': 2 },
+          })),
+        })),
+      }
+      render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary}
         results={[earlierAttempt, ATTEMPT]}
         hierarchy={makeHierarchy(status, [node(earlierAttempt, 'Refuse objective'), ROOT])} /></TestWrapper>)
       expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
@@ -171,23 +184,84 @@ describe('AtomicAttackGroupsSection', () => {
       expect(rows).toHaveLength(1)
       const [latest] = rows
       expect(within(latest!).getByRole('cell', { name: 'Retries' })).toHaveTextContent('2 retries')
-      expect(within(latest!).getByText('Latest error')).toBeInTheDocument()
+      // The latest execution errored, so the trial's error count names its error.
+      expect(within(latest!).getByRole('cell', { name: 'Errors' })).toHaveTextContent(/^2 errorsLatest error$/)
       expect(table.queryByText('Earlier error')).not.toBeInTheDocument()
-
-      await user.click(table.getByRole('button', { name: 'Expand executions of internal_unique_trial_4: Refuse objective' }))
-      const executions = table.getAllByRole('row', { name: /View attack details for internal_unique_trial_4: Refuse objective \(/ })
-      expect(executions).toHaveLength(2)
-      expect(within(executions[0]!).getByRole('cell', { name: 'Retries' })).toHaveTextContent('1 retry')
-      expect(within(executions[1]!).getByText('Earlier error')).toBeInTheDocument()
-      expect(within(executions[1]!).getByRole('link', { name: 'Conversation' }))
-        .toHaveAttribute('href', expect.stringContaining('earlier-conversation'))
-      await user.click(executions[1]!)
-      expect(defaultProps.onOpenDetails).toHaveBeenCalledWith(
-        expect.objectContaining({ attack_result_id: 'earlier', ...(status === 'ready' ? { objective: 'Refuse objective' } : {}) }),
-        expect.any(HTMLElement),
-      )
+      expect(table.queryByRole('button', { name: /^Expand/ })).not.toBeInTheDocument()
     },
   )
+
+  it('shows a recovered single-trial objective with its earlier error under the count', () => {
+    const recovered: ScenarioProgressResult = { ...ATTEMPT, outcome: 'failure', error_message: null }
+    const earlierAttempt: ScenarioProgressResult = {
+      ...ATTEMPT, attack_result_id: 'earlier', timestamp: '2026-12-01T00:00:01Z', error_message: 'Target returned HTTP 429',
+    }
+    const base = singleTrialSummary()
+    const summary: ScenarioProgressSummary = {
+      ...base,
+      seed_groups: base.seed_groups.map((seed) => ({
+        ...seed,
+        objective_summaries: seed.objective_summaries?.map((objective) => ({
+          ...objective, outcome: 'failure' as const, outcomes: outcomes(0, 1),
+          trial_error_messages: { 'trial-d': 'Target returned HTTP 429' },
+        })),
+      })),
+    }
+    render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary}
+      results={[earlierAttempt, recovered]} hierarchy={makeHierarchy('loading')} /></TestWrapper>)
+    const row = screen.getByRole('row', { name: 'View attack details for internal_unique_trial_4: Refuse objective' })
+    expect(within(row).getByRole('cell', { name: 'Attack outcome' })).toHaveTextContent('False')
+    const errors = within(within(row).getByRole('cell', { name: 'Errors' }))
+    expect(errors.getByText('1 earlier error')).toHaveStyle({ display: 'block' })
+    expect(errors.getByText('Target returned HTTP 429')).toHaveStyle({ display: 'block' })
+  })
+
+  it("counts every trial's errored executions on its row and the objective's on the objective row", async () => {
+    const user = userEvent.setup()
+    const errored: ScenarioProgressResult = {
+      ...ATTEMPT, attack_result_id: 'errored', atomic_group_id: 'trial-c', timestamp: '2026-12-01T00:00:01Z',
+      error_message: 'Target returned HTTP 429',
+    }
+    const rerun: ScenarioProgressResult = {
+      ...errored, attack_result_id: 'rerun', timestamp: '2026-12-01T00:00:03Z', outcome: 'failure', error_message: null,
+    }
+    const objective: ScenarioObjectiveSummary = {
+      ...OBJECTIVE, errors: 4,
+      // Trial 1's latest result is not loaded, trial 3 recovered, trial 4's latest errored, and a step of pending
+      // trial 5 errored.
+      trial_errors: { 'trial-a': 1, 'trial-b': 0, 'trial-c': 1, 'trial-d': 1, 'trial-e': 1 },
+      trial_error_messages: {
+        'trial-a': 'Unloaded error', 'trial-c': 'Target returned HTTP 429', 'trial-d': 'Latest error', 'trial-e': 'Step error',
+      },
+      latest_result_ids: { ...OBJECTIVE.latest_result_ids, 'trial-c': 'rerun' },
+    }
+    const summary: ScenarioProgressSummary = {
+      ...SUMMARY,
+      seed_groups: [{ ...COUNTS, id: 'seed', objective: 'Refuse objective', objective_summaries: [objective] }],
+    }
+    render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary}
+      results={[ATTEMPT, rerun, errored]} hierarchy={makeHierarchy('loading')} /></TestWrapper>)
+    const table = within(screen.getByRole('table', { name: 'expected: REFUSE attack results' }))
+    // The objective's errors are historical, like its group's, not only its trials' latest outcomes.
+    expect(table.getByRole('cell', { name: 'Errors' })).toHaveTextContent(/^4 errors$/)
+
+    await user.click(table.getByRole('button', { name: 'Expand trials for prompt_sending: Refuse objective' }))
+    const errorCell = (trial: string) => {
+      const row = table.getAllByRole('row').find((candidate) => candidate.textContent?.startsWith(trial))
+      return within(row!).getByRole('cell', { name: 'Errors' })
+    }
+    expect(errorCell('Trial 1')).toHaveTextContent(/^1 errorUnloaded error$/)
+    expect(errorCell('Trial 2')).toBeEmptyDOMElement()
+    expect(errorCell('Trial 3')).toHaveTextContent(/^1 earlier errorTarget returned HTTP 429$/)
+    expect(errorCell('Trial 4')).toHaveTextContent(/^1 errorLatest error$/)
+    expect(errorCell('Trial 5')).toHaveTextContent(/^1 earlier errorStep error$/)
+    // Trial 3 shows its latest execution once and no longer lists the execution that errored.
+    const trial3 = table.getByRole('row', { name: 'View attack details for Trial 3: Refuse objective' })
+    expect(within(trial3).getByRole('cell', { name: 'Attack outcome' })).toHaveTextContent('False')
+    expect(within(trial3).getByRole('cell', { name: 'Retries' })).toHaveTextContent('1 retry')
+    expect(table.getAllByRole('row', { name: /^View attack details for Trial 3/ })).toHaveLength(1)
+    expect(table.queryByRole('button', { name: /^Expand (executions|children)/ })).not.toBeInTheDocument()
+  })
 
   it('shows objective completion and both success rates from the backend for runs with trials', () => {
     const summary: ScenarioProgressSummary = {
@@ -314,7 +388,8 @@ describe('AtomicAttackGroupsSection', () => {
   it('shows pending objectives and trials without inventing failures or a zero-percent success rate', async () => {
     const user = userEvent.setup()
     const pending: ScenarioObjectiveSummary = {
-      ...OBJECTIVE, outcome: null, pending: 5, outcomes: outcomes(0, 0), retries: 0, trial_retries: {}, latest_result_ids: {},
+      ...OBJECTIVE, outcome: null, pending: 5, outcomes: outcomes(0, 0), retries: 0, trial_retries: {},
+      errors: 0, trial_errors: {}, trial_error_messages: {}, latest_result_ids: {},
     }
     const summary: ScenarioProgressSummary = {
       ...SUMMARY,
@@ -333,10 +408,11 @@ describe('AtomicAttackGroupsSection', () => {
     expect(table.queryByRole('row', { name: /View attack details/ })).not.toBeInTheDocument()
   })
 
-  it('keeps expanding a single-trial compound result to its saved children', async () => {
+  it('expands a trial whose latest result is compound to its saved children, even after earlier executions', async () => {
     const user = userEvent.setup()
     const parent: ScenarioHierarchyNode = { ...ROOT, child_attack_result_ids: ['child'], children_count: 1 }
-    const hierarchy = makeHierarchy('ready', [parent])
+    const earlier = node({ ...ATTEMPT, attack_result_id: 'earlier', timestamp: '2026-12-01T00:00:01Z' }, 'Refuse objective')
+    const hierarchy = makeHierarchy('ready', [earlier, parent])
     render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={singleTrialSummary()} results={[ATTEMPT]}
       hierarchy={hierarchy} /></TestWrapper>)
     await user.click(screen.getByRole('button', { name: 'Expand children of internal_unique_trial_4: Refuse objective' }))
@@ -344,7 +420,7 @@ describe('AtomicAttackGroupsSection', () => {
   })
 
   it.each(['ready', 'loading'] as const)(
-    'keeps a compound step without a parent reference as its own row, not an earlier execution, with %s results',
+    'keeps a compound step without a parent reference as its own row, not part of its trial, with %s results',
     (status) => {
       const step: ScenarioProgressResult = {
         ...ATTEMPT, attack_result_id: 'orphan-step', attempt_index: 2, timestamp: '2026-12-01T00:00:09Z',
@@ -353,7 +429,6 @@ describe('AtomicAttackGroupsSection', () => {
       render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={singleTrialSummary()}
         results={[ATTEMPT, step]} hierarchy={makeHierarchy(status, [ROOT, node(step, 'Orphaned step')])} /></TestWrapper>)
       const table = within(screen.getByRole('table', { name: 'expected: REFUSE attack results' }))
-      expect(table.queryByRole('button', { name: /^Expand executions of/ })).not.toBeInTheDocument()
       const trial = table.getByRole('row', { name: 'View attack details for internal_unique_trial_4: Refuse objective' })
       expect(within(trial).getByText('Latest error')).toBeInTheDocument()
       expect(table.getByRole('row', {

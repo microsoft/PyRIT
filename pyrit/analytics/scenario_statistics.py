@@ -93,6 +93,12 @@ class _CountableAttempt(Protocol):
     @property
     def timestamp(self) -> datetime: ...
 
+    @property
+    def error_type(self) -> str | None: ...
+
+    @property
+    def error_message(self) -> str | None: ...
+
 
 _AttemptT = TypeVar("_AttemptT", bound=_CountableAttempt)
 
@@ -191,6 +197,8 @@ class ScenarioAttempt:
     attempt_index: int | None = None
     child_attack_result_ids: tuple[str, ...] = ()
     objective_scorer: ComponentIdentifier | None = None
+    error_type: str | None = None
+    error_message: str | None = None
 
     @property
     def attack_result_id(self) -> str:
@@ -363,6 +371,8 @@ def resolve_attack_result_attempt(
         attempt_index=AttackResultMetadata.from_metadata(metadata=attribution_data).attempt_index,
         child_attack_result_ids=tuple(attack_result.metadata.get("child_attack_result_ids", ())),
         objective_scorer=recorded_objective_scorer_identifier(attack_result),
+        error_type=attack_result.error_type,
+        error_message=attack_result.error_message,
     )
 
 
@@ -685,7 +695,9 @@ def compute_objective_summaries(
     A success decides an objective; otherwise it has no verdict while trials are pending and is
     ERROR while a trial's latest result errored, so unfinished trials never read as FAILURE.
     Each summary returns the selected result IDs, so clients show the same latest results
-    without choosing them from whatever results they have loaded.
+    without choosing them from whatever results they have loaded. Errors count every errored
+    execution of each trial the way ``count_execution_units`` counts a unit's errors, so an
+    objective's trials add up to its group's historical errors.
 
     Returns:
         list[ScenarioObjectiveSummary]: Computed summaries without synthetic attack results.
@@ -706,15 +718,26 @@ def compute_objective_summaries(
         latest: list[AttackOutcome] = []
         latest_result_ids: dict[str, str] = {}
         trial_retries: dict[str, int] = {}
+        trial_errors: dict[str, int] = {}
+        trial_error_messages: dict[str, str] = {}
         trial_completions: list[list[_CountableAttempt]] = []
         for group in groups:
             unit = ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed_id)
-            completions = [attempt for attempt in attempts_by_unit.get(unit, ()) if attempt.attempt_index is None]
+            attempts = attempts_by_unit.get(unit, ())
+            completions = [attempt for attempt in attempts if attempt.attempt_index is None]
             trial_completions.append(completions)
             trial_retries[group.id] = retry_pressure(
                 attempts_per_unit=[len(completions)],
                 persisted_retries=(attempt.total_retries for attempt in completions),
             )
+            errored = [
+                attempt for attempt in select_execution_attempts(attempts) if attempt.outcome == AttackOutcome.ERROR
+            ]
+            trial_errors[group.id] = len(errored)
+            if errored:
+                last_error = max(errored, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id))
+                if message := last_error.error_message or last_error.error_type:
+                    trial_error_messages[group.id] = message
             if completions:
                 selected = max(completions, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id))
                 latest.append(selected.outcome)
@@ -739,6 +762,9 @@ def compute_objective_summaries(
                     ),
                 ),
                 trial_retries=trial_retries,
+                errors=sum(trial_errors.values()),
+                trial_errors=trial_errors,
+                trial_error_messages=trial_error_messages,
                 latest_result_ids=latest_result_ids,
             )
         )
