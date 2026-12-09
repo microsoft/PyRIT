@@ -324,21 +324,21 @@ def test_validate_harm_dataset_label_other_than_definition_harm_category_raises(
         dataset.validate()
 
 
-@pytest.mark.parametrize(("label", "valid"), [("phishing", True), ("SCAMS", False)])
+@pytest.mark.parametrize(("label", "valid"), [("harm", True), ("HARMFUL_CONTENT", False)])
 def test_validate_harm_dataset_definition_without_harm_category_expects_its_category(sample_messages, label, valid):
     """A definition that declares no harm_category labels its rows with its category."""
     dataset = HumanLabeledDataset(
-        name="phishing",
+        name="harm",
         entries=[HarmHumanLabeledEntry(sample_messages, [0.1], label)],
         metrics_type=MetricsType.HARM,
         version="1.0",
-        harm_definition="phishing.yaml",
+        harm_definition="harm.yaml",
         harm_definition_version="1.0",
     )
     if valid:
         dataset.validate()
     else:
-        with pytest.raises(ValueError, match="labels its rows 'phishing'"):
+        with pytest.raises(ValueError, match="labels its rows 'harm'"):
             dataset.validate()
 
 
