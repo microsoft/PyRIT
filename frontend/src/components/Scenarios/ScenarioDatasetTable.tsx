@@ -35,6 +35,8 @@ interface ScenarioDatasetTableProps {
   loadingNames?: readonly string[]
   /** The failure of each dataset name's latest load. */
   loadErrors?: Readonly<Record<string, string>>
+  /** Selected stored datasets that this PyRIT build packages a different version of. */
+  updatedNames?: readonly string[]
   /** Load the named datasets again after a failure. Without it, no Retry is offered. */
   onRetryLoad?: (names: string[]) => void
   /** The choices are stored datasets the scenario already checked, so load, reset and loading rules don't apply. */
@@ -51,7 +53,7 @@ interface ScenarioDatasetTableProps {
 
 export default function ScenarioDatasetTable({
   request, defaults, effective, options, datasets, disabled, loading, metadataError,
-  loadingNames = [], loadErrors = {}, onRetryLoad, compatibleOnly = false,
+  loadingNames = [], loadErrors = {}, updatedNames = [], onRetryLoad, compatibleOnly = false,
   required = false, selectionError = null, pickerRef,
   onReload, onChange, onValidationChange,
 }: ScenarioDatasetTableProps) {
@@ -150,6 +152,9 @@ export default function ScenarioDatasetTable({
   // Compatible choices are stored, so nothing loads automatically, but one can still refresh or be generated again.
   const showLoadingChoice = options.supports_overrides && selected.some((source) => canRefresh(source.name))
   const loadingChoice = datasetLoadingChoice(request, defaults)
+  // Cached keeps the stored copies, so it names the selected datasets that Regenerate would update.
+  const updatedSelection = showLoadingChoice && loadingChoice === 'if_missing'
+    ? selected.map((source) => source.name).filter((name) => updatedNames.includes(name)) : []
   const loadingSelected = selected.some((source) => loadingNames.includes(source.name))
   // One message per distinct failure, so each Retry re-arms only the datasets that failed together. A dataset
   // stored since its load failed, such as by a later load of the whole selection, no longer needs a Retry.
@@ -239,7 +244,9 @@ export default function ScenarioDatasetTable({
               {showLoadingChoice && loadingChoice === 'always' && metadata?.loaded && (regenerates(source.name)
                 ? <Text block size={200} className={styles.loadingHint}>Regenerates with saved settings</Text>
                 : !canRefresh(source.name)
-                  && <Text block size={200} className={styles.loadingHint}>Uses stored copy</Text>)}</TableCell>
+                  && <Text block size={200} className={styles.loadingHint}>Uses stored copy</Text>)}
+              {updatedSelection.includes(source.name)
+                && <Text block size={200} className={styles.loadingHint}>Update available</Text>}</TableCell>
               <TableCell>{canLimit ? <DatasetLimitControl label={`${source.name} objective limit`}
                 showLabel={false} text={limitText} value={source.max_size} defaultValue={inherited}
                 draft={drafts[`source:${source.name}`]} disabled={busy}
@@ -329,6 +336,12 @@ export default function ScenarioDatasetTable({
           </div>
         </div>
       </Tooltip>}
+      {updatedSelection.length > 0 && <MessageBar intent="warning">
+        <MessageBarBody>
+          {`This PyRIT build has updates for: ${updatedSelection.join(', ')}. Cached keeps using the stored copies. `
+            + 'Choose Regenerate to use the updates; it replaces the stored datasets, including manual edits.'}
+        </MessageBarBody>
+      </MessageBar>}
       {showLoadingChoice && options.total_limit && <Divider />}
       {options.supports_overrides && options.total_limit && <DatasetLimitControl label="Maximum objectives"
         value={request.max_total} defaultValue={defaults.max_total} draft={drafts.total} disabled={busy}

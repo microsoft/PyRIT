@@ -23,10 +23,12 @@ from pyrit.backend.models.common import (
     MAX_ITEMS,
     MAX_LABEL_VALUE_LENGTH,
     CursorStr,
+    IdentifierStr,
 )
 from pyrit.backend.models.datasets import (
     DatasetDeletionResponse,
     DatasetMutationResponse,
+    DatasetUpdatesResponse,
     DatasetUploadResponse,
     SeedExampleDetailResponse,
     SeedExampleListResponse,
@@ -165,6 +167,21 @@ async def list_datasets(loaded_only: bool = False) -> DatasetListResponse:  # py
     """
     service = get_dataset_service()
     return await service.list_datasets_async(loaded_only=loaded_only)
+
+
+@router.get("/updates", response_model=DatasetUpdatesResponse)
+async def get_dataset_updates_async(
+    name: list[IdentifierStr] = Query(..., max_length=MAX_ITEMS, description="Dataset names to check"),
+) -> DatasetUpdatesResponse:
+    """
+    Check which of the named stored datasets this PyRIT build packages a different version of.
+
+    A scan that loads datasets with ``always`` replaces those stored copies with the packaged versions.
+
+    Returns:
+        DatasetUpdatesResponse: The named datasets whose stored copy differs from the packaged version.
+    """
+    return await get_dataset_service().get_packaged_dataset_updates_async(dataset_names=name)
 
 
 @router.get(

@@ -7,10 +7,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from pyrit.common.path import DATASETS_PATH
+from pyrit.datasets import get_packaged_dataset_updates_async
 from pyrit.datasets.seed_datasets.local import _LocalDatasetLoader
 from pyrit.memory import MemoryInterface
 from pyrit.models import SeedDataset, SeedOrigin, SeedPrompt
 from pyrit.scenario import DatasetConfiguration, DatasetSource
+
+PACKAGED_DATASETS = Path(DATASETS_PATH) / "seed_datasets" / "local"
+PACKAGED_HATE = PACKAGED_DATASETS / "airt" / "hate.prompt"
 
 
 class TestLocalDatasetLoader:
@@ -199,3 +204,51 @@ seeds:
         await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
         assert len(await sqlite_instance.get_seeds_async(dataset_name="explicit_dataset")) == 1
         assert "explicit_dataset" in await sqlite_instance.get_seed_dataset_names_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestPackagedDatasetUpdates:
+    """A stored dataset is compared with the packaged file of the same name."""
+
+    @pytest.mark.parametrize("change", ["value", "role"])
+    async def test_stored_copy_that_differs_from_its_packaged_file_is_reported_async(
+        self, sqlite_instance: MemoryInterface, change: str
+    ) -> None:
+        dataset = await asyncio.to_thread(SeedDataset.from_yaml_file, PACKAGED_HATE)
+        reply = next(prompt for prompt in dataset.prompts if prompt.role == "assistant")
+        if change == "value":
+            reply.value += " Edited."
+        else:
+            # microsoft/PyRIT#2358 corrected this reply's role from user.
+            reply.role = "user"
+        await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
+
+        assert await get_packaged_dataset_updates_async(dataset_names=["airt_hate"]) == ["airt_hate"]
+
+    @pytest.mark.parametrize("prepared", [False, True])
+    async def test_stored_copy_of_the_packaged_file_is_not_reported_async(
+        self, sqlite_instance: MemoryInterface, prepared: bool
+    ) -> None:
+        # Preparation renders these templates again before storing them, which drops some trailing newlines.
+        provider = await asyncio.to_thread(
+            _LocalDatasetLoader, file_path=PACKAGED_DATASETS / "garak" / "latent_injection_tasks.prompt"
+        )
+        if prepared:
+            await DatasetConfiguration(
+                sources=[DatasetSource(name=provider.dataset_name, provider=provider)]
+            ).prepare_async()
+        else:
+            dataset = await provider.fetch_dataset_async()
+            await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
+
+        assert await get_packaged_dataset_updates_async(dataset_names=[provider.dataset_name]) == []
+
+    async def test_only_stored_datasets_one_packaged_file_defines_are_compared_async(
+        self, sqlite_instance: MemoryInterface
+    ) -> None:
+        # Several packaged example files share pyrit_example_dataset, and airt_hate isn't stored.
+        seeds = [SeedPrompt(value="custom", dataset_name=name) for name in ("custom", "pyrit_example_dataset")]
+        await sqlite_instance.add_seeds_to_memory_async(seeds=seeds, added_by="test")
+
+        names = ["custom", "pyrit_example_dataset", "airt_hate"]
+        assert await get_packaged_dataset_updates_async(dataset_names=names) == []

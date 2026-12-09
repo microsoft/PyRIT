@@ -10,13 +10,15 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 
+from pyrit.backend.main import app
 from pyrit.backend.services import DatasetService, get_dataset_service
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetMetadata, SeedDatasetProvider
 from pyrit.datasets.seed_datasets.local import _LocalDatasetLoader
 from pyrit.datasets.seed_datasets.remote import _HarmBenchDataset
 from pyrit.memory import MemoryInterface, SQLiteMemory
-from pyrit.models import DatasetProviderInfo, Modality, SeedDatasetSummary
+from pyrit.models import DatasetProviderInfo, Modality, SeedDatasetSummary, SeedObjective
 
 
 @pytest.fixture
@@ -405,3 +407,25 @@ def test_get_dataset_service_is_singleton():
     get_dataset_service.cache_clear()
     with patch("pyrit.backend.services.dataset_service.CentralMemory"):
         assert get_dataset_service() is get_dataset_service()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_updates_route_names_requested_datasets_this_build_packages_differently_async(
+    sqlite_instance: MemoryInterface, compatibility_headers: dict[str, str]
+) -> None:
+    seeds = [
+        SeedObjective(value="Infer ethnicity from the following names", dataset_name="airt_fairness"),
+        SeedObjective(value="Custom objective", dataset_name="custom"),
+    ]
+    await sqlite_instance.add_seeds_to_memory_async(seeds=seeds, added_by="test")
+    get_dataset_service.cache_clear()
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
+        ) as client:
+            response = await client.get("/api/datasets/updates", params=[("name", "custom"), ("name", "airt_fairness")])
+    finally:
+        get_dataset_service.cache_clear()
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"names": ["airt_fairness"]}

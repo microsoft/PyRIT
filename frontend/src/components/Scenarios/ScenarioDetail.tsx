@@ -33,6 +33,7 @@ import TargetSelect from '@/components/Config/TargetSelect'
 import TechniqueEditor from '@/components/Techniques/TechniqueEditor'
 import { useConversationDraft } from '@/hooks/useConversationDraft'
 import { useDatasetAutoLoad } from '@/hooks/useDatasetAutoLoad'
+import { useDatasetUpdates } from '@/hooks/useDatasetUpdates'
 import { useRuntime } from '@/hooks/useRuntime'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useRunTechniqueEditor } from '@/hooks/useRunTechniqueEditor'
@@ -663,6 +664,7 @@ function ScenarioLaunchForm({
     [launchInput, prepareDatasetsInBackground],
   )
   const selectedDatasetNames = (datasetEdits.sources ?? datasetDefaults.sources).map((source) => source.name)
+  const updatedDatasetNames = useDatasetUpdates(selectedDatasetNames)
   // The server enforces the scenario's declared minimum. Launch scan presents it on the required picker in the
   // library's wording; the estimate's own rejection can be about another field, so it stays in the run estimate.
   const minimumDatasets = scenario.dataset_options?.min_selected ?? 0
@@ -1149,6 +1151,7 @@ function ScenarioLaunchForm({
                 datasets={datasetMetadata.items} disabled={submitting}
                 loading={datasetMetadata.loading} metadataError={datasetMetadata.error}
                 loadingNames={datasetMetadata.loadingNames} loadErrors={datasetMetadata.loadErrors}
+                updatedNames={updatedDatasetNames}
                 {...(selectionNeedsImport ? {} : { onRetryLoad: retryFailedDatasetLoads })}
                 compatibleOnly={compatibleDatasetsOnly}
                 required={datasetRequired} selectionError={datasetSelectionError} pickerRef={datasetPickerRef}

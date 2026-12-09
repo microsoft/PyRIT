@@ -172,8 +172,10 @@ Options:
   can be; otherwise it keeps its stored copy, and a warning names it and why. A missing one still
   fails. A filter miss must never trigger another fetch.
 - With `IF_MISSING`, stored rows win even if a configured provider's inputs change.
-  Refresh can remove manual edits; started runs keep their planned seeds. All provider results
-  are fetched and checked before any dataset write. Candidates and retained sources must
+  Refresh can remove manual edits; started runs keep their planned seeds. Preparation reads each
+  reused stored dataset that one packaged YAML file defines once, without filters, and logs a warning
+  when it differs from that file (`get_packaged_dataset_updates_async`); tests that count seed reads stub it.
+  All provider results are fetched and checked before any dataset write. Candidates and retained sources must
   pass the same filters, custom grouping, and child/compound validators used by normal reads,
   without sampling. Memory prepares copied candidates first, including checksums, attribution,
   timestamps, and media metadata. Commit that prepared snapshot without preparing it again.

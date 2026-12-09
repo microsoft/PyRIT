@@ -45,6 +45,7 @@ import type {
   AttackMetadata,
   AttackListResponse,
   DatasetListResponse,
+  DatasetUpdatesResponse,
   SeedExampleDetailResponse,
   SeedExampleListParams,
   SeedExampleListResponse,
@@ -1163,6 +1164,16 @@ export const datasetsApi = {
   ): Promise<DatasetListResponse> => {
     const response = await apiClient.get<DatasetListResponse>('/datasets', withConfig({
       params: { loaded_only },
+      signal,
+    }))
+    return response.data
+  },
+
+  /** Checks which of the named stored datasets this PyRIT build packages a different version of. */
+  listUpdates: async (names: readonly string[], signal?: AbortSignal): Promise<DatasetUpdatesResponse> => {
+    const response = await apiClient.get<DatasetUpdatesResponse>('/datasets/updates', withConfig({
+      params: { name: names },
+      paramsSerializer: { indexes: null },
       signal,
     }))
     return response.data

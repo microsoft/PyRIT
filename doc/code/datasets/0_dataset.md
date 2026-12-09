@@ -73,6 +73,12 @@ stored yet; stored contents win, including edited and generated datasets, and no
 each dataset with a fresh copy from its provider when the scan starts. A refresh validates the full replacement before
 committing it, so a rejected refresh leaves the stored datasets unchanged.
 
+Stored contents win under `if_missing` even after an upgrade changes a dataset that ships with PyRIT. When the stored
+copy of such a packaged dataset differs from its file in the installed PyRIT, in seed values, types, roles, sequences,
+or grouping, preparation logs a warning that names it, and `always` replaces it with this build's version, including
+any edits. The check reads the installed files, never the network, so remote and custom datasets aren't compared.
+`get_packaged_dataset_updates_async` runs the same check in Python.
+
 Under `always`, a dataset made on the GUI's **Generate datasets** page is generated again with the settings it
 recorded and the targets of its most recently completed generation. A saved ASSERT review is part of those settings, so
 its edits are kept and only seed groups are generated again. This applies to every `always` preparation, including
@@ -85,7 +91,9 @@ copy, and preparation logs a warning that names it and why.
 The scanner shows the two policies as **Cached** (`if_missing`) and **Regenerate** (`always`). The switch appears only
 when a selected dataset has a provider to refresh from or can be generated again. Under **Regenerate**, a generated
 dataset that will be generated again says **Regenerates with saved settings**, and a selected dataset that can't
-refresh says it uses its stored copy. Run preview names the datasets that will be generated again.
+refresh says it uses its stored copy. Under **Cached**, a selected packaged dataset whose stored copy differs from
+this build's version says **Update available**, and a warning next to the switch names it. Run preview names the
+datasets that will be generated again.
 
 Under **Cached**, selected datasets that aren't stored yet and have a provider load automatically when the page opens or
 when you select them, once per visit. **Regenerate** fetches every dataset when the scan starts, so the page doesn't

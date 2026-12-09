@@ -27,6 +27,7 @@ from pyrit.backend.models import (
 )
 from pyrit.backend.models.datasets import (
     DatasetDeletionResponse,
+    DatasetUpdatesResponse,
     SeedExampleDetailResponse,
     SeedExampleListResponse,
     SeedExampleSummary,
@@ -34,7 +35,11 @@ from pyrit.backend.models.datasets import (
 )
 from pyrit.common.pagination import DecodedKeysetCursor, decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.common.text_search import compile_like_pattern, validate_text_search
-from pyrit.datasets import SeedDatasetProvider, get_recorded_generation_providers_async
+from pyrit.datasets import (
+    SeedDatasetProvider,
+    get_packaged_dataset_updates_async,
+    get_recorded_generation_providers_async,
+)
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import CentralMemory
 from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
@@ -199,6 +204,21 @@ class DatasetService:
             )
 
         return DatasetListResponse(items=items)
+
+    async def get_packaged_dataset_updates_async(self, *, dataset_names: Sequence[str]) -> DatasetUpdatesResponse:
+        """
+        Check which of the named stored datasets this PyRIT build packages a different version of.
+
+        Only these datasets are read, so a scan can check its selection without reading every stored dataset.
+
+        Args:
+            dataset_names (Sequence[str]): The dataset names to check.
+
+        Returns:
+            DatasetUpdatesResponse: The named datasets whose stored copy differs from the packaged version.
+        """
+        names = await get_packaged_dataset_updates_async(dataset_names=dataset_names, memory=self._memory)
+        return DatasetUpdatesResponse(names=names)
 
     async def list_seed_examples_async(
         self,

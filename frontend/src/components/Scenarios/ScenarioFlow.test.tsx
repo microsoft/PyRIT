@@ -22,6 +22,9 @@ jest.mock('@/hooks/useScenarioRunProgress', () => ({
 }))
 
 jest.mock('@/services/api', () => ({
+  datasetsApi: {
+    listUpdates: jest.fn().mockResolvedValue({ names: [] }),
+  },
   scenariosApi: {
     listCompatibleDatasets: jest.fn().mockResolvedValue({ items: [{
       name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: true, provider_available: true,

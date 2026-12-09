@@ -442,7 +442,12 @@ async def test_synthesized_scenarios_build_only_from_matching_seeds(kind: str) -
     with patch.object(memory, "get_seeds_async", side_effect=AssertionError("Estimate read seeds")):
         estimate = await scenario.get_run_size_estimate_async()
     assert estimate.effective_datasets.filters == {"harm_categories": ["selected"]}
-    with patch.object(memory, "get_seeds_async", wraps=memory.get_seeds_async) as read:
+    # Preparation also reads each stored packaged dataset whole to check for updates; this test checks the
+    # scenario's own reads.
+    with (
+        patch.object(memory, "get_seeds_async", wraps=memory.get_seeds_async) as read,
+        patch("pyrit.datasets.get_packaged_dataset_updates_async", AsyncMock(return_value=[])),
+    ):
         await scenario.initialize_async()
     assert all(call.kwargs.get("harm_categories") == ["selected"] for call in read.await_args_list)
     groups = [group for attack in scenario._atomic_attacks for group in attack.seed_groups]
