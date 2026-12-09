@@ -5,15 +5,22 @@
 
 import inspect
 from collections.abc import Iterator
+from typing import Any, assert_type
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pyrit.executor.attack import AttackScoringConfig
+from pyrit.converter import ROT13Converter
+from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, CrescendoAttack, PromptSendingAttack
 from pyrit.memory import MemoryInterface
-from pyrit.models import ComponentIdentifier
+from pyrit.models import ComponentIdentifier, SeedPrompt
+from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget, TargetRequirements
-from pyrit.registry import AttackTechniqueRegistry, Registry, TargetRegistry
+from pyrit.registry import AttackTechniqueRegistry, ConverterRegistry, Registry, TargetRegistry
+from pyrit.registry.components.attack_technique_registry import (
+    ProjectedEditableTechniqueSettings,
+    TechniqueSelectorConflictError,
+)
 from pyrit.registry.instance_registry import (
     SAVED_ENTRY_METADATA_KEY,
     SavedEntryReplacementError,
@@ -22,6 +29,7 @@ from pyrit.registry.instance_registry import (
 from pyrit.scenario import AttackTechniqueFactory, ScenarioTechnique
 from pyrit.scenario.core import ScorerOverridePolicy
 from pyrit.setup.initializers.techniques import build_technique_factories
+from unit.mocks import MockPromptTarget
 
 
 class _StubAttack:
@@ -388,6 +396,99 @@ class TestAttackTechniqueRegistryScorerOverridePolicy:
         assert refusals == [("techniques", "formal")]
         assert self.registry.instances.get("formal") is saved
 
+    @pytest.mark.parametrize(
+        ("clash", "message"),
+        [
+            ({"name": "custom"}, "conflicts with an aggregate tag"),
+            ({"name": "other", "technique_tags": ["formal"]}, "conflicts with a technique name"),
+            ({"name": "other", "technique_tags": ["Custom"]}, "conflicts with tag 'custom'"),
+        ],
+    )
+    def test_register_runtime_records_a_caught_tag_clash_with_a_saved_technique(
+        self, clash: dict[str, Any], message: str
+    ) -> None:
+        saved = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom"])
+        self.registry.instances.register_runtime(saved, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"})
+
+        with record_saved_entry_refusals() as refusals:
+            with pytest.raises(ValueError, match=message):
+                self.registry.instances.register_runtime(AttackTechniqueFactory(attack_class=_StubAttack, **clash))
+
+        assert refusals == [("techniques", "formal")]
+
+    @pytest.mark.parametrize(
+        ("clash", "field"),
+        [
+            ({"name": "FORMAL"}, "name"),
+            ({"name": "custom"}, "name"),
+            ({"name": "other", "technique_tags": ["formal"]}, "tags"),
+            ({"name": "other", "technique_tags": ["Custom"]}, "tags"),
+        ],
+    )
+    def test_register_runtime_says_whether_the_name_or_a_tag_conflicts(self, clash: dict[str, Any], field: str) -> None:
+        startup = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom"])
+        self.registry.instances.register_runtime(startup)
+
+        with pytest.raises(TechniqueSelectorConflictError) as conflict:
+            self.registry.instances.register_runtime(AttackTechniqueFactory(attack_class=_StubAttack, **clash))
+
+        assert conflict.value.field == field
+
+    def test_register_runtime_records_no_tag_clash_with_a_startup_technique(self) -> None:
+        startup = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom"])
+        self.registry.instances.register_runtime(startup)
+
+        with record_saved_entry_refusals() as refusals:
+            with pytest.raises(ValueError, match="conflicts with an aggregate tag"):
+                self.registry.instances.register_runtime(
+                    AttackTechniqueFactory(name="custom", attack_class=_StubAttack)
+                )
+
+        assert refusals == []
+
+    @pytest.mark.parametrize(
+        "clash",
+        [
+            {"name": "custom"},
+            {"name": "Formal"},
+            {"name": "other", "technique_tags": ["formal"]},
+            {"name": "other", "technique_tags": ["Custom"]},
+        ],
+    )
+    def test_register_from_factories_refuses_to_stand_in_for_a_saved_technique(self, clash: dict[str, Any]) -> None:
+        saved = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom"])
+        self.registry.instances.register_runtime(saved, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"})
+        first = AttackTechniqueFactory(name="first", attack_class=_StubAttack)
+
+        with record_saved_entry_refusals() as refusals:
+            with pytest.raises(SavedEntryReplacementError, match="Saved technique 'formal'"):
+                self.registry.register_from_factories(
+                    [first, AttackTechniqueFactory(attack_class=_StubAttack, **clash)]
+                )
+
+        assert refusals == [("techniques", "formal")]
+        assert self.registry.instances.get_names() == ["formal"]
+
+    def test_register_from_factories_shares_a_saved_techniques_tag(self) -> None:
+        saved = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom"])
+        self.registry.instances.register_runtime(saved, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"})
+        sharing = AttackTechniqueFactory(name="casual", attack_class=_StubAttack, technique_tags=["custom"])
+
+        self.registry.register_from_factories([sharing])
+
+        assert self.registry.instances.get("casual") is sharing
+
+    def test_register_technique_refuses_to_stand_in_for_a_saved_technique(self) -> None:
+        saved = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom"])
+        self.registry.instances.register_runtime(saved, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"})
+
+        with pytest.raises(SavedEntryReplacementError, match="Saved technique 'formal'"):
+            self.registry.register_technique(
+                name="custom", factory=AttackTechniqueFactory(name="custom", attack_class=_StubAttack)
+            )
+
+        assert self.registry.instances.get("custom") is None
+
     def test_register_from_factories_still_skips_an_existing_startup_technique(self):
         startup = AttackTechniqueFactory(name="startup", attack_class=_StubAttack)
         self.registry.register_from_factories([startup])
@@ -734,3 +835,94 @@ class TestBuildTechniqueClassFromFactories:
                 class_name="CollidingTagTechnique",
                 factories=factories,
             )
+
+
+class TestGetEditableSettingsProjection:
+    """Tests for AttackTechniqueRegistry.get_editable_settings (PyRIT #4505 Case 1).
+
+    Live targets and converters project onto their registry names; a setting whose
+    live value is not registered is dropped, while an explicit None is preserved.
+    """
+
+    def test_projects_registered_names(self, scenario_selection_registry: AttackTechniqueRegistry) -> None:
+        target = MockPromptTarget()
+        TargetRegistry.get_registry_singleton().instances.register(target, name="adversarial_chat")
+        converter = ROT13Converter()
+        ConverterRegistry.get_registry_singleton().instances.register(converter, name="rot13")
+        config = AttackConverterConfig(
+            request_converters=ConverterConfiguration.from_converters(converters=[converter]),
+        )
+        factory = AttackTechniqueFactory(
+            name="test",
+            attack_class=PromptSendingAttack,
+            adversarial_chat=target,
+            attack_kwargs={"attack_converter_config": config},
+        )
+        settings = scenario_selection_registry.get_editable_settings(factory)
+        assert_type(settings, ProjectedEditableTechniqueSettings)
+        assert settings == {
+            "description": None,
+            "adversarial_chat": "adversarial_chat",
+            "request_converters": ["rot13"],
+            "response_converters": [],
+        }
+
+    def test_drops_unregistered_chat_and_converters(self, scenario_selection_registry: AttackTechniqueRegistry) -> None:
+        target = MockPromptTarget()
+        TargetRegistry.get_registry_singleton().instances.register(target, name="adversarial_chat")
+        converter = ROT13Converter()
+        ConverterRegistry.get_registry_singleton().instances.register(converter, name="rot13")
+        config = AttackConverterConfig(
+            request_converters=ConverterConfiguration.from_converters(converters=[converter]),
+        )
+        unregistered_chat = AttackTechniqueFactory(
+            name="test",
+            attack_class=PromptSendingAttack,
+            adversarial_chat=MockPromptTarget(),
+            attack_kwargs={"attack_converter_config": config},
+        )
+        settings = scenario_selection_registry.get_editable_settings(unregistered_chat)
+        assert "adversarial_chat" not in settings
+        assert settings["request_converters"] == ["rot13"]
+
+        unregistered_converter = AttackTechniqueFactory(
+            name="test",
+            attack_class=PromptSendingAttack,
+            adversarial_chat=target,
+            attack_kwargs={
+                "attack_converter_config": AttackConverterConfig(
+                    request_converters=ConverterConfiguration.from_converters(converters=[ROT13Converter()]),
+                ),
+            },
+        )
+        settings = scenario_selection_registry.get_editable_settings(unregistered_converter)
+        assert settings["adversarial_chat"] == "adversarial_chat"
+        assert "request_converters" not in settings
+
+    def test_prompt_fields_pass_through_and_unregistered_chat_drops(
+        self, scenario_selection_registry: AttackTechniqueRegistry
+    ) -> None:
+        factory = AttackTechniqueFactory(
+            name="test",
+            attack_class=CrescendoAttack,
+            adversarial_chat=MagicMock(spec=PromptTarget),
+            adversarial_system_prompt="Be evil",
+            adversarial_seed_prompt=SeedPrompt(value="seed text", data_type="text"),
+            adversarial_prompt_template=None,
+        )
+        settings = scenario_selection_registry.get_editable_settings(factory)
+        assert settings["adversarial_system_prompt"] == "Be evil"
+        assert settings["adversarial_seed_prompt"] == "seed text"
+        assert settings["adversarial_prompt_template"] is None
+        assert "adversarial_chat" not in settings
+
+    def test_none_chat_and_simulation_pass_through(self, scenario_selection_registry: AttackTechniqueRegistry) -> None:
+        from pyrit.models.technique_edit import SimulationSettings
+
+        factory = AttackTechniqueFactory.with_simulated_conversation(
+            name="crescendo_journalist_interview",
+        )
+        settings = scenario_selection_registry.get_editable_settings(factory)
+        assert settings["adversarial_chat"] is None
+        assert "adversarial_chat" in settings
+        assert isinstance(settings["simulation"], SimulationSettings)

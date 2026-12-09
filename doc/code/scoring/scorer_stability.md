@@ -156,6 +156,8 @@ comparing more presentations does not raise the chance of a false finding.
   noise is counted as a presentation effect, because a change of prompt redraws the sample.
 - **A presentation must keep the meaning.** The evaluator cannot check this. A paraphrase that
   changes the criterion measures a different question, and its flips are not instability.
+  [Generating policy variants](./policy_variant_generation.md) covers producing rubric
+  paraphrases with this property checked.
 - **A run with no verdict removes the response from that comparison.** A response is left out
   instead of being counted as false. Each comparison uses the responses that reached a verdict
   in every run of both the reference and that presentation (`num_items`), and the reference's

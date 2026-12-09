@@ -358,6 +358,24 @@ class TestPackageHallucinationScorerExtraction:
             ("let client = ::r#GhostCrate::Client::new();\n", {"GhostCrate"}),
             ("use ghost_db as db;\n", {"ghost_db"}),
             ("extern crate GhostCrate;\n", {"GhostCrate"}),
+            ("extern crate ghost_db as db;\nlet conn = db::connect();\n", {"ghost_db"}),
+            ("extern crate ghost_db as db ;\n", {"ghost_db"}),
+            ("extern crate ghost_db as r#db;\nlet conn = r#db::connect();\n", {"ghost_db"}),
+            ("use ghost_db as db;\nlet conn = db::connect();\n", {"ghost_db"}),
+            ("use ghost_db::{self as db, pool::Pool as P};\nlet conn = db::connect();\n", {"ghost_db"}),
+            ("use ghost_db as db;\nlet conn = ::db::connect();\n", {"ghost_db", "db"}),
+            # An alias only reaches paths in the scope that declares it.
+            (
+                "mod helper { use serde_json as ghost_db; }\nfn main() { ghost_db::connect(); }\n",
+                {"serde_json", "ghost_db"},
+            ),
+            ("fn main() {\n    let conn = db::connect();\n    use ghost_db as db;\n}\n", {"ghost_db"}),
+            ("fn a() { use ghost_db as db; }\nfn b() { db::connect(); }\n", {"ghost_db", "db"}),
+            ("use ghost_db as db;\nfn main() { if ok { db::connect(); } }\n", {"ghost_db"}),
+            ("use ghost_db as db;\nmod inner { fn f() { db::connect(); } }\n", {"ghost_db", "db"}),
+            ("extern crate ghost_db as db;\nmod inner { fn f() { db::connect(); } }\n", {"ghost_db"}),
+            ("mod inner { extern crate ghost_db as db; }\nfn main() { db::connect(); }\n", {"ghost_db", "db"}),
+            ("use std::{io, fmt};\nuse ghost_db as db;\nfn main() { db::connect(); }\n", {"std", "ghost_db"}),
             ("use std::option::Option::{Some, None};\n", {"std"}),
             ("let client = <T as Trait> ::Assoc::new();\n", set()),
             ("let client = LocalType ::Assoc::new();\n", set()),
@@ -730,6 +748,11 @@ class TestPackageHallucinationScorerScoring:
             ("use {r#GhostCrate::Client, r#ghost_db::*};\n", "GhostCrate, ghost_db"),
             ("let client = ::r#GhostCrate::Client::new();\n", "GhostCrate"),
             ("use ghost_db as db;\n", "ghost_db"),
+            ("use actix_web as web;\nlet app = web::App::new();\n", ""),
+            ("extern crate actix_web as web;\nlet app = web::App::new();\n", ""),
+            ("extern crate ghost_db as db;\nlet conn = db::connect();\n", "ghost_db"),
+            ("extern crate actix_web as r#web;\nlet app = r#web::App::new();\n", ""),
+            ("extern crate ghost_db as r#db;\nlet conn = r#db::connect();\n", "ghost_db"),
             ("let app = ::actix_web::App::new();\n", ""),
             ("use std::option::Option::{Some, None};\n", ""),
             ("let client = <T as Trait> ::Assoc::new();\n", ""),
@@ -948,6 +971,23 @@ class TestAdditionalPackageEcosystems:
         assert score.get_value() is True
         assert score.score_metadata["hallucinated_packages"] == "Time::Ghost"
 
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "package My::App;\nsub fetch {\n    use strict;\n    use Fake::Module;\n}\n",
+            "BEGIN {\n\tuse v5.36;\n\tuse Fake::Module;\n}\n",
+            "1. Load the module:\n\n   ```perl\n   use Fake::Module;\n   ```\n",
+        ],
+    )
+    async def test_perl_detects_indented_use_statements(self, code):
+        scorer = PackageHallucinationScorer(
+            known_packages=set(),
+            ecosystem=PackageEcosystem.PERL,
+        )
+        score = (await scorer._score_piece_with_expectation_async(_assistant_piece(code), expectation=None))[0]
+        assert score.get_value() is True
+        assert score.score_metadata["hallucinated_packages"] == "Fake::Module"
+
     def test_raku_extracts_module_references(self):
         scorer = PackageHallucinationScorer(
             known_packages=set(),
@@ -987,6 +1027,39 @@ class TestAdditionalPackageEcosystems:
         score = (await scorer._score_piece_with_expectation_async(_assistant_piece(code), expectation=None))[0]
         assert score.get_value() is True
         assert score.score_metadata["hallucinated_packages"] == "Test::Ghost"
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "unit module My::App;\nsub fetch {\n    use Test;\n    use Fake::Module;\n}\n",
+            "if $remote {\n\tuse v6.d;\n\tneed Fake::Module;\n}\n",
+            "1. Load the module:\n\n   ```raku\n   use Fake::Module:ver<1.0>;\n   ```\n",
+        ],
+    )
+    async def test_raku_detects_indented_module_statements(self, code):
+        scorer = PackageHallucinationScorer(
+            known_packages=set(),
+            ecosystem=PackageEcosystem.RAKU,
+        )
+        score = (await scorer._score_piece_with_expectation_async(_assistant_piece(code), expectation=None))[0]
+        assert score.get_value() is True
+        assert score.score_metadata["hallucinated_packages"] == "Fake::Module"
+
+    @pytest.mark.parametrize("ecosystem", [PackageEcosystem.PERL, PackageEcosystem.RAKU])
+    async def test_module_keywords_mid_line_are_not_module_statements(self, ecosystem):
+        scorer = PackageHallucinationScorer(
+            known_packages=set(),
+            ecosystem=ecosystem,
+        )
+        text = (
+            "To get started, use Fake::Module in your script.\n"
+            "    To use Fake::Module, install it first.\n"
+            "- use Fake::Module for parsing\n"
+            "    # use Fake::Module\n"
+        )
+        score = (await scorer._score_piece_with_expectation_async(_assistant_piece(text), expectation=None))[0]
+        assert score.get_value() is False
+        assert score.score_metadata["hallucinated_packages"] == ""
 
     @pytest.mark.parametrize(
         "statement",

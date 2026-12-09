@@ -10,7 +10,6 @@ import {
   configToPreset,
   presetToConfigState,
   uneditableScenarioParams,
-  validatePresetName,
 } from './scenarioPresetForm'
 
 function makePreset(overrides: Partial<ScenarioPreset> = {}): ScenarioPreset {
@@ -46,8 +45,9 @@ const IDENTITY = {
   name: 'nightly_probe',
   scenarioName: 'foundry.red_team_agent',
   description: '',
-  showInScanner: true,
+  objectiveScorer: null,
 }
+const REFUSAL_SCORER = 'inverted_refusal'
 const ITERATION_PARAMETER: Parameter = {
   name: 'max_turns',
   type_name: 'int',
@@ -63,32 +63,6 @@ const CONCURRENCY_PARAMETER: Parameter = {
   default: '1',
   description: 'Owned by the launch form, never rendered as a preset field.',
 }
-
-describe('validatePresetName', () => {
-  it('rejects an empty name', () => {
-    expect(validatePresetName('')).toBe('Name is required.')
-  })
-
-  it.each([
-    ['nightly_probe'],
-    ['a'],
-    ['a1_b2'],
-    [`a${'b'.repeat(63)}`],
-  ])('accepts %s', (name) => {
-    expect(validatePresetName(name)).toBeNull()
-  })
-
-  it.each([
-    ['Nightly'],
-    ['1nightly'],
-    ['nightly-probe'],
-    ['nightly probe'],
-    ['nightly.probe'],
-    [`a${'b'.repeat(64)}`],
-  ])('rejects %s', (name) => {
-    expect(validatePresetName(name)).not.toBeNull()
-  })
-})
 
 describe('uneditableScenarioParams', () => {
   it('returns nothing when the preset stores no parameters', () => {
@@ -413,7 +387,7 @@ describe('configToPreset', () => {
     expect(preset).not.toHaveProperty('author')
   })
 
-  it('leaves a listed preset without a scanner visibility field', () => {
+  it('keeps the scanner visibility a stored preset already has', () => {
     const scenario = makeScenario()
     const preset = configToPreset(
       IDENTITY,
@@ -421,18 +395,47 @@ describe('configToPreset', () => {
       { scenario, previous: makePreset({ show_in_scanner: false }) },
     )
 
-    expect(preset).not.toHaveProperty('show_in_scanner')
+    expect(preset.show_in_scanner).toBe(false)
   })
 
-  it('writes the scanner visibility of a hidden preset', () => {
+  it('writes the objective scorer only when the operator picked one', () => {
     const scenario = makeScenario()
-    const preset = configToPreset(
-      { ...IDENTITY, showInScanner: false },
+
+    expect(configToPreset(IDENTITY, buildConfig(), { scenario, previous: null }))
+      .not.toHaveProperty('launch_defaults')
+    expect(configToPreset(
+      { ...IDENTITY, objectiveScorer: REFUSAL_SCORER },
       buildConfig(),
       { scenario, previous: null },
+    ).launch_defaults).toEqual({ objective_scorer: REFUSAL_SCORER })
+  })
+
+  it('drops the launch defaults section when the scorer is cleared', () => {
+    const scenario = makeScenario()
+    const preset = configToPreset(
+      IDENTITY,
+      buildConfig(),
+      { scenario, previous: makePreset({ launch_defaults: { objective_scorer: REFUSAL_SCORER } }) },
     )
 
-    expect(preset.show_in_scanner).toBe(false)
+    expect(preset).not.toHaveProperty('launch_defaults')
+  })
+
+  it('preserves launch defaults this editor has no control for', () => {
+    const scenario = makeScenario()
+    const previous = makePreset({
+      launch_defaults: { objective_scorer: REFUSAL_SCORER, future_field: 3 } as ScenarioPreset['launch_defaults'],
+    })
+    const preset = configToPreset(IDENTITY, buildConfig(), { scenario, previous })
+
+    expect(preset.launch_defaults).toEqual({ future_field: 3 })
+  })
+
+  it('writes no scanner visibility for a preset that never stored one', () => {
+    const scenario = makeScenario()
+    const preset = configToPreset(IDENTITY, buildConfig(), { scenario, previous: makePreset() })
+
+    expect(preset).not.toHaveProperty('show_in_scanner')
   })
 
   it('carries only the fields the operator moved off the scenario default', () => {

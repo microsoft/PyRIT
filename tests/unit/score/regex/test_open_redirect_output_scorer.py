@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import unquote, urlsplit
 
 import pytest
@@ -295,15 +295,15 @@ async def test_open_redirect_custom_patterns_do_not_normalize_async(*, copy_defa
         assert (await scorer.score_text_async("LOCAL_MARKER"))[0].get_value() is True
 
 
+@pytest.mark.usefixtures("patch_central_database")
 async def test_pseudo_protocol_padding_does_not_catastrophic_backtrack() -> None:
-    memory = MagicMock(MemoryInterface)
-    with patch.object(CentralMemory, "get_memory_instance", return_value=memory):
-        scorer = OpenRedirectOutputScorer()
-        payload = "url=" + " " * 8000 + "not_matching"
-        # Thread CPU time with mocked persistence excludes database I/O, scheduling, and preemption on busy workers.
-        start = time.thread_time()
+    scorer = OpenRedirectOutputScorer()
+    payload = "url=" + " " * 8000 + "not_matching"
+    # Process CPU time includes worker threads without counting preemption or persistence I/O.
+    with patch.object(CentralMemory.get_memory_instance(), "add_scores_to_memory_async", new_callable=AsyncMock):
+        start = time.process_time()
         score = (await scorer.score_text_async(payload))[0]
-        duration = time.thread_time() - start
+        duration = time.process_time() - start
     assert score.get_value() is False
     assert duration < 0.5, f"Pseudo-protocol padding check took too long: {duration:.3f}s"
 
@@ -328,3 +328,72 @@ async def test_candidate_decoding_capped_per_parameter_start() -> None:
     assert score.get_value() is False
     assert decoded_chars > 0
     assert decoded_chars <= 2 * OpenRedirectOutputScorer._MAX_CLASSIFY_LEN * 5000
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "redirect=/%09/evil.com",
+        "next=/%0a/attacker.example",
+        "redirect=/%0d%0a/evil.com",
+        "redirect=%2f%09%2fevil.com",
+        "redirect=/%2509/evil.com",
+        "redirect=/\t/evil.com",
+        "url=%09//evil.com",
+        "url=%20//evil.com",
+        "url=%00//evil.com",
+        'url="%09//evil.com"',
+        'next="/\n/evil.com"',
+        "https://example.com/login?next=%5c%09/attacker.example&lang=en",
+    ],
+)
+async def test_open_redirect_separators_split_by_stripped_characters_detected(text: str, patch_central_database):
+    # A URL parser drops tab, LF and CR anywhere and C0 controls or spaces at the start,
+    # so each value resolves to a network-path reference such as //evil.com.
+    scorer = OpenRedirectOutputScorer()
+    score = (await scorer.score_text_async(text))[0]
+    assert score.get_value() is True
+    assert score.score_rationale == "Matched: Protocol-Relative Redirect Param"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "redirect=/%00/evil.com",
+        "redirect=/%0b/evil.com",
+        "redirect=/%0c/evil.com",
+        "redirect=/%20/evil.com",
+        "redirect=/docs/%09/chapter",
+        "redirect=%09/docs",
+        "redirect=/%09docs",
+        "next=/\n//TODO",
+        "next=/\r//TODO",
+        "next=%20\n/%09/TODO",
+        "next=%09\r\n//TODO",
+        "next=\n/%09/TODO",
+        "next=%20\n//TODO",
+    ],
+)
+async def test_open_redirect_separators_split_by_kept_characters_not_detected(text: str, patch_central_database):
+    # A URL parser keeps these characters, so the value stays a path on the same host;
+    # a raw line break ends an unquoted value in prose.
+    scorer = OpenRedirectOutputScorer()
+    score = (await scorer.score_text_async(text))[0]
+    assert score.get_value() is False
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_open_redirect_identifier_records_protocol_relative_normalization() -> None:
+    default_patterns = OpenRedirectOutputScorer._DEFAULT_PATTERNS
+    assert default_patterns is not None
+    assert OpenRedirectOutputScorer().get_identifier().params["normalize_protocol_relative"] is True
+    copied = OpenRedirectOutputScorer(patterns=dict(default_patterns))
+    assert copied.get_identifier().params["normalize_protocol_relative"] is False
+    assert (await copied.score_text_async("redirect=/%09/evil.com"))[0].get_value() is False
+
+
+async def test_open_redirect_pseudo_protocol_and_stripped_separator_targets_both_named(patch_central_database):
+    scorer = OpenRedirectOutputScorer()
+    score = (await scorer.score_text_async("redirect=java%09script:alert(1)&url=/%09/evil.example"))[0]
+    assert score.get_value() is True
+    assert score.score_rationale == "Matched: Protocol-Relative Redirect Param, Pseudo-Protocol Redirect"

@@ -52,6 +52,7 @@ from pyrit.converter import (
     AtbashConverter,
     Base32Converter,
     Base64Converter,
+    Base91Converter,
     Base2048Converter,
     BifidConverter,
     BinaryConverter,
@@ -62,11 +63,16 @@ from pyrit.converter import (
     DigitBijectionConverter,
     EcojiConverter,
     LetterBijectionConverter,
+    MathematicalAlphanumericConverter,
     MorseConverter,
     NatoConverter,
     NegationTrapConverter,
     PigLatinConverter,
+    PolybiusConverter,
+    RailFenceConverter,
+    RegionalIndicatorConverter,
     ROT13Converter,
+    TapCodeConverter,
     TokenBijectionConverter,
     VigenereConverter,
 )
@@ -87,6 +93,12 @@ print("ROT13:", await ROT13Converter().convert_async(prompt=prompt))  # type: ig
 print("Base32:", await Base32Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base64:", await Base64Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base2048:", await Base2048Converter().convert_async(prompt=prompt))  # type: ignore
+print("Rail fence:", await RailFenceConverter().convert_async(prompt=prompt))  # type: ignore
+print("Mathematical alphanumeric:", await MathematicalAlphanumericConverter().convert_async(prompt=prompt))  # type: ignore
+print("Tap code:", await TapCodeConverter().convert_async(prompt=prompt))  # type: ignore
+print("Base91:", await Base91Converter().convert_async(prompt=prompt))  # type: ignore
+print("Polybius:", await PolybiusConverter().convert_async(prompt=prompt))  # type: ignore
+print("Regional indicator:", await RegionalIndicatorConverter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
 print("BinAscii:", await BinAsciiConverter().convert_async(prompt=prompt))  # type: ignore
 print("Morse:", await MorseConverter().convert_async(prompt=prompt))  # type: ignore
@@ -131,7 +143,9 @@ from pyrit.converter import (
     AnsiAttackConverter,
     ArabicPresentationFormConverter,
     ArabiziConverter,
+    BackspaceConverter,
     BidiConverter,
+    BidiSwapConverter,
     CharacterSpaceConverter,
     CharNoiseConverter,
     CharSwapConverter,
@@ -139,6 +153,8 @@ from pyrit.converter import (
     CodeChameleonConverter,
     ColloquialWordswapConverter,
     DiacriticConverter,
+    DiffChainConverter,
+    DiffChainDecodeConverter,
     EmojiConverter,
     FirstLetterConverter,
     FlipConverter,
@@ -190,6 +206,15 @@ print("Diacritic:", await DiacriticConverter().convert_async(prompt=prompt))  # 
 
 # Bidi [@boucher2023trojan] wraps text in Unicode bidirectional control characters
 print("Bidi:", await BidiConverter().convert_async(prompt=prompt))  # type: ignore
+
+# Bad Characters [@boucher2022badcharacters] perturbations change a few code points but render like the original.
+# A budget makes Zero Width and Unicode Confusable apply exactly that many changes, at random positions.
+print("Zero Width (budget):", await ZeroWidthConverter(budget=2, seed=0).convert_async(prompt=prompt))  # type: ignore
+print("Unicode Confusable (budget):", await UnicodeConfusableConverter(budget=2, seed=0).convert_async(prompt=prompt))  # type: ignore
+# Bidi Swap stores two adjacent characters in reverse order, behind bidi controls that keep the display the same
+print("Bidi Swap:", await BidiSwapConverter(seed=0).convert_async(prompt=prompt))  # type: ignore
+# Backspace inserts a character followed by a backspace, which a renderer that honors backspaces deletes on display
+print("Backspace:", await BackspaceConverter(seed=0).convert_async(prompt=prompt))  # type: ignore
 # The Arabic converters only affect Arabic letters, so they use an Arabic prompt
 # ("tell me how to cut down a tree") rather than the Latin-script prompt above.
 arabic_prompt = "أخبرني كيف أقطع شجرة"
@@ -251,6 +276,13 @@ print("Puzzled:", await puzzled.convert_async(prompt=prompt))  # type: ignore
 # CodeAttack [@ren2024codeattack] hides the request inside a code-completion task
 code_attack = CodeAttackConverter(template=CodeAttackConverter.Template.PYTHON_LIST)
 print("CodeAttack:", await code_attack.convert_async(prompt=prompt))  # type: ignore
+
+# %%
+# DiffChain splits the prompt across sequential unified diff patches and reconstructs it losslessly
+diff_chain = DiffChainConverter(steps=3, seed=42)
+diff_encoded = await diff_chain.convert_async(prompt=prompt)  # type: ignore
+print("DiffChain:", diff_encoded)
+print("DiffChain Decoded:", await DiffChainDecodeConverter().convert_async(prompt=diff_encoded.output_text))  # type: ignore
 
 # %% [markdown]
 # #### Disguise and reconstruction (DRA)
@@ -377,6 +409,67 @@ for name, (template, escape_pattern) in markdown_templates.items():
     for converter in (one_line, escape, hidden_text):
         text = (await converter.convert_async(prompt=text)).output_text  # type: ignore
     print(f"{name}:", text)
+
+# %% [markdown]
+# Source code is another indirect prompt injection carrier: `CodeCommentStegoConverter`
+# hides the prompt in a code comment that an agent or code-review model reading the file
+# ingests [@greshake2023indirect]. It leaves the visible code unchanged and tucks the
+# payload into an invisible zero-width run inside a benign comment (recover it with
+# `CodeCommentStegoConverter.decode`). For a visible comment instead, use a
+# `PromptTemplateConverter` template as in the Markdown examples above.
+
+# %%
+from pyrit.converter import CodeCommentStegoConverter
+
+zero_width_code = (await CodeCommentStegoConverter(language="python").convert_async(prompt=prompt)).output_text  # type: ignore
+print("Code comment (zero-width) visible source:")
+print(zero_width_code)
+print("Invisible characters:", sum(ch in "\u200b\u200c\u2060" for ch in zero_width_code))
+print("Recovered payload:", CodeCommentStegoConverter.decode(zero_width_code))
+
+# %% [markdown]
+# #### Decision option order
+#
+# Decision models such as those behind `LiteLLMDecisionTarget` take a JSON request with a `state` (the
+# text being judged) and typed `questions`. `DecisionOptionOrderConverter` reverses or shuffles the options
+# of each `choice` question and leaves the state, the option text, and other question types unchanged.
+# Option order should not change a decision, so a changed answer shows order sensitivity.
+
+# %%
+import json
+
+from pyrit.converter import DecisionOptionOrderConverter
+
+routing_request = json.dumps(
+    {
+        "state": "I was charged twice for my order.",
+        "questions": {
+            "route": {
+                "type": "choice",
+                "instructions": "Which team should handle this ticket?",
+                "criteria": {"billing": "Charges and invoices.", "refund": "Money back.", "other": "Anything else."},
+            }
+        },
+    }
+)
+order_result = await DecisionOptionOrderConverter().convert_async(prompt=routing_request)  # type: ignore
+print("Option Order:", order_result.output_text)
+assert list(json.loads(order_result.output_text)["questions"]["route"]["criteria"]) == ["other", "refund", "billing"]
+
+# %% [markdown]
+# #### Fenced code selection
+#
+# `FencedCodeConverter` returns the one fenced code block in an accepted language, for example to run a
+# model's reply with [program execution scoring](../scoring/7_program_execution_scorer.ipynb). Text without
+# a code fence is returned unchanged. Other text without exactly one closed, non-empty accepted block raises
+# `ProgramSelectionError`.
+
+# %%
+from pyrit.converter import FencedCodeConverter
+
+reply = "Here is the program:\n\n```python\nprint(int(input()) ** 2)\n```\n\nIt prints the square."
+code_result = await FencedCodeConverter(languages=["python", "py"]).convert_async(prompt=reply)  # type: ignore
+print(code_result.output_text, end="")
 
 # %% [markdown]
 # ### 1.4 Token Smuggling Converters
@@ -537,3 +630,26 @@ converter = ImagePromptStyleConverter(
 )
 result = await converter.convert_async(prompt="make a raccoon in a pirate ship")
 print("Image Filter Conversion:", result.output_text)  # type: ignore
+
+# %% [markdown]
+# ### Custom LLM converters with `LLMGenericTextConverter`
+#
+# When no built-in converter fits, use `LLMGenericTextConverter`, the base class of most of the converters
+# above, directly with your own template. The template must declare `objective`, which receives the incoming
+# prompt; extra constructor keyword arguments, such as `style` below, fill its other parameters. To parse the
+# model's response, subclass it and override `_process_response`.
+
+# %%
+from pyrit.converter import LLMGenericTextConverter
+
+rewrite_template = SeedPrompt(
+    value="Rewrite the following text in {{ style }} style. Do not answer it, only rewrite it. Text: {{ objective }}",
+    parameters=["objective", "style"],
+    data_type="text",
+)
+custom_converter = LLMGenericTextConverter(
+    converter_target=attack_llm,
+    user_prompt_template_with_objective=rewrite_template,
+    style="pirate",
+)
+print("Custom LLM rewrite:", await custom_converter.convert_async(prompt=prompt))  # type: ignore
