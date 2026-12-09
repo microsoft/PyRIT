@@ -560,6 +560,41 @@ test.describe("Create Target Dialog", () => {
 });
 
 test.describe("Responsive Target Registry", () => {
+  test("should keep Hide under Show hidden targets while a wide table scrolls at laptop width", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await routeResponsiveTargetData(page, LONG_NAME_TARGETS);
+    await goToTargets(page);
+    const region = page.getByTestId("target-table-scroll-region");
+    const hide = page.getByTestId(`toggle-target-visibility-${LONG_REGISTRY_NAME_A}`);
+    const showHidden = page.getByTestId("show-hidden-targets");
+    const autoDetect = page.getByRole("button", { name: "Auto-detect capabilities" });
+    await expect(hide).toBeVisible();
+
+    const widths = await region.evaluate((element) => ({
+      clientWidth: element.clientWidth,
+      scrollWidth: element.scrollWidth,
+    }));
+    expect(widths.scrollWidth).toBeGreaterThan(widths.clientWidth);
+    for (const scrollLeft of [0, widths.scrollWidth]) {
+      await region.evaluate((element, left) => {
+        element.scrollLeft = left;
+      }, scrollLeft);
+      for (const control of [autoDetect, showHidden, hide]) {
+        await expectWithin(control, region);
+      }
+      const hideBox = await hide.boundingBox();
+      const showHiddenBox = await showHidden.boundingBox();
+      if (!hideBox || !showHiddenBox) {
+        throw new Error("Expected visible Hide and Show hidden targets bounds");
+      }
+      // Hide sits in the column right under Show hidden targets.
+      expect(hideBox.x).toBeGreaterThanOrEqual(showHiddenBox.x);
+      expect(hideBox.x + hideBox.width).toBeLessThanOrEqual(showHiddenBox.x + showHiddenBox.width);
+    }
+  });
+
   for (const viewport of RESPONSIVE_VIEWPORTS) {
     test(`should contain configuration actions at ${viewport.name} width`, async ({
       page,

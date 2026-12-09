@@ -306,6 +306,9 @@ export default function ChatWindow({
     setGenerationDraft({})
   }
   const [conversationScoring, setConversationScoring] = useState<ConversationScoring | null>(null)
+  const handleConversationScoringRefreshed = useCallback((
+    convId: string, response: ConversationMessagesResponse,
+  ): void => setConversationScoring(conversationScoringOf(convId, response)), [])
   const scoringRevisionRef = useRef(0)
   const [scoringRevision, setScoringRevision] = useState(0)
   const applyingScorer = useRef(false)
@@ -514,6 +517,7 @@ export default function ChatWindow({
     sendingConversations: sendState.state.sending,
     isSendInFlight,
     onConversationLoaded: handleConversationLoaded,
+    onConversationScoringRefreshed: handleConversationScoringRefreshed,
   })
   const {
     messages,
@@ -1927,7 +1931,7 @@ export default function ChatWindow({
           <Link
             className={styles.breadcrumbLink}
             to={scenarioRunRoutePath(scenarioResultId)}
-            state={location.state ?? { fromScenarioHistory: true }}
+            state={(location.state as unknown) ?? { fromScenarioHistory: true }}
             onClick={(event: React.MouseEvent<HTMLAnchorElement>) => {
               if (onReturnToScan && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
                 event.preventDefault()
@@ -2257,7 +2261,7 @@ export default function ChatWindow({
           </MessageBar>
         )}
         {inProgress ? <AttackInProgressBar scanPath={!scenarioResultId && liveScanId ? scenarioRunRoutePath(liveScanId) : null}
-          scanState={location.state} />
+          scanState={location.state as unknown} />
           : <div hidden={editDraft !== null}>
         <ChatInputArea
           fileDropEnabled={false}

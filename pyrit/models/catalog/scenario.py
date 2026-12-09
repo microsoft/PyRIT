@@ -543,6 +543,9 @@ class RunScenarioRequest(_DatasetRequestModel, _ScenarioLaunchOptions):
 
     technique_override: TechniqueOverride | None = None
     objective_scorer: RegisteredComponentReference | None = None
+    prepare_in_background: bool = Field(
+        False, description="For a fresh run, save a preparing run first and load its datasets while it starts."
+    )
 
     scenario_name: _RequestName = Field(..., description="Scenario name (e.g., 'foundry.red_team_agent')")
     target_name: _RequestName | None = Field(
@@ -609,6 +612,7 @@ class ScenarioRunSummary(BaseModel):
     scenario_registry_name: str | None = Field(None, description="Requested scenario registry key when available")
     scenario_version: int = Field(0, ge=0, description="Version of the scenario")
     status: ScenarioRunState = Field(..., description="Current run status")
+    dataset_preparation_pending: bool = Field(False, description="The run has not yet finished preparing its datasets")
     created_at: datetime = Field(..., description="When the run was created")
     started_at: datetime | None = Field(None, description="When active scenario execution started")
     updated_at: datetime = Field(..., description="When the run status last changed")
@@ -670,6 +674,7 @@ class ScenarioRunListItem(BaseModel):
     scenario_registry_name: str | None = Field(None, description="Requested scenario registry key when available")
     scenario_version: int = Field(0, ge=0, description="Version of the scenario")
     status: ScenarioRunState = Field(..., description="Current run status")
+    dataset_preparation_pending: bool = Field(False, description="The run has not yet finished preparing its datasets")
     created_at: datetime = Field(..., description="When the run was created")
     started_at: datetime | None = Field(None, description="When active scenario execution started")
     updated_at: datetime = Field(..., description="When the run status last changed")
@@ -691,6 +696,13 @@ class ScenarioRunListItem(BaseModel):
     completed_at: datetime | None = Field(None, description="When the scenario finished")
     pyrit_version: str | None = Field(None, description="PyRIT version that created the run")
     target: "ScenarioTargetSummary | None" = Field(None, description="Safe objective-target identity")
+    scorer: "ScenarioScorerSummary | None" = Field(
+        None, description="Objective scorer the run recorded, or None for runs that recorded none"
+    )
+    scorer_error: str | None = Field(
+        None,
+        description="Why the recorded objective scorer could not be read, or None when it was read or never recorded",
+    )
     datasets_used: list[str] = Field(default_factory=list, description="Resolved datasets selected for the run")
     scenario_parameters: dict[str, Any] = Field(
         default_factory=dict,
@@ -716,6 +728,14 @@ class ScenarioTargetSummary(BaseModel):
     endpoint: str | None = Field(None, description="Configured endpoint, when present")
     model_name: str | None = Field(None, description="Configured model or deployment name")
     identifier_hash: str | None = Field(None, description="Canonical target identifier hash")
+
+
+class ScenarioScorerSummary(BaseModel):
+    """Secret-free objective-scorer identity suitable for scenario history."""
+
+    scorer_type: str = Field(..., description="Scorer implementation type")
+    display_type: str = Field(..., description="Scorer type including any wrapped sub-scorer types")
+    identifier_hash: str = Field(..., description="Canonical scorer identifier hash, matching registered scorers")
 
 
 ScenarioRunSummary.model_rebuild()

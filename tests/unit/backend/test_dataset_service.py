@@ -25,6 +25,7 @@ def mock_memory():
     memory = MagicMock(spec=MemoryInterface)
     memory.get_seed_dataset_names_async = AsyncMock(return_value=[])
     memory.get_seed_dataset_summaries_async = AsyncMock(return_value=[])
+    memory.get_newest_completed_prompt_generations_async = AsyncMock(return_value={})
     return memory
 
 
