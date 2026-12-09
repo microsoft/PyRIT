@@ -151,6 +151,17 @@ For GUI mode, replace `--profile jupyter` with `--profile gui` and open port 800
 
 > 💡 **New to Docker setup?** Check out the [step-by-step installation guide](./../doc/getting_started/install_docker.md) with detailed explanations and troubleshooting tips.
 
+### Upgrading an Existing Notebook Volume
+
+If your notebook volume predates the move from `assets/` to `doc/assets/`,
+rebuilding the image leaves older notebooks pointing at the removed `/app/assets`.
+Before stopping the container, back up customized notebooks from `/app/notebooks`
+and use `docker inspect pyrit-jupyter` to identify the volume mounted there.
+Stop Compose, remove only that notebook volume with `docker volume rm <notebooks-volume>`,
+then rebuild and start as above to initialize it with the updated notebooks and assets.
+Restore your custom notebooks without overwriting the refreshed bundled examples.
+Keep the separate data volume; do not use `docker compose down --volumes`.
+
 ## Configuration
 
 ### Environment Variables

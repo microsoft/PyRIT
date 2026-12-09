@@ -193,6 +193,10 @@ docker compose --profile jupyter build --no-cache
 docker compose --profile jupyter up -d
 ```
 
+For notebook volumes created before `assets/` moved to `doc/assets/`,
+follow the [one-time notebook-volume migration](../../docker/README.md#upgrading-an-existing-notebook-volume)
+before rebuilding. Rebuilding alone keeps the older notebooks.
+
 ## GPU Support (Optional)
 
 To use NVIDIA GPUs with PyRIT:
