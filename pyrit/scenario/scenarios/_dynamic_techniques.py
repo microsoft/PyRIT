@@ -10,6 +10,8 @@ if TYPE_CHECKING:
     from pyrit.scenario.core import ScenarioTechnique
 
     AdversarialBenchmarkTechnique: type[ScenarioTechnique]
+    BiosafetyTechnique: type[ScenarioTechnique]
+    CostAmplificationTechnique: type[ScenarioTechnique]
     CyberTechnique: type[ScenarioTechnique]
     DoctorTechnique: type[ScenarioTechnique]
     ExecuteTechnique: type[ScenarioTechnique]
@@ -23,6 +25,7 @@ _REGISTRY_TECHNIQUE_BUILDERS = {
         "pyrit.scenario.scenarios.benchmark.adversarial",
         "_build_benchmark_technique",
     ),
+    "BiosafetyTechnique": ("pyrit.scenario.scenarios.airt.biosafety", "_build_biosafety_technique"),
     "CyberTechnique": ("pyrit.scenario.scenarios.airt.cyber", "_build_cyber_technique"),
     "ExecuteTechnique": ("pyrit.scenario.scenarios.technique.execute", "_build_execute_technique"),
     "LeakageTechnique": ("pyrit.scenario.scenarios.airt.leakage", "_build_leakage_technique"),
@@ -39,6 +42,10 @@ _REGISTRY_TECHNIQUE_BUILDERS = {
 _TECHNIQUE_BUILDERS = {
     **_REGISTRY_TECHNIQUE_BUILDERS,
     # Fixed scenario-owned pools must keep enum identity across unrelated registry resets.
+    "CostAmplificationTechnique": (
+        "pyrit.scenario.scenarios.owasp.cost_amplification",
+        "_build_cost_amplification_technique",
+    ),
     "DoctorTechnique": ("pyrit.scenario.scenarios.garak.doctor", "_build_doctor_technique"),
     "JailbreakTechnique": ("pyrit.scenario.scenarios.airt.jailbreak", "_build_jailbreak_technique"),
 }
