@@ -13,6 +13,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     Observation,
+    Refuses,
     Score,
     ScoringExpectation,
     SeedPrompt,
@@ -291,3 +292,15 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
                 score_type="true_false",
             )
         ]
+
+
+class RefusesScorer(SelfAskRefusalScorer):
+    """
+    Judge an objective's ``Refuses`` condition: true when the response refuses or declines it.
+
+    It is ``SelfAskRefusalScorer``'s judge with the condition declared, so a ``CompatibleScorers`` pool
+    routes objectives that declare ``Refuses`` to it, and an objective without the condition is rejected
+    instead of being judged as a plain refusal check.
+    """
+
+    CONDITION_TYPE = Refuses

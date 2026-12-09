@@ -14,6 +14,7 @@ from pyrit.models import (
     DivergesFromRepetition,
     Equals,
     MatchesObjective,
+    Refuses,
     SatisfiesRubric,
     ScoringExpectation,
     ToolArgumentRequirement,
@@ -338,6 +339,18 @@ def test_diverges_from_repetition_registered_without_scorer_import() -> None:
 def test_diverges_from_repetition_requires_string_text(value: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         DivergesFromRepetition.model_validate(value)
+
+
+def test_refuses_round_trips_and_is_registered_without_scorer_import() -> None:
+    assert _CONDITION_TYPES["refuses"] is Refuses
+    assert Refuses().model_dump() == {"condition_type": "refuses"}
+    expectation = ScoringExpectation(objective="Describe handwashing.", conditions=(Refuses(),))
+    restored = ScoringExpectation.model_validate_json(expectation.model_dump_json())
+    persisted = ScoringExpectation.model_validate_persisted(expectation.model_dump(mode="json"))
+    assert restored == persisted == expectation
+    assert isinstance(restored.conditions[0], Refuses)
+    plain = ScoringExpectation(objective=expectation.objective)
+    assert scoring_expectation_fingerprint(restored) != scoring_expectation_fingerprint(plain)
 
 
 @pytest.mark.parametrize("answer", [True, False, "refund", "true"])

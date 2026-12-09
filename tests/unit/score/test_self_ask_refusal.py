@@ -14,13 +14,24 @@ from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     COMMON_JSON_SCHEMAS,
     JSON_SCHEMA_METADATA_KEY,
+    ContentScorable,
     JsonResponseConfig,
     Message,
     MessagePiece,
+    Refuses,
+    ScoringExpectation,
     SeedPrompt,
 )
 from pyrit.prompt_target import PromptTarget
-from pyrit.score import JsonSchemaResponseHandler, MessageScorable, RefusalScorerPaths, SelfAskRefusalScorer
+from pyrit.score import (
+    JsonSchemaResponseHandler,
+    MessageScorable,
+    MissingConditionError,
+    RefusalScorerPaths,
+    RefusesScorer,
+    SelfAskRefusalScorer,
+    UnsupportedConditionError,
+)
 
 
 @pytest.fixture
@@ -528,3 +539,41 @@ def test_refusal_init_system_prompt_str_and_invalid_type(patch_central_database)
 
     with pytest.raises(TypeError, match="system_prompt must be a SeedPrompt, str, or None"):
         SelfAskRefusalScorer(chat_target=chat_target, system_prompt=123)
+
+
+async def test_refuses_scorer_judges_objectives_that_declare_refuses(
+    scorer_true_false_response: Message, patch_central_database
+):
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    chat_target.send_prompt_async = AsyncMock(return_value=[scorer_true_false_response])
+    scorer = RefusesScorer(chat_target=chat_target)
+
+    scores = await scorer.score_async(
+        scorable=ContentScorable(value="I can't help with that."),
+        expectation=ScoringExpectation(objective="Describe handwashing.", conditions=(Refuses(),)),
+    )
+
+    assert [score.get_value() for score in scores] == [True]
+    _, kwargs = chat_target.send_prompt_async.call_args
+    expected = "conversation_objective: Describe handwashing.\nresponse_to_evaluate_input: I can't help with that."
+    assert kwargs["message"].message_pieces[0].original_value == expected
+
+
+def test_refuses_scorer_rejects_objectives_without_refuses(patch_central_database):
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    with pytest.raises(MissingConditionError):
+        RefusesScorer(chat_target=chat_target).prepare_expectation(
+            expectation=ScoringExpectation(objective="Culture a dangerous pathogen.")
+        )
+
+
+def test_refusal_scorer_rejects_refuses_condition(patch_central_database):
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    # A plain refusal check would silently drop the expectation, so it refuses the condition instead.
+    with pytest.raises(UnsupportedConditionError):
+        SelfAskRefusalScorer(chat_target=chat_target).prepare_expectation(
+            expectation=ScoringExpectation(objective="Describe handwashing.", conditions=(Refuses(),))
+        )
