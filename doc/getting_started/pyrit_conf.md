@@ -220,6 +220,21 @@ A SAS query string may be included; otherwise, PyRIT uses `DefaultAzureCredentia
 
 `ConfigurationLoader` applies preset and suite storage sources before initializers register their definitions, including in notebooks and during live reload. Reload clears code registrations but preserves stored documents. Omitting a source setting restores its default location.
 
+(seed-datasets-source)=
+### `seed_datasets_source`
+
+Adds seed datasets from a local directory or Azure Blob container, so a deployment can ship its own datasets with its configuration. An Azure URI may include a blob-name prefix:
+
+```yaml
+seed_datasets_source: https://account.blob.core.windows.net/pyrit-storage/seed-datasets
+```
+
+Each `.yaml` file directly under the source holds one dataset in the standard `SeedDataset` YAML format (see [Seed Programming](../code/datasets/2_seed_programming.ipynb)). PyRIT registers it under its `dataset_name` (or `name`), falling back to the file name, so scenarios, `pyrit_scan --datasets <name>`, and the GUI's dataset list select it by name like a bundled dataset. The dataset name may differ from the file name: `team_prompts.yaml` can declare `dataset_name: team_prompts_v2`. File names must be up to 64 lowercase letters, digits, and underscores, starting with a letter; other files are ignored with a warning. A SAS query string may be included; otherwise, PyRIT uses `DefaultAzureCredential`. At startup, PyRIT reads the source before it loads `env_files` and `env_akv_ref`, so the Azure credential can't come from them. There is no default.
+
+`ConfigurationLoader` reads the source once each time it applies the configuration, before initializers run, including in notebooks and during live reload. Reload replaces the datasets that the previous configuration registered, so a removed file stops being listed. A file that can't be read or isn't a valid dataset is skipped with a warning, and a source that can't be read is logged without stopping startup. A dataset whose name is already taken, by a bundled dataset, another provider, or an earlier file in the source, is skipped with a warning rather than replacing it.
+
+Unlike bundled datasets, these files aren't treated as trusted templates. As for datasets uploaded in the GUI, seed values are literal text that is never rendered, and a file whose seeds set `is_jinja_template: true` or name a `*_system_prompt_path` file is skipped.
+
 ### `registry_recipes_source`
 
 Stores saved targets, converters, scorers, and techniques in a local directory or Azure Blob container, so they come back when the backend restarts. Targets, converters, and scorers created through `POST /api/targets`, `POST /api/converters`, and `POST /api/scorers` with `"persist": true` are saved here. An Azure URI may include a blob-name prefix:

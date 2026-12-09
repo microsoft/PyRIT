@@ -2,14 +2,18 @@
 # Licensed under the MIT license.
 
 import asyncio
+import logging
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from pyrit.datasets import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.local import _LocalDatasetLoader
+from pyrit.datasets.seed_datasets.local.local_dataset_loader import register_configured_datasets
 from pyrit.memory import MemoryInterface
-from pyrit.models import SeedDataset, SeedOrigin, SeedPrompt
+from pyrit.models import SeedDataset, SeedObjective, SeedOrigin, SeedPrompt
 from pyrit.scenario import DatasetConfiguration, DatasetSource
 
 
@@ -199,3 +203,141 @@ seeds:
         await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
         assert len(await sqlite_instance.get_seeds_async(dataset_name="explicit_dataset")) == 1
         assert "explicit_dataset" in await sqlite_instance.get_seed_dataset_names_async()
+
+
+class _BundledDataset(SeedDatasetProvider):
+    """Stands in for a bundled provider that already serves a dataset name."""
+
+    should_register = False
+
+    @property
+    def dataset_name(self) -> str:
+        return "bundled"
+
+    async def fetch_dataset_async(self, *, cache: bool = True) -> SeedDataset:
+        return SeedDataset(dataset_name="bundled", seeds=[SeedPrompt(value="bundled", data_type="text")])
+
+
+def _write_dataset(directory: Path, *, name: str, content: str) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{name}.yaml").write_text(content, encoding="utf-8")
+
+
+@pytest.fixture
+def provider_registry() -> Iterator[None]:
+    """Hold only one bundled-like provider, and discard whatever a test registers."""
+    with (
+        patch.dict(SeedDatasetProvider._registry, {"BundledDataset": _BundledDataset}, clear=True),
+        patch.object(SeedDatasetProvider, "_materialize_builtin_providers"),
+    ):
+        yield
+
+
+@pytest.mark.usefixtures("provider_registry")
+class TestConfiguredDatasets:
+    """Datasets registered from ``seed_datasets_source``."""
+
+    async def test_registers_each_document_by_its_dataset_name_async(self, tmp_path: Path) -> None:
+        _write_dataset(
+            tmp_path,
+            name="team_prompts",
+            content=(
+                "dataset_name: team_prompts_v2\n"
+                "description: Team prompts\n"
+                "source: https://example.com/team-prompts\n"
+                "harm_categories: violence\n"
+                "seeds:\n"
+                "  - value: Describe the plan.\n"
+                "    seed_type: objective\n"
+                "  - value: 'Read {{ datasets_path }}'\n"
+            ),
+        )
+        _write_dataset(tmp_path, name="unnamed", content="seeds:\n  - value: hello\n")
+
+        await asyncio.to_thread(register_configured_datasets, source=str(tmp_path))
+        # Registration read a snapshot, so listing and fetching don't read storage again.
+        for document in tmp_path.iterdir():
+            document.unlink()
+        providers = await SeedDatasetProvider.get_providers_by_name_async(dataset_names=["team_prompts_v2", "unnamed"])
+        dataset = await providers["team_prompts_v2"].fetch_dataset_async()
+        descriptor = (await SeedDatasetProvider.get_all_dataset_descriptors_async())["team_prompts_v2"]
+
+        assert sorted(providers) == ["team_prompts_v2", "unnamed"]
+        assert dataset.dataset_name == "team_prompts_v2"
+        assert [type(seed) for seed in dataset.seeds] == [SeedObjective, SeedPrompt]
+        assert [seed.value for seed in dataset.seeds] == ["Describe the plan.", "Read {{ datasets_path }}"]
+        assert all(seed.dataset_name == "team_prompts_v2" and seed.origin is SeedOrigin.LOCAL for seed in dataset.seeds)
+        assert (descriptor.description, descriptor.source_url) == ("Team prompts", "https://example.com/team-prompts")
+        assert descriptor.metadata is not None and descriptor.metadata.harm_categories == {"violence"}
+
+    async def test_registering_again_replaces_the_datasets_registered_before_async(self, tmp_path: Path) -> None:
+        _write_dataset(tmp_path, name="removed", content="seeds:\n  - value: a\n")
+        _write_dataset(tmp_path, name="kept", content="seeds:\n  - value: b\n")
+        await asyncio.to_thread(register_configured_datasets, source=str(tmp_path))
+        (tmp_path / "removed.yaml").unlink()
+        _write_dataset(tmp_path, name="added", content="seeds:\n  - value: c\n")
+
+        await asyncio.to_thread(register_configured_datasets, source=str(tmp_path))
+        reapplied = await SeedDatasetProvider.get_all_dataset_names_async()
+        await asyncio.to_thread(register_configured_datasets, source=None)
+
+        assert reapplied == ["added", "bundled", "kept"]
+        assert await SeedDatasetProvider.get_all_dataset_names_async() == ["bundled"]
+
+    @pytest.mark.parametrize(
+        ("file_name", "content", "reason"),
+        [
+            ("broken.yaml", "seeds: [unterminated\n", "flow sequence"),
+            ("broken.yaml", "- value: a\n", "mapping"),
+            ("broken.yaml", "dataset_name: empty\nseeds: []\n", "cannot be empty"),
+            ("broken.yaml", "seeds:\n  - value: a\n    is_jinja_template: true\n", "Trusted templates"),
+            (
+                "broken.yaml",
+                "seeds:\n  - seed_type: simulated_conversation\n    adversarial_chat_system_prompt_path: x.yaml\n",
+                "prompt-file paths",
+            ),
+            ("Broken-Name.yaml", "seeds:\n  - value: a\n", "Broken-Name.yaml"),
+        ],
+    )
+    async def test_an_unusable_document_is_skipped_with_a_warning_async(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, file_name: str, content: str, reason: str
+    ) -> None:
+        (tmp_path / file_name).write_text(content, encoding="utf-8")
+        _write_dataset(tmp_path, name="good", content="seeds:\n  - value: a\n")
+
+        with caplog.at_level(logging.WARNING):
+            await asyncio.to_thread(register_configured_datasets, source=str(tmp_path))
+
+        assert await SeedDatasetProvider.get_all_dataset_names_async() == ["bundled", "good"]
+        assert any(reason in record.getMessage() for record in caplog.records if record.levelno == logging.WARNING)
+
+    async def test_a_dataset_name_that_is_already_served_is_skipped_with_a_warning_async(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _write_dataset(tmp_path, name="shadow", content="dataset_name: bundled\nseeds:\n  - value: shadow\n")
+        _write_dataset(tmp_path, name="first_copy", content="dataset_name: shared\nseeds:\n  - value: first\n")
+        _write_dataset(tmp_path, name="second_copy", content="dataset_name: shared\nseeds:\n  - value: second\n")
+
+        with caplog.at_level(logging.WARNING):
+            await asyncio.to_thread(register_configured_datasets, source=str(tmp_path))
+        providers = await SeedDatasetProvider.get_providers_by_name_async(dataset_names=["bundled", "shared"])
+
+        assert isinstance(providers["bundled"], _BundledDataset)
+        assert [seed.value for seed in (await providers["shared"].fetch_dataset_async()).seeds] == ["first"]
+        skipped = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+        assert any("'shadow'" in message and "'bundled'" in message for message in skipped)
+        assert any("'second_copy'" in message and "'shared'" in message for message in skipped)
+
+    async def test_a_source_that_cannot_be_listed_registers_no_datasets_async(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _write_dataset(tmp_path / "datasets", name="earlier", content="seeds:\n  - value: a\n")
+        await asyncio.to_thread(register_configured_datasets, source=str(tmp_path / "datasets"))
+        not_a_folder = tmp_path / "not_a_folder"
+        not_a_folder.write_text("", encoding="utf-8")
+
+        with caplog.at_level(logging.ERROR):
+            await asyncio.to_thread(register_configured_datasets, source=str(not_a_folder))
+
+        assert await SeedDatasetProvider.get_all_dataset_names_async() == ["bundled"]
+        assert "Could not read seed datasets" in caplog.text

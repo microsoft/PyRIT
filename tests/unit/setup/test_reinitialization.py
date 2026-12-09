@@ -15,6 +15,7 @@ import pytest
 
 from pyrit.common import get_global_default_values
 from pyrit.common.random_context import configure_random_seed, get_configured_random_seed
+from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import AzureSQLMemory, CentralMemory, SQLiteMemory
 from pyrit.models import FindingFields, ScenarioSuite
 from pyrit.registry import (
@@ -34,6 +35,23 @@ from pyrit.setup.initializers.targets import TARGET_CONFIGS
 FINDINGS_SCRIPT_IMPORTS = """
 from pyrit.models import FindingField, FindingFields
 from pyrit.setup.initializers import FindingsInitializer
+"""
+
+CAPTURE_DATASETS_SCRIPT = """
+import os
+from pyrit.datasets import SeedDatasetProvider
+from pyrit.setup.pyrit_initializer import PyRITInitializer
+
+class CaptureDatasetsInitializer(PyRITInitializer):
+    @property
+    def name(self): return "capture_datasets"
+    @property
+    def description(self): return "captures the datasets registered when initializers run"
+    @property
+    def required_env_vars(self): return []
+
+    async def initialize_async(self):
+        os.environ["PYRIT_REINIT_TEST_DATASETS"] = ",".join(await SeedDatasetProvider.get_all_dataset_names_async())
 """
 
 
@@ -372,6 +390,34 @@ class CustomInitializer(PyRITInitializer):
         assert await sqlite_instance.get_message_pieces_async(conversation_id=message.message_pieces[0].conversation_id)
     finally:
         reset_setup_registries()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_seed_datasets_are_registered_before_initializers_and_reload_replaces_them(tmp_path: Path) -> None:
+    script = tmp_path / "capture_datasets.py"
+    script.write_text(CAPTURE_DATASETS_SCRIPT, encoding="utf-8")
+    datasets = tmp_path / "datasets"
+    datasets.mkdir()
+    for name in ("removed", "kept"):
+        (datasets / f"{name}.yaml").write_text("seeds:\n  - value: hello\n", encoding="utf-8")
+    config = ConfigurationLoader(
+        memory_db_type="in_memory",
+        env_files=[],
+        initialization_scripts=[str(script)],
+        seed_datasets_source=str(datasets),
+    )
+
+    with (
+        patch.dict(SeedDatasetProvider._registry, clear=True),
+        patch.object(SeedDatasetProvider, "_materialize_builtin_providers"),
+    ):
+        await config.initialize_pyrit_async()
+        assert os.environ["PYRIT_REINIT_TEST_DATASETS"] == "kept,removed"
+        (datasets / "removed.yaml").unlink()
+        (datasets / "added.yaml").write_text("seeds:\n  - value: hello\n", encoding="utf-8")
+        prepared = await config.preflight_reinitialization_async(environment_values={})
+        await config.apply_prepared_reinitialization_async(prepared=prepared)
+        assert os.environ["PYRIT_REINIT_TEST_DATASETS"] == "added,kept"
 
 
 @pytest.mark.usefixtures("patch_central_database")

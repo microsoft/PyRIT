@@ -80,15 +80,32 @@ def _read_yaml(file: str | Path) -> dict[str, Any]:
         ValueError: If the YAML is malformed or empty.
     """
     file = verify_and_resolve_path(file)
+    return _parse_yaml_mapping(file.read_text("utf-8"), source=file)
+
+
+def _parse_yaml_mapping(text: str, *, source: str | Path) -> dict[str, Any]:
+    """
+    Parse YAML text as a mapping.
+
+    Args:
+        text: The YAML text.
+        source: Where the text came from, used in error messages.
+
+    Returns:
+        The parsed top-level mapping.
+
+    Raises:
+        ValueError: If the YAML is malformed, empty, or not a mapping.
+    """
     try:
-        data = safe_load_yaml(file.read_text("utf-8"))
+        data = safe_load_yaml(text)
     except yaml.YAMLError as exc:
-        raise ValueError(f"Invalid YAML file '{file}': {exc}") from exc
+        raise ValueError(f"Invalid YAML file '{source}': {exc}") from exc
 
     if data is None:
-        raise ValueError(f"YAML file '{file}' is empty.")
+        raise ValueError(f"YAML file '{source}' is empty.")
     if not isinstance(data, dict):
-        raise ValueError(f"YAML file '{file}' must contain a mapping at the top level.")
+        raise ValueError(f"YAML file '{source}' must contain a mapping at the top level.")
     return data
 
 
@@ -158,13 +175,69 @@ def load_seed_dataset_from_yaml(file: str | Path, *, default_dataset_name: str |
         ValueError: If the YAML is malformed, empty, fails dataset validation,
             or a seed declares an origin other than local.
     """
-    data = _canonicalize_scalar_lists(_read_yaml(file))
-    data["is_jinja_template"] = True
+    return _build_seed_dataset(
+        _read_yaml(file), source=file, default_dataset_name=default_dataset_name, is_jinja_template=True
+    )
+
+
+def load_seed_dataset_from_untrusted_yaml(
+    text: str, *, source: str, default_dataset_name: str | None = None
+) -> SeedDataset:
+    """
+    Load a ``SeedDataset`` from YAML text that is not a vetted file shipped with PyRIT.
+
+    Unlike ``load_seed_dataset_from_yaml``, no seed is marked as a trusted template,
+    whatever the YAML says, so seed values are literal text that is never rendered,
+    as for a dataset uploaded through the GUI. Scalar list fields, the default
+    dataset name, and origins are handled the same way.
+
+    Args:
+        text: The YAML text containing the dataset definition.
+        source: Where the text came from, used in error messages.
+        default_dataset_name: Dataset name used when the YAML declares neither
+            ``dataset_name`` nor ``name``.
+
+    Returns:
+        A ``SeedDataset`` populated from the YAML text.
+
+    Raises:
+        ValueError: If the YAML is malformed, empty, fails dataset validation,
+            or a seed declares an origin other than local.
+    """
+    return _build_seed_dataset(
+        _parse_yaml_mapping(text, source=source),
+        source=source,
+        default_dataset_name=default_dataset_name,
+        is_jinja_template=False,
+    )
+
+
+def _build_seed_dataset(
+    data: dict[str, Any], *, source: str | Path, default_dataset_name: str | None, is_jinja_template: bool
+) -> SeedDataset:
+    """
+    Build a ``SeedDataset`` from a parsed YAML mapping with the trust marker of its loader.
+
+    Args:
+        data: The parsed YAML mapping.
+        source: Where the YAML came from, used in error messages.
+        default_dataset_name: Dataset name used when the YAML declares neither
+            ``dataset_name`` nor ``name``.
+        is_jinja_template: Whether the seeds are trusted templates.
+
+    Returns:
+        The dataset, with every seed's origin set to LOCAL.
+
+    Raises:
+        ValueError: If the mapping fails dataset validation or a seed declares an origin other than local.
+    """
+    data = _canonicalize_scalar_lists(data)
+    data["is_jinja_template"] = is_jinja_template
     if default_dataset_name and not (data.get("dataset_name") or data.get("name")):
         data["dataset_name"] = default_dataset_name
     dataset = SeedDataset.from_dict(data)
     for seed in dataset.seeds:
-        _set_local_origin(seed=seed, file=file)
+        _set_local_origin(seed=seed, file=source)
     return dataset
 
 

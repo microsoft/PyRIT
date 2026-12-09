@@ -164,6 +164,14 @@ allow_custom_initializers: false
 # as scenario_presets_source. Defaults to ~/.pyrit/scenario_suites.
 # scenario_suites_source: https://account.blob.core.windows.net/container/scenario_suites
 
+# Optional seed datasets to register by name, like bundled datasets. Each .yaml
+# file directly under this local directory or Azure Blob container URI (with an
+# optional blob prefix) is one SeedDataset, registered under its dataset_name and
+# read again whenever the configuration is applied. Seed values are literal text
+# that is never rendered as a template. A dataset whose name is already
+# registered, such as a bundled one, is skipped with a warning. No default.
+# seed_datasets_source: https://account.blob.core.windows.net/container/seed_datasets
+
 # Optional storage for saved targets, converters, scorers, and techniques, so they
 # come back when the backend restarts. Each kind has its own folder under the source.
 # This supports the same local directory and Azure Blob sources as

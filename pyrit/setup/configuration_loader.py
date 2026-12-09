@@ -147,6 +147,9 @@ class ConfigurationLoader(YamlLoadable):
             followed by a blob prefix, used to persist scenario presets.
         scenario_suites_source: Local directory or Azure Blob container URI, optionally
             followed by a blob prefix, used to persist scenario suites.
+        seed_datasets_source: Local directory or Azure Blob container URI, optionally
+            followed by a blob prefix, whose ``.yaml`` seed datasets are registered by name
+            like bundled datasets when the configuration is applied.
         registry_recipes_source: Local directory or Azure Blob container URI, optionally
             followed by a blob prefix, used to persist saved targets, converters, scorers, and techniques.
         server_credentials: Keys in this server's environment that users can pick for targets, each with a
@@ -177,6 +180,8 @@ class ConfigurationLoader(YamlLoadable):
           - /path/to/.env
           - /path/to/.env.local
 
+        seed_datasets_source: https://account.blob.core.windows.net/pyrit-storage/seed-datasets
+
         silent: false
 
         operator: my_team
@@ -206,6 +211,7 @@ class ConfigurationLoader(YamlLoadable):
     custom_initializers_source: str | None = None
     scenario_presets_source: str | None = None
     scenario_suites_source: str | None = None
+    seed_datasets_source: str | None = None
     registry_recipes_source: str | None = None
     server_credentials: list[ServerCredential] = field(default_factory=list)
     target_upload_directory: str | None = None
@@ -240,6 +246,7 @@ class ConfigurationLoader(YamlLoadable):
         self._validate_custom_initializers_source()
         self._validate_scenario_presets_source()
         self._validate_scenario_suites_source()
+        self._validate_seed_datasets_source()
         self._validate_registry_recipes_source()
         self._normalize_server_credentials()
         self._validate_target_upload_directory()
@@ -281,6 +288,15 @@ class ConfigurationLoader(YamlLoadable):
             ValueError: If the source is not a non-empty string.
         """
         self._validate_document_source(name="scenario_suites_source", value=self.scenario_suites_source)
+
+    def _validate_seed_datasets_source(self) -> None:
+        """
+        Validate the optional seed dataset source.
+
+        Raises:
+            ValueError: If the source is not a non-empty string.
+        """
+        self._validate_document_source(name="seed_datasets_source", value=self.seed_datasets_source)
 
     def _validate_registry_recipes_source(self) -> None:
         """
@@ -839,6 +855,7 @@ class ConfigurationLoader(YamlLoadable):
         from pyrit.setup.initializers import TargetInitializer, TechniqueInitializer
 
         self._configure_scenario_sources()
+        self._register_seed_datasets()
         initializers = list(self.resolve_initializers(registry=prepared.initializer_registry))
         initializers.extend(initializer_type() for initializer_type in prepared.script_initializer_types)
         if not initializers:
@@ -944,6 +961,7 @@ class ConfigurationLoader(YamlLoadable):
             ValueError: If configuration is invalid or initializers cannot be resolved.
         """
         await asyncio.to_thread(self._configure_scenario_sources)
+        await asyncio.to_thread(self._register_seed_datasets)
         resolved_initializers = self.resolve_initializers(
             raise_on_initializer_error=raise_on_initializer_error,
         )
@@ -971,6 +989,12 @@ class ConfigurationLoader(YamlLoadable):
 
         ScenarioPresetRegistry.get_registry_singleton().configure_source(self.scenario_presets_source)
         ScenarioSuiteRegistry.get_registry_singleton().configure_source(self.scenario_suites_source)
+
+    def _register_seed_datasets(self) -> None:
+        """Register the datasets in ``seed_datasets_source`` before initializers run, replacing earlier ones."""
+        from pyrit.datasets.seed_datasets.local.local_dataset_loader import register_configured_datasets
+
+        register_configured_datasets(source=self.seed_datasets_source)
 
 
 async def initialize_from_config_async(
