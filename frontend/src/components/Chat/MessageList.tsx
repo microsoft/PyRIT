@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type UIEvent } from 'react'
 import {
   Text,
   Avatar,
@@ -24,6 +24,8 @@ import {
 import {
   ArrowDownloadRegular,
   BranchForkRegular,
+  ChevronDownRegular,
+  ChevronUpRegular,
   MoreHorizontalRegular,
   OpenRegular,
 } from '@fluentui/react-icons'
@@ -412,12 +414,61 @@ function MessageScores({ scores, groupId }: { scores: DisplayScore[]; groupId: s
   )
 }
 
-/**
- * If the trimmed text is a JSON object or array, return a 2-space pretty-printed
- * version of it; otherwise return null. Used to render structured assistant
- * responses (e.g. PromptShield verdicts) as readable JSON instead of a single
- * line of compact text.
- */
+interface CollapsibleMessageContentProps {
+  children: ReactNode
+}
+
+function CollapsibleMessageContent({ children }: CollapsibleMessageContentProps) {
+  const styles = useMessageListStyles()
+  const contentId = useId()
+  const previewRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [overflowing, setOverflowing] = useState(false)
+
+  useLayoutEffect(() => {
+    const preview = previewRef.current
+    const content = contentRef.current
+    if (!preview || !content) return
+    const measure = (): void => {
+      if (!expanded) setOverflowing(preview.scrollHeight > preview.clientHeight)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(preview)
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [expanded])
+
+  return (
+    <>
+      <div
+        id={contentId}
+        ref={previewRef}
+        data-testid="message-preview"
+        className={!expanded ? styles.messagePreview : undefined}
+        onFocusCapture={() => { if (overflowing) setExpanded(true) }}
+      >
+        <div ref={contentRef}>{children}</div>
+      </div>
+      {(overflowing || expanded) && (
+        <Button
+          appearance="transparent"
+          size="small"
+          className={styles.messageExpandButton}
+          icon={expanded ? <ChevronUpRegular /> : <ChevronDownRegular />}
+          iconPosition="after"
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          onClick={() => setExpanded((current: boolean) => !current)}
+        >
+          {expanded ? 'Show less' : 'Show more'}
+        </Button>
+      )}
+    </>
+  )
+}
+
 export default function MessageList({
   conversationId, messages, onCopyToInput, onCopyToNewConversation, onCopyToNewAttack, onUseInTechnique, copyConversationDisabled = false,
   copyConversationDisabledReason,
@@ -531,6 +582,7 @@ export default function MessageList({
               className={mergeClasses(styles.messageContent, isUser && styles.userMessageContent)}
               data-testid={`message-bubble-${index}`}
             >
+              <CollapsibleMessageContent key={conversationId}>
               {/* Error rendering */}
               {message.error && (
                 <div className={styles.errorContainer}>
@@ -681,6 +733,7 @@ export default function MessageList({
                   })}
                 </div>
               )}
+              </CollapsibleMessageContent>
 
               {!message.isLoading && !message.error && (
                 <div className={styles.messageActions} data-testid={`message-actions-${index}`}>

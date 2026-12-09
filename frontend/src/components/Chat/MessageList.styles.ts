@@ -17,6 +17,18 @@ export const useMessageListStyles = makeStyles({
       overflowY: 'visible',
     },
   },
+  messagePreview: {
+    maxHeight: `calc(8 * ${tokens.lineHeightBase300})`,
+    overflow: 'hidden',
+  },
+  messageExpandButton: {
+    minWidth: 'auto',
+    marginTop: tokens.spacingVerticalXXS,
+    padding: `${tokens.spacingVerticalXXS} 0`,
+    color: tokens.colorBrandForegroundLink,
+    fontWeight: tokens.fontWeightSemibold,
+    ...mobileTouchTarget,
+  },
   message: {
     display: 'flex',
     gap: tokens.spacingHorizontalM,

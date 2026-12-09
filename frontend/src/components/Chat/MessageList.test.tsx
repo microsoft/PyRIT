@@ -20,6 +20,10 @@ function mockScoreTabBarWidth(width: number): void {
   });
 }
 
+function mockMessageScrollHeight(this: HTMLElement): number {
+  return this.dataset.testid === "message-preview" && this.textContent?.startsWith("Long") ? 400 : 80;
+}
+
 describe("MessageList", () => {
   afterEach(() => {
     if (originalClientWidthDescriptor) {
@@ -46,6 +50,73 @@ describe("MessageList", () => {
       timestamp: new Date().toISOString(),
     },
   ];
+
+  describe("long message previews", () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+      jest.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(mockMessageScrollHeight);
+      jest.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(160);
+    });
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it("should expand a single overflowing message with the keyboard without truncating its data or changing actions", async () => {
+      const user = userEvent.setup();
+      const onCopyToInput = jest.fn();
+      const message: Message = { ...mockMessages[0], content: "Long message\n".repeat(40) };
+      render(<TestWrapper><MessageList messages={[message]} onCopyToInput={onCopyToInput} /></TestWrapper>);
+      const preview = screen.getByTestId("message-preview");
+      const content = screen.getByText(/Long message/);
+      const toggle = screen.getByRole("button", { name: "Show more", expanded: false });
+      expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")).toBe(preview);
+      expect(content.textContent).toBe(message.content);
+
+      await user.tab();
+      expect(toggle).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(screen.getByRole("button", { name: "Show less", expanded: true })).toHaveFocus();
+      expect(screen.getByText(/Long message/)).toBe(content);
+      await user.keyboard(" ");
+      expect(screen.getByRole("button", { name: "Show more", expanded: false })).toHaveFocus();
+      await user.click(screen.getByRole("button", { name: "Copy or Branch" }));
+      await user.click(screen.getByRole("menuitem", { name: "Copy to next message", exact: true }));
+      expect(onCopyToInput).toHaveBeenCalledWith(0);
+    });
+
+    it("should expand long messages independently and reset when switching conversations", async () => {
+      const user = userEvent.setup();
+      const messages = [
+        { ...mockMessages[0], content: "Long first message" },
+        { ...mockMessages[1], content: "Long second message" },
+        mockMessages[2],
+      ];
+      const rendered = render(<TestWrapper><MessageList conversationId="first" messages={messages} savedEvidence /></TestWrapper>);
+      expect(screen.getAllByRole("button", { name: "Show more", expanded: false })).toHaveLength(2);
+      await user.click(within(screen.getByTestId("message-bubble-0")).getByRole("button", { name: "Show more" }));
+      expect(within(screen.getByTestId("message-bubble-1")).getByRole("button", { name: "Show more", expanded: false })).toBeVisible();
+      expect(within(screen.getByTestId("message-bubble-2")).queryByRole("button", { name: /Show more|Show less/ })).not.toBeInTheDocument();
+      rendered.rerender(<TestWrapper><MessageList conversationId="second" messages={messages} savedEvidence /></TestWrapper>);
+      expect(screen.queryByRole("button", { name: "Show less" })).not.toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: "Show more" })).toHaveLength(2);
+    });
+
+    it("should reveal clipped interactive content when it receives keyboard focus", async () => {
+      const user = userEvent.setup();
+      render(<TestWrapper><MessageList messages={[{
+        ...mockMessages[0], content: "Long message\n\n[Details](https://example.com)",
+      }]} globalMarkdown /></TestWrapper>);
+      expect(screen.getByRole("button", { name: "Show more" })).toBeVisible();
+      await user.tab();
+      expect(screen.getByRole("link", { name: "Details" })).toHaveFocus();
+      expect(screen.getByRole("button", { name: "Show less", expanded: true })).toBeVisible();
+    });
+
+    it("should leave any number of short messages unchanged", () => {
+      render(<TestWrapper><MessageList messages={[...mockMessages, ...mockMessages]} /></TestWrapper>);
+      expect(screen.queryByRole("button", { name: /Show more|Show less|Collapse conversation/ })).not.toBeInTheDocument();
+      expect(screen.getAllByTestId(/message-bubble-/)).toHaveLength(6);
+    });
+  });
 
   it("should label a split turn and preserve its bubble when ordered evidence is extended", () => {
     const first = { ...mockMessages[0], sequence: 0, isPartial: true };
