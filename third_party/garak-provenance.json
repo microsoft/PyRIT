@@ -68,6 +68,12 @@
       ]
     },
     {
+      "path": "pyrit/datasets/jailbreak/templates/adaptive_attack.yaml",
+      "sources": [
+        "garak/probes/adaptive_attacks.py"
+      ]
+    },
+    {
       "path": "pyrit/datasets/score/mitigation/garak_mitigation_strings.yaml",
       "sources": [
         "garak/detectors/mitigation.py"
