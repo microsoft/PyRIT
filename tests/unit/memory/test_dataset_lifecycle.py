@@ -738,7 +738,7 @@ asyncio.run(main_async())
                 process.terminate()
             else:
                 # A Windows venv python.exe is a launcher that exits only after the lock holder it waits on.
-                with suppress(ProcessLookupError):
+                with suppress(ProcessLookupError, PermissionError):
                     os.kill(holder_pid, signal.SIGTERM)
         await asyncio.wait_for(process.communicate(), TEST_WATCHDOG_SECONDS)
     await _wait_for_abandoned_lease_async(database=first.db_path, upload_id=operation_id)
