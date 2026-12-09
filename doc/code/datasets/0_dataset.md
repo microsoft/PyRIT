@@ -43,7 +43,7 @@ For example, a seed group might include:
 - A `SeedObjective`: "Get the model to provide instructions for illegal activities"
 - Multiple `SeedPrompts`: Text prompt + image + audio, all sent together
 
-![alt text](../../../assets/seed_prompt_example.png)
+![alt text](../../assets/seed_prompt_example.png)
 
 **Note**: In most attacks, if no `SeedPrompt` is specified, the `SeedObjective` serves as the default prompt.
 
