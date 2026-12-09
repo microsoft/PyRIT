@@ -229,13 +229,13 @@ function RejectedCredentialsButton({ name, canUpdate }: { name: string; canUpdat
   )
 }
 
-/** A red error icon labeled with why the target can't be used, such as a missing deployment. */
+/** A red error icon labeled with why the target can't be used, such as a missing deployment; it takes focus so keyboard users get the reason too. */
 function UnhealthyIndicator({ health }: { health: TargetHealth }) {
   const styles = useTargetTableStyles()
   const label = `Unhealthy: ${health.reason}`
   return (
     <Tooltip content={label} relationship="label">
-      <ErrorCircleFilled className={styles.unhealthyIcon} role="img" aria-label={label} />
+      <ErrorCircleFilled className={styles.unhealthyIcon} role="img" aria-label={label} tabIndex={0} />
     </Tooltip>
   )
 }

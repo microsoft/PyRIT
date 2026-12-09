@@ -1388,6 +1388,20 @@ describe('TargetTable', () => {
       expect(await screen.findByRole('tooltip')).toHaveTextContent(`Unhealthy: ${health.reason}`)
     })
 
+    it('should show the unhealthy reason to a keyboard user who tabs to the icon', async () => {
+      const user = userEvent.setup()
+      const target = makeTarget({ target_registry_name: 'my_target', private: true, health: NOT_FOUND })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const icon = rowFor('my_target').getByRole('img', { name: `Unhealthy: ${NOT_FOUND.reason}` })
+      // Tab through the row's earlier controls until focus reaches the icon.
+      for (let step = 0; step < 10 && document.activeElement !== icon; step++) {
+        await user.tab()
+      }
+      expect(icon).toHaveFocus()
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(`Unhealthy: ${NOT_FOUND.reason}`)
+    })
+
     it('should show no icon for an inconclusive check', () => {
       const target = makeTarget({
         target_registry_name: 'my_target',
