@@ -36,7 +36,7 @@ interface AtomicAttackGroupsSectionProps {
   readonly toggleRef: Ref<HTMLButtonElement>
 }
 
-/** Display groups expand to one row per objective, each opening its trials and their executions. */
+/** Display groups expand to one row per objective, which opens its trials, each shown as its latest execution. */
 export default function AtomicAttackGroupsSection({
   scenarioResultId, runStatus, summary, results, hierarchy, seedObjectives, techniqueNames, onOpenDetails, toggleRef,
 }: AtomicAttackGroupsSectionProps) {

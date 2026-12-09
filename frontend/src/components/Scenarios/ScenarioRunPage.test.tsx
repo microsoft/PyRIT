@@ -746,6 +746,12 @@ describe('ScenarioRunPage', () => {
       conversation_id: `earlier-conversation-${index}`, outcome: 'error' as const, total_retries: 0,
       error_message: 'Previous scorer error', timestamp: `2026-01-01T00:00:0${index}Z`,
     }))
+    // Compound steps of trial 1's latest execution; the dialog has no saved relationships to nest them under it.
+    const steps = [1, 2].map((index) => ({
+      ...ATTEMPT, atomic_group_id: trialIds[0], attack_result_id: `step-${index}`, attempt_index: index,
+      conversation_id: `step-conversation-${index}`, outcome: 'failure' as const, total_retries: 0,
+      timestamp: `2026-01-01T00:00:5${index}Z`,
+    }))
     const outcomes = {
       successes: 1, failures: 4, errors: 0, undetermined: 0, total_results: 5, total_decided: 5, decided_share: 1,
       success_rate: 0.2, success_rate_decided: 0.2, success_rate_all: 0.2,
@@ -753,7 +759,7 @@ describe('ScenarioRunPage', () => {
     }
     state = makeState({
       // Results arrive newest first, so loaded order cannot decide the trial order.
-      results: [...latest].reverse().concat(earlier),
+      results: [...latest].reverse().concat(earlier, steps),
       summary: { ...SUMMARY, seed_groups: [{
         ...SUMMARY.seed_groups[0], outcomes, objective_summaries: [{
           seed_group_id: 'seed-1', technique_name: 'direct', technique_eval_hash: 'direct', retries: 2, errors: 2,
@@ -780,7 +786,8 @@ describe('ScenarioRunPage', () => {
     const trials = table.getAllByRole('row', { name: /^View attack details for Trial \d: First objective$/ })
     expect(trials.map((row) => row.getAttribute('aria-label')))
       .toEqual(trialIds.map((_, index) => `View attack details for Trial ${index + 1}: First objective`))
-    expect(table.getAllByRole('row', { name: /^View attack details for Trial 1/ })).toHaveLength(1)
+    // Earlier executions and compound steps are not rows of their own.
+    expect(table.getAllByRole('row', { name: /^View attack details for / })).toHaveLength(trialIds.length)
     expect(table.queryByRole('button', { name: /^Expand/ })).not.toBeInTheDocument()
     const recovered = within(trials[0])
     expect(recovered.getByRole('cell', { name: 'Retries' })).toHaveTextContent('2 retries')

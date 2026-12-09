@@ -115,9 +115,10 @@ export default function AttackExecutionTable({
   const loaded = loadedExecutions(savedRelationships ? roots : [], attempts)
   const covered = new Set(objectives.flatMap((objective) =>
     objective.atomic_group_ids.map((id) => unitKey(id, objective.seed_group_id))))
-  // Results an objective row doesn't show, such as a child whose parent lost its reference, stay as rows.
+  // A trial row stands for its whole unit: earlier executions and compound steps count in its errors, and
+  // only its latest result shows. Results of units no objective covers, such as runs without a plan, stay as rows.
   const uncovered = (savedRelationships ? roots : attempts).filter((result) =>
-    !isTrialExecution(result) || !covered.has(unitKey(result.atomic_group_id, result.seed_group_id)))
+    !covered.has(unitKey(result.atomic_group_id, result.seed_group_id)))
   const results: readonly AttackExecution[] = savedRelationships ? uncovered : uncovered.slice(0, MAX_VISIBLE_ROWS)
   // Every objective stays reachable from Datasets & objectives and its dialog.
   const visibleObjectives = objectives.slice(0, MAX_VISIBLE_ROWS)
@@ -194,7 +195,7 @@ export default function AttackExecutionTable({
 interface ObjectiveRowsProps {
   readonly summary: ScenarioObjectiveSummary
   readonly objective: string
-  /** Loaded trial executions by result ID. */
+  /** Loaded results by ID, where each trial finds the latest result the library selected. */
   readonly loaded: ReadonlyMap<string, AttackExecution>
   readonly initiallyExpanded: boolean
   readonly options: RowOptions
@@ -352,8 +353,7 @@ function TrialRows({ summary, trialId, trialLabel, objective: seedObjective, loa
       </TableCell>
       {options.showTrialSuccess && <TableCell />}
       <TableCell aria-label="Duration" />
-      {/* A pending trial's errors came before its result; an unloaded latest result may be one of them. */}
-      <ErrorsCell count={errors?.count ?? 0} earlier={latestId === undefined} message={errors?.message} />
+      <ErrorsCell count={errors?.count ?? 0} message={errors?.message} />
       <TableCell aria-label="Retries" className={styles.nowrap}>
         {latestId !== undefined && retries !== undefined && <Text className={styles.nowrap}>{formatRetries(retries)}</Text>}
       </TableCell>
@@ -652,14 +652,9 @@ function objectiveKey(summary: ScenarioObjectiveSummary): string {
   return JSON.stringify([summary.seed_group_id, summary.technique_eval_hash, summary.atomic_group_ids])
 }
 
-/** Whether a result executed a trial, as the library counts it, rather than being a step of a compound attack. */
-function isTrialExecution(result: AttackExecution): boolean {
-  return result.attempt_index == null
-}
-
 /**
- * Index the loaded trial executions by result, preferring saved hierarchy nodes so compound
- * results keep their children, then adding live progress results the saved snapshot lacks.
+ * Index the loaded results by ID, preferring saved hierarchy nodes so compound results keep
+ * their children, then adding live progress results the saved snapshot lacks.
  */
 function loadedExecutions(
   roots: readonly ScenarioHierarchyNode[],
@@ -667,7 +662,7 @@ function loadedExecutions(
 ): ReadonlyMap<string, AttackExecution> {
   const byId = new Map<string, AttackExecution>()
   for (const execution of [...roots, ...attempts]) {
-    if (isTrialExecution(execution) && !byId.has(execution.attack_result_id)) byId.set(execution.attack_result_id, execution)
+    if (!byId.has(execution.attack_result_id)) byId.set(execution.attack_result_id, execution)
   }
   return byId
 }

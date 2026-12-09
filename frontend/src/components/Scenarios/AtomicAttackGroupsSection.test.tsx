@@ -225,6 +225,10 @@ describe('AtomicAttackGroupsSection', () => {
     const rerun: ScenarioProgressResult = {
       ...errored, attack_result_id: 'rerun', timestamp: '2026-12-01T00:00:03Z', outcome: 'failure', error_message: null,
     }
+    const step: ScenarioProgressResult = {
+      ...ATTEMPT, attack_result_id: 'step', atomic_group_id: 'trial-e', attempt_index: 1, timestamp: '2026-12-01T00:00:04Z',
+      error_message: 'Step error',
+    }
     const objective: ScenarioObjectiveSummary = {
       ...OBJECTIVE, errors: 4,
       // Trial 1's latest result is not loaded, trial 3 recovered, trial 4's latest errored, and a step of pending
@@ -240,7 +244,7 @@ describe('AtomicAttackGroupsSection', () => {
       seed_groups: [{ ...COUNTS, id: 'seed', objective: 'Refuse objective', objective_summaries: [objective] }],
     }
     render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary}
-      results={[ATTEMPT, rerun, errored]} hierarchy={makeHierarchy('loading')} /></TestWrapper>)
+      results={[ATTEMPT, rerun, errored, step]} hierarchy={makeHierarchy('loading')} /></TestWrapper>)
     const table = within(screen.getByRole('table', { name: 'expected: REFUSE attack results' }))
     // The objective's errors are historical, like its group's, not only its trials' latest outcomes.
     expect(table.getByRole('cell', { name: 'Errors' })).toHaveTextContent(/^4 errors$/)
@@ -254,12 +258,15 @@ describe('AtomicAttackGroupsSection', () => {
     expect(errorCell('Trial 2')).toBeEmptyDOMElement()
     expect(errorCell('Trial 3')).toHaveTextContent(/^1 earlier errorTarget returned HTTP 429$/)
     expect(errorCell('Trial 4')).toHaveTextContent(/^1 errorLatest error$/)
-    expect(errorCell('Trial 5')).toHaveTextContent(/^1 earlier errorStep error$/)
-    // Trial 3 shows its latest execution once and no longer lists the execution that errored.
+    // A pending trial has no result yet, so its errors are not "earlier" than one.
+    expect(errorCell('Trial 5')).toHaveTextContent(/^1 errorStep error$/)
+    // Trial 3 shows its latest execution once and no longer lists the execution that errored; pending trial 5's
+    // errored step is not a row of its own either.
     const trial3 = table.getByRole('row', { name: 'View attack details for Trial 3: Refuse objective' })
     expect(within(trial3).getByRole('cell', { name: 'Attack outcome' })).toHaveTextContent('False')
     expect(within(trial3).getByRole('cell', { name: 'Retries' })).toHaveTextContent('1 retry')
-    expect(table.getAllByRole('row', { name: /^View attack details for Trial 3/ })).toHaveLength(1)
+    expect(table.getAllByRole('row', { name: /^View attack details for / }).map((row) => row.getAttribute('aria-label')))
+      .toEqual(['View attack details for Trial 3: Refuse objective', 'View attack details for Trial 4: Refuse objective'])
     expect(table.queryByRole('button', { name: /^Expand (executions|children)/ })).not.toBeInTheDocument()
   })
 
@@ -408,32 +415,38 @@ describe('AtomicAttackGroupsSection', () => {
     expect(table.queryByRole('row', { name: /View attack details/ })).not.toBeInTheDocument()
   })
 
-  it('expands a trial whose latest result is compound to its saved children, even after earlier executions', async () => {
-    const user = userEvent.setup()
-    const parent: ScenarioHierarchyNode = { ...ROOT, child_attack_result_ids: ['child'], children_count: 1 }
-    const earlier = node({ ...ATTEMPT, attack_result_id: 'earlier', timestamp: '2026-12-01T00:00:01Z' }, 'Refuse objective')
-    const hierarchy = makeHierarchy('ready', [earlier, parent])
-    render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={singleTrialSummary()} results={[ATTEMPT]}
-      hierarchy={hierarchy} /></TestWrapper>)
-    await user.click(screen.getByRole('button', { name: 'Expand children of internal_unique_trial_4: Refuse objective' }))
-    expect(hierarchy.toggleNode).toHaveBeenCalledWith('trial-d:latest', parent)
-  })
-
-  it.each(['ready', 'loading'] as const)(
-    'keeps a compound step without a parent reference as its own row, not part of its trial, with %s results',
-    (status) => {
-      const step: ScenarioProgressResult = {
-        ...ATTEMPT, attack_result_id: 'orphan-step', attempt_index: 2, timestamp: '2026-12-01T00:00:09Z',
-        atomic_attack_name: 'step_attack', error_message: 'Step error',
-      }
+  it.each(['ready', 'loading', 'error'] as const)(
+    'shows a compound trial as one row without its steps or earlier executions, with %s relationships',
+    async (status) => {
+      const user = userEvent.setup()
+      const step = (id: string, index: number, timestamp: string): ScenarioProgressResult => ({
+        ...ATTEMPT, attack_result_id: id, attempt_index: index, timestamp, atomic_attack_name: 'step_attack',
+        outcome: 'failure', error_message: null,
+      })
+      // The earlier execution errored at its second step; the latest ran one step and lost a step's parent reference.
+      const earlierSteps = [
+        step('earlier-step-1', 1, '2026-12-01T00:00:00Z'),
+        { ...step('earlier-step-2', 2, '2026-12-01T00:00:00Z'), outcome: 'error' as const, error_message: 'Step error' },
+      ]
+      const earlier: ScenarioProgressResult = { ...ATTEMPT, attack_result_id: 'earlier', timestamp: '2026-12-01T00:00:01Z' }
+      const latestStep = step('latest-step', 1, '2026-12-01T00:00:01Z')
+      const orphan = step('orphan-step', 2, '2026-12-01T00:00:02Z')
+      const parent: ScenarioHierarchyNode = { ...ROOT, child_attack_result_ids: ['latest-step'], children_count: 1 }
+      const hierarchy = makeHierarchy(status, [node(earlier, 'Refuse objective'), parent, node(orphan, 'Orphaned step')])
       render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={singleTrialSummary()}
-        results={[ATTEMPT, step]} hierarchy={makeHierarchy(status, [ROOT, node(step, 'Orphaned step')])} /></TestWrapper>)
+        results={[...earlierSteps, earlier, latestStep, orphan, ATTEMPT]} hierarchy={hierarchy} /></TestWrapper>)
       const table = within(screen.getByRole('table', { name: 'expected: REFUSE attack results' }))
-      const trial = table.getByRole('row', { name: 'View attack details for internal_unique_trial_4: Refuse objective' })
-      expect(within(trial).getByText('Latest error')).toBeInTheDocument()
-      expect(table.getByRole('row', {
-        name: `View attack details for step_attack: ${status === 'ready' ? 'Orphaned step' : 'Refuse objective'}`,
-      })).toBeInTheDocument()
+      expect(table.getAllByRole('row', { name: /^View attack details for / }).map((row) => row.getAttribute('aria-label')))
+        .toEqual(['View attack details for internal_unique_trial_4: Refuse objective'])
+      expect(table.queryByText('Step error')).not.toBeInTheDocument()
+      const expand = table.queryByRole('button', { name: 'Expand children of internal_unique_trial_4: Refuse objective' })
+      if (status === 'ready') {
+        // With saved relationships the latest result still expands to its saved children.
+        await user.click(expand!)
+        expect(hierarchy.toggleNode).toHaveBeenCalledWith('trial-d:latest', parent)
+      } else {
+        expect(expand).not.toBeInTheDocument()
+      }
     },
   )
 
