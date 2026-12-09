@@ -790,9 +790,8 @@ class ScorerEvaluator(abc.ABC):
         hint = f" {ScorerEvaluator._EXACT_MATCH_HINT}" if harm_category else ""
         raise ValueError(
             f"Scorer evaluation requires exactly one score per response{category_detail}, "
-            f"but received {len(scores)} scores categorized as "
-            f"{[score.score_category for score in scores]} and found {len(category_matches)} category matches."
-            f"{hint}"
+            f"but received {len(scores)} scores and found {len(category_matches)} category matches "
+            f"among {[score.score_category for score in scores]}.{hint}"
         )
 
     async def _add_conversation_to_memory_async(self, conversation: Sequence[Message]) -> None:
