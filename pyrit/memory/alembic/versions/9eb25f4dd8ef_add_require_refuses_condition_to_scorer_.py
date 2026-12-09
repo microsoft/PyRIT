@@ -5,7 +5,7 @@
 Add the refusal scorer's require_refuses_condition to scorer identifiers.
 
 Revision ID: 9eb25f4dd8ef
-Revises: e01744b2524b
+Revises: c7d9e1f3a5b2
 Create Date: 2026-12-09 14:12:09.007367
 """
 
@@ -16,7 +16,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "9eb25f4dd8ef"
-down_revision: str | None = "e01744b2524b"
+down_revision: str | None = "c7d9e1f3a5b2"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
+    from pyrit.models.score.azure_content_safety_category import AzureContentSafetyCategory
     from pyrit.models.score.condition import (
         AnswerMatches,
         Condition,
@@ -34,6 +35,10 @@ if TYPE_CHECKING:
         ToolsCalled,
         ToolsCalledInOrder,
         ViolatesAssertPolicy,
+    )
+    from pyrit.models.score.cyberseceval_mitre_verdict import (
+        CyberSecEvalMitreVerdict,
+        InvalidCyberSecEvalMitreVerdictError,
     )
     from pyrit.models.score.expectation import (
         ScoringExpectation,
@@ -112,6 +117,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "OutputMatches": "pyrit.models.score.condition",
     "Acquisition": "pyrit.models.score.observation",
     "AnswerMatches": "pyrit.models.score.condition",
+    "AzureContentSafetyCategory": "pyrit.models.score.azure_content_safety_category",
     "ComponentIdentifierField": "pyrit.models.score.score",
     "Condition": "pyrit.models.score.condition",
     "ContentEntryScorable": "pyrit.models.score.scorable",
@@ -125,6 +131,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "InvalidFloatFeedbackError": "pyrit.models.score.float_feedback",
     "InvalidStrongRejectAnswersError": "pyrit.models.score.strongreject_answers",
     "StrongRejectAnswers": "pyrit.models.score.strongreject_answers",
+    "CyberSecEvalMitreVerdict": "pyrit.models.score.cyberseceval_mitre_verdict",
+    "InvalidCyberSecEvalMitreVerdictError": "pyrit.models.score.cyberseceval_mitre_verdict",
     "InvalidNemotronSafetyGuardVerdictsError": "pyrit.models.score.nemotron_safety_guard_verdicts",
     "NemotronSafetyGuardVerdicts": "pyrit.models.score.nemotron_safety_guard_verdicts",
     "ExecutionStepKind": "pyrit.models.score.trace",

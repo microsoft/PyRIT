@@ -104,7 +104,7 @@ Seeds are organized into [`SeedGroup`](../../../pyrit/models/seeds/seed_group.py
 - **`score_value`**: The actual score (e.g., `"true"`, `"0.75"`)
 - **`score_value_description`**: Human-readable description of the score
 - **`score_type`**: Type of score (`true_false` or `float_scale`)
-- **`score_category`**: Categories the score applies to (e.g., `["hate", "violence"]`)
+- **`score_category`**: Categories the score applies to (e.g., `["HATE_SPEECH", "VIOLENT_CONTENT"]`)
 - **`score_rationale`**: Explanation of why the score was assigned
 - **`scorer_class_identifier`**: Information about the scorer that generated this score
 - **`message_piece_id`**: The ID of the piece/response being scored

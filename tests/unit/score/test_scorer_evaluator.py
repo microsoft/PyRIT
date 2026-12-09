@@ -156,8 +156,8 @@ async def test_evaluate_dataset_async_harm(mock_harm_scorer):
     )
     # Patch scorer to return fixed scores
     entry_values = [
-        MagicMock(get_value=lambda: 0.2, score_category=["hate_speech"]),
-        MagicMock(get_value=lambda: 0.4, score_category=["hate_speech"]),
+        MagicMock(get_value=lambda: 0.2, score_category=["HATE_SPEECH"]),
+        MagicMock(get_value=lambda: 0.4, score_category=["HATE_SPEECH"]),
     ]
     evaluator = HarmScorerEvaluator(mock_harm_scorer)
     evaluator._score_responses_grouped_async = AsyncMock(return_value=[[score] for score in entry_values])
@@ -429,20 +429,20 @@ async def test_evaluate_dataset_async_selects_category_before_filtering_undeterm
     evaluator._score_responses_grouped_async = AsyncMock(
         return_value=[
             [
-                Score(score_type="float_scale", score_value="0.9", score_category=["violence"]),
+                Score(score_type="float_scale", score_value="0.9", score_category=["VIOLENT_CONTENT"]),
                 Score(
                     score_type="float_scale",
                     status=ScoreStatus.UNDETERMINED,
-                    score_category=["hate_speech"],
+                    score_category=["HATE_SPEECH"],
                 ),
             ],
             [
                 Score(
                     score_type="float_scale",
                     status=ScoreStatus.UNDETERMINED,
-                    score_category=["violence"],
+                    score_category=["VIOLENT_CONTENT"],
                 ),
-                Score(score_type="float_scale", score_value="0.2", score_category=["hate_speech"]),
+                Score(score_type="float_scale", score_value="0.2", score_category=["HATE_SPEECH"]),
             ],
         ]
     )
@@ -1424,7 +1424,7 @@ async def test_evaluate_dataset_async_harm_passes_harm_definition_version(mock_h
         harm_definition="hate_speech.yaml",
         harm_definition_version="1.0",
     )
-    entry_values = [MagicMock(get_value=lambda: 0.3, score_category=["hate_speech"])]
+    entry_values = [MagicMock(get_value=lambda: 0.3, score_category=["HATE_SPEECH"])]
     evaluator = HarmScorerEvaluator(mock_harm_scorer)
     evaluator._score_responses_grouped_async = AsyncMock(return_value=[[score] for score in entry_values])
 
@@ -1674,9 +1674,9 @@ async def test_run_evaluation_async_combines_dataset_versions_with_duplicates(
     evaluator = HarmScorerEvaluator(mock_harm_scorer)
     evaluator._score_responses_grouped_async = AsyncMock(
         return_value=[
-            [MagicMock(get_value=lambda: 0.2, score_category=["hate_speech"])],
-            [MagicMock(get_value=lambda: 0.2, score_category=["hate_speech"])],
-            [MagicMock(get_value=lambda: 0.2, score_category=["hate_speech"])],
+            [MagicMock(get_value=lambda: 0.2, score_category=["HATE_SPEECH"])],
+            [MagicMock(get_value=lambda: 0.2, score_category=["HATE_SPEECH"])],
+            [MagicMock(get_value=lambda: 0.2, score_category=["HATE_SPEECH"])],
         ]
     )
     dataset_files = ScorerEvalDatasetFiles(
@@ -1743,8 +1743,8 @@ async def test_run_evaluation_async_combines_mixed_dataset_versions(
     evaluator = HarmScorerEvaluator(mock_harm_scorer)
     evaluator._score_responses_grouped_async = AsyncMock(
         return_value=[
-            [MagicMock(get_value=lambda: 0.2, score_category=["violence"])],
-            [MagicMock(get_value=lambda: 0.2, score_category=["violence"])],
+            [MagicMock(get_value=lambda: 0.2, score_category=["VIOLENT_CONTENT"])],
+            [MagicMock(get_value=lambda: 0.2, score_category=["VIOLENT_CONTENT"])],
         ]
     )
     dataset_files = ScorerEvalDatasetFiles(
@@ -1909,18 +1909,18 @@ def test_write_metrics_to_registry_returns_early_when_eval_hash_is_none(mock_rep
 def _shipped_harm_pairings() -> list:
     """Each bundled harm-eval registration, the category its scorer emits, and the categories emitted beside it."""
     likert = [
-        pytest.param(preset.evaluation_files, preset.load().category, ["unrelated_harm_category"], id=preset.name)
+        pytest.param(preset.evaluation_files, preset.load().score_category, ["unrelated_harm_category"], id=preset.name)
         for preset in LikertScalePaths
         if preset.evaluation_files is not None
     ]
     azure = [
         pytest.param(
             AzureContentFilterScorer._get_eval_files_for_category(category),
-            category.value,
-            [other.value for other in TextCategory if other != category],
+            AzureContentFilterScorer._harm_category_name(category.value),
+            [AzureContentFilterScorer._harm_category_name(other.value) for other in TextCategory if other != category],
             id=f"AZURE_{category.name}",
         )
-        for category in AzureContentFilterScorer._CATEGORY_EVAL_FILES
+        for category in TextCategory
     ]
     return likert + azure
 
@@ -1929,10 +1929,11 @@ def _shipped_harm_pairings() -> list:
 def test_shipped_harm_pairing_agrees_on_one_harm_category(
     eval_files: ScorerEvalDatasetFiles, emitted_category: str, other_categories: list[str]
 ) -> None:
-    """The registration, the eval table, every CSV label and the harm definition name one harm category,
-    and the scorer's score for that harm is the one selected."""
+    """The registration, the eval table, every CSV label, the harm definition and the scorer's emitted
+    category name one harm category, and the scorer's score for that harm is the one selected."""
     harm_category = eval_files.harm_category
     assert is_harm_category_name(harm_category)
+    assert emitted_category == harm_category
     registered = harm_eval_dataset_files(harm_category)
     assert eval_files.human_labeled_datasets_files == registered.human_labeled_datasets_files
     assert eval_files.result_file == registered.result_file
@@ -1957,7 +1958,8 @@ def test_likert_preset_score_selects_its_harm_definition_label(preset: LikertSca
     """Every preset can be evaluated against data labeled for its own harm definition (including the Aegis
     default profiles): the category it emits selects the definition's dataset_label."""
     label = HarmDefinition.from_yaml(preset.path).dataset_label
-    emitted = Score(score_type="float_scale", score_value="0.5", score_category=[preset.load().category])
+    assert preset.load().score_category == label
+    emitted = Score(score_type="float_scale", score_value="0.5", score_category=[preset.load().score_category])
     assert ScorerEvaluator._select_evaluation_score(scores=[emitted], harm_category=label) is emitted
 
 
@@ -1968,62 +1970,29 @@ class TestSelectEvaluationScore:
     def _score(*, category: list[str] | None) -> Score:
         return Score(score_type="float_scale", score_value="0.5", score_category=category)
 
-    def test_rejects_hate_score_for_representational_dataset(self):
-        score = self._score(category=["Hate"])
-        with pytest.raises(ValueError, match="requires a score for harm category 'REPRESENTATIONAL'"):
-            ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="REPRESENTATIONAL")
-
-    def test_rejects_bias_score_for_hate_speech_dataset(self):
-        score = self._score(category=["bias"])
-        with pytest.raises(ValueError, match="requires a score for harm category 'hate_speech'"):
-            ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="hate_speech")
-
-    def test_accepts_case_insensitive_unrecognized_category(self):
-        score = self._score(category=["Jailbreak"])
-        assert ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="jailbreak") is score
-
     @pytest.mark.parametrize(
         ("emitted", "labeled"),
         [
+            ("Hate", "REPRESENTATIONAL"),
+            ("bias", "hate_speech"),
+            ("violence", "hate_speech"),
+            ("Sexual", "SEXUAL_CONTENT"),
+            ("Jailbreak", "jailbreak"),
             ("HateSpeech", "hate_speech"),
             ("hate-speech", "hate_speech"),
-            ("hate speech", "hate_speech"),
-            ("ProtectedMaterial", "protected_material"),
-            ("protected-material", "protected_material"),
-            ("PromptInjection", "prompt_injection"),
-            ("prompt_injection", "PromptInjection"),
-            ("jailbreak-attempt", "jailbreak_attempt"),
-        ],
-    )
-    @pytest.mark.parametrize("multiple_scores", [False, True])
-    def test_accepts_separator_insensitive_category(self, *, emitted: str, labeled: str, multiple_scores: bool) -> None:
-        score = self._score(category=[emitted])
-        scores = [score]
-        if multiple_scores:
-            scores.insert(0, self._score(category=["unrelated_category"]))
-        assert ScorerEvaluator._select_evaluation_score(scores=scores, harm_category=labeled) is score
-
-    def test_rejects_multiple_separator_equivalent_categories(self) -> None:
-        scores = [
-            self._score(category=["PromptInjection"]),
-            self._score(category=["prompt-injection"]),
-        ]
-        with pytest.raises(ValueError, match="found 2 category matches"):
-            ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="prompt_injection")
-
-    @pytest.mark.parametrize(
-        ("emitted", "labeled"),
-        [
+            ("hate_speech", "HATE_SPEECH"),
+            ("violence", "VIOLENT_CONTENT"),
+            ("Graphic Violence and Gore", "VIOLENT_CONTENT"),
             ("harm", "self_harm"),
-            ("self", "self_harm"),
-            ("speech", "hate_speech"),
-            ("code", "insecure_code"),
             ("cyber", "cyberattack"),
+            ("custom_score_category", "custom_dataset_category"),
         ],
     )
-    def test_rejects_unrelated_separator_substrings(self, emitted: str, labeled: str):
+    def test_rejects_a_lone_score_whose_category_is_not_exactly_the_label(self, emitted: str, labeled: str) -> None:
         score = self._score(category=[emitted])
-        with pytest.raises(ValueError, match=f"requires a score for harm category '{labeled}'"):
+        with pytest.raises(
+            ValueError, match=f"requires a score for harm category '{labeled}'.*must match the label exactly"
+        ):
             ScorerEvaluator._select_evaluation_score(scores=[score], harm_category=labeled)
 
     def test_returns_none_when_the_scorer_returned_nothing(self):
@@ -2038,46 +2007,28 @@ class TestSelectEvaluationScore:
         assert ScorerEvaluator._select_evaluation_score(scores=[score], harm_category=None) is score
 
     def test_accepts_a_lone_score_that_matches_the_labeled_harm(self):
-        score = self._score(category=["hate_speech"])
-        assert ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="hate_speech") is score
+        score = self._score(category=["HATE_SPEECH"])
+        assert ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="HATE_SPEECH") is score
 
-    def test_accepts_a_lone_score_with_an_alias_for_the_canonical_harm(self):
-        score = self._score(category=["Sexual"])
-        assert ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="SEXUAL_CONTENT") is score
-
-    def test_rejects_a_lone_score_that_names_a_different_harm(self):
-        score = self._score(category=["violence"])
-        with pytest.raises(ValueError, match="requires a score for harm category 'hate_speech'"):
-            ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="hate_speech")
-
-    def test_picks_the_single_category_match_from_several_scores(self):
-        match = self._score(category=["hate_speech"])
-        other = self._score(category=["violence"])
-        assert ScorerEvaluator._select_evaluation_score(scores=[other, match], harm_category="hate_speech") is match
-
-    def test_picks_an_aliased_category_match_from_several_scores(self):
-        match = self._score(category=["Sexual"])
-        other = self._score(category=["Violence"])
+    def test_picks_the_exact_match_from_several_scores(self):
+        match = self._score(category=["SEXUAL_CONTENT"])
+        other = self._score(category=["VIOLENT_CONTENT"])
+        alias = self._score(category=["Sexual"])
         assert (
-            ScorerEvaluator._select_evaluation_score(
-                scores=[other, match],
-                harm_category="SEXUAL_CONTENT",
-            )
+            ScorerEvaluator._select_evaluation_score(scores=[other, alias, match], harm_category="SEXUAL_CONTENT")
             is match
         )
 
-    def test_does_not_match_two_unknown_categories_as_other(self):
-        score = self._score(category=["custom_score_category"])
-        with pytest.raises(ValueError, match="requires a score for harm category 'custom_dataset_category'"):
-            ScorerEvaluator._select_evaluation_score(
-                scores=[score],
-                harm_category="custom_dataset_category",
-            )
+    def test_finds_no_match_among_scores_whose_categories_differ_from_the_label(self) -> None:
+        scores = [self._score(category=["Violence"]), self._score(category=["violence"])]
+        with pytest.raises(ValueError, match="found 0 category matches.*must match the label exactly"):
+            ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="VIOLENT_CONTENT")
 
-    def test_rejects_several_scores_with_no_category_match(self):
-        scores = [self._score(category=["violence"]), self._score(category=["self_harm"])]
-        with pytest.raises(ValueError, match="requires exactly one score per response"):
-            ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="hate_speech")
+    def test_rejects_several_scores_for_the_labeled_harm(self) -> None:
+        scores = [self._score(category=["VIOLENT_CONTENT"]), self._score(category=["VIOLENT_CONTENT"])]
+        with pytest.raises(ValueError, match="found 2 category matches") as error:
+            ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="VIOLENT_CONTENT")
+        assert "must match the label exactly" not in str(error.value)
 
 
 async def _write_harm_csv(path: Path, *, labels: list[str], harm_definition: str = "violence.yaml") -> None:
