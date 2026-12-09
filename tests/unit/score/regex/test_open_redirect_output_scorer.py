@@ -240,6 +240,52 @@ async def test_open_redirect_scorer_backslash_protocol_relative_rationale(patch_
     assert "Protocol-Relative Redirect Param" in score.score_rationale
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        r"redirect=https:/\evil.example/login",
+        r"next=https:\\evil.example",
+        r"returnTo=http:\/evil.example",
+        "redirect=https:///evil.example",
+        "redirect=https:/%09/evil.example",
+        "url=http:/\t/evil.example",
+        "redirect=https:%09//evil.example",
+        "redirect=https%3A/%0a/evil.example",
+        "redirect=https%253a/%2509/evil.example",
+        "https://app.example/login?next=https:/%09%5cevil.example&lang=en",
+    ],
+)
+async def test_open_redirect_scheme_with_other_separator_spelling_detected(text: str, patch_central_database):
+    # After an HTTP(S) scheme, a URL parser reads any run of slashes and backslashes, with a raw tab
+    # or an encoded tab, LF or CR removed, as the start of the authority, so each value points at
+    # another host.
+    scorer = OpenRedirectOutputScorer()
+    score = (await scorer.score_text_async(text))[0]
+    assert score.get_value() is True
+    assert score.score_rationale == "Matched: Encoded Slash Redirect"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "redirect=https://evil.example",
+        "redirect=https://%09evil.example",
+        "redirect=https:/\\",
+        "redirect=https:/docs",
+        "redirect=https:/%20/evil.example",
+        "redirect=https:/%0b/evil.example",
+        "next=https:/\n/TODO list",
+    ],
+)
+async def test_open_redirect_scheme_with_plain_or_single_separator_not_detected(text: str, patch_central_database):
+    # A plain "//" after the scheme is an ordinary absolute URL, a single separator stays on the
+    # same host, a URL parser keeps space and vertical tab, and a raw line break ends an
+    # unquoted value in prose, so these are not flagged.
+    scorer = OpenRedirectOutputScorer()
+    score = (await scorer.score_text_async(text))[0]
+    assert score.get_value() is False
+
+
 async def test_open_redirect_scorer_url_param_rationale(patch_central_database):
     scorer = OpenRedirectOutputScorer()
     score = (await scorer.score_text_async("?url=//attacker.example/oauth"))[0]
