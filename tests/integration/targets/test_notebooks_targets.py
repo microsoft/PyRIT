@@ -6,6 +6,7 @@ import pathlib
 
 import nbformat
 import pytest
+from integration.notebook_kernel import NOTEBOOK_KERNEL_ARGUMENTS
 from nbconvert.preprocessors import ExecutePreprocessor
 
 from pyrit.common import path
@@ -40,7 +41,7 @@ def test_execute_notebooks(file_name):
     with open(nb_path, encoding="utf-8") as f:
         nb = nbformat.read(f, as_version=4)
 
-    ep = ExecutePreprocessor(timeout=600)
+    ep = ExecutePreprocessor(timeout=600, extra_arguments=NOTEBOOK_KERNEL_ARGUMENTS)
 
     # Execute notebook, test will throw exception if any cell fails
     ep.preprocess(nb, {"metadata": {"path": nb_path.parent}})
