@@ -162,6 +162,38 @@ def test_objective_summary_latest_result_id_breaks_timestamp_ties_by_result_id()
     assert summary.latest_result_ids == {group.id: "c"}
     assert summary.outcome is AttackOutcome.SUCCESS
     assert summary.trial_retries == {group.id: 3}
+    assert summary.retries == 3
+
+
+def test_objective_summary_retries_count_every_trial_and_re_execution_but_not_child_steps() -> None:
+    groups = [
+        _group(name=f"trial-{index}", eval_hash="eval", seed_ids=["a"], display_group="direct") for index in range(3)
+    ]
+    units = [ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id="a") for group in groups]
+    first = ScenarioAttempt(
+        unit=units[0],
+        atomic_attack_name=groups[0].atomic_attack_name,
+        outcome=AttackOutcome.ERROR,
+        timestamp=_T0,
+        attempt_id="first",
+        total_retries=2,
+        result_role=AttackResultRole.TARGET_FACING,
+    )
+    attempts = {
+        # Trial 1 errored after two retries and ran again: two retries plus one re-execution.
+        units[0]: [first, replace(first, outcome=AttackOutcome.FAILURE, attempt_id="again", total_retries=0)],
+        # Trial 2 ran once with one retry; its child step's retries are the parent's, not a trial's.
+        units[1]: [
+            replace(first, unit=units[1], outcome=AttackOutcome.FAILURE, attempt_id="second", total_retries=1),
+            replace(first, unit=units[1], attempt_id="child", attempt_index=0, total_retries=5),
+        ],
+        # Trial 3 is pending.
+    }
+
+    [summary] = compute_objective_summaries(plan=_plan(*groups, seeds=[_seed("a", "A")]), attempts_by_unit=attempts)
+
+    assert summary.trial_retries == {groups[0].id: 3, groups[1].id: 1, groups[2].id: 0}
+    assert summary.retries == 4
 
 
 def test_objective_summary_has_no_display_group_when_trials_span_display_groups() -> None:

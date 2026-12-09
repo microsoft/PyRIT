@@ -182,12 +182,14 @@ the outcome popover and the scan's attack-success rate. Missing evaluation
 metrics have an explicit unavailable state and a link to the scorer-metrics guide.
 
 Each objective is one row in its display group, including objectives that have not
-run yet. An objective with several trials expands to its numbered trials in plan
-order; a trial with earlier executions or saved compound children expands to them.
-When a run repeats objectives, groups show objective completion, **Objective ASR**,
-and **Trial ASR**; other runs show completion and **Attack success**. Hover over a
-percentage to see its fraction and denominator. A trial's row shows its retry
-total, including resumed executions, and each execution shows its own. Error
+run yet; a group lists its first 100, and **Datasets & objectives** lists them all.
+An objective with several trials expands to its numbered trials in plan order; a
+trial with earlier executions or saved compound children expands to them. When a
+run repeats objectives, groups show objective completion, **Objective ASR**, and
+**Trial ASR**, and **Datasets & objectives** shows **Trial ASR** and **Completed
+trials**; other runs show completion and **Attack success**. Hover over a
+percentage to see its fraction and denominator. Objective and trial rows show
+retry totals, including resumed executions, and each execution shows its own. Error
 notices reflect current outcomes. See the
 [scenario analytics guide](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
 for verdicts, denominators, and historical counts.

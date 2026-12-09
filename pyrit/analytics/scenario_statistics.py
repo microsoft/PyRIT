@@ -706,9 +706,11 @@ def compute_objective_summaries(
         latest: list[AttackOutcome] = []
         latest_result_ids: dict[str, str] = {}
         trial_retries: dict[str, int] = {}
+        trial_completions: list[list[_CountableAttempt]] = []
         for group in groups:
             unit = ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed_id)
             completions = [attempt for attempt in attempts_by_unit.get(unit, ()) if attempt.attempt_index is None]
+            trial_completions.append(completions)
             trial_retries[group.id] = retry_pressure(
                 attempts_per_unit=[len(completions)],
                 persisted_retries=(attempt.total_retries for attempt in completions),
@@ -730,6 +732,12 @@ def compute_objective_summaries(
                 planned=len(groups),
                 pending=pending,
                 outcomes=compute_outcome_statistics(Counter(latest)),
+                retries=retry_pressure(
+                    attempts_per_unit=[len(completions) for completions in trial_completions],
+                    persisted_retries=(
+                        attempt.total_retries for completions in trial_completions for attempt in completions
+                    ),
+                ),
                 trial_retries=trial_retries,
                 latest_result_ids=latest_result_ids,
             )
