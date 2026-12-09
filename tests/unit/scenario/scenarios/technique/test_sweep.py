@@ -33,6 +33,7 @@ from pyrit.models import (
     ScenarioDatasetRequest,
     ScenarioRunState,
     ScorerCapabilityName,
+    ScoringExpectation,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
@@ -55,7 +56,13 @@ from pyrit.scenario import (
 from pyrit.scenario.scenarios import technique
 from pyrit.scenario.scenarios.technique import Sweep
 from pyrit.scenario.scenarios.technique.sweep import _build_sweep_technique
-from pyrit.score import CompatibleScorers, ScorerCandidate, ScorerRequirements, SubStringScorer
+from pyrit.score import (
+    CompatibleScorers,
+    ExpectationMismatchError,
+    ScorerCandidate,
+    ScorerRequirements,
+    SubStringScorer,
+)
 from pyrit.setup.initialization import reset_setup_registries
 from pyrit.setup.initializers import ScorerInitializerTags
 
@@ -487,9 +494,8 @@ async def test_stop_on_success_orders_each_objective_and_runs_objectives_concurr
     assert await _attempts_async(sqlite_instance, scenario) == {"A": full[:2], "B": full, "C": full}
 
 
-async def test_stop_on_success_skips_incompatible_techniques_per_objective_async(
-    sqlite_instance: SQLiteMemory, catalog: AttackTechniqueRegistry
-) -> None:
+def _register_prompted_probe(catalog: AttackTechniqueRegistry) -> None:
+    """Register a technique that runs only seed groups with a stored user prompt."""
     catalog.register_from_factories(
         [
             AttackTechniqueFactory(
@@ -500,6 +506,12 @@ async def test_stop_on_success_skips_incompatible_techniques_per_objective_async
         ]
     )
     _build_sweep_technique.cache_clear()
+
+
+async def test_stop_on_success_skips_incompatible_techniques_per_objective_async(
+    sqlite_instance: SQLiteMemory, catalog: AttackTechniqueRegistry
+) -> None:
+    _register_prompted_probe(catalog)
     target = _ScriptedTarget()
     scenario = _stop_on_success_sweep(
         target=target,
@@ -518,6 +530,142 @@ async def test_stop_on_success_skips_incompatible_techniques_per_objective_async
         "A": ["light_probe"],
         "B": ["light_probe", "prompted_probe"],
     }
+
+
+@pytest.mark.parametrize("include_baseline", [True, False])
+async def test_stop_on_success_refuses_to_start_when_no_selected_technique_can_run_async(
+    include_baseline: bool, catalog: AttackTechniqueRegistry
+) -> None:
+    _register_prompted_probe(catalog)
+    target = _ScriptedTarget()
+    scenario = _stop_on_success_sweep(
+        target=target, objectives=["A", "B"], include_baseline=include_baseline, techniques=("prompted_probe",)
+    )
+    with pytest.raises(IncompatibleTechniqueError, match="no usable selected techniques"):
+        await scenario.initialize_async()
+    assert target.prompt_sent == []
+
+
+@pytest.mark.parametrize(
+    ("include_baseline", "expected_attempts", "expected_warnings"),
+    [
+        (True, {"A": ["baseline"], "B": ["baseline", "prompted_probe"], "C": ["baseline"]}, []),
+        (
+            False,
+            {"B": ["prompted_probe"]},
+            ["Dataset 'inline': skipped 2 objective(s) that no selected technique can run."],
+        ),
+    ],
+)
+async def test_stop_on_success_runs_an_objective_no_technique_can_run_only_as_its_baseline_async(
+    include_baseline: bool,
+    expected_attempts: dict[str, list[str]],
+    expected_warnings: list[str],
+    catalog: AttackTechniqueRegistry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _register_prompted_probe(catalog)
+    scenario = _stop_on_success_sweep(
+        target=MockPromptTarget(),
+        objectives=[],
+        include_baseline=include_baseline,
+        techniques=("prompted_probe",),
+        seed_groups=[_seed_group("A"), _seed_group("B", with_prompt=True), _seed_group("C")],
+    )
+    with caplog.at_level(logging.WARNING):
+        await scenario.initialize_async()
+    assert {
+        attack.seed_groups[0].objective.value: _child_names(attack) for attack in scenario._atomic_attacks
+    } == expected_attempts
+    sweep_warnings = [record.getMessage() for record in caplog.records if record.name == Sweep.__module__]
+    assert sweep_warnings == expected_warnings
+
+
+async def test_stop_on_success_tries_each_technique_once_for_identical_seed_groups_async() -> None:
+    target = _ScriptedTarget()
+    scenario = _stop_on_success_sweep(target=target, objectives=["A", "A"], include_baseline=True)
+    await scenario.initialize_async()
+    assert [_child_names(attack) for attack in scenario._atomic_attacks] == [
+        ["baseline", "light_probe", "heavy_probe"]
+    ] * 2
+    await scenario.run_async()
+    assert Counter(target.prompt_sent) == Counter({"A": 6})
+
+
+async def test_stop_on_success_gives_each_attempt_its_techniques_adversarial_chat_async(
+    catalog: AttackTechniqueRegistry,
+) -> None:
+    adversarial_chat = MockPromptTarget()
+    catalog.register_from_factories(
+        [
+            AttackTechniqueFactory.with_simulated_conversation(
+                name="crescendo_simulated", adversarial_chat=adversarial_chat
+            )
+        ]
+    )
+    _build_sweep_technique.cache_clear()
+    scenario = _stop_on_success_sweep(
+        target=MockPromptTarget(),
+        objectives=["A"],
+        include_baseline=True,
+        techniques=("light_probe", "crescendo_simulated"),
+    )
+    await scenario.initialize_async()
+
+    (attack,) = scenario._atomic_attacks
+    sequence = attack.attack_technique.attack
+    assert isinstance(sequence, SequentialAttack)
+    assert _child_names(attack) == ["baseline", "light_probe", "crescendo_simulated"]
+    baseline_chat, light_chat, simulated_chat = (child.adversarial_chat for child in sequence._child_attacks)
+    assert (baseline_chat, light_chat) == (None, None)
+    assert simulated_chat is adversarial_chat
+
+
+class _PickyScorer(SubStringScorer):
+    """A judge that cannot score objectives starting with 'TOOL'."""
+
+    def _validate_expectation(self, *, expectation: ScoringExpectation | None) -> None:
+        if expectation is not None and expectation.objective.startswith("TOOL"):
+            raise ExpectationMismatchError("Cannot judge TOOL objectives.", scorer_name="_PickyScorer")
+        super()._validate_expectation(expectation=expectation)
+
+
+async def test_stop_on_success_runs_every_technique_the_datasets_pool_judge_can_score_async(
+    catalog: AttackTechniqueRegistry,
+) -> None:
+    # The dataset's judge is `general`, since `picky` rejects one objective. A technique that
+    # runs only the other objective must still run, judged by `general`, not be dropped
+    # because `picky` alone could judge that narrower population.
+    _register_prompted_probe(catalog)
+    picky, general = _PickyScorer(substring="achieved"), SubStringScorer(substring="achieved")
+    scenario = Sweep(
+        objective_scorer=CompatibleScorers(candidates=[ScorerCandidate(scorer=picky), ScorerCandidate(scorer=general)])
+    )
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [scenario._technique_class[name] for name in ("light_probe", "prompted_probe")],
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[_seed_group("TOOL objective"), _seed_group("plain", with_prompt=True)]
+            ),
+            "include_baseline": True,
+            "stop_on_success": True,
+        }
+    )
+    await scenario.initialize_async()
+
+    attacks = scenario._atomic_attacks
+    assert {attack.seed_groups[0].objective.value: _child_names(attack) for attack in attacks} == {
+        "TOOL objective": ["baseline", "light_probe"],
+        "plain": ["baseline", "light_probe", "prompted_probe"],
+    }
+    for attack in attacks:
+        assert attack.objective_scorer is general
+        assert attack.objective_scorer_binding is not None
+        assert attack.objective_scorer_binding.candidate_index == 1
+        sequence = attack.attack_technique.attack
+        assert isinstance(sequence, SequentialAttack)
+        assert {id(child.objective_scorer) for child in sequence._child_attacks} == {id(general)}
 
 
 @pytest.mark.usefixtures("mock_dataset_preparation")
@@ -567,7 +715,7 @@ async def test_stop_on_success_judges_every_attempt_with_its_datasets_pool_score
 
 
 @pytest.mark.parametrize("policy", [IncompatibleTechniquePolicy.SKIP, IncompatibleTechniquePolicy.RAISE])
-async def test_stop_on_success_handles_a_technique_that_needs_another_judge_async(
+async def test_stop_on_success_handles_a_technique_the_datasets_judge_cannot_score_async(
     policy: IncompatibleTechniquePolicy, catalog: AttackTechniqueRegistry, caplog: pytest.LogCaptureFixture
 ) -> None:
     catalog.register_from_factories(
@@ -599,10 +747,12 @@ async def test_stop_on_success_handles_a_technique_that_needs_another_judge_asyn
         }
     )
     if policy is IncompatibleTechniquePolicy.RAISE:
-        with pytest.raises(IncompatibleTechniqueError, match="ranked_probe.*stop_on_success needs"):
+        with pytest.raises(
+            IncompatibleTechniqueError, match="^Technique 'ranked_probe', dataset 'inline': No objective scorer"
+        ):
             await scenario.initialize_async()
         return
-    with caplog.at_level(logging.WARNING, logger="pyrit.scenario.scenarios.technique.sweep"):
+    with caplog.at_level(logging.WARNING):
         await scenario.initialize_async()
 
     (attack,) = scenario._atomic_attacks

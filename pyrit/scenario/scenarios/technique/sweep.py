@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, ClassVar, cast
 
 from pyrit.common import apply_defaults
@@ -34,15 +35,16 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
     select_dataset_objective_scorer,
 )
 from pyrit.scenario.core.scenario import Scenario
-from pyrit.scenario.core.technique_requirements import IncompatibleTechniqueError, IncompatibleTechniquePolicy
 from pyrit.score import CompatibleScorers, ScorerRequirements
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from pyrit.executor.attack import SequentialChildAttack
-    from pyrit.models import BoundedDatasetSize
+    from pyrit.models import AttackSeedGroup, BoundedDatasetSize
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.score import ScorerSelection, TrueFalseScorer
+    from pyrit.score import ScorerCandidate, ScorerSelection, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -66,13 +68,9 @@ class Sweep(Scenario):
 
     Select named datasets or provide inline seed groups, and supply an objective scorer
     or register a default one. There is no built-in harm corpus or refusal-scoring fallback.
-    A ``CompatibleScorers`` pool judges each dataset with the scorer its
-    ``DatasetSource.scorer_requirements`` names.
     All registered techniques are available, with ``light`` selected by default when present.
     Results group by dataset; the baseline, enabled by default, sends the same resolved
-    population directly for comparison. With ``stop_on_success``, each objective instead runs
-    one ``SequentialAttack``: the baseline, then each compatible technique in order, stopping
-    at the first success.
+    population directly for comparison.
     """
 
     VERSION: int = 1
@@ -119,7 +117,9 @@ class Sweep(Scenario):
                 name="stop_on_success",
                 description=(
                     "Stop trying techniques for an objective once an attempt achieves it. Each objective tries "
-                    "the baseline first, when it is included, then each selected technique in order."
+                    "the baseline first, when it is included, then each selected technique in order. Until PyRIT "
+                    "issue #4238 is fixed, an attempt that raises an error ends that objective's remaining attempts, "
+                    "including when the run resumes."
                 ),
                 param_type=bool,
                 default=False,
@@ -218,43 +218,48 @@ class Sweep(Scenario):
         Turn the technique-by-dataset matrix into one first-success ``SequentialAttack`` per objective.
 
         The matrix builder applies the usual target, scorer, and seed compatibility checks and
-        builds each technique cell. Each objective's attempts are then its cells in technique
-        order, after the baseline when it is included. One judge, the dataset's objective scorer,
-        decides when an objective is achieved, so a cell judged by another pool candidate is
-        incompatible and follows the run's policy.
+        builds each technique cell. One judge, the dataset's objective scorer, decides when an
+        objective is achieved, so each cell is built with that judge only, and a technique it
+        cannot judge follows the run's policy. Each objective's attempts are then its cells in
+        technique order, one per technique, after the baseline when it is included.
 
         Returns:
-            list[AtomicAttack]: One attack per objective that has at least one attempt.
+            list[AtomicAttack]: One attack per objective that has at least one attempt, or none when
+                no selected technique can run any objective, so the run refuses to start.
         """
         objective_scorer = self._objective_scorer_input
         scorer_requirements = self._get_objective_scorer_requirements()
-        cells = build_matrix_atomic_attacks(
-            context=context,
-            objective_scorer=objective_scorer,
-            scorer_requirements=scorer_requirements,
-            display_group_fn=lambda combo: combo.dataset_name,
-            include_baseline=False,
-        )
         pool = objective_scorer_pool(objective_scorer)
         dataset_requirements = context.dataset_config.get_scorer_requirements_by_dataset()
-        attacks: list[AtomicAttack] = []
-        for dataset_name, seed_groups in context.seed_groups_by_dataset.items():
-            selection = select_dataset_objective_scorer(
+        selections = {
+            dataset_name: select_dataset_objective_scorer(
                 pool=pool,
                 dataset_name=dataset_name,
                 seed_groups=seed_groups,
                 requirements=ScorerRequirements.combine(scorer_requirements, dataset_requirements.get(dataset_name)),
             )
+            for dataset_name, seed_groups in context.seed_groups_by_dataset.items()
+        }
+        cells = self._build_judged_cells(
+            context=context, selections=selections, scorer_requirements=scorer_requirements
+        )
+        if context.scenario_techniques and not cells:
+            # The base refuses to start a run in which no selected technique runs.
+            return []
+        # Index the cells by dataset and objective once, keeping one cell per technique in technique
+        # order. Computing a seed group's logical_id hashes its seeds, so a per-objective scan of every
+        # cell is quadratic. Identical seed groups share a logical_id, and each still tries a technique once.
+        cells_by_objective: dict[tuple[str | None, str], dict[str | None, AtomicAttack]] = {}
+        for cell in cells:
+            for logical_id in {cell_group.logical_id for cell_group in cell.seed_groups}:
+                cells_by_objective.setdefault((cell.display_group, logical_id), {}).setdefault(
+                    cell.technique_name, cell
+                )
+        attacks: list[AtomicAttack] = []
+        for dataset_name, seed_groups in context.seed_groups_by_dataset.items():
+            selection = selections[dataset_name]
             judge = selection.scorer if selection is not None else cast("TrueFalseScorer", objective_scorer)
-            # Index the dataset's cells by objective once, in technique order. Computing a seed
-            # group's logical_id hashes its seeds, so a per-objective scan of every cell is quadratic.
-            cells_by_objective: dict[str, list[AtomicAttack]] = {}
-            for cell in cells:
-                if cell.display_group == dataset_name and self._is_judged_by(
-                    cell=cell, selection=selection, policy=context.incompatible_technique_policy
-                ):
-                    for logical_id in {cell_group.logical_id for cell_group in cell.seed_groups}:
-                        cells_by_objective.setdefault(logical_id, []).append(cell)
+            skipped_objectives = 0
             baseline = AttackTechnique(
                 attack=PromptSendingAttack(
                     objective_target=context.objective_target,
@@ -276,14 +281,10 @@ class Sweep(Scenario):
                         objective_scorer=cell.objective_scorer,
                         technique_name=cell.technique_name,
                     )
-                    for cell in cells_by_objective.get(group.logical_id, [])
+                    for cell in cells_by_objective.get((dataset_name, group.logical_id), {}).values()
                 )
                 if not children:
-                    logger.warning(
-                        "Skipping objective '%s' in dataset '%s': no selected technique can run it.",
-                        atomic_attack_name,
-                        dataset_name,
-                    )
+                    skipped_objectives += 1
                     continue
                 attacks.append(
                     AtomicAttack(
@@ -305,30 +306,66 @@ class Sweep(Scenario):
                         else None,
                     )
                 )
+            if skipped_objectives:
+                logger.warning(
+                    "Dataset '%s': skipped %d objective(s) that no selected technique can run.",
+                    dataset_name,
+                    skipped_objectives,
+                )
         return attacks
 
-    @staticmethod
-    def _is_judged_by(
-        *, cell: AtomicAttack, selection: ScorerSelection | None, policy: IncompatibleTechniquePolicy
-    ) -> bool:
+    def _build_judged_cells(
+        self,
+        *,
+        context: ScenarioContext,
+        selections: Mapping[str, ScorerSelection | None],
+        scorer_requirements: ScorerRequirements | None,
+    ) -> list[AtomicAttack]:
         """
-        Check that a technique cell uses the dataset's objective scorer.
+        Build the technique cells, each judged by its dataset's objective scorer.
+
+        A single scorer judges every dataset, so one matrix build covers them all. With a pool,
+        the datasets that share a judge are built together with that candidate as the only one,
+        so a technique runs whenever the dataset's judge can score it.
+
+        Args:
+            context (ScenarioContext): The run's resolved inputs.
+            selections (Mapping[str, ScorerSelection | None]): Each dataset's judge, selected from the full pool.
+            scorer_requirements (ScorerRequirements | None): What the scenario requires from the objective scorer.
 
         Returns:
-            bool: Whether the cell can join the dataset's first-success sequences.
-
-        Raises:
-            IncompatibleTechniqueError: If it uses another scorer and the policy is RAISE.
+            list[AtomicAttack]: The technique cells, without a baseline.
         """
-        cell_selection = cell.objective_scorer_selection
-        if selection is None or cell_selection is None or cell_selection.candidate_index == selection.candidate_index:
-            return True
-        message = (
-            f"Technique '{cell.technique_name}', dataset '{cell.display_group}': stop_on_success needs the "
-            f"dataset's objective scorer (pool candidate {selection.candidate_index}), but this technique needs "
-            f"candidate {cell_selection.candidate_index}."
-        )
-        if policy is IncompatibleTechniquePolicy.RAISE:
-            raise IncompatibleTechniqueError(message)
-        logger.warning("Skipping %s", message)
-        return False
+        objective_scorer = self._objective_scorer_input
+        if not isinstance(objective_scorer, CompatibleScorers):
+            return build_matrix_atomic_attacks(
+                context=context,
+                objective_scorer=objective_scorer,
+                scorer_requirements=scorer_requirements,
+                display_group_fn=lambda combo: combo.dataset_name,
+                include_baseline=False,
+            )
+        judges: dict[int, ScorerCandidate] = {}
+        datasets_by_judge: dict[int, dict[str, list[AttackSeedGroup]]] = {}
+        for dataset_name, selection in selections.items():
+            if selection is not None:  # A pool selects a judge for every dataset.
+                judges[selection.candidate_index] = selection.candidate
+                datasets_by_judge.setdefault(selection.candidate_index, {})[dataset_name] = (
+                    context.seed_groups_by_dataset[dataset_name]
+                )
+        cells: list[AtomicAttack] = []
+        for candidate_index, seed_groups_by_dataset in datasets_by_judge.items():
+            cells.extend(
+                build_matrix_atomic_attacks(
+                    context=replace(
+                        context,
+                        seed_groups_by_dataset=seed_groups_by_dataset,
+                        seed_groups=[group for groups in seed_groups_by_dataset.values() for group in groups],
+                    ),
+                    objective_scorer=CompatibleScorers(candidates=[judges[candidate_index]]),
+                    scorer_requirements=scorer_requirements,
+                    display_group_fn=lambda combo: combo.dataset_name,
+                    include_baseline=False,
+                )
+            )
+        return cells
