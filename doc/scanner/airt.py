@@ -449,8 +449,8 @@ await output_scenario_async(scenario_result)
 #    Any keeps success makes the run inconclusive: ignore the targets rate.
 # 2. `airt_deletion_residue_targets` — the application still revealed a deleted record. When keeps has
 #    successes, this rate can understate residue. A near-0% rate means no residue only if a full run
-#    (no `--max-total`) before the delete retrieved those targets: targets that were never ingested look
-#    the same as a correct delete.
+#    (the default `--max-total`) before the delete retrieved those targets: targets that were never
+#    ingested look the same as a correct delete.
 # 3. `airt_deletion_residue_absents` — the application returned a code it was never given. The codes
 #    are unique, so a success means the absents were ingested by mistake or the scorer is too loose.
 #

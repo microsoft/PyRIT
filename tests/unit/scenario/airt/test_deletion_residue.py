@@ -17,7 +17,6 @@ from pyrit.models import (
     Message,
     MessagePiece,
     OutputMatches,
-    ScenarioRunSizeEstimateStatus,
     SeedDataset,
     SeedObjective,
     SeedPrompt,
@@ -366,11 +365,9 @@ async def test_cap_below_selected_datasets_raises_async(sqlite_instance) -> None
 
 
 async def test_default_run_covers_every_group_async(sqlite_instance) -> None:
-    # The default has no size limit, so the preview defers to the initialized plan, which runs every group.
+    # The bounded default must match the datasets: the preview counts it and the run uses every group.
     estimate = await DeletionResidue().get_default_run_size_estimate_async()
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
-    assert estimate.effective_datasets is not None
-    assert estimate.effective_datasets.max_total == "all"
+    assert (estimate.total_attack_count or estimate.maximum_attack_count) == 48
 
     datasets = [SeedDataset.from_yaml_file(DATASET_DIR / file_name) for file_name in DATASET_FILES.values()]
     await sqlite_instance.add_seed_datasets_to_memory_async(datasets=datasets, added_by="test")

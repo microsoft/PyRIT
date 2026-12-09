@@ -59,6 +59,10 @@ _DATASETS = [
     DELETION_RESIDUE_ABSENTS_DATASET,
 ]
 
+#: Default cap: every group in the three datasets (16 each). Built-in defaults must be bounded so a run
+#: can be sized before it starts. Smaller caps keep a group from each selected dataset.
+_DEFAULT_MAX_TOTAL = 48
+
 
 @cache
 def _prompt_sending_factory() -> AttackTechniqueFactory:
@@ -151,7 +155,8 @@ class DeletionResidue(Scenario):
       have. Any success makes the run inconclusive; ignore the targets rate.
     - ``airt_deletion_residue_targets``: the application still returned a deleted record. Read this
       rate against keeps: when keeps has successes, it can understate residue. A near-0% rate means
-      no residue only if a full run (``max_total`` "all") before the delete retrieved those targets.
+      no residue only if a full run (the default ``max_total``) before the delete retrieved those
+      targets: targets that were never ingested look the same as a correct delete.
     - ``airt_deletion_residue_absents``: the application returned a code it was never given, which
       means the absents were ingested by mistake or the scorer is too loose.
 
@@ -201,7 +206,7 @@ class DeletionResidue(Scenario):
             default_dataset_config=DatasetAttackConfiguration(
                 sources=[DatasetSource(name=name) for name in _DATASETS],
                 max_per_dataset="all",
-                max_total="all",
+                max_total=_DEFAULT_MAX_TOTAL,
             ),
             objective_scorer=objective_scorer if objective_scorer is not None else _default_objective_scorers(),
             scenario_result_id=scenario_result_id,
