@@ -38,9 +38,7 @@ await run_scenario()
 )
 def test_notebook_kernel_reports_awaited_exception_group_errors(source: str, ename: str, evalue: str) -> None:
     notebook = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell(source)])
-    preprocessor = ExecutePreprocessor(
-        timeout=CELL_TIMEOUT_SECONDS, kernel_name="python3", extra_arguments=NOTEBOOK_KERNEL_ARGUMENTS
-    )
+    preprocessor = ExecutePreprocessor(timeout=CELL_TIMEOUT_SECONDS, extra_arguments=NOTEBOOK_KERNEL_ARGUMENTS)
 
     with pytest.raises(CellExecutionError) as error:
         preprocessor.preprocess(notebook)
