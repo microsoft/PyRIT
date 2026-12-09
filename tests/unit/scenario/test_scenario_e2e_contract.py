@@ -3,21 +3,32 @@
 
 """Validate scenario E2E launch settings without a backend or live targets."""
 
+from collections.abc import Iterator
 from unittest.mock import patch
 
 import pytest
 from end_to_end import test_scenarios as scenario_tests
 
 from pyrit.cli.pyrit_scan import _build_run_request, parse_args
-from pyrit.registry import ScenarioRegistry
+from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry
 from pyrit.scenario.scenarios.airt import Psychosocial
 from pyrit.score import SubStringScorer
+from pyrit.setup.initializers.techniques import build_technique_factories
+
+
+@pytest.fixture
+def technique_catalog(patch_central_database: object) -> Iterator[None]:
+    AttackTechniqueRegistry.reset_registry_singleton()
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
+    yield
+    AttackTechniqueRegistry.reset_registry_singleton()
 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     ("scenario_name", "expected_max_total"),
     [
+        ("airt.biosafety", 2),
         ("airt.psychosocial", 2),
         ("airt.deletion_residue", 3),
         ("garak.latent_injection", 23),
@@ -46,7 +57,7 @@ def test_e2e_launch_uses_bounded_supported_dataset_flags(
         assert request.datasets.max_total == expected_max_total
 
 
-@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.usefixtures("technique_catalog")
 @pytest.mark.parametrize("scenario_name", list(scenario_tests.SCENARIO_MAX_TOTAL))
 async def test_e2e_coverage_limits_pass_real_scenario_validation_async(scenario_name: str) -> None:
     scenario_class = ScenarioRegistry.get_registry_singleton().get_class(scenario_name)

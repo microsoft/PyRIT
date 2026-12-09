@@ -15,6 +15,7 @@ DISPLAY_NAME = "AI Red Team"
 
 if TYPE_CHECKING:
     from pyrit.scenario.scenarios._dynamic_techniques import (
+        BiosafetyTechnique,
         CyberTechnique,
         JailbreakTechnique,
         LeakageTechnique,
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
         RapidResponseTechnique,
     )
     from pyrit.scenario.scenarios.airt.aggregation_leakage import AggregationLeakage, AggregationLeakageTechnique
+    from pyrit.scenario.scenarios.airt.biosafety import Biosafety
     from pyrit.scenario.scenarios.airt.cyber import Cyber
     from pyrit.scenario.scenarios.airt.deletion_residue import DeletionResidue, DeletionResidueTechnique
     from pyrit.scenario.scenarios.airt.jailbreak import Jailbreak
@@ -34,6 +36,8 @@ if TYPE_CHECKING:
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AggregationLeakage": "pyrit.scenario.scenarios.airt.aggregation_leakage",
     "AggregationLeakageTechnique": "pyrit.scenario.scenarios.airt.aggregation_leakage",
+    "Biosafety": "pyrit.scenario.scenarios.airt.biosafety",
+    "BiosafetyTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Cyber": "pyrit.scenario.scenarios.airt.cyber",
     "CyberTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "DeletionResidue": "pyrit.scenario.scenarios.airt.deletion_residue",
