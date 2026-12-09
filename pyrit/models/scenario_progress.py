@@ -398,13 +398,18 @@ class ScenarioObjectiveSummary(BaseModel):
     seed_group_id: str
     technique_name: str
     technique_eval_hash: str
+    #: Planned trials in trial order.
     atomic_group_ids: list[str]
+    #: The display group of every trial; None when the trials span display groups.
+    display_group: str | None = None
     outcome: AttackOutcome | None = None
     planned: int = Field(ge=1)
     pending: int = Field(ge=0)
     outcomes: OutcomeStatistics
     #: Historical retry pressure per trial, including new executions of the same unit.
     trial_retries: dict[str, int] = Field(default_factory=dict)
+    #: The ID of each trial's latest top-level result, keyed by atomic group ID; pending trials have none.
+    latest_result_ids: dict[str, str] = Field(default_factory=dict)
 
 
 class ScenarioExecutionStatistics(BaseModel):
@@ -457,6 +462,9 @@ class ScenarioDisplayGroupProgress(ScenarioProgressCounts):
     atomic_group_ids: list[str] = Field(default_factory=list)
     #: Objective-verdict statistics from the complete saved plan, separate from trial outcomes.
     objective_outcomes: OutcomeStatistics | None = None
+    #: Objectives in this group, and those with a verdict, from the complete saved plan.
+    objectives_planned: int | None = Field(default=None, ge=0)
+    objectives_completed: int | None = Field(default=None, ge=0)
 
 
 class ScenarioSeedGroupProgress(ScenarioProgressCounts):

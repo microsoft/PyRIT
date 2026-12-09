@@ -181,11 +181,14 @@ longer in the registry. This is separate from the individual attack score in
 the outcome popover and the scan's attack-success rate. Missing evaluation
 metrics have an explicit unavailable state and a link to the scorer-metrics guide.
 
-Objectives with multiple trials expand into numbered trial results, with earlier
-executions available separately. **Show trial metrics** switches group completion
-and attack success from objectives to trials; single-trial results stay flat.
-Hover over an attack-success percentage to see its fraction. Retry counts include
-resumed executions, while error notices reflect current outcomes. See the
+Each objective is one row in its display group, including objectives that have not
+run yet. An objective with several trials expands to its numbered trials in plan
+order; a trial with earlier executions or saved compound children expands to them.
+When a run repeats objectives, groups show objective completion, **Objective ASR**,
+and **Trial ASR**; other runs show completion and **Attack success**. Hover over a
+percentage to see its fraction and denominator. A trial's row shows its retry
+total, including resumed executions, and each execution shows its own. Error
+notices reflect current outcomes. See the
 [scenario analytics guide](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
 for verdicts, denominators, and historical counts.
 

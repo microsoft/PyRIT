@@ -140,6 +140,46 @@ def test_objective_summary_uses_latest_top_level_trials_and_keeps_pending_separa
     assert summary.outcomes.successes == outcomes.count(AttackOutcome.SUCCESS)
     assert summary.outcomes.errors == outcomes.count(AttackOutcome.ERROR)
     assert summary.atomic_group_ids == [group.id for group in groups]
+    # The newest top-level result is returned by ID: never the older execution or a child attempt.
+    assert summary.latest_result_ids == {groups[index].id: "latest" for index in range(len(outcomes))}
+    assert summary.display_group == "direct"
+
+
+def test_objective_summary_latest_result_id_breaks_timestamp_ties_by_result_id() -> None:
+    group = _group(name="trial", eval_hash="eval", seed_ids=["a"])
+    unit = ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id="a")
+    first = ScenarioAttempt(
+        unit=unit,
+        atomic_attack_name=group.atomic_attack_name,
+        outcome=AttackOutcome.ERROR,
+        timestamp=_T0,
+        attempt_id="b",
+        total_retries=1,
+        result_role=AttackResultRole.TARGET_FACING,
+    )
+    attempts = {unit: [replace(first, attempt_id="c", outcome=AttackOutcome.SUCCESS), first]}
+    [summary] = compute_objective_summaries(plan=_plan(group, seeds=[_seed("a", "A")]), attempts_by_unit=attempts)
+    assert summary.latest_result_ids == {group.id: "c"}
+    assert summary.outcome is AttackOutcome.SUCCESS
+    assert summary.trial_retries == {group.id: 3}
+
+
+def test_objective_summary_has_no_display_group_when_trials_span_display_groups() -> None:
+    groups = [
+        ScenarioRunPlanAtomicGroup(
+            id=f"trial-{display_group}",
+            atomic_attack_name=f"trial-{display_group}",
+            display_group=display_group,
+            technique_name="direct",
+            technique_eval_hash="eval",
+            seed_group_ids=["a"],
+        )
+        for display_group in ("first", "second")
+    ]
+    [summary] = compute_objective_summaries(plan=_plan(*groups, seeds=[_seed("a", "A")]), attempts_by_unit={})
+    assert summary.display_group is None
+    assert summary.planned == summary.pending == 2
+    assert summary.latest_result_ids == {}
 
 
 _HISTORIES = {

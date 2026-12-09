@@ -684,6 +684,8 @@ def compute_objective_summaries(
     The saved plan supplies missing trials, not a loaded result page or stored parent counts.
     A success decides an objective; otherwise it has no verdict while trials are pending and is
     ERROR while a trial's latest result errored, so unfinished trials never read as FAILURE.
+    Each summary returns the selected result IDs, so clients show the same latest results
+    without choosing them from whatever results they have loaded.
 
     Returns:
         list[ScenarioObjectiveSummary]: Computed summaries without synthetic attack results.
@@ -702,6 +704,7 @@ def compute_objective_summaries(
     summaries: list[ScenarioObjectiveSummary] = []
     for (seed_id, name, eval_hash, _), groups in buckets.items():
         latest: list[AttackOutcome] = []
+        latest_result_ids: dict[str, str] = {}
         trial_retries: dict[str, int] = {}
         for group in groups:
             unit = ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed_id)
@@ -711,21 +714,24 @@ def compute_objective_summaries(
                 persisted_retries=(attempt.total_retries for attempt in completions),
             )
             if completions:
-                latest.append(
-                    max(completions, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id)).outcome
-                )
+                selected = max(completions, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id))
+                latest.append(selected.outcome)
+                latest_result_ids[group.id] = selected.attack_result_id
         pending = len(groups) - len(latest)
+        display_groups = {group.display_group for group in groups}
         summaries.append(
             ScenarioObjectiveSummary(
                 seed_group_id=seed_id,
                 technique_name=name,
                 technique_eval_hash=eval_hash,
                 atomic_group_ids=[group.id for group in groups],
+                display_group=display_groups.pop() if len(display_groups) == 1 else None,
                 outcome=compute_objective_verdict(latest, pending=pending),
                 planned=len(groups),
                 pending=pending,
                 outcomes=compute_outcome_statistics(Counter(latest)),
                 trial_retries=trial_retries,
+                latest_result_ids=latest_result_ids,
             )
         )
     return summaries
