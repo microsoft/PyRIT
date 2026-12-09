@@ -61,6 +61,8 @@ from pyrit.models import (
     Message,
     MessagePiece,
     PromptDataType,
+    RequestGenerationConfig,
+    TokenLogprobs,
 )
 from pyrit.models.target.target_capabilities import ANY_FILE_TYPE, _file_type_covers
 from pyrit.prompt_target.common.prompt_target import PromptTarget
@@ -384,6 +386,7 @@ async def _send_and_check_async(
     retries: int = 1,
     label: str = "Capability probe",
     failures: list[str] | None = None,
+    check_responses: Callable[[Sequence[Message]], str | None] | None = None,
 ) -> bool:
     """
     Send ``message`` and report whether the call succeeded cleanly.
@@ -410,6 +413,10 @@ async def _send_and_check_async(
             ``"Capability probe"``.
         failures (list[str] | None): When given, receives a one-line reason
             for each failed send, so callers can report why a check failed.
+        check_responses (Callable[[Sequence[Message]], str | None] | None): Optional
+            check of accepted responses. It returns a reason when the target
+            accepted the request but ignored the feature, which fails the probe
+            without retrying.
 
     Returns:
         bool: ``True`` iff the call returned without raising and every response
@@ -468,6 +475,12 @@ async def _send_and_check_async(
                     _raise_if_inconclusive(error=response_error, label=label)
                     _record_failure(response_error)
                     return False
+        if check_responses is not None and (reason := check_responses(responses)) is not None:
+            # An accepted request whose response lacks the feature is a definitive negative.
+            logger.info("%s was accepted but %s", label, reason)
+            if failures is not None:
+                failures.append(f"{label}: {reason}")
+            return False
         return True
 
     logger.info("%s exhausted %d attempt(s); last error: %s", label, attempts, last_exc)
@@ -804,6 +817,56 @@ async def _probe_tool_calls_async(
     )
 
 
+async def _probe_logprobs_async(  # pyrit-keyword-only-exempt _CapabilityProbe registry calls probes positionally
+    target: PromptTarget, timeout_s: float, retries: int = 1
+) -> bool:
+    """
+    Probe whether ``target`` returns token log probabilities.
+
+    Unlike the acceptance-only probes, this one also requires the response to
+    carry log probabilities and the requested ``top_logprobs`` alternative,
+    because many OpenAI-compatible endpoints accept these options and silently
+    drop them.
+
+    Args:
+        target (PromptTarget): The target to probe.
+        timeout_s (float): Per-attempt timeout in seconds.
+        retries (int): Number of additional attempts after the first failure.
+            Defaults to 1.
+
+    Returns:
+        bool: ``True`` if the response reported content token log probabilities
+            with at least one alternative at the first position.
+    """
+    if CapabilityName.LOGPROBS not in target._SUPPORTED_GENERATION_CAPABILITIES:
+        # The adapter cannot send the request option, so the endpoint's support is moot.
+        return False
+    piece = _user_text_piece(value="Reply with the single word: ok", conversation_id=_new_conversation_id())
+    piece.prompt_metadata.update(RequestGenerationConfig(logprobs=True, top_logprobs=1).to_metadata())
+
+    def check_responses(responses: Sequence[Message]) -> str | None:
+        reason = "the response did not include token log probabilities"
+        for response in responses:
+            for response_piece in response.message_pieces:
+                logprobs = TokenLogprobs.from_metadata(metadata=response_piece.prompt_metadata)
+                if logprobs is None or not logprobs.content:
+                    continue
+                # The probe asks for one alternative; the capability also gates top_logprobs.
+                if logprobs.content[0].top_logprobs:
+                    return None
+                reason = "the response did not include the requested top_logprobs alternatives"
+        return reason
+
+    return await _send_and_check_async(
+        target=target,
+        message=Message(message_pieces=[piece]),
+        timeout_s=timeout_s,
+        retries=retries,
+        label="Logprobs probe",
+        check_responses=check_responses,
+    )
+
+
 # Registry of capabilities that can be queried via a live API call.
 # Capabilities not present here fall back to the target's declared support.
 _CAPABILITY_PROBES: dict[CapabilityName, _CapabilityProbe] = {
@@ -812,6 +875,7 @@ _CAPABILITY_PROBES: dict[CapabilityName, _CapabilityProbe] = {
     CapabilityName.MULTI_TURN: _probe_multi_turn_async,
     CapabilityName.JSON_OUTPUT: _probe_json_output_async,
     CapabilityName.JSON_SCHEMA: _probe_json_schema_async,
+    CapabilityName.LOGPROBS: _probe_logprobs_async,
 }
 
 
