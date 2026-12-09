@@ -194,9 +194,8 @@ export default function TechniqueEditor({
           original ? Promise.resolve({ items: [{
             attack_type: original.attack_type, description: '', parameters: original.parameters,
             supports_converters: original.editable_fields.some((field) => field.endsWith('_converters')),
-            supports_adversarial: original.editable_fields.some((field) => [
-              'adversarial_system_prompt', 'adversarial_seed_prompt', 'adversarial_prompt_template',
-            ].includes(field)),
+            supports_adversarial: original.editable_fields.some(isPromptField),
+            adversarial_prompt_fields: original.editable_fields.filter(isPromptField),
           }] }) : techniquesApi.listTypes(),
           listRegisteredTargets(),
           convertersApi.listConverters(),
@@ -354,11 +353,9 @@ export default function TechniqueEditor({
       params: result.ok ? result.parameters ?? {} : {},
       ...techniqueReferences(selected, requestConverters, responseConverters, adversarialTarget),
     }
-    if (selected.supports_adversarial) {
-      if (systemPrompt) request.adversarial_system_prompt = systemPrompt
-      if (seedPrompt) request.adversarial_seed_prompt = seedPrompt
-      if (turnPrompt) request.adversarial_prompt_template = turnPrompt
-    }
+    const prompts = { adversarial_system_prompt: systemPrompt, adversarial_seed_prompt: seedPrompt, adversarial_prompt_template: turnPrompt }
+    // A prompt typed before switching to an attack that doesn't use it stays hidden and unsent.
+    for (const field of selected.adversarial_prompt_fields) if (prompts[field]) request[field] = prompts[field]
     setSubmitting(true)
     setError(null)
     setApiPromptErrors({})
@@ -499,7 +496,7 @@ export default function TechniqueEditor({
                         ['adversarial_prompt_template', turnPrompt, setTurnPrompt,
                           'Instructions used to request the next attack prompt on each turn. The attack supplies the current conversation context.'],
                       ] as const).map(([field, value, setter, help]) => {
-                        if (!editable(field)) return null
+                        if (!editable(field) || !selected.adversarial_prompt_fields.includes(field)) return null
                         const label = PROMPT_LABELS[field]
                         const template = original?.prompt_templates?.[field]
                         const customized = value !== promptValue(original, field)

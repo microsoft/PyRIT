@@ -866,6 +866,7 @@ Changes apply to the current run, not registered techniques or packaged defaults
 persona; unchanged prompts add no override. Blank edits are invalid. Edited prompts, and
 the prompts a technique is created with, may use only the template variables the attack
 supplies to that prompt; creating a technique with a prompt the attack doesn't use fails.
+The creation form offers only the prompts in the attack type's `adversarial_prompt_fields`.
 API `null` clears a supplied override rather than restoring the selected technique's
 original prompt. Fixed system-prompt prefixes still apply at execution and are not
 editable. A rejected prompt edit returns `400` with `errors[].field` naming the prompt,

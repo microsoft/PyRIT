@@ -724,6 +724,8 @@ export interface TechniqueTypeEntry {
   description: string
   parameters: Parameter[]
   supports_adversarial: boolean
+  /** The adversarial prompt fields the attack uses; creation rejects the others. */
+  adversarial_prompt_fields: EditableAdversarialPromptField[]
   supports_converters: boolean
 }
 

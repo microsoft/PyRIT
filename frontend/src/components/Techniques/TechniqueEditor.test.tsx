@@ -322,7 +322,7 @@ describe('TechniqueEditor', () => {
     const user = userEvent.setup()
     techniques.listTypes.mockResolvedValue({ items: [{
       attack_type: 'nullable_attack', description: '', supports_converters: false, supports_adversarial: false,
-      parameters: [{ name: 'count', type_name: 'int | None', required: true }],
+      adversarial_prompt_fields: [], parameters: [{ name: 'count', type_name: 'int | None', required: true }],
     }] })
     render(<FluentProvider theme={webLightTheme}><UserPreferencesProvider>
       <TechniqueEditor />

@@ -50,6 +50,8 @@ class TechniqueTypeEntry(BaseModel):
     description: str
     parameters: list[Parameter]
     supports_adversarial: bool
+    # The adversarial prompt fields the attack uses; creation rejects the others.
+    adversarial_prompt_fields: list[str]
     supports_converters: bool
 
 

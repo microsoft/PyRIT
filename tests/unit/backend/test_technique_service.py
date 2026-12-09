@@ -146,6 +146,21 @@ async def test_catalog_real_factories_and_alias_metadata_async(registry: AttackT
     assert created.attack_type == "PromptSendingAttack"
 
 
+def test_types_list_only_the_adversarial_prompts_each_attack_uses(
+    *, registry: AttackTechniqueRegistry, compatibility_headers: dict[str, str]
+) -> None:
+    response = TestClient(app, headers=compatibility_headers).get("/api/techniques/types")
+    assert response.status_code == 200, response.text
+    fields = {item["attack_type"]: item["adversarial_prompt_fields"] for item in response.json()["items"]}
+    assert fields["CrescendoAttack"] == ["adversarial_system_prompt"]
+    assert fields["RedTeamingAttack"] == [
+        "adversarial_system_prompt",
+        "adversarial_seed_prompt",
+        "adversarial_prompt_template",
+    ]
+    assert fields["PromptSendingAttack"] == []
+
+
 @pytest.mark.parametrize("modes", [["enabled", "disabled", "enabled"], []])
 def test_rest_enum_list_metadata_create_and_construction(
     *,

@@ -908,11 +908,7 @@ class AttackTechniqueFactory(Identifiable):
         if self.uses_adversarial:
             result["adversarial_chat"] = self._adversarial_chat
         if "attack_adversarial_config" in accepted:
-            requirements = self._attack_class.ADVERSARIAL_PROMPT_REQUIREMENTS
-            consumed = None if requirements is None else requirements.get_template_variables().keys()
-            for name, slot in _ADVERSARIAL_PROMPT_SLOTS:
-                if consumed is not None and slot not in consumed:
-                    continue
+            for name in self.get_adversarial_prompt_fields(self._attack_class):
                 prompt = getattr(self, f"_{name}")
                 if (
                     prompt is None
@@ -930,6 +926,25 @@ class AttackTechniqueFactory(Identifiable):
         if self._seed_technique is not None and (simulation := self._seed_technique.simulation_settings) is not None:
             result["simulation"] = simulation
         return result
+
+    @staticmethod
+    def get_adversarial_prompt_fields(attack_class: type[AttackStrategy[Any, Any]]) -> list[str]:
+        """
+        Get the adversarial prompt fields an attack class uses.
+
+        Attacks that don't declare ``ADVERSARIAL_PROMPT_REQUIREMENTS`` are assumed to use all three.
+        The caller checks that the attack accepts an adversarial configuration at all.
+
+        Args:
+            attack_class (type[AttackStrategy[Any, Any]]): The attack class.
+
+        Returns:
+            list[str]: The used fields among ``adversarial_system_prompt``, ``adversarial_seed_prompt``
+                and ``adversarial_prompt_template``, in that order.
+        """
+        requirements = attack_class.ADVERSARIAL_PROMPT_REQUIREMENTS
+        consumed = None if requirements is None else requirements.get_template_variables().keys()
+        return [field for field, slot in _ADVERSARIAL_PROMPT_SLOTS if consumed is None or slot in consumed]
 
     def get_adversarial_prompt_templates(self) -> dict[str, SeedPrompt]:
         """
