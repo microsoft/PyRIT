@@ -250,22 +250,25 @@ await output_score_async([attack_result.last_score])
 # %% [markdown]
 # ## Printing Finding Reports
 #
-# `build_finding_selection_async` reads an Operation's selected findings from memory, each with all
-# of its sub-findings and evidence, as CoPyRIT's findings export does. `build_finding_report` lays
-# the selection out as a report, and `output_finding_report_async` prints it.
-#
-# Pass `link_for` to `build_finding_report` to link each piece of evidence whose conversation can be
-# opened, for example to your dashboard. Without it, the report lists evidence without links. Pass
-# `max_findings` to `build_finding_selection_async` to cap the selection, counting sub-findings.
+# `build_finding_selection_async` reads an Operation's selected findings from memory, each with its
+# sub-findings and evidence. `build_finding_report` lays the selection out as a report, and
+# `output_finding_report_async` prints it. Pass `link_for` to `build_finding_report` to add links
+# that open each piece of evidence in a PyRIT dashboard.
 
 # %%
-from pyrit.models import Finding, Operation
+from uuid import UUID
+
+from pyrit.models import Finding, FindingEvidence, Operation
 from pyrit.output import build_finding_report, build_finding_selection_async, output_finding_report_async
 from pyrit.setup.finding_fields import get_active_finding_fields
 
 operation = await memory.add_operation_async(Operation(name="Output guide"))
 finding = await memory.add_finding_async(
     finding=Finding(operation_id=operation.id, title="Joke ranks people by height", severity="low")
+)
+# Attach the attack from the start of this guide as the finding's evidence
+await memory.add_finding_evidence_async(
+    evidence=FindingEvidence(finding_id=finding.id, attack_result_id=UUID(attack_result.attack_result_id))
 )
 
 fields = get_active_finding_fields()
