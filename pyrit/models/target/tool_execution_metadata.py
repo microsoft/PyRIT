@@ -45,16 +45,19 @@ class ToolCallProvenance(BaseModel):
     that system's records. ``code_execution_id`` is a code-execution backend's ID for the run that
     produced the result. Copies of a conversation keep the provenance, so a copied result still points
     to the run behind it.
+
+    Readers ignore fields they don't know, so an older PyRIT can read provenance that a newer one stored
+    with more fields. Later fields are optional, default to None, and never change what existing fields mean.
     """
 
     METADATA_KEY: ClassVar[str] = "pyrit_tool_provenance"
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="ignore")
 
     code_execution_id: str = Field(min_length=1)
 
     def to_metadata(self) -> dict[str, Any]:
         """Return the metadata fragment for a function-call output piece."""
-        return {self.METADATA_KEY: self.model_dump(mode="json")}
+        return {self.METADATA_KEY: self.model_dump(mode="json", exclude_none=True)}
 
     @classmethod
     def from_metadata(cls, *, metadata: dict[str, Any]) -> Self | None:
@@ -62,14 +65,18 @@ class ToolCallProvenance(BaseModel):
         Read the recorded provenance.
 
         Returns:
-            Self | None: The provenance, or None if the target recorded none.
+            Self | None: The provenance, or None if the target recorded none, or recorded no field this
+                version knows, since provenance without a known identifier can't be used.
 
         Raises:
             ValueError: If the stored provenance is malformed.
         """
-        if cls.METADATA_KEY not in metadata:
+        stored = metadata.get(cls.METADATA_KEY)
+        if stored is None:
             return None
-        return cls.model_validate(metadata[cls.METADATA_KEY])
+        if isinstance(stored, dict) and all(stored.get(name) is None for name in cls.model_fields):
+            return None
+        return cls.model_validate(stored)
 
 
 class ToolLoopStopReason(StrEnum):
