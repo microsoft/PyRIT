@@ -14,6 +14,7 @@ from azure.core.exceptions import ResourceNotFoundError
 from pyrit.exceptions import KeyVaultInitializationException
 from pyrit.setup.environment_loading import (
     _fetch_akv_document_async,
+    _fetch_akv_secret_value_async,
     _parse_akv_reference,
     _parse_akv_secret_url,
     _warn_about_dotenv_file,
@@ -851,6 +852,34 @@ class TestAkvEnvironmentLoading:
 
         mock_credential_cls.assert_not_called()
         mock_create_client.assert_not_called()
+
+    async def test_fetch_akv_secret_value_async_reads_one_secret_with_the_default_credential(self):
+        credential, client = _create_mock_akv_clients()
+        client.get_secret = mock.AsyncMock(return_value=types.SimpleNamespace(value="secret-value"))
+
+        with (
+            mock.patch("azure.identity.aio.DefaultAzureCredential", return_value=credential) as mock_credential_cls,
+            mock.patch("azure.keyvault.secrets.aio.SecretClient", return_value=client) as mock_client_cls,
+        ):
+            value = await _fetch_akv_secret_value_async("https://myvault.vault.azure.net/secrets/api-key/v2")
+
+        assert value == "secret-value"
+        mock_credential_cls.assert_called_once_with()
+        _assert_mock_akv_client_created(
+            mock_client_cls, vault_url="https://myvault.vault.azure.net", credential=credential
+        )
+        client.get_secret.assert_awaited_once_with("api-key", version="v2")
+        credential.__aexit__.assert_awaited_once()
+        client.__aexit__.assert_awaited_once()
+
+    async def test_fetch_akv_secret_value_async_rejects_a_url_outside_key_vault_before_authentication(self):
+        with (
+            mock.patch("azure.identity.aio.DefaultAzureCredential") as mock_credential_cls,
+            pytest.raises(ValueError, match="Invalid AKV secret URL"),
+        ):
+            await _fetch_akv_secret_value_async("https://attacker.example/secrets/api-key")
+
+        mock_credential_cls.assert_not_called()
 
     async def test_fetch_akv_document_async_returns_validated_document(self):
         credential, client = _create_mock_akv_clients()

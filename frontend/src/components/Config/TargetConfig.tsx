@@ -26,6 +26,8 @@ interface TargetConfigProps {
   defaultAdversarialTarget: TargetInstance | null
   onSetDefaultAdversarialTarget: (target: TargetInstance | null) => void
   onTargetsLoaded?: (targets: TargetInstance[]) => void
+  /** Whether the user is an administrator, who can give a new target its key from a Key Vault secret. */
+  isAdmin?: boolean
 }
 
 function mergeDetectedTargets(
@@ -45,6 +47,7 @@ export default function TargetConfig({
   defaultAdversarialTarget,
   onSetDefaultAdversarialTarget,
   onTargetsLoaded,
+  isAdmin = false,
 }: TargetConfigProps) {
   const { generation, ready } = useRuntime()
   const styles = useTargetConfigStyles()
@@ -195,6 +198,7 @@ export default function TargetConfig({
         onClose={() => setDialogOpen(false)}
         onCreated={handleTargetCreated}
         existingTargets={targets}
+        isAdmin={isAdmin}
       />
     </div>
   )

@@ -10,7 +10,7 @@ The canonical target instance type (``TargetInstance``) lives in
 
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from pyrit.backend.models.common import (
     MAX_ITEMS,
@@ -30,6 +30,7 @@ from pyrit.models import (
 )
 from pyrit.models.catalog import TargetInstance
 from pyrit.models.component_spec import SourceInstanceSpec
+from pyrit.setup.environment_loading import _parse_akv_secret_url
 
 __all__ = [
     "CreateTargetRequest",
@@ -86,6 +87,10 @@ class TargetTypeEntry(BaseModel):
         default_factory=list,
         description="Server credentials an administrator lets users pick for a target of this type",
     )
+    supports_key_vault_secret: bool = Field(
+        False,
+        description="Whether an administrator can give a target of this type its key from a Key Vault secret",
+    )
 
 
 class TargetTypeResponse(BaseModel):
@@ -102,7 +107,10 @@ class TargetListResponse(BaseModel):
 
 
 class TargetParametersRequest(BaseModel):
-    """The target type, constructor parameters, auth mode, and server credential that a target is built from."""
+    """
+    The target type, constructor parameters, auth mode, and server credential or Key Vault secret that a target is
+    built from.
+    """
 
     type: IdentifierStr = Field(..., description="Target type (e.g., 'OpenAIChatTarget')")
     params: dict[IdentifierStr, JSONValue] = Field(
@@ -127,6 +135,23 @@ class TargetParametersRequest(BaseModel):
             "The target's endpoint must be the credential's; the key is never returned or saved"
         ),
     )
+    key_vault_secret: str | None = Field(
+        None,
+        max_length=2048,
+        description=(
+            "The URL of an Azure Key Vault secret, https://<vault>.vault.azure.net/secrets/<name>[/<version>], whose "
+            "value is the target's key, with auth_mode 'api_key'. This server reads it with its own Azure identity "
+            "when the target is created and each time a saved one is restored, so only administrators can use it; "
+            "the key is never returned or saved"
+        ),
+    )
+
+    @field_validator("key_vault_secret")
+    @classmethod
+    def _validate_key_vault_secret_url(cls, value: str | None) -> str | None:
+        if value is not None:
+            _parse_akv_secret_url(value)
+        return value
 
     @model_validator(mode="after")
     def _validate_server_credential(self) -> "TargetParametersRequest":
@@ -136,6 +161,18 @@ class TargetParametersRequest(BaseModel):
             raise ValueError("server_credential needs auth_mode 'api_key'")
         if self.params.get("api_key") not in (None, ""):
             raise ValueError("Send either an api_key or a server_credential, not both")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_key_vault_secret(self) -> "TargetParametersRequest":
+        if self.key_vault_secret is None:
+            return self
+        if self.server_credential is not None:
+            raise ValueError("Send either a server_credential or a key_vault_secret, not both")
+        if self.auth_mode != "api_key":
+            raise ValueError("key_vault_secret needs auth_mode 'api_key'")
+        if self.params.get("api_key") not in (None, ""):
+            raise ValueError("Send either an api_key or a key_vault_secret, not both")
         return self
 
 
@@ -153,7 +190,8 @@ class CreateTargetRequest(TargetParametersRequest, RegistrationRequest):
         description=(
             "Save the target so it comes back after the backend restarts or is reinitialized (true), or keep it "
             "only until then (false). A saved target needs a name of lowercase letters, digits, and underscores, "
-            "and can't hold or use a key: it authenticates with Microsoft Entra ID ('identity') or needs no key."
+            "and can't hold a key: it authenticates with Microsoft Entra ID ('identity'), needs no key, or reads "
+            "its key from a server_credential or key_vault_secret again at every restore."
         ),
     )
     source: SourceInstanceSpec | None = None
@@ -189,6 +227,8 @@ class CreateTargetRequest(TargetParametersRequest, RegistrationRequest):
             return self
         if self.server_credential is not None:
             raise ValueError("server_credential can't be used with source")
+        if self.key_vault_secret is not None:
+            raise ValueError("key_vault_secret can't be used with source")
         if self.register_instance:
             raise ValueError("source requires register=false")
         if self.params:

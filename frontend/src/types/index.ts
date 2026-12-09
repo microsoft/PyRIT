@@ -561,6 +561,8 @@ export interface CreateTargetRequest {
   auth_mode?: TargetAuthMode
   /** A server credential from the type's list to use as the key, with `auth_mode` 'api_key'. */
   server_credential?: string
+  /** URL of a Key Vault secret the server reads as the key, with `auth_mode` 'api_key'; administrators only. */
+  key_vault_secret?: string
   /** Save the target so it comes back after a restart. */
   persist?: boolean
   /** Makes the target visible to and usable by only its creator. */
@@ -576,6 +578,8 @@ export interface TargetSaveabilityRequest {
   auth_mode?: TargetAuthMode
   /** A server credential from the type's list to use as the key, with `auth_mode` 'api_key'. */
   server_credential?: string
+  /** URL of a Key Vault secret the server reads as the key, with `auth_mode` 'api_key'; administrators only. */
+  key_vault_secret?: string
 }
 
 /** Whether an entry could be saved as asked, decided by the checks saving it runs. */
@@ -922,6 +926,8 @@ export interface TargetTypeEntry {
   not_saveable_reason?: string | null
   /** Server credentials a target of this type can use instead of a typed key. */
   server_credentials?: ServerCredentialChoice[]
+  /** Whether an administrator can give a target of this type its key from a Key Vault secret. */
+  supports_key_vault_secret?: boolean
   description?: string | null
 }
 

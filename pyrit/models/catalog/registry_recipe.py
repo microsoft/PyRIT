@@ -81,6 +81,11 @@ class ComponentRecipe(_RegistryRecipe):
         None,
         description="The server credential from this server's list that supplies the key; the key isn't stored",
     )
+    key_vault_secret: str | None = Field(
+        None,
+        max_length=2048,
+        description="The URL of the Azure Key Vault secret that holds a saved target's key; the key isn't stored",
+    )
     owner: SavedEntryOwner | None = Field(None, description="Who saved the entry; None when sign-in is off")
 
 

@@ -36,7 +36,7 @@ import {
 } from '@/components/Parameters/parameterForm'
 import { useSaveOrTemporary } from '@/hooks/useSaveOrTemporary'
 import { targetsApi } from '@/services/api'
-import { isNotSaveableError, notSaveableReason, toApiError } from '@/services/errors'
+import { apiErrorMessage, isNotSaveableError, notSaveableReason, toApiError } from '@/services/errors'
 import { listRegisteredTargets } from '@/services/targetRegistry'
 import type { TargetAuthMode, TargetInstance, TargetSaveabilityRequest, TargetTypeEntry } from '@/types'
 import { suggestRegistryName, validateRegistryName } from '@/utils/registryName'
@@ -157,10 +157,16 @@ function endpointHost(endpoint: string): string {
   }
 }
 
-// A server credential is sent as an API key, but the key stays on the server, so a saved target can use it.
-type AuthChoice = TargetAuthMode | 'server_credential'
+// A server credential or a Key Vault secret is sent as an API key, but the key stays on the server, so a saved target
+// can use it.
+type AuthChoice = TargetAuthMode | 'server_credential' | 'key_vault_secret'
 
 const SERVER_CREDENTIAL_LABEL = 'Server credential'
+const KEY_VAULT_SECRET_LABEL = 'Key Vault secret'
+
+const KEY_VAULT_SECRET_HINT =
+  'The server reads the key with its own Azure identity when the target is created and each time it is restored. '
+  + "The key isn't saved."
 
 // A new target starts with the first of these that a saved target of its type can use.
 const SAVEABLE_AUTH_MODE_PREFERENCE: readonly TargetAuthMode[] = ['identity', 'none']
@@ -176,7 +182,7 @@ function getTargetNameLabel(targetType: string): string {
   return TARGET_DISPLAY_NAMES[targetType] ?? targetType.replace(/Target$/, '')
 }
 
-function getAuthDescription(entry: TargetTypeEntry, registryMetadataLoaded: boolean): string | null {
+function getAuthDescription(entry: TargetTypeEntry, registryMetadataLoaded: boolean, isAdmin: boolean): string | null {
   if (entry.target_type === 'GitHubCopilotTarget') {
 return 'Supported authentication: GitHub token'
   }
@@ -188,6 +194,7 @@ return 'Supported authentication: GitHub token'
 
   const labels = authModes.map((mode) => AUTH_MODE_LABELS[mode])
   if (entry.server_credentials?.length) labels.push(SERVER_CREDENTIAL_LABEL)
+  if (isAdmin && entry.supports_key_vault_secret) labels.push(KEY_VAULT_SECRET_LABEL)
   return `Supported authentication: ${labels.join(' or ')}`
 }
 
@@ -257,6 +264,8 @@ interface CreateTargetDialogProps {
   onCreated: () => void
   /** Existing targets, passed from the parent to avoid a redundant API call. */
   existingTargets?: TargetInstance[]
+  /** Whether the user is an administrator, who alone can give a target its key from a Key Vault secret. */
+  isAdmin?: boolean
 }
 
 /** State for one selected inner target in the RoundRobinTarget form. */
@@ -316,7 +325,13 @@ function isCompatible(a: TargetInstance, b: TargetInstance): boolean {
   )
 }
 
-export default function CreateTargetDialog({ open, onClose, onCreated, existingTargets }: CreateTargetDialogProps) {
+export default function CreateTargetDialog({
+  open,
+  onClose,
+  onCreated,
+  existingTargets,
+  isAdmin = false,
+}: CreateTargetDialogProps) {
   const styles = useCreateTargetDialogStyles()
   const [targetType, setTargetType] = useState('')
   const [endpoint, setEndpoint] = useState('')
@@ -328,6 +343,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
   // The auth mode the user picked; until then the dialog uses the default for the selected type.
   const [chosenAuthMode, setChosenAuthMode] = useState<AuthChoice | null>(null)
   const [serverCredentialName, setServerCredentialName] = useState('')
+  const [keyVaultSecret, setKeyVaultSecret] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [onlyMeChoice, setOnlyMeChoice] = useState(false)
   // Null follows the default: updates are allowed for a private target and not for a shared one.
@@ -344,6 +360,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     modelName?: string
     underlyingModel?: string
     apiKey?: string
+    keyVaultSecret?: string
   }>({})
   const [registryName, setRegistryName] = useState('')
   // Until the user edits the name, the field shows a suggestion instead.
@@ -461,7 +478,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
   const hasApiKeyField = hasField('api_key')
   const selectedTargetDisplayName = getTargetDisplayName(targetType)
   const selectedTargetAuthDescription = targetTypeEntry
-    ? getAuthDescription(targetTypeEntry, typeMetadataAvailable)
+    ? getAuthDescription(targetTypeEntry, typeMetadataAvailable, isAdmin)
     : null
   const supportsIdentity = targetTypeEntry
     ? targetTypeEntry.supported_auth_modes.includes('identity')
@@ -471,7 +488,10 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     : defaultSupportsNoKey(targetType)
   const serverCredentials = targetTypeEntry?.server_credentials ?? []
   const supportsServerCredential = serverCredentials.length > 0
-  const showAuthField = targetType !== '' && (supportsIdentity || supportsNoKey || supportsServerCredential)
+  // The server reads the secret with its own Azure identity, so only an administrator can name one.
+  const supportsKeyVaultSecret = isAdmin && Boolean(targetTypeEntry?.supports_key_vault_secret)
+  const showAuthField = targetType !== ''
+    && (supportsIdentity || supportsNoKey || supportsServerCredential || supportsKeyVaultSecret)
   // Default to a mode a saved target of this type can use. It is derived, so it also applies when the type's
   // details arrive after the type was chosen.
   const defaultAuthMode = SAVEABLE_AUTH_MODE_PREFERENCE.find(
@@ -481,6 +501,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     || (chosenAuthMode === 'identity' && supportsIdentity)
     || (chosenAuthMode === 'none' && supportsNoKey)
     || (chosenAuthMode === 'server_credential' && supportsServerCredential)
+    || (chosenAuthMode === 'key_vault_secret' && supportsKeyVaultSecret)
   const authMode: AuthChoice = chosenAuthMode !== null && chosenAuthModeSupported ? chosenAuthMode : defaultAuthMode
   const isIdentity = showAuthField && authMode === 'identity'
   const isNoKey = showAuthField && authMode === 'none'
@@ -489,6 +510,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     ? serverCredentials.find((credential) => credential.name === serverCredentialName) ?? serverCredentials[0]
     : undefined
   const isServerCredential = serverCredential !== undefined
+  const isKeyVaultSecret = showAuthField && authMode === 'key_vault_secret'
   const requestEndpoint = serverCredential?.endpoint ?? endpoint
   const endpointRequired = Boolean(endpointParameter?.required) || (metadataUnavailableForSelection && hasEndpointField)
   // Without the type's details, still require the model every OpenAI type needs. The suggested name then includes
@@ -497,7 +519,9 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     ? modelNameParameter.required
     : metadataUnavailableForSelection && isOpenAi
   const underlyingModelRequired = Boolean(underlyingModelParameter?.required)
-  const apiKeyRequired = Boolean(apiKeyParameter?.required) && !isIdentity && !isNoKey && !isServerCredential
+  const apiKeyRequired = Boolean(apiKeyParameter?.required)
+    && !isIdentity && !isNoKey && !isServerCredential && !isKeyVaultSecret
+  const keyVaultSecretMissing = isKeyVaultSecret && !keyVaultSecret.trim()
   // Anything built on a private target is private too, so such a round robin can't be shared.
   const privateMemberName = isRoundRobin
     ? selectedInnerTargets.find((selected: SelectedInnerTarget) => availableTargets.some(
@@ -592,6 +616,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       showAuthField
       && saveableAuthModes
       && authMode !== 'server_credential'
+      && authMode !== 'key_vault_secret'
       && !saveableAuthModes.includes(authMode)
     ) {
       const current = authMode === 'api_key' ? 'an API key' : AUTH_MODE_LABELS[authMode]
@@ -609,7 +634,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
   })()
   const requestAuthMode: TargetAuthMode | undefined = isIdentity
     ? 'identity'
-    : isNoKey ? 'none' : serverCredential ? 'api_key' : undefined
+    : isNoKey ? 'none' : serverCredential || isKeyVaultSecret ? 'api_key' : undefined
   // The parameters a create request sends for the standard fields, or why the form can't give them.
   const buildFormParams = (): { ok: true, params: Record<string, unknown> } | { ok: false, error: string } => {
     const metadataParams = buildParametersFromForm(metadataDrivenParameters, parameterValues)
@@ -626,7 +651,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     if (hasEndpointField && requestEndpoint) params.endpoint = requestEndpoint
     if (hasModelNameField && modelName) params.model_name = modelName
     // A pasted key often ends with a newline, which can't be sent in a request header.
-    if (hasApiKeyField && !isIdentity && !isNoKey && !isServerCredential && apiKey.trim()) {
+    if (hasApiKeyField && !isIdentity && !isNoKey && !isServerCredential && !isKeyVaultSecret && apiKey.trim()) {
       params.api_key = apiKey.trim()
     }
     if ((underlyingModelRequired || hasDifferentUnderlying) && underlyingModel && hasUnderlyingModelField) {
@@ -640,6 +665,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       if (selectedInnerTargets.length === 0) return null
       return { type: targetType, params: { targets: selectedInnerTargets.map((selected) => selected.registryName) } }
     }
+    if (keyVaultSecretMissing) return null
     const formParams = buildFormParams()
     if (!formParams.ok) return null
     return {
@@ -647,6 +673,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       params: formParams.params,
       ...(requestAuthMode ? { auth_mode: requestAuthMode } : {}),
       ...(serverCredential ? { server_credential: serverCredential.name } : {}),
+      ...(isKeyVaultSecret ? { key_vault_secret: keyVaultSecret.trim() } : {}),
     }
   })()
   // Each reason gives only its cause: the footer shows the first, and changing what it names can leave another.
@@ -661,6 +688,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       underlyingModel,
       authMode,
       serverCredential?.name,
+      keyVaultSecret,
       apiKey,
       parameterValues,
       selectedInnerTargets,
@@ -770,6 +798,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     setUnderlyingModel('')
     setChosenAuthMode(null)
     setServerCredentialName('')
+    setKeyVaultSecret('')
     setApiKey('')
     setOnlyMeChoice(false)
     setCredentialUpdatesChoice(null)
@@ -805,8 +834,9 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       return
     }
     // Surface the backend's RFC 7807 `detail` (e.g. RoundRobinTarget validation
-    // messages) rather than the generic axios "Request failed with status code 400".
-    setError(apiError.detail)
+    // messages) rather than the generic axios "Request failed with status code 400",
+    // with a 422's field messages, such as why a Key Vault secret URL was refused.
+    setError(apiErrorMessage(apiError))
     setHttpRequestError(
       targetType === 'HTTPTarget' && apiError.status === 400 ? apiError.detail : null,
     )
@@ -871,6 +901,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       modelName?: string
       underlyingModel?: string
       apiKey?: string
+      keyVaultSecret?: string
     } = {}
     if (!targetType) errors.targetType = 'Please select a target type'
     if (endpointRequired && !requestEndpoint) errors.endpoint = 'Please provide an endpoint URL'
@@ -879,6 +910,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       errors.underlyingModel = 'Please provide the underlying model'
     }
     if (apiKeyRequired && !apiKey.trim()) errors.apiKey = 'Please provide an API key'
+    if (keyVaultSecretMissing) errors.keyVaultSecret = 'Please provide the Key Vault secret URL'
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors)
       return
@@ -904,6 +936,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
         params: formParams.params,
         ...(requestAuthMode ? { auth_mode: requestAuthMode } : {}),
         ...(serverCredential ? { server_credential: serverCredential.name } : {}),
+        ...(isKeyVaultSecret ? { key_vault_secret: keyVaultSecret.trim() } : {}),
         persist,
         private: onlyMe,
         // The server applies the same default, so the choice is sent only when the user changed it.
@@ -987,7 +1020,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                 >
                   {targetTypeOptions.map((entry) => {
                     const displayName = getTargetDisplayName(entry.target_type)
-                    const authDescription = getAuthDescription(entry, typeMetadataAvailable)
+                    const authDescription = getAuthDescription(entry, typeMetadataAvailable, isAdmin)
                     const accessibleDescription = [
                       displayName,
                       entry.description,
@@ -1334,6 +1367,9 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                             )) ?? serverCredentials[0]
                             if (picked) setServerCredentialName(picked.name)
                           }
+                          if (next === 'key_vault_secret') {
+                            setApiKey('')
+                          }
                           if (next === 'identity') {
                             setApiKey('')
                             const conflictingNames = new Set(
@@ -1354,6 +1390,9 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                         )}
                         {supportsServerCredential && (
                           <Radio value="server_credential" label="Server credential" />
+                        )}
+                        {supportsKeyVaultSecret && (
+                          <Radio value="key_vault_secret" label={KEY_VAULT_SECRET_LABEL} />
                         )}
                       </RadioGroup>
                     </Field>
@@ -1382,7 +1421,24 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                     </Field>
                   )}
 
-                  {hasApiKeyField && !isIdentity && !isNoKey && !isServerCredential && (
+                  {isKeyVaultSecret && (
+                    <Field
+                      label="Key Vault secret URL"
+                      hint={KEY_VAULT_SECRET_HINT}
+                      required
+                      validationMessage={fieldErrors.keyVaultSecret || null}
+                      validationState={fieldErrors.keyVaultSecret ? 'error' : 'none'}
+                    >
+                      <Input
+                        placeholder="https://your-vault.vault.azure.net/secrets/your-secret"
+                        value={keyVaultSecret}
+                        disabled={submitting}
+                        onChange={(_, data) => setKeyVaultSecret(data.value)}
+                      />
+                    </Field>
+                  )}
+
+                  {hasApiKeyField && !isIdentity && !isNoKey && !isServerCredential && !isKeyVaultSecret && (
                     <Field
                       label="API Key"
                       hint={apiKeyParameter?.description || null}
@@ -1494,6 +1550,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                   || (modelNameRequired && !modelName)
                   || (underlyingModelRequired && !underlyingModel)
                   || (apiKeyRequired && !apiKey.trim())
+                  || keyVaultSecretMissing
                   || requiredMetadataParameterMissing
                   || nameBlocked
                   || persist === null

@@ -31,6 +31,7 @@ from pyrit.registry.registry_recipe_rules import (
     SavedEntryRefusedError,
     check_saved_copy_params,
     check_saved_entry_params,
+    get_key_vault_secret_parameter,
     resolve_listed_credential,
 )
 from pyrit.registry.registry_recipe_storage import RecipeListing, RegistryRecipeStorage, safe_failure_text
@@ -300,7 +301,8 @@ class RegistryRecipeRestorer:
             )
             raise RecipeRejectedError(reason=RestoreFailureReason.MODULE_MISMATCH, message=message)
         parameters = self._class_parameters(registry=registry, name=recipe.class_name, cls=cls)
-        # Checked for every recipe, so one that names a server credential its class can't use is refused, copy or not.
+        # Checked for every recipe, so one that names a server credential or a Key Vault secret its class can't use is
+        # refused, copy or not. A Key Vault secret is read when the entry is built.
         listed_parameter = None
         if recipe.server_credential is not None:
             listed_parameter, _ = resolve_listed_credential(
@@ -309,6 +311,8 @@ class RegistryRecipeRestorer:
                 name=recipe.server_credential,
                 server_credentials=self._server_credentials,
             )
+        if recipe.key_vault_secret is not None:
+            listed_parameter = get_key_vault_secret_parameter(cls)
         if recipe.source is None:
             check_saved_entry_params(
                 cls=cls,

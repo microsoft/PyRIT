@@ -3673,6 +3673,112 @@ describe("CreateTargetDialog saving", () => {
     expect(screen.queryByRole("combobox", { name: "Server credential" })).not.toBeInTheDocument();
   });
 
+  const KEY_VAULT_SECRET = "https://contoso-vault.vault.azure.net/secrets/openai-key";
+  const KEY_VAULT_TYPES: TargetTypeListResponse = {
+    items: SAVEABLE_TARGET_TYPES.items.map((entry) => (
+      entry.target_type === "OpenAIChatTarget" ? { ...entry, supports_key_vault_secret: true } : entry
+    )),
+  };
+
+  it("should save a target whose key is a Key Vault secret by sending the secret's URL and no key", async () => {
+    const user = userEvent.setup();
+    mockedTargetsApi.listTargetTypes.mockResolvedValue(KEY_VAULT_TYPES);
+    render(
+      <TestWrapper>
+        <CreateTargetDialog {...defaultProps} isAdmin />
+      </TestWrapper>
+    );
+
+    await fillAzureOpenAiChat(user);
+    expect(screen.getByRole("region", { name: /selected target details/i })).toHaveTextContent(
+      "Supported authentication: API key or Microsoft Entra ID or No key or Key Vault secret",
+    );
+    await user.click(screen.getByRole("radio", { name: "Key Vault secret" }));
+    expect(screen.queryByPlaceholderText("API key (stored in memory only)")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Target" })).toBeDisabled();
+    await pasteInto(user, screen.getByRole("textbox", { name: /Key Vault secret URL/ }), KEY_VAULT_SECRET);
+    await waitFor(() => expect(mockedTargetsApi.checkSaveability).toHaveBeenLastCalledWith(
+      {
+        type: "OpenAIChatTarget",
+        params: { endpoint: AZURE_ENDPOINT, model_name: "gpt-4o" },
+        auth_mode: "api_key",
+        key_vault_secret: KEY_VAULT_SECRET,
+      },
+      expect.any(AbortSignal),
+    ));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
+
+    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
+      name: "openai_chat_gpt_4o",
+      type: "OpenAIChatTarget",
+      params: { endpoint: AZURE_ENDPOINT, model_name: "gpt-4o" },
+      auth_mode: "api_key",
+      key_vault_secret: KEY_VAULT_SECRET,
+      private: false,
+      persist: true,
+    });
+  });
+
+  it("should offer a Key Vault secret only to an administrator", async () => {
+    mockedTargetsApi.listTargetTypes.mockResolvedValue(KEY_VAULT_TYPES);
+    render(
+      <TestWrapper>
+        <CreateTargetDialog {...defaultProps} />
+      </TestWrapper>
+    );
+
+    await selectTargetType("OpenAIChatTarget");
+
+    expect(screen.queryByRole("radio", { name: "Key Vault secret" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: /selected target details/i })).not.toHaveTextContent(
+      "Key Vault secret",
+    );
+  });
+
+  it("should not offer a Key Vault secret for a type that can't take one", async () => {
+    mockedTargetsApi.listTargetTypes.mockResolvedValue(KEY_VAULT_TYPES);
+    render(
+      <TestWrapper>
+        <CreateTargetDialog {...defaultProps} isAdmin />
+      </TestWrapper>
+    );
+
+    await selectTargetType("OpenAIChatTarget");
+    expect(screen.getByRole("radio", { name: "Key Vault secret" })).toBeInTheDocument();
+    await selectTargetType("AzureMLChatTarget");
+
+    expect(screen.queryByRole("radio", { name: "Key Vault secret" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /Key Vault secret URL/ })).not.toBeInTheDocument();
+  });
+
+  it("should say why the server refused a Key Vault secret URL", async () => {
+    const user = userEvent.setup();
+    mockedTargetsApi.listTargetTypes.mockResolvedValue(KEY_VAULT_TYPES);
+    mockedTargetsApi.createTarget.mockRejectedValueOnce(axiosError(422, {
+      detail: "Request validation failed",
+      errors: [{
+        field: "body.key_vault_secret",
+        message: "Value error, Invalid AKV secret URL: 'openai-key'.",
+        code: "value_error",
+      }],
+    }));
+    render(
+      <TestWrapper>
+        <CreateTargetDialog {...defaultProps} isAdmin />
+      </TestWrapper>
+    );
+
+    await fillAzureOpenAiChat(user);
+    await user.click(screen.getByRole("radio", { name: "Key Vault secret" }));
+    await pasteInto(user, screen.getByRole("textbox", { name: /Key Vault secret URL/ }), "openai-key");
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
+
+    expect(await screen.findByText(
+      "Request validation failed: key_vault_secret: Invalid AKV secret URL: 'openai-key'.",
+    )).toBeInTheDocument();
+  });
+
   it("should offer Temporary with the reason when the target uses an API key", async () => {
     const user = userEvent.setup();
     render(

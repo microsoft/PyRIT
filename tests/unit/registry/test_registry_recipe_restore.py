@@ -46,6 +46,7 @@ _IDENTITY_TARGET = {
     },
 }
 _ROUND_ROBIN_MODULE = "pyrit.prompt_target.round_robin_target"
+_KEY_VAULT_SECRET = "https://contoso-vault.vault.azure.net/secrets/openai-key"
 _TECHNIQUE = {
     "type": "RedTeamingAttack",
     "params": {"max_turns": 5},
@@ -504,6 +505,40 @@ class TestRestoreFailures:
         assert f"'{left_out if left_out != 'auth_mode' else 'api_key'}' is empty" in failure.message
         assert "sk-server-key" not in failure.message
         assert name not in TargetRegistry.get_registry_singleton().instances.get_names()
+
+    async def test_leaves_the_key_of_a_key_vault_secret_for_the_builder_to_read(self, tmp_path: Path) -> None:
+        recipe = {**_IDENTITY_TARGET, "auth_mode": "api_key", "key_vault_secret": _KEY_VAULT_SECRET}
+        _save(tmp_path, RegistryRecipeKind.TARGETS, "vault_chat", recipe)
+        built: list[StoredRecipe] = []
+
+        async def build_async(stored: StoredRecipe) -> None:
+            built.append(stored)
+
+        report = await _restore(tmp_path, build_async=build_async)
+
+        assert report.failures == []
+        assert [(stored.ref.name, stored.recipe.key_vault_secret) for stored in built] == [
+            ("vault_chat", _KEY_VAULT_SECRET)
+        ]
+
+    async def test_refuses_a_key_vault_secret_its_class_cant_use(self, tmp_path: Path) -> None:
+        _save(
+            tmp_path,
+            RegistryRecipeKind.TARGETS,
+            "vault_text",
+            {
+                "class_module": "pyrit.prompt_target.text_target",
+                "class_name": "TextTarget",
+                "key_vault_secret": _KEY_VAULT_SECRET,
+            },
+        )
+
+        report = await _restore(tmp_path)
+
+        assert [(failure.name, failure.reason, failure.message) for failure in report.failures] == [
+            ("vault_text", RestoreFailureReason.UNSUPPORTED_CREDENTIAL, "'TextTarget' can't use a Key Vault secret.")
+        ]
+        assert "vault_text" not in TargetRegistry.get_registry_singleton().instances.get_names()
 
     @pytest.mark.parametrize(
         ("kind", "recipe"),

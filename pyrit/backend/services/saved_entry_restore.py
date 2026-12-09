@@ -35,8 +35,9 @@ async def build_saved_entry_async(
     The entry passes the same checks a create request does. Restore runs as the server and can't tell who
     wrote a saved file, so a target is built as an administrator would build it, for no caller: it sees
     only shared entries and has no owner. A target that uploads files gets this server's upload folder, as
-    it does through the API, and a target that names a server credential gets its key from this server's
-    list, as it does through the API.
+    it does through the API, a target that names a server credential gets its key from this server's
+    list, and one that names a Key Vault secret reads it with this server's Azure identity, as it does through
+    the API.
 
     Args:
         stored (StoredRecipe): The checked recipe to build.
@@ -89,6 +90,8 @@ def _create_request(
                 fields["auth_mode"] = recipe.auth_mode
             if recipe.server_credential is not None:
                 fields["server_credential"] = recipe.server_credential
+            if recipe.key_vault_secret is not None:
+                fields["key_vault_secret"] = recipe.key_vault_secret
             return CreateTargetRequest.model_validate(fields)
         if stored.ref.kind is RegistryRecipeKind.CONVERTERS:
             if recipe.source is not None:

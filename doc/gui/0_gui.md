@@ -270,6 +270,10 @@ target type in `server_credentials`, you can also choose **Server credential** a
 pick one by name: the key stays on the server, and the endpoint is set to the only
 address that key is sent to. Choosing another kind of authentication gives back the
 endpoint you typed. A saved target reads the key again each time the backend starts.
+Administrators can also choose **Key Vault secret** and enter the URL of the Azure Key
+Vault secret that holds the key: the backend reads it with its own Azure identity and
+sends it to the endpoint you enter, and the saved target keeps only the URL (see
+[Saved entry requirements](../getting_started/pyrit_conf.md#saved-entry-requirements)).
 A target that needs an API key or
 another credential value, a type that can't be saved, a round robin that uses a
 Temporary target, or a target that only you can use or that allows credential

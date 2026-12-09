@@ -143,8 +143,9 @@ async def prepare_saved_params_async(
         cls (type): The class the entry is built from.
         params (Mapping[str, Any]): The entry's constructor parameters.
         auth_mode (str | None): A target's auth mode from its create request, or None for converters and scorers.
-        listed_credential_parameter (str | None): The credential parameter a server credential the user picked
-            fills, which the recipe names instead of holding the key, or None.
+        listed_credential_parameter (str | None): The credential parameter a server credential the user picked, or
+            a Key Vault secret an administrator named, fills; the recipe names the source instead of holding the
+            key. None when neither does.
 
     Returns:
         dict[str, Any]: The parameters to build and save the entry with.
@@ -246,8 +247,9 @@ def _check_saved_class_and_params(
         cls (type): The class the entry is built from.
         params (Mapping[str, Any]): The entry's constructor parameters.
         auth_mode (str | None): A target's auth mode from its create request, or None for other entries.
-        listed_credential_parameter (str | None): The credential parameter a server credential the user picked
-            fills, which the recipe names instead of holding the key, or None.
+        listed_credential_parameter (str | None): The credential parameter a server credential the user picked, or
+            a Key Vault secret an administrator named, fills; the recipe names the source instead of holding the
+            key. None when neither does.
 
     Returns:
         Sequence[Parameter]: The class's constructor parameters, as restore reads them.

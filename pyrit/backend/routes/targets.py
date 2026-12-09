@@ -157,9 +157,10 @@ async def check_target_saveability(  # pyrit-async-suffix-exempt
     """
     Say whether a target could be saved as asked, without building or saving it.
 
-    Only the type, parameters, auth mode, and server credential are checked, by create's parameter, permission, and
-    save checks. The name and registration options aren't checked, and the target isn't built, so its constructor's
-    own checks don't run: a null reason means the save checks pass, not that creating the target succeeds.
+    Only the type, parameters, auth mode, and server credential or Key Vault secret are checked, by create's
+    parameter, permission, and save checks. The name and registration options aren't checked, the Key Vault secret
+    isn't read, and the target isn't built, so its constructor's own checks don't run: a null reason means the save
+    checks pass, not that creating the target succeeds.
 
     Returns:
         SaveabilityResponse: Why the target can't be saved, or no reason when the save checks pass.
@@ -191,8 +192,9 @@ async def check_target_saveability(  # pyrit-async-suffix-exempt
         },
         403: {
             "model": ProblemDetail,
-            "description": "Administrator access is required to run model repository code or to use the "
-            "server's stored credentials, or a private target was requested without a signed-in caller",
+            "description": "Administrator access is required to run model repository code, to use the "
+            "server's stored credentials, or to read a Key Vault secret, or a private target was requested without a "
+            "signed-in caller",
         },
         409: {
             "model": ProblemDetail,

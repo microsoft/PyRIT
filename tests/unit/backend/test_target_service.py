@@ -7,6 +7,7 @@ Tests for backend target service.
 
 import asyncio
 import json
+import logging
 import os
 from functools import partial
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from azure.core.exceptions import ClientAuthenticationError, ResourceNotFoundError
 from pydantic import ValidationError
 
 from pyrit.backend.models import CreateTargetRequest
@@ -2374,3 +2376,194 @@ class TestCheckSaveability:
         )
 
         assert answer.not_saveable_reason is None
+
+
+_KEY_VAULT_SECRET = "https://contoso-vault.vault.azure.net/secrets/openai-key"
+_KEY_VAULT_PARAMS = {"endpoint": "https://api.contoso.com/v1", "model_name": "gpt-4o"}
+_VAULT_KEY = "sk-from-the-vault"
+
+
+def _key_vault_request(*, persist: bool = False, target_type: str = "OpenAIChatTarget") -> CreateTargetRequest:
+    return CreateTargetRequest(
+        name="vault_chat",
+        type=target_type,
+        params=_KEY_VAULT_PARAMS if target_type == "OpenAIChatTarget" else {},
+        key_vault_secret=_KEY_VAULT_SECRET,
+        persist=persist,
+    )
+
+
+def _key_vault(value: str | None = _VAULT_KEY, *, error: Exception | None = None) -> Any:
+    """Stand in for Key Vault: reading the secret returns ``value``, or raises ``error``."""
+    return patch(
+        "pyrit.backend.services.target_service._fetch_akv_secret_value_async",
+        new_callable=AsyncMock,
+        return_value=value,
+        side_effect=error,
+    )
+
+
+@pytest.mark.usefixtures("sqlite_instance")
+class TestKeyVaultSecrets:
+    async def test_an_administrator_builds_a_target_whose_key_is_the_secret(self) -> None:
+        service = TargetService()
+
+        with _key_vault() as read_secret:
+            target = await service.create_target_async(request=_key_vault_request(), is_admin=True)
+
+        read_secret.assert_awaited_once_with(_KEY_VAULT_SECRET)
+        target_obj = service.get_target_object(target_registry_name="vault_chat")
+        assert target_obj._api_key == _VAULT_KEY  # type: ignore[attr-defined]
+        assert target.origin is RegistryEntryOrigin.TEMPORARY
+        assert _VAULT_KEY not in target.model_dump_json()
+
+    async def test_only_an_administrator_can_name_a_secret(self, tmp_path: Path) -> None:
+        service = TargetService()
+        saveability = TargetSaveabilityRequest(
+            type="OpenAIChatTarget", params=_KEY_VAULT_PARAMS, key_vault_secret=_KEY_VAULT_SECRET
+        )
+
+        with _key_vault() as read_secret, patch.object(service._registry, "create_instance_async") as create_instance:
+            with pytest.raises(PermissionError, match="requires administrator access"):
+                await service.create_target_async(
+                    request=_key_vault_request(persist=True), recipes_source=str(tmp_path)
+                )
+            with pytest.raises(PermissionError, match="requires administrator access"):
+                await service.check_saveability_async(request=saveability)
+            answer = await service.check_saveability_async(request=saveability, is_admin=True)
+
+        read_secret.assert_not_awaited()
+        create_instance.assert_not_called()
+        assert not (tmp_path / "targets").exists()
+        assert answer.not_saveable_reason is None
+
+    async def test_saves_the_secret_url_and_restore_reads_the_key_again(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+        with _key_vault():
+            target = await TargetService().create_target_async(
+                request=_key_vault_request(persist=True), is_admin=True, recipes_source=str(tmp_path)
+            )
+
+        assert target.origin is RegistryEntryOrigin.SAVED
+        assert _saved_document(tmp_path, "vault_chat") == {
+            "schema_version": 1,
+            "class_module": "pyrit.prompt_target.openai.openai_chat_target",
+            "class_name": "OpenAIChatTarget",
+            "auth_mode": "api_key",
+            "params": {**_KEY_VAULT_PARAMS, "headers": "{}"},
+            "key_vault_secret": _KEY_VAULT_SECRET,
+        }
+        TargetRegistry.reset_registry_singleton()
+        rotated_key = "sk-rotated-in-the-vault"
+        with _key_vault(rotated_key) as read_secret:
+            assert (await _restore(tmp_path)).failures == []
+        read_secret.assert_awaited_once_with(_KEY_VAULT_SECRET)
+        restored = TargetRegistry.get_registry_singleton().instances.get("vault_chat")
+        assert restored is not None
+        assert restored._api_key == rotated_key  # type: ignore[attr-defined]
+        assert _VAULT_KEY not in caplog.text
+        assert rotated_key not in caplog.text
+
+    async def test_a_saved_target_doesnt_restore_when_its_secret_cant_be_read(self, tmp_path: Path) -> None:
+        with _key_vault():
+            await TargetService().create_target_async(
+                request=_key_vault_request(persist=True), is_admin=True, recipes_source=str(tmp_path)
+            )
+        TargetRegistry.reset_registry_singleton()
+
+        with _key_vault(error=ResourceNotFoundError(message="(SecretNotFound) openai-key was not found")):
+            failures = (await _restore(tmp_path)).failures
+
+        assert [(failure.name, failure.reason, failure.message) for failure in failures] == [
+            (
+                "vault_chat",
+                RestoreFailureReason.BUILD_ERROR,
+                (
+                    f"ValueError: Couldn't read Key Vault secret '{_KEY_VAULT_SECRET}': (SecretNotFound) openai-key "
+                    "was not found"
+                ),
+            )
+        ]
+        assert "vault_chat" not in TargetRegistry.get_registry_singleton().instances.get_names()
+
+    @pytest.mark.parametrize(
+        ("secret", "message"),
+        [
+            (
+                {"error": ClientAuthenticationError(message="DefaultAzureCredential failed to retrieve a token")},
+                (
+                    f"Couldn't read Key Vault secret '{_KEY_VAULT_SECRET}': DefaultAzureCredential failed to "
+                    "retrieve a token"
+                ),
+            ),
+            ({"value": None}, f"Key Vault secret '{_KEY_VAULT_SECRET}' has no value."),
+            (
+                {"value": f"{_VAULT_KEY}\nnext-line"},
+                (
+                    f"Key Vault secret '{_KEY_VAULT_SECRET}' can't be sent as a key: 'api_key' contains a line "
+                    "break or another control character."
+                ),
+            ),
+        ],
+    )
+    async def test_refuses_a_secret_it_cant_read_as_a_key(
+        self, tmp_path: Path, secret: dict[str, Any], message: str
+    ) -> None:
+        with _key_vault(**secret), pytest.raises(ValueError) as refusal:
+            await TargetService().create_target_async(
+                request=_key_vault_request(persist=True), is_admin=True, recipes_source=str(tmp_path)
+            )
+
+        assert str(refusal.value) == message
+        assert TargetRegistry.get_registry_singleton().instances.get("vault_chat") is None
+        assert not (tmp_path / "targets").exists()
+
+    async def test_refuses_a_secret_for_a_type_that_cant_take_one(self) -> None:
+        service = TargetService()
+        message = r"^'TextTarget' can't use a Key Vault secret\.$"
+
+        with _key_vault() as read_secret:
+            with pytest.raises(ValueError, match=message):
+                await service.create_target_async(request=_key_vault_request(target_type="TextTarget"), is_admin=True)
+            with pytest.raises(ValueError, match=message):
+                await service.check_saveability_async(
+                    request=TargetSaveabilityRequest(type="TextTarget", params={}, key_vault_secret=_KEY_VAULT_SECRET),
+                    is_admin=True,
+                )
+
+        read_secret.assert_not_awaited()
+
+    async def test_types_say_which_types_can_take_a_secret(self) -> None:
+        response = await TargetService().list_target_types_async()
+
+        supports = {item.target_type: item.supports_key_vault_secret for item in response.items}
+        assert supports["OpenAIChatTarget"] is True
+        assert supports["TextTarget"] is False
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"params": {"api_key": "typed-key"}}, "Send either an api_key or a key_vault_secret, not both"),
+        ({"auth_mode": "identity"}, "key_vault_secret needs auth_mode 'api_key'"),
+        ({"server_credential": "contoso"}, "Send either a server_credential or a key_vault_secret, not both"),
+        ({"key_vault_secret": "https://contoso.example/secrets/openai-key"}, "Invalid AKV secret URL"),
+        (
+            {"register": False, "source": {"source_name": "startup_chat", "source_hash": "abc123", "params": {}}},
+            "key_vault_secret can't be used with source",
+        ),
+    ],
+)
+def test_a_request_with_a_key_vault_secret_names_no_other_key(fields: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        CreateTargetRequest.model_validate(
+            {
+                "name": "vault_chat",
+                "type": "OpenAIChatTarget",
+                "params": {},
+                "key_vault_secret": _KEY_VAULT_SECRET,
+                **fields,
+            }
+        )

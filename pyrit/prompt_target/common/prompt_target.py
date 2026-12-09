@@ -234,8 +234,9 @@ class PromptTarget(Identifiable):
     # Why this target type can't be saved even without a credential, or None when it can.
     not_saveable_reason: ClassVar[str | None] = None
 
-    # The parameter a server credential from the administrator's list fills with its key, and the parameter
-    # whose address must be the credential's endpoint; None when the target can't use one.
+    # The parameter a server credential from the administrator's list, or a Key Vault secret an administrator names,
+    # fills with its key, and the parameter whose address must be the server credential's endpoint; None when the
+    # target can use neither.
     listed_credential_parameters: ClassVar[tuple[str, str] | None] = None
 
     # The parameter that takes extra request headers as a JSON object, or None. With a server credential, these

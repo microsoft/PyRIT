@@ -83,7 +83,12 @@ from pyrit.registry.instance_registry import (
     RegistryNameTakenError,
     registry_entry_origin,
 )
-from pyrit.registry.registry_recipe_rules import SavedEntryRefusedError, resolve_listed_credential
+from pyrit.registry.registry_recipe_rules import (
+    SavedEntryRefusedError,
+    get_key_vault_secret_parameter,
+    resolve_listed_credential,
+)
+from pyrit.setup.environment_loading import _fetch_akv_secret_value_async
 
 logger = logging.getLogger(__name__)
 
@@ -429,7 +434,8 @@ class TargetService:
         (or why none can), all projected from the registry's ``TargetMetadata`` and the
         target class; targets that need a Python object or a path callers may not
         set for a required parameter are left out, and so are targets that upload local
-        files when the server has no upload folder. Deciding which entries to surface to a
+        files when the server has no upload folder. Each type also says whether an
+        administrator can give it a key from a Key Vault secret. Deciding which entries to surface to a
         user is a presentation concern owned by the caller (e.g. the frontend),
         not this service.
 
@@ -451,6 +457,7 @@ class TargetService:
             ):
                 continue
             saveable_auth_modes, not_saveable_reason = self._get_saveability(target_type=metadata.class_name)
+            listed_credential_parameters = self._registry.get_class(metadata.class_name).listed_credential_parameters
             items.append(
                 TargetTypeEntry(
                     target_type=metadata.class_name,
@@ -469,8 +476,9 @@ class TargetService:
                         ServerCredentialChoice(name=credential.name, endpoint=credential.endpoint)
                         for credential in server_credentials
                     ]
-                    if self._registry.get_class(metadata.class_name).listed_credential_parameters
+                    if listed_credential_parameters
                     else [],
+                    supports_key_vault_secret=listed_credential_parameters is not None,
                 )
             )
         return TargetTypeResponse(items=items)
@@ -621,6 +629,8 @@ class TargetService:
         through its ``server_credential_parameter`` (such as an ambient managed
         identity), is built only for an administrator. Any user can pick a server
         credential an administrator listed, whose key is only sent to its endpoint.
+        Only an administrator can name a Key Vault secret instead, which this server
+        reads with its own Azure identity and sends to the endpoint the request gives.
         A target is shared unless
         ``request.private`` is true, and one built on the caller's private targets
         (such as a composite) is always private. The response is built before the
@@ -632,8 +642,9 @@ class TargetService:
             request: The create target request with type, params, and auth_mode.
             upload_directory: Folder the server lets API-created targets upload files from,
                 or None when the server configures none.
-            is_admin: Whether the caller may create a target that runs model repository code or falls back
-                to this server's own credentials through ``server_credential_parameter``.
+            is_admin: Whether the caller may create a target that runs model repository code, falls back
+                to this server's own credentials through ``server_credential_parameter``, or reads its key
+                from a Key Vault secret.
             owner: The signed-in user, recorded on a saved target, or None when sign-in is off.
             recipes_source: Where saved entries are stored, or None for the default folder.
             server_credentials: The server credentials an administrator lets users pick.
@@ -649,12 +660,14 @@ class TargetService:
                 the server configures none, a private target is requested without
                 registering it, a target that isn't private would use the caller's private
                 targets, the name is taken, or the server credential isn't listed or set, the endpoint
-                isn't its endpoint, or the headers would change how its key is sent. Construction errors
+                isn't its endpoint, or the headers would change how its key is sent, or the target type
+                can't take a Key Vault secret or the secret can't be read as a key. Construction errors
                 (unknown params, incompatible inner targets, unrecognized identity endpoints) are raised by
                 the registry / target classes.
-            PermissionError: If a non-administrator enables a target's model code execution, or
+            PermissionError: If a non-administrator enables a target's model code execution,
                 creates a target that would fall back to this server's own credentials through
-                ``server_credential_parameter``, or a private target is requested without a signed-in caller.
+                ``server_credential_parameter``, or names a Key Vault secret, or a private target is
+                requested without a signed-in caller.
             NotSaveableError: If a target to save would hold or use a credential, or uses a Temporary target.
             SavedEntryConflictError: If a target to save has the name of a registered or saved target.
             SavedEntryStorageError: If a target to save can't be written to storage.
@@ -666,7 +679,7 @@ class TargetService:
         target_cls, params = await self._requested_params_async(
             request=request, source=request.source, upload_directory=upload_directory, is_admin=is_admin
         )
-        listed = self._listed_credential(
+        provided = await self._provided_key_async(
             request=request, target_cls=target_cls, params=params, server_credentials=server_credentials
         )
         if request.persist:
@@ -676,10 +689,10 @@ class TargetService:
                 cls=target_cls,
                 params=params,
                 auth_mode=request.auth_mode,
-                listed_credential_parameter=listed[0] if listed is not None else None,
+                listed_credential_parameter=provided[0] if provided is not None else None,
             )
-        # The key reaches only the target being built; a saved recipe names the credential instead.
-        build_params = {**params, listed[0]: listed[1]} if listed is not None else params
+        # The key reaches only the target being built; a saved recipe names the credential or secret instead.
+        build_params = {**params, provided[0]: provided[1]} if provided is not None else params
 
         target_registry_name = request.name
         if request.register_instance:
@@ -736,6 +749,7 @@ class TargetService:
                     auth_mode=request.auth_mode,
                     params=params,
                     server_credential=request.server_credential,
+                    key_vault_secret=request.key_vault_secret,
                     owner=owner,
                     recipes_source=recipes_source,
                     creator=creator,
@@ -765,24 +779,26 @@ class TargetService:
         """
         Say whether a target could be saved as asked, without building or saving it.
 
-        Only the type, parameters, auth mode, and server credential are checked, first as creating the target checks
-        them before it's built, then by the library's save checks. The name and registration options aren't checked,
-        and the target isn't built, so its constructor's own checks don't run: no reason means the save checks pass,
-        not that creating the target succeeds.
+        Only the type, parameters, auth mode, and server credential or Key Vault secret are checked, first as creating
+        the target checks them before it's built, then by the library's save checks. The name and registration options
+        aren't checked, the Key Vault secret isn't read, and the target isn't built, so its constructor's own checks
+        don't run: no reason means the save checks pass, not that creating the target succeeds.
 
         Args:
             request: The target to check.
             upload_directory: Folder the server lets API-created targets upload files from,
                 or None when the server configures none.
-            is_admin: Whether the caller may create a target that runs model repository code or falls back
-                to this server's own credentials through ``server_credential_parameter``.
+            is_admin: Whether the caller may create a target that runs model repository code, falls back
+                to this server's own credentials through ``server_credential_parameter``, or reads its key
+                from a Key Vault secret.
             server_credentials: The server credentials an administrator lets users pick.
 
         Returns:
             SaveabilityResponse: Why the target can't be saved, or no reason when the save checks pass.
 
         Raises:
-            ValueError: If creating the target would refuse its type, parameters, auth mode, or server credential.
+            ValueError: If creating the target would refuse its type, parameters, auth mode, server credential, or
+                Key Vault secret.
             PermissionError: If creating the target needs administrator access the caller doesn't have.
         """
         target_cls, params = await self._requested_params_async(
@@ -791,6 +807,9 @@ class TargetService:
         listed = self._listed_credential(
             request=request, target_cls=target_cls, params=params, server_credentials=server_credentials
         )
+        listed_parameter = listed[0] if listed is not None else None
+        if request.key_vault_secret is not None:
+            listed_parameter = self._key_vault_secret_parameter(target_cls)
         try:
             await prepare_saved_params_async(
                 registry=self._registry,
@@ -798,11 +817,36 @@ class TargetService:
                 cls=target_cls,
                 params=params,
                 auth_mode=request.auth_mode,
-                listed_credential_parameter=listed[0] if listed is not None else None,
+                listed_credential_parameter=listed_parameter,
             )
         except NotSaveableError as error:
             return SaveabilityResponse(not_saveable_reason=error.cause)
         return SaveabilityResponse()
+
+    async def _provided_key_async(
+        self,
+        *,
+        request: TargetParametersRequest,
+        target_cls: type[PromptTarget],
+        params: dict[str, Any],
+        server_credentials: Sequence[ServerCredential],
+    ) -> tuple[str, str] | None:
+        """
+        Find the key a request's server credential or Key Vault secret gives, and the parameter that takes it.
+
+        Returns:
+            tuple[str, str] | None: The parameter and the key, or None when the request names neither.
+
+        Raises:
+            ValueError: If the server credential can't be used, or the Key Vault secret can't be used or read.
+        """
+        if request.key_vault_secret is None:
+            return self._listed_credential(
+                request=request, target_cls=target_cls, params=params, server_credentials=server_credentials
+            )
+        parameter = self._key_vault_secret_parameter(target_cls)
+        key = await self._read_key_vault_secret_async(secret_url=request.key_vault_secret, parameter=parameter)
+        return parameter, key
 
     @staticmethod
     def _listed_credential(
@@ -832,6 +876,47 @@ class TargetService:
             )
         except SavedEntryRefusedError as error:
             raise ValueError(str(error)) from error
+
+    @staticmethod
+    def _key_vault_secret_parameter(target_cls: type[PromptTarget]) -> str:
+        """
+        Find the parameter a Key Vault secret fills with a target's key.
+
+        Returns:
+            str: The parameter.
+
+        Raises:
+            ValueError: If the target type can't take its key from a Key Vault secret.
+        """
+        try:
+            return get_key_vault_secret_parameter(target_cls)
+        except SavedEntryRefusedError as error:
+            raise ValueError(str(error)) from error
+
+    @staticmethod
+    async def _read_key_vault_secret_async(*, secret_url: str, parameter: str) -> str:
+        """
+        Read a target's key from a Key Vault secret with this server's Azure identity.
+
+        Like a typed key, surrounding whitespace is removed and a value that can't be sent in a request is refused.
+
+        Returns:
+            str: The key.
+
+        Raises:
+            ValueError: If the secret can't be read, has no value, or can't be sent as a key. The message names the
+                secret, never its value.
+        """
+        try:
+            key = await _fetch_akv_secret_value_async(secret_url)
+        except Exception as error:
+            raise ValueError(f"Couldn't read Key Vault secret '{secret_url}': {error}") from error
+        if not key:
+            raise ValueError(f"Key Vault secret '{secret_url}' has no value.")
+        try:
+            return clean_credential_value(key, name=parameter)
+        except ValueError as error:
+            raise ValueError(f"Key Vault secret '{secret_url}' can't be sent as a key: {error}") from error
 
     async def _requested_params_async(
         self,
@@ -932,6 +1017,7 @@ class TargetService:
         self._enforce_server_credential_permission(
             target_type=request.type, params=permission_params, is_admin=is_admin
         )
+        self._enforce_key_vault_secret_permission(request=request, is_admin=is_admin)
         return target_cls, params
 
     async def update_credentials_async(
@@ -1036,6 +1122,7 @@ class TargetService:
         auth_mode: AuthMode,
         params: dict[str, Any],
         server_credential: str | None,
+        key_vault_secret: str | None,
         owner: SavedEntryOwner | None,
         recipes_source: str | None,
         creator: Mapping[str, Any],
@@ -1067,6 +1154,7 @@ class TargetService:
                 auth_mode=auth_mode,
                 params={key: value for key, value in params.items() if key not in auth_parameters},
                 server_credential=server_credential,
+                key_vault_secret=key_vault_secret,
                 owner=owner,
             ),
             register=lambda metadata: self._registry.instances.register(
@@ -1149,6 +1237,28 @@ class TargetService:
                 f"Creating '{target_type}' without '{parameter_name}' authenticates with this server's stored "
                 f"credentials and requires administrator access. Create it with 'api_key' authentication and your "
                 f"own '{parameter_name}', or ask an administrator."
+            )
+
+    @staticmethod
+    def _enforce_key_vault_secret_permission(*, request: TargetParametersRequest, is_admin: bool) -> None:
+        """
+        Require administrator access to give a target its key from a Key Vault secret.
+
+        This server reads the secret with its own Azure identity, while the caller chooses both the secret and the
+        endpoint its value is sent to, so a non-administrator could otherwise send any secret that identity can read
+        to an address of their choice.
+
+        Args:
+            request (TargetParametersRequest): The request, which may name a Key Vault secret.
+            is_admin (bool): Whether the caller may read secrets with this server's Azure identity.
+
+        Raises:
+            PermissionError: If the request names a Key Vault secret and the caller is not an administrator.
+        """
+        if request.key_vault_secret is not None and not is_admin:
+            raise PermissionError(
+                "Reading a target's key from a Key Vault secret uses this server's Azure identity and requires "
+                "administrator access."
             )
 
 

@@ -36,6 +36,7 @@ from pyrit.registry import (
     save_then_register_async,
 )
 from pyrit.registry.instance_registry import RegistryNameTakenError, registration_origin, registry_entry_origin
+from pyrit.registry.registry_recipe_rules import get_key_vault_secret_parameter
 from pyrit.registry.registry_recipe_save import _refuse_temporary_references
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
 from pyrit.score import SubStringScorer
@@ -122,6 +123,38 @@ async def test_save_then_register_async_saves_a_target_built_from_prepared_param
     assert entry is not None
     assert entry.instance is target
     assert registry_entry_origin(entry.metadata) is RegistryEntryOrigin.SAVED
+
+
+async def test_save_then_register_async_saves_a_key_vault_secret_by_its_url_without_the_key(tmp_path: Path) -> None:
+    secret_url = "https://contoso-vault.vault.azure.net/secrets/openai-key"
+    params = await prepare_saved_params_async(
+        registry=TargetRegistry.get_registry_singleton(),
+        type_name="OpenAIChatTarget",
+        cls=OpenAIChatTarget,
+        params={"endpoint": _AZURE_ENDPOINT, "model_name": "gpt-4o"},
+        auth_mode="api_key",
+        listed_credential_parameter=get_key_vault_secret_parameter(OpenAIChatTarget),
+    )
+    recipe = ComponentRecipe(
+        class_module=OpenAIChatTarget.__module__,
+        class_name="OpenAIChatTarget",
+        auth_mode="api_key",
+        params=params,
+        key_vault_secret=secret_url,
+    )
+
+    await save_then_register_async(
+        kind=RegistryRecipeKind.TARGETS, name="vault_chat", recipe=recipe, register=MagicMock(), source=str(tmp_path)
+    )
+
+    assert json.loads((tmp_path / "targets" / "vault_chat.json").read_text()) == {
+        "schema_version": 1,
+        "class_module": "pyrit.prompt_target.openai.openai_chat_target",
+        "class_name": "OpenAIChatTarget",
+        "auth_mode": "api_key",
+        "params": {"endpoint": _AZURE_ENDPOINT, "model_name": "gpt-4o", "headers": "{}"},
+        "key_vault_secret": secret_url,
+    }
 
 
 @pytest.mark.parametrize(

@@ -62,16 +62,18 @@ its database collation.
 - `GET /api/targets/{id}` - Get target details
 - `GET /api/targets/types` - List the target types that can be created, with their parameters and auth
   modes, the auth modes a saved target of each type can use (`saveable_auth_modes`), why a type can't be saved
-  at all (`not_saveable_reason`), and the server credentials a target of each type can use
-  (`server_credentials`: each one's name and endpoint)
+  at all (`not_saveable_reason`), the server credentials a target of each type can use
+  (`server_credentials`: each one's name and endpoint), and whether an administrator can give it a key from a
+  Key Vault secret (`supports_key_vault_secret`)
 - `POST /api/targets` - Create (and optionally register) a target
 - `POST /api/targets/saveability` - Say whether a target could be saved, without building or saving it. Send the
-  create request's `type`, `params`, `auth_mode`, and `server_credential`; the answer is
+  create request's `type`, `params`, `auth_mode`, and `server_credential` or `key_vault_secret`; the answer is
   `{"not_saveable_reason": ...}`, which gives only the cause, or null when the save checks pass. It runs create's
   parameter, permission, and save checks on those fields only, and a request the parameter or permission checks
   refuse gets the same 400 or 403 as create. It doesn't check the name or the registration options (`register`,
-  `private`, and `allow_credential_updates`), and the target's own constructor checks don't run, so null doesn't
-  mean the create succeeds: a round robin with one member gets null here and a 400 from create
+  `private`, and `allow_credential_updates`), doesn't read a Key Vault secret, and the target's own constructor
+  checks don't run, so null doesn't mean the create succeeds: a round robin with one member gets null here and a
+  400 from create
 - `PUT /api/targets/{id}/credentials` - Update the API key or request headers of a target that allows it
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
@@ -110,15 +112,20 @@ and restored at every start, and the signed-in user is recorded as the one who s
 key: it signs in with Microsoft Entra ID (`"auth_mode": "identity"`, through this server's Azure identity), needs no
 key, or names a key an administrator listed in `server_credentials` (`"server_credential": "<name>"` with
 `"auth_mode": "api_key"`). That key is read from this server's environment, only sent to the credential's endpoint,
-and never saved. An OpenAI target's empty `headers` is set to `"{}"` first, so a saved one doesn't send this server's
-`OPENAI_ADDITIONAL_REQUEST_HEADERS`. The save itself is the registry library's `prepare_saved_params_async` and
-`save_then_register_async`, so Python code saves a target the same way; the API adds the signed-in user, the
-configured source, and the responses below.
+and never saved. An administrator can instead name an Azure Key Vault secret that holds the key
+(`"key_vault_secret": "https://<vault>.vault.azure.net/secrets/<name>[/<version>]"` with `"auth_mode": "api_key"`).
+This server reads it with its own Azure identity and sends it to the endpoint the request gives, so other callers get
+**403**; a saved target reads it again when it's restored
+([saved entry requirements](../../doc/getting_started/pyrit_conf.md#saved-entry-requirements)). An OpenAI target's
+empty `headers` is set to `"{}"` first, so a saved one doesn't send this server's `OPENAI_ADDITIONAL_REQUEST_HEADERS`.
+The save itself is the registry library's `prepare_saved_params_async` and `save_then_register_async`, so Python code
+saves a target the same way; the API adds the signed-in user, the configured source, and the responses below.
 
 | A request with `persist` that... | Gets |
 |---|---|
 | names the target with anything but up to 64 lowercase letters, digits, and underscores, starting with a letter | **422** |
 | is private, or allows credential updates | **422** |
+| names a Key Vault secret by anything but its full `https://<vault>.vault.azure.net/secrets/<name>` URL | **422** |
 | would save a key, or use one of this server's keys or address settings | **400** not-saveable |
 | gives an address that can carry a credential | **400** not-saveable |
 | saves a target type that can't be saved, or one that a scan's launch scripts added or put in place of another | **400** not-saveable |
@@ -126,6 +133,8 @@ configured source, and the responses below.
 | uses a Temporary target | **400** not-saveable |
 | gives an address that isn't a full http(s) or ws(s) address, where this server's address setting would apply | **400** |
 | names a server credential that isn't listed or set, an endpoint that isn't the credential's, or headers that control how a request is sent, such as `Host` | **400** |
+| names a Key Vault secret this server can't read, or one for a target type that can't take its key that way | **400** |
+| names a Key Vault secret without administrator access | **403** |
 | takes a name that a target or a saved file already has | **409** |
 | can't be written to storage | **503** |
 
@@ -143,12 +152,12 @@ launch scripts). A saved target can only use targets that come back after a rest
 their own sign-in.
 
 A saved target records the create request without its name: the target type, `auth_mode`, the parameters as the
-API accepted them, and the name of the server credential it uses, if any (never the key). Restore sends it through
-the same create, so it passes the same checks and follows the class's constructor. A class that moves within PyRIT
-still restores. Renaming or removing a class or a constructor parameter changes the saved format: such a change
-raises `schema_version` and adds a migration for older files, with a test that restores one. A file that still
-doesn't match fails to restore with the reason, and the backend stays not ready until the file is fixed or deleted,
-so nothing runs without the saved target.
+API accepted them, and the name of the server credential or the URL of the Key Vault secret it uses, if any (never the
+key). Restore sends it through the same create, so it passes the same checks and follows the class's constructor. A
+class that moves within PyRIT still restores. Renaming or removing a class or a constructor parameter changes the
+saved format: such a change raises `schema_version` and adds a migration for older files, with a test that restores
+one. A file that still doesn't match fails to restore with the reason, and the backend stays not ready until the file
+is fixed or deleted, so nothing runs without the saved target.
 
 #### Private targets
 

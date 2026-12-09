@@ -1170,6 +1170,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                       defaultAdversarialTarget={targetDefaults.adversarialTarget}
                       onSetDefaultAdversarialTarget={(target: TargetInstance | null) => setDefaultTarget('adversarial', target)}
                       onTargetsLoaded={registry.synchronizeTargets}
+                      isAdmin={canManageConfiguration}
                     />
                   }
                 />

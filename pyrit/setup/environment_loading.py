@@ -267,6 +267,31 @@ def _create_akv_secret_client(*, vault_url: str, credential: "AsyncTokenCredenti
     return SecretClient(vault_url=vault_url, credential=credential, retry_policy=retry_policy)
 
 
+async def _fetch_akv_secret_value_async(secret_url: str) -> str | None:
+    """
+    Read one Key Vault secret's value with ``DefaultAzureCredential``.
+
+    The URL is checked before a credential or client is created.
+
+    Args:
+        secret_url (str): AKV secret URL in the format
+            ``https://{vault}.vault.azure.net/secrets/{name}[/{version}]``.
+
+    Returns:
+        str | None: The secret's value, or None when the secret has none.
+
+    Raises:
+        ValueError: If the URL does not match the expected format.
+    """
+    from azure.identity.aio import DefaultAzureCredential
+
+    vault_url, secret_name, secret_version = _parse_akv_secret_url(secret_url)
+    async with DefaultAzureCredential() as credential:
+        async with _create_akv_secret_client(vault_url=vault_url, credential=credential) as client:
+            secret = await client.get_secret(secret_name, version=secret_version)
+    return secret.value
+
+
 def _key_vault_initialization_error(*, message: str, error: Exception) -> KeyVaultInitializationException:
     """
     Create a contextual Key Vault exception without losing the original cause.
@@ -360,23 +385,19 @@ async def _fetch_akv_document_async(
             document cannot be fetched and validated.
         ValueError: Compatibility base of ``KeyVaultInitializationException``.
     """
-    from azure.identity.aio import DefaultAzureCredential
-
     try:
         _print_msg(message=f"Loading environment from AKV secret: {secret_url}", quiet=silent, log=True)
-        vault_url, secret_name, secret_version = _parse_akv_secret_url(secret_url)
-        async with DefaultAzureCredential() as credential:
-            async with _create_akv_secret_client(vault_url=vault_url, credential=credential) as client:
-                secret = await client.get_secret(secret_name, version=secret_version)
+        vault_url, _, _ = _parse_akv_secret_url(secret_url)
+        document = await _fetch_akv_secret_value_async(secret_url)
 
-                if not secret.value:
-                    raise ValueError(f"AKV environment secret has no value: {secret_url}")
+        if not document:
+            raise ValueError(f"AKV environment secret has no value: {secret_url}")
 
-                validated_document = _validate_dotenv_document(secret.value, strict=strict, silent=silent)
-                parsed_environment = dotenv.dotenv_values(stream=StringIO(validated_document), interpolate=False)
-                if not parsed_environment:
-                    raise ValueError(f"AKV environment secret contains no environment entries: {secret_url}")
-                return validated_document, vault_url
+        validated_document = _validate_dotenv_document(document, strict=strict, silent=silent)
+        parsed_environment = dotenv.dotenv_values(stream=StringIO(validated_document), interpolate=False)
+        if not parsed_environment:
+            raise ValueError(f"AKV environment secret contains no environment entries: {secret_url}")
+        return validated_document, vault_url
     except KeyVaultInitializationException:
         raise
     except Exception as error:

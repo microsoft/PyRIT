@@ -59,15 +59,16 @@ def check_saved_entry_params(
     and can't leave the entry to use one from this server: an empty key the class would read from the
     server's settings or identity, extra headers the server adds, a destination the server's settings
     choose, or a credential inside a URL. A saved target authenticates with Microsoft Entra ID
-    (``auth_mode`` ``"identity"``), needs no key, or names a server credential from the administrator's list.
+    (``auth_mode`` ``"identity"``), needs no key, or names a server credential from the administrator's list
+    or a Key Vault secret an administrator chose.
 
     Args:
         cls (type): The class the recipe builds.
         parameters (Sequence[Parameter]): The class's constructor parameters.
         params (Mapping[str, Any]): The recipe's parameter values.
         auth_mode (str | None): The target recipe's auth mode. None means the API's default, ``"api_key"``.
-        listed_credential_parameter (str | None): The parameter a listed server credential fills at every
-            start, which isn't left to this server's own settings. Defaults to None.
+        listed_credential_parameter (str | None): The parameter a listed server credential or a Key Vault secret
+            fills at every start, which isn't left to this server's own settings. Defaults to None.
 
     Raises:
         SavedEntryRefusedError: If the class can't be saved, or the values hold or would use a credential.
@@ -145,6 +146,31 @@ def resolve_listed_credential(
             message=f"Server credential '{name}' isn't set on this server.",
         )
     return key_parameter, key
+
+
+def get_key_vault_secret_parameter(cls: type) -> str:
+    """
+    Return the parameter an administrator's Key Vault secret fills with its key.
+
+    Only a class that can use a server credential can take its key from a Key Vault secret, through the same
+    parameter. The administrator chooses the address, so it isn't tied to one.
+
+    Args:
+        cls (type): The class the entry is built from.
+
+    Returns:
+        str: The parameter that takes the key.
+
+    Raises:
+        SavedEntryRefusedError: If the class can't take its key from a Key Vault secret.
+    """
+    declared = cast("tuple[str, str] | None", getattr(cls, "listed_credential_parameters", None))
+    if declared is None:
+        raise SavedEntryRefusedError(
+            reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL,
+            message=f"'{cls.__name__}' can't use a Key Vault secret.",
+        )
+    return declared[0]
 
 
 def _is_address(address: object, *, endpoint: str) -> bool:

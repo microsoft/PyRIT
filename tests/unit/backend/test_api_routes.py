@@ -1691,6 +1691,58 @@ class TestTargetRoutes:
         assert service.check_saveability_async.call_args.kwargs["server_credentials"] == credentials
         assert service.check_saveability_async.call_args.kwargs["request"].server_credential == "contoso"
 
+    @pytest.mark.usefixtures("patch_central_database")
+    def test_only_an_administrator_can_name_a_key_vault_secret(self, client: TestClient) -> None:
+        params = {"endpoint": "https://api.contoso.com/v1", "model_name": "gpt-4o"}
+        secret = "https://contoso-vault.vault.azure.net/secrets/openai-key"
+        with (
+            patch("pyrit.backend.routes.targets.has_admin_access", return_value=False),
+            patch(
+                "pyrit.backend.services.target_service._fetch_akv_secret_value_async",
+                new_callable=AsyncMock,
+                return_value="sk-from-the-vault",
+            ) as read_secret,
+        ):
+            created = client.post(
+                "/api/targets",
+                json={"name": "vault_chat", "type": "OpenAIChatTarget", "params": params, "key_vault_secret": secret},
+            )
+            checked = client.post(
+                "/api/targets/saveability",
+                json={"type": "OpenAIChatTarget", "params": params, "key_vault_secret": secret},
+            )
+
+        assert (created.status_code, checked.status_code) == (status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN)
+        assert "requires administrator access" in created.json()["detail"]
+        read_secret.assert_not_awaited()
+
+    @pytest.mark.usefixtures("patch_central_database")
+    def test_an_administrator_builds_a_target_from_a_key_vault_secret_without_returning_the_key(
+        self, client: TestClient
+    ) -> None:
+        secret = "https://contoso-vault.vault.azure.net/secrets/openai-key"
+        with (
+            patch("pyrit.backend.routes.targets.has_admin_access", return_value=True),
+            patch(
+                "pyrit.backend.services.target_service._fetch_akv_secret_value_async",
+                new_callable=AsyncMock,
+                return_value="sk-from-the-vault",
+            ) as read_secret,
+        ):
+            response = client.post(
+                "/api/targets",
+                json={
+                    "type": "OpenAIChatTarget",
+                    "params": {"endpoint": "https://api.contoso.com/v1", "model_name": "gpt-4o"},
+                    "key_vault_secret": secret,
+                    "register": False,
+                },
+            )
+
+        assert response.status_code == status.HTTP_201_CREATED
+        assert "sk-from-the-vault" not in response.text
+        read_secret.assert_awaited_once_with(secret)
+
     def test_create_target_passes_admin_flag_from_request(self, client: TestClient) -> None:
         """The route resolves administrator access and forwards it to the service."""
         with (
