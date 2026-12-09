@@ -16,9 +16,9 @@ from pyrit.models import (
     Message,
     MessagePiece,
     Operation,
+    ResolvedFindingEvidence,
 )
 from pyrit.output import (
-    FindingEvidenceLinkTarget,
     FindingSelection,
     FindingSelectionNotFoundError,
     FindingSelectionTooLargeError,
@@ -195,22 +195,16 @@ async def test_finding_report_links_only_available_evidence_with_a_conversation(
     await _link_async(memory=sqlite_instance, finding=finding, attack_result_id=messageless.attack_result_id)
     await _link_async(memory=sqlite_instance, finding=finding, attack_result_id=gone)
     selected = await _select_async(operation_id=operation.id, finding_ids=[finding.id])
-    targets: list[FindingEvidenceLinkTarget] = []
+    targets: list[tuple[ResolvedFindingEvidence, str]] = []
 
-    def link_for(target: FindingEvidenceLinkTarget) -> str:
-        targets.append(target)
+    def link_for(resolved: ResolvedFindingEvidence, conversation_id: str) -> str:
+        targets.append((resolved, conversation_id))
         return f"link-{len(targets)}"
 
     (entry,) = build_finding_report(selection=selected, fields=get_active_finding_fields(), link_for=link_for).findings
 
-    assert targets == [
-        FindingEvidenceLinkTarget(
-            evidence_id=linked.id,
-            attack_result_id=UUID(available.attack_result_id),
-            conversation_id="main",
-            scenario_result_id=scenario_result_id,
-        )
-    ]
+    ((resolved, conversation_id),) = targets
+    assert (resolved.evidence, resolved.scenario_result_id, conversation_id) == (linked, scenario_result_id, "main")
     assert set(entry.evidence) == {
         FindingReportEvidence(
             title="main",
@@ -269,7 +263,7 @@ async def test_finding_report_keeps_available_evidence_available_with_or_without
     report = build_finding_report(
         selection=selected,
         fields=get_active_finding_fields(),
-        link_for=(lambda target: f"https://pyrit.example.test/{target.evidence_id}") if linked else None,
+        link_for=(lambda resolved, _: f"https://pyrit.example.test/{resolved.evidence.id}") if linked else None,
     )
     rendered = await MarkdownFindingReportPrinter().render_async(report)
 

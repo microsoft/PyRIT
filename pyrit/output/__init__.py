@@ -23,7 +23,7 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
     from pyrit.output.base import PrinterBase
-    from pyrit.output.finding_report.report import FindingEvidenceLinkTarget, FindingSelection, build_finding_report
+    from pyrit.output.finding_report.report import FindingSelection, build_finding_report
     from pyrit.output.finding_report.selection import (
         FindingSelectionNotFoundError,
         FindingSelectionTooLargeError,
@@ -48,7 +48,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "build_finding_report": "pyrit.output.finding_report.report",
     "build_finding_selection_async": "pyrit.output.finding_report.selection",
     "FileSink": "pyrit.output.sink",
-    "FindingEvidenceLinkTarget": "pyrit.output.finding_report.report",
     "FindingSelection": "pyrit.output.finding_report.report",
     "FindingSelectionNotFoundError": "pyrit.output.finding_report.selection",
     "FindingSelectionTooLargeError": "pyrit.output.finding_report.selection",

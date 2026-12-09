@@ -122,8 +122,7 @@ class FindingReportEntry:
     A finding's title, severity, other populated fields in report order, evidence, paths, and sub-findings.
 
     ``number`` places the finding in the report, for example ``1.2`` for the second sub-finding of the first
-    finding, so path steps can refer to sub-findings. ``finding_id`` is the saved finding's ID, which
-    ``build_finding_report`` sets so other output can join an entry to its finding. No report format shows it.
+    finding, so path steps can refer to sub-findings.
     """
 
     title: str
@@ -134,7 +133,6 @@ class FindingReportEntry:
     demonstrated: bool = True
     paths: tuple[FindingReportPath, ...] = ()
     children: tuple["FindingReportEntry", ...] = ()
-    finding_id: UUID | None = None
 
     @property
     def heading(self) -> str:
@@ -174,16 +172,6 @@ class FindingSelection:
     findings: tuple[Finding, ...]
     evidence: Mapping[UUID, tuple[ResolvedFindingEvidence, ...]]
     part_of: Mapping[UUID, str]
-
-
-@dataclass(frozen=True)
-class FindingEvidenceLinkTarget:
-    """What a link to available evidence can point at: the evidence, its attack, and the conversation to open."""
-
-    evidence_id: UUID
-    attack_result_id: UUID
-    conversation_id: str
-    scenario_result_id: UUID | None
 
 
 def finding_report_entry(
@@ -227,7 +215,7 @@ def build_finding_report(
     *,
     selection: FindingSelection,
     fields: FindingFields,
-    link_for: Callable[[FindingEvidenceLinkTarget], str] | None = None,
+    link_for: Callable[[ResolvedFindingEvidence, str], str] | None = None,
 ) -> FindingReport:
     """
     Build a numbered report, preserving root order and sorting children oldest first.
@@ -238,8 +226,9 @@ def build_finding_report(
         selection (FindingSelection): Complete selected subtrees, without repeated findings, and their evidence. A
             finding without an evidence entry has no evidence.
         fields (FindingFields): The finding fields that label each finding's values.
-        link_for (Callable[[FindingEvidenceLinkTarget], str] | None): Builds the link for evidence whose
-            conversation can be opened, such as a PyRIT dashboard route. Defaults to None, for a report without links.
+        link_for (Callable[[ResolvedFindingEvidence, str], str] | None): Returns a link that opens the evidence in a
+            PyRIT dashboard, given the resolved evidence and the ID of the conversation to open. It is called only for
+            evidence whose conversation can be opened. Defaults to None, for a report without links.
 
     Returns:
         FindingReport: The report, ready for a formatter without further data access.
@@ -279,7 +268,7 @@ def _project_evidence(
     *,
     resolved: ResolvedFindingEvidence,
     operation_id: UUID,
-    link_for: Callable[[FindingEvidenceLinkTarget], str] | None,
+    link_for: Callable[[ResolvedFindingEvidence, str], str] | None,
 ) -> FindingReportEvidence:
     if resolved.outcome is None:
         # The attack result is gone, so its saved ID stands in for its objective.
@@ -301,14 +290,7 @@ def _project_evidence(
         )
     link_url = None
     if link_for is not None and resolved.available and resolved.conversation_id is not None:
-        link_url = link_for(
-            FindingEvidenceLinkTarget(
-                evidence_id=resolved.evidence.id,
-                attack_result_id=resolved.evidence.attack_result_id,
-                conversation_id=resolved.conversation_id,
-                scenario_result_id=resolved.scenario_result_id,
-            )
-        )
+        link_url = link_for(resolved, resolved.conversation_id)
     return FindingReportEvidence(
         title=objective,
         summary=summary,
@@ -361,7 +343,6 @@ def _project_entries(
                 for index, path in enumerate(finding.paths, start=1)
             ),
             children=tuple(entries[child] for child in tree.get_children(finding_id)),
-            finding_id=finding_id,
         )
     return tuple(entries[root] for root in tree.roots)
 

@@ -17,7 +17,7 @@ from pyrit.models import (
     ResolvedFindingEvidence,
     Score,
 )
-from pyrit.output import FindingEvidenceLinkTarget, FindingSelection, build_finding_report
+from pyrit.output import FindingSelection, build_finding_report
 from pyrit.output.finding_report.report import (
     EVIDENCE_NOTE,
     UNLINKED_EVIDENCE_NOTE,
@@ -120,16 +120,6 @@ def _scored_evidence(*, finding: Finding, score: Score | None) -> ResolvedFindin
     )
 
 
-def test_build_finding_report_sets_each_entrys_finding_id() -> None:
-    root = Finding(operation_id=OPERATION_ID, title="Root", severity="sev1")
-    child = Finding(operation_id=OPERATION_ID, title="Child", severity="sev2", parent_finding_id=root.id)
-
-    (entry,) = build_finding_report(selection=_selection(root, child), fields=FIELDS).findings
-
-    assert (entry.finding_id, entry.number) == (root.id, "1")
-    assert [(sub.finding_id, sub.number) for sub in entry.children] == [(child.id, "1.1")]
-
-
 @pytest.mark.parametrize(
     ("link_url", "available", "unavailable"),
     [
@@ -161,10 +151,13 @@ def test_build_finding_report_treats_missing_evidence_as_none() -> None:
 
 @pytest.mark.parametrize(
     ("link_for", "expected"),
-    [(None, UNLINKED_EVIDENCE_NOTE), (lambda target: f"https://example.test/{target.evidence_id}", EVIDENCE_NOTE)],
+    [
+        (None, UNLINKED_EVIDENCE_NOTE),
+        (lambda resolved, conversation_id: f"https://example.test/{conversation_id}", EVIDENCE_NOTE),
+    ],
 )
 def test_build_finding_report_mentions_dashboard_links_only_with_a_link_builder(
-    link_for: Callable[[FindingEvidenceLinkTarget], str] | None, expected: str
+    link_for: Callable[[ResolvedFindingEvidence, str], str] | None, expected: str
 ) -> None:
     finding = Finding(operation_id=OPERATION_ID, title="Hand-built", severity="sev1")
 

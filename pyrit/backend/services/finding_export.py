@@ -27,7 +27,8 @@ from pyrit.backend.models.operations import (
     FindingExportFormat,
     FindingExportRequest,
 )
-from pyrit.output import FindingEvidenceLinkTarget, build_finding_report, build_finding_selection_async
+from pyrit.models import ResolvedFindingEvidence
+from pyrit.output import build_finding_report, build_finding_selection_async
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
@@ -117,7 +118,9 @@ async def _build_report_async(*, operation_id: UUID, request: FindingExportReque
     )
 
 
-def _conversation_link(target: FindingEvidenceLinkTarget, *, dashboard_origin: AnyHttpUrl) -> str:
+def _conversation_link(  # pyrit-keyword-only-exempt build_finding_report link_for (resolved, conversation_id)
+    resolved: ResolvedFindingEvidence, conversation_id: str, *, dashboard_origin: AnyHttpUrl
+) -> str:
     """
     Build the dashboard route that opens evidence's conversation and returns to the evidence.
 
@@ -126,11 +129,11 @@ def _conversation_link(target: FindingEvidenceLinkTarget, *, dashboard_origin: A
             ``frontend/src/utils/attackConversationRoute.cases.json``.
     """
     path = (
-        f"/attack/chat/{_encode_segment(str(target.attack_result_id))}"
-        f"/conversations/{_encode_segment(target.conversation_id)}"
+        f"/attack/chat/{_encode_segment(str(resolved.evidence.attack_result_id))}"
+        f"/conversations/{_encode_segment(conversation_id)}"
     )
-    query = {"scenarioResultId": str(target.scenario_result_id)} if target.scenario_result_id else {}
-    query["findingEvidenceId"] = str(target.evidence_id)
+    query = {"scenarioResultId": str(resolved.scenario_result_id)} if resolved.scenario_result_id else {}
+    query["findingEvidenceId"] = str(resolved.evidence.id)
     return f"{str(dashboard_origin).rstrip('/')}{path}?{urlencode(query)}"
 
 
