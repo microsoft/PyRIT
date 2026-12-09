@@ -177,6 +177,7 @@ from pyrit.models import (
     PromptGenerationRecord,
     PromptGenerationStatus,
     RequestTraceContext,
+    ResolvedFindingEvidence,
     RetryEvent,
     ScenarioAttackResultDelta,
     ScenarioIdentifier,
@@ -468,6 +469,7 @@ class ScenarioHistoryRunRecord:
     plan_seed_id_map: str | list[dict[str, str]] | None
     started_at: datetime | None = None
     operation_id: uuid.UUID | None = None
+    objective_scorer_identifier: dict[str, Any] | None = None
     dataset_preparation: str | dict[str, Any] | None = None
     dataset_preparation_present: bool = False
 
@@ -825,6 +827,9 @@ class MemoryInterface(abc.ABC):
     # Conservative default based on SQLite's limit of 999. Subclasses can override
     # for backends with higher limits (e.g., Azure SQL supports 2100).
     _MAX_BIND_VARS: int = 500
+
+    # Evidence resolved per batch: each batch's ID lists stay within SQL Server's 2100-parameter limit.
+    _RESOLVED_EVIDENCE_BATCH_SIZE: int = 500
 
     # Label keys are interpolated into backend-specific JSON path expressions
     # (e.g. ``$.key``) in the per-backend label-filter helpers. We restrict keys
@@ -1536,7 +1541,7 @@ class MemoryInterface(abc.ABC):
             raise
 
     async def update_finding_async(
-        self, *, operation_id: uuid.UUID, finding_id: uuid.UUID, request: FindingCreate
+        self, *, operation_id: uuid.UUID, finding_id: uuid.UUID, request: FindingCreate, expected_version: int
     ) -> Finding:
         """
         Replace a finding's editable fields, including its parent, without changing identity, creation time, or paths.
@@ -1548,6 +1553,7 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             LookupError: If the finding does not belong to the operation.
+            StaleDataError: If the finding has changed since the caller read it.
             FindingHierarchyError: If the finding would move while it is a step of its parent's paths, or under a
                 parent that is outside the operation, the finding itself, or one of its sub-findings.
         """
@@ -1557,9 +1563,14 @@ class MemoryInterface(abc.ABC):
             entry = await self._get_finding_entry_async(
                 session=session, operation_id=operation_id, finding_id=finding_id
             )
+            if entry.version != expected_version:
+                raise StaleDataError(
+                    f"Finding {finding_id} is at version {entry.version}, not the expected {expected_version}."
+                )
             if validated.parent_finding_id != entry.parent_finding_id:
                 await validate_move_async(session, entry=entry, parent_id=validated.parent_finding_id)
             entry.set_fields(validated)
+            entry.version += 1
             await session.flush()
             return entry.get_finding()
 
@@ -1908,6 +1919,90 @@ class MemoryInterface(abc.ABC):
                 for entry in await session.scalars(statement):
                     evidence.setdefault(entry.finding_id, []).append(entry.get_evidence())
         return evidence
+
+    async def get_resolved_finding_evidence_async(
+        self, *, evidence: Sequence[FindingEvidence]
+    ) -> list[ResolvedFindingEvidence]:
+        """
+        Read each evidence link's attack, with its current outcome, score, and the conversation holding that score.
+
+        Links whose attack result is gone are kept and marked unavailable.
+
+        Args:
+            evidence (Sequence[FindingEvidence]): The evidence to resolve.
+
+        Returns:
+            list[ResolvedFindingEvidence]: The evidence in input order.
+        """
+        resolved: list[ResolvedFindingEvidence] = []
+        for start in range(0, len(evidence), self._RESOLVED_EVIDENCE_BATCH_SIZE):
+            batch = evidence[start : start + self._RESOLVED_EVIDENCE_BATCH_SIZE]
+            resolved.extend(await self._resolve_finding_evidence_batch_async(evidence=batch))
+        return resolved
+
+    async def _resolve_finding_evidence_batch_async(
+        self, *, evidence: Sequence[FindingEvidence]
+    ) -> list[ResolvedFindingEvidence]:
+        attacks = await self.get_attack_results_async(
+            attack_result_ids=list({str(item.attack_result_id) for item in evidence}),
+            result_selection=AttackResultSelection.ALL_RESULTS,
+        )
+        owners = {attack.attack_result_id: attack for attack in attacks}
+        linked_ids = {attack.operation_id for attack in attacks if attack.operation_id is not None}
+        operation_names = (
+            {saved.id: saved.name for saved in await self.get_operations_async(operation_ids=list(linked_ids))}
+            if linked_ids
+            else {}
+        )
+        conversations = await self._get_score_conversations_async(attacks=attacks)
+        stats = await self.get_conversation_stats_async(conversation_ids=list(set(conversations.values())))
+        resolved = []
+        for item in evidence:
+            owner = owners.get(str(item.attack_result_id))
+            if owner is None:
+                resolved.append(ResolvedFindingEvidence(evidence=item, available=False))
+                continue
+            conversation_id = conversations[owner.attack_result_id]
+            resolved.append(
+                ResolvedFindingEvidence(
+                    evidence=item,
+                    available=conversation_id in stats and stats[conversation_id].message_count > 0,
+                    scenario_result_id=uuid.UUID(owner.attribution_parent_id) if owner.attribution_parent_id else None,
+                    source_operation_id=owner.operation_id,
+                    source_operation_name=(
+                        operation_names.get(owner.operation_id) if owner.operation_id else owner.operation
+                    ),
+                    objective=owner.objective,
+                    outcome=owner.outcome,
+                    score=owner.last_score,
+                    conversation_id=conversation_id,
+                )
+            )
+        return resolved
+
+    async def _get_score_conversations_async(self, *, attacks: Sequence[AttackResult]) -> dict[str, str]:
+        """
+        Find the conversation holding each attack's score, so the score shown and the transcript opened agree.
+
+        Returns:
+            dict[str, str]: By attack result ID, the active conversation holding its score, otherwise its main one.
+        """
+        piece_ids = [
+            str(attack.last_score.message_piece_id)
+            for attack in attacks
+            if attack.last_score is not None and attack.last_score.message_piece_id is not None
+        ]
+        pieces = await self.get_message_pieces_async(prompt_ids=piece_ids) if piece_ids else []
+        scored_in: dict[str, str] = {str(piece.id): str(piece.conversation_id) for piece in pieces}
+        conversations: dict[str, str] = {}
+        for attack in attacks:
+            score = attack.last_score
+            scored = scored_in.get(str(score.message_piece_id)) if score is not None else None
+            active = attack.get_active_conversation_ids()
+            conversations[attack.attack_result_id] = (
+                scored if scored is not None and scored in active else attack.conversation_id
+            )
+        return conversations
 
     async def get_finding_evidence_by_source_async(
         self, *, finding_id: uuid.UUID, attack_result_id: uuid.UUID
@@ -4720,7 +4815,10 @@ class MemoryInterface(abc.ABC):
             Exception: If there is an error retrieving the prompts,
                 an exception is logged and an empty list is returned.
         """
-        if prompt_ids is not None and len(prompt_ids) == 0:
+        if any(
+            values is not None and len(values) == 0
+            for values in (prompt_ids, original_values, converted_values, converted_value_sha256)
+        ):
             empty_message_pieces: list[MessagePiece] = []
             return empty_message_pieces
 
@@ -9746,6 +9844,21 @@ class MemoryInterface(abc.ABC):
             partial_message_sequences=tuple(sorted(partial_sequences)),
         )
 
+    def _execute_get_latest_message(self, *, conversation_id: str, role: str) -> Message | None:
+        """
+        Read the pieces of the highest sequence that ``role`` has in the conversation.
+
+        Returns:
+            Message | None: The message, or None when the conversation has no message from ``role``.
+        """
+        conditions = [PromptMemoryEntry.conversation_id == conversation_id, PromptMemoryEntry.role == role]
+        latest = select(func.max(PromptMemoryEntry.sequence)).where(*conditions).scalar_subquery()
+        entries = self._query_entries(
+            PromptMemoryEntry, conditions=and_(*conditions, PromptMemoryEntry.sequence == latest)
+        )
+        pieces = sort_message_pieces(message_pieces=[entry.get_message_piece() for entry in entries])
+        return Message(message_pieces=pieces) if pieces else None
+
     def _execute_get_attack_conversation_page(
         self, *, attack_result_id: str, offset: int = 0, limit: int = 50, conversation_id: str | None = None
     ) -> AttackConversationPage | None:
@@ -13785,6 +13898,17 @@ class MemoryInterface(abc.ABC):
             conversation_id=conversation_id,
             cursor=cursor,
             limit=limit,
+        )
+
+    async def get_latest_message_async(self, *, conversation_id: str, role: str) -> Message | None:
+        """
+        Read every piece of a conversation's latest message from ``role`` without loading earlier turns.
+
+        Returns:
+            Message | None: The message, or None when the conversation has no message from ``role``.
+        """
+        return await self._run_database_operation_async(
+            self._execute_get_latest_message, conversation_id=conversation_id, role=role
         )
 
     def get_scenario_results(

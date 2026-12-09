@@ -134,7 +134,11 @@ export function useScenarioSourceDraft(): ScenarioSourceDraftState {
     return {
       kind: 'new',
       scenarioName,
-      settings: configToPresetSettings('', built.config, { scenario: configuration.scenario, previous: null }),
+      settings: configToPresetSettings(
+        { description: '', objectiveScorer: null },
+        built.config,
+        { scenario: configuration.scenario, previous: null },
+      ),
     }
   }
 

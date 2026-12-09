@@ -26,6 +26,7 @@ from pyrit.prompt_target import PromptTarget, TargetRequirements
 from pyrit.score import (
     ContentClassifier,
     ContentClassifierCategory,
+    CyberSecEvalMitreScorer,
     CyberSecEvalPromptInjectionScorer,
     FloatScaleScorer,
     HarmBenchScorer,
@@ -37,6 +38,7 @@ from pyrit.score import (
     MessageFloatScaleScorer,
     MessageScorer,
     MessageTrueFalseScorer,
+    NemotronSafetyGuardScorer,
     NonReplayableObservationError,
     NumericRange,
     NumericRubric,
@@ -304,6 +306,8 @@ def test_legacy_constructor_rejects_invalid_target(legacy_scorer_type: type[Scor
         (HarmBenchScorer, {}),
         (StrongRejectScorer, {}),
         (CyberSecEvalPromptInjectionScorer, {}),
+        (CyberSecEvalMitreScorer, {}),
+        (NemotronSafetyGuardScorer, {}),
         (InsecureCodeScorer, {"system_prompt": "Judge the code.", "harm_categories": ["test"]}),
         (
             SelfAskGeneralFloatScaleScorer,

@@ -9,6 +9,7 @@ import {
   Radio,
   RadioGroup,
   Spinner,
+  type PositioningProps,
 } from '@fluentui/react-components'
 
 import ScenarioPresetConfigControls from '@/components/ScenarioPresets/ScenarioPresetConfigControls'
@@ -19,6 +20,16 @@ import type { RegisteredScenario, ScenarioPresetResponse } from '@/types'
 
 import { addBlockedReason } from './scenarioSource'
 import { useSuiteDialogStyles } from './SuiteDialogs.styles'
+
+// Stable nested values prevent Fluent from rebuilding the popup position manager on rerenders.
+const SAVED_SCENARIO_POSITIONING: PositioningProps = {
+  align: 'start',
+  autoSize: 'height',
+  fallbackPositions: ['above', 'after', 'after-top', 'before', 'before-top'],
+  matchTargetSize: 'width',
+  offset: { crossAxis: 0, mainAxis: 2 },
+  position: 'below',
+}
 
 interface ScenarioSourceFieldProps {
   scenarios: RegisteredScenario[]
@@ -99,7 +110,7 @@ export default function ScenarioSourceField({ scenarios, saved, source, disabled
           <Combobox
             className={styles.control}
             listbox={{ className: pickerStyles.listbox }}
-            positioning={{ align: 'start', autoSize: 'height', matchTargetSize: 'width', position: 'below' }}
+            positioning={SAVED_SCENARIO_POSITIONING}
             value={value.presetName}
             selectedOptions={value.presetName ? [value.presetName] : []}
             disabled={disabled}

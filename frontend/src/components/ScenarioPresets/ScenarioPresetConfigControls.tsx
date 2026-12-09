@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useId, useMemo, useState } from 'react'
 
 import { MessageBar, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
 
@@ -44,6 +44,8 @@ interface ScenarioPresetConfigControlsProps {
   onDatasetValidationChange: (error: string | null) => void
   /** False inside a dialog: Generate datasets opens another page, which would drop the dialog's edits. */
   offerGenerateDatasets?: boolean
+  /** Controls listed first under Parameters, such as the objective scorer. */
+  children?: ReactNode
 }
 
 /**
@@ -59,6 +61,7 @@ export default function ScenarioPresetConfigControls({
   onScenarioParamChange,
   onDatasetValidationChange,
   offerGenerateDatasets = true,
+  children,
 }: ScenarioPresetConfigControlsProps) {
   const styles = useScenarioPresetConfigControlsStyles()
   const parametersTitleId = useId()
@@ -122,6 +125,7 @@ export default function ScenarioPresetConfigControls({
           Parameters
         </Text>
         <div className={styles.dynamicParameters}>
+          {children}
           {dynamicParameters.map((parameter) => (
             <ParameterField
               key={parameter.name}

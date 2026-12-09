@@ -10,7 +10,11 @@ import {
 import { withScanLevelLoading } from '@/components/Scenarios/datasetPresentation'
 import { scenarioDynamicParameters } from '@/components/Scenarios/scenarioLaunchRequest'
 import { untouchedPresetScenarioParams } from '@/components/Scenarios/scenarioPresetSeed'
-import type { RegisteredScenario, ScenarioPreset } from '@/types'
+import type {
+  RegisteredScenario,
+  ScenarioPreset,
+  ScenarioPresetLaunchDefaults,
+} from '@/types'
 
 /**
  * Preset-specific form logic: the translation between a stored `ScenarioPreset`
@@ -104,10 +108,16 @@ export function buildPresetScenarioConfig(
   }
 }
 
-interface PresetIdentity {
+/** The preset fields edited alongside the scenario configuration. */
+interface PresetFields {
+  description: string
+  /** The registered objective scorer name, or `null` to use the scenario default. */
+  objectiveScorer: string | null
+}
+
+interface PresetIdentity extends PresetFields {
   name: string
   scenarioName: string
-  description: string
 }
 
 interface PresetWriteContext {
@@ -176,16 +186,35 @@ function presetScenarioParams(
 /** Everything a preset stores except its name and scenario. */
 export type PresetSettings = Omit<ScenarioPreset, 'name' | 'scenario_name'>
 
+/** Keeps launch defaults this editor has no control for and drops the section when it is empty. */
+function presetLaunchDefaults(
+  objectiveScorer: string | null,
+  previous: ScenarioPreset | null,
+): ScenarioPresetLaunchDefaults | null {
+  const merged: ScenarioPresetLaunchDefaults = { ...(previous?.launch_defaults ?? {}) }
+  if (objectiveScorer) {
+    merged.objective_scorer = objectiveScorer
+  } else {
+    delete merged.objective_scorer
+  }
+  const pinned = Object.entries(merged).filter(([, value]) => value != null)
+  return pinned.length > 0 ? Object.fromEntries(pinned) : null
+}
+
 /**
  * Combines the preset's identity with the resolved scenario config, keeping fields the
  * operator left at the scenario's default unset so the preset keeps tracking them.
  */
 export function configToPreset(
-  { name, scenarioName, description }: PresetIdentity,
+  { name, scenarioName, description, objectiveScorer }: PresetIdentity,
   config: ScenarioConfigFields,
   context: PresetWriteContext,
 ): ScenarioPreset {
-  return { name, scenario_name: scenarioName, ...configToPresetSettings(description, config, context) }
+  return {
+    name,
+    scenario_name: scenarioName,
+    ...configToPresetSettings({ description, objectiveScorer }, config, context),
+  }
 }
 
 /**
@@ -193,7 +222,7 @@ export function configToPreset(
  * is saved. A field left at the scenario's default stays unset.
  */
 export function configToPresetSettings(
-  description: string,
+  { description, objectiveScorer }: PresetFields,
   config: ScenarioConfigFields,
   context: PresetWriteContext,
 ): PresetSettings {
@@ -234,6 +263,10 @@ export function configToPresetSettings(
   const scenarioParams = presetScenarioParams(config, context, defaults.scenarioParams)
   if (scenarioParams) {
     preset.scenario_params = scenarioParams
+  }
+  const launchDefaults = presetLaunchDefaults(objectiveScorer, previous)
+  if (launchDefaults) {
+    preset.launch_defaults = launchDefaults
   }
   return preset
 }
