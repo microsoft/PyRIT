@@ -131,14 +131,10 @@ def technique_to_configuration(
     templates = factory.get_adversarial_prompt_templates()
     variables = factory.get_adversarial_prompt_variables()
     prompt_templates = {
-        name: TechniquePromptTemplate(value=prompt.value, parameters=sorted(variables[name]))
-        for name, prompt in templates.items()
-        if name in values and prompt.data_type == "text"
+        field: TechniquePromptTemplate(value=prompt.value, parameters=sorted(variables[field]))
+        for field, prompt in templates.items()
+        if field in values and prompt.data_type == "text"
     }
-    if factory.attack_class.ADVERSARIAL_PROMPT_REQUIREMENTS is not None:
-        for name in ("adversarial_system_prompt", "adversarial_seed_prompt", "adversarial_prompt_template"):
-            if name not in templates:
-                values.pop(name, None)
     effective = factory.get_effective_attack_kwargs()
     values["params"] = {
         parameter.name: project_parameter_value(
@@ -181,5 +177,4 @@ def technique_to_configuration(
         supports_prepended_conversation=factory.supports_prepended_conversation,
         supports_prompt=factory.supports_prompt,
         prompt_templates=prompt_templates,
-        system_prompt_prefix=factory.adversarial_system_prompt_prefix,
     )

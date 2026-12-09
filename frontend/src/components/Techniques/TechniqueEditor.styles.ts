@@ -24,6 +24,12 @@ export const useTechniqueEditorStyles = makeStyles({
   select: { width: '100%', minWidth: 0, '& select': { width: '100%', minWidth: 0 } },
   section: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalS },
   prompt: { minHeight: '7rem' },
-  promptControls: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: tokens.spacingHorizontalS },
+  // Adversarial prompts open prefilled with long effective prompts, so they start at the 30vh other prompt boxes
+  // use and can be dragged taller.
+  adversarialPrompt: { height: '30vh', minHeight: '7rem', maxHeight: 'none' },
+  // Reset keeps its place whether or not Edited shows, so the prompt doesn't move while typing.
+  promptControls: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: tokens.spacingHorizontalS },
+  edited: { color: tokens.colorNeutralForeground3 },
+  templateVariable: { whiteSpace: 'nowrap' },
   action: { ...mobileTouchTargetHeight },
 })

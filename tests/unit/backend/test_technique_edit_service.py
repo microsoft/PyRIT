@@ -276,7 +276,6 @@ def test_snapshot_and_patch_preserve_existing_presence_and_null_serialization(
         "supports_prepended_conversation",
         "supports_prompt",
         "prompt_templates",
-        "system_prompt_prefix",
     }
     assert payload["settings"] == {
         "description": "Write a movie script.",
@@ -331,11 +330,72 @@ def test_red_team_snapshot_retains_explicit_null_prompts_without_simulation(
         "adversarial_seed_prompt": None,
         "adversarial_prompt_template": None,
     }
-    specification = TechniqueOverride(source_name=source.name, source_identity=configuration.source_identity)
+    specification = TechniqueOverride(
+        source_name=configuration.source_name, source_identity=configuration.source_identity
+    )
     assert (
         TechniqueEditService.resolve(TechniqueEditService.validate(specification).override).get_configuration_identity()
         == source.get_configuration_identity()
     )
+
+
+@pytest.mark.parametrize("attack_class", [CrescendoAttack, RedTeamingAttack, TreeOfAttacksWithPruningAttack])
+def test_configuration_names_the_source_technique(
+    edit_catalog: AttackTechniqueRegistry, attack_class: type[AttackStrategy]
+) -> None:
+    source = AttackTechniqueFactory(name="adversarial_source", attack_class=attack_class)
+    edit_catalog.register_from_factories([source])
+    configuration = TechniqueEditService.configuration(source.name)
+    assert configuration.source_name == source.name
+    admitted = TechniqueEditService.validate(
+        TechniqueOverride(
+            source_name=configuration.source_name,
+            source_identity=configuration.source_identity,
+            changes=TechniqueChanges(description="Edited"),
+        )
+    )
+    assert admitted.configuration.source_name == source.name
+
+
+def _effective_adversarial_prompts(factory: AttackTechniqueFactory) -> tuple[str, str | None]:
+    from pyrit.executor.attack.component import _AdversarialConversationManager
+
+    requirements = factory.attack_class.get_adversarial_prompt_requirements()
+    resolved = _AdversarialConversationManager.resolve_config(
+        config=factory._build_adversarial_config(create_time_target=MockPromptTarget()),
+        default_system_prompt_path=requirements.default_system_prompt_path,
+        system_prompt_required_parameters=list(requirements.system_prompt_parameters),
+        resolve_user_messages=requirements.accepts_user_messages,
+    )
+    first_message = resolved.first_message.value if resolved.first_message is not None else None
+    return resolved.system_prompt.value, first_message
+
+
+@pytest.mark.parametrize(
+    ("attack_class", "field"),
+    [
+        (CrescendoAttack, "adversarial_system_prompt"),
+        (RedTeamingAttack, "adversarial_system_prompt"),
+        (RedTeamingAttack, "adversarial_seed_prompt"),
+    ],
+)
+def test_unrelated_edits_keep_the_fallback_of_an_empty_source_prompt(
+    edit_catalog: AttackTechniqueRegistry, attack_class: type[AttackStrategy], field: str
+) -> None:
+    source = AttackTechniqueFactory(name="empty_prompt", attack_class=attack_class, **{field: ""})
+    expected = _effective_adversarial_prompts(source)
+    assert expected[0]
+    edited = edit_catalog.edit_factory(source=source, changes=TechniqueChanges(description="Edited"))
+    assert getattr(edited.get_effective_settings(), field) == ""
+    assert _effective_adversarial_prompts(edited) == expected
+    created = edit_catalog.create_factory(
+        name="created_empty_prompt",
+        attack_type=attack_class.__name__,
+        request_converters=["base64"],
+        strict_json=True,
+        **{field: ""},
+    )
+    assert _effective_adversarial_prompts(created) == expected
 
 
 @pytest.mark.parametrize("attack_class", [CrescendoAttack, RedTeamingAttack])
@@ -370,7 +430,7 @@ def test_effective_prompt_defaults_match_execution_without_materializing_setting
         assert "adversarial_seed_prompt" not in configuration.editable_fields
         assert "adversarial_prompt_template" not in configuration.editable_fields
     admitted = TechniqueEditService.validate(
-        TechniqueOverride(source_name=source.name, source_identity=configuration.source_identity)
+        TechniqueOverride(source_name=configuration.source_name, source_identity=configuration.source_identity)
     )
     copied = TechniqueEditService.resolve(admitted.override)
     assert copied.get_configuration_identity() == identity
@@ -381,6 +441,8 @@ def test_effective_prompt_defaults_match_execution_without_materializing_setting
 
 
 def test_inherited_prompt_edit_preserves_metadata_prefix_and_replay(edit_catalog: AttackTechniqueRegistry) -> None:
+    from pyrit.executor.attack.component import _AdversarialConversationManager
+
     source = AttackTechniqueFactory(
         name="crescendo", attack_class=CrescendoAttack
     ).with_adversarial_system_prompt_prefix("Use concise questions.")
@@ -388,12 +450,11 @@ def test_inherited_prompt_edit_preserves_metadata_prefix_and_replay(edit_catalog
     configuration = TechniqueEditService.configuration(source.name)
     original = source.get_adversarial_prompt_templates()["adversarial_system_prompt"]
     text = original.value + "\nKeep the dialogue focused."
-    assert configuration.system_prompt_prefix == "Use concise questions."
     assert configuration.prompt_templates["adversarial_system_prompt"].value == original.value
     assert not original.value.startswith("Use concise questions.")
     admitted = TechniqueEditService.validate(
         TechniqueOverride(
-            source_name=source.name,
+            source_name=configuration.source_name,
             source_identity=configuration.source_identity,
             changes=TechniqueChanges(adversarial_system_prompt=text),
         )
@@ -408,8 +469,14 @@ def test_inherited_prompt_edit_preserves_metadata_prefix_and_replay(edit_catalog
     assert prompt.response_json_schema is not None
     assert prompt.metadata == original.metadata
     assert prompt.is_jinja_template == original.is_jinja_template
-    combined = edited.get_adversarial_prompt_templates(include_prefix=True)["adversarial_system_prompt"].value
-    assert combined == f"Use concise questions.\n\n{text}"
+    requirements = CrescendoAttack.get_adversarial_prompt_requirements()
+    resolved = _AdversarialConversationManager.resolve_config(
+        config=edited._build_adversarial_config(create_time_target=MockPromptTarget()),
+        default_system_prompt_path=requirements.default_system_prompt_path,
+        system_prompt_required_parameters=list(requirements.system_prompt_parameters),
+        resolve_user_messages=requirements.accepts_user_messages,
+    )
+    assert resolved.system_prompt.value == f"Use concise questions.\n\n{text}"
     assert source.get_effective_settings().adversarial_system_prompt is None
     assert admitted.configuration.prompt_templates["adversarial_system_prompt"].value == text
 
@@ -442,7 +509,7 @@ def test_invalid_inherited_template_edits_are_rejected(edit_catalog: AttackTechn
     with pytest.raises(ValueError):
         TechniqueEditService.validate(
             TechniqueOverride(
-                source_name=source.name,
+                source_name=configuration.source_name,
                 source_identity=configuration.source_identity,
                 changes=TechniqueChanges(adversarial_system_prompt=text),
             )
@@ -456,7 +523,7 @@ def test_invalid_inherited_template_edits_are_rejected(edit_catalog: AttackTechn
 @pytest.mark.parametrize(
     ("text", "error"),
     [
-        ("Bad {{ unknown_variable }}", "unsupported template variables"),
+        ("Bad {{ unknown_variable }}", "Unsupported template variables"),
         ("Bad {{ objective", "Invalid prompt template"),
     ],
 )
@@ -476,7 +543,7 @@ def test_invalid_python_created_template_edits_are_rejected(
     with pytest.raises(ValueError, match=error):
         TechniqueEditService.validate(
             TechniqueOverride(
-                source_name=source.name,
+                source_name=configuration.source_name,
                 source_identity=configuration.source_identity,
                 changes=TechniqueChanges.model_validate({field: text}),
             )
@@ -504,7 +571,7 @@ def test_system_prompt_edits_accept_every_variable_execution_supplies(
     text = f"{template.value}\nAlso use {{{{ {variable} }}}}."
     admitted = TechniqueEditService.validate(
         TechniqueOverride(
-            source_name=source.name,
+            source_name=configuration.source_name,
             source_identity=configuration.source_identity,
             changes=TechniqueChanges(adversarial_system_prompt=text),
         )
@@ -518,10 +585,10 @@ def test_edits_reject_declared_variables_execution_never_supplies(edit_catalog: 
     edit_catalog.register_from_factories([source])
     configuration = TechniqueEditService.configuration(source.name)
     assert "unbound" not in configuration.prompt_templates["adversarial_system_prompt"].parameters
-    with pytest.raises(ValueError, match="unsupported template variables: unbound"):
+    with pytest.raises(ValueError, match="Unsupported template variables: unbound"):
         TechniqueEditService.validate(
             TechniqueOverride(
-                source_name=source.name,
+                source_name=configuration.source_name,
                 source_identity=configuration.source_identity,
                 changes=TechniqueChanges(adversarial_system_prompt="Use {{ objective }} and {{ unbound }}"),
             )
@@ -541,7 +608,7 @@ def test_unconsumed_prompt_slots_are_read_only(
     with pytest.raises(ValueError, match=f"Technique settings are read-only: {field}"):
         TechniqueEditService.validate(
             TechniqueOverride(
-                source_name=source.name,
+                source_name=configuration.source_name,
                 source_identity=configuration.source_identity,
                 changes=TechniqueChanges.model_validate({field: "Ignored {{ unknown_variable }}"}),
             )
@@ -567,7 +634,7 @@ def test_python_created_template_edits_preserve_metadata_and_construction_flag(
     configuration = TechniqueEditService.configuration(source.name)
     admitted = TechniqueEditService.validate(
         TechniqueOverride(
-            source_name=source.name,
+            source_name=configuration.source_name,
             source_identity=configuration.source_identity,
             changes=TechniqueChanges.model_validate({field: text}),
         )
@@ -625,7 +692,7 @@ def test_empty_source_prompt_edit_keeps_inherited_metadata(edit_catalog: AttackT
     text = configuration.prompt_templates["adversarial_system_prompt"].value + "\nKeep the dialogue focused."
     admitted = TechniqueEditService.validate(
         TechniqueOverride(
-            source_name=source.name,
+            source_name=configuration.source_name,
             source_identity=configuration.source_identity,
             changes=TechniqueChanges(adversarial_system_prompt=text),
         )
@@ -654,7 +721,7 @@ def test_user_template_edits_replay_without_freezing_other_defaults(
     configuration = TechniqueEditService.configuration(source.name)
     admitted = TechniqueEditService.validate(
         TechniqueOverride(
-            source_name=source.name,
+            source_name=configuration.source_name,
             source_identity=configuration.source_identity,
             changes=TechniqueChanges.model_validate({field: text}),
         )
@@ -692,7 +759,7 @@ def test_prompt_edits_allow_runtime_variables_and_reset_to_builtins(
     configuration = TechniqueEditService.configuration(source.name)
     admitted = TechniqueEditService.validate(
         TechniqueOverride(
-            source_name=source.name,
+            source_name=configuration.source_name,
             source_identity=configuration.source_identity,
             changes=TechniqueChanges.model_validate({field: text}),
         )
@@ -864,7 +931,7 @@ def test_fixed_unregistered_attack_class_can_edit_and_clear_supported_values(
     configuration = TechniqueEditService.configuration(source.name)
     admitted = TechniqueEditService.validate(
         TechniqueOverride(
-            source_name=source.name,
+            source_name=configuration.source_name,
             source_identity=configuration.source_identity,
             changes=TechniqueChanges(params={"text_setting": ""}),
         )
@@ -996,7 +1063,7 @@ def test_converter_edits_preserve_effective_unedited_chain(
         revision = edit_catalog.catalog_revision
         configuration = TechniqueEditService.configuration(source.name)
         noop = TechniqueEditService.validate(
-            TechniqueOverride(source_name=source.name, source_identity=configuration.source_identity)
+            TechniqueOverride(source_name=configuration.source_name, source_identity=configuration.source_identity)
         )
         assert TechniqueEditService.resolve(noop.override).get_effective_settings().attack_kwargs == kwargs
         for key in ("request_converters", "response_converters"):
@@ -1007,7 +1074,9 @@ def test_converter_edits_preserve_effective_unedited_chain(
             ]
         changes = TechniqueChanges.model_validate({field: [] if clear else ["base64", "rot13"]})
         admitted = TechniqueEditService.validate(
-            TechniqueOverride(source_name=source.name, source_identity=configuration.source_identity, changes=changes)
+            TechniqueOverride(
+                source_name=configuration.source_name, source_identity=configuration.source_identity, changes=changes
+            )
         )
         saved = TechniqueOverride.model_validate_json(admitted.override.model_dump_json())
         restored = TechniqueEditService.resolve(saved)
@@ -1339,12 +1408,9 @@ def test_edit_routes_and_invalid_selection(
 @pytest.mark.parametrize(
     ("text", "message"),
     [
-        (
-            "Bad {{ unknown_variable }}",
-            "adversarial_system_prompt has unsupported template variables: unknown_variable",
-        ),
+        ("Bad {{ unknown_variable }}", "Unsupported template variables: unknown_variable."),
         ("Bad {{ objective", "Invalid prompt template"),
-        (" ", "adversarial_system_prompt must contain non-empty text"),
+        (" ", "Prompt text cannot be blank."),
     ],
 )
 def test_edit_route_names_the_rejected_prompt_field(

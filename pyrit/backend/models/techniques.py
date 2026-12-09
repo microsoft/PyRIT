@@ -81,7 +81,6 @@ class TechniqueConfiguration(BaseModel):
     supports_prepended_conversation: bool = False
     supports_prompt: bool = False
     prompt_templates: dict[str, TechniquePromptTemplate] = Field(default_factory=dict)
-    system_prompt_prefix: str | None = None
 
 
 class TechniqueEditResponse(BaseModel):

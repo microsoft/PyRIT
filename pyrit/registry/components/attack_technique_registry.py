@@ -590,15 +590,13 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
         )
         for name in supplied - {"simulation", "request_converters", "response_converters"}:
             value = getattr(changes, name)
-            if (
-                name.startswith("adversarial_")
-                and name != "adversarial_chat"
-                and isinstance(value, str)
-                and not value.strip()
-            ):
-                raise TechniquePromptError(
-                    f"{name} must contain non-empty text; use null to clear the override", field=name
-                )
+            if name.startswith("adversarial_") and name != "adversarial_chat" and isinstance(value, str):
+                if not value.strip():
+                    raise TechniquePromptError("Prompt text cannot be blank.", field=name)
+                try:
+                    source.validate_adversarial_prompt(field=name, prompt=value)
+                except ValueError as error:
+                    raise TechniquePromptError(str(error), field=name) from error
             if name == "adversarial_chat" and value is not None:
                 value = resolve_reference_value(
                     component_type=ComponentType.TARGET, value=value, owner="Technique", name=name
@@ -608,19 +606,6 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
             {name: getattr(changes, name) for name in supplied & {"request_converters", "response_converters"}}
         )
         factory = source.with_settings(settings=settings, simulation=changes.simulation, converter_changes=converters)
-        if supplied & {"adversarial_system_prompt", "adversarial_seed_prompt", "adversarial_prompt_template"}:
-            variables = source.get_adversarial_prompt_variables()
-            for name, prompt in factory.get_adversarial_prompt_templates(include_prefix=True).items():
-                if name not in supplied or getattr(changes, name) is None:
-                    continue
-                try:
-                    used = set(prompt.get_template_parameter_names())
-                except ValueError as error:
-                    raise TechniquePromptError(f"{name}: {error}", field=name) from error
-                if unknown := used - variables[name]:
-                    raise TechniquePromptError(
-                        f"{name} has unsupported template variables: {', '.join(sorted(unknown))}", field=name
-                    )
         return self._with_replay_converter_roles(factory) if changes.request_converters else factory
 
     @staticmethod

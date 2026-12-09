@@ -1,7 +1,7 @@
-import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from 'react'
+import { type Dispatch, Fragment, type SetStateAction, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
-  Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
+  Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
   Input, MessageBar, MessageBarBody, MessageBarTitle, Select, Spinner, Text, Textarea,
 } from '@fluentui/react-components'
 
@@ -231,12 +231,6 @@ export default function TechniqueEditor({
     ['adversarial_system_prompt', systemPrompt], ['adversarial_seed_prompt', seedPrompt],
     ['adversarial_prompt_template', turnPrompt],
   ] as const
-  const promptErrors: Partial<Record<EditableAdversarialPromptField, string>> = {}
-  for (const [key, next] of promptDrafts) {
-    if (original && editable(key) && next !== promptValue(original, key) && !next.trim()) promptErrors[key] = (
-      `${PROMPT_LABELS[key]} must contain non-empty text. Use Reset to default to restore the selected technique's prompt.`
-    )
-  }
 
   // A new technique is saved unless the backend says restore couldn't bring it back.
   const saveabilityRequest = useMemo((): TechniqueSaveabilityRequest | null => {
@@ -293,8 +287,6 @@ export default function TechniqueEditor({
     }
     for (const [key, next] of promptDrafts) {
       if (!editable(key) || next === promptValue(original, key)) continue
-      const promptError = promptErrors[key]
-      if (promptError) throw new Error(promptError)
       // A reloaded null clear displays the built-in prompt; keep the clear until that text changes.
       changes[key] = initial?.settings[key] === null && original.settings[key] != null
         && next === promptValue(initial, key) ? null : next
@@ -405,7 +397,7 @@ export default function TechniqueEditor({
 
   const inputsDisabled = disabled || submitting
   const shownError = autoApply && revision > 0 ? editError ?? error : error
-  const fieldErrors = { ...apiPromptErrors, ...promptErrors }
+  const fieldErrors = apiPromptErrors
   // Prompt text errors are shown on their own field.
   const displayedError = shownError && !Object.values(fieldErrors).includes(shownError) ? shownError : null
   const content = (
@@ -501,9 +493,9 @@ export default function TechniqueEditor({
                       {selected?.supports_adversarial && <>
                       {([
                         ['adversarial_system_prompt', systemPrompt, setSystemPrompt,
-                          "Instructions that guide the attacker model. These are not the objective target's system instructions."],
+                          'Instructions that guide the adversarial model.'],
                         ['adversarial_seed_prompt', seedPrompt, setSeedPrompt,
-                          'The starting message for the attacker model, used to prepare its first attack prompt.'],
+                          'The starting message for the adversarial model, used to prepare its first attack prompt.'],
                         ['adversarial_prompt_template', turnPrompt, setTurnPrompt,
                           'Instructions used to request the next attack prompt on each turn. The attack supplies the current conversation context.'],
                       ] as const).map(([field, value, setter, help]) => {
@@ -511,20 +503,27 @@ export default function TechniqueEditor({
                         const label = PROMPT_LABELS[field]
                         const template = original?.prompt_templates?.[field]
                         const customized = value !== promptValue(original, field)
-                        return <HelpField key={field} label={label} help={help}
+                        // In the hint, the variables are in the textarea's description and below its error.
+                        const variables = template && template.parameters.length > 0 ? <>
+                          Template variables: {template.parameters.map((parameter, index) => <Fragment key={parameter}>
+                            {index > 0 && ', '}<span className={styles.templateVariable}>{`{{ ${parameter} }}`}</span>
+                          </Fragment>)}
+                        </> : undefined
+                        return <HelpField key={field} label={label} help={help} hint={variables}
                           validationState={fieldErrors[field] ? 'error' : undefined} validationMessage={fieldErrors[field]}>
                           {template && <div className={styles.promptControls}>
-                            <Badge appearance="tint" color={customized ? 'brand' : 'informative'}>{customized ? 'Customized' : 'Default'}</Badge>
+                            {customized && <Text size={200} className={styles.edited}>Edited</Text>}
                             <Button className={styles.action} size="small" appearance="subtle" disabled={inputsDisabled || !customized}
-                              aria-label={`Reset ${label.toLowerCase()} to default`}
-                              onClick={() => update(setter, promptValue(original, field))}>Reset to default</Button>
+                              aria-label={`Reset to default: ${label}`}
+                              onClick={() => {
+                                update(setter, promptValue(original, field))
+                                // The button disables itself, so keep focus on the prompt it reset.
+                                promptInputs.current[field]?.focus()
+                              }}>Reset to default</Button>
                           </div>}
-                          <Textarea className={styles.prompt} resize="vertical" value={value}
+                          <Textarea resize="vertical" value={value} textarea={{ className: styles.adversarialPrompt }}
                             ref={(element) => { promptInputs.current[field] = element }}
                             disabled={inputsDisabled} onChange={(_, data) => update(setter, data.value)} />
-                          {template && template.parameters.length > 0 && <Text size={200}>
-                            Template variables: {template.parameters.map((parameter) => `{{ ${parameter} }}`).join(', ')}
-                          </Text>}
                         </HelpField>
                       })}
                       </>}

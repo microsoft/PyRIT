@@ -63,7 +63,14 @@ function promptConfiguration(): TechniqueConfiguration {
         parameters: ['objective', 'max_turns'],
       },
     },
-    system_prompt_prefix: 'Keep questions concise.',
+  }
+}
+
+function promptRejection(message: string) {
+  return {
+    isAxiosError: true, message: 'Request failed', config: {}, toJSON: () => ({}),
+    response: { status: 400, data: { detail: message, errors: [{ field: 'changes.adversarial_system_prompt', message }] },
+      headers: { 'Content-Type': 'application/json' }, config: {} },
   }
 }
 
@@ -87,13 +94,14 @@ describe('TechniqueEditor', () => {
     const original = promptConfiguration()
     const onApplied = jest.fn()
     render(tree(original, onApplied))
-    expect(await screen.findByRole('textbox', { name: 'Adversarial system prompt' }))
-      .toHaveValue(original.prompt_templates?.adversarial_system_prompt?.value)
-    expect(screen.getByText('Default', { exact: true })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Reset adversarial system prompt to default' })).toBeDisabled()
-    expect(screen.getByText(/Template variables:/)).toHaveTextContent('{{ objective }}, {{ max_turns }}')
+    const field = await screen.findByRole('textbox', { name: 'Adversarial system prompt' })
+    expect(field).toHaveValue(original.prompt_templates?.adversarial_system_prompt?.value)
+    expect(screen.queryByText('Edited', { exact: true })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reset to default: Adversarial system prompt' })).toBeDisabled()
+    const variables = screen.getByText(/Template variables:/)
+    expect(variables).toHaveTextContent('Template variables: {{ objective }}, {{ max_turns }}')
+    expect(field.getAttribute('aria-describedby')?.split(' ')).toContain(variables.id)
     expect(screen.queryByText(/Additional guidance/)).not.toBeInTheDocument()
-    expect(screen.queryByText('Keep questions concise.')).not.toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'Adversarial seed prompt' })).not.toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'Adversarial per-turn prompt' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Apply to run' }))
@@ -110,25 +118,27 @@ describe('TechniqueEditor', () => {
     }
     initial.settings.params = { max_attempts_on_failure: 3 }
     render(tree(original, jest.fn(), initial))
-    expect(await screen.findByRole('textbox', { name: 'Adversarial system prompt' })).toHaveValue('Custom guidance.')
-    expect(screen.getByText('Customized', { exact: true })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Reset adversarial system prompt to default' }))
-    expect(screen.getByRole('textbox', { name: 'Adversarial system prompt' }))
-      .toHaveValue(original.prompt_templates?.adversarial_system_prompt?.value)
-    expect(screen.getByText('Default', { exact: true })).toBeInTheDocument()
+    const field = await screen.findByRole('textbox', { name: 'Adversarial system prompt' })
+    expect(field).toHaveValue('Custom guidance.')
+    expect(screen.getByText('Edited', { exact: true })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reset to default: Adversarial system prompt' }))
+    expect(field).toHaveValue(original.prompt_templates?.adversarial_system_prompt?.value)
+    expect(field).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Reset to default: Adversarial system prompt' })).toBeDisabled()
+    expect(screen.queryByText('Edited', { exact: true })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Apply to run' }))
     await waitFor(() => expect(techniques.validateEdit).toHaveBeenCalled())
     expect(techniques.validateEdit.mock.calls[0][0].changes).toEqual({ params: { max_attempts_on_failure: 3 } })
   })
 
-  it('should mark prompt edits customized and return to default when the original text is restored', async () => {
+  it('should mark prompt edits edited and return to default when the original text is restored', async () => {
     const user = userEvent.setup()
     const original = promptConfiguration()
     render(tree(original))
     const field = await screen.findByRole('textbox', { name: 'Adversarial system prompt' })
     await user.clear(field)
     await user.paste('New guidance for {{ objective }}.')
-    expect(screen.getByText('Customized', { exact: true })).toBeInTheDocument()
+    expect(screen.getByText('Edited', { exact: true })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Apply to run' }))
     await waitFor(() => expect(techniques.validateEdit).toHaveBeenCalledTimes(1))
     expect(techniques.validateEdit.mock.calls[0][0].changes).toEqual({
@@ -136,7 +146,7 @@ describe('TechniqueEditor', () => {
     })
     await user.clear(field)
     await user.paste('Escalate toward {{ objective }} over {{ max_turns }} turns.')
-    expect(screen.getByText('Default', { exact: true })).toBeInTheDocument()
+    expect(screen.queryByText('Edited', { exact: true })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Apply to run' }))
     await waitFor(() => expect(techniques.validateEdit).toHaveBeenCalledTimes(2))
     expect(techniques.validateEdit.mock.calls[1][0].changes).toEqual({})
@@ -153,81 +163,56 @@ describe('TechniqueEditor', () => {
       adversarial_system_prompt: { value: 'Edited persona.', parameters: [] },
     } }
     render(tree(original, jest.fn(), initial))
-    await user.click(await screen.findByRole('button', { name: 'Reset adversarial system prompt to default' }))
+    await user.click(await screen.findByRole('button', { name: 'Reset to default: Adversarial system prompt' }))
     expect(screen.getByRole('textbox', { name: 'Adversarial system prompt' })).toHaveValue('Original persona.')
     await user.click(screen.getByRole('button', { name: 'Apply to run' }))
     await waitFor(() => expect(techniques.validateEdit).toHaveBeenCalled())
     expect(techniques.validateEdit.mock.calls[0][0].changes).toEqual({})
   })
 
-  it.each([
-    ['adversarial_system_prompt', 'Adversarial system prompt', ''],
-    ['adversarial_system_prompt', 'Adversarial system prompt', ' \n '],
-    ['adversarial_seed_prompt', 'Adversarial seed prompt', ''],
-    ['adversarial_seed_prompt', 'Adversarial seed prompt', ' \n '],
-    ['adversarial_prompt_template', 'Adversarial per-turn prompt', ''],
-    ['adversarial_prompt_template', 'Adversarial per-turn prompt', ' \n '],
-  ] as const)('should reject blank prompt text in %s (%s, %j) and recover through reset', async (field, label, blank) => {
+  it('should show the server rejection of a blank prompt on its field and recover through reset', async () => {
     const user = userEvent.setup()
+    const message = 'Prompt text cannot be blank.'
+    techniques.validateEdit.mockRejectedValueOnce(promptRejection(message))
     const original = promptConfiguration()
-    original.source_name = 'goat'
-    original.attack_type = 'red_teaming'
-    original.editable_fields.push(field)
-    original.settings[field] = 'Selected technique prompt.'
-    original.prompt_templates = {
-      ...original.prompt_templates,
-      [field]: { value: 'Selected technique prompt.', parameters: [] },
-    }
     const onApplied = jest.fn()
-    render(tree(original, onApplied))
-    const input = await screen.findByRole('textbox', { name: label })
-    await user.clear(input)
-    if (blank) await user.paste(blank)
-    await user.click(screen.getByRole('button', { name: 'Apply to run' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      `${label} must contain non-empty text. Use Reset to default to restore the selected technique's prompt.`,
-    )
-    expect(input).toHaveValue(blank)
-    expect(techniques.validateEdit).not.toHaveBeenCalled()
+    render(<FluentProvider theme={webLightTheme}>
+      <TechniqueEditor original={original} autoApply onApplied={onApplied} />
+    </FluentProvider>)
+    const field = await screen.findByRole('textbox', { name: 'Adversarial system prompt' })
+    await user.clear(field)
+    await waitFor(() => expect(field).toHaveAttribute('aria-invalid', 'true'))
+    expect(techniques.validateEdit.mock.calls[0][0].changes).toEqual({ adversarial_system_prompt: '' })
+    const fieldError = screen.getByText(message)
+    expect(field.getAttribute('aria-describedby')?.split(' ')).toContain(fieldError.id)
+    expect(screen.getAllByText(message)).toHaveLength(1)
+    // The error sits directly under the prompt, ahead of the template variables.
+    expect(fieldError.compareDocumentPosition(screen.getByText(/Template variables:/)))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(onApplied).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('button', { name: `Reset ${label.toLowerCase()} to default` }))
-    expect(input).toHaveValue('Selected technique prompt.')
-    await user.click(screen.getByRole('button', { name: 'Apply to run' }))
+    await user.click(screen.getByRole('button', { name: 'Reset to default: Adversarial system prompt' }))
+    expect(field).toHaveFocus()
+    expect(field).toHaveValue(original.prompt_templates?.adversarial_system_prompt?.value)
+    expect(field).not.toHaveAttribute('aria-invalid', 'true')
     await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(1))
-    expect(techniques.validateEdit.mock.calls[0][0].changes).toEqual({})
+    expect(onApplied.mock.calls[0][0].override.changes).toEqual({})
   })
 
-  it('should keep a blank prompt draft pending without auto-applying a null override', async () => {
-    jest.useFakeTimers()
-    try {
-      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
-      const original = promptConfiguration()
-      original.settings.adversarial_system_prompt = 'Original persona.'
-      original.prompt_templates = {
-        adversarial_system_prompt: { value: 'Original persona.', parameters: [] },
-      }
-      const onApplied = jest.fn()
-      const onPending = jest.fn()
-      render(<FluentProvider theme={webLightTheme}>
-        <TechniqueEditor original={original} autoApply onApplied={onApplied} onPending={onPending} />
-      </FluentProvider>)
-      const field = await screen.findByRole('textbox', { name: 'Adversarial system prompt' })
-      await user.clear(field)
-      expect(screen.getByRole('alert')).toHaveTextContent('Adversarial system prompt must contain non-empty text.')
-      expect(onPending).toHaveBeenCalled()
-      await act(async () => { jest.advanceTimersByTime(600) })
-      expect(techniques.validateEdit).not.toHaveBeenCalled()
-      expect(onApplied).not.toHaveBeenCalled()
-      expect(screen.queryByText('Technique settings applied to this run.')).not.toBeInTheDocument()
-      await user.click(screen.getByRole('button', { name: 'Reset adversarial system prompt to default' }))
-      await act(async () => { jest.advanceTimersByTime(300) })
-      expect(onApplied).toHaveBeenCalledTimes(1)
-      expect(techniques.validateEdit.mock.calls[0][0].changes).toEqual({})
-      expect(field).toHaveValue('Original persona.')
-      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    } finally {
-      jest.useRealTimers()
-    }
+  it('should send typed text instead of a saved null prompt clear', async () => {
+    const user = userEvent.setup()
+    const original = promptConfiguration()
+    original.settings.adversarial_system_prompt = 'Original persona.'
+    original.prompt_templates = { adversarial_system_prompt: { value: 'Original persona.', parameters: [] } }
+    const initial = promptConfiguration()
+    render(tree(original, jest.fn(), initial))
+    const field = await screen.findByRole('textbox', { name: 'Adversarial system prompt' })
+    expect(field).toHaveValue(initial.prompt_templates?.adversarial_system_prompt?.value)
+    await user.type(field, ' Stay polite.')
+    await user.click(screen.getByRole('button', { name: 'Apply to run' }))
+    await waitFor(() => expect(techniques.validateEdit).toHaveBeenCalledTimes(1))
+    expect(techniques.validateEdit.mock.calls[0][0].changes).toEqual({
+      adversarial_system_prompt: 'Escalate toward {{ objective }} over {{ max_turns }} turns. Stay polite.',
+    })
   })
 
   it('should keep a saved null prompt clear when an unrelated setting changes', async () => {
@@ -248,22 +233,9 @@ describe('TechniqueEditor', () => {
     })
   })
 
-  it('should show blank prompt errors on the prompt field', async () => {
-    const user = userEvent.setup()
-    render(<FluentProvider theme={webLightTheme}>
-      <TechniqueEditor original={promptConfiguration()} autoApply onApplied={jest.fn()} />
-    </FluentProvider>)
-    const field = await screen.findByRole('textbox', { name: 'Adversarial system prompt' })
-    await user.clear(field)
-    const alert = screen.getByRole('alert')
-    expect(alert).toHaveTextContent('Adversarial system prompt must contain non-empty text.')
-    expect(field).toHaveAttribute('aria-invalid', 'true')
-    expect(field.getAttribute('aria-describedby')?.split(' ')).toContain(alert.id)
-  })
-
   it('should show server prompt rejections on the prompt field and keep request-wide errors in the banner', async () => {
     const user = userEvent.setup()
-    const message = 'adversarial_system_prompt has unsupported template variables: unknown_variable'
+    const message = 'Unsupported template variables: unknown_variable.'
     const rejection = (data: unknown) => ({
       isAxiosError: true, message: 'Request failed', config: {}, toJSON: () => ({}),
       response: { status: 400, data, headers: { 'Content-Type': 'application/json' }, config: {} },
@@ -298,12 +270,8 @@ describe('TechniqueEditor', () => {
 
   it('should focus the rejected prompt field when Apply to run fails for it', async () => {
     const user = userEvent.setup()
-    const message = 'adversarial_system_prompt: Invalid prompt template: unexpected end of template'
-    techniques.validateEdit.mockRejectedValueOnce({
-      isAxiosError: true, message: 'Request failed', config: {}, toJSON: () => ({}),
-      response: { status: 400, data: { detail: message, errors: [{ field: 'changes.adversarial_system_prompt', message }] },
-        headers: { 'Content-Type': 'application/json' }, config: {} },
-    })
+    const message = 'Invalid prompt template: unexpected end of template'
+    techniques.validateEdit.mockRejectedValueOnce(promptRejection(message))
     render(tree(promptConfiguration()))
     const field = await screen.findByRole('textbox', { name: 'Adversarial system prompt' })
     await user.clear(field)
@@ -336,7 +304,7 @@ describe('TechniqueEditor', () => {
     await user.clear(field)
     await user.paste('New guidance.')
     await waitFor(() => expect(techniques.validateEdit).toHaveBeenCalledTimes(1))
-    await user.click(screen.getByRole('button', { name: 'Reset adversarial system prompt to default' }))
+    await user.click(screen.getByRole('button', { name: 'Reset to default: Adversarial system prompt' }))
     await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(1))
     expect(onApplied.mock.calls[0][0].override.changes).toEqual({})
     await act(async () => { finishEarlier({
@@ -347,7 +315,7 @@ describe('TechniqueEditor', () => {
     }) })
     expect(onApplied).toHaveBeenCalledTimes(1)
     expect(field).toHaveValue(original.prompt_templates?.adversarial_system_prompt?.value)
-    expect(screen.getByText('Default', { exact: true })).toBeInTheDocument()
+    expect(screen.queryByText('Edited', { exact: true })).not.toBeInTheDocument()
   })
 
   it('should offer techniques with required nullable numeric parameters', async () => {

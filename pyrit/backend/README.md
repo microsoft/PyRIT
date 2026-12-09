@@ -863,12 +863,13 @@ It hides nested structured settings that the shared resolver cannot construct.
 The run-local editor shows effective adversarial prompts and edits only consumed slots.
 Changes apply to the current run, not registered techniques or packaged defaults.
 **Reset to default** restores the selected technique's original prompt, including any
-persona; unchanged prompts add no override. Blank edits are invalid, and edited prompts
-may use only the template variables the attack supplies. API `null` clears a supplied
-override rather than restoring the selected technique's original prompt. Fixed
-system-prompt prefixes still apply at execution and are not editable. A rejected
-prompt edit returns `400` with `errors[].field` naming the prompt, for example
-`changes.adversarial_system_prompt`.
+persona; unchanged prompts add no override. Blank edits are invalid. Edited prompts, and
+the prompts a technique is created with, may use only the template variables the attack
+supplies to that prompt; creating a technique with a prompt the attack doesn't use fails.
+API `null` clears a supplied override rather than restoring the selected technique's
+original prompt. Fixed system-prompt prefixes still apply at execution and are not
+editable. A rejected prompt edit returns `400` with `errors[].field` naming the prompt,
+for example `changes.adversarial_system_prompt`.
 
 Added techniques are available in compatible scenarios. A Temporary technique is gone after the backend restarts or
 is reinitialized, while a saved one comes back; to remove a saved technique, delete `techniques/<name>.json` under

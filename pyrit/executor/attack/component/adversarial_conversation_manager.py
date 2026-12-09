@@ -494,6 +494,7 @@ class _AdversarialConversationManager:
         templates = AdversarialPromptRequirements(
             default_system_prompt_path=default_system_prompt_path,
             system_prompt_parameters=tuple(system_prompt_required_parameters),
+            system_prompt_variables=tuple(system_prompt_required_parameters),
             accepts_user_messages=resolve_user_messages,
         ).resolve_templates(
             system_prompt=config.system_prompt,

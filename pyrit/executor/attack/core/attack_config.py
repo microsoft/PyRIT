@@ -96,8 +96,20 @@ class AdversarialPromptRequirements:
     default_system_prompt_path: str | Path
     system_prompt_parameters: tuple[str, ...]
     accepts_user_messages: bool = False
-    # Every variable execution renders into the system prompt, beyond the required parameters.
+    # Every variable execution supplies to the system prompt; includes the required parameters.
     system_prompt_variables: tuple[str, ...] = ("objective", "max_turns")
+
+    def __post_init__(self) -> None:
+        """
+        Check that execution supplies every required system prompt parameter.
+
+        Raises:
+            ValueError: If a required parameter is missing from ``system_prompt_variables``.
+        """
+        if missing := set(self.system_prompt_parameters) - set(self.system_prompt_variables):
+            raise ValueError(
+                f"system_prompt_variables must include the required parameters: {', '.join(sorted(missing))}"
+            )
 
     def get_template_variables(self) -> dict[str, frozenset[str]]:
         """
@@ -106,11 +118,33 @@ class AdversarialPromptRequirements:
         Returns:
             dict[str, frozenset[str]]: Supplied variable names keyed by prompt slot.
         """
-        variables = {"system_prompt": frozenset(self.system_prompt_variables) | set(self.system_prompt_parameters)}
+        variables = {"system_prompt": frozenset(self.system_prompt_variables)}
         if self.accepts_user_messages:
             variables["first_message"] = frozenset({"objective"})
             variables["feedback_template"] = frozenset({"objective", "feedback_text"})
         return variables
+
+    def validate_template(self, *, slot: str, prompt: str | SeedPrompt) -> None:
+        """
+        Check that a prompt parses and uses only the variables execution supplies to its slot.
+
+        Args:
+            slot (str): The prompt slot: ``system_prompt``, ``first_message`` or ``feedback_template``.
+            prompt (str | SeedPrompt): The prompt text or template.
+
+        Raises:
+            ValueError: If the attack doesn't use the slot, the template syntax is invalid, or the
+                template uses a variable execution doesn't supply.
+        """
+        supplied = self.get_template_variables().get(slot)
+        if supplied is None:
+            raise ValueError("This attack doesn't use this prompt.")
+        if isinstance(prompt, str):
+            prompt = SeedPrompt(value=prompt, data_type="text")
+        if prompt.data_type != "text":
+            return
+        if unknown := set(prompt.get_template_parameter_names()) - supplied:
+            raise ValueError(f"Unsupported template variables: {', '.join(sorted(unknown))}.")
 
     def resolve_templates(
         self,
@@ -265,6 +299,7 @@ def resolve_adversarial_system_prompt(
     return AdversarialPromptRequirements(
         default_system_prompt_path=default_system_prompt_path,
         system_prompt_parameters=tuple(required_parameters),
+        system_prompt_variables=tuple(required_parameters),
     ).resolve_system_prompt(
         system_prompt=config.system_prompt,
         system_prompt_prefix=config.system_prompt_prefix,

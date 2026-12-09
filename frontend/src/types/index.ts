@@ -810,7 +810,6 @@ export interface TechniqueConfiguration {
   supports_prepended_conversation: boolean
   supports_prompt?: boolean
   prompt_templates?: Partial<Record<EditableAdversarialPromptField, TechniquePromptTemplate>>
-  system_prompt_prefix?: string | null
 }
 
 export type EditableAdversarialPromptField = 'adversarial_system_prompt' | 'adversarial_seed_prompt' | 'adversarial_prompt_template'
