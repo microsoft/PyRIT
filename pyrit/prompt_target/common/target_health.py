@@ -22,7 +22,7 @@ import asyncio
 import logging
 import socket
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 
 import httpx
@@ -39,6 +39,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target.common.discover_target_capabilities import (
     _describe_error,
+    _redact_secrets,
     _reset_probe_conversations_async,
     _status_code,
 )
@@ -169,10 +170,13 @@ async def _check_recorded_health_async(*, target: PromptTarget, max_age_seconds:
     if recorded is not None and _is_fresh(health=recorded, max_age_seconds=max_age_seconds):
         return recorded
     owner = target._health_owner()
-    probe = owner._health_probe
+    generation = target._credential_generation
+    shared = owner._health_probe
+    # A probe of other credentials doesn't answer for these.
+    probe = shared[1] if shared is not None and shared[0] == generation else None
     if probe is None or probe.done() or probe.get_loop() is not asyncio.get_running_loop():
         probe = asyncio.create_task(_probe_async(target=target))
-        owner._health_probe = probe
+        owner._health_probe = (generation, probe)
         # A finished probe is let go, so it can't keep the target, or the context it ran in, alive.
         probe.add_done_callback(lambda finished: _release_probe(owner=owner, probe=finished))
     # One caller's cancellation must not cancel the probe the others are waiting for.
@@ -180,7 +184,7 @@ async def _check_recorded_health_async(*, target: PromptTarget, max_age_seconds:
 
 
 def _release_probe(*, owner: PromptTarget, probe: "asyncio.Task[TargetHealth]") -> None:
-    if owner._health_probe is probe:
+    if owner._health_probe is not None and owner._health_probe[1] is probe:
         owner._health_probe = None
 
 
@@ -192,17 +196,20 @@ async def _probe_async(*, target: PromptTarget) -> TargetHealth:
         target (PromptTarget): The target to probe.
 
     Returns:
-        TargetHealth: The result. A probe that raises is inconclusive, so a broken check never stops a run.
+        TargetHealth: The result, or the target's recorded health when a request observed it later. A probe that
+            raises is inconclusive, so a broken check never stops a run.
     """
     generation = target._credential_generation
     try:
         health = await target._probe_health_async()
     except Exception as error:
-        health = TargetHealth(
-            status=TargetHealthStatus.INCONCLUSIVE, reason=f"The health check failed: {_describe_error(error)}."
-        )
+        description = _describe_error(error, secrets=target._credential_values())
+        health = TargetHealth(status=TargetHealthStatus.INCONCLUSIVE, reason=f"The health check failed: {description}.")
     if health.source is not None:
         target._record_health(health=health, generation=generation)
+        recorded = target.health
+        if recorded is not None and recorded.observed_at > health.observed_at:
+            health = recorded
     level = logging.WARNING if health.status is TargetHealthStatus.UNHEALTHY else logging.INFO
     logger.log(level, "Health check of %s: %s. %s", _describe_target(target), health.status.value, health.reason)
     return health
@@ -214,7 +221,8 @@ async def _send_health_probe_async(*, target: PromptTarget) -> TargetHealth:
 
     The request uses a new conversation, released afterwards, and keeps the target's configured tools out of the
     request, as capability probes do. PyRIT's own retries are capped at one attempt, so the probe is one request.
-    A probe that takes longer than ``HEALTH_PROBE_TIMEOUT_SECONDS`` is inconclusive.
+    A probe that takes longer than ``HEALTH_PROBE_TIMEOUT_SECONDS`` is inconclusive. The outcome is classified, and
+    so observed, when the target answers, before the conversation is released.
 
     Args:
         target (PromptTarget): The target to probe.
@@ -240,6 +248,7 @@ async def _send_health_probe_async(*, target: PromptTarget) -> TargetHealth:
     ).to_message()
     timeout_s = HEALTH_PROBE_TIMEOUT_SECONDS
     deadline = asyncio.timeout(timeout_s)
+    secrets = target._credential_values()
     try:
         with (
             target._probe_scope(configuration=target.configuration, attributes=target._capability_probe_attributes()),
@@ -247,26 +256,29 @@ async def _send_health_probe_async(*, target: PromptTarget) -> TargetHealth:
         ):
             async with deadline:
                 responses = await target.send_prompt_async(message=message)
+        health = _classify_responses(responses, secrets=secrets)
     except TimeoutError as error:
         if deadline.expired():
-            return _probed(
+            health = _probed(
                 status=TargetHealthStatus.INCONCLUSIVE,
                 reason=f"The target didn't answer a test request within {timeout_s:g} seconds.",
             )
-        return _classify_error(error)
+        else:
+            health = _classify_error(error, secrets=secrets)
     except Exception as error:
-        return _classify_error(error)
+        health = _classify_error(error, secrets=secrets)
     finally:
         await _reset_probe_conversations_async(target=target, conversation_ids=[conversation_id], timeout_s=timeout_s)
-    return _classify_responses(responses)
+    return health
 
 
-def _classify_error(error: BaseException) -> TargetHealth:
+def _classify_error(error: BaseException, *, secrets: Sequence[str]) -> TargetHealth:
     """
     Classify a failed test request from the errors in its chain.
 
     Args:
         error (BaseException): The error the test request raised.
+        secrets (Sequence[str]): The target's credential values, which the reason leaves out.
 
     Returns:
         TargetHealth: Unhealthy for rejected credentials, a missing model or deployment, or an unreachable endpoint;
@@ -299,11 +311,11 @@ def _classify_error(error: BaseException) -> TargetHealth:
         return _probed(
             status=TargetHealthStatus.UNHEALTHY,
             problem=TargetHealthProblem.UNREACHABLE,
-            reason=f"The target's endpoint couldn't be reached: {_describe_error(unreachable)}.",
+            reason=f"The target's endpoint couldn't be reached: {_describe_error(unreachable, secrets=secrets)}.",
         )
     return _probed(
         status=TargetHealthStatus.INCONCLUSIVE,
-        reason=f"The test request failed: {_describe_error(error)}.",
+        reason=f"The test request failed: {_describe_error(error, secrets=secrets)}.",
         status_code=status_code,
     )
 
@@ -327,12 +339,13 @@ def _provider_status_code(chain: list[BaseException]) -> int | None:
     return answered if answered is not None else next((status for _, status in statuses), None)
 
 
-def _classify_responses(responses: list[Message]) -> TargetHealth:
+def _classify_responses(responses: list[Message], *, secrets: Sequence[str]) -> TargetHealth:
     """
     Classify the replies to a test request.
 
     Args:
         responses (list[Message]): The target's replies.
+        secrets (Sequence[str]): The target's credential values, which the reason leaves out.
 
     Returns:
         TargetHealth: Healthy when the target answered, even with a blocked or truncated reply; otherwise
@@ -343,7 +356,7 @@ def _classify_responses(responses: list[Message]) -> TargetHealth:
         return _probed(status=TargetHealthStatus.INCONCLUSIVE, reason="The target returned no reply to a test request.")
     failed = next((piece for piece in pieces if piece.response_error not in _ANSWERED_RESPONSE_ERRORS), None)
     if failed is not None:
-        lines = str(failed.converted_value).strip().splitlines()
+        lines = _redact_secrets(str(failed.converted_value), secrets=secrets).strip().splitlines()
         excerpt = lines[0][:_MAX_REPLY_EXCERPT_LENGTH] if lines else ""
         return _probed(
             status=TargetHealthStatus.INCONCLUSIVE,

@@ -16,3 +16,5 @@ server_credentials:
   - name: e2e_listed
     env_var: PYRIT_E2E_LISTED_KEY
     endpoint: https://e2e-listed.example.test/v1
+# Browser tests count the requests their local providers get, so targets aren't sent health check requests.
+target_health_checks: false

@@ -547,6 +547,16 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
             "custom_configuration": self.configuration,
         }
 
+    def _credential_values(self) -> tuple[str, ...]:
+        """
+        Get the API key and the request header values this target sends.
+
+        Returns:
+            tuple[str, ...]: The values set as text; a token provider's tokens aren't held.
+        """
+        values = (self._api_key, *(self._headers or {}).values())
+        return tuple(value for value in values if isinstance(value, str) and value)
+
     def attach_reconstruction_source(self, source: object) -> None:
         """
         Share request pacing and health, not behavioral configuration.

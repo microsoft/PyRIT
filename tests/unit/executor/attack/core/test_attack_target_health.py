@@ -10,9 +10,11 @@ import openai
 import pytest
 from unit.mocks import HealthCheckedTarget
 
+from pyrit.converter import ROT13Converter, TranslationConverter
 from pyrit.exceptions import TargetUnhealthyError
 from pyrit.executor.attack import (
     AttackAdversarialConfig,
+    AttackConverterConfig,
     AttackExecutor,
     AttackScoringConfig,
     PromptSendingAttack,
@@ -31,6 +33,7 @@ from pyrit.models import (
     SeedSimulatedConversation,
     SimulatedConversationMode,
 )
+from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.score import (
     HarmBenchScorer,
     SelfAskQuestionAnswerScorer,
@@ -226,3 +229,40 @@ class TestGetTargets:
         )
 
         assert attack.get_targets() == [target, judge]
+
+    def test_attack_reports_the_targets_its_converters_use(self) -> None:
+        target, request_translator, response_translator = (HealthCheckedTarget() for _ in range(3))
+        attack = PromptSendingAttack(
+            objective_target=target,
+            attack_converter_config=AttackConverterConfig(
+                request_converters=ConverterConfiguration.from_converters(
+                    converters=[
+                        ROT13Converter(),
+                        TranslationConverter(converter_target=request_translator, language="French"),
+                    ]
+                ),
+                response_converters=ConverterConfiguration.from_converters(
+                    converters=[TranslationConverter(converter_target=response_translator, language="English")]
+                ),
+            ),
+        )
+
+        assert attack.get_targets() == [target, request_translator, response_translator]
+
+
+@pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
+async def test_unhealthy_converter_target_stops_the_attack_before_it_sends() -> None:
+    target, translator = HealthCheckedTarget(), _unhealthy_target()
+    attack = PromptSendingAttack(
+        objective_target=target,
+        attack_converter_config=AttackConverterConfig(
+            request_converters=ConverterConfiguration.from_converters(
+                converters=[TranslationConverter(converter_target=translator, language="French")]
+            )
+        ),
+    )
+
+    with pytest.raises(TargetUnhealthyError, match="HTTP 401"):
+        await attack.execute_async(objective="objective")
+
+    assert (target.attack_requests, translator.attack_requests) == (0, 0)

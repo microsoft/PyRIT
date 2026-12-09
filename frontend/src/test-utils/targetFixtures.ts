@@ -24,6 +24,25 @@ export const CREDENTIALS_REJECTED: TargetHealth = {
   observed_at: '2026-01-01T00:00:00Z',
 }
 
+/** A target whose provider has no such model or deployment. */
+export const NOT_FOUND: TargetHealth = {
+  status: 'unhealthy',
+  problem: 'not_found',
+  reason: "The provider has no such model or deployment at the target's endpoint (HTTP 404).",
+  status_code: 404,
+  source: 'probe',
+  observed_at: '2026-01-01T00:00:00Z',
+}
+
+/** A target whose endpoint couldn't be reached. */
+export const UNREACHABLE: TargetHealth = {
+  status: 'unhealthy',
+  problem: 'unreachable',
+  reason: "The target's endpoint couldn't be reached: ConnectError: All connection attempts failed.",
+  source: 'probe',
+  observed_at: '2026-01-01T00:00:00Z',
+}
+
 /**
  * Flat description of a target for tests, mirroring the old pre-slimming
  * `TargetInstance` shape. `makeTarget` folds the identity scalars into the

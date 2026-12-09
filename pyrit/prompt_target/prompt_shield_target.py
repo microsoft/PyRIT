@@ -198,6 +198,15 @@ class PromptShieldTarget(PromptTarget):
         """
         return {"auth_mode": auth_mode}
 
+    def _credential_values(self) -> tuple[str, ...]:
+        """
+        Get the API key this target sends.
+
+        Returns:
+            tuple[str, ...]: The key, or none when a token provider supplies the tokens.
+        """
+        return (self._api_key,) if isinstance(self._api_key, str) and self._api_key else ()
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build the identifier with Prompt Shield-specific parameters.

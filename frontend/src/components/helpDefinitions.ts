@@ -8,6 +8,6 @@ export const HELP_DEFINITIONS = {
   maxRetries: 'Maximum retries for retryable failures during a scenario run. Retries can increase target calls and run time.',
   promptRepetitions: 'How many conversations receive the next prompt. Additional conversations copy the current history before sending.',
   privateTarget: 'Everyone can see and use a shared target. Only me keeps the target, and anything you build with it, visible and usable only by you.',
-  targetAccount: "Shared targets are available to everyone. Yours are available only to you. The icon shows whether the provider accepted the target's credentials on the last request; there is none until the target is used.",
+  targetAccount: "Shared targets are available to everyone. Yours are available only to you. The icon shows what the last request or health check found: a key when the credentials worked, a lock when they were rejected, and an error icon when the target can't be used for another reason. There's none until something checks the target.",
   credentialUpdates: "Whether the target's API key or request headers can be replaced later, through the API or pyrit_scan set-target-credential, without recreating it. Only you can update a private target; anyone signed in can update a shared one.",
 } as const

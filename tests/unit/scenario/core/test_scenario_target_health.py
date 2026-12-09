@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Scenario runs check their targets before any atomic attack starts, and before each retry."""
+"""Scenario runs check their targets before any atomic attack starts, and after each failed attempt."""
 
 import asyncio
 import json
@@ -13,7 +13,7 @@ import openai
 import pytest
 from unit.mocks import HealthCheckedTarget
 
-from pyrit.exceptions import RateLimitException, TargetUnhealthyError
+from pyrit.exceptions import RateLimitException, ScenarioPartialFailureException, TargetUnhealthyError
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
@@ -117,6 +117,36 @@ class TestScenarioTargetHealth:
         [stored] = await sqlite_instance.get_scenario_results_async()
         assert stored.number_tries == 1
         assert stored.error_type == "TargetUnhealthyError"
+
+    async def test_target_whose_key_is_rejected_on_the_last_attempt_fails_the_run_as_unhealthy(
+        self, sqlite_instance: MemoryInterface
+    ) -> None:
+        target = HealthCheckedTarget()
+        target.failed_attack_requests = 1
+        target.attack_error = _auth_error()
+        scenario = await _initialized_scenario_async(objective_target=target, max_retries=0)
+
+        with pytest.raises(TargetUnhealthyError, match="HTTP 401"):
+            await scenario.run_async()
+
+        assert (target.probes, target.attack_requests) == (1, 1)
+        [stored] = await sqlite_instance.get_scenario_results_async()
+        assert stored.scenario_run_state == ScenarioRunState.FAILED
+        assert stored.error_type == "TargetUnhealthyError"
+
+    async def test_last_attempt_with_a_healthy_target_keeps_its_own_error(
+        self, sqlite_instance: MemoryInterface
+    ) -> None:
+        target = HealthCheckedTarget()
+        target.failed_attack_requests = 1
+        scenario = await _initialized_scenario_async(objective_target=target, max_retries=0)
+
+        with pytest.raises(ScenarioPartialFailureException):
+            await scenario.run_async()
+
+        assert (target.probes, target.attack_requests) == (1, 1)
+        [stored] = await sqlite_instance.get_scenario_results_async()
+        assert stored.error_type == "ScenarioPartialFailureException"
 
     async def test_retry_reuses_what_the_failed_attempt_showed(self) -> None:
         target = HealthCheckedTarget()

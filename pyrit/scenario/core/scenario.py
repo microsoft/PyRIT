@@ -2885,9 +2885,9 @@ class Scenario(ABC):
         the specified number of times. Each retry will resume from where it left off,
         skipping completed objectives.
 
-        Every target the remaining atomic attacks use (their objective, adversarial, and scorer targets) is
-        health checked before any atomic attack starts and again before each retry, reusing what recent requests
-        showed about it. An unhealthy target fails the run instead of spending its attempts (see
+        Every target the remaining atomic attacks use (their objective, adversarial, converter, and scorer targets)
+        is health checked before any atomic attack starts and again after each failed attempt, reusing what recent
+        requests showed about it. An unhealthy target fails the run instead of spending its attempts (see
         ``ensure_targets_healthy_async``).
 
         Returns:
@@ -2901,7 +2901,8 @@ class Scenario(ABC):
             ValueError: If the scenario has no atomic attacks configured. If your scenario
                 requires initialization, call await scenario.initialize() first.
             ScenarioPartialFailureException: If an atomic attack only partially completes.
-            TargetUnhealthyError: If a target the run uses can't be used, before the run starts or before a retry.
+            TargetUnhealthyError: If a target the run uses can't be used, before the run starts or after a failed
+                attempt.
             RuntimeError: If the scenario fails for any other reason while executing.
 
         Example:
@@ -2956,16 +2957,18 @@ class Scenario(ABC):
                         # Check if we have more retries available
                         remaining_retries = self._max_retries - retry_attempt
 
+                        # A target that stopped working fails the run as unhealthy, after any attempt, instead of
+                        # failing every retry or failing for the error it caused. The check reuses what the failed
+                        # attempt's requests showed about each target.
+                        with override_default_adversarial_target(self._resolved_adversarial_target):
+                            await self._ensure_targets_healthy_async(scenario_result_id=scenario_result_id)
+
                         if remaining_retries > 0:
                             logger.error(
                                 f"Scenario '{self._name}' failed on attempt {current_tries} with error: {str(e)}. "
                                 f"Retrying... ({remaining_retries} retries remaining)",
                                 exc_info=True,
                             )
-                            # A target that stopped working ends the run here instead of failing every retry. The
-                            # check reuses what the failed attempt's requests showed about each target.
-                            with override_default_adversarial_target(self._resolved_adversarial_target):
-                                await self._ensure_targets_healthy_async(scenario_result_id=scenario_result_id)
                             # Continue to next iteration for retry
                             continue
                         # No more retries, log final failure

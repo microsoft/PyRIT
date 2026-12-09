@@ -1123,10 +1123,11 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         """
         Get every target an execution of this attack sends to.
 
-        These are the objective target, the adversarial chat, and the chat targets of the objective and refusal
-        scorers and of the auxiliary scorers that run for ``expectation``: an auxiliary scorer runs only when the
-        expectation has the conditions it requires (see ``prepare_attack_scoring``). Compound attacks return the
-        targets of their child attacks instead.
+        These are the objective target, the adversarial chat, the targets of the request and response converters
+        (see ``Converter.get_converter_target``), and the chat targets of the objective and refusal scorers and of
+        the auxiliary scorers that run for ``expectation``: an auxiliary scorer runs only when the expectation has
+        the conditions it requires (see ``prepare_attack_scoring``). Compound attacks return the targets of their
+        child attacks instead.
 
         Args:
             expectation (ScoringExpectation | None): The execution's scoring question, as its parameters give it.
@@ -1139,6 +1140,12 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         adversarial_config = self.get_attack_adversarial_config()
         if adversarial_config is not None and getattr(adversarial_config, "target", None) is not None:
             targets.append(adversarial_config.target)
+        targets.extend(
+            converter_target
+            for configuration in (*self._request_converters, *self._response_converters)
+            for converter in configuration.converters
+            if (converter_target := converter.get_converter_target()) is not None
+        )
         scoring_config = self.get_attack_scoring_config()
         if scoring_config is not None:
             # An execution scores an input without conditions as one about its objective, as its context builds it.

@@ -5,8 +5,8 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { useTargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
 import { targetsApi } from '@/services/api'
-import { CREDENTIALS_REJECTED, HEALTHY, makeTarget } from '@/test-utils/targetFixtures'
-import type { TargetCapabilities, TargetInstance } from '@/types'
+import { CREDENTIALS_REJECTED, HEALTHY, makeTarget, NOT_FOUND, UNREACHABLE } from '@/test-utils/targetFixtures'
+import type { TargetCapabilities, TargetHealth, TargetInstance } from '@/types'
 import {
   DEFAULT_USER_PREFERENCES,
   readUserPreferences,
@@ -1308,8 +1308,9 @@ describe('TargetTable', () => {
       await user.click(screen.getByRole('button', { name: /Account.*information/i }))
       expect(await screen.findByRole('note')).toHaveTextContent(
         'Shared targets are available to everyone. Yours are available only to you. '
-          + "The icon shows whether the provider accepted the target's credentials on the last request; "
-          + 'there is none until the target is used.',
+          + 'The icon shows what the last request or health check found: a key when the credentials worked, '
+          + "a lock when they were rejected, and an error icon when the target can't be used for another reason. "
+          + "There's none until something checks the target.",
       )
     })
 
@@ -1359,6 +1360,46 @@ describe('TargetTable', () => {
         expect(row.queryByRole('button', { name: /rejected/ })).not.toBeInTheDocument()
       },
     )
+
+    const MIXED_PROBLEMS: TargetHealth = {
+      status: 'unhealthy',
+      reason: "Inner target 1: The provider rejected the target's credentials (HTTP 401). "
+        + "Inner target 2: The provider has no such model or deployment at the target's endpoint (HTTP 404).",
+      observed_at: '2026-01-01T00:00:00Z',
+    }
+
+    it.each([
+      ['a missing deployment', NOT_FOUND],
+      ['an unreachable endpoint', UNREACHABLE],
+      ['inner targets with different problems', MIXED_PROBLEMS],
+    ])('should show an unhealthy icon labeled with the reason for %s', async (_: string, health: TargetHealth) => {
+      const user = userEvent.setup()
+      const target = makeTarget({
+        target_registry_name: 'my_target', private: true, health, allow_credential_updates: true,
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const row = rowFor('my_target')
+      expect(row.getByText('Yours')).toBeInTheDocument()
+      const icon = row.getByRole('img', { name: `Unhealthy: ${health.reason}` })
+      expect(row.queryByRole('img', { name: 'Credentials accepted' })).not.toBeInTheDocument()
+      expect(row.queryByRole('button', { name: /rejected/ })).not.toBeInTheDocument()
+      await user.hover(icon)
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(`Unhealthy: ${health.reason}`)
+    })
+
+    it('should show no icon for an inconclusive check', () => {
+      const target = makeTarget({
+        target_registry_name: 'my_target',
+        private: true,
+        health: { status: 'inconclusive', reason: 'The provider is rate limiting requests (HTTP 429).',
+          status_code: 429, source: 'probe', observed_at: '2026-01-01T00:00:00Z' },
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      expect(rowFor('my_target').queryByRole('img', { name: /Unhealthy|Credentials accepted/ })).not.toBeInTheDocument()
+      expect(rowFor('my_target').queryByRole('button', { name: /rejected/ })).not.toBeInTheDocument()
+    })
 
     it('should explain that a target without credential updates needs its owner when the lock is clicked', async () => {
       const user = userEvent.setup()

@@ -347,6 +347,18 @@ async def test_strict_discovery_reports_the_http_failure() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_strict_discovery_leaves_the_targets_credentials_out_of_the_failure() -> None:
+    target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="secret-key")
+    # httpx quotes the header it refused, which here holds the key.
+    error = httpx.LocalProtocolError("Illegal header value " + repr(b"Bearer secret-key\n"))
+    with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=error):
+        with pytest.raises(CapabilityDiscoveryError) as raised:
+            await discover_target_capabilities_async(target=target, raise_on_error=True, retries=0)
+    assert "LocalProtocolError: Illegal header value" in str(raised.value)
+    assert "secret-key" not in str(raised.value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     ("error", "reason"),
     [

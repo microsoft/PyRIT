@@ -36,6 +36,7 @@ import {
   ChevronDownRegular,
   EyeOffRegular,
   EyeRegular,
+  ErrorCircleFilled,
   KeyFilled,
   LockClosedFilled,
 } from '@fluentui/react-icons'
@@ -45,7 +46,7 @@ import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import RegistryIdentityRow from '@/components/Registry/RegistryIdentityRow'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import type { TargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
-import type { TargetInstance } from '@/types'
+import type { TargetHealth, TargetInstance } from '@/types'
 import { describeFileTypes } from '@/utils/fileTypes'
 import { originHeading } from '@/utils/registryOrigin'
 import {
@@ -228,11 +229,22 @@ function RejectedCredentialsButton({ name, canUpdate }: { name: string; canUpdat
   )
 }
 
+/** A red error icon labeled with why the target can't be used, such as a missing deployment. */
+function UnhealthyIndicator({ health }: { health: TargetHealth }) {
+  const styles = useTargetTableStyles()
+  const label = `Unhealthy: ${health.reason}`
+  return (
+    <Tooltip content={label} relationship="label">
+      <ErrorCircleFilled className={styles.unhealthyIcon} role="img" aria-label={label} />
+    </Tooltip>
+  )
+}
+
 /**
- * Whether the provider accepted the target's credentials; the icon's shape carries that, not only its color.
- * A target with no health shows no icon, because nothing has checked its credentials yet.
+ * What the last request or health check showed about the target; the icon's shape carries that, not only its color.
+ * A target with no health, or an inconclusive one, shows no icon, because nothing has shown whether it works.
  */
-function CredentialsStatus({ target }: { target: TargetInstance }) {
+function HealthStatus({ target }: { target: TargetInstance }) {
   const styles = useTargetTableStyles()
   if (target.health?.problem === 'credentials_rejected') {
     return (
@@ -241,6 +253,9 @@ function CredentialsStatus({ target }: { target: TargetInstance }) {
         canUpdate={target.allow_credential_updates === true}
       />
     )
+  }
+  if (target.health?.status === 'unhealthy') {
+    return <UnhealthyIndicator health={target.health} />
   }
   if (target.health?.status !== 'healthy') {
     return null
@@ -252,13 +267,13 @@ function CredentialsStatus({ target }: { target: TargetInstance }) {
   )
 }
 
-/** Render who can use the target and whether the provider accepted its credentials. */
+/** Render who can use the target and what the last request or health check showed about it. */
 function AccountCell({ target }: { target: TargetInstance }) {
   const styles = useTargetTableStyles()
   return (
     <span className={styles.accountCell}>
       <Text size={200}>{TARGET_ACCOUNT_LABELS[targetAccount(target)]}</Text>
-      <CredentialsStatus target={target} />
+      <HealthStatus target={target} />
     </span>
   )
 }

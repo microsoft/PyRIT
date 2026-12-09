@@ -167,13 +167,15 @@ credentials, or `null`. Every request through the target, or through a chat copy
 target answers, and `unhealthy` when the provider rejects the credentials (HTTP 401 or 403); other failures leave
 `health` unchanged. A test request records its own result. `health` has a `status` (`healthy`, `unhealthy`, or
 `inconclusive`), a `problem` when it's unhealthy (`credentials_rejected`, `not_found` for a missing model or
-deployment, or `unreachable`), a one-sentence `reason`, the provider's `status_code` when there was one, its `source`
-(`request` or `probe`), and `observed_at`. Updating the credentials clears it. `POST /api/targets/{id}/check-health`
+deployment, or `unreachable`; `null` otherwise, and for a round robin whose inner targets are unhealthy for different
+reasons), a one-sentence `reason`, the provider's `status_code` when there was one, its `source` (`request` or
+`probe`; `null` when nothing was sent, such as for a target that isn't probed, and for a round robin's combined
+result), and `observed_at`. Updating the credentials clears it. `POST /api/targets/{id}/check-health`
 sends a test request on request, for example after `PUT /api/targets/{id}/credentials`.
 
-A scenario run checks the targets its remaining attacks use before any attack starts, and again before each retry,
-reusing what recent requests showed and sending a test request only when nothing recent is known. An unhealthy target
-fails the run with `error_type` `TargetUnhealthyError` instead of spending its retries. Set
+A scenario run checks the targets its remaining attacks use before any attack starts, and again after each failed
+attempt, reusing what recent requests showed and sending a test request only when nothing recent is known. An
+unhealthy target fails the run with `error_type` `TargetUnhealthyError` instead of spending its retries. Set
 `target_health_checks: false` in the server's configuration to turn these automatic checks off, including the one
 before creating a target, for example for offline runs; `check-health` still sends its request.
 

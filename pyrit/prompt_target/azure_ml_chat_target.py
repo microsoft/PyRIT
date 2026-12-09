@@ -403,6 +403,15 @@ class AzureMLChatTarget(PromptTarget):
             }
         }
 
+    def _credential_values(self) -> tuple[str, ...]:
+        """
+        Get the API key this target sends.
+
+        Returns:
+            tuple[str, ...]: The key, or none when a token provider supplies the tokens.
+        """
+        return (self._api_key,) if self._api_key else ()
+
     async def _get_headers_async(self) -> dict[str, str]:
         """
         Headers for accessing the AML inference endpoint.

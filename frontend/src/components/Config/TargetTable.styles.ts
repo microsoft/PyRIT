@@ -134,6 +134,10 @@ export const useTargetTableStyles = makeStyles({
   credentialsRejectedIcon: {
     color: tokens.colorStatusDangerForeground1,
   },
+  unhealthyIcon: {
+    color: tokens.colorStatusDangerForeground1,
+    fontSize: tokens.fontSizeBase400,
+  },
   credentialsHelp: {
     maxWidth: '20rem',
     overflowWrap: 'anywhere',

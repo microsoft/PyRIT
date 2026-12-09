@@ -607,6 +607,16 @@ class OpenAITarget(PromptTarget):
         super().attach_reconstruction_source(source)
         self._rate_limit_source = getattr(source, "_rate_limit_source", source)
 
+    def _credential_values(self) -> tuple[str, ...]:
+        """
+        Get the API key and the request header values this target sends.
+
+        Returns:
+            tuple[str, ...]: The values set as text; a token provider's tokens aren't held.
+        """
+        headers = {**(self._httpx_client_kwargs.get("default_headers") or {}), **self._headers}
+        return tuple(value for value in (self._api_key, *headers.values()) if isinstance(value, str) and value)
+
     @property
     def supports_credential_updates(self) -> bool:
         """Whether this target can replace its API key or request headers in place; not with its own HTTP client."""

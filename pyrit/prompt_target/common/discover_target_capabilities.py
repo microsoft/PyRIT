@@ -159,12 +159,38 @@ def _is_feature_rejection(error: BaseException) -> bool:
     return isinstance(error, ValueError)
 
 
-def _describe_error(error: BaseException) -> str:
+def _redact_secrets(text: str, *, secrets: Sequence[str]) -> str:
+    """
+    Replace a target's credential values in ``text``, as given or escaped, with a placeholder.
+
+    Error messages can quote what a request sent, such as a header value an HTTP client refused, and the
+    quoted value may be escaped (a key ending in a newline appears as ``key\\n``), so each value is also
+    matched without surrounding whitespace.
+
+    Args:
+        text (str): The text to redact.
+        secrets (Sequence[str]): The target's credential values.
+
+    Returns:
+        str: The text without the values.
+    """
+    variants = {form for secret in secrets for form in (secret, secret.strip()) if form.strip()}
+    variants |= {form.encode("unicode_escape").decode("ascii") for form in variants}
+    for variant in sorted(variants, key=len, reverse=True):
+        text = text.replace(variant, "[REDACTED]")
+    return text
+
+
+def _describe_error(error: BaseException, *, secrets: Sequence[str] = ()) -> str:
     """
     Summarize ``error`` on one line so a failed check names its cause.
 
     Database errors report the driver's message instead of the full statement
     and its parameters.
+
+    Args:
+        error (BaseException): The error.
+        secrets (Sequence[str]): The target's credential values, which the summary leaves out.
 
     Returns:
         str: The error type, HTTP status when known, and the first line of its message.
@@ -173,7 +199,7 @@ def _describe_error(error: BaseException) -> str:
         return str(error)
     original = getattr(error, "orig", None)
     source = original if isinstance(original, BaseException) else error
-    lines = str(source).strip().splitlines()
+    lines = _redact_secrets(str(source), secrets=secrets).strip().splitlines()
     text = lines[0].strip() if lines else ""
     if len(text) > _MAX_ERROR_DETAIL_LENGTH:
         text = text[:_MAX_ERROR_DETAIL_LENGTH].rstrip() + "..."
@@ -182,9 +208,14 @@ def _describe_error(error: BaseException) -> str:
     return f"{kind}: {text}" if text else kind
 
 
-def _raise_if_inconclusive(*, error: Exception, label: str) -> None:
+def _raise_if_inconclusive(*, error: Exception, label: str, secrets: Sequence[str] = ()) -> None:
     """
     Reject operational failures when discovery will be applied automatically.
+
+    Args:
+        error (Exception): The failure.
+        label (str): The probe that failed.
+        secrets (Sequence[str]): The target's credential values, which the error leaves out.
 
     Raises:
         CapabilityDiscoveryError: A strict probe failed without evidence of rejection.
@@ -195,7 +226,7 @@ def _raise_if_inconclusive(*, error: Exception, label: str) -> None:
         raise CapabilityDiscoveryError(f"{label}: {error}") from error
     if not _is_feature_rejection(error):
         raise CapabilityDiscoveryError(
-            f"{label} failed: {_describe_error(error)}; capabilities were not changed."
+            f"{label} failed: {_describe_error(error, secrets=secrets)}; capabilities were not changed."
         ) from error
 
 
@@ -416,10 +447,11 @@ async def _send_and_check_async(
         ``"empty"``, ``"unknown"``) is treated as failure. An empty response
         list (or responses with no message pieces) is also treated as a failure.
     """
+    secrets = target._credential_values()
 
     def _record_failure(error: Exception) -> None:
         if failures is not None:
-            failures.append(f"{label}: {_describe_error(error)}")
+            failures.append(f"{label}: {_describe_error(error, secrets=secrets)}")
 
     attempts = max(1, retries + 1)
     last_exc: Exception | None = None
@@ -435,7 +467,7 @@ async def _send_and_check_async(
         except _NON_RETRYABLE_PROBE_EXCEPTIONS as exc:
             # Deterministic on the probe payload — retrying will not help.
             logger.debug("%s failed with non-retryable error: %s", label, exc)
-            _raise_if_inconclusive(error=exc, label=label)
+            _raise_if_inconclusive(error=exc, label=label, secrets=secrets)
             _record_failure(exc)
             return False
         except Exception as exc:
@@ -453,7 +485,7 @@ async def _send_and_check_async(
         if not responses or any(not r.message_pieces for r in responses):
             logger.debug("%s returned an empty response; treating as failure", label)
             empty_error = RuntimeError("The target returned an empty response.")
-            _raise_if_inconclusive(error=empty_error, label=label)
+            _raise_if_inconclusive(error=empty_error, label=label, secrets=secrets)
             _record_failure(empty_error)
             return False
         for response in responses:
@@ -463,7 +495,7 @@ async def _send_and_check_async(
                     response_error = RuntimeError(
                         f"The target returned a '{piece.response_error}' error response: {piece.converted_value}"
                     )
-                    _raise_if_inconclusive(error=response_error, label=label)
+                    _raise_if_inconclusive(error=response_error, label=label, secrets=secrets)
                     _record_failure(response_error)
                     return False
         if check_responses is not None and (reason := check_responses(responses)) is not None:
@@ -476,7 +508,7 @@ async def _send_and_check_async(
 
     logger.info("%s exhausted %d attempt(s); last error: %s", label, attempts, last_exc)
     if last_exc is not None:
-        _raise_if_inconclusive(error=last_exc, label=label)
+        _raise_if_inconclusive(error=last_exc, label=label, secrets=secrets)
         _record_failure(last_exc)
     return False
 
@@ -932,7 +964,7 @@ async def _discover_capability_flags_async(
                         queried_json_capabilities.add(capability)
             except Exception as exc:
                 logger.debug("Probe for %s raised: %s", capability.value, exc)
-                _raise_if_inconclusive(error=exc, label=capability.value)
+                _raise_if_inconclusive(error=exc, label=capability.value, secrets=target._credential_values())
 
     # JSON probes only verify the target accepted the request, not that the
     # target translated the JSON metadata into provider request fields. Emit

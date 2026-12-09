@@ -155,8 +155,9 @@ class PromptTarget(Identifiable):
     # What the latest request through this target, or the latest health check, showed about whether it can be
     # used, or None until one shows it. Forgotten when the credentials change.
     _health: TargetHealth | None = None
-    # The health check probing this target now, which concurrent checks share.
-    _health_probe: "asyncio.Task[TargetHealth] | None" = None
+    # The health check probing this target now, with the credential generation it checks, which concurrent checks
+    # of that generation share.
+    _health_probe: "tuple[int, asyncio.Task[TargetHealth]] | None" = None
     # The target a copy reports its health into, so its registered source reflects the copy's requests.
     _health_source: "PromptTarget | None" = None
     _credential_generation: int = 0
@@ -771,17 +772,50 @@ class PromptTarget(Identifiable):
         return response
 
     def _health_owner(self) -> "PromptTarget":
-        return self._health_source or self
+        source = self._health_source
+        # A copy speaks for its source only while both use the same credentials.
+        if source is not None and source._credential_generation == self._credential_generation:
+            return source
+        return self
+
+    def _credential_values(self) -> tuple[str, ...]:
+        """
+        Get the secret values this target sends with its requests, such as its API key and request headers.
+
+        Health checks compare them to decide whether a copy speaks for the target it was built from, and keep them
+        out of the error text they report. Targets that hold credentials override this.
+
+        Returns:
+            tuple[str, ...]: The values, or none for a target without credentials of its own.
+        """
+        return ()
+
+    def _shares_health_with(self, other: "PromptTarget") -> bool:
+        """
+        Check whether this target sends to the same model and endpoint as another, with the same credentials.
+
+        Args:
+            other (PromptTarget): The other target.
+
+        Returns:
+            bool: True when a request through either target shows whether the other can be used.
+        """
+        return (type(self), self._model_name, self._endpoint, self._credential_values()) == (
+            type(other),
+            other._model_name,
+            other._endpoint,
+            other._credential_values(),
+        )
 
     @property
     def health(self) -> TargetHealth | None:
         """
         What PyRIT last observed about whether this target can be used, or None until something shows it.
 
-        A request through the target, or through a copy built from it such as a chat's temperature override,
-        records it healthy when the target answers, and unhealthy when the provider rejects the credentials
-        (HTTP 401 or 403). A health check's test request records its own result (see
-        ``check_target_health_async``). Changing the credentials forgets it.
+        A request through the target, or through a copy built from it with the same model, endpoint, and
+        credentials such as a chat's temperature override, records it healthy when the target answers, and unhealthy
+        when the provider rejects the credentials (HTTP 401 or 403). A health check's test request records its own
+        result (see ``check_target_health_async``). The newest observation wins. Changing the credentials forgets it.
         """
         return self._health_owner()._health
 
@@ -789,13 +823,19 @@ class PromptTarget(Identifiable):
         """
         Record what a request or a health check showed, unless the credentials changed since it started.
 
+        A record observed later than ``health``, such as a request that finished while a health check was still
+        cleaning up, is kept.
+
         Args:
             health (TargetHealth): What it showed.
             generation (int): This target's credential generation when it started.
         """
         owner = self._health_owner()
-        if generation == owner._credential_generation:
-            owner._health = health
+        if generation != owner._credential_generation:
+            return
+        if owner._health is not None and owner._health.observed_at > health.observed_at:
+            return
+        owner._health = health
 
     @property
     def supports_credential_updates(self) -> bool:
@@ -829,12 +869,15 @@ class PromptTarget(Identifiable):
 
     def attach_reconstruction_source(self, source: object) -> None:
         """
-        Report health into the target this copy was built from.
+        Report health into the target this copy was built from, when the copy connects the same way.
+
+        A copy with another model, endpoint, or credentials keeps its own health, since its requests don't show
+        whether the source can be used.
 
         Args:
             source (object): The registered target this copy was built from.
         """
-        if isinstance(source, PromptTarget):
+        if isinstance(source, PromptTarget) and self._shares_health_with(source):
             self._health_source = source._health_owner()
             self._credential_generation = source._credential_generation
 
