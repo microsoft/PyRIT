@@ -55,6 +55,7 @@ logger = logging.getLogger(__name__)
 
 class _GenerationDeclarations(TypedDict, total=False):
     supports_temperature: bool
+    supports_logprobs: bool
     ranges: dict[CapabilityName, tuple[float, float]]
 
 
@@ -135,6 +136,29 @@ class _OpenAIModelSampling:
         if model in cls._REASONING_DEFAULT_MODELS:
             return reasoning_effort == "none"
         return True
+
+    @classmethod
+    def supports_logprobs(
+        cls, *, model_name: object, reasoning_effort: object = None, declared_support: bool | None = None
+    ) -> bool:
+        """
+        Resolve log probability support, which is never inferred from a model name.
+
+        Many OpenAI-compatible endpoints reject or silently ignore ``logprobs``, so support
+        must come from a model profile, an explicit configuration, or capability discovery.
+
+        Args:
+            model_name (object): Effective model or deployment name.
+            reasoning_effort (object): Explicit effective effort, or None when omitted.
+            declared_support (bool | None): Declared support; None or False means unsupported.
+                Explicit reasoning effort other than "none" still disables logprobs.
+
+        Returns:
+            bool: Whether a declared capability is usable in the current sampling mode.
+        """
+        if not declared_support:
+            return False
+        return cls.supports_temperature(model_name=model_name, reasoning_effort=reasoning_effort, declared_support=True)
 
 
 class OpenAITarget(PromptTarget):
@@ -257,6 +281,7 @@ class OpenAITarget(PromptTarget):
                 this target instance. If None, uses the class-level defaults. Defaults to None.
             generation_ranges (dict[str, GenerationRange] | None): Inclusive runtime bounds keyed by generation
                 option name, overriding model inference for those options. Omitted entries retain inference.
+                Logprob options are rejected; the provider enforces its own limits.
                 Does not enable unsupported options or model modes, or change configured defaults.
 
         Raises:
@@ -290,17 +315,23 @@ class OpenAITarget(PromptTarget):
             env_var_name=self.endpoint_environment_variable, passed_value=endpoint
         )
         self._declared_generation: _GenerationDeclarations = {}
-        if (
-            custom_configuration is not None
-            and "supports_temperature" in custom_configuration.capabilities.model_fields_set
-        ):
-            self._declared_generation["supports_temperature"] = custom_configuration.capabilities.supports_temperature
+        if custom_configuration is not None:
+            declared = custom_configuration.capabilities
+            if "supports_temperature" in declared.model_fields_set:
+                self._declared_generation["supports_temperature"] = declared.supports_temperature
+        if CapabilityName.LOGPROBS in self._SUPPORTED_GENERATION_CAPABILITIES:
+            # Logprobs are not inferred from the model name. Only a model profile, an explicit
+            # configuration, or applied capability discovery enables them.
+            configuration = custom_configuration or type(self).get_default_configuration(underlying_model)
+            self._declared_generation["supports_logprobs"] = configuration.capabilities.supports_logprobs
         self._effective_generation = deepcopy(self._declared_generation)
         if generation_ranges is not None:
             for name, bounds in self._GENERATION_RANGES_ADAPTER.validate_python(generation_ranges).items():
                 capability = RequestGenerationConfig.FIELD_CAPABILITIES.get(name)
                 if capability is None:
                     raise ValueError(f"Unknown generation option: {name}")
+                if capability == CapabilityName.LOGPROBS:
+                    raise ValueError(f"{name} has no generation range; the provider enforces its own limit.")
                 self._apply_generation_range(capability=capability, bounds=bounds)
         self._declared_generation = deepcopy(self._effective_generation)
 
@@ -382,6 +413,12 @@ class OpenAITarget(PromptTarget):
                 reasoning_effort=parameters.get("reasoning_effort"),
                 declared_support=self._declared_generation.get("supports_temperature"),
             )
+        if CapabilityName.LOGPROBS in self._SUPPORTED_GENERATION_CAPABILITIES:
+            support["supports_logprobs"] = _OpenAIModelSampling.supports_logprobs(
+                model_name=parameters["model"],
+                reasoning_effort=parameters.get("reasoning_effort"),
+                declared_support=self._declared_generation.get("supports_logprobs"),
+            )
         super().apply_capabilities(
             capabilities=self._generation_capabilities_for_mode(self.capabilities.model_copy(update=support))
         )
@@ -406,7 +443,18 @@ class OpenAITarget(PromptTarget):
             )
             and not parameters.get("stream", False)
         )
-        return capabilities.model_copy(update={"supports_temperature": temperature_supported})
+        logprobs_supported = (
+            CapabilityName.LOGPROBS in self._SUPPORTED_GENERATION_CAPABILITIES
+            # The capability flag is the declaration, so capability discovery can probe it.
+            and _OpenAIModelSampling.supports_logprobs(
+                model_name=parameters["model"],
+                reasoning_effort=parameters.get("reasoning_effort"),
+                declared_support=capabilities.includes(capability=CapabilityName.LOGPROBS),
+            )
+        )
+        return capabilities.model_copy(
+            update={"supports_temperature": temperature_supported, "supports_logprobs": logprobs_supported}
+        )
 
     def _validate_request_generation_config(self, config: RequestGenerationConfig) -> None:
         if config.temperature is None:
@@ -424,41 +472,77 @@ class OpenAITarget(PromptTarget):
         info = RequestGenerationInfo.from_metadata(metadata=metadata)
         if info is None:
             config = self.validate_request_generation_config(request)
-            info = RequestGenerationInfo(temperature=self._resolve_request_temperature(body=body, config=config))
+            info = self._resolve_request_generation(body=body, config=config)
         else:
-            self._apply_request_temperature(body=body, temperature=info.temperature.resolved)
+            for name in self._generation_option_names():
+                # An option left unset on the first resolution stays unset, even if defaults change.
+                resolution = getattr(info, name)
+                self._apply_request_option(
+                    body=body, name=name, value=resolution.resolved if resolution is not None else None
+                )
         metadata.update(info.to_metadata())
 
-    @staticmethod
-    def _apply_request_temperature(*, body: dict[str, Any], temperature: float | None) -> None:
-        nested = body.get("extra_body") or {}
-        if temperature is None:
-            body.pop("temperature", None)
-            # Preserve explicit passthrough nulls on retries, rather than changing the provider payload.
-            if nested.get("temperature") is not None:
-                nested.pop("temperature", None)
-        else:
-            body["temperature"] = temperature
-            # The SDK merges extra_body after its named arguments.
-            if "temperature" in nested:
-                nested["temperature"] = temperature
+    def _generation_option_names(self) -> list[str]:
+        """
+        List the generation options this adapter resolves; temperature is always recorded.
 
-    def _resolve_request_temperature(
+        Returns:
+            list[str]: Option names in ``RequestGenerationConfig`` order.
+        """
+        return [
+            name
+            for name, capability in RequestGenerationConfig.FIELD_CAPABILITIES.items()
+            if name == "temperature" or capability in self._SUPPORTED_GENERATION_CAPABILITIES
+        ]
+
+    def _resolve_request_generation(
         self, *, body: dict[str, Any], config: RequestGenerationConfig
-    ) -> ParameterResolution:
+    ) -> RequestGenerationInfo:
+        """
+        Apply request overrides and record each option's resolution once per logical send.
+
+        Temperature is always recorded. Other options are recorded only when the request,
+        a target default, or a passthrough parameter sets them, so unset options leave
+        stored metadata unchanged.
+
+        Returns:
+            RequestGenerationInfo: Evidence for the resolved options.
+        """
         nested = body.get("extra_body") or {}
-        if config.temperature is not None:
-            self._apply_request_temperature(body=body, temperature=config.temperature)
-        resolved = nested.get("temperature", body.get("temperature"))
-        return ParameterResolution(
-            requested=config.temperature,
+        resolutions = {
+            name: self._resolve_request_option(body=body, name=name, requested=getattr(config, name))
+            for name in self._generation_option_names()
+            if name == "temperature" or getattr(config, name) is not None or name in body or name in nested
+        }
+        return RequestGenerationInfo.model_validate(resolutions)
+
+    @staticmethod
+    def _apply_request_option(*, body: dict[str, Any], name: str, value: object) -> None:
+        nested = body.get("extra_body") or {}
+        if value is None:
+            body.pop(name, None)
+            # Preserve explicit passthrough nulls on retries, rather than changing the provider payload.
+            if nested.get(name) is not None:
+                nested.pop(name, None)
+        else:
+            body[name] = value
+            # The SDK merges extra_body after its named arguments.
+            if name in nested:
+                nested[name] = value
+
+    def _resolve_request_option(
+        self, *, body: dict[str, Any], name: str, requested: object
+    ) -> ParameterResolution[Any]:
+        nested = body.get("extra_body") or {}
+        if requested is not None:
+            self._apply_request_option(body=body, name=name, value=requested)
+        resolved = nested.get(name, body.get(name))
+        # RequestGenerationInfo validates each option's value type.
+        return ParameterResolution[Any](
+            requested=requested,
             resolved=resolved,
             source=(
-                "request"
-                if config.temperature is not None
-                else "target_default"
-                if resolved is not None
-                else "provider_default"
+                "request" if requested is not None else "target_default" if resolved is not None else "provider_default"
             ),
         )
 

@@ -48,6 +48,7 @@ if TYPE_CHECKING:
         TargetHealthSource,
         TargetHealthStatus,
     )
+    from pyrit.models.target.token_logprobs import TokenLogprob, TokenLogprobAlternative, TokenLogprobs
     from pyrit.models.target.token_usage import (
         TOKEN_USAGE_METADATA_PREFIX,
         TokenUsage,
@@ -74,6 +75,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "TargetHealthStatus": "pyrit.models.target.target_health",
     "ParameterResolution": "pyrit.models.target.request_generation_config",
     "TokenUsage": "pyrit.models.target.token_usage",
+    "TokenLogprob": "pyrit.models.target.token_logprobs",
+    "TokenLogprobAlternative": "pyrit.models.target.token_logprobs",
+    "TokenLogprobs": "pyrit.models.target.token_logprobs",
     "WebSearchConfig": "pyrit.models.target.web_search_config",
     "WebSearchMode": "pyrit.models.target.web_search_config",
     "get_common_json_schema": "pyrit.models.target.json_schema_definition",

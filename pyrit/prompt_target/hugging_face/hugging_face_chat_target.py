@@ -62,6 +62,7 @@ class HuggingFaceChatTarget(PromptTarget):
     _cached_model: Any = None
     _cached_tokenizer: Any = None
     _cached_model_id: str | None = None
+    _cached_load_options: tuple[Any, ...] | None = None
 
     # Instance attributes populated lazily by ``load_model_and_tokenizer_async``. Typed as
     # ``Any`` because the concrete model class comes from ``transformers`` factory methods
@@ -284,9 +285,15 @@ class HuggingFaceChatTarget(PromptTarget):
                 }.items()
                 if value is not None
             }
+            # Options that change the loaded weights or code, so a cached model only serves the same ones.
+            load_options = (self.trust_remote_code, self.device_map, self.torch_dtype, self.attn_implementation)
 
             # Check if the model is already cached
-            if HuggingFaceChatTarget._cache_enabled and HuggingFaceChatTarget._cached_model_id == model_identifier:
+            if (
+                HuggingFaceChatTarget._cache_enabled
+                and HuggingFaceChatTarget._cached_model_id == model_identifier
+                and HuggingFaceChatTarget._cached_load_options == load_options
+            ):
                 logger.info(f"Using cached model and tokenizer for {model_identifier}.")
                 self.model = HuggingFaceChatTarget._cached_model
                 self.tokenizer = HuggingFaceChatTarget._cached_tokenizer
@@ -348,6 +355,7 @@ class HuggingFaceChatTarget(PromptTarget):
                 HuggingFaceChatTarget._cached_model = self.model
                 HuggingFaceChatTarget._cached_tokenizer = self.tokenizer
                 HuggingFaceChatTarget._cached_model_id = model_identifier
+                HuggingFaceChatTarget._cached_load_options = load_options
 
             logger.info(f"Model {model_identifier} loaded successfully.")
 
@@ -704,6 +712,7 @@ class HuggingFaceChatTarget(PromptTarget):
         cls._cached_model = None
         cls._cached_tokenizer = None
         cls._cached_model_id = None
+        cls._cached_load_options = None
         logger.info("Class-level cache disabled and cleared.")
 
     @classmethod
