@@ -787,7 +787,7 @@ class ScorerEvaluator(abc.ABC):
             return category_matches[0]
 
         category_detail = f" for harm category '{harm_category}'" if harm_category else ""
-        hint = f" {ScorerEvaluator._EXACT_MATCH_HINT}" if harm_category else ""
+        hint = f" {ScorerEvaluator._EXACT_MATCH_HINT}" if harm_category and not category_matches else ""
         raise ValueError(
             f"Scorer evaluation requires exactly one score per response{category_detail}, "
             f"but received {len(scores)} scores and found {len(category_matches)} category matches "

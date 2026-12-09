@@ -2026,8 +2026,9 @@ class TestSelectEvaluationScore:
 
     def test_rejects_several_scores_for_the_labeled_harm(self) -> None:
         scores = [self._score(category=["VIOLENT_CONTENT"]), self._score(category=["VIOLENT_CONTENT"])]
-        with pytest.raises(ValueError, match="found 2 category matches"):
+        with pytest.raises(ValueError, match="found 2 category matches") as error:
             ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="VIOLENT_CONTENT")
+        assert "must match the label exactly" not in str(error.value)
 
 
 async def _write_harm_csv(path: Path, *, labels: list[str], harm_definition: str = "violence.yaml") -> None:
