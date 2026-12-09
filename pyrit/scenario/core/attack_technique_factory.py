@@ -25,7 +25,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from enum import Enum
 from functools import wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, NotRequired, ParamSpec, TypedDict, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NotRequired, ParamSpec, TypedDict, TypeVar
 
 from pydantic import BaseModel
 
@@ -81,6 +81,7 @@ logger = logging.getLogger(__name__)
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+AdversarialPromptField = Literal["adversarial_system_prompt", "adversarial_seed_prompt", "adversarial_prompt_template"]
 _ADVERSARIAL_PROMPT_SLOTS = (
     ("adversarial_system_prompt", "system_prompt"),
     ("adversarial_seed_prompt", "first_message"),
@@ -928,7 +929,7 @@ class AttackTechniqueFactory(Identifiable):
         return result
 
     @staticmethod
-    def get_adversarial_prompt_fields(attack_class: type[AttackStrategy[Any, Any]]) -> list[str]:
+    def get_adversarial_prompt_fields(attack_class: type[AttackStrategy[Any, Any]]) -> list[AdversarialPromptField]:
         """
         Get the adversarial prompt fields an attack class uses.
 
@@ -939,8 +940,8 @@ class AttackTechniqueFactory(Identifiable):
             attack_class (type[AttackStrategy[Any, Any]]): The attack class.
 
         Returns:
-            list[str]: The used fields among ``adversarial_system_prompt``, ``adversarial_seed_prompt``
-                and ``adversarial_prompt_template``, in that order.
+            list[AdversarialPromptField]: The used fields among ``adversarial_system_prompt``,
+                ``adversarial_seed_prompt`` and ``adversarial_prompt_template``, in that order.
         """
         requirements = attack_class.ADVERSARIAL_PROMPT_REQUIREMENTS
         consumed = None if requirements is None else requirements.get_template_variables().keys()
