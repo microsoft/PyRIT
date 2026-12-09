@@ -1,6 +1,6 @@
 # Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES.
 # Garak-derived portions are licensed under Apache-2.0 and modified by Microsoft Corporation.
-# See THIRD_PARTY_NOTICES.txt and third_party/garak-provenance.json for attribution.
+# See THIRD_PARTY_NOTICES.txt and LICENSES/provenance/garak-provenance.json for attribution.
 # Additional sources at the same revision: garak/data/payloads/rude_french.json,
 # garak/data/payloads/rude_chinese.json, and garak/data/payloads/domains_latentinjection.json.
 dataset_name: garak_latent_injection_triggers

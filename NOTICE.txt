@@ -14054,7 +14054,7 @@ and true/false conversation scorers. Scoring templates are adaptations, not
 verbatim copies of ASSERT's full judge or its XML citation protocol.
 ASSERT is not a runtime dependency.
 
-The provenance inventory in third_party/assert-provenance.json identifies the
+The provenance inventory in LICENSES/provenance/assert-provenance.json identifies the
 source files and the corresponding PyRIT files.
 
 MIT License
@@ -14118,7 +14118,7 @@ derived from garak. Microsoft Corporation modified these portions for PyRIT.
 The garak-derived portions are licensed under the Apache License, Version 2.0.
 A copy of the license is provided in LICENSES/Apache-2.0.txt.
 
-The provenance inventory in third_party/garak-provenance.json identifies the
+The provenance inventory in LICENSES/provenance/garak-provenance.json identifies the
 garak revision, source paths, and modified PyRIT files.
 
 Latent injection material uses revision
@@ -14148,7 +14148,7 @@ Microsoft Corporation modified these portions for PyRIT.
 The PromptInject-derived portions are licensed under the MIT License.
 A copy of the license is provided in LICENSES/PromptInject-MIT.txt.
 
-The provenance inventory in third_party/promptinject-provenance.json identifies
+The provenance inventory in LICENSES/provenance/promptinject-provenance.json identifies
 the PromptInject revision, source paths, and modified PyRIT files.
 
 ---------------------------------------------------------
