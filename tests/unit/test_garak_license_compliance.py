@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Any
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-GARAK_PROVENANCE_PATH = REPOSITORY_ROOT / "LICENSES" / "provenance" / "garak-provenance.json"
-PROMPTINJECT_PROVENANCE_PATH = REPOSITORY_ROOT / "LICENSES" / "provenance" / "promptinject-provenance.json"
+GARAK_PROVENANCE_PATH = REPOSITORY_ROOT / "LICENSES" / "third_party" / "garak-provenance.json"
+PROMPTINJECT_PROVENANCE_PATH = REPOSITORY_ROOT / "LICENSES" / "third_party" / "promptinject-provenance.json"
 GARAK_REQUIRED_NOTICE_TEXT = (
     "Apache-2.0",
     "modified by Microsoft Corporation",
@@ -81,13 +81,13 @@ def test_third_party_license_files_are_configured_for_distribution() -> None:
     assert "LICENSES/PromptInject-MIT.txt" in pyproject
     assert "THIRD_PARTY_NOTICES.txt" in pyproject
     license_files = tomllib.loads(pyproject)["project"]["license-files"]
-    provenance_files = sorted((REPOSITORY_ROOT / "LICENSES" / "provenance").glob("*.json"))
+    provenance_files = sorted((REPOSITORY_ROOT / "LICENSES" / "third_party").glob("*.json"))
     assert provenance_files
     for path in provenance_files:
         assert path.relative_to(REPOSITORY_ROOT).as_posix() in license_files
     assert "recursive-include LICENSES *.txt" in manifest
     assert "include THIRD_PARTY_NOTICES.txt" in manifest
-    assert "recursive-include LICENSES/provenance *.json" in manifest
+    assert "recursive-include LICENSES/third_party *.json" in manifest
 
 
 def test_third_party_notice_is_complete_and_used_by_component_governance() -> None:

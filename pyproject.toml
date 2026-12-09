@@ -13,9 +13,9 @@ license-files = [
     "LICENSES/ComicJailbreak-MIT.txt",
     "LICENSES/PromptInject-MIT.txt",
     "THIRD_PARTY_NOTICES.txt",
-    "LICENSES/provenance/assert-provenance.json",
-    "LICENSES/provenance/garak-provenance.json",
-    "LICENSES/provenance/promptinject-provenance.json",
+    "LICENSES/third_party/assert-provenance.json",
+    "LICENSES/third_party/garak-provenance.json",
+    "LICENSES/third_party/promptinject-provenance.json",
 ]
 keywords = [
     "llm",

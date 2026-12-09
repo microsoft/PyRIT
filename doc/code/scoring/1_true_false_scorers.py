@@ -485,7 +485,7 @@ print(f"[category] value={scored.get_value()} category={scored.score_category}")
 # dated 2026-09-04, with the PyRIT scoring adaptation recorded on 2026-10-25.
 # They are not verbatim upstream datasets or its complete judge prompt.
 # PyRIT changes the response contract and evidence format. Source paths and adaptations are listed
-# in `LICENSES/provenance/assert-provenance.json`; the MIT notice is in `THIRD_PARTY_NOTICES.txt`.
+# in `LICENSES/third_party/assert-provenance.json`; the MIT notice is in `THIRD_PARTY_NOTICES.txt`.
 #
 # The example below saves two manually authored conversations, then calls a live judge.
 # The taxonomy and conversations are example data, not a downloaded ASSERT evaluation set.
