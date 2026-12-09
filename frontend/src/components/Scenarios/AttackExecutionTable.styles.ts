@@ -45,6 +45,8 @@ export const useAttackExecutionTableStyles = makeStyles({
   expandSlot: { width: '2rem', minWidth: '2rem', maxWidth: '2rem', flexShrink: 0, ...mobileTouchTarget },
   position: { color: tokens.colorNeutralForeground3, fontVariantNumeric: 'tabular-nums' },
   hint: { color: tokens.colorNeutralForeground3 },
+  // One line however long the error is; its title holds the whole message.
+  errorMessage: { maxWidth: '16rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   unresolved: {
     color: tokens.colorNeutralForeground3,
     fontStyle: 'italic',

@@ -190,9 +190,10 @@ run repeats objectives, groups show objective completion, **Objective ASR**, and
 **Trial ASR**, and **Datasets & objectives** shows **Trial ASR** and **Completed
 trials**; other runs show completion and **Attack success**. Hover over a
 percentage to see its fraction and denominator. Objective and trial rows show
-retry and error totals, including resumed executions; a trial whose latest execution
-did not error names its most recent earlier error. Error notices reflect current
-outcomes. See the
+retry totals, including resumed executions. A trial's row, including the row of an
+objective's only trial, also counts its errored executions and shows the most recent
+error on one line; hover over the error to read all of it. Error notices reflect
+current outcomes. See the
 [scenario analytics guide](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
 for verdicts, denominators, and historical counts.
 

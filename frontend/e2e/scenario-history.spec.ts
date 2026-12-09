@@ -1139,7 +1139,7 @@ test.describe("Scenario catalog, history, and live run routing", () => {
 });
 
 test.describe("Scenario run objectives", () => {
-  test("shows one row per objective that opens its trials, each its latest execution with earlier errors", async ({ page }) => {
+  test("shows one row per objective that opens its trials, each its latest execution with its errors", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await mockScenarioAPIs(page, { isRunCompleted: () => true });
@@ -1249,14 +1249,19 @@ test.describe("Scenario run objectives", () => {
       .toHaveAttribute("title", "1 success / 2 decided");
     const table = section.getByRole("table", { name: "Prompt sending attack results", exact: true });
     await expect(table.getByRole("cell", { name: "Objective verdict", exact: true })).toHaveText("True");
-    await expect(table.getByRole("cell", { name: "Errors", exact: true })).toHaveText("1 error");
+    // The objective's verdict and retries already show that something went wrong; its trials name the errors.
+    await expect(table.getByRole("cell", { name: "Errors", exact: true })).toBeEmpty();
 
     await table.getByRole("button", { name: `Expand trials for prompt_sending: ${objective}`, exact: true }).click();
     const trial = (index: number) => table.getByRole("row", { name: `View attack details for Trial ${index}: ${objective}`, exact: true });
     await expect(trial(1).getByRole("cell", { name: "Retries", exact: true })).toHaveText("1 retry");
     await expect(trial(1).getByRole("cell", { name: "Attack outcome", exact: true })).toHaveText("True");
     // Trial 1 shows its latest execution once, with the error it recovered from under its error count.
-    await expect(trial(1).getByRole("cell", { name: "Errors", exact: true })).toHaveText("1 earlier errorTarget timed out");
+    await expect(trial(1).getByRole("cell", { name: "Errors", exact: true })).toHaveText("1 errorTarget timed out");
+    const message = trial(1).getByText("Target timed out", { exact: true });
+    await expect(message).toHaveAttribute("title", "Target timed out");
+    await expect(message).toHaveCSS("white-space", "nowrap");
+    await expect(message).toHaveCSS("text-overflow", "ellipsis");
     await expect(table.getByRole("row", { name: /^View attack details for Trial 1/ })).toHaveCount(1);
     await expect(table.getByRole("button", { name: /^Expand/ })).toHaveCount(0);
     await expect(trial(2).getByRole("cell", { name: "Attack outcome", exact: true })).toHaveText("False");

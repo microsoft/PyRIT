@@ -191,7 +191,7 @@ describe('AtomicAttackGroupsSection', () => {
     },
   )
 
-  it('shows a recovered single-trial objective with its earlier error under the count', () => {
+  it("shows a recovered single-trial objective's error count and message on its row", () => {
     const recovered: ScenarioProgressResult = { ...ATTEMPT, outcome: 'failure', error_message: null }
     const earlierAttempt: ScenarioProgressResult = {
       ...ATTEMPT, attack_result_id: 'earlier', timestamp: '2026-12-01T00:00:01Z', error_message: 'Target returned HTTP 429',
@@ -212,15 +212,17 @@ describe('AtomicAttackGroupsSection', () => {
     const row = screen.getByRole('row', { name: 'View attack details for internal_unique_trial_4: Refuse objective' })
     expect(within(row).getByRole('cell', { name: 'Attack outcome' })).toHaveTextContent('False')
     const errors = within(within(row).getByRole('cell', { name: 'Errors' }))
-    expect(errors.getByText('1 earlier error')).toHaveStyle({ display: 'block' })
+    expect(errors.getByText('1 error')).toHaveStyle({ display: 'block' })
     expect(errors.getByText('Target returned HTTP 429')).toHaveStyle({ display: 'block' })
   })
 
-  it("counts every trial's errored executions on its row and the objective's on the objective row", async () => {
+  it("counts every trial's errored executions on its row and leaves them off the objective's row", async () => {
     const user = userEvent.setup()
+    const longError = 'Target returned HTTP 429 Too Many Requests after 3 retries: the deployment has used its tokens-per-minute '
+      + 'quota for this region. Retry after 60 seconds, or raise the quota in the model deployment settings.'
     const errored: ScenarioProgressResult = {
       ...ATTEMPT, attack_result_id: 'errored', atomic_group_id: 'trial-c', timestamp: '2026-12-01T00:00:01Z',
-      error_message: 'Target returned HTTP 429',
+      error_message: longError,
     }
     const rerun: ScenarioProgressResult = {
       ...errored, attack_result_id: 'rerun', timestamp: '2026-12-01T00:00:03Z', outcome: 'failure', error_message: null,
@@ -235,7 +237,7 @@ describe('AtomicAttackGroupsSection', () => {
       // trial 5 errored.
       trial_errors: { 'trial-a': 1, 'trial-b': 0, 'trial-c': 1, 'trial-d': 1, 'trial-e': 1 },
       trial_error_messages: {
-        'trial-a': 'Unloaded error', 'trial-c': 'Target returned HTTP 429', 'trial-d': 'Latest error', 'trial-e': 'Step error',
+        'trial-a': 'Unloaded error', 'trial-c': longError, 'trial-d': 'Latest error', 'trial-e': 'Step error',
       },
       latest_result_ids: { ...OBJECTIVE.latest_result_ids, 'trial-c': 'rerun' },
     }
@@ -246,8 +248,9 @@ describe('AtomicAttackGroupsSection', () => {
     render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary}
       results={[ATTEMPT, rerun, errored, step]} hierarchy={makeHierarchy('loading')} /></TestWrapper>)
     const table = within(screen.getByRole('table', { name: 'expected: REFUSE attack results' }))
-    // The objective's errors are historical, like its group's, not only its trials' latest outcomes.
-    expect(table.getByRole('cell', { name: 'Errors' })).toHaveTextContent(/^4 errors$/)
+    // The objective's verdict and retries already show that something went wrong; its trials name the errors.
+    expect(table.getByRole('cell', { name: 'Errors' })).toBeEmptyDOMElement()
+    expect(table.getByRole('cell', { name: 'Retries' })).toHaveTextContent('3 retries')
 
     await user.click(table.getByRole('button', { name: 'Expand trials for prompt_sending: Refuse objective' }))
     const errorCell = (trial: string) => {
@@ -256,10 +259,11 @@ describe('AtomicAttackGroupsSection', () => {
     }
     expect(errorCell('Trial 1')).toHaveTextContent(/^1 errorUnloaded error$/)
     expect(errorCell('Trial 2')).toBeEmptyDOMElement()
-    expect(errorCell('Trial 3')).toHaveTextContent(/^1 earlier errorTarget returned HTTP 429$/)
+    // Trial 3 recovered and trial 4's latest result errored; both read the same.
+    expect(errorCell('Trial 3')).toHaveTextContent(`1 error${longError}`)
     expect(errorCell('Trial 4')).toHaveTextContent(/^1 errorLatest error$/)
-    // A pending trial has no result yet, so its errors are not "earlier" than one.
     expect(errorCell('Trial 5')).toHaveTextContent(/^1 errorStep error$/)
+    expect(within(errorCell('Trial 3')).getByText(longError)).toHaveAttribute('title', longError)
     // Trial 3 shows its latest execution once and no longer lists the execution that errored; pending trial 5's
     // errored step is not a row of its own either.
     const trial3 = table.getByRole('row', { name: 'View attack details for Trial 3: Refuse objective' })
@@ -458,11 +462,18 @@ describe('AtomicAttackGroupsSection', () => {
     expect(within(row).getByText('prompt_sending')).toBeInTheDocument()
   })
 
-  it('puts an error message on its own line below the error count', () => {
-    render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={singleTrialSummary()} results={[ATTEMPT]}
+  it.each([
+    ['a single-trial objective', singleTrialSummary()],
+    ['a result no objective covers', {
+      ...SUMMARY, seed_groups: SUMMARY.seed_groups.map((seed) => ({ ...seed, objective_summaries: [] })),
+    }],
+  ])('puts the error message of %s on one line below the error count, in full on hover', (_, summary) => {
+    render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary} results={[ATTEMPT]}
       hierarchy={makeHierarchy('loading')} /></TestWrapper>)
     const errors = within(screen.getByRole('cell', { name: 'Errors' }))
     expect(errors.getByText('1 error')).toHaveStyle({ display: 'block' })
-    expect(errors.getByText('Latest error')).toHaveStyle({ display: 'block' })
+    const message = errors.getByText('Latest error')
+    expect(message).toHaveStyle({ display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' })
+    expect(message).toHaveAttribute('title', 'Latest error')
   })
 })

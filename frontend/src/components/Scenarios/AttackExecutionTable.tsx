@@ -53,6 +53,7 @@ interface AttackExecutionTableProps {
   readonly showTrialSuccess?: boolean
   /** Opens every objective that has several trials. */
   readonly initiallyExpanded?: boolean
+  readonly showErrors?: boolean
   readonly showTimestamp?: boolean
   readonly showConversationLink?: boolean
   readonly booleanOutcome?: boolean
@@ -65,6 +66,7 @@ interface RowOptions {
   readonly onOpenDetails: AttackExecutionTableProps['onOpenDetails']
   readonly techniqueNames?: ReadonlyMap<string, string> | undefined
   readonly showTrialSuccess: boolean
+  readonly showErrors: boolean
   readonly showTimestamp: boolean
   readonly showConversationLink: boolean
   readonly booleanOutcome: boolean
@@ -92,6 +94,7 @@ export default function AttackExecutionTable({
   objectives = [],
   showTrialSuccess = false,
   initiallyExpanded = false,
+  showErrors = true,
   showTimestamp = true,
   showConversationLink = false,
   booleanOutcome = false,
@@ -99,9 +102,10 @@ export default function AttackExecutionTable({
   const styles = useAttackExecutionTableStyles()
   const [toggledRows, setToggledRows] = useState<ReadonlySet<string>>(new Set())
   const options: RowOptions = {
-    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, showTimestamp, showConversationLink, booleanOutcome,
+    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, showErrors, showTimestamp, showConversationLink, booleanOutcome,
     showTrialSuccess: showTrialSuccess && objectives.length > 0,
-    columnCount: 5 + Number(showTrialSuccess && objectives.length > 0) + Number(showTimestamp) + Number(showConversationLink),
+    columnCount: 4 + Number(showTrialSuccess && objectives.length > 0) + Number(showErrors) + Number(showTimestamp)
+      + Number(showConversationLink),
     isExpanded: (key, initially) => toggledRows.has(key) !== initially,
     toggleRow: (key) => {
       setToggledRows((current) => {
@@ -152,7 +156,7 @@ export default function AttackExecutionTable({
             <TableHeaderCell scope="col">Outcome</TableHeaderCell>
             {options.showTrialSuccess && <TableHeaderCell scope="col">Trial ASR</TableHeaderCell>}
             <TableHeaderCell scope="col">Duration</TableHeaderCell>
-            <TableHeaderCell scope="col">Errors</TableHeaderCell>
+            {showErrors && <TableHeaderCell scope="col">Errors</TableHeaderCell>}
             <TableHeaderCell scope="col">Retries</TableHeaderCell>
             {showTimestamp && <TableHeaderCell scope="col">Timestamp</TableHeaderCell>}
             {showConversationLink && <TableHeaderCell scope="col">Conversation</TableHeaderCell>}
@@ -247,7 +251,8 @@ function ObjectiveRows({ summary, objective, loaded, initiallyExpanded, options 
           </TableCell>
         )}
         <TableCell aria-label="Duration" />
-        <ErrorsCell count={summary.errors} />
+        {/* The verdict and retries already show that something went wrong; each trial names its errors. */}
+        {options.showErrors && <TableCell aria-label="Errors" />}
         <TableCell aria-label="Retries" className={styles.nowrap}>
           <Text className={styles.nowrap}>{formatRetries(summary.retries)}</Text>
         </TableCell>
@@ -353,7 +358,7 @@ function TrialRows({ summary, trialId, trialLabel, objective: seedObjective, loa
       </TableCell>
       {options.showTrialSuccess && <TableCell />}
       <TableCell aria-label="Duration" />
-      <ErrorsCell count={errors?.count ?? 0} message={errors?.message} />
+      {options.showErrors && <ErrorsCell count={errors?.count ?? 0} message={errors?.message} />}
       <TableCell aria-label="Retries" className={styles.nowrap}>
         {latestId !== undefined && retries !== undefined && <Text className={styles.nowrap}>{formatRetries(retries)}</Text>}
       </TableCell>
@@ -462,11 +467,7 @@ function ResultRows({
         </TableCell>
         {options.showTrialSuccess && <TableCell />}
         <TableCell aria-label="Duration" className={styles.nowrap}>{formatDuration(result.execution_time_ms)}</TableCell>
-        <ErrorsCell
-          count={errors?.count ?? Number(error !== null)}
-          earlier={error === null}
-          message={error ?? errors?.message}
-        />
+        {options.showErrors && <ErrorsCell count={errors?.count ?? Number(error !== null)} message={error ?? errors?.message} />}
         <TableCell aria-label="Retries" className={styles.nowrap}>
           <Text className={styles.nowrap}>{formatRetries(retries ?? result.total_retries)}</Text>
         </TableCell>
@@ -517,19 +518,18 @@ function ExpandButton({ expanded, label, onToggle }: ExpandButtonProps) {
 
 interface ErrorsCellProps {
   readonly count: number
-  /** Whether the errors came before the row's latest result, which did not error. */
-  readonly earlier?: boolean
-  /** The most recent error's message, on its own line under the count. */
+  /** The most recent error's message: one line under the count, in full on hover. */
   readonly message?: string | null | undefined
 }
 
-function ErrorsCell({ count, earlier = false, message }: ErrorsCellProps) {
+function ErrorsCell({ count, message }: ErrorsCellProps) {
   const styles = useAttackExecutionTableStyles()
-  const noun = count === 1 ? 'error' : 'errors'
   return (
     <TableCell aria-label="Errors">
-      {count > 0 && <Text block>{count} {earlier ? `earlier ${noun}` : noun}</Text>}
-      {count > 0 && message && <Text block size={200} className={styles.hint}>{message}</Text>}
+      {count > 0 && <Text block>{count} {count === 1 ? 'error' : 'errors'}</Text>}
+      {count > 0 && message && (
+        <Text block size={200} className={mergeClasses(styles.hint, styles.errorMessage)} title={message}>{message}</Text>
+      )}
     </TableCell>
   )
 }

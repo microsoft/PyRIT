@@ -733,7 +733,7 @@ describe('ScenarioRunPage', () => {
     for (const cell of attacks.getAllByRole('cell', { name: 'Errors' })) expect(cell).toBeEmptyDOMElement()
   })
 
-  it('opens an objective with each trial in plan order as its latest execution with its earlier errors', async () => {
+  it('opens an objective with each trial in plan order as its latest execution, without an Errors column', async () => {
     const user = userEvent.setup()
     const trialIds = Array.from({ length: 5 }, (_, index) => `trial-${index + 1}`)
     const latest = trialIds.map((id, index) => ({
@@ -780,9 +780,11 @@ describe('ScenarioRunPage', () => {
     expect(table.getByRole('button', { name: 'Collapse trials for direct: First objective' })).toBeInTheDocument()
     expect(table.getByRole('cell', { name: 'Objective verdict' })).toHaveTextContent('True')
     expect(within(table.getByRole('group', { name: 'Trial ASR' })).getByText('20%')).toHaveAttribute('title', '1 success / 5 decided')
-    // The objective's errors are historical, like its group's, though no trial's latest result errored.
-    const [objectiveErrors] = table.getAllByRole('cell', { name: 'Errors' })
-    expect(objectiveErrors).toHaveTextContent(/^2 errors$/)
+    // An Errors column crowds the dialog, so it leaves errors to each result's details.
+    expect(table.getAllByRole('columnheader').map((header) => header.textContent))
+      .toEqual(['Objective', 'Outcome', 'Trial ASR', 'Duration', 'Retries'])
+    expect(table.queryAllByRole('cell', { name: 'Errors' })).toEqual([])
+    expect(table.queryByText('Previous scorer error')).not.toBeInTheDocument()
     const trials = table.getAllByRole('row', { name: /^View attack details for Trial \d: First objective$/ })
     expect(trials.map((row) => row.getAttribute('aria-label')))
       .toEqual(trialIds.map((_, index) => `View attack details for Trial ${index + 1}: First objective`))
@@ -791,10 +793,6 @@ describe('ScenarioRunPage', () => {
     expect(table.queryByRole('button', { name: /^Expand/ })).not.toBeInTheDocument()
     const recovered = within(trials[0])
     expect(recovered.getByRole('cell', { name: 'Retries' })).toHaveTextContent('2 retries')
-    const errors = within(recovered.getByRole('cell', { name: 'Errors' }))
-    expect(errors.getByText('2 earlier errors')).toHaveStyle({ display: 'block' })
-    expect(errors.getByText('Previous scorer error')).toHaveStyle({ display: 'block' })
-    for (const trial of trials.slice(1)) expect(within(trial).getByRole('cell', { name: 'Errors' })).toBeEmptyDOMElement()
 
     await user.click(trials[0])
     // The trial's retry total stays on its row; the attack's details show that execution's own retries.

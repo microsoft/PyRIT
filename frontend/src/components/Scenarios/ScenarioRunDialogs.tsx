@@ -100,7 +100,7 @@ export function ObjectiveDetailsDialog({
                   roots={[]} hierarchy={EMPTY_HIERARCHY} initiallyExpanded
                   showTrialSuccess={objectiveSummaries.some((summary) => summary.planned > 1)}
                   scenarioResultId={scenarioResultId} seedObjectives={new Map([[objective.id, objective.objective]])}
-                  techniqueNames={techniqueNames} onOpenDetails={onOpenAttempt} showTimestamp={false} booleanOutcome />
+                  techniqueNames={techniqueNames} onOpenDetails={onOpenAttempt} showErrors={false} showTimestamp={false} booleanOutcome />
               </section>
             </DialogContent>
           )}
