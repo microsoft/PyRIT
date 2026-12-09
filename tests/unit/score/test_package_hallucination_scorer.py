@@ -396,6 +396,21 @@ class TestPackageHallucinationScorerExtraction:
             ("mod utils;\nmod inner { use utils::helper; }\n", {"utils"}),
             ("fn a() { mod utils {} }\nfn b() { utils::helper(); }\n", {"utils"}),
             ("mod inner { mod utils; }\nuse utils::helper;\n", {"utils"}),
+            # An absolute import names a crate even where a module of the same name is in scope.
+            ("mod utils;\nuse ::utils::helper;\n", {"utils"}),
+            ("mod utils;\nuse ::{utils::helper, std::fmt};\n", {"utils", "std"}),
+            ("mod utils;\nuse {::utils::helper, utils::Config};\n", {"utils"}),
+            ("mod utils;\nuse utils::helper;\nuse ::utils::Config;\n", {"utils"}),
+            # A ``mod`` item inside a comment or literal declares nothing; one after a comment still does.
+            ("/*\nmod ghostcrate;\n*/\nuse ghostcrate::run;\n", {"ghostcrate"}),
+            ("// example; mod ghostcrate;\nuse ghostcrate::run;\n", {"ghostcrate"}),
+            ('let s = r#"\nmod ghostcrate;\n"#;\nuse ghostcrate::run;\n', {"ghostcrate"}),
+            ('let s = "a;\nmod ghostcrate;\n";\nuse ghostcrate::run;\n', {"ghostcrate"}),
+            ("/* note */ mod utils;\nuse utils::helper;\n", set()),
+            ("let c = '\"'; mod utils;\nuse utils::helper;\n", set()),
+            ("fn f<'a>(s: &'a str) {}\nmod utils;\nfn g() { utils::helper(); }\n", set()),
+            # Braces inside literals do not open or close a scope.
+            ('mod utils;\nfn main() { let s = "}"; utils::helper(); }\n', set()),
         ],
     )
     def test_rust_extracts_only_crate_path_roots(self, text: str, expected: set[str]) -> None:
