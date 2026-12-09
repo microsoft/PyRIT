@@ -12,11 +12,12 @@ import {
   type PositioningProps,
 } from '@fluentui/react-components'
 
+import PresetObjectiveScorerPicker from '@/components/ScenarioPresets/PresetObjectiveScorerPicker'
 import ScenarioPresetConfigControls from '@/components/ScenarioPresets/ScenarioPresetConfigControls'
 import ScenarioPicker from '@/components/Scenarios/ScenarioPicker'
 import { useScenarioPickerStyles } from '@/components/Scenarios/ScenarioPicker.styles'
 import type { ScenarioSourceDraftState } from '@/hooks/useScenarioSourceDraft'
-import type { RegisteredScenario, ScenarioPresetResponse } from '@/types'
+import type { RegisteredScenario, ScenarioPresetResponse, ScorerInstance } from '@/types'
 
 import { addBlockedReason } from './scenarioSource'
 import { useSuiteDialogStyles } from './SuiteDialogs.styles'
@@ -37,6 +38,10 @@ interface ScenarioSourceFieldProps {
   saved: ScenarioPresetResponse[]
   /** The choice and the new scenario's configuration, from `useScenarioSourceDraft`. */
   source: ScenarioSourceDraftState
+  /** Registered scorers for a new scenario's objective scorer. */
+  scorers: ScorerInstance[]
+  scorersLoading?: boolean | undefined
+  scorersError?: string | null | undefined
   disabled: boolean
 }
 
@@ -44,7 +49,9 @@ interface ScenarioSourceFieldProps {
  * Chooses a new scenario, configured here starting from its scenario's defaults, or a scenario
  * that is already saved.
  */
-export default function ScenarioSourceField({ scenarios, saved, source, disabled }: ScenarioSourceFieldProps) {
+export default function ScenarioSourceField({
+  scenarios, saved, source, scorers, scorersLoading, scorersError, disabled,
+}: ScenarioSourceFieldProps) {
   const styles = useSuiteDialogStyles()
   const pickerStyles = useScenarioPickerStyles()
   const { value, onChange, configuration } = source
@@ -93,7 +100,17 @@ export default function ScenarioSourceField({ scenarios, saved, source, disabled
               onScenarioParamChange={source.updateScenarioParam}
               onDatasetValidationChange={source.setDatasetError}
               offerGenerateDatasets={false}
-            />
+            >
+              <PresetObjectiveScorerPicker
+                scenario={configuration.scenario}
+                value={configuration.objectiveScorer}
+                scorers={scorers}
+                scorersLoading={scorersLoading}
+                scorersError={scorersError}
+                disabled={disabled}
+                onChange={source.updateObjectiveScorer}
+              />
+            </ScenarioPresetConfigControls>
           )}
           {source.validationError && (
             <MessageBar intent="warning">

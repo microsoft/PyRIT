@@ -10,7 +10,7 @@ import { scenarioPresetsApi, scenarioSuitesApi, scenariosApi } from '@/services/
 import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
 import { makeScenario } from '@/test-utils/scenarioFixtures'
 import { makePresetResponse, makeRunSize, makeSuite } from '@/test-utils/scenarioSuiteFixtures'
-import type { Parameter, ScenarioPreset, ScenarioSuite, ScenarioSuiteResponse } from '@/types'
+import type { Parameter, ScenarioPreset, ScenarioSuite, ScenarioSuiteResponse, ScorerInstance } from '@/types'
 
 import ScenarioPresetRegistry from './ScenarioPresetRegistry'
 
@@ -62,8 +62,17 @@ const SCENARIOS = [
   makeScenario({ scenario_name: 'garak.system_prompt_extraction', description: 'Prompt leakage.' }),
 ]
 
-function apiError(status: number, detail: string): unknown {
-  return { isAxiosError: true, response: { status, data: { detail } } }
+const REFUSAL: ScorerInstance = {
+  scorer_registry_name: 'refusal',
+  identifier: { class_name: 'SelfAskRefusalScorer', class_module: 'pyrit.score', hash: 'refusal-hash', scorer_type: 'true_false' },
+}
+const INVERTED_REFUSAL: ScorerInstance = {
+  scorer_registry_name: 'inverted_refusal',
+  identifier: { class_name: 'TrueFalseInverterScorer', class_module: 'pyrit.score', hash: 'inverted-hash', scorer_type: 'true_false' },
+}
+
+function apiError(status: number, detail: string, errors?: Array<{ field: string; message: string }>): unknown {
+  return { isAxiosError: true, response: { status, data: errors ? { detail, errors } : { detail } } }
 }
 
 /** The server's refusal to delete a scenario that presets use, naming them. */
@@ -95,7 +104,7 @@ function TestWrapper({ children, path }: { children: ReactNode; path: string }) 
 function renderRegistry({ creating = false } = {}) {
   render(
     <TestWrapper path={creating ? '/registry/scenario-presets/new' : '/registry/scenario-presets'}>
-      <ScenarioPresetRegistry />
+      <ScenarioPresetRegistry scorers={[REFUSAL, INVERTED_REFUSAL]} />
     </TestWrapper>,
   )
 }
@@ -1008,6 +1017,7 @@ describe('ScenarioPresetRegistry', () => {
     }
     const CONFIGURABLE = makeScenario({
       scenario_name: 'airt.jailbreak', description: 'Jailbreak templates.', supported_parameters: [MAX_TURNS],
+      supports_objective_scorer: true,
     })
     const DATASETS = {
       items: ['harmbench', 'xstest'].map((name) => ({
@@ -1241,6 +1251,116 @@ describe('ScenarioPresetRegistry', () => {
       expect(within(dialog).getByText('Select at least one technique.')).toBeInTheDocument()
       expect(mockCreatePreset).not.toHaveBeenCalled()
       expect(mockCreateSuite).not.toHaveBeenCalled()
+    })
+
+    describe('objective scorer', () => {
+      function scorerPicker(dialog: HTMLElement): HTMLElement {
+        return within(dialog).getByRole('combobox', { name: 'Objective scorer' })
+      }
+
+      it('offers the objective scorer only for a scenario that takes one, starting from its default', async () => {
+        const user = userEvent.setup()
+        renderRegistry()
+
+        const dialog = await openAddScenario(user)
+        await chooseScenario(user, dialog, 'garak.system_prompt_extraction')
+        expect(within(dialog).queryByRole('combobox', { name: 'Objective scorer' })).not.toBeInTheDocument()
+
+        await chooseScenario(user, dialog, 'airt.jailbreak')
+        expect(scorerPicker(dialog)).toHaveDisplayValue('Use scenario default')
+      })
+
+      it.each([
+        ['Add scenario to release_gate', 'Add a scenario to release_gate', 'Add', 'release_gate_airt_jailbreak'],
+        ['New preset', 'New preset', 'Create', 'nightly_airt_jailbreak'],
+      ])('saves the scorer picked in %s by name in launch defaults', async (opener, title, submit, savedName) => {
+        const user = userEvent.setup()
+        renderRegistry()
+
+        await user.click(await screen.findByRole('button', { name: opener }))
+        const dialog = screen.getByRole('dialog', { name: title })
+        if (submit === 'Create') await user.type(within(dialog).getByRole('textbox', { name: /Name/ }), 'nightly')
+        await chooseScenario(user, dialog, 'airt.jailbreak')
+        await user.selectOptions(scorerPicker(dialog), 'registered:inverted_refusal')
+        await user.click(within(dialog).getByRole('button', { name: submit }))
+
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+        expect(mockCreatePreset).toHaveBeenCalledWith({
+          name: savedName,
+          scenario_name: 'airt.jailbreak',
+          launch_defaults: { objective_scorer: 'inverted_refusal' },
+        })
+      })
+
+      it('stores no scorer when the operator returns to the scenario default', async () => {
+        const user = userEvent.setup()
+        renderRegistry()
+
+        const dialog = await openAddScenario(user)
+        await chooseScenario(user, dialog, 'airt.jailbreak')
+        await user.selectOptions(scorerPicker(dialog), 'registered:refusal')
+        await user.selectOptions(scorerPicker(dialog), '')
+        await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+        expect(savedPreset()).not.toHaveProperty('launch_defaults')
+      })
+
+      it('does not send a scorer picked for another scenario to one that takes none', async () => {
+        const user = userEvent.setup()
+        renderRegistry()
+
+        const dialog = await openAddScenario(user)
+        await chooseScenario(user, dialog, 'airt.jailbreak')
+        await user.selectOptions(scorerPicker(dialog), 'registered:refusal')
+        await chooseScenario(user, dialog, 'garak.system_prompt_extraction')
+        await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+        expect(savedPreset()).toEqual({
+          name: 'release_gate_garak_system_prompt_extraction',
+          scenario_name: 'garak.system_prompt_extraction',
+        })
+      })
+
+      it('shows the server refusing the scorer and adds nothing', async () => {
+        const user = userEvent.setup()
+        mockCreatePreset.mockRejectedValueOnce(apiError(422, 'Request validation failed', [{
+          field: 'body.launch_defaults.objective_scorer',
+          message: 'Value error, Scorer names use lowercase letters, digits, and underscores.',
+        }]))
+        renderRegistry()
+
+        const dialog = await openAddScenario(user)
+        await chooseScenario(user, dialog, 'airt.jailbreak')
+        await user.selectOptions(scorerPicker(dialog), 'registered:refusal')
+        await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+
+        expect(await within(dialog).findByText(
+          'Request validation failed: launch_defaults.objective_scorer: '
+          + 'Scorer names use lowercase letters, digits, and underscores.',
+        )).toBeInTheDocument()
+        expect(mockUpdateSuite).not.toHaveBeenCalled()
+        // Nothing was saved, so the scorer can still be changed and Add tried again.
+        expect(scorerPicker(dialog)).toBeEnabled()
+        expect(within(dialog).getByRole('button', { name: 'Add' })).toBeEnabled()
+      })
+
+      it('saves nothing when the dialog is cancelled after picking a scorer', async () => {
+        const user = userEvent.setup()
+        renderRegistry()
+
+        await user.click(await screen.findByRole('button', { name: 'New preset' }))
+        const dialog = screen.getByRole('dialog', { name: 'New preset' })
+        await user.type(within(dialog).getByRole('textbox', { name: /Name/ }), 'nightly')
+        await chooseScenario(user, dialog, 'airt.jailbreak')
+        await user.selectOptions(scorerPicker(dialog), 'registered:refusal')
+        await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+        expect(mockCreatePreset).not.toHaveBeenCalled()
+        expect(mockCreateSuite).not.toHaveBeenCalled()
+      })
     })
   })
 })

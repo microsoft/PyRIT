@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 
 import type { PresetSettings } from '@/components/ScenarioPresets/scenarioPresetForm'
 import { scenarioPresetsApi, scenarioSuitesApi } from '@/services/api'
-import { scenarioPresetInUse, toApiError } from '@/services/errors'
+import { apiErrorMessage, scenarioPresetInUse, toApiError } from '@/services/errors'
 import type { ScenarioPresetResponse, ScenarioSuite, ScenarioSuiteResponse } from '@/types'
 import { generateClientId } from '@/utils/clientId'
 import { suggestRegistryName } from '@/utils/registryName'
@@ -160,7 +160,8 @@ export function useScenarioSuiteMutations(
       return { entryId: generateClientId(), presetName: saved.preset.name }
     } catch (err: unknown) {
       const apiError = toApiError(err)
-      if (apiError.status !== 409) return { error: apiError.detail }
+      // A rejected configuration names each field the server refused, such as launch_defaults.objective_scorer.
+      if (apiError.status !== 409) return { error: apiErrorMessage(apiError) }
       refusedNames.current.add(name)
       return {
         error: `Couldn't save the scenario because the name '${name}' is already taken. Try again to save it under another name.`,

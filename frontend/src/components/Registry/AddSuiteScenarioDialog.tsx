@@ -14,7 +14,7 @@ import {
 
 import type { SuiteAttempt, SuiteMutationOutcome, SuiteScenarioSource } from '@/hooks/useScenarioSuiteMutations'
 import { useScenarioSourceDraft } from '@/hooks/useScenarioSourceDraft'
-import type { RegisteredScenario, ScenarioPresetResponse } from '@/types'
+import type { RegisteredScenario, ScenarioPresetResponse, ScorerInstance } from '@/types'
 
 import PartialSaveNotice from './PartialSaveNotice'
 import ScenarioSourceField from './ScenarioSourceField'
@@ -25,6 +25,10 @@ interface AddSuiteScenarioDialogProps {
   scenarios: RegisteredScenario[]
   /** Saved scenarios that can be added as they are, including one removed from this preset. */
   savedScenarios: ScenarioPresetResponse[]
+  /** Registered scorers for a new scenario's objective scorer. */
+  scorers: ScorerInstance[]
+  scorersLoading?: boolean | undefined
+  scorersError?: string | null | undefined
   onAdd: (scenario: SuiteScenarioSource, retry?: SuiteAttempt) => Promise<SuiteMutationOutcome>
   onDismiss: () => void
 }
@@ -37,6 +41,9 @@ export default function AddSuiteScenarioDialog({
   suiteName,
   scenarios,
   savedScenarios,
+  scorers,
+  scorersLoading,
+  scorersError,
   onAdd,
   onDismiss,
 }: AddSuiteScenarioDialogProps) {
@@ -83,6 +90,9 @@ export default function AddSuiteScenarioDialog({
                 scenarios={scenarios}
                 saved={savedScenarios}
                 source={source}
+                scorers={scorers}
+                scorersLoading={scorersLoading}
+                scorersError={scorersError}
                 disabled={saving || retry !== undefined}
               />
             </DialogContent>

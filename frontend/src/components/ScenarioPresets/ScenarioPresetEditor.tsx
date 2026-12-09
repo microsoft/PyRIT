@@ -12,7 +12,6 @@ import {
 } from '@fluentui/react-components'
 import { useBeforeUnload, useBlocker, useNavigate, useParams } from 'react-router'
 
-import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
 import type { ScenarioConfigFormState } from '@/components/Scenarios/scenarioConfigForm'
@@ -20,8 +19,8 @@ import { scenarioPresetsApi, scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { RegisteredScenario, ScenarioPresetResponse, ScorerInstance } from '@/types'
 import { routerPathParamValue } from '@/utils/routeParams'
-import { scorerNameReference } from '@/utils/scorerPresentation'
 
+import PresetObjectiveScorerPicker from './PresetObjectiveScorerPicker'
 import { useScenarioPresetEditorStyles } from './ScenarioPresetEditor.styles'
 import ScenarioPresetConfigControls from './ScenarioPresetConfigControls'
 import { presetDraftSignature, type PresetDraft } from './presetDraftSignature'
@@ -366,21 +365,18 @@ function ScenarioPresetEditorContent({
             onScenarioParamChange={updateScenarioParam}
             onDatasetValidationChange={setDatasetError}
           >
-            {scenario.supports_objective_scorer && (
-              <ChatScorerPicker
-                label="Objective scorer"
-                usage="scenario"
-                value={scorerNameReference(objectiveScorer, scorers)}
-                scorers={scorers}
-                loading={scorersLoading}
-                error={scorersError}
-                disabled={saving}
-                onChange={(value) => {
-                  setObjectiveScorer(value?.registry_name ?? null)
-                  setValidationError(null)
-                }}
-              />
-            )}
+            <PresetObjectiveScorerPicker
+              scenario={scenario}
+              value={objectiveScorer}
+              scorers={scorers}
+              scorersLoading={scorersLoading}
+              scorersError={scorersError}
+              disabled={saving}
+              onChange={(name) => {
+                setObjectiveScorer(name)
+                setValidationError(null)
+              }}
+            />
             {unsupportedScorer && (
               <MessageBar intent="warning" data-testid="unsupported-scorer-warning">
                 <MessageBarBody>

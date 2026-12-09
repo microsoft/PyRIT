@@ -17,6 +17,8 @@ import type { RegisteredScenario } from '@/types'
 interface NewScenarioConfiguration {
   readonly scenario: RegisteredScenario
   readonly config: ScenarioConfigFormState
+  /** The registered objective scorer name, or null for the scenario default. */
+  readonly objectiveScorer: string | null
 }
 
 export interface ScenarioSourceDraftState {
@@ -36,6 +38,7 @@ export interface ScenarioSourceDraftState {
   readonly onChange: (value: ScenarioSourceDraft) => void
   readonly updateConfig: (patch: Partial<ScenarioConfigFormState>) => void
   readonly updateScenarioParam: (parameterName: string, value: ParameterFormValue) => void
+  readonly updateObjectiveScorer: (name: string | null) => void
   readonly setDatasetError: (error: string | null) => void
   /**
    * Checks a new scenario's configuration with the scenario editor's rules. Returns the source
@@ -76,7 +79,7 @@ export function useScenarioSourceDraft(): ScenarioSourceDraftState {
         // Picking the scenario still on screen again keeps its edits.
         setLoaded((current) => (current?.scenarioName === scenarioName
           ? current
-          : { scenarioName, scenario, config: initialScenarioConfigState(scenario) }))
+          : { scenarioName, scenario, config: initialScenarioConfigState(scenario), objectiveScorer: null }))
         setLoadFailure(null)
       })
       .catch((err: unknown) => {
@@ -120,6 +123,11 @@ export function useScenarioSourceDraft(): ScenarioSourceDraftState {
     setValidationError(null)
   }, [])
 
+  const updateObjectiveScorer = useCallback((objectiveScorer: string | null): void => {
+    setLoaded((current) => (current ? { ...current, objectiveScorer } : current))
+    setValidationError(null)
+  }, [])
+
   const resolve = (): SuiteScenarioSource | null => {
     if (value.kind === 'saved') return value.presetName ? { kind: 'saved', presetName: value.presetName } : null
     if (configuration === null || built === null) return null
@@ -135,7 +143,11 @@ export function useScenarioSourceDraft(): ScenarioSourceDraftState {
       kind: 'new',
       scenarioName,
       settings: configToPresetSettings(
-        { description: '', objectiveScorer: null },
+        {
+          description: '',
+          // Like the scenario editor, a scenario that takes no objective scorer never stores one.
+          objectiveScorer: configuration.scenario.supports_objective_scorer ? configuration.objectiveScorer : null,
+        },
         built.config,
         { scenario: configuration.scenario, previous: null },
       ),
@@ -154,6 +166,7 @@ export function useScenarioSourceDraft(): ScenarioSourceDraftState {
     onChange,
     updateConfig,
     updateScenarioParam,
+    updateObjectiveScorer,
     setDatasetError,
     resolve,
   }

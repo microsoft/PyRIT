@@ -17,7 +17,7 @@ import {
 
 import type { NewSuiteInput, SuiteAttempt, SuiteMutationOutcome } from '@/hooks/useScenarioSuiteMutations'
 import { useScenarioSourceDraft } from '@/hooks/useScenarioSourceDraft'
-import type { RegisteredScenario, ScenarioPresetResponse } from '@/types'
+import type { RegisteredScenario, ScenarioPresetResponse, ScorerInstance } from '@/types'
 import { validateRegistryName } from '@/utils/registryName'
 
 import PartialSaveNotice from './PartialSaveNotice'
@@ -28,6 +28,10 @@ interface NewSuiteDialogProps {
   scenarios: RegisteredScenario[]
   /** Saved scenarios the first scenario can reuse instead of a new one. */
   savedScenarios: ScenarioPresetResponse[]
+  /** Registered scorers for a new scenario's objective scorer. */
+  scorers: ScorerInstance[]
+  scorersLoading?: boolean | undefined
+  scorersError?: string | null | undefined
   /** Names of the presets already loaded, rejected before anything is saved. */
   existingNames: ReadonlySet<string>
   onCreate: (input: NewSuiteInput, retry?: SuiteAttempt) => Promise<SuiteMutationOutcome>
@@ -42,6 +46,9 @@ interface NewSuiteDialogProps {
 export default function NewSuiteDialog({
   scenarios,
   savedScenarios,
+  scorers,
+  scorersLoading,
+  scorersError,
   existingNames,
   onCreate,
   onCreated,
@@ -127,6 +134,9 @@ export default function NewSuiteDialog({
                 scenarios={scenarios}
                 saved={savedScenarios}
                 source={source}
+                scorers={scorers}
+                scorersLoading={scorersLoading}
+                scorersError={scorersError}
                 disabled={saving || retry !== undefined}
               />
             </DialogContent>
