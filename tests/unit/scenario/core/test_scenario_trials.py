@@ -24,7 +24,6 @@ from pyrit.scenario.core import AtomicAttack, Scenario, ScenarioTechnique
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive, TextAdaptive
-from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.score import SubStringScorer
 
 _OBJECTIVES = ("first objective", "second objective")
@@ -181,6 +180,6 @@ def test_trials_default_comes_from_the_scenario_class() -> None:
     assert parameter.param_type is int
 
 
-@pytest.mark.parametrize("scenario_class", [TextAdaptive, ImageTechniqueAdaptive, AdversarialBenchmark])
-def test_scenarios_whose_attempts_are_keyed_by_group_name_do_not_offer_trials(scenario_class: type[Scenario]) -> None:
+@pytest.mark.parametrize("scenario_class", [TextAdaptive, ImageTechniqueAdaptive])
+def test_adaptive_scenarios_do_not_offer_trials(scenario_class: type[Scenario]) -> None:
     assert "trials_per_objective" not in {parameter.name for parameter in scenario_class.supported_parameters()}

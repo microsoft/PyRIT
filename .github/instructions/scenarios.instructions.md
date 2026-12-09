@@ -99,7 +99,8 @@ included, that many times. The base copies each one per trial (`_trial_{n}` name
 display group, `trial_index` in the run plan), so trials resume independently and analytics count
 an objective once, succeeding if any trial does. Never loop over trials in a builder; set
 `TRIALS_PER_OBJECTIVE` for a different default. A scenario that keys saved state by atomic attack
-name removes the parameter (see `AdaptiveScenario`).
+name removes the parameter (see `AdaptiveScenario`); when only an option does, reject trials with
+that option instead (see `AdversarialBenchmark` with `use_cached`).
 
 `incompatible_technique_policy` accepts `skip` (default) or `raise`; `None` uses
 `INCOMPATIBLE_TECHNIQUE_POLICY`. Forward `context.incompatible_technique_policy` to matrix

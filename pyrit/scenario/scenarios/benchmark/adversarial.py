@@ -231,16 +231,6 @@ class AdversarialBenchmark(Scenario):
             ),
         ]
 
-    @classmethod
-    def supported_parameters(cls) -> list[Parameter]:
-        """
-        Leave out ``trials_per_objective``: a reused cached result stands for one run of its objective.
-
-        Returns:
-            list[Parameter]: The base parameters without ``trials_per_objective``.
-        """
-        return [parameter for parameter in super().supported_parameters() if parameter.name != "trials_per_objective"]
-
     @apply_defaults
     def __init__(
         self,
@@ -399,6 +389,19 @@ class AdversarialBenchmark(Scenario):
         """Return the effective constructor/runtime cache setting."""
         runtime_use_cached = self.params.get("use_cached")
         return self._constructor_use_cached if runtime_use_cached is None else bool(runtime_use_cached)
+
+    def _validate_runtime_configuration(self) -> None:
+        """
+        Reject cache reuse with repeated trials: a reused result stands for one run of its objective.
+
+        Raises:
+            ValueError: If ``use_cached`` is combined with ``trials_per_objective`` above 1.
+        """
+        if self._is_cache_reuse_enabled() and self._trials_per_objective > 1:
+            raise ValueError(
+                "use_cached reuses one result per objective; it cannot be combined with trials_per_objective > 1."
+            )
+        super()._validate_runtime_configuration()
 
     def _get_run_size_budget(self) -> ScenarioDatasetSizeEstimate:
         """

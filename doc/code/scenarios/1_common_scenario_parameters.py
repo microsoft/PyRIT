@@ -200,8 +200,8 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # ```
 #
 # Use `--trials-per-objective 3` on the CLI or `trials_per_objective: 3` in YAML. Adaptive scenarios
-# and `AdversarialBenchmark` don't offer it: adaptive scenarios set attempts with
-# `max_attempts_per_objective`, and a benchmark's cached result stands for one run.
+# don't offer it; they set attempts with `max_attempts_per_objective`. `AdversarialBenchmark` rejects
+# more than one trial with `use_cached`, since a reused result stands for one run of its objective.
 
 # %% [markdown]
 # ## Custom Scorers
