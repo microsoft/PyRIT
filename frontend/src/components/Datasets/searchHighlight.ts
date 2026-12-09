@@ -6,9 +6,10 @@ export interface HighlightPart {
   readonly start: number
 }
 
-// The server's search ignores case letter by letter, accented and other non-ASCII letters too, so the
-// highlight does as well. Each UTF-16 unit folds on its own and keeps its length (a unit whose lower case
-// is longer, such as the dotted capital I, stays as it is), so match indexes still point into the text.
+// The highlight ignores case one UTF-16 unit at a time, accented and other non-ASCII letters too. Each unit
+// keeps its length (a unit whose lower case is longer, such as the dotted capital I, stays as it is), so match
+// indexes still point into the text. The server's search uses full case folding, so the highlight can miss a
+// match it finds where folding changes length, such as "ß" for "ss" or a final sigma.
 function foldCase(value: string): string {
   return value.replace(/[\s\S]/g, (unit) => {
     const lower = unit.toLowerCase()

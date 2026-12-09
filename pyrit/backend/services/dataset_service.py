@@ -49,7 +49,6 @@ from pyrit.models import (
     SeedType,
 )
 from pyrit.scenario import DatasetConfiguration, DatasetSource
-from pyrit.scenario.core import DatasetFetchError
 
 logger = logging.getLogger(__name__)
 
@@ -219,25 +218,18 @@ class DatasetService:
             DatasetInfo: The dataset as listed after loading.
 
         Raises:
-            DatasetAPIException: If the selection is the unnamed population, the provider failed to fetch
-                the dataset (502, stating the provider's error), or the dataset is still missing from memory
-                after the load.
+            DatasetAPIException: If the selection is the unnamed population, or the dataset is still missing
+                from memory after the load.
+            DatasetFetchError: If the provider raises an error while fetching, including for data it rejects;
+                the shared handler answers 502 naming the dataset and the provider's error.
             ValueError: If the selection key is not valid, no registered provider supplies the dataset,
-                or the provider's data is empty or invalid.
+                or the fetched data fails PyRIT's checks after the fetch.
         """
         name = parse_dataset_selection_key(selection_key)
         if name is None:
             raise DatasetAPIException(status_code=400, message="The unnamed aggregate has no provider to load.")
         configuration = DatasetConfiguration(sources=[DatasetSource(name=name)])
-        try:
-            await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
-        except DatasetFetchError as error:
-            logger.exception("Couldn't fetch dataset '%s' from its provider", name)
-            # The page already names the dataset, so the detail states only the provider's error.
-            cause = error.__cause__
-            raise DatasetAPIException(
-                status_code=502, message=f"Its provider failed: {type(cause).__name__}: {cause}"
-            ) from error
+        await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
         listing = await self.list_datasets_async(loaded_only=True, selection_key=selection_key)
         loaded = next(iter(listing.items), None)
         if loaded is None:

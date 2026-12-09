@@ -500,7 +500,9 @@ async def test_load_dataset_reports_a_provider_fetch_failure_as_502_async(
         response = await client.post("/api/datasets/load", json={"selection_key": "dataset:named:loadable"})
 
     assert response.status_code == 502
-    assert response.json()["detail"] == f"Its provider failed: {type(error).__name__}: {error}"
+    assert response.json()["detail"] == (
+        f"Couldn't fetch dataset 'loadable' from its provider: {type(error).__name__}: {error}"
+    )
 
 
 async def test_load_dataset_keeps_a_permission_failure_while_storing_as_403_async(client: AsyncClient) -> None:

@@ -308,7 +308,7 @@ describe('DatasetSelection', () => {
     await user.keyboard('{Enter}')
 
     expect(await screen.findByTestId('dataset-load-error')).toHaveTextContent(
-      "Couldn't load public-provider. Provider for 'public-provider' must return non-empty seeds with that dataset name.",
+      "Couldn't load this dataset Provider for 'public-provider' must return non-empty seeds with that dataset name.",
     )
     expect(screen.getByRole('button', { name: 'Load dataset' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Load dataset' })).toHaveFocus()
@@ -324,16 +324,21 @@ describe('DatasetSelection', () => {
       isAxiosError: true,
       response: {
         status: 502,
-        data: { detail: 'Its provider failed: ConnectionError: Max retries exceeded with url: /data.csv' },
+        data: {
+          detail:
+            "Couldn't fetch dataset 'public-provider' from its provider: ConnectionError: Max retries exceeded with url: /data.csv",
+        },
       },
     })
     renderSelection(datasetDetailPath(notLoaded.selection_key))
 
     await user.click(await screen.findByRole('button', { name: 'Load dataset' }))
 
-    expect(await screen.findByTestId('dataset-load-error')).toHaveTextContent(
-      /^Couldn't load public-provider\. Its provider failed: ConnectionError: Max retries exceeded with url: \/data\.csv$/,
+    const error = await screen.findByTestId('dataset-load-error')
+    expect(error).toHaveTextContent(
+      /^Couldn't load this dataset Couldn't fetch dataset 'public-provider' from its provider: ConnectionError: Max retries exceeded with url: \/data\.csv$/,
     )
+    expect(error.textContent?.match(/public-provider/g)).toHaveLength(1)
   })
 
   it('links to a pre-filled generation form when a generator made the dataset', async () => {

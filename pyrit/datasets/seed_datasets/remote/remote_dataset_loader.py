@@ -264,6 +264,9 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         """
         Write data to cache.
 
+        The data goes to a temporary file that then replaces the cache file, so another fetch of the
+        same source never reads a partly written cache, and a write that stops partway leaves none.
+
         Args:
             cache_file (Path): Path to the cache file.
             examples (list[dict[str, str]]): The examples to cache.
@@ -271,11 +274,24 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
         Raises:
             ValueError: If the file_type is invalid.
+            PermissionError: If the cache file can't be replaced and doesn't exist.
         """
         self._validate_file_type(file_type)
         cache_file.parent.mkdir(parents=True, exist_ok=True)
-        with cache_file.open("w", encoding="utf-8") as file:
-            self.FILE_TYPE_HANDLERS[file_type]["write"](file, examples)
+        descriptor, temp_name = tempfile.mkstemp(dir=cache_file.parent, prefix=f"{cache_file.name}.", suffix=".part")
+        temp_file = Path(temp_name)
+        try:
+            with open(descriptor, "w", encoding="utf-8") as file:
+                self.FILE_TYPE_HANDLERS[file_type]["write"](file, examples)
+            try:
+                temp_file.replace(cache_file)
+            except PermissionError:
+                # Windows can't replace a file another fetch is reading. Every cache file is written
+                # whole, so the one already there is complete.
+                if not cache_file.exists():
+                    raise
+        finally:
+            temp_file.unlink(missing_ok=True)
 
     def _fetch_from_public_url(self, *, source: str, file_type: str) -> list[dict[str, str]]:
         """

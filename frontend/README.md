@@ -236,7 +236,8 @@ Open a dataset to inspect its stored rows; the [GUI Datasets guide](../doc/gui/0
 describes what the page shows. Nothing is executed or sent.
 Search matches text prompts and objectives on the server, not dataset names, and it
 does not search simulated-conversation JSON. Filter by that seed type to find those
-seed groups. Matching and highlighting ignore case.
+seed groups. Matching and highlighting ignore case; the highlight folds one letter at a time, so it can miss a match
+the server finds through full case folding, such as "ß" for "ss".
 Filters, page size, and the open seed group stay in the address bar.
 The visible rows and open details also check for stored changes each minute,
 using the same filters and page cursor. Transient background errors keep the

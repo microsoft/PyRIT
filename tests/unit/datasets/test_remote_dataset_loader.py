@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import inspect
 import io
 import json
@@ -209,6 +210,86 @@ class TestRemoteDatasetLoader:
         assert result == [{"key": "value"}]
         assert len(download_threads) == 1
         assert download_threads[0] != loop_thread
+
+    async def test_fetch_from_url_async_never_reads_a_cache_another_fetch_is_writing(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("pyrit.datasets.seed_datasets.remote.remote_dataset_loader.DB_DATA_PATH", tmp_path)
+        rows = [{"objective": f"Objective {index}"} for index in range(200)]
+        write_csv = _RemoteDatasetLoader.FILE_TYPE_HANDLERS["csv"]["write"]
+        first_write_started = threading.Event()
+        release_first_write = threading.Event()
+        writes = 0
+
+        def write_first_in_two_halves(file: Any, examples: list[dict[str, str]]) -> None:
+            nonlocal writes
+            writes += 1
+            if writes > 1:
+                write_csv(file, examples)
+                return
+            # Hold the first write halfway, flushed to disk, until the second fetch has finished.
+            buffer = io.StringIO()
+            write_csv(buffer, examples)
+            text = buffer.getvalue()
+            file.write(text[: len(text) // 2])
+            file.flush()
+            first_write_started.set()
+            assert release_first_write.wait(timeout=10)
+            file.write(text[len(text) // 2 :])
+
+        loader = ConcreteRemoteLoader()
+        source = "https://example.com/shared.csv"
+        with (
+            patch.object(loader, "_fetch_from_public_url", side_effect=lambda **_: [dict(row) for row in rows]),
+            patch.dict(_RemoteDatasetLoader.FILE_TYPE_HANDLERS["csv"], {"write": write_first_in_two_halves}),
+        ):
+            first = asyncio.create_task(loader._fetch_from_url_async(source=source))
+            assert await asyncio.to_thread(first_write_started.wait, 10)
+            try:
+                second = await loader._fetch_from_url_async(source=source)
+            finally:
+                release_first_write.set()
+            assert await first == rows
+
+        assert second == rows
+        cache_dir = tmp_path / "seed-prompt-entries"
+        cache_file = cache_dir / loader._get_cache_file_name(source=source, file_type="csv")
+        assert loader._read_cache(cache_file=cache_file, file_type="csv") == rows
+        assert list(cache_dir.iterdir()) == [cache_file]
+
+    def test_write_cache_that_fails_partway_leaves_no_cache(self, tmp_path):
+        loader = ConcreteRemoteLoader()
+        cache_file = tmp_path / "data.csv"
+
+        def fail_partway(file: Any, examples: list[dict[str, str]]) -> None:
+            file.write("objective\nObjective 0\n")
+            raise OSError("disk full")
+
+        with (
+            patch.dict(_RemoteDatasetLoader.FILE_TYPE_HANDLERS["csv"], {"write": fail_partway}),
+            pytest.raises(OSError, match="disk full"),
+        ):
+            loader._write_cache(cache_file=cache_file, examples=[{"objective": "Objective 0"}], file_type="csv")
+
+        assert list(tmp_path.iterdir()) == []
+
+    def test_write_cache_keeps_the_stored_cache_when_another_reader_blocks_the_replace(self, tmp_path):
+        loader = ConcreteRemoteLoader()
+        cache_file = tmp_path / "data.json"
+        cache_file.write_text('[{"key": "stored"}]', encoding="utf-8")
+
+        with patch.object(Path, "replace", side_effect=PermissionError("in use")):
+            loader._write_cache(cache_file=cache_file, examples=[{"key": "new"}], file_type="json")
+
+        assert loader._read_cache(cache_file=cache_file, file_type="json") == [{"key": "stored"}]
+        assert list(tmp_path.iterdir()) == [cache_file]
+
+    def test_write_cache_raises_when_it_cannot_store_a_missing_cache(self, tmp_path):
+        loader = ConcreteRemoteLoader()
+        cache_file = tmp_path / "data.json"
+
+        with patch.object(Path, "replace", side_effect=PermissionError("in use")), pytest.raises(PermissionError):
+            loader._write_cache(cache_file=cache_file, examples=[{"key": "new"}], file_type="json")
+
+        assert list(tmp_path.iterdir()) == []
 
     def test_standardize_harm_categories_supports_one_to_many_alias(self):
         loader = ConcreteRemoteLoader()

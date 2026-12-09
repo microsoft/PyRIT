@@ -249,11 +249,12 @@ it automatically for selected datasets that aren't stored and have a provider, o
 Discovery GETs and estimates never fetch or write datasets.
 
 `POST /api/datasets/load` loads one named dataset, by its `selection_key` from `GET /api/datasets`, with `if_missing`,
-and returns it as `GET /api/datasets` lists it. A stored dataset comes back unchanged. A name without a registered
-provider, or a provider whose data is empty or invalid, returns 400. A provider that fails to fetch the dataset, for
-example because its source is unreachable, returns 502 stating the provider's error; other failures, such as a
-memory error while storing, keep their usual status. A dataset still missing from
-memory after the load also returns 502. The GUI's dataset page calls it from **Load
+and returns it as `GET /api/datasets` lists it. A stored dataset comes back unchanged. An invalid selection key, the
+unnamed aggregate, a name without a registered provider, or fetched data that fails PyRIT's checks (such as seeds named
+for another dataset) returns 400. A provider that raises an error while fetching, for example because its source is
+unreachable or it rejects empty or invalid data, returns 502 naming the dataset and the provider's error, as the
+scenario load route does; other failures, such as a memory error while storing, keep their usual status. A dataset
+still missing from memory after the load also returns 502. The GUI's dataset page calls it from **Load
 dataset**. [Browse stored seeds](../../doc/code/datasets/0_dataset.md#browse-stored-seeds) describes the counts and
 row previews the dataset page shows.
 
