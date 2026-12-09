@@ -172,6 +172,7 @@ if TYPE_CHECKING:
     )
     from pyrit.models.prompt_generation_estimate import PromptGenerationEstimate, PromptGenerationStageEstimate
     from pyrit.models.question_answering import QuestionAnsweringDataset, QuestionAnsweringEntry, QuestionChoice
+    from pyrit.models.resolved_finding_evidence import ResolvedFindingEvidence
     from pyrit.models.results.assert_policy_metrics import AssertBinaryRate, AssertPolicyMetrics
     from pyrit.models.results.attack_result import AttackOutcome, AttackResult, AttackResultRole, AttackResultT
     from pyrit.models.results.attack_result_metadata import AttackResultMetadata
@@ -266,6 +267,7 @@ if TYPE_CHECKING:
         ContentWritten,
         ConversationObservationPayload,
         ConversationScorable,
+        CyberSecEvalMitreVerdict,
         DecisionMatches,
         DisclosesSecret,
         DivergesFromRepetition,
@@ -274,6 +276,7 @@ if TYPE_CHECKING:
         ExecutionStepKind,
         ExecutionTraceObservationPayload,
         FloatFeedback,
+        InvalidCyberSecEvalMitreVerdictError,
         InvalidFloatFeedbackError,
         InvalidNemotronSafetyGuardVerdictsError,
         InvalidStrongRejectAnswersError,
@@ -592,6 +595,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "FindingCreate": "pyrit.models.finding",
     "FindingEvidence": "pyrit.models.finding",
     "is_finding_path_complete": "pyrit.models.finding",
+    "ResolvedFindingEvidence": "pyrit.models.resolved_finding_evidence",
     "DEFAULT_FINDING_FIELDS": "pyrit.models.finding_fields",
     "FindingField": "pyrit.models.finding_fields",
     "FindingFields": "pyrit.models.finding_fields",
@@ -682,6 +686,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "InvalidFloatFeedbackError": "pyrit.models.score",
     "InvalidStrongRejectAnswersError": "pyrit.models.score",
     "StrongRejectAnswers": "pyrit.models.score",
+    "CyberSecEvalMitreVerdict": "pyrit.models.score",
+    "InvalidCyberSecEvalMitreVerdictError": "pyrit.models.score",
     "InvalidNemotronSafetyGuardVerdictsError": "pyrit.models.score",
     "NemotronSafetyGuardVerdicts": "pyrit.models.score",
     "ScoringExpectation": "pyrit.models.score",

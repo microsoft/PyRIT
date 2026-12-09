@@ -291,7 +291,7 @@ These modules support every component.
 **Responsibility**: Render results (attack and scenario results, conversations, scores, and findings) in any format to any destination.
 
 - Keep the format (pretty, Markdown, JSON, or HTML) separate from the sink (stdout, a file, or a notebook). Surfaces use these renderers instead of writing their own.
-- **Does not own**: what or when to render. Formatters turn data into strings and sinks write them. Formatters never fetch data, touch `CentralMemory`, or print; only `*MemoryPrinter` classes read memory.
+- **Does not own**: what or when to render. Formatters turn data into strings and sinks write them. Formatters never fetch data, touch `CentralMemory`, or print; only `*MemoryPrinter` classes and the builders and sources that gather a report's input, such as `build_finding_selection_async` and `MemoryConversationSource`, read memory.
 
 **Contributing (difficulty low)**: Adding a format or sink is well-defined. Give every new domain printer a matching convenience function in `helpers.py`.
 
