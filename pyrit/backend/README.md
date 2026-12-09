@@ -743,9 +743,11 @@ counts independently of the selected result page. Completion and success count
 logical execution units; producer counts track raw attempts. Missing or duplicate
 child references occupy saved positions, not additional results.
 
-For complete saved plans, each seed's `objective_summaries` contains verdicts and
-trial membership. Display-group `objective_outcomes` aggregates those verdicts;
-latest-unit `outcomes` describes trial results. See the
+For complete saved plans, each seed's `objective_summaries` contains verdicts,
+trial membership, the display group, and each finished trial's latest result ID.
+Display-group `objective_outcomes`, `objectives_planned`, and
+`objectives_completed` aggregate the summaries in that group; latest-unit
+`outcomes` describes trial results. See the
 [scenario analytics policy](../../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
 for counting and verdict rules.
 

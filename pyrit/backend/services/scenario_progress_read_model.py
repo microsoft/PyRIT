@@ -597,12 +597,14 @@ class ScenarioProgressReadModel:
         for group in plan.atomic_groups:
             groups_by_technique.setdefault(group.technique_label, []).append(group)
             groups_by_display.setdefault(group.display_group, []).append(group)
+        objectives_by_display: dict[str, list[ScenarioObjectiveSummary]] = {}
+        for summary in objective_summaries:
+            if summary.display_group is not None:
+                objectives_by_display.setdefault(summary.display_group, []).append(summary)
         display_groups: list[ScenarioDisplayGroupProgress] = []
         for display_group, groups in groups_by_display.items():
-            group_ids = {group.id for group in groups}
-            group_objectives = [
-                summary for summary in objective_summaries if set(summary.atomic_group_ids).issubset(group_ids)
-            ]
+            group_objectives = objectives_by_display.get(display_group, [])
+            verdicts = [summary.outcome for summary in group_objectives if summary.outcome is not None]
             units = [unit for group in groups for unit in group_units[group.id]]
             counts = aggregate(
                 units=units,
@@ -615,13 +617,9 @@ class ScenarioProgressReadModel:
                     display_group=display_group,
                     atomic_attack_names=list(dict.fromkeys(group.atomic_attack_name for group in groups)),
                     atomic_group_ids=[group.id for group in groups],
-                    objective_outcomes=(
-                        compute_outcome_statistics(
-                            Counter(summary.outcome for summary in group_objectives if summary.outcome is not None)
-                        )
-                        if group_objectives
-                        else None
-                    ),
+                    objective_outcomes=compute_outcome_statistics(Counter(verdicts)) if group_objectives else None,
+                    objectives_planned=len(group_objectives) if group_objectives else None,
+                    objectives_completed=len(verdicts) if group_objectives else None,
                     **counts.model_dump(),
                 )
             )

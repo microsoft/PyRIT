@@ -3400,6 +3400,35 @@ class TestScenarioRunServiceListRuns:
         assert "/v1" not in serialized
         assert "password" not in serialized
 
+    @pytest.mark.parametrize(
+        ("params", "expected"),
+        [
+            (
+                {"trials_per_objective": 3, "num_jailbreak_attempts": None},
+                {"trials_per_objective": 3},
+            ),
+            (
+                {"trials_per_objective": 1, "num_jailbreak_attempts": 2},
+                {"trials_per_objective": 1, "num_jailbreak_attempts": 2},
+            ),
+        ],
+    )
+    async def test_history_reports_trials_and_deprecated_attempts_only_when_set(
+        self, mock_memory, params: dict[str, Any], expected: dict[str, Any]
+    ) -> None:
+        scenario_result = make_scenario_result(scenario_name="TrialScenario", params=params, attack_results={})
+        record = _make_history_record(result_id="sr-trials", run_state=ScenarioRunState.COMPLETED)
+        record = replace(
+            record,
+            scenario_name=scenario_result.scenario_name,
+            scenario_identifier=scenario_result.scenario_identifier.model_dump(mode="json"),
+        )
+        mock_memory.get_scenario_run_history_page_async = AsyncMock(return_value=([record], {}, False))
+
+        summary = (await ScenarioRunService().list_runs_async()).items[0]
+
+        assert {key: value for key, value in summary.scenario_parameters.items() if key != "version"} == expected
+
     async def test_history_reports_recorded_scorer_without_judge_endpoint(self, mock_memory) -> None:
         judge = ComponentIdentifier(
             class_name="OpenAIChatTarget",
