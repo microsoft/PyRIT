@@ -266,6 +266,16 @@ def test_build_finding_report_names_part_of_and_retired_values_apart_from_fields
     )
 
 
+def test_build_finding_report_joins_every_entry_to_its_finding_id() -> None:
+    parent = Finding(operation_id=OPERATION_ID, title="Parent", severity="sev1")
+    child = Finding(operation_id=OPERATION_ID, title="Child", severity="sev2", parent_finding_id=parent.id)
+
+    (entry,) = build_finding_report(selection=_selection(parent, child), fields=FIELDS).findings
+
+    assert (entry.finding_id, [sub.finding_id for sub in entry.children]) == (parent.id, [child.id])
+    assert finding_report_entry(finding=parent, fields=FIELDS).finding_id is None
+
+
 @pytest.mark.parametrize(
     ("score_value", "identifier", "expected"),
     [
