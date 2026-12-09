@@ -6,6 +6,7 @@
 import json
 import logging
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
@@ -17,6 +18,7 @@ from pyrit.models import (
     Parameter,
     ScenarioDatasetRequest,
     ScenarioPreset,
+    ScenarioPresetLaunchDefaults,
     ScenarioSuite,
     ScenarioSuiteEntry,
 )
@@ -720,6 +722,25 @@ class TestAdvisoryValidation:
             "scenario_params",
             "include_baseline",
         ]
+
+    def test_a_preset_scorer_the_scenario_cannot_use_is_reported(
+        self, registry: ScenarioPresetRegistry, scenario_registry: MagicMock
+    ) -> None:
+        preset = _preset(launch_defaults=ScenarioPresetLaunchDefaults(objective_scorer="refusal"))
+
+        issues = registry.check_preset(preset=preset)
+
+        assert [issue.field for issue in issues] == ["launch_defaults.objective_scorer"]
+
+    def test_a_preset_scorer_name_is_not_resolved_by_the_structural_check(
+        self, registry: ScenarioPresetRegistry, scenario_registry: MagicMock
+    ) -> None:
+        scenario_registry.get_registered_class_metadata.return_value = replace(
+            _metadata(), supports_objective_scorer=True
+        )
+        preset = _preset(launch_defaults=ScenarioPresetLaunchDefaults(objective_scorer="unregistered"))
+
+        assert registry.check_preset(preset=preset) == []
 
 
 class TestStartupScan:

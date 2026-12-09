@@ -26,6 +26,7 @@ import type {
   CreateTechniqueRequest,
   TechniqueInstance,
   TechniqueListResponse,
+  TechniqueSaveabilityRequest,
   TechniqueTypeResponse,
   TechniqueConfiguration,
   TechniqueOverride,
@@ -66,6 +67,8 @@ import type {
   ScenarioPresetResponse,
   ScenarioSuite,
   LaunchScenarioSuiteRequest,
+  ScenarioReadiness,
+  ScenarioSuiteReadinessRequest,
   ScenarioSuiteExecutionSummary,
   ScenarioSuiteListResponse,
   ScenarioSuiteResponse,
@@ -408,9 +411,12 @@ export interface VersionResponse {
   default_operation?: string | null
 }
 
+// The version check reads no database, so a slow answer means the backend is unavailable.
+const VERSION_CHECK_TIMEOUT_MS = 30_000
+
 export const versionApi = {
   getVersion: async (): Promise<VersionResponse> => {
-    const response = await apiClient.get<VersionResponse>('/version')
+    const response = await apiClient.get<VersionResponse>('/version', { timeout: VERSION_CHECK_TIMEOUT_MS })
     return response.data
   },
 }
@@ -517,6 +523,11 @@ export const techniquesApi = {
     (await apiClient.get<TechniqueTypeResponse>('/techniques/types')).data,
   createTechnique: async (request: CreateTechniqueRequest): Promise<TechniqueInstance> =>
     (await apiClient.post<TechniqueInstance>('/techniques', request)).data,
+  checkSaveability: async (
+    request: TechniqueSaveabilityRequest,
+    signal?: AbortSignal,
+  ): Promise<SaveabilityResponse> =>
+    (await apiClient.post<SaveabilityResponse>('/techniques/saveability', request, withConfig({ signal }))).data,
   getConfiguration: async (name: string): Promise<TechniqueConfiguration> =>
     (await apiClient.get<TechniqueConfiguration>(`/techniques/${encodeURIComponent(name)}/configuration`)).data,
   validateEdit: async (request: TechniqueOverride): Promise<TechniqueEditResponse> =>
@@ -751,6 +762,17 @@ export const scoresApi = {
 }
 
 export const scorersApi = {
+  listTypes: async (signal?: AbortSignal): Promise<{ items: import('@/types').ScorerTypeEntry[] }> => {
+    const response = await apiClient.get<{ items: import('@/types').ScorerTypeEntry[] }>(
+      '/scorers/types',
+      withConfig({ signal })
+    )
+    return response.data
+  },
+  createScorer: async (request: import('@/types').CreateScorerRequest): Promise<import('@/types').ScorerInstance> => {
+    const response = await apiClient.post<import('@/types').ScorerInstance>('/scorers', request)
+    return response.data
+  },
   listScorers: async (limit = 200, cursor?: string): Promise<{
     items: import('@/types').ScorerInstance[]
     pagination: { has_more: boolean; next_cursor: string | null }
@@ -1071,6 +1093,20 @@ export const scenarioSuitesApi = {
     const response = await apiClient.post<ScenarioSuiteExecutionSummary>(
       `/scenario-suites/${encodeURIComponent(name)}/launch`,
       request,
+    )
+    return response.data
+  },
+
+  /** Previews every entry's effective roles, their sources, and issues without launching. */
+  getReadiness: async (
+    name: string,
+    request: ScenarioSuiteReadinessRequest,
+    signal?: AbortSignal,
+  ): Promise<ScenarioReadiness> => {
+    const response = await apiClient.post<ScenarioReadiness>(
+      `/scenario-suites/${encodeURIComponent(name)}/readiness`,
+      request,
+      withConfig({ signal }),
     )
     return response.data
   },

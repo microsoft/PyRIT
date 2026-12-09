@@ -10,7 +10,11 @@ import {
 import { withScanLevelLoading } from '@/components/Scenarios/datasetPresentation'
 import { scenarioDynamicParameters } from '@/components/Scenarios/scenarioLaunchRequest'
 import { untouchedPresetScenarioParams } from '@/components/Scenarios/scenarioPresetSeed'
-import type { RegisteredScenario, ScenarioPreset } from '@/types'
+import type {
+  RegisteredScenario,
+  ScenarioPreset,
+  ScenarioPresetLaunchDefaults,
+} from '@/types'
 
 /**
  * Preset-specific form logic: the translation between a stored `ScenarioPreset`
@@ -108,6 +112,8 @@ interface PresetIdentity {
   name: string
   scenarioName: string
   description: string
+  /** The registered objective scorer name, or `null` to use the scenario default. */
+  objectiveScorer: string | null
 }
 
 interface PresetWriteContext {
@@ -173,12 +179,27 @@ function presetScenarioParams(
   return Object.keys(merged).length > 0 ? merged : null
 }
 
+/** Keeps launch defaults this editor has no control for and drops the section when it is empty. */
+function presetLaunchDefaults(
+  objectiveScorer: string | null,
+  previous: ScenarioPreset | null,
+): ScenarioPresetLaunchDefaults | null {
+  const merged: ScenarioPresetLaunchDefaults = { ...(previous?.launch_defaults ?? {}) }
+  if (objectiveScorer) {
+    merged.objective_scorer = objectiveScorer
+  } else {
+    delete merged.objective_scorer
+  }
+  const pinned = Object.entries(merged).filter(([, value]) => value != null)
+  return pinned.length > 0 ? Object.fromEntries(pinned) : null
+}
+
 /**
  * Combines the preset's identity with the resolved scenario config, keeping fields the
  * operator left at the scenario's default unset so the preset keeps tracking them.
  */
 export function configToPreset(
-  { name, scenarioName, description }: PresetIdentity,
+  { name, scenarioName, description, objectiveScorer }: PresetIdentity,
   config: ScenarioConfigFields,
   context: PresetWriteContext,
 ): ScenarioPreset {
@@ -219,6 +240,10 @@ export function configToPreset(
   const scenarioParams = presetScenarioParams(config, context, defaults.scenarioParams)
   if (scenarioParams) {
     preset.scenario_params = scenarioParams
+  }
+  const launchDefaults = presetLaunchDefaults(objectiveScorer, previous)
+  if (launchDefaults) {
+    preset.launch_defaults = launchDefaults
   }
   return preset
 }

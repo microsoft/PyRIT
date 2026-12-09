@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from pyrit.backend.models.datasets import DatasetUploadManifest
 from pyrit.backend.services.dataset_upload_service import _validated_seeds
 from pyrit.common import Singleton
-from pyrit.memory import CentralMemory, PromptMemoryEntry, SeedEntry, SQLiteMemory
+from pyrit.memory import AzureBlobStorageIO, CentralMemory, PromptMemoryEntry, SeedEntry, SQLiteMemory
 from pyrit.memory.dataset_lifecycle import (
     DatasetCleanupResult,
     DatasetNameConflictError,
@@ -64,6 +64,25 @@ def test_media_keys_deduplicates_path_aliases(tmp_path: Path) -> None:
     with Session(bind=create_engine("sqlite://")) as session:
         assert _media_keys(session, values=[asset, alias]) == {media_key(asset)}
         assert _media_keys(session, values=[]) == set()
+
+
+@pytest.mark.parametrize(
+    ("url", "name"),
+    [
+        (
+            "https://account.blob.core.windows.net/container/figures/r%C3%A9sum%C3%A9%201%23.png?sv=signed",
+            "figures/résumé 1#.png",
+        ),
+        (
+            "https://account.blob.core.windows.net/container/figures/literal%2520plus%2B.png",
+            "figures/literal%20plus+.png",
+        ),
+        ("https://account.blob.core.windows.net/container/figures\\image.png", "figures/image.png"),
+    ],
+)
+def test_media_key_without_storage_matches_blob_storage_identity(url: str, name: str) -> None:
+    storage = AzureBlobStorageIO(container_url="https://account.blob.core.windows.net/container")
+    assert media_key(url) == media_key(name, storage=storage)
 
 
 async def _open_memory_async(path: Path) -> SQLiteMemory:
