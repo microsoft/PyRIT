@@ -492,7 +492,7 @@ extend-select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["pyrit"]
+known-first-party = ["pyrit", "test_support"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
