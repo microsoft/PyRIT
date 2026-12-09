@@ -146,12 +146,11 @@ def test_markdown_writes_blurred_sibling_and_links_to_it(tmp_path, monkeypatch):
     printer = _ConcreteMarkdown(blur_images=True, blur_radius=5)
     lines = printer._format_image_content(image_path=str(image_path))
 
-    blurred_path = work_dir / "img_blurred.png"
-    assert blurred_path.exists()
+    (blurred_path,) = work_dir.glob("*_blurred_*.png")
     assert blurred_path.read_bytes() != image_bytes
 
     assert len(lines) == 1
-    assert lines[0] == "![Image](img_blurred.png)\n"
+    assert lines[0] == f"![Image]({blurred_path.name})\n"
 
 
 def test_markdown_blur_is_idempotent(tmp_path):
@@ -161,7 +160,7 @@ def test_markdown_blur_is_idempotent(tmp_path):
 
     printer = _ConcreteMarkdown(blur_images=True, blur_radius=5)
     printer._format_image_content(image_path=str(image_path))
-    blurred_path = tmp_path / "img_blurred.png"
+    (blurred_path,) = tmp_path.glob("*_blurred_*.png")
     first_bytes = blurred_path.read_bytes()
     first_mtime = blurred_path.stat().st_mtime_ns
 
@@ -180,9 +179,20 @@ def test_markdown_default_does_not_blur(tmp_path, monkeypatch):
     printer = _ConcreteMarkdown()
     lines = printer._format_image_content(image_path=str(image_path))
 
-    blurred_path = work_dir / "img_blurred.png"
-    assert not blurred_path.exists()
+    assert list(work_dir.iterdir()) == [image_path]
     assert lines[0] == "![Image](img.png)\n"
+
+
+def test_markdown_does_not_embed_original_after_blur_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    source = Path("figure.jpg")
+    Image.new("CMYK", (8, 8)).save(source)
+    before = set(tmp_path.iterdir())
+
+    lines = _ConcreteMarkdown(blur_images=True)._format_image_content(image_path=str(source))
+
+    assert lines == ["[image (blur failed — original)](figure.jpg)\n"]
+    assert set(tmp_path.iterdir()) == before
 
 
 def test_markdown_blur_failure_emits_text_link_to_original(tmp_path, monkeypatch, caplog):
@@ -297,11 +307,43 @@ def test_markdown_blurred_dir_redirects_output(tmp_path, monkeypatch):
     printer = _ConcreteMarkdown(blur_images=True, blur_radius=5, blurred_dir=str(blurred_dir))
     lines = printer._format_image_content(image_path=str(image_path))
 
-    blurred_path = blurred_dir / "img_blurred.png"
-    assert blurred_path.exists()
+    (blurred_path,) = blurred_dir.glob("*_blurred_*.png")
     # Original directory must not contain the blurred copy
-    assert not (image_path.parent / "img_blurred.png").exists()
-    assert lines[0] == "![Image](blurred/img_blurred.png)\n"
+    assert list(image_path.parent.iterdir()) == [image_path]
+    assert lines[0] == f"![Image](blurred/{blurred_path.name})\n"
+
+
+def test_shared_blur_directory_keeps_distinct_previews_for_each_input(tmp_path: Path) -> None:
+    printer = _ConcreteMarkdown(blur_images=True, blur_radius=5, blurred_dir=tmp_path / "previews")
+    previews = []
+    for name, color in (("a", "red"), ("b", "blue")):
+        source = tmp_path / name / "chart.png"
+        source.parent.mkdir()
+        Image.new("RGB", (16, 16), color).save(source)
+        preview = printer._maybe_blur_image_on_disk(image_path=str(source))
+        assert preview is not None
+        previews.append(Path(preview))
+
+    assert previews[0] != previews[1]
+    for preview, pixel in zip(previews, [(255, 0, 0), (0, 0, 255)], strict=True):
+        with Image.open(preview) as image:
+            assert image.getpixel((8, 8)) == pixel
+
+
+def test_markdown_preview_key_includes_source_content_and_blur_radius(tmp_path: Path) -> None:
+    source = tmp_path / "img.png"
+    source.write_bytes(_make_image_bytes())
+    first = _ConcreteMarkdown(blur_images=True, blur_radius=1)
+    second = _ConcreteMarkdown(blur_images=True, blur_radius=10)
+    small = first._maybe_blur_image_on_disk(image_path=str(source))
+    large = second._maybe_blur_image_on_disk(image_path=str(source))
+    assert small is not None and large is not None
+    assert Path(small).read_bytes() != Path(large).read_bytes()
+
+    source.write_bytes(_make_image_bytes(multicolor=False))
+    updated = first._maybe_blur_image_on_disk(image_path=str(source))
+    assert updated is not None and updated != small
+    assert Path(updated).read_bytes() != Path(small).read_bytes()
 
 
 # --- Round 2: atomic write ---

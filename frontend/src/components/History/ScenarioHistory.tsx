@@ -36,7 +36,7 @@ import { useScenarioRunResume } from '@/hooks/useScenarioRunResume'
 import { labelsApi, operationsApi, scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type {
-  FilterOption, ScenarioQueueSnapshot, ScenarioRunListItem, ScenarioRunState, ScenarioRunSummary,
+  FilterOption, ScenarioQueueSnapshot, ScenarioRunListItem, ScenarioRunState, ScenarioRunSummary, ScorerInstance,
 } from '@/types'
 import { fetchAllPages } from '@/utils/fetchAllPages'
 import SearchableMultiCombobox from '@/components/SearchableMultiCombobox'
@@ -71,6 +71,9 @@ interface ScenarioHistoryProps {
   onOpenRun: (scenarioResultId: string) => void
   onNavigate: (view: ViewName) => void
   showTitle?: boolean
+  scorers?: ScorerInstance[]
+  scorersLoading?: boolean
+  scorersError?: string | null
 }
 
 interface MultiFilterProps {
@@ -114,6 +117,9 @@ export default function ScenarioHistory({
   onOpenRun,
   onNavigate,
   showTitle = true,
+  scorers,
+  scorersLoading = false,
+  scorersError = null,
 }: ScenarioHistoryProps) {
   const styles = useScenarioHistoryStyles()
   const [idDraft, setIdDraft] = useState({
@@ -138,6 +144,7 @@ export default function ScenarioHistory({
   const [runs, setRuns] = useState<ScenarioRunListItem[]>([])
   const [error, setError] = useState<string | null>(null)
   const pending = useRef(false)
+  const lastReadFailed = useRef(false)
   const optionsPending = useRef(false)
   const [optionsError, setOptionsError] = useState<string | null>(null)
   const [scenarioOptions, setScenarioOptions] = useState<string[]>([])
@@ -263,6 +270,8 @@ export default function ScenarioHistory({
       reference_id: filters.referenceId || undefined,
     }).then((response) => {
       if (cancelled) return
+      pending.current = false
+      lastReadFailed.current = false
       setRuns(response.items)
       setNow(Date.now())
       setHasMore(response.pagination.has_more)
@@ -271,6 +280,8 @@ export default function ScenarioHistory({
       setError(null)
     }).catch((requestError: unknown) => {
       if (cancelled) return
+      pending.current = false
+      lastReadFailed.current = true
       if (!quiet) {
         setRuns([])
         setHasMore(false)
@@ -278,8 +289,6 @@ export default function ScenarioHistory({
       }
       setSettledRequestId(requestId)
       setError(toApiError(requestError).detail)
-    }).finally(() => {
-      if (!cancelled) pending.current = false
     })
     return () => {
       cancelled = true
@@ -296,13 +305,19 @@ export default function ScenarioHistory({
     validReference,
   ])
 
+  // History reads can be slow, so a queue change never starts a second read: it waits for the
+  // read in flight (this effect runs again once it settles). After a failed read, the
+  // auto-refresh backoff decides when to read again.
   useEffect(() => {
     if (queueRevision === undefined) return
-    const previousRevision = lastQueueRevisionRef.current
+    if (lastQueueRevisionRef.current === null) {
+      lastQueueRevisionRef.current = queueRevision
+      return
+    }
+    if (lastQueueRevisionRef.current === queueRevision || pending.current) return
     lastQueueRevisionRef.current = queueRevision
-    if (previousRevision === null || previousRevision === queueRevision) return
-    reloadCurrentPage()
-  }, [queueRevision, reloadCurrentPage])
+    if (!lastReadFailed.current) reloadCurrentPage()
+  }, [queueRevision, settledRequestId, reloadCurrentPage])
 
   const setFilter = <K extends keyof ScenarioHistoryFilters>(
     key: K,
@@ -318,15 +333,18 @@ export default function ScenarioHistory({
     || filters.otherLabels.length > 0
   // A background reload must not reveal stale rows while a new page or filter
   // visit is still loading.
-  const displayLoading = validReference && !pageRequest.quiet && settledRequestId !== pageRequest.requestId
+  const requestSettled = settledRequestId === pageRequest.requestId
+  const displayLoading = validReference && !pageRequest.quiet && !requestSettled
   const page = pageRequest.page
   const displayedRuns = validReference ? runs : []
+  // Pause scheduling while any read, including a quiet background one, is unsettled, so the
+  // failure backoff only counts reads that actually ran.
   useAutoRefresh(() => {
     if (!pending.current) {
       if (!optionsPending.current) setOptionsRevision((revision: number) => revision + 1)
       reloadCurrentPage()
     }
-  }, validReference && !displayLoading)
+  }, validReference && requestSettled, error !== null)
 
   return (
     <div className={styles.root}>
@@ -439,6 +457,11 @@ export default function ScenarioHistory({
       </header>
 
       {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
+      {scorersError && (
+        <MessageBar intent="warning">
+          <MessageBarBody>Could not load scorer registrations: {scorersError}</MessageBarBody>
+        </MessageBar>
+      )}
       <div className={styles.content}>
         {displayLoading ? (
           <div className={styles.emptyState}><Spinner label="Loading scanner history..." /></div>
@@ -461,6 +484,9 @@ export default function ScenarioHistory({
             onResume={resume.requestResume}
             resumingRunId={resume.pendingRunId}
             now={now}
+            scorers={scorers}
+            scorersLoading={scorersLoading}
+            scorersError={scorersError}
           />
         )}
       </div>
@@ -501,10 +527,13 @@ interface ScenarioHistoryTableProps {
   onResume: (scenarioResultId: string) => void
   resumingRunId: string | null
   now: number
+  scorers: ScorerInstance[] | undefined
+  scorersLoading: boolean
+  scorersError: string | null
 }
 
 function ScenarioHistoryTable({
-  runs, queueSnapshot, onOpenRun, onResume, resumingRunId, now,
+  runs, queueSnapshot, onOpenRun, onResume, resumingRunId, now, scorers, scorersLoading, scorersError,
 }: ScenarioHistoryTableProps) {
   const styles = useScenarioHistoryStyles()
   return (
@@ -516,6 +545,7 @@ function ScenarioHistoryTable({
           <TableHeaderCell>Operator</TableHeaderCell>
           <TableHeaderCell>Operation</TableHeaderCell>
           <TableHeaderCell>Target</TableHeaderCell>
+          <TableHeaderCell>Scorer</TableHeaderCell>
           <TableHeaderCell>Timing</TableHeaderCell>
           <TableHeaderCell>Attack Success</TableHeaderCell>
           <TableHeaderCell>Errors / retries</TableHeaderCell>
@@ -580,6 +610,9 @@ function ScenarioHistoryTable({
                 </Tooltip>
               ) : 'Unavailable'}
             </TableCell>
+            <TableCell data-testid={`scenario-history-scorer-${run.scenario_result_id}`}>
+              <ScorerCell run={run} scorers={scorers} scorersLoading={scorersLoading} scorersError={scorersError} />
+            </TableCell>
             <TableCell>
               <div className={mergeClasses(styles.stackedCell, styles.nowrap)}>
                 <Text>{formatTimestamp(run.created_at)}</Text>
@@ -622,6 +655,50 @@ function ScenarioHistoryTable({
         })}
       </TableBody>
     </Table>
+  )
+}
+
+interface ScorerCellProps {
+  run: ScenarioRunListItem
+  scorers: ScorerInstance[] | undefined
+  scorersLoading: boolean
+  scorersError: string | null
+}
+
+/**
+ * Name a run's scorer by the registration whose identity hash matches the
+ * recorded one. Registrations sharing a class are told apart by hash, never by
+ * class name, and a vanished registration falls back to the recorded identity.
+ * Only a completed lookup can say a registration is gone; a loading or failed
+ * one keeps the recorded identity without that claim.
+ */
+function ScorerCell({ run, scorers, scorersLoading, scorersError }: ScorerCellProps) {
+  const styles = useScenarioHistoryStyles()
+  if (run.scorer_error) {
+    return (
+      <Tooltip content={run.scorer_error} relationship="description">
+        <Text>Invalid scorer record</Text>
+      </Tooltip>
+    )
+  }
+  const scorer = run.scorer
+  if (!scorer) return <>Unavailable</>
+  const names = [...new Set((scorers ?? [])
+    .filter((candidate) => candidate.identifier.hash === scorer.identifier_hash)
+    .map((candidate) => candidate.scorer_registry_name))]
+  const registrationKnown = scorers !== undefined && !scorersLoading && !scorersError
+  const shortHash = scorer.identifier_hash.slice(0, 12)
+  const primary = names.length > 0 ? names.join(', ') : scorer.display_type
+  const secondary = names.length > 0
+    ? scorer.display_type
+    : registrationKnown ? `Not registered · ${shortHash}` : shortHash
+  return (
+    <Tooltip content={`${scorer.display_type} · ${scorer.identifier_hash}`} relationship="description">
+      <div className={styles.scorer}>
+        <Text className={styles.truncate}>{primary}</Text>
+        <Text size={200} className={mergeClasses(styles.secondary, styles.truncate)}>{secondary}</Text>
+      </div>
+    </Tooltip>
   )
 }
 

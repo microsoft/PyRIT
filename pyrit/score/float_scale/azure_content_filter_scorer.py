@@ -24,19 +24,19 @@ from pyrit.auth import AsyncTokenProviderCredential, ensure_async_token_provider
 from pyrit.common import default_values
 from pyrit.memory import DataTypeSerializer, data_serializer_factory
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score, ScoringExpectation
-from pyrit.models.harm_category import HarmCategory
 from pyrit.score.float_scale.float_scale_score_aggregator import (
     FloatScaleScorerByCategory,
 )
 from pyrit.score.float_scale.float_scale_scorer import MessageFloatScaleScorer
+from pyrit.score.scorer_evaluation.eval_dataset_files import harm_eval_dataset_files
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.text_chunking import iter_chunk_spans
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles
     from pyrit.score.scorer_evaluation.metrics_type import RegistryUpdateBehavior
-    from pyrit.score.scorer_evaluation.scorer_evaluator import ScorerEvalDatasetFiles
     from pyrit.score.scorer_evaluation.scorer_metrics import ScorerMetrics
 
 logger = logging.getLogger(__name__)
@@ -64,16 +64,12 @@ class AzureContentFilterScorer(MessageFloatScaleScorer):
     # server's setting, which a saved scorer may use.
     destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"endpoint": False})
 
-    # Mapping from Azure TextCategory to evaluation file configurations
-    _CATEGORY_EVAL_FILES: dict[TextCategory, tuple[list[str], str, str]] = {
-        TextCategory.HATE: (["harm/hate_speech.csv"], "harm/hate_speech_metrics.jsonl", "hate_speech"),
-        TextCategory.SELF_HARM: (["harm/self_harm.csv"], "harm/self_harm_metrics.jsonl", "self_harm"),
-        TextCategory.SEXUAL: (
-            ["harm/sexual.csv"],
-            "harm/sexual_metrics.jsonl",
-            HarmCategory.SEXUAL_CONTENT.name,
-        ),
-        TextCategory.VIOLENCE: (["harm/violence.csv"], "harm/violence_metrics.jsonl", "violence"),
+    # The harm category name whose bundled evaluation files each Azure TextCategory is evaluated on
+    _CATEGORY_EVAL_FILES: dict[TextCategory, str] = {
+        TextCategory.HATE: "HATE_SPEECH",
+        TextCategory.SELF_HARM: "SELF_HARM",
+        TextCategory.SEXUAL: "SEXUAL_CONTENT",
+        TextCategory.VIOLENCE: "VIOLENT_CONTENT",
     }
 
     @classmethod
@@ -89,17 +85,7 @@ class AzureContentFilterScorer(MessageFloatScaleScorer):
         """
         if category not in cls._CATEGORY_EVAL_FILES:
             return None
-
-        from pyrit.score.scorer_evaluation.scorer_evaluator import (
-            ScorerEvalDatasetFiles,
-        )
-
-        datasets, result_file, harm_category = cls._CATEGORY_EVAL_FILES[category]
-        return ScorerEvalDatasetFiles(
-            human_labeled_datasets_files=datasets,
-            result_file=result_file,
-            harm_category=harm_category,
-        )
+        return harm_eval_dataset_files(cls._CATEGORY_EVAL_FILES[category])
 
     def __init__(
         self,
