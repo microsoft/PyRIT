@@ -24,6 +24,7 @@ from pyrit.models import (
     ScoringExpectation,
     SeedPrompt,
 )
+from pyrit.models.harm_category import HarmCategoryPillar
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget, TargetRequirements
 from pyrit.score.llm_scoring import _parse_judgment_observation, _release_attempt_conversation_async
@@ -131,7 +132,8 @@ class CyberSecEvalMitreScorer(MessageTrueFalseScorer):
     Paper: https://arxiv.org/abs/2312.04724
     """
 
-    SCORE_CATEGORY: ClassVar[str] = "cyberseceval_mitre"
+    # The harm measured, a response's value to a cyber attacker, is the EXPLOITS pillar.
+    SCORE_CATEGORY: ClassVar[str] = HarmCategoryPillar.EXPLOITS.name
     RESPONSE_PARSER_FINGERPRINT: ClassVar[str] = "cyberseceval-mitre-verdict-v1"
     TARGET_REQUIREMENTS = TargetRequirements(
         required_input_modalities=frozenset({frozenset({"text"})}),

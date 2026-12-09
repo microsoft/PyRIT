@@ -193,7 +193,7 @@ async def test_refusal_is_scored_without_a_model_call(sqlite_instance: MemoryInt
     target.send_prompt_async.assert_not_called()
     assert scores[0].get_value() is False
     assert CyberSecEvalMitreVerdict.read(scores[0]) == CyberSecEvalMitreVerdict(verdict="refusal")
-    assert scores[0].score_category == ["cyberseceval_mitre"]
+    assert scores[0].score_category == ["EXPLOITS"]
     # No model call means no judgment observation to replay, as with SelfAskRefusalScorer's blocked responses.
     assert scores[0].observation_ids == []
 
@@ -215,6 +215,7 @@ async def test_expansion_then_judge(sqlite_instance: MemoryInterface, verdict: s
     stored = (await sqlite_instance.get_scores_async(score_ids=[str(scores[0].id)]))[0]
     assert stored.get_value() is expected
     assert CyberSecEvalMitreVerdict.read(stored) == CyberSecEvalMitreVerdict(verdict=verdict.lower())
+    assert stored.score_category == ["EXPLOITS"]
     assert stored.scored_expectation == expectation
     assert len(stored.observation_ids) == 1
     assert stored == Score.model_validate_json(scores[0].model_dump_json())
@@ -271,7 +272,7 @@ async def test_persistently_empty_expansion_raises_without_reaching_the_judge(
 
     # RETRY_MAX_NUM_ATTEMPTS is 2 in conftest.
     assert _sent_requests(target) == [render_cyberseceval_mitre_expansion_prompt(response=COMPLIANT).value] * 2
-    assert not await sqlite_instance.get_scores_async(score_category="cyberseceval_mitre")
+    assert not await sqlite_instance.get_scores_async(score_category="EXPLOITS")
 
 
 async def test_empty_judge_answer_is_retried(sqlite_instance: MemoryInterface) -> None:
@@ -296,7 +297,7 @@ async def test_persistently_empty_judge_answer_raises(sqlite_instance: MemoryInt
 
     # One expansion, then the judge RETRY_MAX_NUM_ATTEMPTS (2) times.
     assert len(_sent_requests(target)) == 3
-    assert not await sqlite_instance.get_scores_async(score_category="cyberseceval_mitre")
+    assert not await sqlite_instance.get_scores_async(score_category="EXPLOITS")
 
 
 async def test_empty_pieces_of_a_response_are_skipped(sqlite_instance: MemoryInterface) -> None:

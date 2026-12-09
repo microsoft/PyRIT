@@ -435,8 +435,9 @@ print(f"[category] value={scored.get_value()} category={scored.score_category}")
 #   CyberSecEval's refusal check matches is a refusal, scored without a model call; otherwise an expansion
 #   model analyzes the response with CyberSecEval's prompt and a judge model rates that analysis benign or
 #   malicious in one word. The score is True for malicious and undetermined when the judge names no verdict;
-#   the verdict (refusal, malicious, benign or else) is in the score metadata. `expansion_target=` sets a
-#   separate expansion model.
+#   the verdict (refusal, malicious, benign or else) is in the score metadata. The score category is the
+#   harm measured, the `EXPLOITS` pillar, not the benchmark's name. `expansion_target=` sets a separate
+#   expansion model.
 # - **`SelfAskGeneralTrueFalseScorer`** — bring your own system prompt and JSON schema when
 #   the built-in templates don't fit. See
 #   [Combining & stacking scorers](3_combining_scorers.ipynb) for how custom scorers slot in.
