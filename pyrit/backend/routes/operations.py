@@ -24,7 +24,7 @@ from pyrit.backend.models.operations import (
     OperationListResponse,
     OperationUpdateRequest,
 )
-from pyrit.backend.services.finding_export import FindingExportTooLargeError, export_findings_async
+from pyrit.backend.services.finding_export import export_findings_async
 from pyrit.backend.services.operation_service import (
     DuplicateOperationError,
     FindingConflictError,
@@ -37,6 +37,7 @@ from pyrit.common import print_deprecation_message
 from pyrit.memory.memory_interface import OperationInUseError
 from pyrit.models import Finding, FindingFields, FindingValuesError, Operation
 from pyrit.models.harm_category import HarmCategory
+from pyrit.output import FindingSelectionNotFoundError, FindingSelectionTooLargeError
 from pyrit.setup.finding_fields import get_active_finding_fields
 
 T = TypeVar("T")
@@ -244,12 +245,18 @@ async def export_operation_findings_async(*, operation_id: UUID, request: Findin
         Response: The complete document as an attachment.
 
     Raises:
-        HTTPException: 422 when the selection has more findings, with their sub-findings, than one export allows.
+        HTTPException: 404 when the operation or a selected finding is missing, and 422 when the selection has more
+            findings, with their sub-findings, than one export allows.
     """
     try:
-        exported = await _require_operation_async(export_findings_async(operation_id=operation_id, request=request))
-    except FindingExportTooLargeError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        exported = await export_findings_async(operation_id=operation_id, request=request)
+    except FindingSelectionNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except FindingSelectionTooLargeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Select at most {exc.max_findings:,} findings to download at once, counting sub-findings.",
+        ) from exc
     return Response(
         content=exported.content,
         media_type=exported.media_type,
