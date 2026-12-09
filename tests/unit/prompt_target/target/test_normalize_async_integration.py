@@ -90,6 +90,7 @@ def _make_prepended_history_send_context(
 def _create_mock_chat_completion(content: str = "hi") -> MagicMock:
     mock = MagicMock(spec=ChatCompletion)
     mock.choices = [MagicMock()]
+    mock.choices[0].logprobs = None
     mock.choices[0].finish_reason = "stop"
     mock.choices[0].message.content = content
     mock.choices[0].message.audio = None

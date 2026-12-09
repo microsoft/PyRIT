@@ -345,7 +345,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
 
             from pyrit.output._image_utils import blur_image_bytes
 
-            blurred_bytes = blur_image_bytes(image_bytes=original_bytes, radius=self._blur_radius)
+            blurred_bytes = blur_image_bytes(image_bytes=original_bytes, radius=self._blur_radius, raise_on_error=True)
             directory.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(dir=directory) as staging:
                 temp_path = Path(staging) / "preview.png"
