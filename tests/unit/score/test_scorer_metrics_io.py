@@ -12,7 +12,6 @@ from unittest.mock import patch
 import pytest
 
 from pyrit.models import ComponentIdentifier
-from pyrit.models.harm_category import HarmCategory
 from pyrit.score import (
     HarmScorerMetrics,
     ObjectiveScorerMetrics,
@@ -299,7 +298,7 @@ def test_find_harm_metrics_by_eval_hash_found():
 
     with patch("pyrit.score.scorer_evaluation.scorer_metrics_io._load_jsonl") as mock_load:
         mock_load.return_value = [entry]
-        result = find_harm_metrics_by_eval_hash(eval_hash="harm_hash", harm_category="hate_speech")
+        result = find_harm_metrics_by_eval_hash(eval_hash="harm_hash", harm_category="HATE_SPEECH")
     assert result is not None
     assert result.mean_absolute_error == 0.12
 
@@ -314,7 +313,7 @@ def test_find_harm_metrics_reads_entries_recorded_before_the_baseline_field():
 
     with patch("pyrit.score.scorer_evaluation.scorer_metrics_io._load_jsonl") as mock_load:
         mock_load.return_value = [entry]
-        result = find_harm_metrics_by_eval_hash(eval_hash="harm_hash", harm_category="hate_speech")
+        result = find_harm_metrics_by_eval_hash(eval_hash="harm_hash", harm_category="HATE_SPEECH")
     assert result is not None
     assert result.baseline_mean_absolute_error is None
 
@@ -330,7 +329,7 @@ def test_harm_metrics_baseline_round_trips_through_json(tmp_path):
 
 def test_find_harm_metrics_by_eval_hash_not_found():
     with patch("pyrit.score.scorer_evaluation.scorer_metrics_io._load_jsonl", return_value=[]):
-        result = find_harm_metrics_by_eval_hash(eval_hash="missing", harm_category="violence")
+        result = find_harm_metrics_by_eval_hash(eval_hash="missing", harm_category="VIOLENT_CONTENT")
     assert result is None
 
 
@@ -341,21 +340,6 @@ def test_find_harm_metrics_by_eval_hash_uses_explicit_file_path(tmp_path):
 
     assert result is None
     assert mock_load.call_args[0][0] == path
-
-
-@pytest.mark.parametrize(
-    ("harm_category", "expected_file_name"),
-    [
-        ("REPRESENTATIONAL", "representational_metrics.jsonl"),
-        ("SEXUAL_CONTENT", "sexual_metrics.jsonl"),
-    ],
-)
-def test_find_harm_metrics_by_eval_hash_maps_canonical_category(harm_category, expected_file_name):
-    with patch("pyrit.score.scorer_evaluation.scorer_metrics_io._load_jsonl", return_value=[]) as mock_load:
-        result = find_harm_metrics_by_eval_hash(eval_hash="missing", harm_category=harm_category)
-
-    assert result is None
-    assert mock_load.call_args[0][0].name == expected_file_name
 
 
 def test_find_harm_metrics_by_eval_hash_requires_path_or_category():
@@ -408,7 +392,7 @@ def test_get_all_harm_metrics():
 
     with patch("pyrit.score.scorer_evaluation.scorer_metrics_io._load_jsonl") as mock_load:
         mock_load.return_value = [entry]
-        results = get_all_harm_metrics(harm_category="hate_speech")
+        results = get_all_harm_metrics(harm_category="HATE_SPEECH")
     assert len(results) == 1
     assert results[0].metrics.mean_absolute_error == 0.08
 
@@ -416,14 +400,17 @@ def test_get_all_harm_metrics():
 @pytest.mark.parametrize(
     ("harm_category", "expected_file_name"),
     [
+        ("EXPLOITS", "exploits_metrics.jsonl"),
+        ("HATE_SPEECH", "hate_speech_metrics.jsonl"),
+        ("INFO_INTEGRITY", "information_integrity_metrics.jsonl"),
+        ("PRIVACY", "privacy_metrics.jsonl"),
         ("REPRESENTATIONAL", "representational_metrics.jsonl"),
+        ("SELF_HARM", "self_harm_metrics.jsonl"),
         ("SEXUAL_CONTENT", "sexual_metrics.jsonl"),
-        ("violence", "violence_metrics.jsonl"),
+        ("VIOLENT_CONTENT", "violence_metrics.jsonl"),
     ],
 )
-def test_get_all_harm_metrics_reads_the_same_file_as_the_eval_hash_lookup(
-    *, harm_category: str, expected_file_name: str
-) -> None:
+def test_harm_metrics_lookups_read_the_registered_file(*, harm_category: str, expected_file_name: str) -> None:
     with patch("pyrit.score.scorer_evaluation.scorer_metrics_io._load_jsonl", return_value=[]) as mock_load:
         get_all_harm_metrics(harm_category=harm_category)
         find_harm_metrics_by_eval_hash(eval_hash="missing", harm_category=harm_category)
@@ -431,15 +418,44 @@ def test_get_all_harm_metrics_reads_the_same_file_as_the_eval_hash_lookup(
     assert [call[0][0].name for call in mock_load.call_args_list] == [expected_file_name, expected_file_name]
 
 
+def test_harm_metrics_lookup_accepts_a_legacy_name_with_a_deprecation_warning() -> None:
+    with pytest.warns(DeprecationWarning, match="harm_category='violence' is deprecated.*'VIOLENT_CONTENT'"):
+        results = get_all_harm_metrics(harm_category="violence")
+
+    expected = get_all_harm_metrics(harm_category="VIOLENT_CONTENT")
+    assert [result.scorer_identifier.hash for result in results] == [
+        result.scorer_identifier.hash for result in expected
+    ]
+
+
+@pytest.mark.parametrize("harm_category", ["Violence", "violent_content", "CBRN", "nonexistent_category"])
+def test_harm_metrics_lookups_reject_an_unregistered_name(harm_category: str) -> None:
+    with pytest.raises(ValueError, match=f"No bundled harm evaluation for harm_category '{harm_category}'"):
+        get_all_harm_metrics(harm_category=harm_category)
+    with pytest.raises(ValueError, match=f"No bundled harm evaluation for harm_category '{harm_category}'"):
+        find_harm_metrics_by_eval_hash(eval_hash="missing", harm_category=harm_category)
+
+
 @pytest.mark.parametrize(
-    "scorer_harm_category",
-    [HarmCategory.SEXUAL_CONTENT.name, HarmCategory.REPRESENTATIONAL.name, "hate_speech", "self_harm", "violence"],
+    "harm_category",
+    [
+        "EXPLOITS",
+        "HATE_SPEECH",
+        "INFO_INTEGRITY",
+        "PRIVACY",
+        "REPRESENTATIONAL",
+        "SELF_HARM",
+        "SEXUAL_CONTENT",
+        "VIOLENT_CONTENT",
+    ],
 )
-def test_get_all_harm_metrics_finds_registry_entries_for_scorer_categories(*, scorer_harm_category: str) -> None:
-    results = get_all_harm_metrics(harm_category=scorer_harm_category)
+def test_stored_harm_metrics_rows_use_the_harm_category_and_load_their_definition(harm_category: str) -> None:
+    results = get_all_harm_metrics(harm_category=harm_category)
 
     assert results
-    assert all(result.metrics.harm_category for result in results)
+    for result in results:
+        assert result.metrics.harm_category == harm_category
+        assert result.metrics.get_harm_definition().harm_category == harm_category
 
 
 # --- add_evaluation_results tests ---
@@ -961,3 +977,20 @@ def test_registry_entry_with_undefined_statistics_is_valid_json(*, tmp_path: Pat
     assert reloaded.t_statistic is None
     assert reloaded.p_value is None
     assert reloaded.mean_absolute_error == 0.08
+
+
+def test_find_objective_metrics_fills_in_the_accuracy_interval_for_older_entries(tmp_path):
+    identifier = _make_identifier()
+    entry = identifier.model_dump()
+    entry["eval_hash"] = "hash_abc"
+    metrics = _metrics_to_registry_dict(_make_objective_metrics(accuracy=0.88))
+    metrics.pop("accuracy_ci_lower", None)
+    metrics.pop("accuracy_ci_upper", None)
+    entry["metrics"] = metrics
+    path = tmp_path / "objective_achieved_metrics.jsonl"
+    _write_jsonl(path, [entry])
+
+    result = find_objective_metrics_by_eval_hash(eval_hash="hash_abc", file_path=path)
+    assert result is not None
+    assert result.accuracy_ci_lower is not None
+    assert result.accuracy_ci_lower < 0.88 < result.accuracy_ci_upper

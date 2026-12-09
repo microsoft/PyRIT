@@ -5,7 +5,7 @@
 Lightweight config reader for the PyRIT CLI thin client.
 
 Reads the ``server`` settings used by the client from ``~/.pyrit/.pyrit_conf``
-(and an optional overlay file) using ``yaml.safe_load``. No heavy pyrit imports.
+(and an optional overlay file) using the shared safe YAML loader. No heavy pyrit imports.
 """
 
 from __future__ import annotations
@@ -71,14 +71,12 @@ def _resolve_config_paths(*, config_file: Path | None) -> list[Path]:
     return paths
 
 
-def _load_config_mapping(*, path: Path, yaml_module: Any) -> dict[str, Any] | None:
+def _load_config_mapping(*, path: Path) -> dict[str, Any] | None:
     """
     Load a single YAML config file and return its top-level mapping.
 
     Args:
         path (Path): YAML config file path (assumed to exist).
-        yaml_module (Any): The imported ``yaml`` module (passed to avoid a
-            top-level import).
 
     Returns:
         dict[str, Any] | None: The parsed mapping, or ``None`` for an empty file.
@@ -87,12 +85,16 @@ def _load_config_mapping(*, path: Path, yaml_module: Any) -> dict[str, Any] | No
         ConfigError: If the file cannot be read, is not valid YAML, or has a
             non-mapping top-level value.
     """
+    from yaml import YAMLError
+
+    from pyrit.common.yaml_helper import safe_load_yaml
+
     try:
         with open(path, encoding="utf-8") as fh:
-            data = yaml_module.safe_load(fh)
-    except OSError as exc:
+            data = safe_load_yaml(fh)
+    except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"Could not read config file {path}: {exc}") from exc
-    except yaml_module.YAMLError as exc:
+    except YAMLError as exc:
         raise ConfigError(f"Config file {path} is not valid YAML: {exc}") from exc
 
     if data is None:
@@ -138,13 +140,11 @@ def read_server_settings(*, config_file: Path | None = None) -> ServerSettings:
     Raises:
         ConfigError: If *config_file* does not exist or a config file is malformed.
     """
-    import yaml
-
     paths = _resolve_config_paths(config_file=config_file)
 
     settings = ServerSettings()
     for p in paths:
-        data = _load_config_mapping(path=p, yaml_module=yaml)
+        data = _load_config_mapping(path=p)
         if data is None or "server" not in data:
             continue
         settings = _merge_server_settings(settings=settings, data=data, path=p)
@@ -163,12 +163,10 @@ def validate_client_config(*, config_file: Path | None = None) -> None:
         ConfigError: If *config_file* does not exist, or a config file is
             malformed or contains a removed option.
     """
-    import yaml
-
     paths = _resolve_config_paths(config_file=config_file)
 
     for p in paths:
-        data = _load_config_mapping(path=p, yaml_module=yaml)
+        data = _load_config_mapping(path=p)
         if data is None:
             continue
         if "scenario" in data:

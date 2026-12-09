@@ -634,6 +634,7 @@ class TestGetDefaultConfiguration:
         assert result.capabilities == expected.model_copy(
             update={
                 "supports_temperature": False,
+                "supports_logprobs": False,
                 "input_modalities": frozenset(
                     combo
                     for combo in expected.input_modalities
