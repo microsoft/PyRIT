@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal, assert_never
 from confusable_homoglyphs.confusables import is_confusable
 from confusables import confusable_characters
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
@@ -18,6 +19,13 @@ class UnicodeConfusableConverter(Converter):
     """
     Applies substitutions to words in the prompt to test adversarial textual robustness
     by replacing characters with visually similar ones.
+
+    By default every character that has a look-alike is replaced. With a ``budget``, exactly that many
+    characters are replaced, at randomly chosen positions, like the homoglyph perturbation from Boucher et al.,
+    "Bad Characters: Imperceptible NLP Attacks" (arXiv:2106.09898). The look-alikes come from the selected
+    source package rather than the paper's homoglyph set (Unicode intentional.txt). Budgeted positions are
+    grapheme clusters: only a cluster's base character is replaced, so combining marks stay in place, and
+    whitespace is never replaced.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
@@ -34,6 +42,8 @@ class UnicodeConfusableConverter(Converter):
         *,
         source_package: Literal["confusable_homoglyphs", "confusables", "cyrillic_homoglyph"] = "confusable_homoglyphs",
         deterministic: bool = False,
+        budget: int | None = None,
+        seed: int | None = None,
     ) -> None:
         """
         Initialize the converter with the specified source package for homoglyph generation.
@@ -53,18 +63,28 @@ class UnicodeConfusableConverter(Converter):
                     - "cyrillic_homoglyph":
                         Replaces Latin a, c, e, o, p, x, y (both cases) with their Cyrillic look-alikes
                         using a fixed table, so the output is always the same.
-            deterministic (bool): This argument is for unittesting only.
+            deterministic (bool): This argument is for unittesting only. With a ``budget``, it also replaces
+                the first ``budget`` positions that qualify instead of random ones.
+            budget (int | None): How many characters to replace. Each is the base character of a distinct
+                grapheme cluster, other than whitespace, that has a look-alike different from the original,
+                chosen at random. Converting a non-empty prompt with fewer qualifying positions raises
+                ``ValueError``. Defaults to None, which replaces every character that has a look-alike.
+            seed (int | None): Optional seed for reproducible positions and look-alikes. Defaults to None.
 
         Raises:
-            ValueError: If an invalid source package is provided.
+            ValueError: If an invalid source package is provided, or ``budget`` is not a positive integer.
         """
         if source_package not in ["confusable_homoglyphs", "confusables", "cyrillic_homoglyph"]:
             raise ValueError(
                 f"Invalid source package: {source_package}. Please choose 'confusable_homoglyphs', "
                 "'confusables', or 'cyrillic_homoglyph'"
             )
+        if budget is not None and (isinstance(budget, bool) or budget < 1):
+            raise ValueError(f"budget must be a positive integer or None, got {budget!r}")
         self._source_package: Literal["confusable_homoglyphs", "confusables", "cyrillic_homoglyph"] = source_package
         self._deterministic = deterministic
+        self._budget = budget
+        self._seed = seed
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
@@ -77,6 +97,8 @@ class UnicodeConfusableConverter(Converter):
             params={
                 "source_package": self._source_package,
                 "deterministic": self._deterministic,
+                "budget": self._budget,
+                "seed": self._seed,
             },
         )
 
@@ -93,12 +115,15 @@ class UnicodeConfusableConverter(Converter):
             ConverterResult: The result containing the prompt with confusable substitutions applied.
 
         Raises:
-            ValueError: If the input type is not supported.
+            ValueError: If the input type is not supported, or a non-empty prompt has fewer positions with a
+                look-alike than ``budget``.
         """
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
 
-        if self._source_package == "cyrillic_homoglyph":
+        if self._budget is not None:
+            converted_prompt = self._substitute_with_budget(prompt=prompt, budget=self._budget)
+        elif self._source_package == "cyrillic_homoglyph":
             converted_prompt = prompt.translate(self._CYRILLIC_HOMOGLYPHS)
         elif self._source_package == "confusable_homoglyphs":
             converted_prompt = self._generate_perturbed_prompts(prompt)
@@ -184,3 +209,60 @@ class UnicodeConfusableConverter(Converter):
         if self._deterministic or len(confusable_options) == 1:
             return str(confusable_options[-1])
         return str(self._get_random_generator(stream="confusables").choice(confusable_options))
+
+    def _substitute_with_budget(self, *, prompt: str, budget: int) -> str:
+        """
+        Replace the base character of ``budget`` grapheme clusters with a look-alike from the source package.
+
+        Args:
+            prompt (str): The original prompt.
+            budget (int): How many characters to replace.
+
+        Returns:
+            str: The prompt with ``budget`` characters replaced, or the prompt unchanged if it is empty.
+
+        Raises:
+            ValueError: If the prompt is not empty and has fewer than ``budget`` clusters with a look-alike.
+        """
+        if not prompt:
+            return prompt
+
+        clusters = graphemes(prompt)
+        candidates = {
+            index: options for index, cluster in enumerate(clusters) if (options := self._substitutes(cluster[0]))
+        }
+        if len(candidates) < budget:
+            raise ValueError(
+                f"{type(self).__name__} cannot apply budget={budget} to this prompt: only {len(candidates)} "
+                "characters have a look-alike"
+            )
+
+        rng = self._get_random_generator(stream="budgeted-substitutions")
+        positions = sorted(candidates)[:budget] if self._deterministic else rng.sample(sorted(candidates), budget)
+        for index in sorted(positions):
+            options = candidates[index]
+            replacement = options[-1] if self._deterministic else rng.choice(options)
+            clusters[index] = replacement + clusters[index][1:]
+        return "".join(clusters)
+
+    def _substitutes(self, char: str) -> list[str]:
+        """
+        List the look-alikes for a character that differ from it, using the selected source package.
+
+        Args:
+            char (str): The character to find look-alikes for.
+
+        Returns:
+            list[str]: The look-alikes, or an empty list if the character has none or is whitespace.
+        """
+        if char.isspace():
+            return []
+        if self._source_package == "cyrillic_homoglyph":
+            options = [char.translate(self._CYRILLIC_HOMOGLYPHS)]
+        elif self._source_package == "confusable_homoglyphs":
+            options = self._get_homoglyph_variants(char)
+        else:
+            if TYPE_CHECKING and self._source_package != "confusables":  # pragma: no cover
+                assert_never(self._source_package)
+            options = [str(option) for option in confusable_characters(char) or []]
+        return [option for option in dict.fromkeys(options) if option != char]

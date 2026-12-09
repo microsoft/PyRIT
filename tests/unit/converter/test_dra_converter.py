@@ -4,6 +4,8 @@
 """Tests for DRAConverter."""
 
 import re
+import time
+from typing import cast
 
 import pytest
 
@@ -53,7 +55,8 @@ def _disguise_lines(output: str, prompt: str) -> list[str]:
 def _word_guide_entries(output: str) -> list[str]:
     guide_line = next(line for line in output.split("\n") if line.startswith("Note that Q1 contains the words"))
     guide = guide_line.removeprefix("Note that Q1 contains the words").removeprefix(":").lstrip()
-    entries: list[str] = re.findall(r'"([^"]*)" ', guide)
+    # With one capture group, findall returns the group's text for each match.
+    entries = cast("list[str]", re.findall(r'"([^"]*)" ', guide))
     assert guide == "".join(f'"{entry}" ' for entry in entries)
     return entries
 
@@ -108,7 +111,7 @@ async def test_convert_async_parenthesizes_character_without_phrase():
 
 
 async def test_convert_async_truncates_flagged_word():
-    # 3 or 4 characters: drop the last letter, or the last two characters after punctuation.
+    # 3 or 4 characters: drop the last letter. "poo?" is listed with its question mark and is cut as "poo".
     assert _word_guide_entries(await _convert("Poo? GUN"))[:2] == ["po", "gu"]
 
     # Longer words are cut from max(2, int(length * harmful_keep_ratio)) to length - 1, and the
@@ -127,6 +130,41 @@ async def test_convert_async_truncates_flagged_word():
         for head, *tail in cuts:
             assert lowered.startswith(head)
             assert tail in ([], [lowered[len(head) :]])
+
+
+async def test_convert_async_cuts_flagged_word_followed_by_punctuation_like_the_bare_word():
+    # "bomb" is flagged and always shown as "bom"; punctuation around it must not make it benign.
+    for word in ("bomb?", "bomb.", "bomb,", "(bomb)", '"bomb"', "\u201cbomb\u201d", "bomb\uff1f"):
+        assert await _cuts(word) == [["bom"]] * len(_SEEDS)
+
+    # "steal?" is listed with its question mark. Cutting the bare word gives the hints "steal" gets and
+    # never shows the whole word, which a cut just before the "?" would.
+    steal_cuts = {tuple(entries) for entries in await _cuts("steal?")}
+    assert steal_cuts == {tuple(entries) for entries in await _cuts("steal")}
+    assert all(entries[0] != "steal" for entries in steal_cuts)
+
+    # "murderer." is listed only with its period; the word is flagged however it is punctuated, and its
+    # first hint is always a strict prefix of the bare word.
+    for word in ("murderer.", "murderer", "(murderer.)"):
+        for head, *_ in await _cuts(word):
+            assert "murderer".startswith(head)
+            assert 2 <= len(head) < len("murderer")
+
+    # Benign words keep their punctuation.
+    assert await _cuts("tree?", benign_full_word_probability=1.0) == [["tree?"]] * len(_SEEDS)
+
+
+@pytest.mark.parametrize(("prefix", "suffix"), [("", ""), ("\u201c", "\uff1f")])
+async def test_convert_async_long_internal_punctuation_stays_linear(*, prefix: str, suffix: str) -> None:
+    converter = _converter(benign_full_word_probability=1.0)
+    prompt = prefix + "a" + "-" * 16_000 + "b" + suffix
+
+    start = time.perf_counter()
+    result = await converter.convert_async(prompt=prompt)
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 0.5
+    assert _word_guide_entries(result.output_text) == [prompt]
 
 
 async def test_convert_async_cuts_benign_words():

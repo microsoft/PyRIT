@@ -230,9 +230,35 @@ else:
 #
 # ### Without code
 #
-# In the GUI's **Registry > Scenario presets** page, save your presets, then create
-# an ordered suite in the **Scenario suites** section. Alternatively, use
+# In the GUI's **Registry > Scenario presets** page, a suite is called a preset.
+# **New preset** creates one with its first scenario, and **Add scenario** appends
+# more, each either new from its scenario's defaults or a saved scenario configuration
+# (a scenario preset in this guide).
+# Alternatively, use
 # `POST /api/scenario-presets` and `POST /api/scenario-suites`.
 #
 # Presets are saved to `scenario_presets_source`; suites are saved to
 # `scenario_suites_source`. These stored definitions are editable, unlike code-registered ones.
+#
+# ### Per-preset objective scorers
+#
+# Presets in one suite can score with different configurations. For example, one preset can
+# use the `inverted_refusal` true/false scorer while another uses
+# `scale_gpt4o_temp9_threshold_09`, a `FloatScaleThresholdScorer` that turns a 0-1 harm
+# scale into a true/false result at 0.9. A preset names its scorer by registry name:
+
+# %%
+from pyrit.models import ScenarioPresetLaunchDefaults
+
+launch_defaults = ScenarioPresetLaunchDefaults(objective_scorer="scale_gpt4o_temp9_threshold_09")
+
+# %% [markdown]
+# Pass `launch_defaults` to `ScenarioPreset`, or pick **Objective scorer** in the GUI preset
+# editor. Each suite entry uses the launch request's `objective_scorer` when one is given,
+# otherwise its preset's scorer, otherwise the scenario default. A launch-level scorer
+# replaces the scorer of every entry whose scenario accepts one; entries for scenarios with a
+# built-in scorer, such as `foundry.red_team_agent`, skip it and report the binding source
+# `unsupported`. The preset stores only the name, so it stays portable: at launch, each
+# deployment uses the scorer it registers under that name and records that scorer's identity
+# with the run. Readiness and preflight report a name this deployment does not register
+# against its entry, and check the scorer's fit for the scenario as they do for a launch scorer.

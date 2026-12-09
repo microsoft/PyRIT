@@ -1168,6 +1168,35 @@ async def test_get_conversation_stats_preview_caps_raw_value_at_fetch_limit(sqli
     assert result[conv_id].last_message_data_type == "text"
 
 
+async def test_get_latest_message_reads_every_piece_of_the_latest_turn_from_the_role(sqlite_instance):
+    from datetime import UTC, datetime, timedelta
+
+    conv_id = str(uuid.uuid4())
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    for offset, (role, value, sequence) in enumerate(
+        [
+            ("assistant", "old", 1),
+            ("assistant", "first", 3),
+            ("assistant", "second", 3),
+            ("simulated_assistant", "injected", 5),
+        ]
+    ):
+        piece = MessagePiece(
+            role=role,
+            original_value=value,
+            conversation_id=conv_id,
+            sequence=sequence,
+            timestamp=base + timedelta(seconds=offset),
+        )
+        sqlite_instance._insert_entry(PromptMemoryEntry(entry=piece))
+
+    latest = await sqlite_instance.get_latest_message_async(conversation_id=conv_id, role="assistant")
+
+    assert latest is not None
+    assert [piece.original_value for piece in latest.message_pieces] == ["first", "second"]
+    assert await sqlite_instance.get_latest_message_async(conversation_id=conv_id, role="user") is None
+
+
 async def test_get_conversation_stats_batches_multiple_conversations(sqlite_instance):
     """Test that a single call returns stats for multiple conversations."""
     import uuid
@@ -1598,6 +1627,81 @@ async def test_get_message_pieces_filters_on_integer_prompt_metadata_async(sqlit
 
     assert len(retrieved) == 1
     assert retrieved[0].original_value == "sent"
+
+
+async def test_prompt_metadata_bool_filter_matches_the_written_flag(sqlite_instance: SQLiteMemory):
+    """Filtering on the truncated flag MessagePiece.mark_as_truncated writes returns only flagged pieces."""
+    truncated = MessagePiece(
+        conversation_id=str(uuid.uuid4()),
+        role="assistant",
+        original_value="cut off",
+    )
+    truncated.mark_as_truncated()
+    plain = MessagePiece(
+        conversation_id=str(uuid.uuid4()),
+        role="assistant",
+        original_value="complete",
+    )
+    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[truncated, plain])
+
+    retrieved = await sqlite_instance.get_message_pieces_async(prompt_metadata={"truncated": True})
+
+    assert [piece.original_value for piece in retrieved] == ["cut off"]
+    assert await sqlite_instance.get_message_pieces_async(prompt_metadata={"truncated": False}) == []
+
+
+_METADATA_KIND_VALUES = {
+    "json-true": True,
+    "json-false": False,
+    "json-int-1": 1,
+    "json-int-0": 0,
+    "json-real-1": 1.0,
+    "json-str-1": "1",
+}
+
+_METADATA_KIND_CASES = [
+    (True, ["json-true"]),
+    (False, ["json-false"]),
+    (1, ["json-int-1"]),
+    (0, ["json-int-0"]),
+    ("1", ["json-str-1"]),
+]
+
+
+@pytest.mark.parametrize("filter_value, expected", _METADATA_KIND_CASES)
+async def test_prompt_metadata_filter_matches_only_its_own_json_kind_async(
+    *, sqlite_instance: SQLiteMemory, filter_value: str | int, expected: list[str]
+) -> None:
+    # json_each() reports JSON true as 1 and false as 0, so the value alone can't tell a bool from a number.
+    await sqlite_instance.add_message_pieces_to_memory_async(
+        message_pieces=[
+            MessagePiece(
+                conversation_id=str(uuid.uuid4()), role="user", original_value=name, prompt_metadata={"flag": value}
+            )
+            for name, value in _METADATA_KIND_VALUES.items()
+        ]
+    )
+
+    retrieved = await sqlite_instance.get_message_pieces_async(prompt_metadata={"flag": filter_value})
+
+    assert [piece.original_value for piece in retrieved] == expected
+
+
+@pytest.mark.parametrize("filter_value, expected", _METADATA_KIND_CASES)
+async def test_seed_metadata_filter_matches_only_its_own_json_kind_async(
+    *, sqlite_instance: SQLiteMemory, filter_value: str | int, expected: list[str]
+) -> None:
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            SeedPrompt(value=name, data_type="text", metadata={"flag": value})
+            for name, value in _METADATA_KIND_VALUES.items()
+        ],
+        added_by="test",
+    )
+
+    retrieved = await sqlite_instance.get_seeds_async(metadata={"flag": filter_value})
+
+    assert [seed.value for seed in retrieved] == expected
 
 
 @pytest.mark.parametrize(

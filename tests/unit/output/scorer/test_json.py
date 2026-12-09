@@ -5,6 +5,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 from pyrit.models import ComponentIdentifier
+from pyrit.models._json_report_types import ScorerInfo
 from pyrit.output.scorer.json import JsonScorerMemoryPrinter, format_scorer_type, scorer_metrics_to_dict
 from pyrit.score import ObjectiveScorerMetrics
 
@@ -38,7 +39,7 @@ def _objective_metrics(**overrides) -> ObjectiveScorerMetrics:
     return ObjectiveScorerMetrics(**defaults)
 
 
-def _build(identifier: ComponentIdentifier, *, metrics=None) -> dict:
+def _build(identifier: ComponentIdentifier, *, metrics=None) -> ScorerInfo:
     printer = JsonScorerMemoryPrinter()
     with (
         patch("pyrit.models.ScorerEvaluationIdentifier") as mock_eval_id_cls,
@@ -166,8 +167,10 @@ def test_build_harm_category_fetches_harm_metrics():
     ):
         mock_eval_id_cls.return_value = MagicMock(eval_hash="hash")
         mock_find.return_value = None
-        payload = printer.build(scorer_identifier=_scorer_identifier(class_name="HarmScorer"), harm_category="hate")
+        payload = printer.build(
+            scorer_identifier=_scorer_identifier(class_name="HarmScorer"), harm_category="HATE_SPEECH"
+        )
 
-    mock_find.assert_called_once_with(eval_hash="hash", harm_category="hate")
+    mock_find.assert_called_once_with(eval_hash="hash", harm_category="HATE_SPEECH")
     assert payload["class_name"] == "HarmScorer"
     assert payload["metrics"] is None

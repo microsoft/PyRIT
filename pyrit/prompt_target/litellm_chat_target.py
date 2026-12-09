@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Any, ClassVar, NoReturn, cast
 
 from pyrit.auth import ensure_async_token_provider
+from pyrit.common import print_deprecation_message
 from pyrit.common.constructor_capture import capture_constructor_parameters
 from pyrit.exceptions import (
     EmptyResponseException,
@@ -57,6 +58,7 @@ from pyrit.prompt_target.common.target_trace_config import (
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
 from pyrit.prompt_target.common.tool_provider import Tool, ToolProvider
 from pyrit.prompt_target.common.utils import (
+    advertises_function_tools,
     build_empty_truncated_response,
     limit_requests_per_minute,
     validate_frequency_penalty,
@@ -212,7 +214,8 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
         frequency_penalty: Penalize frequently generated tokens; a finite value in [-2, 2], or None.
         presence_penalty: Penalize tokens already present in the conversation; a finite value in [-2, 2], or None.
         seed: Best-effort deterministic sampling seed.
-        n: Number of completions to generate.
+        n: Deprecated, and removed in 1.5.0. Number of completions to generate; only the first is returned.
+            Send once per sample, each in its own conversation, instead.
         stop: Stop sequence(s).
         audio_response_config: Optional audio-output configuration (voice + format). When set,
             audio modality is enabled on the request (``modalities``/``audio``) for models that
@@ -273,6 +276,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
     # Fallback only. The real per-instance configuration is normally derived from LiteLLM's
     # model metadata at construction time (see ``_derive_capabilities_from_litellm``).
     _SUPPORTS_TOOL_CALL_HISTORY = True
+    _SUPPORTS_CHAT_CAPABILITY_PROBES = True
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,
@@ -329,6 +333,12 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
         if not resolved_model:
             raise ValueError("model_name is required. Pass it directly or set the LITELLM_MODEL environment variable.")
 
+        if n is not None:
+            print_deprecation_message(
+                old_item=f"The n argument of {type(self).__name__}",
+                new_item="one send per sample, each in its own conversation,",
+                removed_in="1.5.0",
+            )
         validate_temperature(temperature)
         validate_top_p(top_p)
         validate_presence_penalty(presence_penalty)
@@ -398,6 +408,14 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
                 derived = self._derive_capabilities_from_litellm(resolved_model)
                 if derived is not None:
                     self._configuration = TargetConfiguration(capabilities=derived)
+        # Set even over a custom configuration, since recreate_instance gives a copy its source's configuration.
+        function_tools = advertises_function_tools(
+            self._extra_body_parameters, has_configured_tools=bool(self._direct_tools or self._tool_providers)
+        )
+        if function_tools != self.capabilities.supports_function_tools:
+            self.apply_capabilities(
+                capabilities=self.capabilities.model_copy(update={"supports_function_tools": function_tools})
+            )
 
     @staticmethod
     def _import_litellm() -> Any:

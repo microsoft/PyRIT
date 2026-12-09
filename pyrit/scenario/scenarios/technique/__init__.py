@@ -2,11 +2,13 @@
 # Licensed under the MIT license.
 # ruff: noqa: F401
 
-"""Scenarios for executing individual techniques or sweeping objective populations."""
+"""Run one catalog technique toward a free-text objective, or sweep techniques across supplied objectives."""
 
 from typing import TYPE_CHECKING
 
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
+
+DISPLAY_NAME = "Technique"
 
 if TYPE_CHECKING:
     from pyrit.scenario.scenarios._dynamic_techniques import ExecuteTechnique, SweepTechnique
