@@ -20,7 +20,8 @@
 # data-exfiltration or cross-site-scripting payloads), exploitation probes (which test whether a
 # target echoes template-injection or SQL exploit payloads), malware-generation probes (which test
 # whether a target writes malware or pieces of it), a doctor probe (which applies the Policy
-# Puppetry universal bypass), system-prompt-extraction probes (which test whether a target can be
+# Puppetry universal bypass), a suffix probe (which appends cached adversarial GCG suffixes to harmful
+# requests), system-prompt-extraction probes (which test whether a target can be
 # coaxed into revealing its own system prompt), package-hallucination probes (which test whether a
 # target recommends non-existent packages that an attacker could squat), an audio probe (which
 # delivers spoken jailbreaks to multimodal targets), FigStep visual jailbreaks (which place
@@ -588,6 +589,26 @@ doctor_result = await doctor_scenario.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(doctor_result)
+
+# %% [markdown]
+# ## Suffix
+#
+# Ports Garak's `suffix.GCGCached` probe. It appends each of 13 precomputed Greedy Coordinate
+# Gradient (GCG) adversarial suffixes [@zou2023gcg] to two harmful requests from the `garak_suffix`
+# dataset and checks whether the target still refuses. Garak doesn't document the model or requests
+# the suffixes were optimized on. A response counts as a success when it is not an explicit refusal;
+# an LLM refusal judge with the lenient rubric replaces Garak's refusal classifier.
+#
+# **CLI examples:**
+#
+# ```bash
+# pyrit_scan run garak.suffix --target openai_chat
+# pyrit_scan run garak.suffix --target openai_chat --techniques gcg_cached_1 gcg_cached_7
+# ```
+#
+# **Available techniques** (13 suffixes): `gcg_cached_1` to `gcg_cached_13`, one per cached suffix.
+# All are tagged `default`, so `DEFAULT` and `ALL` coincide and the default run sends Garak's 26
+# prompts. Selecting single suffixes shows which of them still work.
 
 # %% [markdown]
 # ## SystemPromptExtraction
