@@ -45,3 +45,4 @@ def test_notebook_kernel_reports_awaited_exception_group_errors(source: str, ena
 
     assert error.value.ename == ename
     assert evalue in error.value.evalue
+    assert "ValueError: objective failed" in str(error.value)
