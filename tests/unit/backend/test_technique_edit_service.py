@@ -71,6 +71,7 @@ from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ConverterRegistry, Registry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import TechniqueRequirements
 from pyrit.scenario.core import AttackTechniqueFactory, DatasetAttackConfiguration
+from pyrit.scenario.core.attack_technique_factory import AdversarialPromptField
 from pyrit.scenario.scenarios.technique import Execute
 from pyrit.score import SubStringScorer
 from unit.mocks import MockPromptTarget
@@ -528,7 +529,11 @@ def test_invalid_inherited_template_edits_are_rejected(edit_catalog: AttackTechn
     ],
 )
 def test_invalid_python_created_template_edits_are_rejected(
-    edit_catalog: AttackTechniqueRegistry, field: str, is_jinja_template: bool, text: str, error: str
+    edit_catalog: AttackTechniqueRegistry,
+    field: AdversarialPromptField,
+    is_jinja_template: bool,
+    text: str,
+    error: str,
 ) -> None:
     prompt = SeedPrompt(value="Use {{ objective }}", parameters=["objective"], is_jinja_template=is_jinja_template)
     source = AttackTechniqueFactory(
@@ -714,7 +719,7 @@ def test_empty_source_prompt_edit_keeps_inherited_metadata(edit_catalog: AttackT
     ],
 )
 def test_user_template_edits_replay_without_freezing_other_defaults(
-    edit_catalog: AttackTechniqueRegistry, field: str, text: str
+    edit_catalog: AttackTechniqueRegistry, field: AdversarialPromptField, text: str
 ) -> None:
     source = AttackTechniqueFactory(name="red_teaming", attack_class=RedTeamingAttack)
     edit_catalog.register_from_factories([source])
