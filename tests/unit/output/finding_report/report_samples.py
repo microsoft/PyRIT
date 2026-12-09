@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -16,6 +17,15 @@ from pyrit.models import (
     Score,
 )
 from pyrit.output import FindingSelection
+from pyrit.output.finding_report.report import (
+    FindingReport,
+    FindingReportColumn,
+    FindingReportEntry,
+    FindingReportEvidence,
+    FindingReportField,
+    FindingReportPath,
+    FindingReportStep,
+)
 
 RICH_OPERATION_ID = UUID(int=1)
 RICH_LINK_ORIGIN = "https://pyrit.example.test"
@@ -137,3 +147,73 @@ def rich_selection() -> FindingSelection:
         evidence=evidence,
         part_of={UUID(int=199): "Unselected parent"},
     )
+
+
+# Authored text that tries to form markup, links, code, or layout in some format, or that a format can't store.
+HOSTILE_TEXTS = (
+    "<script>alert(1)</script>",
+    "<img src=x onerror=alert(1)>",
+    '" onmouseover="alert(1)',
+    "&amp; &lt;b&gt; entities",
+    "[link](https://evil.example)",
+    "![image](https://evil.example/i.png)",
+    "<https://evil.example/autolink>",
+    "```",
+    "fenced",
+    "```",
+    "",
+    "    indented code",
+    "",
+    "# Forged heading",
+    "- Forged item",
+    "1. Forged step",
+    "===",
+    "| table | cell |",
+    "*em* __strong__ ~~struck~~ $math$",
+    "javascript:alert(1)",
+    "control\x00\x07\x1b\x7f\x9f characters",
+    "line\r\nbreak separator",
+    "Ünïcødé 😀 中文",
+)
+HOSTILE = "\n".join(HOSTILE_TEXTS)
+HOSTILE_LINK = "https://pyrit.example.test/attack/chat/a/conversations/b"
+HOSTILE_OPERATION_NAME = '<b>Ops</b>\n# Forged [x](https://evil.example) & "q" `c`\x00'
+
+
+def hostile_report() -> FindingReport:
+    """A report with the hostile text in every place a format writes authored text, and one safe link."""
+    field = FindingReportField(label=HOSTILE, value=HOSTILE)
+    step = FindingReportEntry(
+        title=HOSTILE,
+        severity=FindingReportField(label=HOSTILE, value=HOSTILE),
+        fields=(),
+        evidence=(),
+        number="1.1",
+        demonstrated=False,
+    )
+    evidence = (
+        FindingReportEvidence(
+            title=HOSTILE, summary=(field, field), details=(field,), link_url=HOSTILE_LINK, available=True
+        ),
+        FindingReportEvidence(title=HOSTILE, summary=(), details=(field,), link_url=None, available=False),
+    )
+    finding = FindingReportEntry(
+        title=HOSTILE,
+        severity=FindingReportField(label=HOSTILE, value=HOSTILE, key="severity"),
+        fields=(replace(field, column=FindingReportColumn.ASSESSMENT), field),
+        evidence=evidence,
+        number="1",
+        paths=(
+            FindingReportPath(
+                name=HOSTILE,
+                steps=(FindingReportStep(number="1.1", title=HOSTILE, demonstrated=False),),
+                complete=False,
+                description=HOSTILE,
+            ),
+        ),
+        children=(step,),
+        part_of=HOSTILE,
+        retired=(field,),
+    )
+    # Operation names hold at most 128 UTF-16 code units, and Word's document title at most 255 characters.
+    return FindingReport(operation_name=HOSTILE_OPERATION_NAME, findings=(finding,), evidence_note=HOSTILE)
