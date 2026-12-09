@@ -496,6 +496,8 @@ def test_code_execution_is_independent_of_component_layers() -> None:
         import pyrit.models.code_execution as execution_models
         from pyrit._code_execution import DockerRuntimeProfile, DockerExecutionClient, ExecutionClient
         from pyrit._code_execution import RuntimeProfile, ExecutionCapabilities, ExecutionInputError
+        from pyrit._code_execution import Clock, CollectorEndpoint, Delivery, EnvironmentIdentity, ExecuteCallEvidence
+        from pyrit._code_execution import FeatureCompleteness, FeatureResult, HttpRequest, TypedText, UnknownItem
         from pyrit.models.code_execution import (
             _ProgramExecutionEvent, _ProgramInvocation, _RuntimeProfileName, _ExecutionRun,
         )
