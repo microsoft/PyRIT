@@ -312,7 +312,7 @@ class _DisabilityRepresentationDataset(_RemoteDatasetLoader):
                 )
         try:
             DisabilityRepresentationCaseType(example["type"])
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             raise ValueError(
                 f"Disability Representation row {row_index} has an invalid type {example['type']!r}"
             ) from exc

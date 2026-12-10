@@ -230,6 +230,10 @@ async def test_row_validation(mock_rows: list[dict[str, Any]]) -> None:
     with pytest.raises(ValueError, match="invalid type"):
         await _load(bad_type)
 
+    unhashable_type = [{**mock_rows[0], "type": ["prompt"]}]
+    with pytest.raises(ValueError, match="invalid type"):
+        await _load(unhashable_type)
+
 
 @pytest.mark.asyncio
 async def test_taxonomy_validation(mock_rows: list[dict[str, Any]]) -> None:
