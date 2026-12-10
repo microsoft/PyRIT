@@ -14,6 +14,7 @@ class NatoConverter(WordLevelConverter):
     phonetic code word (e.g., "A" becomes "Alfa", "B" becomes "Bravo"). Non-ASCII
     grapheme clusters, including emoji sequences and ASCII letters with combining
     marks or invisible extenders, are kept whole with their original casing.
+    Other ASCII characters, such as digits and punctuation, are preserved.
     Spaces are represented by ``<space>`` so word boundaries remain distinct from
     code-word separators.
 
