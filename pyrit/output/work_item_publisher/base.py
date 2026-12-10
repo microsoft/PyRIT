@@ -14,27 +14,27 @@ from uuid import UUID, uuid4
 
 from pyrit.models import (
     FindingFields,
-    FindingPublishDestination,
-    FindingPublishedItem,
-    FindingPublisherInfo,
-    FindingPublishFailure,
-    FindingPublishPreview,
-    FindingPublishProblem,
-    FindingPublishReference,
-    FindingPublishRequester,
-    FindingPublishResult,
     FindingValuesError,
     Identifiable,
     ResolvedFindingEvidence,
+    WorkItemPublishDestination,
+    WorkItemPublishedItem,
+    WorkItemPublisherInfo,
+    WorkItemPublishFailure,
+    WorkItemPublishPreview,
+    WorkItemPublishProblem,
+    WorkItemPublishReference,
+    WorkItemPublishRequester,
+    WorkItemPublishResult,
 )
 from pyrit.output.finding_report.format import TextFindingReportFormat
 from pyrit.output.finding_report.report import FindingSelection
 from pyrit.output.work_item_publisher.errors import (
-    FindingPublishCreateError,
-    FindingPublishDeadlineError,
-    FindingPublisherConfigurationError,
-    FindingPublishPlanChangedError,
-    FindingPublishValidationError,
+    WorkItemPublishCreateError,
+    WorkItemPublishDeadlineError,
+    WorkItemPublisherConfigurationError,
+    WorkItemPublishPlanChangedError,
+    WorkItemPublishValidationError,
 )
 from pyrit.output.work_item_publisher.mapping import (
     FieldKind,
@@ -42,7 +42,7 @@ from pyrit.output.work_item_publisher.mapping import (
     WorkItemFieldMap,
     WorkItemFieldValue,
 )
-from pyrit.output.work_item_publisher.plan import FindingPublishPlan, FindingPublishPlanItem, plan_finding_publish
+from pyrit.output.work_item_publisher.plan import WorkItemPublishPlan, WorkItemPublishPlanItem, plan_work_item_publish
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +91,7 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
 
     @property
     @abstractmethod
-    def info(self) -> FindingPublisherInfo:
+    def info(self) -> WorkItemPublisherInfo:
         """How a surface asks for this publisher's destination."""
 
     @property
@@ -120,11 +120,11 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
             fields (FindingFields): The active finding fields.
 
         Raises:
-            FindingPublisherConfigurationError: Listing every key or field that breaks a rule.
+            WorkItemPublisherConfigurationError: Listing every key or field that breaks a rule.
         """
         errors = [*self._field_map.coverage_errors(fields), *self._destination_field_errors(fields=fields)]
         if errors:
-            raise FindingPublisherConfigurationError(
+            raise WorkItemPublisherConfigurationError(
                 f"{type(self).__name__} can't publish these finding fields. " + " ".join(errors)
             )
 
@@ -135,7 +135,7 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         fields: FindingFields,
         destination: str,
         deadline: float | None = None,
-    ) -> FindingPublishPreview:
+    ) -> WorkItemPublishPreview:
         """
         Show where every selected finding would go, without writing anything.
 
@@ -150,20 +150,20 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
                 for no overall limit.
 
         Returns:
-            FindingPublishPreview: The destination, the planned findings, the skipped findings, the problems and the
+            WorkItemPublishPreview: The destination, the planned findings, the skipped findings, the problems and the
                 plan digest that ``publish_async`` checks.
 
         Raises:
-            FindingPublisherConfigurationError: If the publisher can't represent the fields.
-            FindingPublishDestinationError: If the destination is invalid, missing or not one the publisher takes.
-            FindingPublisherUnavailableError: If the destination's service can't be used.
-            FindingPublishDeadlineError: If too little time is left.
+            WorkItemPublisherConfigurationError: If the publisher can't represent the fields.
+            WorkItemPublishDestinationError: If the destination is invalid, missing or not one the publisher takes.
+            WorkItemPublisherUnavailableError: If the destination's service can't be used.
+            WorkItemPublishDeadlineError: If too little time is left.
         """
         self.check_fields(fields=fields)
-        plan = plan_finding_publish(selection=selection, fields=fields, nest_sub_findings=self.nest_sub_findings)
+        plan = plan_work_item_publish(selection=selection, fields=fields, nest_sub_findings=self.nest_sub_findings)
         problems = self._find_problems(plan=plan, fields=fields)
         opened, _ = await self._open_async(destination=destination, deadline=deadline)
-        return FindingPublishPreview(
+        return WorkItemPublishPreview(
             destination=opened,
             planned=tuple(item.preview for item in plan.items),
             skipped=plan.skipped,
@@ -178,10 +178,10 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         fields: FindingFields,
         destination: str,
         link_for: Callable[[ResolvedFindingEvidence, str], str] | None = None,
-        requested_by: FindingPublishRequester | None = None,
+        requested_by: WorkItemPublishRequester | None = None,
         expected_plan_digest: str | None = None,
         deadline: float | None = None,
-    ) -> FindingPublishResult:
+    ) -> WorkItemPublishResult:
         """
         Create an item for each planned finding, parents first, and report every finding's outcome.
 
@@ -196,7 +196,7 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
                 conversation can be opened, as ``build_finding_report`` takes it: each link must be an absolute
                 ``http`` or ``https`` URL. Defaults to None, for evidence without links. Links don't change the plan
                 digest, so a preview's digest still matches.
-            requested_by (FindingPublishRequester | None): The person the publish is for, passed to each create.
+            requested_by (WorkItemPublishRequester | None): The person the publish is for, passed to each create.
                 Defaults to None.
             expected_plan_digest (str | None): The digest that ``preview_async`` returned. Defaults to None, which
                 skips the comparison.
@@ -204,30 +204,30 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
                 for no overall limit.
 
         Returns:
-            FindingPublishResult: The run ID and every finding's outcome.
+            WorkItemPublishResult: The run ID and every finding's outcome.
 
         Raises:
-            FindingPublishPlanChangedError: If the findings, the destination or the publisher changed since the
+            WorkItemPublishPlanChangedError: If the findings, the destination or the publisher changed since the
                 preview that returned ``expected_plan_digest``.
-            FindingPublishValidationError: If any planned finding has a problem.
-            FindingPublisherConfigurationError: If the publisher can't represent the fields.
-            FindingPublishDestinationError: If the destination is invalid, missing or not one the publisher takes.
-            FindingPublisherUnavailableError: If the destination's service can't be used.
-            FindingPublishDeadlineError: If too little time is left before the first item is created.
+            WorkItemPublishValidationError: If any planned finding has a problem.
+            WorkItemPublisherConfigurationError: If the publisher can't represent the fields.
+            WorkItemPublishDestinationError: If the destination is invalid, missing or not one the publisher takes.
+            WorkItemPublisherUnavailableError: If the destination's service can't be used.
+            WorkItemPublishDeadlineError: If too little time is left before the first item is created.
             ValueError: If ``link_for`` returns a link that ``FindingReportEvidence`` rejects. Planning builds the
                 links, so this is raised before the destination is opened and nothing is created.
         """
         self.check_fields(fields=fields)
-        plan = plan_finding_publish(
+        plan = plan_work_item_publish(
             selection=selection, fields=fields, link_for=link_for, nest_sub_findings=self.nest_sub_findings
         )
         if expected_plan_digest is not None and expected_plan_digest != self._digest(
             plan=plan, destination=destination
         ):
-            raise FindingPublishPlanChangedError
+            raise WorkItemPublishPlanChangedError
         problems = self._find_problems(plan=plan, fields=fields)
         if problems:
-            raise FindingPublishValidationError(problems=problems)
+            raise WorkItemPublishValidationError(problems=problems)
         contents = tuple(self._render_content(item) for item in plan.items)
         run_id = uuid4().hex
         opened, context = await self._open_async(destination=destination, deadline=deadline)
@@ -252,23 +252,23 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         """
         return []
 
-    def _check_plan(self, *, plan: FindingPublishPlan, fields: FindingFields) -> list[FindingPublishProblem]:
+    def _check_plan(self, *, plan: WorkItemPublishPlan, fields: FindingFields) -> list[WorkItemPublishProblem]:
         """
         Report what the destination can't accept, beyond the finding fields' own rules. Finds nothing by default.
 
         Args:
-            plan (FindingPublishPlan): The planned findings.
+            plan (WorkItemPublishPlan): The planned findings.
             fields (FindingFields): The active finding fields.
 
         Returns:
-            list[FindingPublishProblem]: The problems, in plan order.
+            list[WorkItemPublishProblem]: The problems, in plan order.
         """
         return []
 
     @abstractmethod
     async def _open_destination_async(
         self, *, destination: str, deadline: float | None
-    ) -> tuple[FindingPublishDestination, ContextT]:
+    ) -> tuple[WorkItemPublishDestination, ContextT]:
         """
         Parse and read the destination.
 
@@ -277,50 +277,50 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
             deadline (float | None): The ``time.monotonic()`` value by which the call must finish, or None.
 
         Returns:
-            tuple[FindingPublishDestination, ContextT]: The destination, and a context for this call that is passed to
+            tuple[WorkItemPublishDestination, ContextT]: The destination, and a context for this call that is passed to
                 ``_create_item_async``. The context must not hold open resources, because nothing closes it.
 
         Raises:
-            FindingPublishDestinationError: If the destination is invalid, missing or not one the publisher takes.
-            FindingPublisherUnavailableError: If the destination's service can't be used.
-            FindingPublishDeadlineError: If too little time is left.
+            WorkItemPublishDestinationError: If the destination is invalid, missing or not one the publisher takes.
+            WorkItemPublisherUnavailableError: If the destination's service can't be used.
+            WorkItemPublishDeadlineError: If too little time is left.
         """
 
     @abstractmethod
     async def _create_item_async(
         self,
         *,
-        item: FindingPublishPlanItem,
+        item: WorkItemPublishPlanItem,
         content: WorkItemContent,
         parent_external_id: str | None,
         context: ContextT,
         run_id: str,
-        requested_by: FindingPublishRequester | None,
+        requested_by: WorkItemPublishRequester | None,
         deadline: float | None,
-    ) -> FindingPublishedItem:
+    ) -> WorkItemPublishedItem:
         """
         Create one item, recording the run ID and the finding ID in it.
 
         Args:
-            item (FindingPublishPlanItem): The planned finding. Write its title from ``item.entry.title``.
+            item (WorkItemPublishPlanItem): The planned finding. Write its title from ``item.entry.title``.
             content (WorkItemContent): The finished native field values and body, rendered in ``item_format``.
             parent_external_id (str | None): The new item of the finding's parent to create it under, or None for
                 the top level of the destination.
             context (ContextT): The context that ``_open_destination_async`` returned.
             run_id (str): The run's ID.
-            requested_by (FindingPublishRequester | None): The person the publish is for, or None.
+            requested_by (WorkItemPublishRequester | None): The person the publish is for, or None.
             deadline (float | None): The ``time.monotonic()`` value by which the call must finish, or None.
 
         Returns:
-            FindingPublishedItem: The created item.
+            WorkItemPublishedItem: The created item.
 
         Raises:
-            FindingPublishDeadlineError: Only before sending anything, if too little time is left.
-            FindingPublishCreateError: If the item couldn't be created. Set ``outcome_unknown=False`` only when
+            WorkItemPublishDeadlineError: Only before sending anything, if too little time is left.
+            WorkItemPublishCreateError: If the item couldn't be created. Set ``outcome_unknown=False`` only when
                 nothing was sent or the response proves that nothing was created.
         """
 
-    def _render_content(self, item: FindingPublishPlanItem) -> WorkItemContent:
+    def _render_content(self, item: WorkItemPublishPlanItem) -> WorkItemContent:
         entry = item.entry
         display = {value.key: value.value for value in (entry.severity, *entry.fields) if value.key is not None}
         stored = {**item.finding.field_values, "severity": item.finding.severity}
@@ -337,7 +337,7 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
             body = self.item_format.render_finding(entry, omit=self._field_map.body_omit)
         return WorkItemContent(values=tuple(values), body=body)
 
-    def _find_problems(self, *, plan: FindingPublishPlan, fields: FindingFields) -> list[FindingPublishProblem]:
+    def _find_problems(self, *, plan: WorkItemPublishPlan, fields: FindingFields) -> list[WorkItemPublishProblem]:
         # Stored values that no current field uses are published as retired values, not checked.
         problems = []
         for item in plan.items:
@@ -346,7 +346,7 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
             try:
                 fields.check_values(severity=finding.severity, field_values=values)
             except FindingValuesError as exc:
-                problems.append(FindingPublishProblem(finding_id=finding.id, title=finding.title, message=str(exc)))
+                problems.append(WorkItemPublishProblem(finding_id=finding.id, title=finding.title, message=str(exc)))
         positions = {item.finding.id: index for index, item in enumerate(plan.items)}
         # A stable sort keeps each finding's value problem before its destination problems.
         return sorted(
@@ -356,9 +356,9 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
 
     async def _open_async(
         self, *, destination: str, deadline: float | None
-    ) -> tuple[FindingPublishDestination, ContextT]:
+    ) -> tuple[WorkItemPublishDestination, ContextT]:
         if _deadline_passed(deadline):
-            raise FindingPublishDeadlineError("The time limit passed before the destination could be opened.")
+            raise WorkItemPublishDeadlineError("The time limit passed before the destination could be opened.")
         return await self._open_destination_async(destination=destination, deadline=deadline)
 
     async def _create_items_async(
@@ -367,7 +367,7 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         run: "_PublishRun",
         contents: tuple[WorkItemContent, ...],
         context: ContextT,
-        requested_by: FindingPublishRequester | None,
+        requested_by: WorkItemPublishRequester | None,
         deadline: float | None,
     ) -> None:
         try:
@@ -391,16 +391,16 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         self,
         *,
         run: "_PublishRun",
-        item: FindingPublishPlanItem,
+        item: WorkItemPublishPlanItem,
         content: WorkItemContent,
         context: ContextT,
-        requested_by: FindingPublishRequester | None,
+        requested_by: WorkItemPublishRequester | None,
         deadline: float | None,
     ) -> bool:
         if _deadline_passed(deadline):
             run.stop(reason=self.STOPPED_FOR_TIME)
             if not run.created:
-                raise FindingPublishDeadlineError("The time limit passed before any item could be created.")
+                raise WorkItemPublishDeadlineError("The time limit passed before any item could be created.")
             return False
         parent = None if item.parent_finding_id is None else run.external_ids[item.parent_finding_id]
         # Stays set only if the call is cancelled, when its request may already have reached the destination.
@@ -417,10 +417,10 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
             )
             # Recording stays guarded: once the create has returned, the item may exist, so nothing may escape.
             run.add(item=item, published=_require_published_item(published))
-        except FindingPublishDeadlineError:
+        except WorkItemPublishDeadlineError:
             run.stop(reason=self.STOPPED_FOR_TIME)
             return False
-        except FindingPublishCreateError as exc:
+        except WorkItemPublishCreateError as exc:
             run.fail(item=item, message=str(exc), outcome_unknown=exc.outcome_unknown, diagnostics=exc.diagnostics)
             return False
         except Exception:
@@ -429,7 +429,7 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
             return False
         return True
 
-    def _digest(self, *, plan: FindingPublishPlan, destination: str) -> str:
+    def _digest(self, *, plan: WorkItemPublishPlan, destination: str) -> str:
         return plan.digest(identifier_hash=self.get_identifier().hash, destination=destination)
 
 
@@ -439,17 +439,17 @@ class _PublishRun:
 
     run_id: str
     publisher: str
-    plan: FindingPublishPlan
-    destination: FindingPublishDestination
-    created: list[FindingPublishedItem] = field(default_factory=list)
+    plan: WorkItemPublishPlan
+    destination: WorkItemPublishDestination
+    created: list[WorkItemPublishedItem] = field(default_factory=list)
     external_ids: dict[UUID, str] = field(default_factory=dict)
-    failure: FindingPublishFailure | None = None
+    failure: WorkItemPublishFailure | None = None
     diagnostics: Mapping[str, str] = field(default_factory=dict)
     stopped_reason: str | None = None
     cancelled: bool = False
-    in_flight: FindingPublishPlanItem | None = None
+    in_flight: WorkItemPublishPlanItem | None = None
 
-    def add(self, *, item: FindingPublishPlanItem, published: FindingPublishedItem) -> None:
+    def add(self, *, item: WorkItemPublishPlanItem, published: WorkItemPublishedItem) -> None:
         self.created.append(published)
         self.external_ids[item.finding.id] = published.external_id
         self.in_flight = None
@@ -461,24 +461,24 @@ class _PublishRun:
     def fail(
         self,
         *,
-        item: FindingPublishPlanItem,
+        item: WorkItemPublishPlanItem,
         message: str,
         outcome_unknown: bool,
         diagnostics: Mapping[str, str] | None = None,
     ) -> None:
-        self.failure = FindingPublishFailure(
+        self.failure = WorkItemPublishFailure(
             finding_id=item.finding.id, title=item.finding.title, message=message, outcome_unknown=outcome_unknown
         )
         self.diagnostics = diagnostics or {}
         self.in_flight = None
 
     @property
-    def not_attempted(self) -> tuple[FindingPublishPlanItem, ...]:
+    def not_attempted(self) -> tuple[WorkItemPublishPlanItem, ...]:
         finished = len(self.created) + (1 if self.failure is not None else 0)
         return self.plan.items[finished + (1 if self.in_flight is not None else 0) :]
 
-    def result(self) -> FindingPublishResult:
-        return FindingPublishResult(
+    def result(self) -> WorkItemPublishResult:
+        return WorkItemPublishResult(
             run_id=self.run_id,
             destination=self.destination,
             created=tuple(self.created),
@@ -486,7 +486,7 @@ class _PublishRun:
             failure=self.failure,
             stopped_reason=self.stopped_reason,
             not_attempted=tuple(
-                FindingPublishReference(finding_id=item.finding.id, title=item.finding.title)
+                WorkItemPublishReference(finding_id=item.finding.id, title=item.finding.title)
                 for item in self.not_attempted
             ),
         )
@@ -516,18 +516,18 @@ class _PublishRun:
         )
 
 
-def _require_published_item(published: object) -> FindingPublishedItem:
+def _require_published_item(published: object) -> WorkItemPublishedItem:
     """
     Check what ``_create_item_async`` returned before the run records it.
 
     Returns:
-        FindingPublishedItem: The created item.
+        WorkItemPublishedItem: The created item.
 
     Raises:
         TypeError: If the hook returned anything else, so the run records an unknown outcome for the item.
     """
-    if not isinstance(published, FindingPublishedItem):
-        raise TypeError(f"_create_item_async returned {type(published).__name__}, not FindingPublishedItem.")
+    if not isinstance(published, WorkItemPublishedItem):
+        raise TypeError(f"_create_item_async returned {type(published).__name__}, not WorkItemPublishedItem.")
     return published
 
 

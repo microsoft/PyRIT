@@ -15,10 +15,10 @@ from pyrit.models import (
     FindingEvidence,
     FindingField,
     FindingFields,
-    FindingPublishSkip,
     ResolvedFindingEvidence,
+    WorkItemPublishSkip,
 )
-from pyrit.output import FindingPublishPlan, FindingSelection, plan_finding_publish
+from pyrit.output import FindingSelection, WorkItemPublishPlan, plan_work_item_publish
 from pyrit.output.finding_report.report import FindingReportField
 
 OPERATION_ID = uuid4()
@@ -56,7 +56,7 @@ def _plan(
     link_for: Callable[[ResolvedFindingEvidence, str], str] | None = None,
     evidence: dict[UUID, tuple[ResolvedFindingEvidence, ...]] | None = None,
     part_of: dict[UUID, str] | None = None,
-) -> FindingPublishPlan:
+) -> WorkItemPublishPlan:
     selection = FindingSelection(
         operation_id=OPERATION_ID,
         operation_name="Operation",
@@ -64,7 +64,7 @@ def _plan(
         evidence=evidence or {},
         part_of=part_of or {},
     )
-    return plan_finding_publish(
+    return plan_work_item_publish(
         selection=selection, fields=FIELDS, link_for=link_for, nest_sub_findings=nest_sub_findings
     )
 
@@ -80,7 +80,7 @@ def _evidence(finding: Finding) -> ResolvedFindingEvidence:
     )
 
 
-def _layout(plan: FindingPublishPlan) -> list[tuple[str, str | None, str | None]]:
+def _layout(plan: WorkItemPublishPlan) -> list[tuple[str, str | None, str | None]]:
     titles = {item.finding.id: item.finding.title for item in plan.items}
     return [
         (item.finding.title, titles.get(item.parent_finding_id) if item.parent_finding_id else None, item.entry.part_of)
@@ -114,7 +114,7 @@ def test_plan_skips_findings_not_demonstrated_and_plans_their_sub_findings_at_th
     plan = _plan(root, skipped, child)
 
     assert _layout(plan) == [("Root", None, None), ("Child of skipped", None, "Not shown")]
-    assert plan.skipped == (FindingPublishSkip(finding_id=skipped.id, title="Not shown", reason="Not demonstrated"),)
+    assert plan.skipped == (WorkItemPublishSkip(finding_id=skipped.id, title="Not shown", reason="Not demonstrated"),)
 
 
 def test_plan_takes_part_of_from_the_selection_for_a_parent_outside_it() -> None:

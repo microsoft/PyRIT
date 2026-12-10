@@ -17,20 +17,20 @@ from urllib.parse import urlsplit
 from pyrit.models import (
     ComponentIdentifier,
     FindingFields,
-    FindingPublishDestination,
-    FindingPublishedItem,
-    FindingPublisherInfo,
-    FindingPublishRequester,
+    WorkItemPublishDestination,
+    WorkItemPublishedItem,
+    WorkItemPublisherInfo,
+    WorkItemPublishRequester,
 )
 from pyrit.output import (
     FieldKind,
-    FindingPublishCreateError,
-    FindingPublishDestinationError,
-    FindingPublisherUnavailableError,
-    FindingPublishPlanItem,
     WorkItemContent,
     WorkItemFieldMap,
+    WorkItemPublishCreateError,
+    WorkItemPublishDestinationError,
     WorkItemPublisher,
+    WorkItemPublisherUnavailableError,
+    WorkItemPublishPlanItem,
 )
 from pyrit.output.finding_report.format import TextFindingReportFormat
 from pyrit.output.finding_report.markdown import MarkdownFindingReportFormat
@@ -137,8 +137,8 @@ class GitHubIssuesPublisher(WorkItemPublisher[GitHubRepository]):
         self._nest_sub_findings = nest_sub_findings
 
     @property
-    def info(self) -> FindingPublisherInfo:
-        return FindingPublisherInfo(destination_label="Repository", destination_hint="Paste owner/repo or its URL.")
+    def info(self) -> WorkItemPublisherInfo:
+        return WorkItemPublisherInfo(destination_label="Repository", destination_hint="Paste owner/repo or its URL.")
 
     @property
     def item_format(self) -> TextFindingReportFormat:
@@ -167,34 +167,34 @@ class GitHubIssuesPublisher(WorkItemPublisher[GitHubRepository]):
 
     async def _open_destination_async(
         self, *, destination: str, deadline: float | None
-    ) -> tuple[FindingPublishDestination, GitHubRepository]:
+    ) -> tuple[WorkItemPublishDestination, GitHubRepository]:
         text = destination.strip()
         if text.startswith("https://"):
             parts = urlsplit(text)
             text = parts.path.strip("/") if parts.hostname == "github.com" else ""
         if not _REPOSITORY.fullmatch(text):
-            raise FindingPublishDestinationError("Paste owner/repo, or a link to the repository on github.com.")
+            raise WorkItemPublishDestinationError("Paste owner/repo, or a link to the repository on github.com.")
         try:
             body = await self._transport.request_async("GET", f"/repos/{text}")
         except FakeGitHubError as exc:
             if exc.status == 404:
-                raise FindingPublishDestinationError(f"Repository {text} doesn't exist, or isn't visible.") from exc
-            raise FindingPublisherUnavailableError("GitHub couldn't be reached.") from exc
+                raise WorkItemPublishDestinationError(f"Repository {text} doesn't exist, or isn't visible.") from exc
+            raise WorkItemPublisherUnavailableError("GitHub couldn't be reached.") from exc
         name = body["full_name"]
-        destination_info = FindingPublishDestination(id=name, title=name, url=body["html_url"], location="GitHub")
+        destination_info = WorkItemPublishDestination(id=name, title=name, url=body["html_url"], location="GitHub")
         return destination_info, GitHubRepository(full_name=name)
 
     async def _create_item_async(
         self,
         *,
-        item: FindingPublishPlanItem,
+        item: WorkItemPublishPlanItem,
         content: WorkItemContent,
         parent_external_id: str | None,
         context: GitHubRepository,
         run_id: str,
-        requested_by: FindingPublishRequester | None,
+        requested_by: WorkItemPublishRequester | None,
         deadline: float | None,
-    ) -> FindingPublishedItem:
+    ) -> WorkItemPublishedItem:
         issues = f"/repos/{context.full_name}/issues"
         labels = [value.value for value in content.values]
         try:
@@ -203,7 +203,7 @@ class GitHubIssuesPublisher(WorkItemPublisher[GitHubRepository]):
             )
         except FakeGitHubError as exc:
             known = exc.status is not None and exc.status < 500
-            raise FindingPublishCreateError("GitHub didn't create the issue.", outcome_unknown=not known) from exc
+            raise WorkItemPublishCreateError("GitHub didn't create the issue.", outcome_unknown=not known) from exc
         number = created["number"]
         requester = (requested_by.name or requested_by.email) if requested_by else None
         note = f"Published from PyRIT by {requester or 'a PyRIT user'}. Run {run_id}, finding {item.finding.id}."
@@ -216,11 +216,11 @@ class GitHubIssuesPublisher(WorkItemPublisher[GitHubRepository]):
                 "POST", f"{issues}/{number}/comments", {"body": self.item_format.render_value(note)}
             )
         except FakeGitHubError as exc:
-            raise FindingPublishCreateError(
+            raise WorkItemPublishCreateError(
                 f"Issue #{number} was created, but isn't complete. Check it before publishing again.",
                 outcome_unknown=True,
             ) from exc
-        return FindingPublishedItem(
+        return WorkItemPublishedItem(
             finding_id=item.finding.id,
             title=item.entry.title,
             external_id=str(number),

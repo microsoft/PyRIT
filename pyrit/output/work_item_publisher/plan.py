@@ -9,14 +9,20 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from uuid import UUID
 
-from pyrit.models import Finding, FindingFields, FindingPublishPreviewItem, FindingPublishSkip, ResolvedFindingEvidence
+from pyrit.models import (
+    Finding,
+    FindingFields,
+    ResolvedFindingEvidence,
+    WorkItemPublishPreviewItem,
+    WorkItemPublishSkip,
+)
 from pyrit.output.finding_report.report import FindingReportEntry, FindingSelection, build_finding_report
 
 NOT_DEMONSTRATED_REASON = "Not demonstrated"
 
 
 @dataclass(frozen=True)
-class FindingPublishPlanItem:
+class WorkItemPublishPlanItem:
     """
     A finding to create an item for.
 
@@ -30,9 +36,9 @@ class FindingPublishPlanItem:
     parent_finding_id: UUID | None
 
     @property
-    def preview(self) -> FindingPublishPreviewItem:
+    def preview(self) -> WorkItemPublishPreviewItem:
         """The item as a preview shows it."""
-        return FindingPublishPreviewItem(
+        return WorkItemPublishPreviewItem(
             finding_id=self.finding.id,
             title=self.finding.title,
             parent_finding_id=self.parent_finding_id,
@@ -41,11 +47,11 @@ class FindingPublishPlanItem:
 
 
 @dataclass(frozen=True)
-class FindingPublishPlan:
+class WorkItemPublishPlan:
     """The findings to create items for, parents before children, and the selected findings left out."""
 
-    items: tuple[FindingPublishPlanItem, ...]
-    skipped: tuple[FindingPublishSkip, ...]
+    items: tuple[WorkItemPublishPlanItem, ...]
+    skipped: tuple[WorkItemPublishSkip, ...]
 
     def digest(self, *, identifier_hash: str, destination: str) -> str:
         """
@@ -70,13 +76,13 @@ class FindingPublishPlan:
         return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-def plan_finding_publish(
+def plan_work_item_publish(
     *,
     selection: FindingSelection,
     fields: FindingFields,
     link_for: Callable[[ResolvedFindingEvidence, str], str] | None = None,
     nest_sub_findings: bool = True,
-) -> FindingPublishPlan:
+) -> WorkItemPublishPlan:
     """
     Plan a publish: order the findings as the reports do, skip those that weren't demonstrated, and decide nesting.
 
@@ -95,7 +101,7 @@ def plan_finding_publish(
         nest_sub_findings (bool): Whether a sub-finding goes under its planned parent's new item. Defaults to True.
 
     Returns:
-        FindingPublishPlan: The planned findings, parents before children, and the skipped ones.
+        WorkItemPublishPlan: The planned findings, parents before children, and the skipped ones.
 
     Raises:
         ValueError: If ``link_for`` returns a link that ``FindingReportEvidence`` rejects, as
@@ -104,8 +110,8 @@ def plan_finding_publish(
     report = build_finding_report(selection=selection, fields=fields, link_for=link_for)
     findings = {finding.id: finding for finding in selection.findings}
     titles = {**selection.part_of, **{finding_id: finding.title for finding_id, finding in findings.items()}}
-    items: list[FindingPublishPlanItem] = []
-    skipped: list[FindingPublishSkip] = []
+    items: list[WorkItemPublishPlanItem] = []
+    skipped: list[WorkItemPublishSkip] = []
     planned: set[UUID] = set()
     # Pre-order without recursion, so a deep decomposition cannot exhaust the stack.
     pending = list(reversed(report.findings))
@@ -115,21 +121,21 @@ def plan_finding_publish(
         finding = findings[_finding_id(entry)]
         if not finding.demonstrated:
             skipped.append(
-                FindingPublishSkip(finding_id=finding.id, title=finding.title, reason=NOT_DEMONSTRATED_REASON)
+                WorkItemPublishSkip(finding_id=finding.id, title=finding.title, reason=NOT_DEMONSTRATED_REASON)
             )
             continue
         parent_id = finding.parent_finding_id
         nests = nest_sub_findings and parent_id in planned
         part_of = titles.get(parent_id) if parent_id is not None and not nests else None
         items.append(
-            FindingPublishPlanItem(
+            WorkItemPublishPlanItem(
                 finding=finding,
                 entry=replace(entry, part_of=part_of or None),
                 parent_finding_id=parent_id if nests else None,
             )
         )
         planned.add(finding.id)
-    return FindingPublishPlan(items=tuple(items), skipped=tuple(skipped))
+    return WorkItemPublishPlan(items=tuple(items), skipped=tuple(skipped))
 
 
 def _finding_id(entry: FindingReportEntry) -> UUID:

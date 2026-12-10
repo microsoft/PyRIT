@@ -28,19 +28,19 @@ from pyrit.models import (
     FindingEvidence,
     FindingField,
     FindingFields,
-    FindingPublishRequester,
     ResolvedFindingEvidence,
+    WorkItemPublishRequester,
 )
 from pyrit.output import (
     DestinationField,
     FieldKind,
-    FindingPublishDestinationError,
-    FindingPublisherConfigurationError,
-    FindingPublishPlanChangedError,
     FindingSelection,
     WorkItemFieldMap,
+    WorkItemPublishDestinationError,
     WorkItemPublisher,
-    plan_finding_publish,
+    WorkItemPublisherConfigurationError,
+    WorkItemPublishPlanChangedError,
+    plan_work_item_publish,
 )
 from pyrit.output.finding_report.markdown import MarkdownFindingReportFormat
 
@@ -107,7 +107,7 @@ EVIDENCE = ResolvedFindingEvidence(
     outcome=AttackOutcome.SUCCESS,
     conversation_id="main",
 )
-REQUESTER = FindingPublishRequester(name="Ada Lovelace", email="ada@example.com")
+REQUESTER = WorkItemPublishRequester(name="Ada Lovelace", email="ada@example.com")
 
 
 def _selection(*findings: Finding) -> FindingSelection:
@@ -222,7 +222,7 @@ async def test_body_and_labels_come_from_the_shared_rendering() -> None:
 
     result = await publisher.publish_async(selection=selection, fields=FIELDS, destination=REPOSITORY, link_for=_link)
 
-    plan = plan_finding_publish(selection=selection, fields=FIELDS, link_for=_link)
+    plan = plan_work_item_publish(selection=selection, fields=FIELDS, link_for=_link)
     markdown = MarkdownFindingReportFormat()
     omit = {"severity", "category", "harm_type", "internal_notes"}
     for item, created in zip(plan.items, result.created, strict=True):
@@ -312,13 +312,13 @@ async def test_default_severity_and_harm_type_publish_their_display_text_as_labe
     ids=["shared kind rule", "destination rule", "no body"],
 )
 def test_check_fields_joins_shared_and_github_rules(field_map: WorkItemFieldMap, message: str) -> None:
-    with pytest.raises(FindingPublisherConfigurationError, match=message.replace("(", r"\(")):
+    with pytest.raises(WorkItemPublisherConfigurationError, match=message.replace("(", r"\(")):
         _publisher(field_map=field_map).check_fields(fields=DEFAULT_FINDING_FIELDS)
 
 
 @pytest.mark.parametrize("destination", ["not a repository", "https://gitlab.com/contoso/red-team-findings", "a/b"])
 async def test_preview_rejects_a_destination_github_doesnt_have(destination: str) -> None:
-    with pytest.raises(FindingPublishDestinationError):
+    with pytest.raises(WorkItemPublishDestinationError):
         await _publisher().preview_async(selection=_selection(ROOT), fields=FIELDS, destination=destination)
 
 
@@ -331,7 +331,7 @@ async def test_identifier_records_the_field_map_so_a_map_change_invalidates_the_
         unmapped_keys=FIELD_MAP.unmapped_keys,
     )
 
-    with pytest.raises(FindingPublishPlanChangedError):
+    with pytest.raises(WorkItemPublishPlanChangedError):
         await _publisher(field_map=changed).publish_async(
             selection=selection, fields=FIELDS, destination=REPOSITORY, expected_plan_digest=preview.plan_digest
         )

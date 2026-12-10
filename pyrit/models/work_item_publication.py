@@ -8,18 +8,18 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict
 
 
-class _FindingPublicationModel(BaseModel):
+class _WorkItemPublicationModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-class FindingPublisherInfo(_FindingPublicationModel):
+class WorkItemPublisherInfo(_WorkItemPublicationModel):
     """How a surface asks for a publisher's destination: the input's label and the hint under it."""
 
     destination_label: str
     destination_hint: str
 
 
-class FindingPublishDestination(_FindingPublicationModel):
+class WorkItemPublishDestination(_WorkItemPublicationModel):
     """
     Where new items go, as the publisher understands it, such as an existing work item or a repository.
 
@@ -33,21 +33,21 @@ class FindingPublishDestination(_FindingPublicationModel):
     location: str
 
 
-class FindingPublishRequester(_FindingPublicationModel):
+class WorkItemPublishRequester(_WorkItemPublicationModel):
     """The person a publish is for. Either part may be unknown."""
 
     name: str | None = None
     email: str | None = None
 
 
-class FindingPublishReference(_FindingPublicationModel):
+class WorkItemPublishReference(_WorkItemPublicationModel):
     """A finding, by its ID and title."""
 
     finding_id: UUID
     title: str
 
 
-class FindingPublishPreviewItem(FindingPublishReference):
+class WorkItemPublishPreviewItem(WorkItemPublishReference):
     """
     A finding that a publish would create an item for.
 
@@ -59,7 +59,7 @@ class FindingPublishPreviewItem(FindingPublishReference):
     part_of: str | None = None
 
 
-class FindingPublishedItem(FindingPublishReference):
+class WorkItemPublishedItem(WorkItemPublishReference):
     """
     An item a publish created.
 
@@ -72,26 +72,26 @@ class FindingPublishedItem(FindingPublishReference):
     parent_external_id: str | None = None
 
 
-class FindingPublishSkip(FindingPublishReference):
+class WorkItemPublishSkip(WorkItemPublishReference):
     """A selected finding that a publish leaves out, and why."""
 
     reason: str
 
 
-class FindingPublishProblem(FindingPublishReference):
+class WorkItemPublishProblem(WorkItemPublishReference):
     """A planned finding that can't be published until it is fixed."""
 
     message: str
 
 
-class FindingPublishFailure(FindingPublishReference):
+class WorkItemPublishFailure(WorkItemPublishReference):
     """The finding whose item failed, which stopped the run. ``outcome_unknown`` means the item might exist anyway."""
 
     message: str
     outcome_unknown: bool
 
 
-class FindingPublishPreview(_FindingPublicationModel):
+class WorkItemPublishPreview(_WorkItemPublicationModel):
     """
     Where every selected finding would go, without writing anything.
 
@@ -99,14 +99,14 @@ class FindingPublishPreview(_FindingPublicationModel):
     only what this preview showed.
     """
 
-    destination: FindingPublishDestination
-    planned: tuple[FindingPublishPreviewItem, ...]
-    skipped: tuple[FindingPublishSkip, ...]
-    problems: tuple[FindingPublishProblem, ...]
+    destination: WorkItemPublishDestination
+    planned: tuple[WorkItemPublishPreviewItem, ...]
+    skipped: tuple[WorkItemPublishSkip, ...]
+    problems: tuple[WorkItemPublishProblem, ...]
     plan_digest: str
 
 
-class FindingPublishResult(_FindingPublicationModel):
+class WorkItemPublishResult(_WorkItemPublicationModel):
     """
     Every outcome of one publish run.
 
@@ -116,9 +116,9 @@ class FindingPublishResult(_FindingPublicationModel):
     """
 
     run_id: str
-    destination: FindingPublishDestination
-    created: tuple[FindingPublishedItem, ...]
-    skipped: tuple[FindingPublishSkip, ...]
-    failure: FindingPublishFailure | None = None
+    destination: WorkItemPublishDestination
+    created: tuple[WorkItemPublishedItem, ...]
+    skipped: tuple[WorkItemPublishSkip, ...]
+    failure: WorkItemPublishFailure | None = None
     stopped_reason: str | None = None
-    not_attempted: tuple[FindingPublishReference, ...] = ()
+    not_attempted: tuple[WorkItemPublishReference, ...] = ()

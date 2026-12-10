@@ -289,7 +289,7 @@ await output_finding_report_async(build_finding_report(selection=selection, fiel
 # finding's outcome: created, skipped because it wasn't demonstrated, failed (saying whether the item
 # might exist anyway), or not attempted. Pass the preview's `plan_digest` so the publish creates only
 # what the preview showed; if the findings, the destination, or the publisher changed, it raises
-# `FindingPublishPlanChangedError` before writing anything. Each publish has a run ID that every
+# `WorkItemPublishPlanChangedError` before writing anything. Each publish has a run ID that every
 # created item records, and publishing again creates new items.
 #
 # A `WorkItemFieldMap` sends each finding field and cascade level, including `severity`, to a native
@@ -314,9 +314,9 @@ from pyrit.models import (
     DEFAULT_FINDING_FIELDS,
     ComponentIdentifier,
     Finding,
-    FindingPublishDestination,
-    FindingPublishedItem,
-    FindingPublisherInfo,
+    WorkItemPublishDestination,
+    WorkItemPublishedItem,
+    WorkItemPublisherInfo,
 )
 from pyrit.output import DestinationField, FieldKind, FindingSelection, WorkItemFieldMap, WorkItemPublisher
 from pyrit.output.finding_report.markdown import MarkdownFindingReportFormat
@@ -328,8 +328,8 @@ class InMemoryTrackerPublisher(WorkItemPublisher[str]):
         self.items: dict[str, dict[str, str | None]] = {}
 
     @property
-    def info(self) -> FindingPublisherInfo:
-        return FindingPublisherInfo(destination_label="Board", destination_hint="Name a board.")
+    def info(self) -> WorkItemPublisherInfo:
+        return WorkItemPublisherInfo(destination_label="Board", destination_hint="Name a board.")
 
     @property
     def item_format(self) -> MarkdownFindingReportFormat:
@@ -339,7 +339,7 @@ class InMemoryTrackerPublisher(WorkItemPublisher[str]):
         return ComponentIdentifier.of(self, params={"field_map": self.field_map.identifier_params})
 
     async def _open_destination_async(self, *, destination, deadline):
-        board = FindingPublishDestination(id=destination, title=destination, url="", location="memory")
+        board = WorkItemPublishDestination(id=destination, title=destination, url="", location="memory")
         # The board's name is the context that each create receives.
         return board, destination
 
@@ -353,7 +353,7 @@ class InMemoryTrackerPublisher(WorkItemPublisher[str]):
             "body": content.body,
             "history": f"Run {run_id}, finding {item.finding.id}",
         }
-        return FindingPublishedItem(
+        return WorkItemPublishedItem(
             finding_id=item.finding.id,
             title=item.entry.title,
             external_id=external_id,

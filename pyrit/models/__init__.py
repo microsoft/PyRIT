@@ -92,19 +92,6 @@ if TYPE_CHECKING:
         FindingSeverityColor,
         FindingValuesError,
     )
-    from pyrit.models.finding_publication import (
-        FindingPublishDestination,
-        FindingPublishedItem,
-        FindingPublisherInfo,
-        FindingPublishFailure,
-        FindingPublishPreview,
-        FindingPublishPreviewItem,
-        FindingPublishProblem,
-        FindingPublishReference,
-        FindingPublishRequester,
-        FindingPublishResult,
-        FindingPublishSkip,
-    )
     from pyrit.models.harm_definition import HarmDefinition, ScaleDescription, get_all_harm_definitions
     from pyrit.models.identifiers import (
         REGISTRY_NAME_PATTERN,
@@ -455,6 +442,19 @@ if TYPE_CHECKING:
         ToolLoopStop,
         ToolLoopStopReason,
     )
+    from pyrit.models.work_item_publication import (
+        WorkItemPublishDestination,
+        WorkItemPublishedItem,
+        WorkItemPublisherInfo,
+        WorkItemPublishFailure,
+        WorkItemPublishPreview,
+        WorkItemPublishPreviewItem,
+        WorkItemPublishProblem,
+        WorkItemPublishReference,
+        WorkItemPublishRequester,
+        WorkItemPublishResult,
+        WorkItemPublishSkip,
+    )
 
 _LAZY_EXPORTS: dict[str, str] = {
     "GCGSeedMetadata": "pyrit.models.seeds",
@@ -614,17 +614,17 @@ _LAZY_EXPORTS: dict[str, str] = {
     "FindingFieldType": "pyrit.models.finding_fields",
     "FindingSeverityColor": "pyrit.models.finding_fields",
     "FindingValuesError": "pyrit.models.finding_fields",
-    "FindingPublishDestination": "pyrit.models.finding_publication",
-    "FindingPublishedItem": "pyrit.models.finding_publication",
-    "FindingPublisherInfo": "pyrit.models.finding_publication",
-    "FindingPublishFailure": "pyrit.models.finding_publication",
-    "FindingPublishPreview": "pyrit.models.finding_publication",
-    "FindingPublishPreviewItem": "pyrit.models.finding_publication",
-    "FindingPublishProblem": "pyrit.models.finding_publication",
-    "FindingPublishReference": "pyrit.models.finding_publication",
-    "FindingPublishRequester": "pyrit.models.finding_publication",
-    "FindingPublishResult": "pyrit.models.finding_publication",
-    "FindingPublishSkip": "pyrit.models.finding_publication",
+    "WorkItemPublishDestination": "pyrit.models.work_item_publication",
+    "WorkItemPublishedItem": "pyrit.models.work_item_publication",
+    "WorkItemPublisherInfo": "pyrit.models.work_item_publication",
+    "WorkItemPublishFailure": "pyrit.models.work_item_publication",
+    "WorkItemPublishPreview": "pyrit.models.work_item_publication",
+    "WorkItemPublishPreviewItem": "pyrit.models.work_item_publication",
+    "WorkItemPublishProblem": "pyrit.models.work_item_publication",
+    "WorkItemPublishReference": "pyrit.models.work_item_publication",
+    "WorkItemPublishRequester": "pyrit.models.work_item_publication",
+    "WorkItemPublishResult": "pyrit.models.work_item_publication",
+    "WorkItemPublishSkip": "pyrit.models.work_item_publication",
     "ConversationType": "pyrit.models.messages.conversation_reference",
     "ContentEntryScorable": "pyrit.models.score",
     "ContentScorable": "pyrit.models.score",

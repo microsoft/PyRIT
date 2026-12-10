@@ -5,10 +5,10 @@
 
 from collections.abc import Mapping, Sequence
 
-from pyrit.models import FindingPublishProblem
+from pyrit.models import WorkItemPublishProblem
 
 
-class FindingPublishError(Exception):
+class WorkItemPublishError(Exception):
     """
     Base class of finding publishing errors.
 
@@ -29,7 +29,7 @@ class FindingPublishError(Exception):
         self.diagnostics: Mapping[str, str] = dict(diagnostics or {})
 
 
-class FindingPublishPlanChangedError(FindingPublishError):
+class WorkItemPublishPlanChangedError(WorkItemPublishError):
     """
     Raised when the findings, the destination or the publisher changed since the preview, so nothing is published.
 
@@ -42,30 +42,30 @@ class FindingPublishPlanChangedError(FindingPublishError):
         super().__init__("The findings, the destination or the publisher changed since the preview. Preview again.")
 
 
-class FindingPublishValidationError(FindingPublishError):
+class WorkItemPublishValidationError(WorkItemPublishError):
     """Raised when a publish finds problems, before it writes anything."""
 
-    def __init__(self, *, problems: Sequence[FindingPublishProblem]) -> None:
+    def __init__(self, *, problems: Sequence[WorkItemPublishProblem]) -> None:
         """
         Initialize the error with the problems to fix.
 
         Args:
-            problems (Sequence[FindingPublishProblem]): Each problem, in plan order.
+            problems (Sequence[WorkItemPublishProblem]): Each problem, in plan order.
         """
         count = len(problems)
         super().__init__(f"Fix {count} {'problem' if count == 1 else 'problems'} before publishing.")
-        self.problems: tuple[FindingPublishProblem, ...] = tuple(problems)
+        self.problems: tuple[WorkItemPublishProblem, ...] = tuple(problems)
 
 
-class FindingPublishDestinationError(FindingPublishError, ValueError):
+class WorkItemPublishDestinationError(WorkItemPublishError, ValueError):
     """Raised when the destination can't be parsed, doesn't exist or isn't visible, or isn't one the publisher takes."""
 
 
-class FindingPublisherUnavailableError(FindingPublishError):
+class WorkItemPublisherUnavailableError(WorkItemPublishError):
     """Raised before any item is created when the service rejects the credentials, has no token or can't be reached."""
 
 
-class FindingPublishDeadlineError(FindingPublishError):
+class WorkItemPublishDeadlineError(WorkItemPublishError):
     """
     Raised when the deadline passed, or too little time is left to send another request.
 
@@ -74,7 +74,7 @@ class FindingPublishDeadlineError(FindingPublishError):
     """
 
 
-class FindingPublishCreateError(FindingPublishError):
+class WorkItemPublishCreateError(WorkItemPublishError):
     """
     Raised by ``WorkItemPublisher._create_item_async`` when an item couldn't be created.
 
@@ -95,5 +95,5 @@ class FindingPublishCreateError(FindingPublishError):
         self.outcome_unknown = outcome_unknown
 
 
-class FindingPublisherConfigurationError(FindingPublishError):
+class WorkItemPublisherConfigurationError(WorkItemPublishError):
     """Raised when a publisher can't represent the active finding fields, such as a field its map doesn't cover."""

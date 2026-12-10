@@ -19,31 +19,31 @@ from pyrit.models import (
     FindingEvidence,
     FindingField,
     FindingFields,
-    FindingPublishDestination,
-    FindingPublishedItem,
-    FindingPublisherInfo,
-    FindingPublishProblem,
-    FindingPublishRequester,
-    FindingPublishResult,
     ResolvedFindingEvidence,
+    WorkItemPublishDestination,
+    WorkItemPublishedItem,
+    WorkItemPublisherInfo,
+    WorkItemPublishProblem,
+    WorkItemPublishRequester,
+    WorkItemPublishResult,
 )
 from pyrit.output import (
     DestinationField,
     FieldKind,
-    FindingPublishCreateError,
-    FindingPublishDeadlineError,
-    FindingPublisherConfigurationError,
-    FindingPublisherUnavailableError,
-    FindingPublishPlan,
-    FindingPublishPlanChangedError,
-    FindingPublishPlanItem,
-    FindingPublishValidationError,
     FindingSelection,
     WorkItemContent,
     WorkItemFieldMap,
     WorkItemFieldValue,
+    WorkItemPublishCreateError,
+    WorkItemPublishDeadlineError,
     WorkItemPublisher,
-    plan_finding_publish,
+    WorkItemPublisherConfigurationError,
+    WorkItemPublisherUnavailableError,
+    WorkItemPublishPlan,
+    WorkItemPublishPlanChangedError,
+    WorkItemPublishPlanItem,
+    WorkItemPublishValidationError,
+    plan_work_item_publish,
 )
 from pyrit.output.finding_report.format import TextFindingReportFormat
 from pyrit.output.finding_report.html import HtmlFindingReportFormat
@@ -60,10 +60,10 @@ FIELD_MAP = WorkItemFieldMap(
         "description": DestinationField("Description", FieldKind.RICH_TEXT),
     }
 )
-DESTINATION = FindingPublishDestination(
+DESTINATION = WorkItemPublishDestination(
     id="12345", title="Operation Contoso", url="https://example.com/12345", location="Example / Project"
 )
-REQUESTER = FindingPublishRequester(name="Ada Lovelace", email="ada@example.com")
+REQUESTER = WorkItemPublishRequester(name="Ada Lovelace", email="ada@example.com")
 CLOCK = "pyrit.output.work_item_publisher.base.monotonic"
 
 
@@ -112,7 +112,7 @@ class _FakePublisher(WorkItemPublisher[str]):
         super().__init__(field_map=field_map)
         self.calls: list[str] = []
         self.contents: list[WorkItemContent] = []
-        self.received: list[tuple[str, str | None, str, FindingPublishRequester | None, float | None]] = []
+        self.received: list[tuple[str, str | None, str, WorkItemPublishRequester | None, float | None]] = []
         self._nest = nest
         self._invalid_returns = invalid_returns or {}
         self._outcomes = outcomes or {}
@@ -126,8 +126,8 @@ class _FakePublisher(WorkItemPublisher[str]):
         self._next_id = 100
 
     @property
-    def info(self) -> FindingPublisherInfo:
-        return FindingPublisherInfo(destination_label="Parent", destination_hint="Paste the parent's ID.")
+    def info(self) -> WorkItemPublisherInfo:
+        return WorkItemPublisherInfo(destination_label="Parent", destination_hint="Paste the parent's ID.")
 
     @property
     def item_format(self) -> TextFindingReportFormat:
@@ -145,15 +145,15 @@ class _FakePublisher(WorkItemPublisher[str]):
 
     async def _open_destination_async(
         self, *, destination: str, deadline: float | None
-    ) -> tuple[FindingPublishDestination, str]:
+    ) -> tuple[WorkItemPublishDestination, str]:
         self.calls.append(f"open {destination}")
         if self._open_error is not None:
             raise self._open_error
         return DESTINATION, "context"
 
-    def _check_plan(self, *, plan: FindingPublishPlan, fields: FindingFields) -> list[FindingPublishProblem]:
+    def _check_plan(self, *, plan: WorkItemPublishPlan, fields: FindingFields) -> list[WorkItemPublishProblem]:
         return [
-            FindingPublishProblem(finding_id=item.finding.id, title=item.finding.title, message=message)
+            WorkItemPublishProblem(finding_id=item.finding.id, title=item.finding.title, message=message)
             for item in plan.items
             if (message := self._plan_problems.get(item.finding.title))
         ]
@@ -161,14 +161,14 @@ class _FakePublisher(WorkItemPublisher[str]):
     async def _create_item_async(
         self,
         *,
-        item: FindingPublishPlanItem,
+        item: WorkItemPublishPlanItem,
         content: WorkItemContent,
         parent_external_id: str | None,
         context: str,
         run_id: str,
-        requested_by: FindingPublishRequester | None,
+        requested_by: WorkItemPublishRequester | None,
         deadline: float | None,
-    ) -> FindingPublishedItem:
+    ) -> WorkItemPublishedItem:
         self.calls.append(f"create {item.finding.title} under {parent_external_id or 'the top'}")
         self.contents.append(content)
         self.received.append((context, parent_external_id, run_id, requested_by, deadline))
@@ -184,9 +184,9 @@ class _FakePublisher(WorkItemPublisher[str]):
             await asyncio.Event().wait()
         if item.finding.title in self._invalid_returns:
             # The item was created, but the hook breaks its contract when it reports it.
-            return cast("FindingPublishedItem", self._invalid_returns[item.finding.title])
+            return cast("WorkItemPublishedItem", self._invalid_returns[item.finding.title])
         self._next_id += 1
-        return FindingPublishedItem(
+        return WorkItemPublishedItem(
             finding_id=item.finding.id,
             title=item.finding.title,
             external_id=str(self._next_id),
@@ -208,7 +208,7 @@ class _Clock:
         self.now += 10
 
 
-def _outcome_ids(result: FindingPublishResult) -> list[object]:
+def _outcome_ids(result: WorkItemPublishResult) -> list[object]:
     failure = [result.failure.finding_id] if result.failure else []
     return [
         *(item.finding_id for item in result.created),
@@ -226,7 +226,7 @@ async def test_preview_returns_the_destination_plan_and_digest() -> None:
 
     preview = await publisher.preview_async(selection=SELECTION, fields=FIELDS, destination="12345")
 
-    plan = plan_finding_publish(selection=SELECTION, fields=FIELDS)
+    plan = plan_work_item_publish(selection=SELECTION, fields=FIELDS)
     assert preview.destination == DESTINATION
     assert [(item.title, item.parent_finding_id) for item in preview.planned] == [
         ("Root A", None),
@@ -347,7 +347,7 @@ async def test_publish_renders_the_body_without_mapped_and_unmapped_keys() -> No
     await publisher.publish_async(selection=_selection(finding), fields=fields, destination="12345")
 
     [content] = publisher.contents
-    [item] = plan_finding_publish(selection=_selection(finding), fields=fields).items
+    [item] = plan_work_item_publish(selection=_selection(finding), fields=fields).items
     assert content.values == (WorkItemFieldValue(key="severity", field=field_map.fields["severity"], value="High"),)
     assert content.body == HtmlFindingReportFormat().render_finding(item.entry, omit={"severity", "notes"})
     assert content.body is not None and "In the body" in content.body and "Private" not in content.body
@@ -403,7 +403,7 @@ async def test_a_field_without_a_map_change_stops_before_the_destination_is_open
     publisher = _FakePublisher()
 
     with pytest.raises(
-        FindingPublisherConfigurationError,
+        WorkItemPublisherConfigurationError,
         match=r"^_FakePublisher can't publish these finding fields\. Map 'mitigation' to a destination field, or "
         r"list it in unmapped_keys\.$",
     ):
@@ -416,7 +416,7 @@ def test_check_fields_adds_the_destination_rules_after_the_shared_ones() -> None
     field_map = WorkItemFieldMap(fields={"severity": DestinationField("Severity", FieldKind.CHOICE)})
     publisher = _FakePublisher(field_map=field_map, destination_errors=["'Severity' is read-only."])
 
-    with pytest.raises(FindingPublisherConfigurationError) as raised:
+    with pytest.raises(WorkItemPublisherConfigurationError) as raised:
         publisher.check_fields(fields=FIELDS)
 
     assert str(raised.value) == (
@@ -429,7 +429,7 @@ async def test_publish_raises_problems_before_opening_the_destination() -> None:
     invalid = _finding("Invalid", severity="unknown")
     publisher = _FakePublisher()
 
-    with pytest.raises(FindingPublishValidationError, match="Fix 1 problem") as raised:
+    with pytest.raises(WorkItemPublishValidationError, match="Fix 1 problem") as raised:
         await publisher.publish_async(selection=_selection(invalid), fields=FIELDS, destination="1")
 
     assert [problem.finding_id for problem in raised.value.problems] == [invalid.id]
@@ -442,7 +442,7 @@ async def test_publish_raises_plan_changed_before_any_request() -> None:
     publisher.calls.clear()
 
     with pytest.raises(
-        FindingPublishPlanChangedError,
+        WorkItemPublishPlanChangedError,
         match="^The findings, the destination or the publisher changed since the preview. Preview again.$",
     ):
         await publisher.publish_async(
@@ -483,10 +483,10 @@ async def test_publish_creates_parents_first_and_nests_children_under_their_new_
     ("failing", "outcome", "created", "failure", "stopped"),
     [
         (None, None, 4, None, False),
-        ("Child B", FindingPublishCreateError("Rejected.", outcome_unknown=False), 1, ("Rejected.", False), False),
-        ("Child B", FindingPublishCreateError("No answer.", outcome_unknown=True), 1, ("No answer.", True), False),
-        ("Child B", FindingPublishDeadlineError("Too late."), 1, None, True),
-        ("Root A", FindingPublishDeadlineError("Too late."), 0, None, True),
+        ("Child B", WorkItemPublishCreateError("Rejected.", outcome_unknown=False), 1, ("Rejected.", False), False),
+        ("Child B", WorkItemPublishCreateError("No answer.", outcome_unknown=True), 1, ("No answer.", True), False),
+        ("Child B", WorkItemPublishDeadlineError("Too late."), 1, None, True),
+        ("Root A", WorkItemPublishDeadlineError("Too late."), 0, None, True),
         ("Child B", RuntimeError("Bug."), 1, (WorkItemPublisher.UNEXPECTED_FAILURE, True), False),
     ],
     ids=[
@@ -534,7 +534,7 @@ async def test_publish_stops_within_the_deadline_and_lists_the_rest_as_not_attem
 async def test_publish_raises_a_deadline_before_opening_the_destination() -> None:
     publisher = _FakePublisher()
 
-    with patch(CLOCK, return_value=20.0), pytest.raises(FindingPublishDeadlineError):
+    with patch(CLOCK, return_value=20.0), pytest.raises(WorkItemPublishDeadlineError):
         await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345", deadline=15)
 
     assert publisher.calls == []
@@ -543,16 +543,16 @@ async def test_publish_raises_a_deadline_before_opening_the_destination() -> Non
 async def test_publish_raises_a_deadline_that_passes_before_the_first_create() -> None:
     publisher = _FakePublisher()
 
-    with patch(CLOCK, side_effect=[0.0, 20.0]), pytest.raises(FindingPublishDeadlineError):
+    with patch(CLOCK, side_effect=[0.0, 20.0]), pytest.raises(WorkItemPublishDeadlineError):
         await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345", deadline=15)
 
     assert publisher.calls == ["open 12345"]
 
 
 async def test_publish_propagates_a_destination_error() -> None:
-    publisher = _FakePublisher(open_error=FindingPublisherUnavailableError("Couldn't reach the service."))
+    publisher = _FakePublisher(open_error=WorkItemPublisherUnavailableError("Couldn't reach the service."))
 
-    with pytest.raises(FindingPublisherUnavailableError, match="Couldn't reach"):
+    with pytest.raises(WorkItemPublisherUnavailableError, match="Couldn't reach"):
         await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345")
 
 
@@ -633,7 +633,7 @@ async def test_publish_summarizes_a_completed_run_without_an_item_in_flight(capl
 
 async def test_publish_writes_one_summary_line_without_personal_data(caplog: pytest.LogCaptureFixture) -> None:
     publisher = _FakePublisher(
-        outcomes={"Root C": FindingPublishCreateError("Rejected.", outcome_unknown=False, diagnostics={"HTTP": "400"})}
+        outcomes={"Root C": WorkItemPublishCreateError("Rejected.", outcome_unknown=False, diagnostics={"HTTP": "400"})}
     )
 
     with caplog.at_level(logging.WARNING):

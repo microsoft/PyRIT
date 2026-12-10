@@ -47,14 +47,14 @@ if TYPE_CHECKING:
     from pyrit.output.sink import FileSink, IPythonMarkdownSink, OutputFormat, Sink, StdoutSink, get_default_sink
     from pyrit.output.work_item_publisher.base import WorkItemPublisher
     from pyrit.output.work_item_publisher.errors import (
-        FindingPublishCreateError,
-        FindingPublishDeadlineError,
-        FindingPublishDestinationError,
-        FindingPublisherConfigurationError,
-        FindingPublishError,
-        FindingPublisherUnavailableError,
-        FindingPublishPlanChangedError,
-        FindingPublishValidationError,
+        WorkItemPublishCreateError,
+        WorkItemPublishDeadlineError,
+        WorkItemPublishDestinationError,
+        WorkItemPublisherConfigurationError,
+        WorkItemPublishError,
+        WorkItemPublisherUnavailableError,
+        WorkItemPublishPlanChangedError,
+        WorkItemPublishValidationError,
     )
     from pyrit.output.work_item_publisher.mapping import (
         DestinationField,
@@ -63,7 +63,11 @@ if TYPE_CHECKING:
         WorkItemFieldMap,
         WorkItemFieldValue,
     )
-    from pyrit.output.work_item_publisher.plan import FindingPublishPlan, FindingPublishPlanItem, plan_finding_publish
+    from pyrit.output.work_item_publisher.plan import (
+        WorkItemPublishPlan,
+        WorkItemPublishPlanItem,
+        plan_work_item_publish,
+    )
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "build_finding_report": "pyrit.output.finding_report.report",
@@ -71,16 +75,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "DestinationField": "pyrit.output.work_item_publisher.mapping",
     "FieldKind": "pyrit.output.work_item_publisher.mapping",
     "FileSink": "pyrit.output.sink",
-    "FindingPublishCreateError": "pyrit.output.work_item_publisher.errors",
-    "FindingPublishDeadlineError": "pyrit.output.work_item_publisher.errors",
-    "FindingPublishDestinationError": "pyrit.output.work_item_publisher.errors",
-    "FindingPublishError": "pyrit.output.work_item_publisher.errors",
-    "FindingPublisherConfigurationError": "pyrit.output.work_item_publisher.errors",
-    "FindingPublisherUnavailableError": "pyrit.output.work_item_publisher.errors",
-    "FindingPublishPlan": "pyrit.output.work_item_publisher.plan",
-    "FindingPublishPlanChangedError": "pyrit.output.work_item_publisher.errors",
-    "FindingPublishPlanItem": "pyrit.output.work_item_publisher.plan",
-    "FindingPublishValidationError": "pyrit.output.work_item_publisher.errors",
     "FindingSelection": "pyrit.output.finding_report.report",
     "FindingSelectionNotFoundError": "pyrit.output.finding_report.selection",
     "FindingSelectionTooLargeError": "pyrit.output.finding_report.selection",
@@ -98,14 +92,24 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "output_score_async": "pyrit.output.helpers",
     "output_scorer_async": "pyrit.output.helpers",
     "output_scorer_selection_report_async": "pyrit.output.helpers",
-    "plan_finding_publish": "pyrit.output.work_item_publisher.plan",
+    "plan_work_item_publish": "pyrit.output.work_item_publisher.plan",
     "PrinterBase": "pyrit.output.base",
     "Sink": "pyrit.output.sink",
     "StdoutSink": "pyrit.output.sink",
     "WorkItemContent": "pyrit.output.work_item_publisher.mapping",
     "WorkItemFieldMap": "pyrit.output.work_item_publisher.mapping",
     "WorkItemFieldValue": "pyrit.output.work_item_publisher.mapping",
+    "WorkItemPublishCreateError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishDeadlineError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishDestinationError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishError": "pyrit.output.work_item_publisher.errors",
     "WorkItemPublisher": "pyrit.output.work_item_publisher.base",
+    "WorkItemPublisherConfigurationError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublisherUnavailableError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishPlan": "pyrit.output.work_item_publisher.plan",
+    "WorkItemPublishPlanChangedError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishPlanItem": "pyrit.output.work_item_publisher.plan",
+    "WorkItemPublishValidationError": "pyrit.output.work_item_publisher.errors",
 }
 
 __all__ = list(_LAZY_EXPORTS)
