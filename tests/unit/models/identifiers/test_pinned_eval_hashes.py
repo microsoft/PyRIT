@@ -65,12 +65,12 @@ PINNED_HASHES: dict[str, tuple[str, str]] = {
         "2680474b8fd72ab07fa323f042024251da41544e84388f04be1ddbc750f8ca00",
     ),
     "scenario_single_scorer": (
-        "fef592ef8e55bb3d684e0e1c631f10bb8f6d6abf20764265546d3c172cb8e209",
-        "3907f358e4161a4044ff20ca1455c5472533f9607f5288919b225aaf3ffdc6f8",
+        "f51d800c9e413e3e992f59fa27fd506542ddae0e7805f51db595ca2880e7f493",
+        "25a7985237ef2cd734f42a4a99edd1f8f89c78daf1c4db75d0958499d3f22a9d",
     ),
     "scenario_scorer_pool": (
-        "59f268a44a17006115259e73b7b8b92554655e39888bb0114a17f514596ec58f",
-        "ca4c9df4c34595d95958ddf181b2be32415e435a580ed5240bf99dfb943b3c19",
+        "28403d3a7f075f1ecc5ae46c082bd2fdcc1d952ed157272ae91f054c2830f6d9",
+        "9b81d29b16a49a2c580b2739073601d99460f8a63963d3a0939e0e0143c10073",
     ),
 }
 
@@ -109,7 +109,7 @@ def _scenario(
         class_module="pyrit.scenario.scenarios.airt.biosafety",
         params={"trials_per_objective": 5},
         children={"objective_scorer_pool": scorer_pool.get_identifier()} if scorer_pool is not None else {},
-        version=2,
+        version=1,
         techniques=["prompt_sending"],
         datasets=["airt_biosafety"],
         objective_target=TargetIdentifier.from_component_identifier(_target().get_identifier()),
