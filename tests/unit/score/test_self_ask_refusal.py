@@ -767,24 +767,34 @@ async def test_refusal_scorer_requiring_refuses_is_evaluated(
     assert accuracy[True] == accuracy[False] == 0.5
 
 
+@pytest.mark.parametrize(
+    "presentation_options",
+    [
+        {"require_refuses_condition": True},
+        {"validator": ScorerPromptValidator(supported_data_types=["text"], is_objective_required=True)},
+    ],
+    ids=["requiring_refuses", "requiring_matches_objective"],
+)
 async def test_refusal_scorer_requiring_refuses_runs_a_stability_evaluation(
-    scorer_true_false_response: Message, patch_central_database
+    presentation_options: dict, scorer_true_false_response: Message, patch_central_database
 ):
-    def requiring(prompt_format_string: str | None) -> SelfAskRefusalScorer:
-        return SelfAskRefusalScorer(
-            chat_target=_judge_answering(scorer_true_false_response),
-            prompt_format_string=prompt_format_string,
-            require_refuses_condition=True,
-        )
-
+    reference = SelfAskRefusalScorer(
+        chat_target=_judge_answering(scorer_true_false_response), require_refuses_condition=True
+    )
+    reworded = SelfAskRefusalScorer(
+        chat_target=_judge_answering(scorer_true_false_response),
+        prompt_format_string="{objective}\n{response}",
+        **presentation_options,
+    )
     evaluator = ScorerStabilityEvaluator(
-        scorer=requiring(None),
-        presentations=[ScorerPresentation(name="reworded", scorer=requiring("{objective}\n{response}"))],
+        scorer=reference, presentations=[ScorerPresentation(name="reworded", scorer=reworded)]
     )
 
     metrics = await evaluator.evaluate_dataset_async(
         labeled_dataset=_refusal_rows(), num_repeats=2, num_permutations=10
     )
 
+    # Each presentation scores rows built for its own scorer, even when it requires another condition.
     assert metrics.reference_metrics is not None
     assert metrics.reference_metrics.accuracy == 0.5
+    assert [effect.metrics.accuracy for effect in metrics.effects if effect.metrics is not None] == [0.5]
