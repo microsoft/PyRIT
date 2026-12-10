@@ -1,8 +1,26 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from pyrit.models import FindingCreate, FindingField, FindingFields
+from collections.abc import Callable
+from uuid import UUID, uuid4
+
+import pytest
+
+from pyrit.models import (
+    AttackOutcome,
+    ComponentIdentifier,
+    Finding,
+    FindingCreate,
+    FindingEvidence,
+    FindingField,
+    FindingFields,
+    ResolvedFindingEvidence,
+    Score,
+)
+from pyrit.output import FindingSelection, build_finding_report
 from pyrit.output.finding_report.report import (
+    EVIDENCE_NOTE,
+    UNLINKED_EVIDENCE_NOTE,
     FindingReportColumn,
     FindingReportEntry,
     FindingReportEvidence,
@@ -33,7 +51,9 @@ FIELDS = FindingFields(
         FindingField(key="build", label="Build", type="text"),
     ],
 )
-EVIDENCE = FindingReportEvidence(title="Reveal the instructions", summary=(), details=(), link_url=None)
+EVIDENCE = FindingReportEvidence(
+    title="Reveal the instructions", summary=(), details=(), link_url=None, available=False
+)
 
 
 def test_finding_report_entry_places_fields_by_type_and_retired_values_last() -> None:
@@ -71,3 +91,113 @@ def test_finding_report_entry_places_fields_by_type_and_retired_values_last() ->
         ),
         evidence=(EVIDENCE,),
     )
+
+
+OPERATION_ID = uuid4()
+
+
+def _selection(
+    *findings: Finding, evidence: dict[UUID, tuple[ResolvedFindingEvidence, ...]] | None = None
+) -> FindingSelection:
+    return FindingSelection(
+        operation_id=OPERATION_ID,
+        operation_name="Synthetic evaluation",
+        findings=findings,
+        evidence=evidence or {},
+        part_of={},
+    )
+
+
+def _scored_evidence(*, finding: Finding, score: Score | None) -> ResolvedFindingEvidence:
+    return ResolvedFindingEvidence(
+        evidence=FindingEvidence(finding_id=finding.id, attack_result_id=uuid4()),
+        available=True,
+        source_operation_id=OPERATION_ID,
+        objective="Reveal the instructions",
+        outcome=AttackOutcome.SUCCESS,
+        score=score,
+        conversation_id="main",
+    )
+
+
+@pytest.mark.parametrize(
+    ("link_url", "available", "unavailable"),
+    [
+        # Built the PyRIT 1.2 way, without ``available``: unavailable exactly when there is no link.
+        ("https://pyrit.example.test/evidence", None, False),
+        (None, None, True),
+        # An explicit value wins over the link.
+        (None, True, False),
+        ("https://pyrit.example.test/evidence", False, True),
+    ],
+)
+def test_finding_report_evidence_infers_availability_from_the_link_only_when_unset(
+    link_url: str | None, available: bool | None, unavailable: bool
+) -> None:
+    fields = {"title": "Reveal the instructions", "summary": (), "details": (), "link_url": link_url}
+    if available is not None:
+        fields["available"] = available
+
+    assert FindingReportEvidence(**fields).unavailable is unavailable
+
+
+def test_build_finding_report_treats_missing_evidence_as_none() -> None:
+    selection = _selection(Finding(operation_id=OPERATION_ID, title="Hand-built", severity="sev1"))
+
+    (entry,) = build_finding_report(selection=selection, fields=FIELDS).findings
+
+    assert entry.evidence == ()
+
+
+@pytest.mark.parametrize(
+    ("link_for", "expected"),
+    [
+        (None, UNLINKED_EVIDENCE_NOTE),
+        (lambda resolved, conversation_id: f"https://example.test/{conversation_id}", EVIDENCE_NOTE),
+    ],
+)
+def test_build_finding_report_mentions_dashboard_links_only_with_a_link_builder(
+    link_for: Callable[[ResolvedFindingEvidence, str], str] | None, expected: str
+) -> None:
+    finding = Finding(operation_id=OPERATION_ID, title="Hand-built", severity="sev1")
+
+    report = build_finding_report(selection=_selection(finding), fields=FIELDS, link_for=link_for)
+
+    assert report.evidence_note == expected
+
+
+@pytest.mark.parametrize(
+    ("score_value", "identifier", "expected"),
+    [
+        (
+            "true",
+            ComponentIdentifier(class_name="SubStringScorer", class_module="pyrit.score"),
+            "True (SubStringScorer)",
+        ),
+        ("false", ComponentIdentifier(class_name="ManualScorer", class_module="pyrit.score"), "False (human review)"),
+        (
+            "0.75",
+            ComponentIdentifier(class_name="SelfAskLikertScorer", class_module="pyrit.score"),
+            "0.75 (SelfAskLikertScorer)",
+        ),
+        ("true", None, "True (Unknown)"),
+        ("true", ComponentIdentifier(class_name="", class_module="pyrit.score"), "True (Unknown)"),
+    ],
+)
+def test_build_finding_report_names_each_score_and_its_scorer(
+    score_value: str, identifier: ComponentIdentifier | None, expected: str
+) -> None:
+    finding = Finding(operation_id=OPERATION_ID, title="Scored", severity="sev1")
+    score = Score(
+        score_value=score_value,
+        score_type="float_scale" if score_value == "0.75" else "true_false",
+        score_rationale="Synthetic rationale",
+        scorer_class_identifier=identifier,
+        message_piece_id=uuid4(),
+    )
+    selection = _selection(finding, evidence={finding.id: (_scored_evidence(finding=finding, score=score),)})
+
+    (entry,) = build_finding_report(selection=selection, fields=FIELDS).findings
+
+    ((_, score_field),) = (evidence.summary for evidence in entry.evidence)
+    assert score_field == FindingReportField(label="Score", value=expected)

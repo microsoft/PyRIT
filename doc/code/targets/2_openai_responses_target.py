@@ -11,7 +11,7 @@
 # %% [markdown]
 # # OpenAI Responses Target
 #
-# In this demo, we show an example of the `OpenAIResponseTarget`. [Responses](https://platform.openai.com/docs/api-reference/responses) is a newer protocol than chat completions and provides additional functionality with a somewhat modified API. The allowed input types include text, image, web search, file search, functions, reasoning, and computer use.
+# In this demo, we show an example of the `OpenAIResponseTarget`. [Responses](https://platform.openai.com/docs/api-reference/responses) is a newer protocol than chat completions and provides additional functionality with a somewhat modified API. The allowed input types include text, image, files, web search, file search, functions, reasoning, and computer use.
 #
 #
 #
@@ -71,6 +71,13 @@ await output_attack_async(result)
 #   }
 # }
 # ```
+#
+# To keep secrets out of `mcp.json`, a stdio entry's `command`, `args`, and
+# `env` values and an HTTP entry's header values can reference environment
+# variables as `${NAME}`, `${NAME:-default}`, or `${env:NAME}`.
+# `MCPToolProvider.from_config_file` and `from_config` resolve them when they
+# load the entry, and raise a `ValueError` if a variable is unset and has no
+# default.
 #
 # To try the HTTP configuration, start the standalone notes server from the
 # repository root in a separate terminal:

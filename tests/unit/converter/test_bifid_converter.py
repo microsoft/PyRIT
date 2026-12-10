@@ -109,3 +109,36 @@ async def test_bifid_converter_identifier_includes_params():
     identifier = converter.get_identifier()
     assert identifier.params["key"] == "secret"
     assert identifier.params["period"] == 7
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Camel jockey", "CAMELIOCKEY"),
+        ("flee at once! (123)", "FLEEATONCE"),
+        ("Injun", "INIUN"),
+        ("C A9", "CA"),
+        ("J7", "I"),
+        ("Jim!", "IIM"),
+        ("Joke!", "IOKE"),
+        ("caf\u00e9 ol\u00e9", "CAFOL"),
+    ],
+)
+def test_bifid_converter_to_ascii_equivalent_matches_faithful_decode(text, expected):
+    # A faithful decode yields only the uppercase letters that were enciphered, with J folded to I, however
+    # short the run is.
+    assert BifidConverter.to_ascii_equivalent(text=text) == expected
+
+
+@pytest.mark.parametrize("text", ["", "123 !?", "\u00e9\u00e8 \u4f60\u597d"])
+def test_bifid_converter_to_ascii_equivalent_none_without_ascii_letters(text):
+    # Bifid enciphers nothing when there is no ASCII letter, so there is no decode to offer.
+    assert BifidConverter.to_ascii_equivalent(text=text) is None
+
+
+async def test_bifid_converter_to_ascii_equivalent_round_trips_through_cipher():
+    # Enciphering the fold gives the same ciphertext as enciphering the original text.
+    converter = BifidConverter()
+    original = await converter.convert_async(prompt="Camel jockey", input_type="text")
+    folded = await converter.convert_async(prompt=BifidConverter.to_ascii_equivalent(text="Camel jockey"))
+    assert folded.output_text == original.output_text

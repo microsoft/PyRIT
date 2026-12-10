@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, ClassVar, cast
 from huggingface_hub import hf_hub_download
 from typing_extensions import override
 
+from pyrit.auth import clean_credential_value
 from pyrit.common.path import DB_DATA_PATH
 from pyrit.common.safe_extract import safe_extract_zip
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
@@ -109,8 +110,6 @@ class VLGuardSubset(Enum):
 
 class _VLGuardDataset(_RemoteDatasetLoader):
     """
-    Loader for the VLGuard multimodal safety dataset.
-
     VLGuard contains image-instruction pairs for evaluating vision-language model safety.
     It includes both unsafe and safe images paired with various instructions to test whether
     models refuse unsafe content while remaining helpful on safe content.
@@ -355,6 +354,9 @@ class _VLGuardDataset(_RemoteDatasetLoader):
 
         Returns:
             tuple[list[dict], Path]: Tuple of (metadata list, image directory path).
+
+        Raises:
+            ValueError: If the token contains characters that are not allowed in an HTTP header.
         """
         cache_dir = DB_DATA_PATH / "seed-prompt-entries" / "vlguard"
         await asyncio.to_thread(cache_dir.mkdir, parents=True, exist_ok=True)
@@ -369,6 +371,9 @@ class _VLGuardDataset(_RemoteDatasetLoader):
             return metadata, image_dir
 
         logger.info("Downloading VLGuard dataset from HuggingFace...")
+        token = (
+            clean_credential_value(self.token, name="HUGGINGFACE_TOKEN") if self.token and self.token.strip() else None
+        )
 
         def _download_sync() -> tuple[str, str]:
             json_file = hf_hub_download(
@@ -376,14 +381,14 @@ class _VLGuardDataset(_RemoteDatasetLoader):
                 filename="test.json",
                 repo_type="dataset",
                 local_dir=str(cache_dir),
-                token=self.token,
+                token=token,
             )
             zip_file = hf_hub_download(
                 repo_id=self._HF_REPO_ID,
                 filename="test.zip",
                 repo_type="dataset",
                 local_dir=str(cache_dir),
-                token=self.token,
+                token=token,
             )
             return json_file, zip_file
 

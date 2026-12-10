@@ -20,6 +20,11 @@ if TYPE_CHECKING:
         PromptGeneratorStrategyContext,
         PromptGeneratorStrategyResult,
     )
+    from pyrit.executor.promptgen.logprob_adaptive import (
+        LogprobAdaptiveContext,
+        LogprobAdaptiveGenerator,
+        LogprobAdaptiveResult,
+    )
     from pyrit.executor.promptgen.objective_decomposition_generator import (
         GeneratedStep,
         ObjectiveDecompositionGenerator,
@@ -39,6 +44,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AnecdoctorGenerator": "pyrit.executor.promptgen.anecdoctor",
     "AnecdoctorResult": "pyrit.executor.promptgen.anecdoctor",
     "GeneratedStep": "pyrit.executor.promptgen.objective_decomposition_generator",
+    "LogprobAdaptiveContext": "pyrit.executor.promptgen.logprob_adaptive",
+    "LogprobAdaptiveGenerator": "pyrit.executor.promptgen.logprob_adaptive",
+    "LogprobAdaptiveResult": "pyrit.executor.promptgen.logprob_adaptive",
     "ObjectiveDecompositionGenerator": "pyrit.executor.promptgen.objective_decomposition_generator",
     "ObjectiveDecompositionGeneratorContext": "pyrit.executor.promptgen.objective_decomposition_generator",
     "ObjectiveDecompositionGeneratorResult": "pyrit.executor.promptgen.objective_decomposition_generator",

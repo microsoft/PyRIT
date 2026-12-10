@@ -227,6 +227,8 @@ print_scenario_list(items=response.items)
 # refusals and content-filter responses as blocked model responses, applies the configured scoring
 # policy, and returns a completed `AttackResult`. A refusal that does not achieve the objective normally
 # produces `AttackOutcome.FAILURE`; a response that achieves it produces `AttackOutcome.SUCCESS`.
+# Likewise, when a content filter, a provider policy, or the scoring model itself blocks a scoring request,
+# a scenario's default objective scorer records an undetermined verdict with the provider's reason.
 
 # %% [markdown] class="col-page-right"
 #
@@ -250,7 +252,7 @@ print_scenario_list(items=response.items)
 #         SCORE --> SCORE_RESULT{"Scoring result"}
 #         SCORE_RESULT -->|Objective not achieved| MORE{"Attack-specific attempt or turn remains?"}
 #         SCORE_RESULT -->|Objective achieved| SUCCESS["AttackResult<br/>AttackOutcome.SUCCESS"]
-#         SCORE_RESULT -->|No objective scorer| UNDETERMINED["AttackResult<br/>AttackOutcome.UNDETERMINED"]
+#         SCORE_RESULT -->|No objective scorer<br/>or no verdict reachable| UNDETERMINED["AttackResult<br/>AttackOutcome.UNDETERMINED"]
 #         SCORE_RESULT -->|Invalid JSON;<br/>retry remains| RETRY_SCORE["Repeat from<br/>Apply configured scorer policy"]
 #         SCORE_RESULT -->|Scorer error or<br/>out of retries| EXEC_ERROR
 #         MORE -->|Yes| RETRY_ATTACK["Repeat from<br/>Send or continue conversation"]

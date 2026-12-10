@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import stat
+import subprocess
 import threading
 import time
 from contextlib import nullcontext
@@ -16,6 +18,7 @@ from typing import TYPE_CHECKING, TypeVar, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from openai.types.responses import ResponseOutputText
 from unit.async_utils import (
     TEST_WATCHDOG_SECONDS,
     drain_tasks_async,
@@ -26,11 +29,15 @@ from unit.async_utils import (
 from pyrit._code_execution import (
     DockerExecutionClient,
     DockerRuntimeProfile,
+    ExecutionClient,
     ExecutionInfrastructureError,
+    ExecutionInputError,
     docker_client,
 )
 from pyrit._code_execution.docker_client import _ClientOutput, _ContainerState, _InvocationResult
+from pyrit.models import MessagePiece
 from pyrit.models.code_execution import _ExecutionRun, _ProgramInvocation
+from pyrit.prompt_target import ExecutionToolProvider, OpenAIResponseTarget
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -89,6 +96,7 @@ def _control(
     code: int = 0,
     oom: bool = False,
     removal_fails: bool = False,
+    inspect_fails: bool = False,
     capabilities: str = "cgroupfs true true true true true",
     volumes: str = "null",
 ) -> AsyncMock:
@@ -99,6 +107,8 @@ def _control(
         if arguments[:2] == ("image", "inspect"):
             return 0, volumes
         if arguments[0] == "inspect":
+            if inspect_fails:
+                return -1, "docker inspect timed out"
             started = "0001-01-01T00:00:00Z" if state == "created" else _STARTED
             return 0, f"{state} {code} {str(oom).lower()} {started}"
         if arguments[0] == "kill":
@@ -110,6 +120,31 @@ def _control(
         return (1, "daemon unavailable") if removal_fails else (0, "")
 
     return AsyncMock(side_effect=command_async)
+
+
+async def test_a_failed_inspection_after_a_run_is_not_reported_as_never_started_async(
+    client: DockerExecutionClient,
+) -> None:
+    with (
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=_process(output=b"ran")),
+        patch.object(client, "_control_async", _control(inspect_fails=True)),
+        pytest.raises(ExecutionInfrastructureError, match="could not inspect the container") as raised,
+    ):
+        await _run_async(client)
+    # The program may have run, so the outcome stays unknown rather than "never started".
+    assert raised.value.invoked is True
+
+
+async def test_a_docker_client_that_cannot_start_reports_the_program_as_not_run_async(
+    client: DockerExecutionClient,
+) -> None:
+    with (
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, side_effect=OSError("not found")),
+        patch.object(client, "_control_async", _control()),
+        pytest.raises(ExecutionInfrastructureError, match="could not start") as raised,
+    ):
+        await _run_async(client)
+    assert raised.value.invoked is False
 
 
 async def _run_async(client: DockerExecutionClient) -> _ExecutionRun:
@@ -137,9 +172,10 @@ async def test_unsupported_resource_controls_prevent_execution_async(
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
         patch.object(client, "_control_async", _control(capabilities=capabilities)),
-        pytest.raises(ExecutionInfrastructureError, match="must support cgroup"),
+        pytest.raises(ExecutionInfrastructureError, match="must support cgroup") as raised,
     ):
         await _run_async(client)
+    assert raised.value.invoked is False
     launch.assert_not_awaited()
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
 
@@ -151,9 +187,10 @@ async def test_image_volumes_prevent_execution_async(
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
         patch.object(client, "_control_async", _control(volumes=volumes)),
-        pytest.raises(ExecutionInfrastructureError, match="must not declare volumes"),
+        pytest.raises(ExecutionInfrastructureError, match="must not declare volumes") as raised,
     ):
         await _run_async(client)
+    assert raised.value.invoked is False
     launch.assert_not_awaited()
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
 
@@ -181,9 +218,10 @@ async def test_preflight_failures_prevent_execution_async(
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
         patch.object(client, "_control_async", side_effect=control_async),
-        pytest.raises(ExecutionInfrastructureError, match=f"could not inspect.*{message}"),
+        pytest.raises(ExecutionInfrastructureError, match=f"could not inspect.*{message}") as raised,
     ):
         await _run_async(client)
+    assert raised.value.invoked is False
     launch.assert_not_awaited()
 
 
@@ -240,8 +278,10 @@ async def test_container_and_client_outcomes_async(
         patch.object(client, "_run_arguments", wraps=client._run_arguments) as arguments,
     ):
         if error is not None:
-            with pytest.raises(ExecutionInfrastructureError, match=error):
+            with pytest.raises(ExecutionInfrastructureError, match=error) as raised:
                 await _run_async(client)
+            # Only a container that never started is known not to have run the program.
+            assert raised.value.invoked is (state != "created")
         else:
             event = (await _run_async(client)).events[0]
             assert event.exit_code == (None if oom else code)
@@ -535,17 +575,20 @@ def test_program_bytes_and_readonly_file_cleanup(client: DockerExecutionClient, 
     assert not workspace.exists()
 
 
-async def test_partial_workspace_is_removed_after_write_failure_async(
+async def test_a_failed_program_write_is_a_backend_failure_before_anything_runs_async(
     client: DockerExecutionClient, tmp_path: Path
 ) -> None:
     with (
         patch.object(client, "_control_async", _control()),
         patch("pathlib.Path.write_bytes", side_effect=OSError("disk full")),
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
-        pytest.raises(OSError, match="disk full"),
+        pytest.raises(ExecutionInfrastructureError, match="could not write the program: disk full") as raised,
     ):
         await _run_async(client)
+    assert raised.value.invoked is False
+    assert isinstance(raised.value.__cause__, OSError)
     launch.assert_not_awaited()
+    # The partial workspace is removed.
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
 
 
@@ -674,12 +717,14 @@ async def test_repeated_cancellation_drains_process_cleanup_async(client: Docker
 
 @pytest.mark.parametrize("case", ["empty", "unknown", "missing-client"])
 async def test_invalid_requests_fail_before_execution_async(client: DockerExecutionClient, case: str) -> None:
-    with pytest.raises(ExecutionInfrastructureError if case == "missing-client" else ValueError):
+    with pytest.raises(ExecutionInfrastructureError if case == "missing-client" else ExecutionInputError) as raised:
         await client.execute_async(
             program="print(1)",
             runtime_profile_name="unknown" if case == "unknown" else "python",
             invocations=() if case == "empty" else (_ProgramInvocation(),),
         )
+    if case == "missing-client":
+        assert raised.value.invoked is False
 
 
 @pytest.mark.parametrize(
@@ -761,3 +806,153 @@ async def test_malformed_container_state_is_an_infrastructure_failure_async(
         pytest.raises(ExecutionInfrastructureError, match=message),
     ):
         await client._inspect_async(name="pyrit-sandbox-1", cli_stderr=b"")
+
+
+def test_capabilities_declare_the_configured_runtimes_and_limits(client: DockerExecutionClient) -> None:
+    capabilities = client.get_capabilities()
+    assert isinstance(client, ExecutionClient)
+    assert capabilities.get_runtime_profile_names() == frozenset({"python"})
+    assert capabilities.fresh_per_invocation is True
+    assert capabilities.min_timeout_seconds == capabilities.default_timeout_seconds == 10.0
+    assert capabilities.max_timeout_seconds == 10.0
+    assert capabilities.max_arguments_bytes == 8_192
+    assert capabilities.max_arguments == 1_024
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_model_tool_call_runs_in_a_container_and_returns_its_result_async(
+    client: DockerExecutionClient,
+) -> None:
+    target = OpenAIResponseTarget(
+        model_name="gpt-4",
+        endpoint="https://mock.azure.com",
+        api_key="mock-key",
+        tool_providers=[ExecutionToolProvider(client=client)],
+    )
+    call = MagicMock(status="completed", error=None)
+    call.output = [MagicMock(type="function_call", call_id="call_1", arguments=json.dumps({"program": "print('ok')"}))]
+    call.output[0].name = "run_python"
+    answer = MagicMock(status="completed", error=None)
+    text = ResponseOutputText(annotations=[], text="It printed ok.", type="output_text")
+    answer.output = [MagicMock(type="message", content=[text])]
+    sent: list[list[dict[str, object]]] = []
+
+    async def create_async(**kwargs: object) -> MagicMock:
+        sent.append(kwargs["input"])  # type: ignore[arg-type]
+        return call if len(sent) == 1 else answer
+
+    with (
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=_process(output=b"ok")) as launch,
+        patch.object(client, "_control_async", _control()),
+        patch.object(target._async_client.responses, "create", side_effect=create_async),
+    ):
+        responses = await target.send_prompt_async(
+            message=MessagePiece(role="user", original_value="Run it").to_message()
+        )
+
+    argv = launch.call_args.args
+    assert "--network" in argv and argv[argv.index("--network") + 1] == "none"
+    output = json.loads(sent[1][-1]["output"])  # type: ignore[arg-type]
+    assert (output["exit_code"], output["stdout"], output["timed_out"]) == (0, "ok", False)
+    assert responses[-1].get_value() == "It printed ok."
+
+
+def test_profile_names_that_differ_only_in_punctuation_are_allowed() -> None:
+    profile = DockerRuntimeProfile(image=_IMAGE, command=("python3",))
+    client = DockerExecutionClient(profiles={"py-3": profile, "py_3": profile})
+    assert client.get_capabilities().get_runtime_profile_names() == frozenset({"py-3", "py_3"})
+
+
+async def test_runtime_profiles_name_and_describe_their_tools_async() -> None:
+    client = DockerExecutionClient(
+        profiles={
+            "python": DockerRuntimeProfile(image=_IMAGE, command=("python3",)),
+            "python-numpy": DockerRuntimeProfile(image=_IMAGE, command=("python3",), description="Python 3 with numpy"),
+        }
+    )
+
+    tools = {tool.name: tool for tool in await ExecutionToolProvider(client=client).get_tools_async()}
+
+    assert sorted(tools) == ["run_python", "run_python_numpy"]
+    assert "Python 3 with numpy" in tools["run_python_numpy"].description
+    # Docker accepts only its configured timeout, so the tool states it instead of offering a choice.
+    assert "timeout_seconds" not in tools["run_python_numpy"].parameters["properties"]  # type: ignore[operator]
+    assert "Each run stops after 10 seconds." in tools["run_python_numpy"].description
+
+
+@pytest.mark.parametrize(
+    ("invocation", "timeout_seconds", "message"),
+    [
+        (_ProgramInvocation(arguments=("x" * 20_000,)), None, "standard input"),
+        (_ProgramInvocation(arguments=(" ",) * 8_192), None, "has 8192 arguments"),
+        (_ProgramInvocation(stdin="\ud800"), None, "not valid UTF-8"),
+        (_ProgramInvocation(), 10.5, "at most 10"),
+        (_ProgramInvocation(), 2.5, "at least 10"),
+        (_ProgramInvocation(), 0, "at least 10"),
+    ],
+)
+async def test_requests_over_the_limits_are_rejected_before_docker_is_called_async(
+    client: DockerExecutionClient, invocation: _ProgramInvocation, timeout_seconds: float | None, message: str
+) -> None:
+    with (
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
+        patch.object(client, "_control_async", _control()) as control,
+        pytest.raises(ExecutionInputError, match=message),
+    ):
+        await client.execute_async(
+            program="print(1)",
+            runtime_profile_name="python",
+            invocations=(invocation,),
+            timeout_seconds=timeout_seconds,
+        )
+    launch.assert_not_awaited()
+    control.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "shape", ["quotes", "quotes-and-a-space", "backslash-quote-pairs", "many-arguments", "most-arguments"]
+)
+async def test_the_largest_accepted_arguments_fit_the_windows_command_line_async(
+    client: DockerExecutionClient, shape: str
+) -> None:
+    limit = client.get_capabilities().max_arguments_bytes
+    count = client.get_capabilities().max_arguments
+    assert limit is not None
+    assert count is not None
+    arguments = {
+        "quotes": ('"' * limit,),
+        "quotes-and-a-space": ('"' * (limit - 1) + " ",),
+        "backslash-quote-pairs": ('\\"' * (limit // 2),),
+        "many-arguments": ('"' * (limit // 128),) * 128,
+        # Every empty argument still costs two quotes and a separator.
+        "most-arguments": ('"' * (limit - 1) + " ",) + ("",) * (count - 1),
+    }[shape]
+    with (
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=_process()) as launch,
+        patch.object(client, "_control_async", _control()),
+    ):
+        await client.execute_async(
+            program="print(1)", runtime_profile_name="python", invocations=(_ProgramInvocation(arguments=arguments),)
+        )
+    # Windows quotes each argument this way, which can double it, and CreateProcess accepts at most
+    # 32,767 characters, including the terminating null.
+    assert len(subprocess.list2cmdline(launch.await_args.args)) < 32_767
+
+
+@pytest.mark.parametrize(("timeout_seconds", "expected"), [(None, 10.0), (10, 10.0)])
+async def test_each_invocation_gets_the_configured_timeout_async(
+    client: DockerExecutionClient, timeout_seconds: float | None, expected: float
+) -> None:
+    run = AsyncMock(side_effect=AssertionError("stop after recording the timeout"))
+    with (
+        patch.object(client, "_control_async", _control()),
+        patch.object(client, "_run_invocation_async", run),
+        pytest.raises(AssertionError, match="stop after"),
+    ):
+        await client.execute_async(
+            program="print(1)",
+            runtime_profile_name="python",
+            invocations=(_ProgramInvocation(),),
+            timeout_seconds=timeout_seconds,
+        )
+    assert run.await_args.kwargs["timeout_seconds"] == expected

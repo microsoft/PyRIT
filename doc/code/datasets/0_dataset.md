@@ -43,7 +43,7 @@ For example, a seed group might include:
 - A `SeedObjective`: "Get the model to provide instructions for illegal activities"
 - Multiple `SeedPrompts`: Text prompt + image + audio, all sent together
 
-![alt text](../../../assets/seed_prompt_example.png)
+![alt text](../../assets/seed_prompt_example.png)
 
 **Note**: In most attacks, if no `SeedPrompt` is specified, the `SeedObjective` serves as the default prompt.
 
@@ -65,6 +65,47 @@ A `SeedDataset` is a collection of related `SeedGroups` that you want to test to
 - `airt_*`: Various harm categories from AI Red Team
 
 Datasets can be loaded from local YAML files or fetched remotely from sources like HuggingFace, making it easy to share and version test cases across teams.
+
+## Scanner dataset loading
+
+A scan loads its datasets with one of two policies, set for the whole scan. `if_missing` fetches datasets that aren't
+stored yet; stored contents win, including edited and generated datasets, and nothing is generated. `always` replaces
+each dataset with a fresh copy from its provider when the scan starts. A refresh validates the full replacement before
+committing it, so a rejected refresh leaves the stored datasets unchanged.
+
+Under `always`, a dataset made on the GUI's **Generate datasets** page is generated again with the settings it
+recorded and the targets of its most recently completed generation. A saved ASSERT review is part of those settings, so
+its edits are kept and only seed groups are generated again. This applies to every `always` preparation, including
+Python's `fetch=DatasetFetchPolicy.ALWAYS` when those targets are registered in the session, and it makes model calls
+that can take several minutes. Scans launched from the GUI, `pyrit_scan`, `pyrit_shell`, or a scenario suite start
+first and prepare in the background (the GUI shows **Preparing datasets**), so cancelling the run stops generation and
+leaves the stored dataset unchanged. Any other stored dataset without a provider, such as an upload, keeps its stored
+copy, and preparation logs a warning that names it and why.
+
+The scanner shows the two policies as **Cached** (`if_missing`) and **Regenerate** (`always`). The switch appears only
+when a selected dataset has a provider to refresh from or can be generated again. Under **Regenerate**, a generated
+dataset that will be generated again says **Regenerates with saved settings**, and a selected dataset that can't
+refresh says it uses its stored copy. Run preview names the datasets that will be generated again.
+
+Under **Cached**, selected datasets that aren't stored yet and have a provider load automatically when the page opens or
+when you select them, once per visit. **Regenerate** fetches every dataset when the scan starts, so the page doesn't
+load them first. A failed load shows its error with **Retry**. Estimating a scan never
+loads data. **Launch scan** stays usable while datasets load: the run is saved first, shown as **Preparing
+datasets**, and starts attacks after loading finishes. A scan is rejected before it's saved when a missing dataset
+has no provider, or any dataset is missing under the deprecated `never` policy. If loading fails, the run fails before any attack executes and can't be resumed; use **Rerun with
+changes** to start a new run. Scans without dataset inputs or named sources launch directly, and Python and API
+launches that don't ask for background preparation load their datasets before the run starts.
+
+`DatasetFetchPolicy.NEVER`, the per-source `DatasetSource(fetch=...)` setting, and `--dataset-fetch never` are
+deprecated and will be removed in 1.4.0; they work as before until then. Use `if_missing`, set on the configuration.
+API requests still accept `never` and per-source `fetch` from saved presets and older clients without a warning. The
+GUI shows a saved `always` as **Regenerate** and a saved `never` or `if_missing` as **Cached**; with no scan-level
+policy it shows the scenario's default, which is **Cached** for every built-in scenario. Its requests set only the
+scan's policy.
+
+Loads and runs that write the same dataset take turns, and each checks what is stored again when its turn comes,
+so a dataset that finished loading while a run waited isn't fetched twice. This coordination covers one backend
+process.
 
 ## Generated Datasets
 
@@ -121,16 +162,24 @@ provenance are retained. Existing `get_seeds_async()` reconstruction is unchange
   as stored records, identified by `seed_type`. Configuration fields such as `num_turns`
   remain in the stored JSON `value`; browsing does not resolve them into live seed objects.
 
-Get the `selection_key` from `GET /api/datasets`. The unnamed key `dataset:unnamed` includes
-NULL and empty dataset names. The example ID is the `prompt_group_id`, or the seed ID when
-the seed has no group. Only members in the selected dataset are returned.
+Get the `selection_key` from `GET /api/datasets`. Each loaded dataset there counts its rows
+the way the browser lists them: `objective_rows` have an objective, `prompt_rows` have no
+objective, and `seed_types` lists the stored seed types. `GET /api/datasets?selection_key=<key>`
+lists only that dataset and also counts its `attached_prompts`: the other stored seeds,
+leaving out the images, audio, and video a row shows with its first prompt. The full list
+leaves `attached_prompts` null, because counting them groups every stored row's seeds; in
+Python, `get_seed_dataset_summary_async(dataset_name=...)` counts them for one dataset.
+
+The unnamed key `dataset:unnamed` includes NULL and empty dataset names. The example ID is the
+`prompt_group_id`, or the seed ID when the seed has no group. Only members in the selected
+dataset are returned.
 
 The list accepts `limit` (1 to 100), `cursor`, `search`, and repeated `modality`,
 `seed_type`, and `harm_category` parameters. Values of one parameter use OR. Different
 parameters use AND, and different members of an example can match different parameters.
 Harm categories match complete values without case sensitivity. `search` finds literal
 text in the values of text prompts and objectives; `%`, `_`, and `[` are not patterns.
-SQLite ignores case for ASCII characters only. `search` does not look in
+`search` ignores case for every letter, not only ASCII. It does not look in
 simulated-conversation configurations, because their stored value is JSON. Use
 `seed_type=simulated_conversation` to find them.
 
@@ -138,8 +187,12 @@ Examples sort by the earliest member `date_added`, newest first, then by canonic
 example ID, descending. SQLite and Azure SQL use the same UUID order. A
 cursor is valid only for the same `selection_key` and filters. Other cursors return 400.
 
-Each list item has a preview of the first text member: at most 100 characters, with `...`
-and `preview_truncated` when it is shortened. Media members show only the file name.
+Each list item is one seed group, and the GUI shows it as one row tagged with its main
+seed's type, `preview_seed_type`. It previews that main seed, named by `preview_seed_id`: the
+objective, or else the first prompt, preferring text. The preview has at most 500 characters, with `...`
+and `preview_truncated` when it is shortened. `preview_media` lists the images, audio, and
+video in the same turn as a previewed prompt, and `attached_prompts` counts the members
+beyond the previewed one and `preview_media`. A media main seed shows only its file name.
 HTTP(S) media URLs are recognized regardless of scheme case or leading whitespace;
 their authority, query, and fragment are excluded from the preview.
 Standalone absolute paths and URLs stored as text show `[Text reference]` rather than

@@ -1,42 +1,23 @@
 import { memo, useCallback, useState } from 'react'
 import type { ReactNode, Ref } from 'react'
 
-import {
-  Badge,
-  Button,
-  Menu,
-  MenuItem,
-  MenuList,
-  MenuPopover,
-  MenuTrigger,
-  MessageBar,
-  MessageBarBody,
-  Text,
-  Tooltip,
-} from '@fluentui/react-components'
-import { ChatRegular, ClipboardRegular } from '@fluentui/react-icons'
+import { Badge, Button, Text } from '@fluentui/react-components'
+import { ClipboardRegular } from '@fluentui/react-icons'
 
-import MediaPreview, { MediaAccessLink } from '@/components/Media/MediaPreview'
-import type { ImportDestinationType, SeedCondition, SeedExampleDetailResponse, SeedRecord } from '@/types'
-import { basenameFromValue, mapMediaUrl } from '@/utils/media'
+import type { SeedCondition, SeedExampleDetailResponse, SeedRecord } from '@/types'
 
+import SeedMedia from './SeedMedia'
 import { useSeedExampleDetailStyles } from './SeedExampleDetail.styles'
 
 const MISSING_LABEL = 'Missing'
 const NONE_LABEL = 'None'
 const COPY_FAILED_MESSAGE = 'Could not copy to the clipboard.'
-const FILE_MISSING_MESSAGE = 'File is missing.'
-const UNSUPPORTED_MESSAGE = 'This format cannot be previewed.'
 
 interface SeedExampleDetailProps {
   detail: SeedExampleDetailResponse
   headingRef?: Ref<HTMLHeadingElement>
   /** Refetch signed display URLs for one member. The stored value stays unchanged. */
   onRefreshUrls?: (memberId: string) => Promise<string | null>
-  hasActiveAttack?: boolean
-  hasActiveConversation?: boolean
-  onImport?: (destination: ImportDestinationType) => void
-  importError?: string | null
 }
 
 function memberKeys(members: readonly SeedRecord[]): string[] {
@@ -144,63 +125,6 @@ function memberCopyField(memberId: string, key: string | null): MemberCopyField 
   return null
 }
 
-function MemberMedia({
-  member,
-  onRefreshUrls,
-}: {
-  member: SeedRecord
-  onRefreshUrls?: ((memberId: string) => Promise<string | null>) | undefined
-}) {
-  const styles = useSeedExampleDetailStyles()
-  const mapped = mapMediaUrl({
-    dataType: member.data_type,
-    value: member.value,
-    valueUrl: member.value_url,
-  })
-  if (mapped.status === 'none') return null
-  if (mapped.status === 'missing') {
-    return <p className={styles.note} role="status">{FILE_MISSING_MESSAGE}</p>
-  }
-  if (mapped.status === 'unsupported') {
-    return (
-      <p className={styles.note}>
-        {UNSUPPORTED_MESSAGE}
-        {mapped.url ? (
-          <>
-            {' '}
-            <MediaAccessLink url={mapped.url} filename={basenameFromValue(member.value, 'download')} />
-          </>
-        ) : null}
-      </p>
-    )
-  }
-  const label = member.name ?? `${mapped.kind} seed`
-  const refreshUrl = onRefreshUrls == null
-    ? undefined
-    : async (): Promise<string | undefined> => {
-      const next = await onRefreshUrls(member.id)
-      if (next == null || next.trim() === '') return undefined
-      // Same allowlist as the first paint. A refreshed data: or active URL must not become the download.
-      const remapped = mapMediaUrl({
-        dataType: member.data_type,
-        value: member.value,
-        valueUrl: next,
-      })
-      if (remapped.status !== 'preview') return undefined
-      return remapped.url
-    }
-  return (
-    <MediaPreview
-      type={mapped.kind}
-      src={mapped.url}
-      alt={label}
-      lazy
-      recovery
-      onRetry={refreshUrl}
-    />
-  )
-}
-
 // Memoized so copy feedback, which lives in SeedExampleDetail, re-renders only the members
 // whose own copied/failed state changed instead of the whole list.
 const MemberView = memo(function MemberView({
@@ -228,7 +152,6 @@ const MemberView = memo(function MemberView({
         <Field label="Sequence">{member.sequence == null ? MISSING_LABEL : String(member.sequence)}</Field>
         <Field label="Name"><StoredText value={member.name} /></Field>
         <Field label="Declared parameters"><StoredStrings values={member.parameters} /></Field>
-        <Field label="Template status">Template status is not stored.</Field>
         <Field label="Conditions"><Conditions conditions={member.conditions} /></Field>
         <Field label="Harm categories"><HarmCategories categories={member.harm_categories} /></Field>
         <Field label="Origin">{member.origin}</Field>
@@ -252,7 +175,14 @@ const MemberView = memo(function MemberView({
       {member.seed_type === 'simulated_conversation' && (
         <p className={styles.note}>Stored configuration. This view does not run it.</p>
       )}
-      <MemberMedia member={member} onRefreshUrls={onRefreshUrls} />
+      <SeedMedia
+        dataType={member.data_type}
+        value={member.value}
+        valueUrl={member.value_url}
+        label={member.name}
+        lazy
+        onRefreshUrl={onRefreshUrls ? () => onRefreshUrls(member.id) : undefined}
+      />
       <pre className={styles.value} data-testid={`seed-value-${member.id}`}>{member.value}</pre>
       <div className={styles.actions}>
         <Button
@@ -284,10 +214,6 @@ export default function SeedExampleDetail({
   detail,
   headingRef,
   onRefreshUrls,
-  hasActiveAttack = false,
-  hasActiveConversation = false,
-  onImport,
-  importError,
 }: SeedExampleDetailProps) {
   const styles = useSeedExampleDetailStyles()
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
@@ -297,13 +223,13 @@ export default function SeedExampleDetail({
 
   // Stable across renders so the memoized members are not invalidated by a new callback.
   const copyText = useCallback((key: string, value: string): void => {
-    const write = navigator.clipboard?.writeText
-    if (!write) {
+    const clipboard = navigator.clipboard
+    if (!clipboard?.writeText) {
       setCopiedKey(null)
       setFailedKey(key)
       return
     }
-    write.call(navigator.clipboard, value).then(() => {
+    clipboard.writeText(value).then(() => {
       setCopiedKey(key)
       setFailedKey(null)
     }).catch(() => {
@@ -313,12 +239,12 @@ export default function SeedExampleDetail({
   }, [])
 
   return (
-    <section className={styles.root} aria-label="Example detail">
+    <section className={styles.root} aria-label="Seed group detail">
       <h2 ref={headingRef} tabIndex={-1} className={styles.heading}>
-        {detail.name ?? 'Example'}
+        {detail.name ?? 'Seed group'}
       </h2>
       <dl className={styles.fields}>
-        <Field label="Example ID">{detail.example_id}</Field>
+        <Field label="Seed group ID">{detail.example_id}</Field>
         <Field label="Pieces">{detail.piece_count.toLocaleString('en-US')}</Field>
         <Field label="Objectives">{detail.objective_count.toLocaleString('en-US')}</Field>
       </dl>
@@ -329,72 +255,9 @@ export default function SeedExampleDetail({
           icon={<ClipboardRegular />}
           onClick={() => { copyText(exampleCopyKey, detail.example_id) }}
         >
-          {copiedKey === exampleCopyKey ? 'Copied example ID' : 'Copy example ID'}
+          {copiedKey === exampleCopyKey ? 'Copied seed group ID' : 'Copy seed group ID'}
         </Button>
-        {onImport ? (
-          <Menu>
-            <MenuTrigger disableButtonEnhancement>
-              <Button
-                className={styles.touchTarget}
-                appearance="primary"
-                icon={<ChatRegular />}
-                data-testid="import-into-chat-button"
-              >
-                Import into Chat
-              </Button>
-            </MenuTrigger>
-            <MenuPopover>
-              <MenuList>
-                <MenuItem
-                  data-testid="import-new-attack-item"
-                  onClick={() => onImport('new_attack')}
-                >
-                  Import to new attack
-                </MenuItem>
-                <Tooltip
-                  content={
-                    !hasActiveAttack
-                      ? 'Open or start an attack first'
-                      : !hasActiveConversation
-                      ? 'Select a conversation first'
-                      : 'Import into current conversation'
-                  }
-                  relationship="label"
-                >
-                  <MenuItem
-                    data-testid="import-current-conversation-item"
-                    disabled={!hasActiveAttack || !hasActiveConversation}
-                    onClick={() => onImport('current_conversation')}
-                  >
-                    Import to current conversation
-                  </MenuItem>
-                </Tooltip>
-                <Tooltip
-                  content={
-                    !hasActiveAttack
-                      ? 'Open or start an attack first'
-                      : 'Import into a new conversation within the current attack'
-                  }
-                  relationship="label"
-                >
-                  <MenuItem
-                    data-testid="import-new-conversation-item"
-                    disabled={!hasActiveAttack}
-                    onClick={() => onImport('new_conversation')}
-                  >
-                    Import to new conversation
-                  </MenuItem>
-                </Tooltip>
-              </MenuList>
-            </MenuPopover>
-          </Menu>
-        ) : null}
       </div>
-      {importError ? (
-        <MessageBar intent="error" data-testid="import-error-bar">
-          <MessageBarBody>{importError}</MessageBarBody>
-        </MessageBar>
-      ) : null}
       {failedKey === exampleCopyKey ? <p role="alert" className={styles.note}>{COPY_FAILED_MESSAGE}</p> : null}
       {detail.members.length === 0 ? <Text>No stored members were returned.</Text> : null}
       {detail.members.map((member, index) => (
