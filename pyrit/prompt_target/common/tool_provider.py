@@ -6,23 +6,28 @@ from __future__ import annotations
 import inspect
 import re
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, get_type_hints, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, create_model
+
+from pyrit.models import ToolDefinition
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
     from contextlib import AbstractAsyncContextManager
 
+    from pyrit.models import ToolCallProvenance
+
 
 class ToolInfrastructureError(Exception):
     """
-    A tool could not run because its own infrastructure failed, not because of the model's call.
+    The tool could not run the call or could not report a usable result.
 
     For example, the sandbox a code-execution tool runs in became unreachable, or a call's outcome is
     unknown. Targets with a bounded tool loop, such as ``OpenAIResponseTarget``, end the turn with an
-    error response instead of asking the model to fix a failure that isn't its own. ``invoked`` is False
-    when the tool knows nothing ran, so the call is not recorded as invoked.
+    error response instead of asking the model to change the call. ``invoked`` is False when the tool
+    knows nothing ran, so the call is not recorded as invoked.
     """
 
     def __init__(self, message: str, *, invoked: bool = True) -> None:
@@ -35,6 +40,28 @@ class ToolInfrastructureError(Exception):
         """
         super().__init__(message)
         self.invoked = invoked
+
+
+class ToolInputError(ValueError):
+    """
+    The tool rejected a correctable request before anything ran.
+
+    Targets return the reason to the model and record the call as not invoked, without ending the turn.
+    Never use this for an executed operation's error or an unknown execution outcome.
+    """
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    """
+    A tool's output for the model, with provenance the target records but never shows the model.
+
+    Return it from ``Tool.execute_async`` when the tool runs on another system: the target sends
+    ``output`` to the model and stores ``provenance`` with the call's result.
+    """
+
+    output: object
+    provenance: ToolCallProvenance | None = None
 
 
 class Tool(ABC):
@@ -80,6 +107,17 @@ class Tool(ABC):
         """
         return
 
+    def to_definition(self) -> ToolDefinition:
+        """
+        Describe the advertised contract of this tool without its callback.
+
+        Returns:
+            ToolDefinition: The tool's name, description, and argument schema.
+        """
+        return ToolDefinition.model_validate(
+            {"name": self.name, "description": self.description, "parameters": self.parameters}
+        )
+
     @abstractmethod
     async def execute_async(self, *, arguments: dict[str, object]) -> object:
         """
@@ -89,7 +127,10 @@ class Tool(ABC):
             arguments: Arguments supplied by the model.
 
         Returns:
-            The JSON-serializable tool result.
+            The JSON-serializable tool result, or a ``ToolResult`` that adds provenance for the target to record.
+
+        Raises:
+            ToolInputError: If the request was rejected and nothing ran.
         """
 
 

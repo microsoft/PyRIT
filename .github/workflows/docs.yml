@@ -11,7 +11,6 @@ on:
       - "build_scripts/**"
       - "doc/**"
       - "pyrit/**"
-      - "assets/**"
       - "tests/unit/build_scripts/**"
       - "pyproject.toml"
       - "uv.lock"
@@ -29,7 +28,6 @@ on:
       - "build_scripts/**"
       - "doc/**"
       - "pyrit/**"
-      - "assets/**"
       - "tests/unit/build_scripts/**"
       - "pyproject.toml"
       - "uv.lock"
@@ -216,16 +214,11 @@ jobs:
         # The latest slot contains main or the tested PR merge. Frozen release
         # docs retain their historical build tolerance.
         if: steps.cache.outputs.cache-hit != 'true' && matrix.slug == 'latest'
-        working-directory: doc
-        # External sites such as github.com intermittently answer CI link
-        # checks with 503, so retry once. MyST caches links that resolved, so
-        # the retry re-checks only the failures.
-        run: |
-          check() { uv run --frozen --no-sync jupyter-book build --site --strict --check-links; }
-          check && exit 0
-          echo "::warning::Link check failed; retrying once in 30 seconds."
-          sleep 30
-          check
+        # Retries once, then passes with a warning only when every remaining
+        # error is a link that answered 429 or 5xx: the server was busy, the link
+        # is not known to be broken. docs_links.yml reports links that stay
+        # unresolved.
+        run: uv run --frozen --no-sync python -m build_scripts.check_docs_links --tolerate-busy
 
       - name: Build the static HTML site
         if: steps.cache.outputs.cache-hit != 'true'

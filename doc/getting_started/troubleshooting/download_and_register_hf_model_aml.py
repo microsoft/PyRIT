@@ -107,7 +107,7 @@ from dotenv import load_dotenv
 #
 # 9. **AZURE_ML_COMPUTE_NAME**
 #    - If you already have an Azure ML compute cluster, provide its name. If not, the script will create one based on the instance size and the specified minimum and maximum instances.
-#    <br> <img src="./../../../assets/aml_compute_cluster.png" alt="AML compute cluster" height="400"/> <br>
+#    <br> <img src="./../../assets/aml_compute_cluster.png" alt="AML compute cluster" height="400"/> <br>
 #
 # 10. **IDLE_TIME_BEFORE_SCALE_DOWN**
 #     - Set the duration for the Azure ML cluster to remain active before scaling down due to inactivity, ensuring efficient resource use. Typically, 3-4 hours is ideal for large size models.
@@ -162,7 +162,7 @@ try:
     credential: DefaultAzureCredential | InteractiveBrowserCredential = DefaultAzureCredential()
     # Verify if the default credential can fetch a token successfully
     credential.get_token("https://management.azure.com/.default")
-except Exception as ex:
+except Exception:
     print("DefaultAzureCredential failed, falling back to InteractiveBrowserCredential:")
     credential = InteractiveBrowserCredential()
 
@@ -315,7 +315,7 @@ try:
     if not huggingface_model_exists_in_aml_registry:
         print(f"Model {registered_model_id} not found in any registry. Proceeding with model import.")
 
-except Exception as e:
+except Exception:
     print(f"Model {registered_model_id} not found in registry. Please continue importing the model.")
 
 

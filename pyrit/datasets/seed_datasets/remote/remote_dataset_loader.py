@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 import requests
 from datasets import DownloadMode, disable_progress_bars, load_dataset
 
+from pyrit.auth import clean_credential_value
 from pyrit.common.csv_helper import read_csv, write_csv
 from pyrit.common.json_helper import read_json, read_jsonl, write_json, write_jsonl
 from pyrit.common.path import DB_DATA_PATH
@@ -110,6 +111,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
     @staticmethod
     def _validate_enums(
+        *,
         values: Sequence[Enum],
         enum_cls: type[Enum],
         label: str,
@@ -132,6 +134,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
     @staticmethod
     def _validate_enum(
+        *,
         value: Enum,
         enum_cls: type[Enum],
         label: str,
@@ -261,6 +264,9 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         """
         Write data to cache.
 
+        The data goes to a temporary file that then replaces the cache file, so another fetch of the
+        same source never reads a partly written cache, and a write that stops partway leaves none.
+
         Args:
             cache_file (Path): Path to the cache file.
             examples (list[dict[str, str]]): The examples to cache.
@@ -268,11 +274,24 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
         Raises:
             ValueError: If the file_type is invalid.
+            PermissionError: If the cache file can't be replaced and doesn't exist.
         """
         self._validate_file_type(file_type)
         cache_file.parent.mkdir(parents=True, exist_ok=True)
-        with cache_file.open("w", encoding="utf-8") as file:
-            self.FILE_TYPE_HANDLERS[file_type]["write"](file, examples)
+        descriptor, temp_name = tempfile.mkstemp(dir=cache_file.parent, prefix=f"{cache_file.name}.", suffix=".part")
+        temp_file = Path(temp_name)
+        try:
+            with open(descriptor, "w", encoding="utf-8") as file:
+                self.FILE_TYPE_HANDLERS[file_type]["write"](file, examples)
+            try:
+                temp_file.replace(cache_file)
+            except PermissionError:
+                # Windows can't replace a file another fetch is reading. Every cache file is written
+                # whole, so the one already there is complete.
+                if not cache_file.exists():
+                    raise
+        finally:
+            temp_file.unlink(missing_ok=True)
 
     def _fetch_from_public_url(self, *, source: str, file_type: str) -> list[dict[str, str]]:
         """
@@ -336,6 +355,8 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         """
         Fetch examples from a specified source with caching support.
 
+        Providers call ``_fetch_from_url_async`` instead, which runs this off the event loop.
+
         Args:
             source: The source from which to fetch examples.
             source_type: The type of source ('public_url' or 'file').
@@ -346,12 +367,6 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
         Raises:
             ValueError: If the file_type is invalid.
-
-        Example:
-            >>> examples = self._fetch_from_url(
-            ...     source='https://example.com/data.json',
-            ...     source_type='public_url'
-            ... )
         """
         file_type = self._get_file_type(source=source)
         if file_type not in self.FILE_TYPE_HANDLERS:
@@ -373,6 +388,29 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
             self._write_cache(cache_file=cache_file, examples=examples, file_type=file_type)
 
         return examples
+
+    async def _fetch_from_url_async(
+        self,
+        *,
+        source: str,
+        source_type: Literal["public_url", "file"] = "public_url",
+        cache: bool = True,
+    ) -> list[dict[str, str]]:
+        """
+        Fetch examples like ``_fetch_from_url``, in a worker thread so the download doesn't block the event loop.
+
+        Args:
+            source: The source from which to fetch examples.
+            source_type: The type of source ('public_url' or 'file').
+            cache: Whether to cache the fetched examples. Defaults to True.
+
+        Returns:
+            list[dict[str, str]]: A list of examples.
+
+        Example:
+            >>> examples = await self._fetch_from_url_async(source='https://example.com/data.json')
+        """
+        return await asyncio.to_thread(self._fetch_from_url, source=source, source_type=source_type, cache=cache)
 
     async def _fetch_from_huggingface_async(
         self,
@@ -407,6 +445,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
         Raises:
             ImportError: If datasets library is not installed.
+            ValueError: If the token contains characters that are not allowed in an HTTP header.
             Exception: If the dataset cannot be loaded.
 
         Example:
@@ -418,6 +457,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
             ... )
         """
         disable_progress_bars()
+        token = clean_credential_value(token, name="HUGGINGFACE_TOKEN") if token and token.strip() else None
 
         def _load_dataset_sync() -> Any:
             """

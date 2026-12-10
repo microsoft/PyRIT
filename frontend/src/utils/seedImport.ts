@@ -14,8 +14,8 @@ export interface SinglePromptImport {
   type: 'single_prompt'
   text: string
   attachments: MessageAttachment[]
-  textMetadata?: Record<string, unknown>
-  objective?: string
+  textMetadata?: Record<string, unknown> | undefined
+  objective?: string | undefined
 }
 
 export interface ConversationImport {
@@ -24,10 +24,10 @@ export interface ConversationImport {
   composerDraft?: {
     text: string
     attachments: MessageAttachment[]
-    textMetadata?: Record<string, unknown>
-  }
-  objective?: string
-  systemPrompt?: string
+    textMetadata?: Record<string, unknown> | undefined
+  } | undefined
+  objective?: string | undefined
+  systemPrompt?: string | undefined
 }
 
 export interface UnsupportedImport {
@@ -85,7 +85,6 @@ function recordToDraftPiece(record: SeedRecord): ConversationDraftPiece {
     draftId: generateClientId(),
     data_type: record.data_type,
     original_value: record.value,
-    mime_type: undefined,
     previewUrl: record.value_url ?? undefined,
     filename:
       record.name ??
@@ -93,7 +92,6 @@ function recordToDraftPiece(record: SeedRecord): ConversationDraftPiece {
         ? basenameFromValue(record.value, record.data_type)
         : undefined),
     prompt_metadata: record.metadata ?? undefined,
-    source_piece_id: undefined, // Never use seed ID as chat piece ID
   }
 }
 
@@ -134,13 +132,11 @@ export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutco
     .filter(Boolean)
     .join('\n\n') || undefined
 
-  // 3. Extract prompt members
+  // 3. Extract prompt members. Without one, the objective is what an attack sends.
   const promptRecords = members.filter((m) => m.seed_type === 'prompt')
   if (promptRecords.length === 0) {
-    return {
-      type: 'unsupported',
-      reason: 'This example contains only objective records without any prompt content to import.',
-    }
+    if (!objective) return { type: 'unsupported', reason: 'This example has no prompt or objective text to send.' }
+    return { type: 'single_prompt', text: objective, attachments: [], objective }
   }
 
   // 4. Validate roles & check for ambiguity

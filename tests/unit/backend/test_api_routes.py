@@ -46,22 +46,25 @@ from pyrit.backend.models.common import (
     MAX_ITEMS,
     MAX_LABEL_KEY_LENGTH,
     MAX_LABEL_VALUE_LENGTH,
+    SaveabilityResponse,
 )
 from pyrit.backend.models.scores import ApplyChatScorerResponse
 from pyrit.backend.models.targets import TargetTypeResponse
 from pyrit.backend.routes import version as version_routes
-from pyrit.backend.routes.common import parse_label_query_params
+from pyrit.backend.routes.common import parse_label_query_params, saved_entry_owner_from_request
 from pyrit.backend.routes.scores import _get_user_identifier
-from pyrit.backend.routes.targets import _saved_entry_owner
-from pyrit.backend.services import AttackService
+from pyrit.backend.services import AttackService, get_converter_service
 from pyrit.backend.services.attack_service import AttackObjectiveConflictError
 from pyrit.backend.services.chat_scoring_service import ChatScoringError
 from pyrit.backend.services.manual_send_scheduler import ManualSendConflictError, ManualSendQueueFullError
+from pyrit.backend.services.saved_entries import SavedEntryRemovalError
+from pyrit.converter import SearchReplaceConverter
 from pyrit.memory import MemoryInterface
 from pyrit.memory.memory_interface import AttackStateConflictError
 from pyrit.models import AttackOutcome, ConverterIdentifier, MessagePiece, Score, TargetCapabilities, TargetIdentifier
-from pyrit.models.catalog import SavedEntryOwner, TargetInstance
-from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
+from pyrit.models.catalog import RegistryEntryOrigin, SavedEntryOwner, ServerCredential, TargetInstance
+from pyrit.registry import ConverterRegistry, NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
+from pyrit.registry.instance_registry import registration_origin
 
 
 def _make_message_view(*, role: str = "user", value: str = "hello", sequence: int = 1) -> MessageView:
@@ -772,6 +775,7 @@ class TestAttackRoutes:
     @pytest.mark.parametrize(
         ("error", "status_code"),
         [
+            (AttackStateConflictError("The attack changed concurrently. Reload and retry."), status.HTTP_409_CONFLICT),
             (ManualSendConflictError("Conversation is busy"), status.HTTP_409_CONFLICT),
             (ManualSendQueueFullError("Manual-send queue is full"), status.HTTP_429_TOO_MANY_REQUESTS),
             (PermissionError("Automated results are read-only. Choose Continue manually."), status.HTTP_403_FORBIDDEN),
@@ -1411,7 +1415,7 @@ class TestTargetRoutes:
 
             response = client.post(
                 "/api/targets",
-                json={"type": "TextTarget", "params": {}},
+                json={"name": "text_target", "type": "TextTarget", "params": {}},
             )
 
             assert response.status_code == status.HTTP_201_CREATED
@@ -1427,7 +1431,7 @@ class TestTargetRoutes:
 
             response = client.post(
                 "/api/targets",
-                json={"type": "InvalidTarget", "params": {}},
+                json={"name": "invalid_target", "type": "InvalidTarget", "params": {}},
             )
 
             assert response.status_code == status.HTTP_400_BAD_REQUEST
@@ -1449,7 +1453,7 @@ class TestTargetRoutes:
 
             response = client.post(
                 "/api/targets",
-                json={"type": "TextTarget", "params": {}},
+                json={"name": "text_target", "type": "TextTarget", "params": {}},
             )
 
             assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -1465,7 +1469,9 @@ class TestTargetRoutes:
             mock_get_service.return_value = mock_service
 
             types_response = client.get("/api/targets/types")
-            create_response = client.post("/api/targets", json={"type": "HTTPXAPITarget", "params": {}})
+            create_response = client.post(
+                "/api/targets", json={"name": "upload_target", "type": "HTTPXAPITarget", "params": {}}
+            )
 
         assert types_response.status_code == status.HTTP_200_OK
         assert create_response.status_code == status.HTTP_400_BAD_REQUEST
@@ -1483,7 +1489,7 @@ class TestTargetRoutes:
 
             response = client.post(
                 "/api/targets",
-                json={"type": "HuggingFaceChatTarget", "params": {"trust_remote_code": True}},
+                json={"name": "remote_code", "type": "HuggingFaceChatTarget", "params": {"trust_remote_code": True}},
             )
 
             assert response.status_code == status.HTTP_403_FORBIDDEN
@@ -1603,7 +1609,7 @@ class TestTargetRoutes:
         owner = SavedEntryOwner(oid="user-oid", name="Ada")
         with (
             patch("pyrit.backend.routes.targets.get_target_service") as mock_get_service,
-            patch("pyrit.backend.routes.targets._saved_entry_owner", return_value=owner),
+            patch("pyrit.backend.routes.targets.saved_entry_owner_from_request", return_value=owner),
         ):
             mock_get_service.return_value.create_target_async = AsyncMock(side_effect=ValueError("stop"))
 
@@ -1611,10 +1617,19 @@ class TestTargetRoutes:
 
         assert mock_get_service.return_value.create_target_async.call_args.kwargs["owner"] == owner
 
+    @pytest.mark.parametrize("fields", [{}, {"register": True}, {"name": None}])
+    def test_create_target_needs_a_name_to_register_it(self, client: TestClient, fields: dict[str, object]) -> None:
+        with patch("pyrit.backend.routes.targets.get_target_service") as mock_get_service:
+            response = client.post("/api/targets", json={"type": "TextTarget", "params": {}, **fields})
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert "name is required when register=true" in json.dumps(response.json())
+        mock_get_service.return_value.create_target_async.assert_not_called()
+
     def test_create_target_records_no_owner_when_not_saving(self, client: TestClient) -> None:
         with (
             patch("pyrit.backend.routes.targets.get_target_service") as mock_get_service,
-            patch("pyrit.backend.routes.targets._saved_entry_owner") as saved_entry_owner,
+            patch("pyrit.backend.routes.targets.saved_entry_owner_from_request") as saved_entry_owner,
         ):
             mock_get_service.return_value.create_target_async = AsyncMock(side_effect=ValueError("stop"))
 
@@ -1626,7 +1641,7 @@ class TestTargetRoutes:
     @pytest.mark.parametrize(
         ("fields", "message"),
         [
-            ({}, "persist requires a name"),
+            ({}, "name is required when register=true"),
             ({"name": "Contoso-GPT"}, "Invalid registry name"),
             ({"name": "contoso", "register": False}, "persist requires register=true"),
         ],
@@ -1644,8 +1659,37 @@ class TestTargetRoutes:
         request = Request({"type": "http"})
         request.state.user = AuthenticatedUser(oid="user-oid", name=name, email="ada@example.invalid", groups=[])
 
-        assert _saved_entry_owner(request) == SavedEntryOwner(oid="user-oid", name=expected)
-        assert _saved_entry_owner(Request({"type": "http"})) is None
+        assert saved_entry_owner_from_request(request) == SavedEntryOwner(oid="user-oid", name=expected)
+        assert saved_entry_owner_from_request(Request({"type": "http"})) is None
+
+    def test_types_create_and_saveability_pass_the_server_credentials_users_can_pick(self, client: TestClient) -> None:
+        credentials = [ServerCredential(name="contoso", env_var="CONTOSO_KEY", endpoint="https://api.contoso.com/v1")]
+        params = {"endpoint": "https://api.contoso.com/v1", "model_name": "gpt-4o"}
+        with (
+            patch("pyrit.backend.routes.targets.get_target_service") as mock_get_service,
+            patch.object(client.app.state, "server_credentials", credentials, create=True),
+        ):
+            service = mock_get_service.return_value
+            service.list_target_types_async = AsyncMock(return_value=TargetTypeResponse(items=[]))
+            service.create_target_async = AsyncMock(side_effect=ValueError("stop"))
+            service.check_saveability_async = AsyncMock(return_value=SaveabilityResponse())
+
+            client.get("/api/targets/types")
+            client.post(
+                "/api/targets",
+                json={"name": "contoso_chat", "type": "OpenAIChatTarget", "params": {}, "server_credential": "contoso"},
+            )
+            saveability = client.post(
+                "/api/targets/saveability",
+                json={"type": "OpenAIChatTarget", "params": params, "server_credential": "contoso"},
+            )
+
+        assert service.list_target_types_async.call_args.kwargs["server_credentials"] == credentials
+        assert service.create_target_async.call_args.kwargs["server_credentials"] == credentials
+        assert service.create_target_async.call_args.kwargs["request"].server_credential == "contoso"
+        assert (saveability.status_code, saveability.json()) == (200, {"not_saveable_reason": None})
+        assert service.check_saveability_async.call_args.kwargs["server_credentials"] == credentials
+        assert service.check_saveability_async.call_args.kwargs["request"].server_credential == "contoso"
 
     def test_create_target_passes_admin_flag_from_request(self, client: TestClient) -> None:
         """The route resolves administrator access and forwards it to the service."""
@@ -1663,7 +1707,7 @@ class TestTargetRoutes:
             )
             mock_get_service.return_value = mock_service
 
-            response = client.post("/api/targets", json={"type": "TextTarget", "params": {}})
+            response = client.post("/api/targets", json={"name": "text_target", "type": "TextTarget", "params": {}})
 
             assert response.status_code == status.HTTP_201_CREATED
             mock_has_admin.assert_called_once()
@@ -1947,6 +1991,42 @@ class TestConverterRoutes:
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
 
+    def test_check_converter_saveability_answers_with_the_save_checks(self, client: TestClient) -> None:
+        saveable = client.post("/api/converters/saveability", json={"type": "Base64Converter", "params": {}})
+        needs_file = client.post(
+            "/api/converters/saveability", json={"type": "AddImageTextConverter", "params": {"text_to_add": "x"}}
+        )
+
+        assert saveable.status_code == status.HTTP_200_OK
+        assert saveable.json() == {"not_saveable_reason": None}
+        assert needs_file.json() == {
+            "not_saveable_reason": "It needs an uploaded file, which saved converters can't keep yet."
+        }
+
+    def test_check_converter_saveability_refuses_an_unknown_type(self, client: TestClient) -> None:
+        response = client.post("/api/converters/saveability", json={"type": "MissingConverter", "params": {}})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json() == {"detail": "Converter type 'MissingConverter' not found"}
+
+    def test_get_converter_named_saveability_reaches_the_lookup(self, client: TestClient) -> None:
+        with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
+            mock_service = MagicMock()
+            mock_service.get_converter_async = AsyncMock(
+                return_value=ConverterInstance(
+                    converter_id="saveability",
+                    identifier=ConverterIdentifier(
+                        class_name="Base64Converter", class_module="pyrit.converter.base64_converter"
+                    ),
+                )
+            )
+            mock_get_service.return_value = mock_service
+
+            response = client.get("/api/converters/saveability")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["converter_id"] == "saveability"
+
     def test_delete_converter_success(self, client: TestClient) -> None:
         with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
             mock_service = MagicMock()
@@ -1967,6 +2047,177 @@ class TestConverterRoutes:
             response = client.delete("/api/converters/missing")
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_delete_converter_refuses_a_saved_converter(self, client: TestClient) -> None:
+        refusal = SavedEntryRemovalError(
+            "Saved converter 'base64_converter' can't be removed yet, since it comes back from its saved file at "
+            "every start."
+        )
+        with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
+            mock_get_service.return_value.delete_converter_async = AsyncMock(side_effect=refusal)
+
+            response = client.delete("/api/converters/base64_converter")
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert response.json()["detail"] == str(refusal)
+
+    @pytest.mark.parametrize(
+        ("error", "status_code"),
+        [
+            (SavedEntryConflictError("A saved converter named 'shift' already exists."), status.HTTP_409_CONFLICT),
+            (
+                SavedEntryStorageError("Saved converters can't be written right now."),
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+            ),
+        ],
+    )
+    def test_create_converter_maps_save_errors(self, client: TestClient, error: Exception, status_code: int) -> None:
+        with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
+            mock_get_service.return_value.create_converter_async = AsyncMock(side_effect=error)
+
+            response = client.post(
+                "/api/converters", json={"name": "shift", "type": "CaesarConverter", "params": {}, "persist": True}
+            )
+
+        assert response.status_code == status_code
+        assert response.json()["detail"] == str(error)
+
+    @pytest.mark.usefixtures("patch_central_database")
+    @pytest.mark.parametrize("persist", [False, True])
+    def test_create_converter_answers_a_taken_name_with_an_untyped_conflict(
+        self, client: TestClient, tmp_path: Path, persist: bool
+    ) -> None:
+        name = f"taken_{uuid.uuid4().hex[:8]}"
+        body = {"name": name, "type": "ROT13Converter", "params": {}}
+        assert client.post("/api/converters", json=body).status_code == status.HTTP_201_CREATED
+
+        with patch.object(client.app.state, "registry_recipes_source", str(tmp_path), create=True):
+            response = client.post("/api/converters", json={**body, "persist": persist})
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert response.json() == {"detail": f"Instance '{name}' already exists"}
+
+    @pytest.mark.parametrize(
+        ("path", "entry_type", "message"),
+        [
+            ("/api/converters", "ROT13Converter", "A private converter can't be saved"),
+            ("/api/scorers", "SubStringScorer", "A private scorer can't be saved"),
+        ],
+    )
+    def test_create_refuses_to_save_a_private_entry(
+        self, client: TestClient, path: str, entry_type: str, message: str
+    ) -> None:
+        response = client.post(
+            path, json={"name": "mine", "type": entry_type, "params": {}, "persist": True, "private": True}
+        )
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert message in response.text
+
+    def test_create_converter_marks_a_save_refusal_so_it_can_be_created_without_saving(
+        self, client: TestClient
+    ) -> None:
+        refusal = NotSaveableError("Saved converters can't keep uploaded files yet ('font_name').")
+        with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
+            mock_get_service.return_value.create_converter_async = AsyncMock(side_effect=refusal)
+
+            response = client.post(
+                "/api/converters",
+                json={"name": "banner", "type": "AddTextImageConverter", "params": {}, "persist": True},
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json() == {
+            "type": "/errors/not-saveable",
+            "title": "Can't be saved",
+            "status": 400,
+            "detail": str(refusal),
+            "instance": "/api/converters",
+            "not_saveable_reason": refusal.cause,
+        }
+
+    def test_create_converter_passes_the_signed_in_user_and_the_saved_entries_source(self, client: TestClient) -> None:
+        owner = SavedEntryOwner(oid="user-oid", name="Ada")
+        with (
+            patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service,
+            patch("pyrit.backend.routes.converters.saved_entry_owner_from_request", return_value=owner),
+            patch.object(client.app.state, "registry_recipes_source", "/srv/registry-recipes", create=True),
+        ):
+            mock_get_service.return_value.create_converter_async = AsyncMock(side_effect=ValueError("stop"))
+
+            client.post(
+                "/api/converters", json={"name": "shift", "type": "CaesarConverter", "params": {}, "persist": True}
+            )
+
+        kwargs = mock_get_service.return_value.create_converter_async.call_args.kwargs
+        assert (kwargs["owner"], kwargs["recipes_source"], kwargs["request"].persist) == (
+            owner,
+            "/srv/registry-recipes",
+            True,
+        )
+
+    def test_create_converter_saves_a_copy_through_the_api(
+        self, client: TestClient, patch_central_database: None, tmp_path: Path
+    ) -> None:
+        # The cached service holds the registry it was made with, so both start from this test's state.
+        get_converter_service.cache_clear()
+        ConverterRegistry.reset_registry_singleton()
+        source = SearchReplaceConverter(pattern="cat", replace="dog")
+        instances = ConverterRegistry.get_registry_singleton().instances
+        with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+            instances.register(source, name="startup_replace")
+        body = {
+            "name": "bird_replace",
+            "type": "SearchReplaceConverter",
+            "persist": True,
+            "source": {
+                "source_name": "startup_replace",
+                "source_hash": source.get_identifier().hash,
+                "params": {"replace": "bird"},
+            },
+        }
+
+        try:
+            with patch.object(client.app.state, "registry_recipes_source", str(tmp_path), create=True):
+                response = client.post("/api/converters", json=body)
+        finally:
+            get_converter_service.cache_clear()
+            ConverterRegistry.reset_registry_singleton()
+
+        assert response.status_code == status.HTTP_201_CREATED, response.text
+        assert response.json()["origin"] == "saved"
+        saved = json.loads((tmp_path / "converters" / "bird_replace.json").read_text())
+        assert (saved["source"], saved["params"]) == ("startup_replace", {"replace": "bird"})
+
+    def test_create_converter_records_no_owner_when_not_saving(self, client: TestClient) -> None:
+        with (
+            patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service,
+            patch("pyrit.backend.routes.converters.saved_entry_owner_from_request") as saved_entry_owner,
+        ):
+            mock_get_service.return_value.create_converter_async = AsyncMock(side_effect=ValueError("stop"))
+
+            client.post("/api/converters", json={"name": "shift", "type": "CaesarConverter", "params": {}})
+
+        assert mock_get_service.return_value.create_converter_async.call_args.kwargs["owner"] is None
+        saved_entry_owner.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("fields", "message"),
+        [
+            ({}, "name is required when register=true"),
+            ({"name": "Shift-Two"}, "Invalid registry name"),
+            ({"name": "shift", "register": False}, "persist requires register=true"),
+        ],
+    )
+    def test_create_converter_checks_what_persist_needs(
+        self, client: TestClient, fields: dict[str, object], message: str
+    ) -> None:
+        body: dict[str, object] = {"type": "CaesarConverter", "persist": True, **fields}
+
+        response = client.post("/api/converters", json=body)
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert message in json.dumps(response.json())
 
     def test_preview_conversion_success(self, client: TestClient) -> None:
         """Test previewing a conversion."""

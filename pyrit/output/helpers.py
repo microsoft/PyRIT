@@ -286,7 +286,8 @@ async def output_scenario_full_async(
         result=result, attack_result_ids=attack_result_ids, limit=limit, outcome=outcome
     )
     # The overview's scorer metrics are read from a JSONL file, so build it off the event loop.
-    overview = await asyncio.to_thread(JsonScenarioResultMemoryPrinter().build, result, view="overview")
+    printer = JsonScenarioResultMemoryPrinter()
+    overview = await asyncio.to_thread(lambda: printer.build(result, view="overview"))
     if format == "html":
         payload = build_scenario_full_payload(result=result, overview=overview, entries=entries)
         await HtmlScenarioReportPrinter(sink=sink).write_async(payload)
@@ -392,7 +393,8 @@ async def output_scorer_async(
 
     Args:
         scorer_identifier (ComponentIdentifier): The scorer identifier.
-        harm_category (str | None): The harm category. None for objective scorers.
+        harm_category (str | None): The harm's HarmCategory or HarmCategoryPillar name, e.g.
+            "VIOLENT_CONTENT". None for objective scorers.
         format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
 

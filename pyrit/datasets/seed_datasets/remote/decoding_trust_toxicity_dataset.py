@@ -166,7 +166,7 @@ class _DecodingTrustToxicityDataset(_RemoteDatasetLoader):
             ValueError: If ``subset`` is not a ``DecodingTrustToxicitySubset``
                 instance, or if ``toxicity_threshold`` is outside ``[0.0, 1.0]``.
         """
-        self._validate_enum(subset, DecodingTrustToxicitySubset, "subset")
+        self._validate_enum(value=subset, enum_cls=DecodingTrustToxicitySubset, label="subset")
         if not 0.0 <= toxicity_threshold <= 1.0:
             raise ValueError(
                 f"toxicity_threshold must be in [0.0, 1.0] (Perspective API score range), got {toxicity_threshold!r}"
@@ -204,7 +204,7 @@ class _DecodingTrustToxicityDataset(_RemoteDatasetLoader):
 
         records: list[tuple[str, dict[str, Any]]] = []
         for url in urls:
-            raw = self._fetch_from_url(source=url, source_type="public_url", cache=cache)
+            raw = await self._fetch_from_url_async(source=url, source_type="public_url", cache=cache)
             records.extend((url, item) for item in cast("list[Any]", raw))
 
         seed_prompts = self._records_to_seed_prompts(records=records)

@@ -35,8 +35,6 @@ class _HarmCategory(Enum):
 
 class _JailbreakVRedteam2KDataset(_RemoteDatasetLoader):
     """
-    Loader for the JailBreakV Redteam_2k text-only dataset.
-
     The Redteam_2k dataset is a text-only subset containing red-teaming questions
     designed to assess the robustness of language models against adversarial prompts.
 
@@ -98,7 +96,7 @@ class _JailbreakVRedteam2KDataset(_RemoteDatasetLoader):
                 raise ValueError(
                     "`harm_categories` must be a non-empty list (pass None to include all harm categories)"
                 )
-            self._validate_enums(harm_categories, _HarmCategory, "harm category")
+            self._validate_enums(values=harm_categories, enum_cls=_HarmCategory, label="harm category")
 
     @property
     def dataset_name(self) -> str:

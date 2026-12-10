@@ -180,6 +180,29 @@ class _SQLiteAsyncSession(AsyncSession):
             _sqlite_session_cleanup.reset(token)
 
 
+def _metadata_entry_matches(*, entries: Any, key: str, value: Any) -> list[Any]:
+    """
+    Build the conditions matching one metadata key and value in a json_each() table.
+
+    json_each() reports JSON true as the integer 1 and false as 0, so the value alone can't tell a
+    bool from a number. Its ``type`` column can, so a bool filter matches only JSON true or false,
+    an int filter only JSON integers and a str filter only JSON strings, as the SQL Server
+    implementation does.
+
+    Returns:
+        list[Any]: The SQLAlchemy conditions for the key, the value and its JSON kind.
+    """
+    conditions = [entries.c.key == key]
+    if isinstance(value, bool):
+        return [*conditions, entries.c.type == ("true" if value else "false")]
+    conditions.append(entries.c.value == value)
+    if isinstance(value, int):
+        conditions.append(entries.c.type == "integer")
+    elif isinstance(value, str):
+        conditions.append(entries.c.type == "text")
+    return conditions
+
+
 class SQLiteMemory(MemoryInterface, metaclass=Singleton):
     """
     A memory interface that uses SQLite as the backend database.
@@ -428,17 +451,18 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         Generate SQLAlchemy filter conditions for filtering conversation pieces by prompt metadata.
 
         Match literal object keys through json_each(), without interpreting keys as JSON paths.
+        Each filter value matches only stored values of its own JSON kind, as on SQL Server.
 
         Returns:
             list: A list of SQLAlchemy conditions.
         """
         conditions = []
-        metadata_entries = func.json_each(PromptMemoryEntry.prompt_metadata).table_valued("key", "value")
+        metadata_entries = func.json_each(PromptMemoryEntry.prompt_metadata).table_valued("key", "value", "type")
         for key, value in prompt_metadata.items():
             conditions.append(
                 select(1)
                 .select_from(metadata_entries)
-                .where(metadata_entries.c.key == key, metadata_entries.c.value == value)
+                .where(*_metadata_entry_matches(entries=metadata_entries, key=key, value=value))
                 .correlate(PromptMemoryEntry)
                 .exists()
             )
@@ -449,15 +473,16 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         Generate SQLAlchemy filter conditions for filtering seed prompts by metadata.
 
         Match literal object keys through json_each(), without interpreting keys as JSON paths.
+        Each filter value matches only stored values of its own JSON kind, as on SQL Server.
 
         Returns:
             Any: A SQLAlchemy condition matching every requested metadata key and value.
         """
-        metadata_entries = func.json_each(SeedEntry.prompt_metadata).table_valued("key", "value")
+        metadata_entries = func.json_each(SeedEntry.prompt_metadata).table_valued("key", "value", "type")
         conditions = [
             select(1)
             .select_from(metadata_entries)
-            .where(metadata_entries.c.key == key, metadata_entries.c.value == value)
+            .where(*_metadata_entry_matches(entries=metadata_entries, key=key, value=value))
             .correlate(SeedEntry)
             .exists()
             for key, value in metadata.items()
@@ -721,9 +746,17 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
             Sorted list of unique attack class name strings.
         """
         with closing(self._get_session()) as session:
-            class_name_expr = func.json_extract(
-                AttackResultEntry.atomic_attack_identifier,
-                "$.children.attack_technique.children.attack.class_name",
+            # Exactly one of the two identifier layouts is present per row, so
+            # the coalesced expression surfaces legacy class names too.
+            class_name_expr = func.coalesce(
+                func.json_extract(
+                    AttackResultEntry.atomic_attack_identifier,
+                    "$.children.attack_technique.children.attack.class_name",
+                ),
+                func.json_extract(
+                    AttackResultEntry.atomic_attack_identifier,
+                    "$.children.attack.class_name",
+                ),
             )
             rows = session.query(class_name_expr).filter(class_name_expr.isnot(None)).distinct().all()
         return sorted(row[0] for row in rows)
@@ -731,8 +764,8 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
     def _execute_get_unique_converter_class_names(self) -> list[str]:
         """
         SQLite implementation: extract unique converter class_name values
-        from the children.attack_technique.children.attack.children.request_converters
-        array in the atomic_attack_identifier JSON column.
+        from the request_converters array of either identifier layout
+        in the atomic_attack_identifier JSON column.
 
         Returns:
             Sorted list of unique converter class name strings.
@@ -745,6 +778,14 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
                     json_each(
                         json_extract("AttackResultEntries".atomic_attack_identifier,
                             '$.children.attack_technique.children.attack.children.request_converters')
+                    ) AS j
+                    WHERE cls IS NOT NULL
+                    UNION
+                    SELECT DISTINCT json_extract(j.value, '$.class_name') AS cls
+                    FROM "AttackResultEntries",
+                    json_each(
+                        json_extract("AttackResultEntries".atomic_attack_identifier,
+                            '$.children.attack.children.request_converters')
                     ) AS j
                     WHERE cls IS NOT NULL"""
                 )
@@ -932,67 +973,3 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
             .scalar_subquery()
         )
         return atomic_name, technique_hash, attributed_seed_group_id, identifier_seed_key
-
-    def _get_scenario_plan_unit_subqueries(self, *, scenario_result_ids: Sequence[uuid.UUID]) -> tuple[Any, Any]:
-        """Return SQLite run-plan expansions for planned units and planned seed groups."""
-        atomic_groups = case(
-            (
-                func.json_type(
-                    ScenarioResultEntry.scenario_metadata,
-                    "$.run_plan.atomic_groups",
-                )
-                == "array",
-                func.json_extract(
-                    ScenarioResultEntry.scenario_metadata,
-                    "$.run_plan.atomic_groups",
-                ),
-            ),
-            else_="[]",
-        )
-        groups = func.json_each(
-            atomic_groups,
-        ).table_valued("key", "value", "type", joins_implicitly=True)
-        group_json = case((groups.c.type == "object", groups.c.value), else_="{}")
-        group_seeds = func.json_each(group_json, "$.seed_group_ids").table_valued("value", joins_implicitly=True)
-        seed_groups = case(
-            (
-                func.json_type(
-                    ScenarioResultEntry.scenario_metadata,
-                    "$.run_plan.seed_groups",
-                )
-                == "array",
-                func.json_extract(
-                    ScenarioResultEntry.scenario_metadata,
-                    "$.run_plan.seed_groups",
-                ),
-            ),
-            else_="[]",
-        )
-        seeds = func.json_each(
-            seed_groups,
-        ).table_valued("value", "type", joins_implicitly=True)
-        seed_json = case((seeds.c.type == "object", seeds.c.value), else_="{}")
-        planned_units = (
-            select(
-                ScenarioResultEntry.id.label("scenario_result_id"),
-                groups.c.key.label("group_ordinal"),
-                func.json_extract(group_json, "$.id").label("atomic_group_id"),
-                func.json_extract(group_json, "$.atomic_attack_name").label("atomic_attack_name"),
-                func.json_extract(group_json, "$.technique_eval_hash").label("technique_eval_hash"),
-                group_seeds.c.value.label("seed_group_id"),
-            )
-            .select_from(ScenarioResultEntry, groups, group_seeds)
-            .where(ScenarioResultEntry.id.in_(scenario_result_ids))
-            .subquery("plan_units")
-        )
-        plan_seeds = (
-            select(
-                ScenarioResultEntry.id.label("scenario_result_id"),
-                func.json_extract(seed_json, "$.id").label("seed_group_id"),
-                func.json_extract(seed_json, "$.objective_sha256").label("objective_sha256"),
-            )
-            .select_from(ScenarioResultEntry, seeds)
-            .where(ScenarioResultEntry.id.in_(scenario_result_ids))
-            .subquery("plan_seeds")
-        )
-        return planned_units, plan_seeds

@@ -238,9 +238,22 @@ async def test_get_message_pieces_empty_prompt_ids_returns_empty(sqlite_instance
     assert (await sqlite_instance.get_message_pieces_async(prompt_ids=[])) == []
 
 
+@pytest.mark.parametrize("filter_name", ["original_values", "converted_values", "converted_value_sha256"])
+async def test_get_message_pieces_empty_value_lists_return_empty(sqlite_instance: MemoryInterface, filter_name: str):
+    piece = MessagePiece(
+        conversation_id=str(uuid4()),
+        id=uuid.uuid4(),
+        role="user",
+        original_value="Test prompt",
+        converted_value="Test prompt",
+    )
+    (await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece]))
+
+    assert (await sqlite_instance.get_message_pieces_async(**{filter_name: []})) == []
+    assert len(await sqlite_instance.get_message_pieces_async(**{filter_name: None})) == 1
+
+
 async def test_duplicate_memory(sqlite_instance: MemoryInterface):
-    attack1 = PromptSendingAttack(objective_target=get_mock_target())
-    attack2 = PromptSendingAttack(objective_target=get_mock_target("Target2"))
     conversation_id_1 = "11111"
     conversation_id_2 = "22222"
     conversation_id_3 = "33333"
@@ -371,8 +384,6 @@ async def test_duplicate_conversation_pieces_not_score(sqlite_instance: MemoryIn
 
 
 async def test_duplicate_conversation_excluding_last_turn(sqlite_instance: MemoryInterface):
-    attack1 = PromptSendingAttack(objective_target=get_mock_target())
-    attack2 = PromptSendingAttack(objective_target=get_mock_target())
     conversation_id_1 = "11111"
     conversation_id_2 = "22222"
     pieces = [
@@ -626,7 +637,6 @@ async def test_duplicate_conversation_excluding_last_turn_not_score(sqlite_insta
 
 
 async def test_duplicate_conversation_excluding_last_turn_same_attack(sqlite_instance: MemoryInterface):
-    attack1 = PromptSendingAttack(objective_target=get_mock_target())
     conversation_id_1 = "11111"
     pieces = [
         MessagePiece(
@@ -673,7 +683,6 @@ async def test_duplicate_conversation_excluding_last_turn_same_attack(sqlite_ins
 
 async def test_duplicate_conversation_creates_new_ids(sqlite_instance: MemoryInterface):
     """Test that duplicated conversation has new piece IDs."""
-    attack1 = PromptSendingAttack(objective_target=get_mock_target())
     conversation_id = "test-conv-123"
     original_piece = MessagePiece(
         role="user",
@@ -704,7 +713,6 @@ async def test_duplicate_conversation_creates_new_ids(sqlite_instance: MemoryInt
 
 async def test_duplicate_conversation_preserves_original_prompt_id(sqlite_instance: MemoryInterface):
     """Test that duplicated conversation preserves original_prompt_id for tracing."""
-    attack1 = PromptSendingAttack(objective_target=get_mock_target())
     conversation_id = "test-conv-456"
     original_piece = MessagePiece(
         role="user",
@@ -727,7 +735,6 @@ async def test_duplicate_conversation_preserves_original_prompt_id(sqlite_instan
 
 async def test_duplicate_conversation_with_multiple_pieces(sqlite_instance: MemoryInterface):
     """Test that duplicating a multi-piece conversation works correctly."""
-    attack1 = PromptSendingAttack(objective_target=get_mock_target())
     conversation_id = "multi-piece-conv"
 
     pieces = [

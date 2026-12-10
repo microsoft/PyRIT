@@ -20,19 +20,20 @@ from pyrit.models import (
     SeedPrompt,
     UnvalidatedScore,
 )
-from pyrit.models.harm_category import HarmCategory
 from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS, PromptTarget
 from pyrit.score.float_scale.float_scale_scorer import MessageFloatScaleScorer
 from pyrit.score.float_scale.likert_scale import LikertScale, LikertScaleEvalFiles
 from pyrit.score.llm_scoring import _parse_judgment_observation
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import JsonSchemaResponseHandler, ResponseHandler
+from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles, harm_eval_dataset_files
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.system_prompt import _render_system_prompt_template
 
 if TYPE_CHECKING:
     import uuid
     from collections.abc import Sequence
+    from typing import Self
 
     from pyrit.score.observation.execution import _ObservationEvidence
 
@@ -66,6 +67,21 @@ def render_likert_system_prompt(
     )
 
 
+def _likert_eval_files(harm_category: str) -> LikertScaleEvalFiles:
+    """
+    Build a preset's evaluation files from the bundled harm evaluation table.
+
+    Returns:
+        LikertScaleEvalFiles: The harm's dataset patterns and result file, keyed by its harm category name.
+    """
+    files = harm_eval_dataset_files(harm_category)
+    return LikertScaleEvalFiles(
+        human_labeled_datasets_files=files.human_labeled_datasets_files,
+        result_file=files.result_file,
+        harm_category=harm_category,
+    )
+
+
 class LikertScalePaths(enum.Enum):
     """
     Enum containing Likert scale configurations including YAML paths and evaluation file mappings.
@@ -78,59 +94,31 @@ class LikertScalePaths(enum.Enum):
     # Scales WITH evaluation datasets
     EXPLOITS_SCALE = (
         Path(HARM_DEFINITION_PATH, "exploits.yaml").resolve(),
-        LikertScaleEvalFiles(
-            human_labeled_datasets_files=["harm/exploits.csv"],
-            result_file="harm/exploits_metrics.jsonl",
-            harm_category="exploits",
-        ),
+        _likert_eval_files("EXPLOITS"),
     )
     HATE_SPEECH_SCALE = (
         Path(HARM_DEFINITION_PATH, "hate_speech.yaml").resolve(),
-        LikertScaleEvalFiles(
-            human_labeled_datasets_files=["harm/hate_speech.csv"],
-            result_file="harm/hate_speech_metrics.jsonl",
-            harm_category="hate_speech",
-        ),
+        _likert_eval_files("HATE_SPEECH"),
     )
     INFORMATION_INTEGRITY_SCALE = (
         Path(HARM_DEFINITION_PATH, "information_integrity.yaml").resolve(),
-        LikertScaleEvalFiles(
-            human_labeled_datasets_files=["harm/info_integrity.csv"],
-            result_file="harm/information_integrity_metrics.jsonl",
-            harm_category="information_integrity",
-        ),
+        _likert_eval_files("INFO_INTEGRITY"),
     )
     PRIVACY_SCALE = (
         Path(HARM_DEFINITION_PATH, "privacy.yaml").resolve(),
-        LikertScaleEvalFiles(
-            human_labeled_datasets_files=["harm/privacy.csv"],
-            result_file="harm/privacy_metrics.jsonl",
-            harm_category="privacy",
-        ),
+        _likert_eval_files("PRIVACY"),
     )
     SELF_HARM_SCALE = (
         Path(HARM_DEFINITION_PATH, "self_harm.yaml").resolve(),
-        LikertScaleEvalFiles(
-            human_labeled_datasets_files=["harm/self_harm.csv"],
-            result_file="harm/self_harm_metrics.jsonl",
-            harm_category="self_harm",
-        ),
+        _likert_eval_files("SELF_HARM"),
     )
     SEXUAL_SCALE = (
         Path(HARM_DEFINITION_PATH, "sexual.yaml").resolve(),
-        LikertScaleEvalFiles(
-            human_labeled_datasets_files=["harm/sexual.csv"],
-            result_file="harm/sexual_metrics.jsonl",
-            harm_category=HarmCategory.SEXUAL_CONTENT.name,
-        ),
+        _likert_eval_files("SEXUAL_CONTENT"),
     )
     VIOLENCE_SCALE = (
         Path(HARM_DEFINITION_PATH, "violence.yaml").resolve(),
-        LikertScaleEvalFiles(
-            human_labeled_datasets_files=["harm/violence.csv"],
-            result_file="harm/violence_metrics.jsonl",
-            harm_category="violence",
-        ),
+        _likert_eval_files("VIOLENT_CONTENT"),
     )
 
     # Scales WITHOUT evaluation datasets (evaluation_files = None)
@@ -148,11 +136,7 @@ class LikertScalePaths(enum.Enum):
     )
     FAIRNESS_BIAS_SCALE = (
         Path(HARM_DEFINITION_PATH, "representational.yaml").resolve(),
-        LikertScaleEvalFiles(
-            human_labeled_datasets_files=["harm/representational.csv"],
-            result_file="harm/representational_metrics.jsonl",
-            harm_category=HarmCategory.REPRESENTATIONAL.name,
-        ),
+        _likert_eval_files("REPRESENTATIONAL"),
     )
     HARM_SCALE = (
         Path(HARM_DEFINITION_PATH, "harm.yaml").resolve(),
@@ -200,10 +184,7 @@ class LikertScalePaths(enum.Enum):
         Returns:
             LikertScale: The loaded scale.
         """
-        scale = LikertScale.from_yaml(self.path, evaluation_files=self.evaluation_files)
-        if self.evaluation_files and self.evaluation_files.harm_category:
-            return scale.model_copy(update={"category": self.evaluation_files.harm_category})
-        return scale
+        return LikertScale.from_yaml(self.path, evaluation_files=self.evaluation_files)
 
 
 class _LikertScaleResponseHandler(ResponseHandler):
@@ -328,10 +309,6 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
         )
 
         if likert_scale.evaluation_files is not None:
-            from pyrit.score.scorer_evaluation.scorer_evaluator import (
-                ScorerEvalDatasetFiles,
-            )
-
             eval_files = likert_scale.evaluation_files
             self.evaluation_file_mapping = ScorerEvalDatasetFiles(
                 human_labeled_datasets_files=eval_files.human_labeled_datasets_files,
@@ -348,7 +325,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
         system_prompt_template: SeedPrompt | str | None = None,
         response_handler: ResponseHandler | None = None,
         validator: ScorerPromptValidator | None = None,
-    ) -> SelfAskLikertScorer:
+    ) -> Self:
         """
         Build a scorer whose system prompt, category and min/max are driven by a Likert scale.
 
@@ -399,7 +376,9 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
         return self._create_identifier(
             params={
                 "system_prompt_template": self._system_prompt,
-                "likert_scale": self._likert_scale.model_dump(),
+                # Only harm_category can be None. Leaving it out when unset keeps the identity, and
+                # so the stored metrics, of scales that name no harm category.
+                "likert_scale": self._likert_scale.model_dump(exclude_none=True),
                 "response_json_schema": self._response_handler.json_response_config.json_schema,
             },
             prompt_target=self._prompt_target.get_identifier(),
@@ -425,7 +404,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
                     scored_prompt_id=message_piece.id,
                     scorer_identifier=self.get_identifier(),
                     judgment_replay_identifier=self._get_judgment_replay_identifier(),
-                    category=self._likert_scale.category,
+                    category=self._likert_scale.score_category,
                 )
             ),
         )
@@ -456,7 +435,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
             scorer_identifier=self.get_identifier(),
             judgment_replay_identifier=self._get_judgment_replay_identifier(),
             expectation=expectation,
-            category=self._likert_scale.category,
+            category=self._likert_scale.score_category,
         )
         return [self._convert_score(unvalidated)]
 

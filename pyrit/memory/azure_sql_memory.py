@@ -5,23 +5,19 @@ import asyncio
 import logging
 import os
 import struct
-import uuid
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from sqlalchemy import (
-    Integer,
     String,
-    Unicode,
     and_,
-    bindparam,
     create_engine,
     event,
     exists,
     func,
-    literal,
     literal_column,
     text,
 )
@@ -41,16 +37,18 @@ from pyrit.memory.analytics_sql import JsonScalar, text_match, validate_text_sea
 from pyrit.memory.memory_interface import MemoryInterface
 from pyrit.memory.memory_models import (
     AttackResultEntry,
-    CustomUUID,
     PromptMemoryEntry,
     ScenarioResultEntry,
     UTCDateTime,
 )
 from pyrit.memory.memory_session import MemorySession
 from pyrit.memory.storage import AzureBlobStorageIO
-from pyrit.models import AttackResultRole, ConversationStats
+from pyrit.models import ConversationStats
 
 if TYPE_CHECKING:
+    import uuid
+
+    import pyodbc
     from azure.core.credentials import AccessToken
     from sqlalchemy.sql import SQLColumnExpression
 
@@ -70,6 +68,15 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
     SQL_COPT_SS_ACCESS_TOKEN = 1256  # Connection option for access tokens, as defined in msodbcsql.h
     TOKEN_URL = "https://database.windows.net/.default"  # The token URL for any Azure SQL database
     AZURE_SQL_DB_CONNECTION_STRING = "AZURE_SQL_DB_CONNECTION_STRING"
+    # Connection pool sizing for both engines. Async sessions hold a connection for a whole memory
+    # operation, so the pool bounds how many operations can use the database at once before they wait.
+    POOL_SIZE_ENV = "PYRIT_AZURE_SQL_POOL_SIZE"
+    MAX_OVERFLOW_ENV = "PYRIT_AZURE_SQL_MAX_OVERFLOW"
+    POOL_TIMEOUT_ENV = "PYRIT_AZURE_SQL_POOL_TIMEOUT"
+    # Defaults match SQLAlchemy's QueuePool so existing deployments keep their connection count.
+    DEFAULT_POOL_SIZE = 5
+    DEFAULT_MAX_OVERFLOW = 10
+    DEFAULT_POOL_TIMEOUT_SECONDS = 30
 
     # Azure SQL supports up to 2100 parameters per statement
     _MAX_BIND_VARS: int = 2000
@@ -81,6 +88,9 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
     # Optional environment variable for production connection string to prevent accidental schema migrations on prod
     AZURE_SQL_DB_CONNECTION_STRING_PROD: str = "AZURE_SQL_DB_CONNECTION_STRING_PROD"
 
+    AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS: str = "AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS"
+    DEFAULT_QUERY_TIMEOUT_SECONDS: int = 300
+
     def __init__(
         self,
         *,
@@ -90,6 +100,7 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         verbose: bool = False,
         skip_schema_migration: bool = True,
         silent: bool = False,
+        query_timeout_seconds: int | None = None,
         _defer_initialization: bool = False,
     ) -> None:
         """
@@ -106,7 +117,15 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             skip_schema_migration (bool): Whether to skip schema migration. Defaults to True.
                 Set to False to explicitly migrate a non-production database during initialization.
             silent (bool): If True, suppresses schema migration console output. Defaults to False.
+            query_timeout_seconds (int | None): Seconds after which the driver cancels a statement on the
+                server and raises, releasing its connection; 0 disables the limit. Applies to the async engine,
+                not to schema migrations. If not provided, it falls back to the
+                'AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS' environment variable, then to 300.
+
+        Raises:
+            ValueError: If the query timeout is not a non-negative integer.
         """
+        self._query_timeout_seconds = self._resolve_query_timeout_seconds(query_timeout_seconds)
         self._connection_string = default_values.get_required_value(
             env_var_name=self.AZURE_SQL_DB_CONNECTION_STRING, passed_value=connection_string
         )
@@ -122,9 +141,11 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         self._auth_token: AccessToken | None = None
         self._auth_token_expiry: int | None = None
         self._async_auth: dict[asyncio.AbstractEventLoop, AsyncAzureAuth] = {}
+        self._async_executors: dict[asyncio.AbstractEventLoop, ThreadPoolExecutor] = {}
         self._verbose = verbose
         self._silent = silent
         self._skip_schema_migration = skip_schema_migration
+        self._engine_pool_settings = self._pool_settings()
 
         self.results_path = self._results_container_url
 
@@ -178,6 +199,16 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         import aioodbc
 
         url = make_url(self._connection_string).set(drivername="mssql+aioodbc")
+        pool_settings = self._engine_pool_settings
+        # aioodbc runs every ODBC call on an executor thread for the whole round trip. On the shared
+        # default executor, connections waiting on a SQL lock can occupy every thread while the lock
+        # holder waits for a thread to commit, which hangs the process. One thread per pooled
+        # connection guarantees the holder can always proceed, and keeps SQL from starving other
+        # ``asyncio.to_thread`` work.
+        executor = ThreadPoolExecutor(
+            max_workers=pool_settings["pool_size"] + pool_settings["max_overflow"],
+            thread_name_prefix="pyrit-azure-sql",
+        )
 
         async def connect_async() -> aioodbc.Connection:
             _, params = engine.dialect.create_connect_args(url)
@@ -191,7 +222,16 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             attrs = dict(params.pop("attrs_before", {}))
             attrs[self.SQL_COPT_SS_ACCESS_TOKEN] = struct.pack(f"<I{len(token_bytes)}s", len(token_bytes), token_bytes)
             # aioodbc ships no type information; connect() returns an aioodbc.Connection.
-            return cast("aioodbc.Connection", await aioodbc.connect(dsn=dsn, attrs_before=attrs, **params))
+            connection = cast(
+                "aioodbc.Connection",
+                await aioodbc.connect(dsn=dsn, attrs_before=attrs, executor=executor, **params),
+            )
+            # Cancelling the awaiting task does not interrupt the driver call on its executor thread, so the
+            # statement keeps running on the server and holds its connection. The pyodbc query timeout makes
+            # the driver cancel it server-side. aioodbc exposes no setter, so set it on the wrapped pyodbc
+            # connection, as SQLAlchemy's aioodbc adapter does for autocommit.
+            cast("pyodbc.Connection", connection._conn).timeout = self._query_timeout_seconds
+            return connection
 
         engine = create_async_engine(
             url,
@@ -199,9 +239,12 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             pool_recycle=1800,
             pool_pre_ping=True,
             echo=self._verbose,
+            **pool_settings,
         )
         auth = AsyncAzureAuth(self.TOKEN_URL)
-        self._async_auth[asyncio.get_running_loop()] = auth
+        loop = asyncio.get_running_loop()
+        self._async_auth[loop] = auth
+        self._async_executors[loop] = executor
         return engine
 
     async def dispose_loop_resources_async(self) -> None:
@@ -224,6 +267,10 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
                     await engine.dispose()
         finally:
             self._async_engines.pop(loop, None)
+            executor = self._async_executors.pop(loop, None)
+            if executor is not None:
+                # The pool is disposed above, so no connection can submit work to this executor again.
+                executor.shutdown(wait=False)
             auth = self._async_auth.pop(loop, None)
             if auth is not None:
                 await auth.close_async()
@@ -248,6 +295,34 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             return cast("str", value)
         except ValueError:
             return None
+
+    @classmethod
+    def _resolve_query_timeout_seconds(cls, passed_value: int | None) -> int:
+        """
+        Resolve the per-statement timeout from the argument, the environment, or the default.
+
+        Args:
+            passed_value (int | None): An explicitly passed timeout in seconds.
+
+        Returns:
+            int: The timeout in seconds; 0 disables it.
+
+        Raises:
+            ValueError: If the resolved value is not a non-negative integer.
+        """
+        value: int | str = (
+            passed_value
+            if passed_value is not None
+            else default_values.get_non_required_value(env_var_name=cls.AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS)
+        )
+        if value == "":
+            return cls.DEFAULT_QUERY_TIMEOUT_SECONDS
+        if not str(value).isdecimal():
+            raise ValueError(
+                f"Azure SQL query timeout must be a non-negative integer number of seconds (0 disables it); "
+                f"got {value!r} from query_timeout_seconds or {cls.AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS}."
+            )
+        return int(value)
 
     def _init_storage_io(self) -> None:
         # Handle for Azure Blob Storage when using Azure SQL memory.
@@ -300,12 +375,52 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             # by testing and replacing stale connections.
             # Set pool_recycle to 1800 seconds to prevent connections from being closed due to server timeout.
 
-            engine = create_engine(self._connection_string, pool_recycle=1800, pool_pre_ping=True, echo=has_echo)
+            engine = create_engine(
+                self._connection_string,
+                pool_recycle=1800,
+                pool_pre_ping=True,
+                echo=has_echo,
+                **self._engine_pool_settings,
+            )
             logger.info(f"Engine created successfully for database: {engine.name}")
             return engine
         except SQLAlchemyError as e:
             logger.exception(f"Error creating the engine for the database: {e}")
             raise
+
+    @classmethod
+    def _pool_settings(cls) -> dict[str, int]:
+        """
+        Read the connection pool bounds during memory construction.
+
+        Returns:
+            dict[str, int]: ``pool_size``, ``max_overflow`` and ``pool_timeout`` keyword arguments.
+
+        Raises:
+            ValueError: If an override is not an integer in range.
+        """
+        return {
+            "pool_size": cls._pool_setting(variable=cls.POOL_SIZE_ENV, default=cls.DEFAULT_POOL_SIZE, minimum=1),
+            "max_overflow": cls._pool_setting(
+                variable=cls.MAX_OVERFLOW_ENV, default=cls.DEFAULT_MAX_OVERFLOW, minimum=0
+            ),
+            "pool_timeout": cls._pool_setting(
+                variable=cls.POOL_TIMEOUT_ENV, default=cls.DEFAULT_POOL_TIMEOUT_SECONDS, minimum=1
+            ),
+        }
+
+    @staticmethod
+    def _pool_setting(*, variable: str, default: int, minimum: int) -> int:
+        raw = os.environ.get(variable, "").strip()
+        if not raw:
+            return default
+        try:
+            value = int(raw)
+        except ValueError as error:
+            raise ValueError(f"{variable} must be an integer, got {raw!r}.") from error
+        if value < minimum:
+            raise ValueError(f"{variable} must be at least {minimum}, got {value}.")
+        return value
 
     def _enable_azure_authorization(self) -> None:
         """
@@ -382,8 +497,9 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         Generate SQL conditions for filtering by prompt metadata.
 
         Uses OPENJSON() to compare free-form metadata keys literally rather than
-        interpreting them as JSON path expressions. Only strings, numbers, and
-        booleans match, preserving JSON_VALUE() scalar filtering semantics.
+        interpreting them as JSON path expressions. Each filter value matches only
+        stored values of its own JSON kind: a str filter matches JSON strings, an
+        int filter matches JSON numbers, and a bool filter matches JSON true or false.
 
         Args:
             prompt_metadata (dict[str, str | int]): Dictionary of metadata key-value pairs to filter by.
@@ -396,15 +512,22 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         for index, (key, value) in enumerate(prompt_metadata.items()):
             key_param, value_param = f"md_key_{index}", f"md_value_{index}"
             alias = f"metadata_{index}"
+            # OPENJSON [type] is 1 for strings, 2 for numbers, and 3 for true/false,
+            # and [value] holds the JSON text. bool is checked before int because
+            # bool subclasses int, and its JSON text is lower case "true"/"false".
+            if isinstance(value, bool):
+                json_type, json_text = 3, "true" if value else "false"
+            else:
+                json_type, json_text = (2 if isinstance(value, int) else 1), str(value)
             json_conditions.append(
                 f"EXISTS (SELECT 1 FROM OPENJSON(prompt_metadata) AS [{alias}] "
                 f"WHERE [{alias}].[key] = :{key_param} "
                 f"AND DATALENGTH([{alias}].[key]) = DATALENGTH(CAST(:{key_param} AS NVARCHAR(MAX))) "
-                f"AND [{alias}].[type] IN (1, 2, 3) "
+                f"AND [{alias}].[type] = {json_type} "
                 f"AND [{alias}].[value] = :{value_param})"
             )
             bindparams[key_param] = key
-            bindparams[value_param] = str(value)
+            bindparams[value_param] = json_text
 
         # Combine both conditions
         conditions = f"{json_validation} AND " + " AND ".join(json_conditions)
@@ -544,22 +667,30 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
 
         value_expression = f"LOWER(JSON_VALUE(value, :{sp_param}))" if array_element_path else "LOWER(value)"
 
-        conditions = []
         bindparams_dict: dict[str, str] = {pp_param: property_path}
         if array_element_path:
             bindparams_dict[sp_param] = array_element_path
-
+        mv_params = []
         for index, match_value in enumerate(array_to_match):
             mv_param = f"mv_{uid}_{index}"
-            conditions.append(
+            mv_params.append(mv_param)
+            bindparams_dict[mv_param] = match_value.lower()
+
+        if match_mode == "any":
+            # Shred the row's JSON array once and match every value with one IN list. One EXISTS per
+            # value re-parses the JSON for each value, which made long id lists (e.g. score anchors
+            # for a whole conversation) scan the table once per id.
+            in_list = ", ".join(f":{mv_param}" for mv_param in mv_params)
+            combined = f"""EXISTS(SELECT 1 FROM OPENJSON(JSON_QUERY("{table_name}".{column_name},
+                    :{pp_param}))
+                    WHERE {value_expression} IN ({in_list}))"""
+        else:
+            combined = " AND ".join(
                 f"""EXISTS(SELECT 1 FROM OPENJSON(JSON_QUERY("{table_name}".{column_name},
                     :{pp_param}))
                     WHERE {value_expression} = :{mv_param})"""
+                for mv_param in mv_params
             )
-            bindparams_dict[mv_param] = match_value.lower()
-
-        joiner = " OR " if match_mode == "any" else " AND "
-        combined = joiner.join(conditions)
         return text(f"""ISJSON("{table_name}".{column_name}) = 1 AND ({combined})""").bindparams(**bindparams_dict)
 
     def _get_attack_result_label_condition(self, *, labels: dict[str, str | Sequence[str]]) -> Any:
@@ -655,12 +786,18 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         with closing(self._get_session()) as session:
             rows = session.execute(
                 text(
-                    """SELECT DISTINCT JSON_VALUE(atomic_attack_identifier,
-                        '$.children.attack_technique.children.attack.class_name') AS cls
+                    """SELECT DISTINCT COALESCE(
+                        JSON_VALUE(atomic_attack_identifier,
+                            '$.children.attack_technique.children.attack.class_name'),
+                        JSON_VALUE(atomic_attack_identifier, '$.children.attack.class_name')
+                    ) AS cls
                     FROM "AttackResultEntries"
                     WHERE ISJSON(atomic_attack_identifier) = 1
-                    AND JSON_VALUE(atomic_attack_identifier,
-                        '$.children.attack_technique.children.attack.class_name') IS NOT NULL"""
+                    AND COALESCE(
+                        JSON_VALUE(atomic_attack_identifier,
+                            '$.children.attack_technique.children.attack.class_name'),
+                        JSON_VALUE(atomic_attack_identifier, '$.children.attack.class_name')
+                    ) IS NOT NULL"""
                 )
             ).fetchall()
         return sorted(row[0] for row in rows)
@@ -668,7 +805,7 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
     def _execute_get_unique_converter_class_names(self) -> list[str]:
         """
         Azure SQL implementation: extract unique converter class_name values
-        from the children.attack_technique.children.attack.children.request_converters array
+        from the request_converters array of either identifier layout
         in the atomic_attack_identifier JSON column.
 
         Returns:
@@ -681,6 +818,13 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
                     FROM "AttackResultEntries"
                     CROSS APPLY OPENJSON(JSON_QUERY(atomic_attack_identifier,
                         '$.children.attack_technique.children.attack.children.request_converters')) AS c
+                    WHERE ISJSON(atomic_attack_identifier) = 1
+                    AND JSON_VALUE(c.value, '$.class_name') IS NOT NULL
+                    UNION
+                    SELECT DISTINCT JSON_VALUE(c.value, '$.class_name') AS cls
+                    FROM "AttackResultEntries"
+                    CROSS APPLY OPENJSON(JSON_QUERY(atomic_attack_identifier,
+                        '$.children.attack.children.request_converters')) AS c
                     WHERE ISJSON(atomic_attack_identifier) = 1
                     AND JSON_VALUE(c.value, '$.class_name') IS NOT NULL"""
                 )
@@ -882,22 +1026,6 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         # Native SQL Server UUID ordering differs from the SDK's canonical string comparison.
         return func.lower(sql_cast(attempt_id, String(36))).collate("Latin1_General_100_BIN2")
 
-    def _get_scenario_role_match_condition(self, *, role_expression: Any, role: AttackResultRole) -> Any:
-        """
-        Return an exact case-sensitive and trailing-space-sensitive condition for AttackResultRole.
-
-        SQL Server pads strings for '=' comparisons and uses case-insensitive collation by default.
-        Binary collation ensures exact case matching, and DATALENGTH ensures trailing spaces or
-        malformed padding are not ignored.
-
-        Returns:
-            A SQL Server condition strictly matching the specified AttackResultRole.
-        """
-        return and_(
-            role_expression.collate("Latin1_General_100_BIN2") == role.value,
-            func.datalength(role_expression) == func.datalength(literal(role.value, type_=Unicode)),
-        )
-
     def _get_scenario_attempt_unit_expressions(self) -> tuple[Any, Any, Any, Any]:
         """Return SQL Server JSON expressions for persisted scenario attempt attribution."""
         atomic_name = func.coalesce(
@@ -923,93 +1051,6 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             )"""
         )
         return atomic_name, technique_hash, attributed_seed_group_id, identifier_seed_key
-
-    def _get_scenario_plan_unit_subqueries(self, *, scenario_result_ids: Sequence[uuid.UUID]) -> tuple[Any, Any]:
-        """Return SQL Server run-plan expansions for planned units and planned seed groups."""
-        scenario_ids = bindparam(
-            "history_plan_scenario_ids",
-            value=list(scenario_result_ids),
-            expanding=True,
-            type_=CustomUUID(),
-        )
-        planned_units = (
-            text(
-                """
-                SELECT
-                    [plan_scenario].[id] AS [scenario_result_id],
-                    CAST([plan_group].[key] AS INT) AS [group_ordinal],
-                    JSON_VALUE([plan_group_json].[value], '$.id') AS [atomic_group_id],
-                    JSON_VALUE([plan_group_json].[value], '$.atomic_attack_name') AS [atomic_attack_name],
-                    JSON_VALUE([plan_group_json].[value], '$.technique_eval_hash') AS [technique_eval_hash],
-                    [plan_group_seed].[value] AS [seed_group_id]
-                FROM [ScenarioResultEntries] AS [plan_scenario]
-                CROSS APPLY OPENJSON(
-                    COALESCE(
-                        JSON_QUERY(
-                            [plan_scenario].[scenario_metadata],
-                            '$.run_plan.atomic_groups'
-                        ),
-                        N'[]'
-                    )
-                ) AS [plan_group]
-                CROSS APPLY (
-                    SELECT CASE
-                        WHEN ISJSON([plan_group].[value]) = 1 THEN [plan_group].[value]
-                        ELSE N'{}'
-                    END AS [value]
-                ) AS [plan_group_json]
-                CROSS APPLY OPENJSON([plan_group_json].[value], '$.seed_group_ids') AS [plan_group_seed]
-                WHERE ISJSON([plan_scenario].[scenario_metadata]) = 1
-                    AND [plan_scenario].[id] IN :history_plan_scenario_ids
-                """
-            )
-            .bindparams(scenario_ids)
-            .columns(
-                scenario_result_id=CustomUUID(),
-                group_ordinal=Integer(),
-                atomic_group_id=Unicode(),
-                atomic_attack_name=Unicode(),
-                technique_eval_hash=Unicode(),
-                seed_group_id=Unicode(),
-            )
-            .subquery("plan_units")
-        )
-        plan_seeds = (
-            text(
-                """
-                SELECT
-                    [plan_scenario].[id] AS [scenario_result_id],
-                    JSON_VALUE([plan_seed_json].[value], '$.id') AS [seed_group_id],
-                    JSON_VALUE([plan_seed_json].[value], '$.objective_sha256') AS [objective_sha256]
-                FROM [ScenarioResultEntries] AS [plan_scenario]
-                CROSS APPLY OPENJSON(
-                    COALESCE(
-                        JSON_QUERY(
-                            [plan_scenario].[scenario_metadata],
-                            '$.run_plan.seed_groups'
-                        ),
-                        N'[]'
-                    )
-                ) AS [plan_seed]
-                CROSS APPLY (
-                    SELECT CASE
-                        WHEN ISJSON([plan_seed].[value]) = 1 THEN [plan_seed].[value]
-                        ELSE N'{}'
-                    END AS [value]
-                ) AS [plan_seed_json]
-                WHERE ISJSON([plan_scenario].[scenario_metadata]) = 1
-                    AND [plan_scenario].[id] IN :history_plan_scenario_ids
-                """
-            )
-            .bindparams(scenario_ids)
-            .columns(
-                scenario_result_id=CustomUUID(),
-                seed_group_id=Unicode(),
-                objective_sha256=Unicode(),
-            )
-            .subquery("plan_seeds")
-        )
-        return planned_units, plan_seeds
 
     def _get_sync_session(self) -> Session:
         """

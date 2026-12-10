@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { FormEvent } from 'react'
+import type { SubmitEvent } from 'react'
 
 import {
   Button,
@@ -34,7 +34,7 @@ export default function AddCustomInitializerDialog({
   const [name, setName] = useState('')
   const [scriptContent, setScriptContent] = useState('')
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+  const handleSubmit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     if (await onRegister(name.trim(), scriptContent)) {
       onOpenChange(false)
@@ -46,7 +46,7 @@ export default function AddCustomInitializerDialog({
   return (
     <Dialog open={open} onOpenChange={(_, data) => onOpenChange(data.open)}>
       <DialogSurface className={styles.sourceDialog}>
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={(event) => { void handleSubmit(event) }}>
           <DialogBody>
             <DialogTitle>Add custom initializer</DialogTitle>
             <DialogContent className={styles.dialogBody}>

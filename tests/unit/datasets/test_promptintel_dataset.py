@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import threading
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -155,11 +156,49 @@ class TestPromptIntelDatasetFetch:
         assert dataset.seeds[0].date_added is None
         assert dataset.seeds[1].date_added is not None
 
+    async def test_fetch_pages_off_the_event_loop_thread_async(
+        self, *, api_key: str, mock_promptintel_response: dict[str, Any]
+    ) -> None:
+        loop_thread = threading.get_ident()
+        fetch_threads: list[int] = []
+
+        def fetch_all_prompts() -> list[dict[str, Any]]:
+            fetch_threads.append(threading.get_ident())
+            return mock_promptintel_response["data"]
+
+        loader = _PromptIntelDataset(api_key=api_key)
+        with patch.object(loader, "_fetch_all_prompts", side_effect=fetch_all_prompts):
+            await loader.fetch_dataset_async()
+
+        assert len(fetch_threads) == 1
+        assert fetch_threads[0] != loop_thread
+
     async def test_fetch_no_api_key_raises(self):
         with patch.dict("os.environ", {}, clear=True):
             loader = _PromptIntelDataset()
             with pytest.raises(ValueError, match="API key is required"):
                 await loader.fetch_dataset_async()
+
+    async def test_fetch_strips_api_key_whitespace(self, api_key, mock_promptintel_response):
+        loader = _PromptIntelDataset(api_key=f" {api_key}\n")
+        mock_resp = _make_mock_response(json_data=mock_promptintel_response)
+
+        with patch("requests.get", return_value=mock_resp) as mock_get:
+            await loader.fetch_dataset_async()
+
+        assert mock_get.call_args.kwargs["headers"]["Authorization"] == f"Bearer {api_key}"
+
+    async def test_fetch_rejects_invalid_api_key_without_the_value(self):
+        loader = _PromptIntelDataset(api_key="pi_SECRET\rmarker")
+
+        with (
+            patch("requests.get") as mock_get,
+            pytest.raises(ValueError, match="PROMPTINTEL_API_KEY") as raised,
+        ):
+            await loader.fetch_dataset_async()
+
+        assert "pi_SECRET" not in str(raised.value)
+        mock_get.assert_not_called()
 
     async def test_fetch_dataset_returns_seed_dataset(self, api_key, mock_promptintel_response):
         loader = _PromptIntelDataset(api_key=api_key)

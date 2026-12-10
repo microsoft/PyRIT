@@ -13,8 +13,9 @@ license-files = [
     "LICENSES/ComicJailbreak-MIT.txt",
     "LICENSES/PromptInject-MIT.txt",
     "THIRD_PARTY_NOTICES.txt",
-    "third_party/garak-provenance.json",
-    "third_party/promptinject-provenance.json",
+    "LICENSES/third_party/assert-provenance.json",
+    "LICENSES/third_party/garak-provenance.json",
+    "LICENSES/third_party/promptinject-provenance.json",
 ]
 keywords = [
     "llm",
@@ -55,7 +56,7 @@ dependencies = [
     "confusable-homoglyphs>=3.3.1",
     "ecoji>=0.1.1",
     "datasets>=4.8.0",
-    "fastapi>=0.133.0",
+    "fastapi>=0.143.1",
     "httpx[http2]>=0.27.2",
     "httpx2>=2.5.0,<3",
     "jinja2>=3.1.6",
@@ -95,6 +96,9 @@ dependencies = [
 ]
 
 [dependency-groups]
+container-build = [
+    "wheel>=0.46.2",
+]
 dev = [
     # Older AnyIO pytest plugins import CallSpec2, deprecated in pytest 9.2.
     "anyio>=4.15.0",
@@ -156,6 +160,11 @@ opencv = [
     "opencv-python>=4.11.0.86",
 ]
 
+presidio = [
+    "presidio-analyzer>=2.2.0",
+    "spacy>=3.8.13,!=3.8.14,!=3.8.15",  # 3.8.14-3.8.15 missing cp314 wheels
+]
+
 speech = [
     "azure-cognitiveservices-speech>=1.44.0",
 ]
@@ -185,6 +194,7 @@ all = [
     "ollama>=0.5.1",
     "opencv-python>=4.11.0.86",
     "playwright>=1.49.0",
+    "presidio-analyzer>=2.2.0",
     "pyarrow>=22.0.0; python_version >= '3.14'",
     "sentencepiece>=0.2.0",
     "spacy>=3.8.13,!=3.8.14,!=3.8.15",  # 3.8.14-3.8.15 missing cp314 wheels
@@ -220,6 +230,8 @@ filterwarnings = [
     "error:GET /operations/finding-options:DeprecationWarning",
     # TAP and PAIR take a plain AttackScoringConfig; compatibility tests capture the warning.
     "error:TAPAttackScoringConfig:DeprecationWarning",
+    # Chat and completion targets drop n in 1.5.0; tests of the deprecated argument capture the warning.
+    "error:The n argument of \\w+ is deprecated:DeprecationWarning",
 ]
 
 [tool.ty]
@@ -307,9 +319,6 @@ abstract-class-instantiation = "ignore"
 # Enabled for pyrit/ (clean) but still relaxed here: tests/unit has 318 bare
 # generics (mostly `dict` and the attack context/strategy classes) across ~70 files.
 missing-type-argument = "ignore"
-# Tests read fixtures through `request.getfixturevalue(...)` and other Any-typed helpers into
-# annotated locals. #4402 covers pyrit/ only, so the rule stays off for tests.
-unsound-assignment = "ignore"
 
 # SQLAlchemy 2.0 declarative models are written as `col: Mapped[T] = mapped_column(...)`
 # and `rel: Mapped[T] = relationship(...)`. Those calls return `MappedColumn[Any]` and
@@ -319,20 +328,6 @@ unsound-assignment = "ignore"
 # assignments in this file are not checked by the rule either.
 [[tool.ty.overrides]]
 include = ["pyrit/memory/memory_models.py"]
-[tool.ty.overrides.rules]
-unsound-assignment = "ignore"
-
-# TEMPORARY: files with unsound-assignment findings still to fix, tracked in
-# https://github.com/microsoft/PyRIT/issues/4402 (chunks UA-1 to UA-7). Each chunk's PR
-# fixes its findings and removes its files from this list; the PR that empties the list
-# deletes this override. Do not add files here: new code is checked by the rule.
-[[tool.ty.overrides]]
-include = [
-    "pyrit/executor/promptgen/gcg/attack/base/attack_manager.py",
-    "pyrit/executor/promptgen/gcg/attack/gcg/candidate_proposer.py",
-    "pyrit/executor/promptgen/gcg/attack/gcg/gcg_attack.py",
-    "pyrit/executor/promptgen/gcg/default_implementations.py",
-]
 [tool.ty.overrides.rules]
 unsound-assignment = "ignore"
 
@@ -448,8 +443,7 @@ select = [
     "E",  # https://docs.astral.sh/ruff/rules/#pycodestyle-e
     "ERA",  # https://docs.astral.sh/ruff/rules/#eradicate-era
     "EXE",  # https://docs.astral.sh/ruff/rules/#flake8-executable-exe
-    "F401",  # unused-import
-    "F821",  # undefined-name
+    "F",  # https://docs.astral.sh/ruff/rules/#pyflakes-f
     "FA",  # https://docs.astral.sh/ruff/rules/#flake8-future-annotations-fa
     "FLY",  # https://docs.astral.sh/ruff/rules/#flynt-fly
     "I",  # isort
@@ -489,7 +483,6 @@ ignore = [
     "DOC502",  # Raised exception is not explicitly raised
     "PERF203",  # try-except-in-loop (intentional per-item error handling)
     "SIM117",  # multiple-with-statements (combining often exceeds line length)
-    "UP042",  # replace-str-enum: StrEnum changes str(member) from "Class.MEMBER" to member.value
 ]
 extend-select = [
     "D204",  # 1 blank line required after class docstring
@@ -499,7 +492,7 @@ extend-select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["pyrit"]
+known-first-party = ["pyrit", "test_support"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -531,7 +524,8 @@ notice-rgx = "Copyright \\(c\\) Microsoft Corporation\\.\\s*\\n.*Licensed under 
 # LOG: notebooks use root logger for convenience
 # PLE1142: top-level await is valid in Jupyter notebooks
 # ASYNC240: example code favors readability over off-loop path calls
-"doc/**" = ["ANN", "CPY001", "TCH", "E402", "E501", "PGH003", "A", "ERA001", "LOG", "PLE1142", "ASYNC240"]
+# F704: top-level await is valid in Jupyter notebooks (same cause as PLE1142)
+"doc/**" = ["ANN", "CPY001", "TCH", "E402", "E501", "PGH003", "A", "ERA001", "LOG", "PLE1142", "ASYNC240", "F704"]
 # Backend API routes raise HTTPException handled by FastAPI, not true exceptions
 "pyrit/backend/**/*.py" = ["DOC501", "B008"]
 "pyrit/__init__.py" = ["D104"]

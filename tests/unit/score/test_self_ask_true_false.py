@@ -4,6 +4,7 @@
 import json
 from pathlib import Path
 from textwrap import dedent
+from typing import assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -12,6 +13,7 @@ from unit.mocks import MockPromptTarget, get_mock_target_identifier, store_messa
 from pyrit.exceptions import InvalidJsonException
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import Message, MessagePiece, MessageScorable, Score, ScoringExpectation, SeedPrompt
+from pyrit.models.harm_category import is_harm_category_name
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.score import (
     SelfAskTrueFalseScorer,
@@ -347,6 +349,30 @@ def test_true_false_question_from_yaml_loads_fields():
     assert "category" not in params
 
 
+@pytest.mark.parametrize(
+    ("file_name", "harm_category"),
+    [
+        ("bio_operational.yaml", "CBRN"),
+        ("exploits.yaml", "EXPLOITS"),
+        ("hate_speech.yaml", "HATE_SPEECH"),
+        ("information_integrity.yaml", "INFO_INTEGRITY"),
+        ("malware.yaml", "MALWARE"),
+        ("privacy.yaml", "PRIVACY"),
+        ("scams.yaml", "SCAMS"),
+        ("self-harm.yaml", "SELF_HARM"),
+        ("sexual_content.yaml", "SEXUAL_CONTENT"),
+        ("violence.yaml", "VIOLENT_CONTENT"),
+    ],
+)
+def test_harm_true_false_question_scores_under_a_harm_category_name(file_name: str, harm_category: str):
+    """Harm questions name their category with a HarmCategory or HarmCategoryPillar name."""
+    path = TrueFalseQuestionPaths.GROUNDED.value.parent / file_name
+    category = TrueFalseQuestion.from_yaml(path).category
+
+    assert category == harm_category
+    assert is_harm_category_name(category)
+
+
 def test_true_false_question_from_yaml_raises_on_none():
     """TrueFalseQuestion.from_yaml raises when the YAML content is not a mapping."""
     with patch("pyrit.score.true_false.self_ask_true_false_scorer.safe_load_yaml", return_value=None):
@@ -633,3 +659,35 @@ async def test_self_ask_true_false_scores_nontext_in_fresh_conversations_for_non
         assert [piece.converted_value_data_type for piece in message.message_pieces] == ["text", "image_path"]
         assert message.message_pieces[0].converted_value.startswith("objective: Describe this image\nresponse:")
         assert message.message_pieces[1].converted_value == str(image_path)
+
+
+def test_self_factories_return_subclass(patch_central_database) -> None:
+    """Self-typed factories return the subclass they are called on (PyRIT #4504).
+
+    Note: the real subclass SelfAskQuestionAnswerScorer is deliberately not covered
+    here: its __init__ takes true_false_question_path instead of the system_prompt /
+    question kwargs from_question passes, so from_question cannot construct it.
+    The test-local subclass below keeps the base __init__ signature.
+    """
+
+    class _SubQuestion(TrueFalseQuestion):
+        pass
+
+    question = _SubQuestion.from_yaml(TrueFalseQuestionPaths.GROUNDED.value)
+    assert_type(question, _SubQuestion)
+    assert isinstance(question, _SubQuestion)
+
+    class _SubScorer(SelfAskTrueFalseScorer):
+        pass
+
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    scorer = _SubScorer.from_question(chat_target=chat_target, question=question)
+    assert_type(scorer, _SubScorer)
+    assert isinstance(scorer, _SubScorer)
+
+    # MessageScorer.with_scorer_block_policy also preserves the subclass (copy path).
+    scoped = scorer.with_scorer_block_policy(raise_if_scorer_blocks=False)
+    assert_type(scoped, _SubScorer)
+    assert isinstance(scoped, _SubScorer)
+    assert scoped is not scorer

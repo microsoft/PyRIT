@@ -25,13 +25,13 @@ export interface ThemePreset {
 export interface ThemeContextValue {
   readonly mode: ThemeMode
   readonly resolved: ResolvedTheme
-  readonly background?: ThemeBackground
+  readonly background?: ThemeBackground | undefined
   readonly setMode: (mode: ThemeMode) => void
 }
 
 export interface MessageAttachment {
   /** Client-side identity of one attachment in the editable draft. */
-  draftId?: string
+  draftId?: string | undefined
   type: 'image' | 'audio' | 'video' | 'file'
   name: string
   url: string
@@ -41,16 +41,16 @@ export interface MessageAttachment {
    * values (e.g. `/api/media?path=...`) where the value is a reference, not
    * the payload, so its string length would be meaningless.
    */
-  size?: number
-  file?: File
+  size?: number | undefined
+  file?: File | undefined
   /** Raw backend value used when reconstructing a persisted attachment for resubmission. */
-  sourceValue?: string
+  sourceValue?: string | undefined
   /** Backend data type paired with sourceValue so persisted attachments retain their original semantics. */
-  sourceDataType?: string
+  sourceDataType?: string | undefined
   /** Backend piece ID — preserved so remix/copy can trace back to the original piece */
-  pieceId?: string
+  pieceId?: string | undefined
   /** Backend prompt_metadata — preserved so video_id etc. carry over on remix/copy */
-  metadata?: Record<string, unknown>
+  metadata?: Record<string, unknown> | undefined
 }
 
 export interface MediaUploadRequest {
@@ -75,7 +75,7 @@ export interface ConverterInputPiece {
   name: string
   dataType: string
   value: string
-  file?: File
+  file?: File | undefined
 }
 
 export interface PieceConversion {
@@ -83,7 +83,7 @@ export interface PieceConversion {
   pieceId: string
   pieceType: string
   converterInstanceIds: string[]
-  converterProvenance?: Array<string | null>
+  converterProvenance?: Array<string | null> | undefined
   convertedValue: string
   originalValue: string
   convertedDataType: string
@@ -117,39 +117,39 @@ export interface ChatConverterSnapshot {
 export interface PendingComposerDraft {
   text: string
   attachments?: MessageAttachment[]
-  textMetadata?: Record<string, unknown>
+  textMetadata?: Record<string, unknown> | undefined
 }
 
 export interface ConversationEditState {
   messages: ConversationDraftMessage[]
-  baselineMessages?: ConversationDraftMessage[]
+  baselineMessages?: ConversationDraftMessage[] | undefined
   baselineTargetKey?: string | null
-  converters?: ChatConverterSnapshot
+  converters?: ChatConverterSnapshot | undefined
   objective?: string
   initialObjective?: string
   sourceConversationId?: string | null
   sourceAttackId?: string | null
-  sourcePieceIds?: string[]
+  sourcePieceIds?: string[] | undefined
   target?: TargetReference | null
-  pendingPromptId?: string
-  unsavedImport?: boolean
+  pendingPromptId?: string | undefined
+  unsavedImport?: boolean | undefined
 }
 
 export interface ChatDraftContent {
   text: string
   attachments: MessageAttachment[]
-  systemPrompt?: string
-  objective?: string
-  generationDraft?: RequestGenerationDraft
-  chatScorer?: RegisteredComponentReference | null
-  target?: TargetReference | null
-  converters?: ChatConverterSnapshot
-  textMetadata?: Record<string, unknown>
-  conversation?: ConversationEditState
+  systemPrompt?: string | undefined
+  objective?: string | undefined
+  generationDraft?: RequestGenerationDraft | undefined
+  chatScorer?: RegisteredComponentReference | null | undefined
+  target?: TargetReference | null | undefined
+  converters?: ChatConverterSnapshot | undefined
+  textMetadata?: Record<string, unknown> | undefined
+  conversation?: ConversationEditState | undefined
   /** Backend send ID for status verification before reconciling this snapshot with history. */
-  acceptedSendId?: string
+  acceptedSendId?: string | undefined
   /** Where the accepted send belongs in history, so only this send's saved request reconciles the draft. */
-  acceptedSendHistory?: AcceptedSendHistory
+  acceptedSendHistory?: AcceptedSendHistory | undefined
 }
 
 export interface AcceptedSendHistory {
@@ -173,9 +173,9 @@ export type ImportDestinationType = 'new_attack' | 'current_conversation' | 'new
 
 export interface PendingImportConversation {
   messages: ConversationDraftMessage[]
-  objective?: string
-  systemPrompt?: string
-  composerDraft?: PendingComposerDraft
+  objective?: string | undefined
+  systemPrompt?: string | undefined
+  composerDraft?: PendingComposerDraft | undefined
 }
 
 export interface PendingImportPayload {
@@ -187,11 +187,11 @@ export interface PendingImportPayload {
   content: {
     text: string
     attachments?: MessageAttachment[]
-    textMetadata?: Record<string, unknown>
+    textMetadata?: Record<string, unknown> | undefined
   }
-  conversation?: PendingImportConversation
-  objective?: string
-  setup?: ChatDraftContent
+  conversation?: PendingImportConversation | undefined
+  objective?: string | undefined
+  setup?: ChatDraftContent | undefined
   replaceDirty?: boolean
   focus?: boolean
   stagedAt: number
@@ -235,13 +235,13 @@ export interface ChatDraftHandoffContextValue {
 }
 
 export interface UndoLastSendAction {
-  readonly disabledReason?: string
+  readonly disabledReason?: string | undefined
   readonly isUndoing: boolean
   readonly onUndo: () => void
 }
 
 export interface ChatConverterController {
-  readonly repeatDisabledReason?: string
+  readonly repeatDisabledReason?: string | undefined
   readonly editRevision: number
   inputs: ConverterInputPiece[]
   workingInputs: Record<string, string>
@@ -258,10 +258,10 @@ export interface ChatConverterController {
   ) => void
   retainConverters: (availableIds: Set<string>) => void
   discardTemporarySettings?: () => void
-  convert: (pieceType: string) => Promise<PieceConversionUpdates | void>
-  convertRemaining: (pieceId: string, stageId: string) => Promise<PieceConversionUpdates | void>
-  editInput: (pieceId: string, value: string) => PieceConversionUpdates | void
-  editStageOutput: (pieceId: string, stageId: string, value: string) => PieceConversionUpdates | void
+  convert: (pieceType: string) => Promise<PieceConversionUpdates | undefined>
+  convertRemaining: (pieceId: string, stageId: string) => Promise<PieceConversionUpdates | undefined>
+  editInput: (pieceId: string, value: string) => PieceConversionUpdates | undefined
+  editStageOutput: (pieceId: string, stageId: string, value: string) => PieceConversionUpdates | undefined
   apply: () => void
   clear: (pieceId: string) => void
   clearAll: () => void
@@ -279,7 +279,7 @@ export interface MessageTextDisplayPiece {
   pieceId: string
   pieceIndex: number
   content: string
-  scores?: DisplayScore[]
+  scores?: DisplayScore[] | undefined
 }
 
 export interface MessageMediaDisplayPiece {
@@ -292,8 +292,8 @@ export interface MessageMediaDisplayPiece {
    * scores to present — such pieces must never enter copy/download/export
    * paths, so they deliberately have no attachment.
    */
-  attachment?: MessageAttachment
-  scores?: DisplayScore[]
+  attachment?: MessageAttachment | undefined
+  scores?: DisplayScore[] | undefined
 }
 
 export type MessageDisplayPiece = MessageTextDisplayPiece | MessageMediaDisplayPiece
@@ -332,22 +332,22 @@ export interface Message {
    * messages keep scores on their corresponding `displayPieces` entry.
    */
   scores?: DisplayScore[]
-  attachments?: MessageAttachment[]
+  attachments?: MessageAttachment[] | undefined
   /** Converted text and media pieces in backend order, with piece-local scores. */
-  displayPieces?: MessageDisplayPiece[]
+  displayPieces?: MessageDisplayPiece[] | undefined
   /** If the backend returned an error for this message */
-  error?: MessageError
+  error?: MessageError | undefined
   /** True while waiting for the backend response */
   isLoading?: boolean
   /** Reasoning summaries from model thinking (e.g. OpenAI reasoning tokens) */
-  reasoningSummaries?: string[]
+  reasoningSummaries?: string[] | undefined
   /**
    * Original text content before conversion. Only set when it differs
    * from `content` (which holds the converted value).
    */
-  originalContent?: string
+  originalContent?: string | undefined
   /** Original media attachments before conversion (when different from converted). */
-  originalAttachments?: MessageAttachment[]
+  originalAttachments?: MessageAttachment[] | undefined
   /** Saved provider parameter evidence, not a new request option. */
   generationDescription?: string
   generationDetails?: string
@@ -355,7 +355,7 @@ export interface Message {
 
 export interface MessageError {
   type: string // e.g. 'blocked', 'processing', 'empty', 'unknown'
-  description?: string
+  description?: string | undefined
 }
 
 export interface ChatSendOutcome {
@@ -367,6 +367,8 @@ export interface ChatSendOutcome {
 export interface FilterOption {
   value: string
   label: string
+  /** Optional explanation shown under the label in the list. */
+  description?: string
 }
 
 // ============================================================================
@@ -408,7 +410,7 @@ export interface EnvironmentFileContent {
   path: string
   content: string
   exists: boolean
-  version?: string | null
+  version?: string | null | undefined
   read_only?: boolean
   read_only_reason?: string | null
 }
@@ -446,7 +448,7 @@ export interface UserPreferences {
   readonly operation?: OperationSelection | null
   readonly theme: ThemeMode
   readonly chatMarkdown: boolean
-  readonly chatScorer?: RegisteredComponentReference | null
+  readonly chatScorer?: RegisteredComponentReference | null | undefined
   readonly sidebarExpanded?: boolean
 }
 
@@ -465,6 +467,8 @@ export interface ScorerInstance {
   evaluation_identifier?: ComponentIdentifier | null
   metrics?: ScorerEvaluationMetrics | null
   chat_scoring_disabled_reason?: string | null
+  /** Saved, from the server's configuration, or Temporary. */
+  origin?: RegistryEntryOrigin | null
 }
 
 export type ScorerEvaluationMetrics = Record<string, number | string | null | undefined>
@@ -499,6 +503,8 @@ export interface TargetCapabilities {
   supports_web_search?: boolean
   supported_input_modalities: string[]
   supported_output_modalities: string[]
+  /** File types accepted as file input: MIME types, `type/*` families, or `*\/*` for any file. */
+  input_file_types?: string[]
 }
 
 export interface TargetIdentifier {
@@ -517,21 +523,21 @@ export interface TargetIdentifier {
   [key: string]: unknown
 }
 
-/** Where a registered target comes from, and so whether it is still there after a restart. */
-export type TargetOrigin = 'saved' | 'configuration' | 'temporary'
+/** Where a registered target, converter, or scorer comes from, and so whether it is still there after a restart. */
+export type RegistryEntryOrigin = 'saved' | 'configuration' | 'temporary'
 
 export interface TargetInstance {
   target_registry_name: string
   /** Saved, from the server's configuration, or Temporary. Absent for inner targets. */
-  origin?: TargetOrigin | null
+  origin?: RegistryEntryOrigin | null
   binding?: TargetBinding
   /** Typed identity: class name, endpoint, model name, generation params, content hash. */
   identifier: TargetIdentifier
   capabilities?: TargetCapabilities | null
   /** Inclusive runtime bounds by option; missing entries mean unknown bounds, not lack of support. */
-  generation_ranges?: Partial<Record<keyof RequestGenerationConfig, readonly [number, number]>>
+  generation_ranges?: Partial<Record<keyof RequestGenerationConfig, readonly [number, number]>> | undefined
   /** Effective replay support, including configured adapters and provider restoration. */
-  supports_history_replay?: boolean
+  supports_history_replay?: boolean | undefined
   /** Non-promoted constructor params, curated for display (e.g., RoundRobin weights). */
   target_specific_params?: Record<string, unknown> | null
   /** Inner targets for composite targets like RoundRobinTarget. */
@@ -550,11 +556,13 @@ export interface TargetListResponse {
 }
 
 export interface CreateTargetRequest {
-  /** Registry name; required with `persist`. */
-  name?: string
+  /** Registry name the target is registered under. */
+  name: string
   type: string
   params: Record<string, unknown>
   auth_mode?: TargetAuthMode
+  /** A server credential from the type's list to use as the key, with `auth_mode` 'api_key'. */
+  server_credential?: string
   /** Save the target so it comes back after a restart. */
   persist?: boolean
   /** Makes the target visible to and usable by only its creator. */
@@ -568,6 +576,8 @@ export interface TargetSaveabilityRequest {
   type: string
   params: Record<string, unknown>
   auth_mode?: TargetAuthMode
+  /** A server credential from the type's list to use as the key, with `auth_mode` 'api_key'. */
+  server_credential?: string
 }
 
 /** Whether an entry could be saved as asked, decided by the checks saving it runs. */
@@ -640,6 +650,8 @@ export interface ConverterInstance {
   identifier: ConverterIdentifier
   is_llm_based?: boolean
   description?: string | null
+  /** Saved, from the server's configuration, or Temporary. */
+  origin?: RegistryEntryOrigin | null
 }
 
 export interface ConverterListResponse {
@@ -652,10 +664,20 @@ export type CreateConverterRequest = {
 } & ({
   params?: Record<string, unknown>
   source?: never
+  /** Save the converter so it comes back after a restart. */
+  persist?: boolean
 } | {
   source: SourceInstanceSpec
   params?: never
+  /** Save the copy as its changes, rebuilt from the converter it copies after a restart. */
+  persist?: boolean
 })
+
+/** A converter to check before saving it, as a create request would give it. */
+export interface ConverterSaveabilityRequest {
+  type: string
+  params: Record<string, unknown>
+}
 
 export interface SourceInstanceSpec {
   source_name: string
@@ -695,6 +717,8 @@ export interface TechniqueInstance {
   identifier: ComponentIdentifier
   /** Supplied factory creation inputs, with live component credentials omitted. */
   creation_statement: string
+  /** Whether the technique comes back after a restart. */
+  origin?: RegistryEntryOrigin | null
 }
 
 export interface TechniqueTypeEntry {
@@ -702,6 +726,8 @@ export interface TechniqueTypeEntry {
   description: string
   parameters: Parameter[]
   supports_adversarial: boolean
+  /** The adversarial prompt fields the attack uses; creation rejects the others. */
+  adversarial_prompt_fields: EditableAdversarialPromptField[]
   supports_converters: boolean
 }
 
@@ -716,6 +742,8 @@ export interface TechniqueTypeResponse {
 
 export interface CreateTechniqueRequest {
   name: string
+  /** Save the technique so it comes back after the backend restarts or is reinitialized. */
+  persist?: boolean
   description?: string
   tags: string[]
   type: string
@@ -728,12 +756,21 @@ export interface CreateTechniqueRequest {
   adversarial_prompt_template?: string
 }
 
+/** A technique to check before saving it, as a create request would give it. */
+export interface TechniqueSaveabilityRequest {
+  type: string
+  params: Record<string, unknown>
+  request_converters?: string[]
+  response_converters?: string[]
+  adversarial_chat?: string
+}
+
 export interface SimulationSettings {
   num_turns?: number | null
-  adversarial_chat_system_prompt?: string | null
-  simulated_target_system_prompt?: string | null
-  next_message_system_prompt?: string | null
-  final_user_message?: string | null
+  adversarial_chat_system_prompt?: string | null | undefined
+  simulated_target_system_prompt?: string | null | undefined
+  next_message_system_prompt?: string | null | undefined
+  final_user_message?: string | null | undefined
 }
 
 export type SimulationChanges = Partial<SimulationSettings>
@@ -776,6 +813,15 @@ export interface TechniqueConfiguration {
   read_only: Record<string, string>
   supports_prepended_conversation: boolean
   supports_prompt?: boolean
+  prompt_templates?: Partial<Record<EditableAdversarialPromptField, TechniquePromptTemplate>>
+}
+
+export type EditableAdversarialPromptField = 'adversarial_system_prompt' | 'adversarial_seed_prompt' | 'adversarial_prompt_template'
+
+export interface TechniquePromptTemplate {
+  value: string
+  /** Variables execution supplies to this prompt slot. */
+  parameters: string[]
 }
 
 export interface TechniqueEditResponse {
@@ -811,6 +857,22 @@ export interface Parameter {
   description?: string | null
 }
 
+export interface ScorerTypeEntry {
+  scorer_type: string
+  parameters: Parameter[]
+  is_llm_based: boolean
+  supports_objective_scoring: boolean
+  description?: string | null
+}
+
+export interface CreateScorerRequest {
+  type: string
+  name: string
+  params: Record<string, unknown>
+  register: true
+  persist: false
+}
+
 export interface ConverterTypeEntry {
   converter_type: string
   supported_input_types: string[]
@@ -818,6 +880,8 @@ export interface ConverterTypeEntry {
   parameters: Parameter[]
   is_llm_based: boolean
   description?: string | null
+  /** Why a converter of this type can't be saved, or null when it can be. */
+  not_saveable_reason?: string | null
 }
 
 export interface ConverterTypeListResponse {
@@ -855,6 +919,12 @@ export interface ConverterPreviewResponse {
 
 export type TargetAuthMode = 'api_key' | 'identity' | 'none'
 
+/** A key kept on the server that users can pick for a target, and the only address it is sent to. */
+export interface ServerCredentialChoice {
+  name: string
+  endpoint: string
+}
+
 export interface TargetTypeEntry {
   target_type: string
   parameters: Parameter[]
@@ -863,6 +933,8 @@ export interface TargetTypeEntry {
   saveable_auth_modes?: TargetAuthMode[]
   /** Why a target of this type can't be saved. */
   not_saveable_reason?: string | null
+  /** Server credentials a target of this type can use instead of a typed key. */
+  server_credentials?: ServerCredentialChoice[]
   description?: string | null
 }
 
@@ -977,8 +1049,8 @@ export interface AttackAnalyticsQuery {
   readonly filters?: AttackAnalyticsFilters
   readonly group_by?: AttackAnalyticsDimension
   readonly compare_by?: AttackAnalyticsDimension | null
-  readonly group_limit?: number
-  readonly group_offset?: number
+  readonly group_limit?: number | undefined
+  readonly group_offset?: number | undefined
   readonly axis_limit?: number
   readonly result_limit?: number
 }
@@ -1143,16 +1215,16 @@ export interface AttackMetadata extends Pick<AttackSummary,
 }
 
 export interface CreateAttackRequest {
-  target_registry_name?: string
+  target_registry_name?: string | undefined
   target_binding?: TargetBinding
   /** The attack goal, independent of the ManualAttack strategy type. */
-  objective?: string | null
+  objective?: string | null | undefined
   /** @deprecated Use objective. Non-null name and objective must match if both are supplied. */
   name?: string
   chat_scorer?: RegisteredComponentReference | null
   operator?: string
   operation_id?: string
-  labels?: Record<string, string>
+  labels?: Record<string, string> | undefined
   source_conversation_id?: string
   cutoff_index?: number
   system_prompt?: string
@@ -1171,33 +1243,33 @@ export type ConversationDraftRole = 'system' | 'user' | 'simulated_assistant' | 
 
 export interface ConversationDraftPiece extends MessagePieceRequest {
   readonly draftId: string
-  previewUrl?: string
-  filename?: string
-  file?: File
+  previewUrl?: string | undefined
+  filename?: string | undefined
+  file?: File | undefined
 }
 
 export interface ConversationSaveInput {
-  initialConverters?: ChatConverterSnapshot
-  sourcePieceIds?: string[]
+  initialConverters?: ChatConverterSnapshot | undefined
+  sourcePieceIds?: string[] | undefined
   messages: ConversationDraftMessage[]
   objective: string
   initialObjective: string
   target: TargetInstance | null
   sourceAttackId: string | null
   sourceConversationId: string | null
-  labels?: Record<string, string>
-  baselineMessages?: ConversationDraftMessage[]
-  baselineTargetKey?: string | null
-  unsavedImport?: boolean
-  pendingPromptId?: string
+  labels?: Record<string, string> | undefined
+  baselineMessages?: ConversationDraftMessage[] | undefined
+  baselineTargetKey?: string | null | undefined
+  unsavedImport?: boolean | undefined
+  pendingPromptId?: string | undefined
 }
 
 export interface NewAttackContext {
   generation: string
   ready: boolean
-  labels?: Record<string, string>
+  labels?: Record<string, string> | undefined
   operationId?: string | null
-  chatScorer?: RegisteredComponentReference | null
+  chatScorer?: RegisteredComponentReference | null | undefined
   chatScorerExplicit?: boolean
 }
 
@@ -1218,16 +1290,16 @@ export interface SaveConversationRequest {
   chat_scorer?: RegisteredComponentReference | null
   default_chat_scorer?: RegisteredComponentReference | null
   destination: 'same_attack' | 'new_attack'
-  attack_result_id?: string
-  source_attack_result_id?: string
-  source_conversation_id?: string
-  expected_objective?: string
-  objective?: string
-  target_registry_name?: string
+  attack_result_id?: string | undefined
+  source_attack_result_id?: string | undefined
+  source_conversation_id?: string | undefined
+  expected_objective?: string | undefined
+  objective?: string | undefined
+  target_registry_name?: string | undefined
   target_binding?: TargetBinding
-  operator?: string
-  operation_id?: string
-  labels?: Record<string, string>
+  operator?: string | undefined
+  operation_id?: string | undefined
+  labels?: Record<string, string> | undefined
   messages: MessageRequest[]
   reuse_unsent_conversation?: boolean
   expected_source_piece_ids?: string[]
@@ -1309,11 +1381,11 @@ export interface DisplayScore extends BackendScore {
 /** Message-score fields displayed by ScoreDetails. */
 export interface ScoreSummary {
   scorer: string
-  value?: string | null
-  status?: string
-  rationale?: string | null
-  categories?: string[] | null
-  isObjective?: boolean
+  value?: string | null | undefined
+  status?: string | undefined
+  rationale?: string | null | undefined
+  categories?: string[] | null | undefined
+  isObjective?: boolean | undefined
 }
 
 export interface BackendMessagePiece {
@@ -1367,14 +1439,14 @@ export interface ConversationMessagesResponse {
 export interface MessagePieceRequest {
   data_type: string // 'text' | 'image_path' | 'audio_path' | 'video_path' | 'binary_path'
   original_value: string
-  converted_value?: string
-  converted_value_data_type?: string
-  applied_converter_ids?: string[]
-  applied_converter_provenance?: Array<string | null>
-  mime_type?: string
+  converted_value?: string | undefined
+  converted_value_data_type?: string | undefined
+  applied_converter_ids?: string[] | undefined
+  applied_converter_provenance?: Array<string | null> | undefined
+  mime_type?: string | undefined
   original_prompt_id?: string
-  source_piece_id?: string
-  prompt_metadata?: Record<string, unknown>
+  source_piece_id?: string | undefined
+  prompt_metadata?: Record<string, unknown> | undefined
 }
 
 export interface MessageRequest {
@@ -1531,11 +1603,20 @@ export interface DatasetInfo {
   selection_key: string
   loaded: boolean
   provider_available: boolean
+  /** Whether Regenerate generates this stored dataset again with its saved generation settings. */
+  regeneration_available?: boolean
   provider?: DatasetProviderInfo | null
   origins?: string[]
   logical_examples: number | null
   seed_pieces: number | null
   objectives: number | null
+  /** Rows with an objective, rows without one, and seeds beyond each row's first; the library counts them. */
+  objective_rows: number | null
+  prompt_rows: number | null
+  /** Counted only in a list requested for one `selection_key`; null in the full catalog. */
+  attached_prompts: number | null
+  /** Stored seed types; the seed-type filter offers only these. */
+  seed_types: SeedType[]
   modalities: string[]
   modality_aliases?: Readonly<Record<string, string>>
   harm_categories: string[]
@@ -1596,7 +1677,7 @@ export interface SeedRecord {
    * A non-URL or a missing field means the file cannot be previewed.
    * `value` remains the stable stored reference.
    */
-  value_url?: string | null
+  value_url?: string | null | undefined
   data_type: PromptDataType
   name: string | null
   dataset_name: string | null
@@ -1618,16 +1699,33 @@ export interface SeedRecord {
   is_general_technique?: boolean
 }
 
+/** An image, audio, or video seed a row shows beside its preview. */
+export interface SeedPreviewMedia {
+  id: string
+  data_type: PromptDataType
+  value_url: string | null
+}
+
 /** Wire shape of one logical example from `GET /api/datasets/seeds`. */
 export interface SeedExampleSummary {
   example_id: string
   name: string | null
+  /** Up to 500 characters, or a type label. */
   preview: string
+  /** Whether the preview was shortened. */
   preview_truncated: boolean
+  /** The seed the preview shows: the objective, or else the first prompt. */
+  preview_seed_id: string | null
+  /** The seed type of the seed the preview shows. */
+  preview_seed_type: SeedType | null
+  /** Media in the same turn as a previewed prompt. */
+  preview_media: SeedPreviewMedia[]
   modalities: string[]
   seed_types: string[]
   piece_count: number
   objective_count: number
+  /** Seeds beyond the previewed one and preview_media. */
+  attached_prompts: number
   harm_categories: string[]
   has_unlabeled_harm: boolean
 }
@@ -1716,6 +1814,8 @@ export interface RegisteredScenario {
   /** Maximum resolved concrete techniques, excluding baseline. Omitted/null means unrestricted. */
   max_concrete_techniques?: number | null
   scenario_name: string
+  /** Built-in package that groups the scenario, such as `garak`; null for scenarios registered elsewhere. */
+  module?: string | null
   scenario_type: string
   scenario_version: number
   description: string
@@ -1750,6 +1850,19 @@ export interface ListRegisteredScenariosResponse {
   pagination: PaginationInfo
 }
 
+/** A built-in scenario package, such as Garak, that groups related scenarios on the Launch tab. */
+export interface ScenarioModule {
+  /** Package name; scenario names in it start with `<name>.`. */
+  name: string
+  display_name: string
+  description: string
+}
+
+export interface ListScenarioModulesResponse {
+  /** Sorted by display name. */
+  items: ScenarioModule[]
+}
+
 /**
  * A saved, portable scenario configuration.
  *
@@ -1765,7 +1878,7 @@ export interface ScenarioPreset {
   /** Who created the preset. Descriptive only; never used to authorize a read or a write. */
   author?: string | null
   /**
-   * Whether the Scanner lists this preset as an entry of its own. Absent means listed.
+   * Legacy listing hint the GUI no longer reads. Absent means listed.
    * A hidden preset still runs through the suites that reference it.
    */
   show_in_scanner?: boolean
@@ -1774,12 +1887,29 @@ export interface ScenarioPreset {
   datasets?: ScenarioDatasetRequest | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
+  /** Launch values this preset supplies when the launch leaves them unset. Omit to use the scenario defaults. */
+  launch_defaults?: ScenarioPresetLaunchDefaults | null
+}
+
+/**
+ * Launch-owned values a preset may set, in portable form. A value chosen at launch replaces the
+ * preset's value, and an absent value falls back to the scenario default.
+ */
+export interface ScenarioPresetLaunchDefaults {
+  /** Registered objective scorer name, bound to this deployment's scorer of that name at launch. */
+  objective_scorer?: string | null
 }
 
 /** One advisory problem found checking a preset against this deployment's registry. */
 export interface PresetIssue {
   field: string
   message: string
+}
+
+/** One concrete technique a preset runs, with the converters the run applies to it, once per application. */
+export interface PresetTechnique {
+  name: string
+  converters: string[]
 }
 
 export interface ScenarioPresetResponse {
@@ -1794,11 +1924,22 @@ export interface ScenarioPresetResponse {
   /** Empty when the preset is runnable here. Never blocks a save. */
   issues: PresetIssue[]
   /**
+   * The preset's named objective scorer bound to this deployment's current registration.
+   * Null when it names none, its scenario cannot use one, or the name is not registered here.
+   */
+  objective_scorer?: RegisteredComponentReference | null
+  /**
+   * The techniques a run of this preset executes, in run order, as the server resolves them;
+   * the scenario's defaults when the preset pins none. Null when the preset doesn't resolve here,
+   * which `issues` explains.
+   */
+  resolved_techniques?: PresetTechnique[] | null
+  /**
    * How much this preset runs with its own techniques, datasets, and limits.
    * List responses fill this in only when estimates are explicitly requested
    * (off by default); it stays null for a preset this deployment cannot resolve.
    */
-  run_size?: ScenarioRunSizeEstimateResponse | null
+  run_size?: ScenarioRunSizeEstimateResponse | null | undefined
 }
 
 export interface ScenarioPresetListResponse {
@@ -1816,7 +1957,12 @@ export interface ScenarioSuiteEntry {
   preset_name: string
 }
 
-/** A user-authored, ordered collection of scenario preset references. */
+/**
+ * A user-authored, ordered collection of scenario preset references.
+ *
+ * The GUI calls a suite a "preset" and each scenario preset inside it a "scenario";
+ * the API and storage keep the suite and preset names.
+ */
 export interface ScenarioSuite {
   name: string
   schema_version: number
@@ -1834,6 +1980,8 @@ export interface ScenarioSuiteEntryStatus {
   preset_version: string | null
   /** Advisory only. Missing or invalid preset references do not prevent saving the suite. */
   issues: PresetIssue[]
+  /** The preset's fallbacks for launch-owned settings, or null when it sets none or is unavailable. */
+  launch_defaults?: ScenarioPresetLaunchDefaults | null
 }
 
 export interface ScenarioSuiteResponse {
@@ -1883,6 +2031,39 @@ export interface LaunchScenarioSuiteRequest {
   labels?: Record<string, string> | null
 }
 
+/** A suite readiness preview; roles not yet selected, such as the objective target, may be omitted. */
+export type ScenarioSuiteReadinessRequest = Omit<LaunchScenarioSuiteRequest, 'target_name'> & {
+  target_name?: string | null
+}
+
+/** Where a launch-owned value came from: the launch, a preset's launch defaults, or neither. */
+export type LaunchValueSource = 'launch' | 'preset' | 'scenario_default' | 'unsupported'
+
+/** An effective execution dependency, attributed to its suite entry and value source when known. */
+export interface ScenarioRoleBinding {
+  role: string
+  component: string
+  identifier: ComponentIdentifier
+  entry_id?: string | null
+  source?: LaunchValueSource | null
+}
+
+/** An actionable configuration problem, attributed to its suite entry and value source when known. */
+export interface ScenarioConfigurationIssue {
+  role: string
+  component: string
+  reason: string
+  remediation: string
+  entry_id?: string | null
+  source?: LaunchValueSource | null
+}
+
+/** Resolved dependencies and every discoverable configuration issue. */
+export interface ScenarioReadiness {
+  bindings: ScenarioRoleBinding[]
+  issues: ScenarioConfigurationIssue[]
+}
+
 export type ScenarioSuiteExecutionStatus =
   | 'QUEUING'
   | 'IN_PROGRESS'
@@ -1929,6 +2110,8 @@ export interface ScenarioSuiteExecutionSummary {
 }
 
 export interface RunScenarioRequest {
+  /** For a fresh run, save a preparing run first and load its datasets while it starts. */
+  prepare_in_background?: boolean
   scoring_target_name?: string | null
   objective_scorer?: RegisteredComponentReference | null
   scenario_name: string
@@ -1989,7 +2172,7 @@ export interface ScenarioRunSizeEstimateResponse {
   dataset_limit: DatasetLimitInput
   dataset_options?: ScenarioDatasetOptions
   dataset_defaults?: ScenarioDatasetSettings
-  effective_datasets?: ScenarioDatasetSettings
+  effective_datasets?: ScenarioDatasetSettings | undefined
   estimated_attack_count: number | null
   minimum_attack_count?: number | null
   maximum_attack_count?: number | null
@@ -2066,7 +2249,7 @@ export type ScenarioRunEstimateResult =
       status: 'unavailable'
       scope: 'default' | 'request'
       label: string
-      note?: string
+      note?: string | undefined
     }
 
 export type ScenarioRunEstimateState =
@@ -2156,6 +2339,8 @@ export interface ScenarioRunSummary {
   queue_position?: number | null
   active_scenario_result_id?: string | null
   overload_summaries?: ScenarioOverloadSummary[]
+  /** The run has not yet finished preparing its datasets. */
+  dataset_preparation_pending?: boolean
 }
 
 export interface ScenarioTargetSummary {
@@ -2163,6 +2348,13 @@ export interface ScenarioTargetSummary {
   endpoint?: string | null
   model_name?: string | null
   identifier_hash?: string | null
+}
+
+/** Display metadata for the objective scorer a run recorded. */
+export interface ScenarioScorerSummary {
+  scorer_type: string
+  display_type: string
+  identifier_hash: string
 }
 
 export interface ScenarioRunListItem {
@@ -2185,15 +2377,20 @@ export interface ScenarioRunListItem {
   operation_id?: string | null
   /** The saved Operation's current name, or the historical name of a legacy run. */
   operation_name?: string | null
-  completed_at?: string | null
+  completed_at?: string | null | undefined
   pyrit_version?: string | null
   target?: ScenarioTargetSummary | null
+  /** Objective scorer the run recorded, or null when unavailable. */
+  scorer?: ScenarioScorerSummary | null
+  scorer_error?: string | null
   datasets_used: string[]
   scenario_parameters: Record<string, unknown>
   planned_total_available: boolean
   successful_attacks: number
   error_attacks: number
   attack_details_available: boolean
+  /** The run has not yet finished preparing its datasets. */
+  dataset_preparation_pending?: boolean
 }
 
 export interface ScenarioRunListResponse {
@@ -2205,7 +2402,7 @@ export interface ScenarioRunListResponse {
 export interface ScenarioProgressHeader {
   scenario_result_id: string
   scenario_name: string
-  scenario_registry_name?: string | null
+  scenario_registry_name?: string | null | undefined
   scenario_version: number
   description?: string | null
   operation_id?: string | null
@@ -2213,19 +2410,21 @@ export interface ScenarioProgressHeader {
   scenario_identity?: ScenarioComponentIdentity | null
   status: ScenarioRunState
   created_at: string
-  started_at?: string | null
-  completed_at?: string | null
-  error?: string | null
-  error_type?: string | null
-  pyrit_version?: string | null
-  target?: ScenarioTargetSummary | null
+  started_at?: string | null | undefined
+  completed_at?: string | null | undefined
+  error?: string | null | undefined
+  error_type?: string | null | undefined
+  pyrit_version?: string | null | undefined
+  target?: ScenarioTargetSummary | null | undefined
   techniques_used?: string[]
   datasets_used?: string[]
   scenario_parameters?: Record<string, unknown>
   labels?: Record<string, string>
-  queue_position?: number | null
-  active_scenario_result_id?: string | null
+  queue_position?: number | null | undefined
+  active_scenario_result_id?: string | null | undefined
   overload_summaries?: ScenarioOverloadSummary[]
+  /** The run has not yet finished preparing its datasets. */
+  dataset_preparation_pending?: boolean
 }
 
 export interface ScenarioQueueEntry {
@@ -2288,6 +2487,7 @@ export interface ScenarioProgressResult {
   score?: ScenarioProgressScore | null
   seed_identifiers?: ScenarioComponentIdentity[]
   related_conversation_ids?: string[]
+  attempt_index?: number | null
 }
 
 export interface ScenarioRunPlanSeedGroup {
@@ -2295,6 +2495,7 @@ export interface ScenarioRunPlanSeedGroup {
   objective_sha256: string
   objective: string
   prompts: ScenarioRunPlanSeedPrompt[]
+  seed_metadata?: Array<Record<string, unknown>> | null
 }
 
 export interface ScenarioRunPlanSeedPrompt {
@@ -2425,11 +2626,27 @@ export interface ScenarioDisplayGroupProgress extends ScenarioProgressCounts {
   display_group: string
   atomic_attack_names: string[]
   atomic_group_ids: string[]
+  /** Library-computed objective verdict counts, unavailable without a complete saved plan. */
+  objective_outcomes?: OutcomeStatistics | null
 }
 
 export interface ScenarioSeedGroupProgress extends ScenarioProgressCounts {
   id: string
   objective?: string | null
+  objective_summaries?: ScenarioObjectiveSummary[]
+}
+
+export interface ScenarioObjectiveSummary {
+  seed_group_id: string
+  technique_name: string
+  technique_eval_hash: string
+  atomic_group_ids: string[]
+  outcome: AttackOutcome | null
+  planned: number
+  pending: number
+  outcomes: OutcomeStatistics
+  /** Library-computed retry pressure per trial, including scenario re-executions. */
+  trial_retries?: Record<string, number>
 }
 
 export interface ScenarioAtomicGroupProgress extends ScenarioProgressCounts {
@@ -2547,6 +2764,8 @@ export interface ScenarioObjectiveScorerMetrics {
   precision?: number | null
   recall?: number | null
   average_score_time_seconds?: number | null
+  num_responses?: number | null
+  num_input_responses?: number | null
 }
 
 export type ScenarioScorerIdentity = ScenarioComponentIdentity
@@ -2687,6 +2906,8 @@ export interface FindingCreateRequest extends FindingCreate {
  * again, and a key in `remove_retired_keys` drops that retired value.
  */
 export interface FindingUpdateRequest extends FindingCreate {
+  /** The `version` read when the edit began; a stale version is rejected with HTTP 409. */
+  expected_version: number
   keep_retired_keys: string[]
   remove_retired_keys: string[]
 }
@@ -2754,6 +2975,7 @@ export interface FindingPathsUpdateRequest {
 
 export interface Finding extends FindingCreate {
   id: string
+  version: number
   operation_id: string
   created_at: string
   parent_finding_id: string | null

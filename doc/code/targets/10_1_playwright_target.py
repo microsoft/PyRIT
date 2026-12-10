@@ -80,7 +80,7 @@ flask_process = start_flask_app()
 # %% [markdown]
 # The flask app should now be running locally:
 #
-# ![image-2.png](../../../assets/playwright_demo.png)
+# ![image-2.png](../../assets/playwright_demo.png)
 #
 # ### Interaction Function
 # This is playwright script that interacts with the chatbot web application.
@@ -131,7 +131,6 @@ async def interact_with_my_app(page: Page, message: Message) -> str:
 # We'll use the `PromptSendingAttack` to send prompts to the target and collects responses.
 # %%
 import asyncio
-import sys
 
 from pyrit.executor.attack import PromptSendingAttack
 

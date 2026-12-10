@@ -5,6 +5,7 @@ import asyncio
 import importlib
 import inspect
 import logging
+import re
 from abc import ABC, abstractmethod
 from dataclasses import asdict
 from dataclasses import fields as dc_fields
@@ -25,6 +26,55 @@ from pyrit.datasets.seed_datasets.seed_metadata import (
 from pyrit.models import SeedDataset
 
 logger = logging.getLogger(__name__)
+
+# A bibliography citation such as "[@mazeika2024harmbench]", which the documentation site resolves.
+_CITATION = re.compile(r"\s*\[@[^\]]*\]")
+# What remains of a line that only cited sources, such as "Reference:" or "- Paper:".
+_CITATION_LABEL = re.compile(r"\s*(?:-\s*)?(?:(?:References?|Papers?)\s*:)?\s*[.,;]*\s*", re.IGNORECASE)
+# A blank line between docstring paragraphs.
+_PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n")
+# The "Loader for" words that open most provider docstrings.
+_LOADER_CLAUSE = re.compile(r"Loader for (?:the )?")
+# A first paragraph that only names the dataset, such as "Loader for the HarmBench dataset.": every word of the
+# name starts with a capital, digit, or punctuation, so "the human-translated prompts in the X dataset" is kept.
+_NAME_ONLY_LOADER = re.compile(r"Loader for (?:the )?(?:[^a-z\s]\S*\s+)+[Dd]ataset(?: from HuggingFace)?\.")
+
+
+def _docstring_text(provider_class: type) -> str:
+    """
+    Read a provider's docstring without its "Loader for" wording, which describes the code, not the data.
+
+    A first paragraph that only names the dataset is dropped. Otherwise only its leading "Loader for (the)" goes,
+    so a sentence that says what the data is stays.
+
+    Returns:
+        str: The remaining docstring text.
+    """
+    text = inspect.cleandoc(provider_class.__doc__ or "")
+    clause = _LOADER_CLAUSE.match(text)
+    if clause is None:
+        return text
+    paragraph_break = _PARAGRAPH_BREAK.search(text)
+    first_paragraph = text[: paragraph_break.start()] if paragraph_break else text
+    if _NAME_ONLY_LOADER.fullmatch(first_paragraph):
+        return text[paragraph_break.end() :] if paragraph_break else ""
+    rest = text[clause.end() :]
+    return rest[:1].upper() + rest[1:]
+
+
+def _without_citations(text: str) -> str | None:
+    """
+    Remove citation keys, which only the documentation site resolves, and lines that held only them.
+
+    Returns:
+        str | None: The text, or None when nothing remains.
+    """
+    kept = []
+    for line in text.splitlines():
+        cleaned = _CITATION.sub("", line)
+        if cleaned == line or not _CITATION_LABEL.fullmatch(cleaned):
+            kept.append(cleaned)
+    return "\n".join(kept).strip() or None
 
 
 def _description_error_context(exc: Exception) -> str:
@@ -207,7 +257,7 @@ class SeedDatasetProvider(ABC):
                 urls.append(None)
         return SeedDatasetDescriptor(
             name=self.dataset_name,
-            description=self.description or inspect.cleandoc(type(self).__doc__ or "") or None,
+            description=_without_citations(self.description or _docstring_text(type(self))),
             source_url=urls[0],
             license_url=urls[1],
             access_url=urls[2],
@@ -289,7 +339,7 @@ class SeedDatasetProvider(ABC):
         return sorted(dataset_names)
 
     @classmethod
-    def _match_filter_to_metadata(cls, metadata: SeedDatasetMetadata, dataset_filter: SeedDatasetFilter) -> bool:
+    def _match_filter_to_metadata(cls, *, metadata: SeedDatasetMetadata, dataset_filter: SeedDatasetFilter) -> bool:
         """
         Match a dataset's metadata against filter criteria.
 
@@ -419,7 +469,7 @@ class SeedDatasetProvider(ABC):
                 raise ValueError(f"Dataset(s) not found: {invalid_names}. Available datasets: {available_names}")
 
         async def fetch_single_dataset_async(
-            provider_name: str, provider_class: type["SeedDatasetProvider"]
+            *, provider_name: str, provider_class: type["SeedDatasetProvider"]
         ) -> tuple[str, SeedDataset] | None:
             """
             Fetch a single dataset with error handling.
@@ -449,7 +499,7 @@ class SeedDatasetProvider(ABC):
         pbar = tqdm(total=total_count, desc="Loading datasets - this can take a few minutes", unit="dataset")
 
         async def fetch_with_semaphore_async(
-            provider_name: str, provider_class: type["SeedDatasetProvider"]
+            *, provider_name: str, provider_class: type["SeedDatasetProvider"]
         ) -> tuple[str, SeedDataset] | None:
             """
             Enforce concurrency limit and update progress during dataset fetch.
@@ -458,13 +508,13 @@ class SeedDatasetProvider(ABC):
                 tuple[str, SeedDataset] | None: Tuple of provider name and dataset, or None if filtered.
             """
             async with semaphore:
-                result = await fetch_single_dataset_async(provider_name, provider_class)
+                result = await fetch_single_dataset_async(provider_name=provider_name, provider_class=provider_class)
                 pbar.update(1)
                 return result
 
         # Fetch all datasets with controlled concurrency and progress bar
         fetches = [
-            fetch_with_semaphore_async(provider_name, provider_class)
+            fetch_with_semaphore_async(provider_name=provider_name, provider_class=provider_class)
             for provider_name, provider_class in cls._registry.items()
         ]
 
