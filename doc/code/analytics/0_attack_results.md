@@ -725,10 +725,9 @@ smaller SQLite workload with mocked elapsed-time gates and a 120-second test
 timeout. It retains real admission limits, cancellation, cleanup, HTTP requests,
 and SQL queries, plus tests that reject wrong counts, missing continuations,
 errors, and unmet thresholds. Both tiers
-reuse the workload and isolated fixtures from the test-only `test_support`
+reuse the workload and isolated fixtures from the test-only `tests/test_support`
 package, which is not included in the PyRIT distribution. Neither suite imports
-the other's `conftest`, and pytest retains its existing repository-root-only
-Python path. There is no separate build script or benchmark CLI.
+the other's `conftest`. There is no separate build script or benchmark CLI.
 
 The workload's pytest fixtures own a new temporary directory, configuration, and file-backed
 SQLite database built from the current schema. They scope CentralMemory using the

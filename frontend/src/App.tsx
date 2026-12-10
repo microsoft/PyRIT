@@ -6,6 +6,7 @@ import { Joyride } from 'react-joyride'
 import { ThemeProvider, useTheme } from './hooks/useTheme'
 import { UserPreferencesProvider, useUserPreferences } from './hooks/useUserPreferences'
 import { RuntimeBanner, RuntimeProvider, useRuntime } from '@/hooks/useRuntime'
+import AppToaster from './components/Layout/AppToaster'
 import MainLayout from './components/Layout/MainLayout'
 import PageNotFound from './components/Layout/PageNotFound'
 import AttackNotFound from './components/Chat/AttackNotFound'
@@ -1056,6 +1057,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       <ConnectionHealthProvider>
           <Joyride {...tourProps} />
           <ConnectionBannerContainer />
+          <AppToaster />
           <MainLayout
             banner={<RuntimeBanner />}
             currentView={currentView}
