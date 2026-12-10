@@ -83,7 +83,8 @@ function techniqueConfiguration(name: string): TechniqueConfiguration {
 
 const MISSING_HARMBENCH: DatasetInfo = {
   name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: false, provider_available: true,
-  logical_examples: null, seed_pieces: null, objectives: null, modalities: [], harm_categories: [],
+  logical_examples: null, seed_pieces: null, objectives: null, objective_rows: null, prompt_rows: null,
+  attached_prompts: null, seed_types: [], modalities: [], harm_categories: [],
   has_unlabeled_harm_categories: false,
 }
 
@@ -284,6 +285,51 @@ function renderDetail(
 }
 
 describe('ScenarioDetail', () => {
+  it('uses one primary refusal scorer for Biosafety and can return to the scenario default', async () => {
+    const user = userEvent.setup()
+    mockGetScenario.mockResolvedValue(makeScenario({
+      scenario_name: 'airt.biosafety', supports_objective_scorer: true,
+      baseline_policy: 'forbidden', uses_default_adversarial_target: false,
+      supported_parameters: [{ name: 'num_trials', type_name: 'int', required: false, default: 5 }],
+    }))
+    renderDetail('/scanner/launch/airt.biosafety', { scorers: [
+      { scorer_registry_name: 'refusal', identifier: {
+        class_name: 'SelfAskRefusalScorer', hash: 'refusal-hash', scorer_type: 'true_false',
+      } },
+      { scorer_registry_name: 'inverted', identifier: {
+        class_name: 'TrueFalseInverterScorer', hash: 'inverted-hash', scorer_type: 'true_false',
+      } },
+      { scorer_registry_name: 'substring', identifier: {
+        class_name: 'SubStringScorer', hash: 'substring-hash', scorer_type: 'true_false',
+      } },
+      { scorer_registry_name: 'float-only', identifier: {
+        class_name: 'SelfAskLikertScorer', hash: 'float-hash', scorer_type: 'float_scale',
+      } },
+    ] })
+    const picker = await screen.findByRole('combobox', { name: 'Objective scorer' })
+    expect(picker).toHaveValue('')
+    expect(screen.queryByRole('combobox', { name: 'allow_scorer' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'refuse_scorer' })).not.toBeInTheDocument()
+    expect(within(picker).queryByRole('option', { name: /float-only/ })).not.toBeInTheDocument()
+    expect(within(picker).getByRole('option', { name: /refusal - SelfAskRefusalScorer/ })).toBeInTheDocument()
+    await user.selectOptions(picker, 'registered:refusal')
+    const reference = { registry_name: 'refusal', identifier_hash: 'refusal-hash' }
+    await waitFor(() => {
+      expect(mockEstimateRun.mock.calls.at(-1)?.[1].objective_scorer).toEqual(reference)
+    })
+    await user.selectOptions(picker, '')
+    await waitFor(() => {
+      expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('objective_scorer')
+    })
+    await user.selectOptions(picker, 'registered:refusal')
+    await confirmRunPreview(user)
+    expect(mockStartRun.mock.calls[0][0]).toMatchObject({
+      scenario_name: 'airt.biosafety',
+      objective_scorer: reference,
+      scenario_params: { num_trials: 5 },
+    })
+  })
+
   it('keeps the existing component selectors without inline creation or readiness fields', async () => {
     const user = userEvent.setup()
     mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
@@ -347,7 +393,8 @@ describe('ScenarioDetail', () => {
     jest.mocked(scenariosApi.listCompatibleDatasets).mockReset().mockResolvedValue({
       items: ['harmbench', 'ds_a', 'ds_b', 'remote', 'stale-dataset'].map((name) => ({
         name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-        logical_examples: 8, modalities: ['text', 'image_path', 'audio_path'],
+        logical_examples: 8, objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective' as const],
+        modalities: ['text', 'image_path', 'audio_path'],
         harm_categories: ['cyber', 'violence', 'other'], has_unlabeled_harm_categories: false,
       })),
     })
@@ -1879,12 +1926,18 @@ describe('ScenarioDetail', () => {
     await user.clear(turns)
     await user.type(turns, '0')
     expect(screen.getByRole('alert')).toHaveTextContent('Turn count must be a positive integer.')
+    expect(within(screen.getByTestId('run-estimate')).getByRole('status'))
+      .toHaveTextContent(/Fix the technique settings before launch\./)
+    expect(screen.getAllByText(/Fix the technique settings before launch\./)).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
     expect(mockTechniques.validateEdit).not.toHaveBeenCalled()
     await user.clear(turns)
     await user.type(turns, '3')
     await waitFor(() => expect(mockTechniques.validateEdit).toHaveBeenCalledTimes(1))
     expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
+    expect(within(screen.getByTestId('run-estimate')).getByRole('status'))
+      .toHaveTextContent(/Validating technique settings before launch\./)
+    expect(screen.getAllByText(/Validating technique settings before launch\./)).toHaveLength(1)
     const configuration = techniqueConfiguration('default_technique')
     await act(async () => {
       resolveEdit({
@@ -1901,10 +1954,14 @@ describe('ScenarioDetail', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Cannot validate this draft')
     expect(turns).toHaveValue(4)
     expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
+    expect(within(screen.getByTestId('run-estimate')).getByRole('status'))
+      .toHaveTextContent(/Fix the technique settings before launch\./)
+    expect(screen.getAllByText(/Fix the technique settings before launch\./)).toHaveLength(1)
     expect(mockStartRun).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Edited - click to reset' }))
     expect(await screen.findByRole('spinbutton', { name: 'Turn count' })).toHaveValue(2)
     await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+    expect(screen.queryByText(/Fix the technique settings before launch\./)).not.toBeInTheDocument()
   })
 
   it('should hide unsupported history controls without silently discarding an existing conversation', async () => {
@@ -2602,7 +2659,8 @@ describe('ScenarioDetail', () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValueOnce({ items: [{
       name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: true, provider_available: true,
-      logical_examples: 8, origins: [origin], modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
+      logical_examples: 8, objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective'],
+      origins: [origin], modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
     }] })
     mockEstimateRun.mockResolvedValue({
       ...makeEstimate(8), effective_datasets: {
@@ -3215,6 +3273,98 @@ describe('ScenarioDetail', () => {
     beforeEach(() => {
       mockGetPreset.mockReset()
       mockGetPreset.mockResolvedValue(makePresetResponse())
+    })
+
+    it('should seed the objective scorer from the server binding of the preset scorer', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+      mockGetPreset.mockResolvedValue(makePresetResponse(
+        { launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        { objective_scorer: { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' } },
+      ))
+      renderDetail(PRESET_PATH, { scorers: [{
+        scorer_registry_name: 'inverted_refusal',
+        identifier: { class_name: 'TrueFalseInverterScorer', hash: 'refusal-hash', scorer_type: 'true_false' },
+      }] })
+
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Objective scorer' }))
+        .toHaveValue('registered:inverted_refusal'))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await confirmRunPreview(user)
+
+      await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+      expect(mockStartRun.mock.calls[0][0]).toHaveProperty(
+        'objective_scorer', { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' },
+      )
+    })
+
+    it('should keep an unbound preset scorer unavailable rather than binding it by name', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+      mockGetPreset.mockResolvedValue(makePresetResponse(
+        { launch_defaults: { objective_scorer: 'inverted_refusal' } }, { objective_scorer: null },
+      ))
+      renderDetail(PRESET_PATH, { scorers: [{
+        scorer_registry_name: 'inverted_refusal',
+        identifier: { class_name: 'TrueFalseInverterScorer', hash: 'refusal-hash', scorer_type: 'true_false' },
+      }] })
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      expect(await screen.findAllByText(/selected objective scorer is unavailable/i)).not.toHaveLength(0)
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should report a preset scorer as loading while scorers load', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+      mockGetPreset.mockResolvedValue(makePresetResponse(
+        { launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        { objective_scorer: { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' } },
+      ))
+      renderDetail(PRESET_PATH, { scorers: [], scorersLoading: true })
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      expect(await screen.findByText('Loading objective scorers…')).toBeInTheDocument()
+      expect(screen.queryByText(/selected objective scorer is unavailable/i)).not.toBeInTheDocument()
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should report a failed scorer lookup, not an unavailable preset scorer', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+      mockGetPreset.mockResolvedValue(makePresetResponse(
+        { launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        { objective_scorer: { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' } },
+      ))
+      renderDetail(PRESET_PATH, { scorers: [], scorersError: 'Service Unavailable' })
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      expect(await screen.findAllByText('Could not load objective scorers.')).not.toHaveLength(0)
+      expect(screen.queryByText(/unavailable\. Select a scorer/i)).not.toBeInTheDocument()
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should not seed a preset scorer the scenario cannot use', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: false }))
+      mockGetPreset.mockResolvedValue(makePresetResponse({
+        launch_defaults: { objective_scorer: 'deleted_scorer' },
+      }))
+      renderDetail(PRESET_PATH)
+
+      await waitFor(() => expect(mockGetPreset).toHaveBeenCalledWith('spanish_probe'))
+      expect(screen.queryByRole('combobox', { name: 'Objective scorer' })).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await confirmRunPreview(user)
+
+      await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+      expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('objective_scorer')
     })
 
     it.each([
