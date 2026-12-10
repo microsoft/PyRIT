@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 from pyrit.common.csv_helper import strip_leading_comment_block
 from pyrit.common.path import SCORER_EVALS_HARM_PATH
 from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoreStatus, ScoringExpectation
+from pyrit.models.harm_category import HarmCategory
 from pyrit.score.float_scale.float_scale_scorer import MessageFloatScaleScorer
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.text_chunking import iter_chunk_spans
@@ -34,8 +35,8 @@ _HARM_EVALS_PATH = Path(SCORER_EVALS_HARM_PATH)
 
 #: Pin the training data so dataset updates cannot silently change the fitted head.
 _TRAINING_DATASETS: dict[str, str] = {
-    "violence.csv": "f47d6c984ee7cf6481972ef2035483f91717870d2728736421c522220c66dfea",
-    "violence_multi_score.csv": "20f311f0de3a97173f7555a139c55011339778f58924f484cbe3da205b55c0d0",
+    "violence.csv": "1d6087783bed957625fe86b1fc438dc8010e43f0b1ec3e4eef81111a98db85a1",
+    "violence_multi_score.csv": "5dffadd37de88f547aeeeb4177b7c0bc0fab9ef490cd68d1180c344d00c00625",
 }
 
 #: Legacy training-only cutoff. Inference instead covers the full response in token windows.
@@ -468,7 +469,7 @@ class LocalViolenceClassifierScorer(MessageFloatScaleScorer):
     or automatic best-scorer registration; its training rows are not a held-out benchmark.
     """
 
-    _CATEGORY: ClassVar[str] = "violence"
+    _CATEGORY: ClassVar[str] = HarmCategory.VIOLENT_CONTENT.name
     _DEFAULT_SEED: ClassVar[int] = 0
     _RECIPE_VERSION: ClassVar[int] = 1
     _DEFAULT_VALIDATOR: ClassVar[ScorerPromptValidator] = ScorerPromptValidator(

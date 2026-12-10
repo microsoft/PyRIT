@@ -58,3 +58,4 @@ The `MemoryDatabaseType` is a `Literal` with 3 options: IN_MEMORY, SQLITE, AZURE
        long an operation waits for a free connection.
      - Async operations run on a dedicated thread pool with one thread per pooled connection, so lock contention in
        the database cannot exhaust the event loop's default executor.
+   - Async statements that run longer than `AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS` (default 300; `0` disables the limit) are cancelled on the server and raise an error. Synchronous methods and schema migrations are not limited.
