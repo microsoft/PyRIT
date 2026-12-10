@@ -567,6 +567,65 @@ async def test_resume_rejects_operational_dependency_changes_async(dependency: s
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(("trials", "recorded"), [(None, 5), (1, 1)])
+async def test_identity_records_every_trial_count_async(trials: int | None, recorded: int) -> None:
+    # Biosafety defaults to five trials, so even a single trial is recorded for a resume to restore.
+    params: dict[str, object] = {"objective_target": MockPromptTarget(), "scoring_target": MockPromptTarget(id="judge")}
+    if trials is not None:
+        params["trials_per_objective"] = trials
+    scenario = Biosafety()
+    scenario.set_params_from_args(args=params)
+    with (
+        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=_mixed_groups())),
+    ):
+        await scenario.initialize_async()
+    [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
+        scenario_result_ids=[str(scenario._scenario_result_id)]
+    )
+    assert stored.scenario_identifier.params["trials_per_objective"] == recorded
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_gui_resume_restores_a_single_trial_async() -> None:
+    from pyrit.backend.services import ScenarioRunService
+    from pyrit.models.catalog import RunScenarioRequest
+
+    targets = TargetRegistry.get_registry_singleton().instances
+    targets.register(MockPromptTarget(), name="unit_objective")
+    targets.register(MockPromptTarget(id="judge"), name="unit_judge")
+    request = RunScenarioRequest(
+        scenario_name="airt.biosafety",
+        target_name="unit_objective",
+        scoring_target_name="unit_judge",
+        scenario_params={"trials_per_objective": 1},
+        include_baseline=False,
+    )
+    service = ScenarioRunService()
+    try:
+        with (
+            patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
+            patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+            patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=_mixed_groups())),
+        ):
+            prepared = await service._prepare_run_async(request=request)
+            [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
+                scenario_result_ids=[str(prepared.scenario._scenario_result_id)]
+            )
+            # The GUI rebuilds the launch from the saved identity, not from Biosafety's default of five.
+            restored = service._restore_launch_request(stored=stored)
+            assert restored.scenario_params is not None
+            assert restored.scenario_params["trials_per_objective"] == 1
+            resumed = await service._prepare_run_async(request=restored)
+        assert resumed.scenario._scenario_result_id == prepared.scenario._scenario_result_id
+        assert [atomic.atomic_attack_name for atomic in resumed.scenario._atomic_attacks] == [
+            atomic.atomic_attack_name for atomic in prepared.scenario._atomic_attacks
+        ]
+    finally:
+        await service.close_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
 def test_default_pool_readiness_follows_the_scoring_target() -> None:
     scenario = Biosafety()
     params = {"objective_target": MockPromptTarget(), "scoring_target": MockPromptTarget(id="judge")}

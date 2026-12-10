@@ -2618,8 +2618,9 @@ class Scenario(ABC):
         common_names = self._common_scenario_parameter_names()
         params = {name: value for name, value in self.params.items() if name not in common_names}
         # Trials change the planned groups, so a resume must use the same count. A single trial is
-        # left out, which keeps the identity of runs saved before trials existed.
-        if self._trials_per_objective != 1:
+        # left out only when the scenario also defaults to one, which keeps the identity of runs saved
+        # before trials existed. Otherwise a resume that restores these params would get the default.
+        if self._trials_per_objective != 1 or type(self).TRIALS_PER_OBJECTIVE != 1:
             params["trials_per_objective"] = self._trials_per_objective
         return params
 

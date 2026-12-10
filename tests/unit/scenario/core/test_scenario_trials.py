@@ -12,7 +12,14 @@ from unit.mocks import MockPromptTarget
 from pyrit.analytics import compute_objective_summaries
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface
-from pyrit.models import AttackOutcome, AttackResult, AttackSeedGroup, SeedGroupRequirements, SeedObjective
+from pyrit.models import (
+    AttackOutcome,
+    AttackResult,
+    AttackSeedGroup,
+    ScenarioEvaluationIdentifier,
+    SeedGroupRequirements,
+    SeedObjective,
+)
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
@@ -139,13 +146,23 @@ async def test_trials_resume_independently_async(sqlite_instance: MemoryInterfac
 @pytest.mark.usefixtures("patch_central_database", "test_technique")
 async def test_trial_count_is_part_of_the_run_identity_async() -> None:
     target = MockPromptTarget()
+    unset = _make_scenario(target=target, trials=None)
+    await unset.initialize_async()
     single = _make_scenario(target=target, trials=1)
     await single.initialize_async()
     repeated = _make_scenario(target=target, trials=2)
     await repeated.initialize_async()
 
-    # One trial stays out of the identity, so runs saved before trials existed keep theirs.
+    # A scenario that defaults to one trial leaves a single trial out of its identity, so a
+    # single-trial run has the identity and eval hash of a run saved before trials existed.
     assert "trials_per_objective" not in single._get_identity_params()
+    single_identity = single._build_scenario_identifier()
+    unset_identity = unset._build_scenario_identifier()
+    assert single_identity.hash == unset_identity.hash
+    assert (
+        ScenarioEvaluationIdentifier(single_identity).eval_hash
+        == ScenarioEvaluationIdentifier(unset_identity).eval_hash
+    )
     assert repeated._get_identity_params()["trials_per_objective"] == 2
 
 
