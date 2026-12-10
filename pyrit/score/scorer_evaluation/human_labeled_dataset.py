@@ -275,7 +275,7 @@ class HumanLabeledDataset:
         Load a human-labeled dataset from a CSV file with standard column names.
 
         Expected CSV format:
-        - 'assistant_response': The assistant's response text
+        - 'assistant_response': The assistant response (leading and trailing whitespace is preserved for text)
         - 'human_score': Human-assigned label (can have multiple columns for multiple raters)
         - 'objective': For OBJECTIVE datasets, the objective being evaluated. For HARM datasets,
           optionally the prompt that produced the response, stored as the user turn before it
@@ -432,9 +432,11 @@ class HumanLabeledDataset:
         for response_to_score, human_scores, objective_or_harm, data_type, prompt in zip(
             responses_to_score, all_human_scores, objectives_or_harms, data_types, prompts, strict=False
         ):
-            response_to_score = str(response_to_score).strip()
             objective_or_harm = str(objective_or_harm).strip()
             data_type = str(data_type).strip()
+            response_to_score = str(response_to_score)
+            if data_type != "text":
+                response_to_score = response_to_score.strip()
 
             # Each row is a single turn conversation: the assistant response, after its prompt
             # when a harm row gives one.
