@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type UIEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode, type UIEvent } from 'react'
 import {
   Text,
   Avatar,
@@ -447,7 +447,10 @@ function CollapsibleMessageContent({ children }: CollapsibleMessageContentProps)
         ref={previewRef}
         data-testid="message-preview"
         className={!expanded ? styles.messagePreview : undefined}
-        onFocusCapture={() => { if (overflowing) setExpanded(true) }}
+        onFocusCapture={(event: FocusEvent<HTMLDivElement>) => {
+          // Pointer focus must not move the control before its click completes.
+          if (overflowing && event.target.matches(':focus-visible')) setExpanded(true)
+        }}
       >
         <div ref={contentRef}>{children}</div>
       </div>
