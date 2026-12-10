@@ -12,9 +12,9 @@ from fastapi.responses import JSONResponse
 
 from pyrit.backend.middleware.auth import AuthenticatedUser
 from pyrit.backend.models import ProblemDetail
-from pyrit.backend.models.common import NotSaveableProblemDetail, validate_label_filter
+from pyrit.backend.models.common import ENTRY_CHANGED_PROBLEM_TYPE, NotSaveableProblemDetail, validate_label_filter
 from pyrit.models.catalog import SavedEntryOwner
-from pyrit.registry import NotSaveableError, RegistryEntryChangedError, RegistryEntryInUseError, SavedEntryStorageError
+from pyrit.registry import NotSaveableError, RegistryEntryInUseError, SavedEntryStorageError
 
 # Problem type for an entry that can't be saved as asked but can still be created without saving it.
 NOT_SAVEABLE_PROBLEM_TYPE = "/errors/not-saveable"
@@ -32,8 +32,8 @@ DELETE_ENTRY_RESPONSES: dict[int | str, dict[str, Any]] = {
     404: {"model": ProblemDetail, "description": "No entry you can see has the name"},
     409: {
         "model": ProblemDetail,
-        "description": "It changed since it was read, a saved or registered entry uses it, or work that could use it "
-        "is in progress",
+        "description": f"It changed since it was read (type {ENTRY_CHANGED_PROBLEM_TYPE}), or another saved entry "
+        "names it",
     },
     503: {"model": ProblemDetail, "description": "Saved entries can't be read or written right now"},
 }
@@ -44,15 +44,17 @@ def delete_refusals_as_http() -> Generator[None, None, None]:
     """
     Turn a refused delete into the HTTP error the delete routes answer with.
 
+    An entry that changed since it was read is left to the app's handler, which answers with a typed 409.
+
     Yields:
         None: While the delete runs.
 
     Raises:
-        HTTPException: 409 if the entry changed or something uses it, 503 if saved entries can't be read or written.
+        HTTPException: 409 if another saved entry names the entry, 503 if saved entries can't be read or written.
     """
     try:
         yield
-    except (RegistryEntryChangedError, RegistryEntryInUseError) as error:
+    except RegistryEntryInUseError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
     except SavedEntryStorageError as error:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error

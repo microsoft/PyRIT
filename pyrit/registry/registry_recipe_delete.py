@@ -5,43 +5,36 @@
 Delete registered targets, converters, scorers, and techniques, and the recipes they were saved in.
 
 Deleting takes ``hold_saved_entry_lock_async``, as saving does, so a delete can't miss a save that names the entry it
-deletes. An entry that a saved recipe names, or that another registered entry holds, isn't deleted.
+deletes. An entry that another saved recipe names isn't deleted. Removing an entry only removes its name: work and
+entries that already resolved its object keep using it.
 """
 
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import logging
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from pyrit.models import ComponentIdentifier, Identifiable
 from pyrit.models.catalog import RegistryEntryOrigin, RegistryRecipeKind, RestoreFailure, SavedEntryRef, StoredRecipe
 from pyrit.registry.file_document_storage import DocumentConflictError, DocumentStorageUnavailableError
-from pyrit.registry.instance_registry import is_visible_to_caller, registry_entry_origin
+from pyrit.registry.instance_registry import registry_entry_origin
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
-from pyrit.registry.registry_recipe_save import SavedEntryStorageError, _registry_for_kind, hold_saved_entry_lock_async
+from pyrit.registry.registry_recipe_save import (
+    SavedEntryStorageError,
+    _log_failure,
+    _registry_for_kind,
+    hold_saved_entry_lock_async,
+)
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
-
     from pyrit.registry.instance_registry import RegistryEntry
 
 logger = logging.getLogger(__name__)
 
-# Deep enough for an attack's converter and scoring settings, which hold lists of configurations.
-_MAX_SETTINGS_DEPTH = 8
-_ORIGIN_WORDS = {
-    RegistryEntryOrigin.SAVED: "saved",
-    RegistryEntryOrigin.CONFIGURATION: "startup",
-    RegistryEntryOrigin.TEMPORARY: "temporary",
-}
-
 
 class RegistryEntryInUseError(Exception):
-    """An entry isn't deleted, since a saved recipe names it, another registered entry holds it, or work uses it."""
+    """An entry isn't deleted, since another saved recipe names it."""
 
 
 class RegistryEntryChangedError(Exception):
@@ -54,7 +47,6 @@ async def delete_registry_entry_async(
     name: str,
     expected_hash: str | None = None,
     source: str | None = None,
-    wait_until_unused_async: Callable[[RegistryEntry[Any]], Awaitable[None]] | None = None,
 ) -> RegistryEntry[Any] | None:
     """
     Delete a registered entry, whatever its origin, and the recipe it was saved in if it was saved.
@@ -70,18 +62,14 @@ async def delete_registry_entry_async(
             or None to delete whatever has the name. Defaults to None.
         source (str | None): Local directory or Azure Blob URI holding the saved entries. Defaults to
             ``registry_recipes`` under the PyRIT configuration directory.
-        wait_until_unused_async (Callable[[RegistryEntry[Any]], Awaitable[None]] | None): Waits until work that could
-            use the entry is done, or raises ``RegistryEntryInUseError``, before it's removed. Entries that hold it are
-            checked again afterwards. Defaults to None.
 
     Returns:
-        RegistryEntry[Any] | None: The removed entry, whose object the caller now owns, or None if no entry the caller
-            can see has the name.
+        RegistryEntry[Any] | None: The removed entry, or None if no entry the caller can see has the name. Work and
+            entries that resolved its object before it was removed keep using it.
 
     Raises:
         RegistryEntryChangedError: If the entry isn't the one the caller read, or its saved recipe changed.
-        RegistryEntryInUseError: If a saved recipe names the entry, a registered entry holds it, or
-            ``wait_until_unused_async`` refuses.
+        RegistryEntryInUseError: If another saved recipe names the entry.
         SavedEntryStorageError: If saved entries can't be read, or the recipe can't be deleted.
     """
     instances = _registry_for_kind(kind).instances
@@ -92,15 +80,10 @@ async def delete_registry_entry_async(
         if expected_hash is not None and entry.instance.get_identifier().hash != expected_hash:
             raise RegistryEntryChangedError(_changed_message(kind=kind, name=name))
         await _refuse_named_async(kind=kind, name=name, source=source)
-        _refuse_held(kind=kind, entry=entry)
         storage = RegistryRecipeStorage(kind=kind, source=source)
         stored = None
         if registry_entry_origin(entry.metadata) is RegistryEntryOrigin.SAVED:
             stored = await _read_async(storage=storage, kind=kind, name=name)
-        if wait_until_unused_async is not None:
-            await wait_until_unused_async(entry)
-            # Work that finished during the wait may have registered an entry that holds this one.
-            _refuse_held(kind=kind, entry=entry)
         if instances.unregister(name, expected_entry=entry) is None:
             raise RegistryEntryChangedError(_changed_message(kind=kind, name=name))
         if stored is not None:
@@ -225,110 +208,25 @@ async def _refuse_named_async(*, kind: RegistryRecipeKind, name: str, source: st
         raise RegistryEntryInUseError(_in_use_message(kind=kind, name=name, users=users))
 
 
-def _holders(*, kind: RegistryRecipeKind, entry: RegistryEntry[Any]) -> list[str]:
-    """
-    List the registered entries that hold this one, whatever their origin.
-
-    An entry holds another when that one appears in its configuration, such as a converter's target or a
-    technique's adversarial target. An entry with the same configuration counts too, since the two can't be told
-    apart.
-
-    Returns:
-        list[str]: Each holder described as, for example, "temporary converter 'tone'".
-    """
-    if kind is RegistryRecipeKind.TECHNIQUES:
-        return []
-    held_hash = entry.instance.get_identifier().hash
-    holders = []
-    for other_kind in RegistryRecipeKind:
-        # Another user's private entry holds it too, but its name isn't shown.
-        for other in _registry_for_kind(other_kind).instances.get_all_instances_of_every_owner():
-            if (other_kind, other.name) == (kind, entry.name):
-                continue
-            if held_hash in _held_hashes(other.instance):
-                if is_visible_to_caller(other):
-                    origin = _ORIGIN_WORDS[registry_entry_origin(other.metadata)]
-                    holders.append(f"{origin} {_singular(other_kind)} '{other.name}'")
-                else:
-                    holders.append(f"another user's private {_singular(other_kind)}")
-    return holders
-
-
-def _refuse_held(*, kind: RegistryRecipeKind, entry: RegistryEntry[Any]) -> None:
-    """
-    Refuse to remove an entry that a registered entry holds.
-
-    Raises:
-        RegistryEntryInUseError: If a registered entry holds it.
-    """
-    holders = _holders(kind=kind, entry=entry)
-    if holders:
-        raise RegistryEntryInUseError(_in_use_message(kind=kind, name=entry.name, users=holders))
-
-
-def _held_hashes(instance: object) -> set[str]:
-    """
-    Collect the identifier hashes of the components a registered entry holds.
-
-    Returns:
-        set[str]: The hashes of its children for a target, converter, or scorer, and of the components in its
-            settings for a technique.
-    """
-    # A technique's identifier doesn't list the components it holds, so its settings are walked instead.
-    get_settings = getattr(instance, "get_effective_settings", None)
-    if callable(get_settings):
-        return _hashes_in(get_settings(), depth=0)
-    if isinstance(instance, Identifiable):
-        return _child_hashes(instance.get_identifier())
-    return set()
-
-
-def _hashes_in(value: object, *, depth: int) -> set[str]:
-    """
-    Collect the identifier hashes of the components in a technique's settings.
-
-    Returns:
-        set[str]: The hashes of each component found and of its children.
-    """
-    if isinstance(value, Identifiable):
-        identifier = value.get_identifier()
-        return {identifier.hash, *_child_hashes(identifier)}
-    if depth >= _MAX_SETTINGS_DEPTH:
-        return set()
-    if isinstance(value, Mapping):
-        items: list[object] = list(value.values())
-    elif isinstance(value, (list, tuple, set, frozenset)):
-        items = list(value)
-    elif dataclasses.is_dataclass(value) and not isinstance(value, type):
-        items = [getattr(value, field.name) for field in dataclasses.fields(value)]
-    else:
-        return set()
-    hashes: set[str] = set()
-    for item in items:
-        hashes |= _hashes_in(item, depth=depth + 1)
-    return hashes
-
-
-def _child_hashes(identifier: ComponentIdentifier) -> set[str]:
-    """
-    Collect the hashes of every component below an identifier.
-
-    Returns:
-        set[str]: The descendants' hashes.
-    """
-    hashes: set[str] = set()
-    for child in identifier.children.values():
-        for item in child if isinstance(child, list) else [child]:
-            hashes.add(item.hash)
-            hashes |= _child_hashes(item)
-    return hashes
-
-
 def _put_back(*, kind: RegistryRecipeKind, entry: RegistryEntry[Any] | None) -> None:
-    """Register an entry again after its recipe couldn't be deleted."""
-    if entry is not None:
+    """
+    Register a removed saved entry again, after its recipe couldn't be deleted or replaced.
+
+    Creating an entry that isn't saved doesn't take the saved entry lock, so another entry can take the name while
+    storage is written. The caller still reports why the recipe wasn't deleted or replaced, and the saved entry comes
+    back from its recipe at the next start or configuration apply.
+    """
+    if entry is None:
+        return
+    try:
         _registry_for_kind(kind).instances.register(
             entry.instance, name=entry.name, tags=entry.tags, metadata=entry.metadata
+        )
+    except Exception as error:
+        _log_failure(
+            summary=f"Saved {_singular(kind)} '{entry.name}' couldn't be registered again, so it comes back from its "
+            "saved file at the next start or configuration apply.",
+            cause=error,
         )
 
 
@@ -342,7 +240,4 @@ def _changed_message(*, kind: RegistryRecipeKind, name: str) -> str:
 
 def _in_use_message(*, kind: RegistryRecipeKind, name: str, users: list[str]) -> str:
     them = "it" if len(users) == 1 else "them"
-    message = f"{_singular(kind).capitalize()} '{name}' is used by {', '.join(users)}. Delete or change {them} first."
-    if any(user.startswith("temporary ") for user in users):
-        message += " A temporary entry is gone after the backend restarts or is reinitialized."
-    return message
+    return f"{_singular(kind).capitalize()} '{name}' is used by {', '.join(users)}. Delete or change {them} first."

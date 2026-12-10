@@ -24,7 +24,7 @@ from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import aiofiles
 import aiofiles.os
@@ -51,7 +51,6 @@ from pyrit.backend.services.media_persistence import (
     results_container_url,
     validate_blob_media_url,
 )
-from pyrit.backend.services.saved_entries import delete_entry_async
 from pyrit.common.azure_storage import is_azure_blob_uri
 from pyrit.memory import data_serializer_factory
 from pyrit.models import ConverterIdentifier, MessagePiece, Parameter, PromptDataType
@@ -64,6 +63,7 @@ from pyrit.registry import (
     SavedEntryConflictError,
     copied_entry_name,
     creator_metadata,
+    delete_registry_entry_async,
     get_class_saveability,
     prepare_saved_copy_params_async,
     prepare_saved_params_async,
@@ -72,9 +72,6 @@ from pyrit.registry import (
 )
 from pyrit.registry.instance_registry import RegistryNameTakenError, registry_entry_origin
 from pyrit.registry.registry import Reconstructable
-
-if TYPE_CHECKING:
-    from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
 
 _OWNED_ARTIFACT_PATHS_KEY = "owned_artifact_paths"
 _DEFAULT_UPLOAD_EXTENSION = ".bin"
@@ -238,7 +235,6 @@ class ConverterService:
         converter_id: str,
         expected_hash: str | None = None,
         recipes_source: str | None = None,
-        runtime: "RuntimeLifecycle | None" = None,
     ) -> bool:
         """
         Delete a converter of any origin, with its saved file if it was saved, and the uploaded files only it used.
@@ -247,22 +243,17 @@ class ConverterService:
             converter_id (str): The converter's registry name.
             expected_hash (str | None): The identifier hash the caller read, or None to delete whatever has the name.
             recipes_source (str | None): Where saved entries are stored, or None for the default folder.
-            runtime (RuntimeLifecycle | None): The runtime, to check that no work could be using a saved converter.
 
         Returns:
             bool: True when a converter was removed, otherwise False.
 
         Raises:
             RegistryEntryChangedError: If the converter isn't the one the caller read, or its saved file changed.
-            RegistryEntryInUseError: If a saved entry names it, a registered entry holds it, or work could be using it.
+            RegistryEntryInUseError: If another saved entry names it.
             SavedEntryStorageError: If saved entries can't be read or written.
         """
-        entry = await delete_entry_async(
-            kind=RegistryRecipeKind.CONVERTERS,
-            name=converter_id,
-            expected_hash=expected_hash,
-            recipes_source=recipes_source,
-            runtime=runtime,
+        entry = await delete_registry_entry_async(
+            kind=RegistryRecipeKind.CONVERTERS, name=converter_id, expected_hash=expected_hash, source=recipes_source
         )
         if entry is None:
             return False

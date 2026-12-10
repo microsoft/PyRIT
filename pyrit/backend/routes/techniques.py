@@ -28,12 +28,16 @@ from pyrit.backend.routes.common import (
     not_saveable_response,
     saved_entry_owner_from_request,
 )
-from pyrit.backend.services.saved_entries import delete_entry_async
 from pyrit.backend.services.technique_edit_service import TechniqueEditService
 from pyrit.backend.services.technique_service import get_technique_service
 from pyrit.models.catalog import RegistryRecipeKind
 from pyrit.models.technique_edit import TechniqueOverride
-from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
+from pyrit.registry import (
+    NotSaveableError,
+    SavedEntryConflictError,
+    SavedEntryStorageError,
+    delete_registry_entry_async,
+)
 
 router = APIRouter(prefix="/techniques", tags=["techniques"])
 
@@ -111,16 +115,15 @@ async def delete_technique_async(*, name: IdentifierStr, request: Request, expec
     A startup technique comes back when the configuration is applied again or the backend restarts.
 
     Raises:
-        HTTPException: 404 if no technique you can see has the name, 409 if it changed or something uses it, or 503
-            if saved entries can't be read or written.
+        HTTPException: 404 if no technique you can see has the name, 409 if it changed since it was read or a saved
+            entry names it, or 503 if saved entries can't be read or written.
     """
     with delete_refusals_as_http():
-        removed = await delete_entry_async(
+        removed = await delete_registry_entry_async(
             kind=RegistryRecipeKind.TECHNIQUES,
             name=name,
             expected_hash=expected_hash,
-            recipes_source=getattr(request.app.state, "registry_recipes_source", None),
-            runtime=getattr(request.app.state, "runtime_lifecycle", None),
+            source=getattr(request.app.state, "registry_recipes_source", None),
         )
     if removed is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Technique '{name}' not found")

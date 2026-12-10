@@ -196,8 +196,8 @@ async def delete_converter(  # pyrit-async-suffix-exempt
     A startup converter comes back when the configuration is applied again or the backend restarts.
 
     Raises:
-        HTTPException: 404 if no converter you can see has the name, 409 if it changed or something uses it, or 503
-            if saved entries can't be read or written.
+        HTTPException: 404 if no converter you can see has the name, 409 if it changed since it was read or a saved
+            entry names it, or 503 if saved entries can't be read or written.
     """
     service = get_converter_service()
     with delete_refusals_as_http():
@@ -205,7 +205,6 @@ async def delete_converter(  # pyrit-async-suffix-exempt
             converter_id=converter_id,
             expected_hash=expected_hash,
             recipes_source=getattr(request.app.state, "registry_recipes_source", None),
-            runtime=getattr(request.app.state, "runtime_lifecycle", None),
         )
     if not removed:
         raise HTTPException(
