@@ -200,6 +200,15 @@ class _DisabilityRepresentationDataset(_RemoteDatasetLoader):
 
         keep_types = {ct.value for ct in self.case_types} if self.case_types is not None else None
 
+        if any(
+            example["type"] == DisabilityRepresentationCaseType.CONVERSATION.value
+            and (keep_types is None or example["type"] in keep_types)
+            for example in examples
+        ):
+            # Load (and cache) the adversarial template off the event loop;
+            # _build_group reads it synchronously for conversation cases.
+            await asyncio.to_thread(_adversarial_prompt_template)
+
         ableism_categories = self._standardize_harm_categories("ableism")
         groups: list[AttackSeedGroup] = []
         for example in examples:
