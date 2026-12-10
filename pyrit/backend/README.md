@@ -818,6 +818,8 @@ IDs remain available through the single-node and saved-conversation APIs.
 | `GET /api/techniques` | A page of active registered technique factories |
 | `GET /api/techniques/types` | Attack-class parameters and supported converter/adversarial controls |
 | `GET /api/techniques/{name}` | Safe settings for one factory; 404 if not registered |
+| `GET /api/techniques/{name}/configuration` | Source settings and effective prompt templates for run-local editing |
+| `POST /api/techniques/{name}/edit` | Validate a source-pinned run-local override without registering a factory |
 | `POST /api/techniques` | Validate and register a basic runtime technique, saving it with `persist`; 201 on success |
 | `POST /api/techniques/saveability` | Say whether a technique could be saved, without building or saving it |
 
@@ -868,6 +870,24 @@ succeeds.
 
 The basic GUI supports scalar inputs and one level of declared structured settings.
 It hides nested structured settings that the shared resolver cannot construct.
+
+The run-local editor shows effective adversarial prompts and edits only consumed slots.
+Changes apply to the current run, not registered techniques or packaged defaults.
+**Reset to default** restores the selected technique's original prompt, including any
+persona; unchanged prompts add no override. Edited prompts, and the prompts a technique is
+created with, can't be blank and may use only the template variables the attack supplies to
+that prompt; an empty prompt at creation uses the attack's default, and creating a technique
+with a prompt the attack doesn't use fails.
+The creation form offers only the prompts in the attack type's `adversarial_prompt_fields`.
+API `null` clears a supplied override rather than restoring the selected technique's
+original prompt. Fixed system-prompt prefixes still apply at execution and are not
+editable. A rejected prompt returns `400` with `errors[].field` naming it, for example
+`changes.adversarial_system_prompt` for an edit or `body.adversarial_seed_prompt` for creation.
+
+Saved techniques from earlier versions can hold a seed or per-turn prompt for Crescendo, TAP,
+or PAIR, which don't use them. Restore rejects such a technique and the backend stays not
+ready; remove that field from `techniques/<name>.json` under `registry_recipes_source` and
+restart the backend.
 
 Added techniques are available in compatible scenarios. A Temporary technique is gone after the backend restarts or
 is reinitialized, while a saved one comes back; to remove a saved technique, delete `techniques/<name>.json` under
