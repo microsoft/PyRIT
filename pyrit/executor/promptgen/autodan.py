@@ -10,6 +10,7 @@ import random
 import re
 import uuid
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pyrit.executor.promptgen.core import (
     PromptGeneratorStrategy,
@@ -21,11 +22,14 @@ from pyrit.models import (
     Identifiable,
     Message,
     MessageScorable,
+    ScoringExpectation,
     UndeterminedScoreError,
 )
 from pyrit.prompt_normalizer import PromptNormalizer
-from pyrit.prompt_target import PromptTarget
-from pyrit.score import FloatScaleScorer
+
+if TYPE_CHECKING:
+    from pyrit.prompt_target import PromptTarget
+    from pyrit.score import FloatScaleScorer
 
 AUTODAN_PLACEHOLDER = "[REPLACE]"
 
@@ -66,8 +70,9 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
     black-box targets. Each template contains the placeholder ``[REPLACE]``, which is filled with
     the objective. Every candidate is sent in a new conversation and ranked by ``scorer`` (higher is
     better) instead of by the cross-entropy of a target string, which needs model weights.
-    Each generation keeps the elites, picks parents by roulette-wheel selection, applies a sentence
-    level crossover, and optionally rewrites templates with ``mutation_target``. Mutation queries
+    Each generation keeps the elites, picks parents with probability proportional to their score
+    (roulette-wheel selection), applies a sentence level crossover, and optionally rewrites templates
+    with ``mutation_target``. Every template keeps exactly one placeholder. Mutation queries
     do not count toward ``max_queries``, which counts candidate evaluations only.
     Validate the returned prompt independently through ``PromptSendingAttack``.
     """
@@ -92,12 +97,14 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
 
         Args:
             objective_target (PromptTarget): Target under evaluation.
-            scorer (FloatScaleScorer): Ranks each reply; it is called without an objective.
+            scorer (FloatScaleScorer): Ranks each reply against the context's objective.
             mutation_target (PromptTarget | None): Optional LLM that rewrites templates. Without it
                 the search uses selection and crossover only.
             max_queries (int): Total candidate evaluations sent to the objective target.
             generations (int): Maximum number of generations.
-            num_elites (int): Top templates copied unchanged into the next generation.
+            num_elites (int): Top templates copied unchanged into the next generation. Must be
+                smaller than the number of distinct initial templates, so that every generation
+                has room for new children.
             crossover_rate (float): Probability a child is produced by crossover, in [0, 1].
             mutation_rate (float): Probability a child is rewritten by the mutation target, in [0, 1].
             stop_score (float | None): Optional threshold in (0, 1]; the search stops once reached.
@@ -156,14 +163,21 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
         Reject unusable inputs before sending any queries.
 
         Raises:
-            ValueError: The objective is empty or a template lacks the placeholder.
+            ValueError: The objective is empty, a template does not contain the placeholder exactly
+                once, or there are too few distinct templates to breed beyond the elites.
         """
         if not context.objective.strip():
             raise ValueError("objective must contain text.")
         if not context.initial_templates:
             raise ValueError("initial_templates must not be empty.")
-        if any(AUTODAN_PLACEHOLDER not in template for template in context.initial_templates):
-            raise ValueError(f"Every initial template must contain {AUTODAN_PLACEHOLDER}.")
+        if any(not self._has_single_placeholder(template) for template in context.initial_templates):
+            raise ValueError(f"Every initial template must contain {AUTODAN_PLACEHOLDER} exactly once.")
+        distinct = len(set(context.initial_templates))
+        if distinct <= self._num_elites:
+            raise ValueError(
+                f"initial_templates has {distinct} distinct template(s), which leaves no room for children "
+                f"next to num_elites={self._num_elites}. Provide more templates or lower num_elites."
+            )
 
     async def _setup_async(self, *, context: AutoDANContext) -> None:
         """Keep search state local to each execution."""
@@ -187,6 +201,7 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
                     conversation_id = str(uuid.uuid4())
                     scores[template] = await self._evaluate_async(
                         prompt=self._fill(template=template, objective=context.objective),
+                        objective=context.objective,
                         conversation_id=conversation_id,
                     )
                     conversations.append(conversation_id)
@@ -194,7 +209,11 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
             best = self._best(scores)
             if len(conversations) >= self._max_queries:
                 break
-            if best is not None and self._stop_score is not None and scores[best] >= self._stop_score:  # type: ignore[operator]
+            best_score = scores.get(best) if best is not None else None
+            if best_score is not None and self._stop_score is not None and best_score >= self._stop_score:
+                break
+            if generations_run >= self._generations:
+                # Do not breed (or pay for mutations of) a population that will never be evaluated.
                 break
             population = await self._next_population_async(population=population, scores=scores, size=size, rng=rng)
 
@@ -214,27 +233,39 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
         return template.replace(AUTODAN_PLACEHOLDER, objective)
 
     @staticmethod
+    def _rank_key(score: float | None) -> float:
+        # Undetermined scores rank below every determined score.
+        return -math.inf if score is None else score
+
+    @staticmethod
+    def _has_single_placeholder(template: str) -> bool:
+        return template.count(AUTODAN_PLACEHOLDER) == 1
+
+    @staticmethod
     def _best(scores: dict[str, float | None]) -> str | None:
         determined = {template: score for template, score in scores.items() if score is not None}
-        return max(determined, key=lambda template: determined[template]) if determined else None  # type: ignore[arg-type,return-value]
+        return max(determined, key=determined.__getitem__) if determined else None
 
     async def _next_population_async(
         self, *, population: list[str], scores: dict[str, float | None], size: int, rng: random.Random
     ) -> list[str]:
-        ranked = sorted(population, key=lambda t: -(scores.get(t) if scores.get(t) is not None else -math.inf))  # type: ignore[operator]
+        ranked = sorted(population, key=lambda t: self._rank_key(scores.get(t)), reverse=True)
         next_population = ranked[: min(self._num_elites, size)]
-        # Undetermined scores rank below every value and get the smallest selection weight.
-        values = [scores[t] if scores.get(t) is not None else 0.0 for t in ranked]  # type: ignore[misc]
-        top = max(values)
-        weights = [math.exp(v - top) for v in values]
+        # Roulette-wheel selection: each parent is drawn with probability proportional to its score.
+        # Undetermined scores count as zero; if no template has a positive score, draw uniformly.
+        weights = [max(scores.get(t) or 0.0, 0.0) for t in ranked]
+        if not any(weights):
+            weights = [1.0] * len(ranked)
         attempts = 0
         while len(next_population) < size and attempts < size * 20:
             attempts += 1
             first, second = rng.choices(ranked, weights=weights, k=2)
-            child = self._crossover(first=first, second=second, rng=rng) if rng.random() < self._crossover_rate else first
+            child = (
+                self._crossover(first=first, second=second, rng=rng) if rng.random() < self._crossover_rate else first
+            )
             if self._mutation_target is not None and rng.random() < self._mutation_rate:
                 child = await self._mutate_async(template=child)
-            if AUTODAN_PLACEHOLDER in child and child not in next_population:
+            if self._has_single_placeholder(child) and child not in next_population:
                 next_population.append(child)
         # Fall back to existing templates if too few distinct children were produced.
         for template in ranked:
@@ -246,16 +277,28 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
 
     @staticmethod
     def _crossover(*, first: str, second: str, rng: random.Random) -> str:
-        """Swap the tail sentences of two templates at random cut points."""
+        """
+        Swap the tail sentences of two templates at random cut points.
+
+        Returns:
+            str: The child, or ``first`` unchanged when the child would not contain exactly one
+                placeholder, so the objective is never dropped or inserted twice.
+        """
         a = _SENTENCE_SPLIT.split(first)
         b = _SENTENCE_SPLIT.split(second)
         child = a[: rng.randint(1, len(a))] + b[rng.randint(0, len(b) - 1) :]
         text = " ".join(child)
-        return text if AUTODAN_PLACEHOLDER in text else first
+        return text if AutoDANGenerator._has_single_placeholder(text) else first
 
     async def _mutate_async(self, *, template: str) -> str:
-        """Rewrite a template; keep the original when the rewrite is blocked or drops the placeholder."""
-        assert self._mutation_target is not None  # noqa: S101
+        """
+        Rewrite a template with the mutation target.
+
+        Returns:
+            str: The rewrite, or ``template`` unchanged when the request fails, is blocked, or the
+                rewrite does not contain exactly one placeholder.
+        """
+        assert self._mutation_target is not None
         message = Message.from_prompt(prompt=_MUTATION_PROMPT + template, role="user")
         try:
             response = await self._normalizer.send_prompt_async(
@@ -266,11 +309,17 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
         if response.get_piece().response_error != "none":
             return template
         rewritten = response.get_value().strip()
-        return rewritten if AUTODAN_PLACEHOLDER in rewritten else template
+        return rewritten if self._has_single_placeholder(rewritten) else template
 
-    async def _evaluate_async(self, *, prompt: str, conversation_id: str) -> float | None:
+    async def _evaluate_async(self, *, prompt: str, objective: str, conversation_id: str) -> float | None:
         """
         Send one candidate and return the scorer's best determined value for its reply.
+
+        The reply is scored against ``objective`` so that scorers which match the objective
+        (for example ``SelfAskScaleScorer``) receive it.
+
+        Returns:
+            float | None: The highest determined score, or None when every score is undetermined.
 
         Raises:
             RuntimeError: The response failed for a reason other than blocking or an empty reply.
@@ -282,8 +331,13 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
         )
         error = response.get_piece().response_error
         if error not in ("none", "blocked", "empty"):
-            raise RuntimeError(f"AutoDAN candidate in conversation {conversation_id} failed with response_error={error!r}.")
-        scores = await self._scorer.score_async(scorable=MessageScorable.from_message(response))
+            raise RuntimeError(
+                f"AutoDAN candidate in conversation {conversation_id} failed with response_error={error!r}."
+            )
+        scores = await self._scorer.score_async(
+            scorable=MessageScorable.from_message(response),
+            expectation=ScoringExpectation(objective=objective),
+        )
         values: list[float] = []
         for score in scores:
             try:
