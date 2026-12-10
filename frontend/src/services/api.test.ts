@@ -31,6 +31,7 @@ import {
   techniquesApi,
   convertersApi,
   scorersApi,
+  savedEntriesApi,
   attacksApi,
   labelsApi,
   scenariosApi,
@@ -912,6 +913,31 @@ describe("api service", () => {
       await expect(convertersApi.deleteConverter("custom/name", "h1")).resolves.toBeUndefined();
 
       expect(apiClient.delete).toHaveBeenCalledWith("/converters/custom%2Fname", { params: { expected_hash: "h1" } });
+    });
+  });
+
+  describe("registry deletes", () => {
+    it.each([
+      ["target", () => targetsApi.deleteTarget("custom/name", "h1"), "/targets/custom%2Fname"],
+      ["scorer", () => scorersApi.deleteScorer("custom/name", "h1"), "/scorers/custom%2Fname"],
+      ["technique", () => techniquesApi.deleteTechnique("custom/name", "h1"), "/techniques/custom%2Fname"],
+    ])("should delete an encoded %s name only while it has the identity it showed", async (_kind, remove, path) => {
+      (apiClient.delete as jest.Mock).mockResolvedValueOnce({ status: 204 });
+
+      await expect(remove()).resolves.toBeUndefined();
+
+      expect(apiClient.delete).toHaveBeenCalledWith(path, { params: { expected_hash: "h1" } });
+    });
+
+    it.each([
+      ["the version it was listed with", "v1", { expected_version: "v1" }],
+      ["no version for a file that couldn't be read", null, {}],
+    ])("should delete a saved file that failed to restore with %s", async (_case, version, params) => {
+      (apiClient.delete as jest.Mock).mockResolvedValueOnce({ status: 204 });
+
+      await expect(savedEntriesApi.delete("converters", "custom/name", version)).resolves.toBeUndefined();
+
+      expect(apiClient.delete).toHaveBeenCalledWith("/saved-entries/converters/custom%2Fname", { params });
     });
   });
 

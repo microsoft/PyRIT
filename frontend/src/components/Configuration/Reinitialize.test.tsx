@@ -232,12 +232,72 @@ describe('Reinitialize', () => {
     ])
     await user.click(within(region).getByRole('button', { name: 'Delete target ghost' }))
     const dialog = await screen.findByRole('dialog', { name: "Delete target 'ghost'?" })
-    expect(within(dialog).getByText("Its saved file couldn't be restored, so it's deleted as it is.")).toBeInTheDocument()
+    expect(within(dialog).getByText("Its saved file couldn't be loaded. Deleting removes the file, so you can't fix it later."))
+      .toBeInTheDocument()
     api.getRuntimeStatus.mockResolvedValue({ ...ready, state: 'failed', restore_failures: [folder] })
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
     expect(savedEntriesApi.delete).toHaveBeenCalledWith('targets', 'ghost', 'v1')
     await waitFor(() => expect(within(region).queryByText(/Target ghost/)).not.toBeInTheDocument())
+  })
+
+  function failedTarget(name: string) {
+    return {
+      kind: 'targets' as const,
+      name,
+      reason: 'unknown_class',
+      message: `'${name}' is not a registered target class.`,
+      version: 'v1',
+      dependency: null,
+    }
+  }
+
+  async function deleteFailedTarget(user: ReturnType<typeof userEvent.setup>, name: string) {
+    const region = await screen.findByRole('region', { name: "Saved entries that couldn't be restored" })
+    await user.click(within(region).getByRole('button', { name: `Delete target ${name}` }))
+    const dialog = await screen.findByRole('dialog', { name: `Delete target '${name}'?` })
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  }
+
+  it.each([
+    ['the next entry', 'ghost', 'Delete target spirit'],
+    ['the entry before it when it was the last one', 'spirit', 'Delete target ghost'],
+  ])('should move the keyboard to %s after an entry that could not be restored is deleted', async (_case, deleted, next) => {
+    const user = userEvent.setup()
+    api.getRuntimeStatus.mockResolvedValue({
+      ...ready, state: 'failed', restore_failures: [failedTarget('ghost'), failedTarget('spirit')],
+    })
+    jest.mocked(savedEntriesApi.delete).mockResolvedValue()
+    render(
+      <TestWrapper>
+        <Reinitialize version="saved-v1" hasUnsavedChanges={false} liveReinitializationEnabled />
+      </TestWrapper>,
+    )
+
+    await deleteFailedTarget(user, deleted)
+
+    expect(screen.getByRole('button', { name: next })).toHaveFocus()
+  })
+
+  it.each([
+    ['Reinitialize PyRIT', false, 'button'],
+    ['the Reinitialize section while unsaved edits keep Reinitialize PyRIT disabled', true, 'region'],
+  ] as const)('should move the keyboard to %s once no entry that could not be restored is left to delete', async (
+    _case, hasUnsavedChanges, role,
+  ) => {
+    const user = userEvent.setup()
+    api.getRuntimeStatus.mockResolvedValue({ ...ready, state: 'failed', restore_failures: [failedTarget('ghost')] })
+    jest.mocked(savedEntriesApi.delete).mockResolvedValue()
+    render(
+      <TestWrapper>
+        <Reinitialize version="saved-v1" hasUnsavedChanges={hasUnsavedChanges} liveReinitializationEnabled />
+      </TestWrapper>,
+    )
+
+    await deleteFailedTarget(user, 'ghost')
+
+    expect(screen.getByRole(role, { name: 'Reinitialize PyRIT' })).toHaveFocus()
   })
 
   it('should show no list when every saved entry was restored', async () => {
