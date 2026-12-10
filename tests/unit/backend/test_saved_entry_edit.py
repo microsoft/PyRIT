@@ -12,15 +12,12 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import FastAPI
 
 from pyrit.backend.models import CreateConverterRequest, CreateScorerRequest, CreateTargetRequest
 from pyrit.backend.models.saved_entries import UpdateSavedEntryRequest
 from pyrit.backend.models.techniques import CreateTechniqueRequest
 from pyrit.backend.services import ConverterService, TargetService, get_converter_service, get_target_service
 from pyrit.backend.services.component_lifecycle import release_component_async
-from pyrit.backend.services.configuration_file_service import ConfigurationFileService
-from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
 from pyrit.backend.services.saved_entry_edit import (
     SavedEntryRequestError,
     get_saved_entry_async,
@@ -177,7 +174,6 @@ async def _edit(
     version: str,
     recipe: dict[str, Any],
     is_admin: bool = True,
-    runtime: RuntimeLifecycle | None = None,
     server_credentials: tuple[ServerCredential, ...] = (),
 ) -> Any:
     return await update_saved_entry_async(
@@ -187,7 +183,6 @@ async def _edit(
         recipes_source=str(root),
         is_admin=is_admin,
         server_credentials=server_credentials,
-        runtime=runtime,
     )
 
 
@@ -219,7 +214,7 @@ async def test_anyone_signed_in_changes_a_saved_converter_and_a_restart_keeps_th
         "owner": {"oid": ADA.oid, "name": "Ada"},
     }
     assert edited.version == hashlib.sha256(content).hexdigest()
-    assert (edited.running, edited.still_using_old) == (True, [])
+    assert edited.running is True
     entry = ConverterRegistry.get_registry_singleton().instances.get_entry("cat_replace")
     assert entry is not None
     assert entry.instance is not old
@@ -278,7 +273,7 @@ async def test_anyone_signed_in_changes_a_saved_copy_and_a_restart_rebuilds_it_f
         "source": "startup_replace",
         "owner": {"oid": ADA.oid, "name": "Ada"},
     }
-    assert (edited.running, edited.still_using_old) == (True, [])
+    assert edited.running is True
     copy = ConverterRegistry.get_registry_singleton().instances.get("bird_replace")
     assert (copy.get_identifier().params["pattern"], copy.get_identifier().params["replace_list"]) == ("cat", ["fish"])
     ConverterRegistry.reset_registry_singleton()
@@ -595,8 +590,9 @@ async def test_an_entry_that_holds_the_edited_one_keeps_the_old_object_until_a_r
     ConverterRegistry.get_registry_singleton().instances.register(tone, name="formal_tone")
     details = await _read(tmp_path, TARGETS, "saved_chat")
 
-    with patch("pyrit.backend.services.saved_entry_edit.release_component_async", AsyncMock()) as release:
-        edited = await _edit(
+    # Closing the old target would break the converter that still uses it.
+    with patch.object(old, "cleanup_target_async", AsyncMock()) as cleanup:
+        await _edit(
             tmp_path,
             TARGETS,
             "saved_chat",
@@ -604,39 +600,9 @@ async def test_an_entry_that_holds_the_edited_one_keeps_the_old_object_until_a_r
             recipe={**details.recipe, "params": {**details.recipe["params"], "model_name": "gpt-4o-mini"}},
         )
 
-    assert edited.still_using_old == ["temporary converter 'formal_tone'"]
     assert targets.get("saved_chat") is not old
     assert tone._converter_target is old  # type: ignore[attr-defined]
-    release.assert_not_awaited()
-
-
-async def test_an_entry_registered_while_the_edit_rebuilds_keeps_the_old_object(tmp_path: Path) -> None:
-    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
-    assert (await _restore(tmp_path)).failures == []
-    old = TargetRegistry.get_registry_singleton().instances.get("saved_chat")
-    details = await _read(tmp_path, TARGETS, "saved_chat")
-    replace_recipe = RegistryRecipeStorage.replace_recipe
-
-    def replace_while_a_request_registers_a_holder(storage: RegistryRecipeStorage, **kwargs: Any) -> str:
-        ConverterRegistry.get_registry_singleton().instances.register(
-            ToneConverter(converter_target=old, tone="formal"), name="formal_tone"
-        )
-        return replace_recipe(storage, **kwargs)
-
-    with (
-        patch.object(RegistryRecipeStorage, "replace_recipe", replace_while_a_request_registers_a_holder),
-        patch("pyrit.backend.services.saved_entry_edit.release_component_async", AsyncMock()) as release,
-    ):
-        edited = await _edit(
-            tmp_path,
-            TARGETS,
-            "saved_chat",
-            version=details.version,
-            recipe={**details.recipe, "params": {**details.recipe["params"], "model_name": "gpt-4o-mini"}},
-        )
-
-    assert edited.still_using_old == ["temporary converter 'formal_tone'"]
-    release.assert_not_awaited()
+    cleanup.assert_not_awaited()
 
 
 @pytest.mark.parametrize("change", [{"name": "other_send"}, {"persist": False}])
@@ -676,31 +642,23 @@ async def test_a_saved_target_needs_its_params_as_an_object(tmp_path: Path) -> N
     assert TargetRegistry.get_registry_singleton().instances.get("saved_chat") is not None
 
 
-@pytest.mark.parametrize("held", [False, True])
-async def test_the_old_entry_is_released_only_when_nothing_could_use_it(tmp_path: Path, held: bool) -> None:
+async def test_the_old_entry_isnt_closed_so_work_that_resolved_it_keeps_using_it(tmp_path: Path) -> None:
     _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
     assert (await _restore(tmp_path)).failures == []
     old = TargetRegistry.get_registry_singleton().instances.get("saved_chat")
-    runtime = RuntimeLifecycle(app=FastAPI(), source=ConfigurationFileService(config_file_value=None))
     details = await _read(tmp_path, TARGETS, "saved_chat")
 
-    with (
-        patch.object(runtime, "_has_active_work", return_value=held),
-        patch("pyrit.backend.services.saved_entry_edit.release_component_async", AsyncMock()) as release,
-    ):
+    with patch.object(old, "cleanup_target_async", AsyncMock()) as cleanup:
         await _edit(
             tmp_path,
             TARGETS,
             "saved_chat",
             version=details.version,
             recipe={**details.recipe, "params": {**details.recipe["params"], "model_name": "gpt-4o-mini"}},
-            runtime=runtime,
         )
 
-    if held:
-        release.assert_not_awaited()
-    else:
-        release.assert_awaited_once_with(old)
+    assert TargetRegistry.get_registry_singleton().instances.get("saved_chat") is not old
+    cleanup.assert_not_awaited()
 
 
 async def test_an_edit_that_fixes_an_entry_that_failed_to_restore_only_saves_it(tmp_path: Path) -> None:
@@ -759,7 +717,7 @@ async def test_a_file_rewritten_after_the_edit_read_it_isnt_overwritten(tmp_path
         return stored
 
     with patch.object(RegistryRecipeStorage, "read_recipe", read_then_rewrite):
-        with pytest.raises(SavedEntryConflictError) as refusal:
+        with pytest.raises(RegistryEntryChangedError) as refusal:
             await _edit(
                 tmp_path,
                 CONVERTERS,
@@ -888,6 +846,35 @@ async def test_a_new_entry_that_cant_be_registered_puts_the_old_file_and_entry_b
     assert type(refusal.value) is raised
     assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
     assert instances.get("cat_replace") is old
+
+
+async def test_an_old_entry_that_cant_be_put_back_keeps_the_edits_own_error(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _save_replace(tmp_path)
+    instances = ConverterRegistry.get_registry_singleton().instances
+    old = instances.get("cat_replace")
+    details = await _read(tmp_path, CONVERTERS, "cat_replace")
+    before = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
+
+    def refuse_both(_registry: Any, instance: Any, **_: object) -> None:
+        if instance is old:
+            # Creating an entry that isn't saved doesn't wait for the saved entry lock, so the name can be taken.
+            raise RegistryNameTakenError("Instance 'cat_replace' already exists")
+        raise ValueError("refused")
+
+    with patch.object(type(instances), "register", refuse_both):
+        with pytest.raises(ValueError, match="refused"):
+            await _edit(
+                tmp_path,
+                CONVERTERS,
+                "cat_replace",
+                version=details.version,
+                recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
+            )
+
+    assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
+    assert "comes back from its saved file at the next start" in caplog.text
 
 
 async def test_a_cancelled_edit_keeps_the_new_entry_it_finished_saving(tmp_path: Path) -> None:

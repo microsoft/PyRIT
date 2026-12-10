@@ -244,17 +244,17 @@ converter name receives **409** with or without `persist`, a taken scorer name r
 
 `DELETE /api/targets/{id}`, `DELETE /api/converters/{id}`, `DELETE /api/scorers/{id}`, and
 `DELETE /api/techniques/{name}` delete an entry of any origin that the caller can see (**204**; **404** otherwise).
-Send `expected_hash` with the identifier hash that was read, so an entry that changed since isn't deleted (**409**).
-What deleting does depends on the entry's `origin`:
+Send `expected_hash` with the identifier hash that was read, so an entry that changed since isn't deleted (**409** with
+`"type": "/errors/entry-changed"`; read it again before deleting it). What deleting does depends on the entry's
+`origin`:
 
-- `saved`: its file is deleted too, so it doesn't come back after a restart. It waits up to 2 seconds for requests in
-  flight and is refused (**409**) while a request, run, send, or estimate could still be using it.
+- `saved`: its file is deleted too, so it doesn't come back after a restart.
 - `configuration`: it's removed until the configuration is applied again or the backend restarts.
 - `temporary`: it's removed and doesn't come back.
 
-**409** when a saved entry names it, or a registered entry of any origin holds it. Both are listed, except another
-user's private entry, which is counted without its name; a temporary one is gone after the next restart or
-configuration apply. **503** when saved entries can't be read or written. Saved entries are shared like the others,
+Deleting removes the name, not the object: a run, send, or other entry that already uses it keeps using it until it
+finishes or the configuration is applied again. **409** when another saved entry names it (they're listed); change or
+delete those first. **503** when saved entries can't be read or written. Saved entries are shared like the others,
 and the person who saved one, kept in its file, is attribution only. Saving, changing, and deleting take turns, and a
 save checks again that the entries it names still come back after a restart (**409** otherwise). A save whose entry then
 can't be registered deletes its file again, unless another writer has replaced the file since. Deleting a converter
@@ -267,9 +267,10 @@ route that answers while the runtime isn't ready (**403** for anyone else; in lo
 - `DELETE /api/saved-entries/{kind}/{name}?expected_version=<version>` - Delete the file of an entry listed in
   `restore_failures` of `GET /api/config/runtime`, where `kind` is `targets`, `converters`, `scorers`, or
   `techniques`, and take it off that list; a registered entry with the same name stays. Send the listed `version`,
-  and leave it out only for a file that couldn't be read. **404** when the runtime doesn't list it, **409** when the
-  file changed since or another saved entry names it, and **503** when storage can't be read or written or the
-  runtime is starting. Apply the configuration or restart the backend to finish recovering.
+  and leave it out only for a file that couldn't be read, such as a broken link, which is listed without one. **404**
+  when the runtime doesn't list it, **409** when the file changed since (typed as above) or another saved entry names
+  it, and **503** when storage can't be read or written or the runtime is starting. Apply the configuration or restart
+  the backend to finish recovering.
 
 ### Changing saved entries
 
@@ -289,11 +290,11 @@ routes answer while the runtime isn't ready, so a file that keeps it from starti
   converter isn't registered). Its name, class or attack type, and who saved it stay the same, and it stays saved
   (**422** otherwise). The entry is rebuilt through the API that creates one, so the same checks and codes apply, such
   as the typed **400** for settings that can't be saved, the **403** for settings only an administrator can use, and
-  the checks for a server credential this server lists. The running entry is replaced; registered entries that hold it
-  keep its old settings until the next apply or restart, and the response lists them in `still_using_old`. An entry
-  that wasn't restored is only saved (`running` is false); apply the configuration or restart the backend to restore
-  it. **409** when the file changed since that version, or can't be read or isn't a valid entry (delete it and save it
-  again), and **503** when storage can't be read or written.
+  the checks for a server credential this server lists. The running entry is replaced; a run, chat, or other entry
+  that already uses it keeps its old settings until it finishes or the configuration is applied again. An entry that
+  wasn't restored is only saved (`running` is false); apply the configuration or restart the backend to restore it.
+  **409** when the file changed since that version (with `"type": "/errors/entry-changed"`; read it again), or can't be
+  read or isn't a valid entry (delete it and save it again), and **503** when storage can't be read or written.
 
 ### Scenario dataset preparation
 

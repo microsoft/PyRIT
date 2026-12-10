@@ -666,26 +666,30 @@ export default function TargetTable({
                   </TableCell>
                   <CapabilityCells target={target} />
                   <TableCell className={actionCellClassName}>
-                    <Button
-                      className={styles.rowAction}
-                      appearance="subtle"
-                      size="small"
-                      icon={hidden ? <EyeRegular /> : <EyeOffRegular />}
-                      onClick={() => setTargetHidden(target, !hidden)}
-                      aria-label={`${hidden ? 'Show' : 'Hide'} ${target.target_registry_name}`}
-                      data-testid={`toggle-target-visibility-${target.target_registry_name}`}
-                    >
-                      {hidden ? 'Show' : 'Hide'}
-                    </Button>
-                    {target.origin && onTargetDeleted && (
-                      <DeleteEntryButton
-                        kind="targets"
-                        name={target.target_registry_name}
-                        iconOnly
-                        className={styles.rowAction}
-                        onDeleted={onTargetDeleted}
-                      />
-                    )}
+                    <div className={styles.rowActions}>
+                      <Tooltip
+                        content={hidden ? 'Show this target in your list again' : 'Hide this target from your list'}
+                        relationship="description"
+                      >
+                        <Button
+                          className={styles.rowAction}
+                          appearance="subtle"
+                          size="small"
+                          icon={hidden ? <EyeRegular /> : <EyeOffRegular />}
+                          onClick={() => setTargetHidden(target, !hidden)}
+                          aria-label={`${hidden ? 'Show' : 'Hide'} ${target.target_registry_name}`}
+                          data-testid={`toggle-target-visibility-${target.target_registry_name}`}
+                        />
+                      </Tooltip>
+                      {target.origin && onTargetDeleted && (
+                        <DeleteEntryButton
+                          kind="targets"
+                          name={target.target_registry_name}
+                          iconOnly
+                          onDeleted={onTargetDeleted}
+                        />
+                      )}
+                    </div>
                   </TableCell>
                   {detectionVisible && (
                     <TableCell className={styles.detectionCell}>

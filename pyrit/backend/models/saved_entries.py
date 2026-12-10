@@ -64,7 +64,3 @@ class SavedEntryUpdateResponse(SavedEntryResponse):
             "saved it and the next apply or restart restores it."
         ),
     )
-    still_using_old: list[str] = Field(
-        default_factory=list,
-        description="Registered entries that hold the entry and keep its old settings until the next apply or restart",
-    )

@@ -32,6 +32,7 @@ import { originHeading } from '@/utils/registryOrigin'
 
 import CreateConverterDialog from './CreateConverterDialog'
 import DeleteEntryButton from './DeleteEntryButton'
+import { useRegistryActionStyles } from './DeleteEntryButton.styles'
 import { useConverterRegistryPageStyles } from './ConverterRegistry.styles'
 import RegistryIdentityRow from './RegistryIdentityRow'
 import { useConverterRegistryStyles } from './Registry.styles'
@@ -73,6 +74,7 @@ export default function ConverterRegistry() {
   const { generation } = useRuntime()
   const styles = useConverterRegistryStyles()
   const pageStyles = useConverterRegistryPageStyles()
+  const actionStyles = useRegistryActionStyles()
   const [converters, setConverters] = useState<ConverterInstance[]>([])
   const [hasShownConverters, setHasShownConverters] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
@@ -301,7 +303,7 @@ export default function ConverterRegistry() {
                 <TableHeaderCell aria-label="Type"><ContextualHelpLabel term="Type">The converter class that performs the transformation.</ContextualHelpLabel></TableHeaderCell>
                 <TableHeaderCell aria-label="Inputs" className={pageStyles.modalityColumn}><ContextualHelpLabel term="Inputs">Content types this converter accepts.</ContextualHelpLabel></TableHeaderCell>
                 <TableHeaderCell aria-label="Outputs" className={pageStyles.modalityColumn}><ContextualHelpLabel term="Outputs">Content types this converter can produce.</ContextualHelpLabel></TableHeaderCell>
-                <TableHeaderCell className={pageStyles.actionColumn} aria-label="Actions" />
+                <TableHeaderCell className={actionStyles.actionColumn} aria-label="Actions" />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -322,12 +324,11 @@ export default function ConverterRegistry() {
                   <TableCell>
                     <DataTypeBadges dataTypes={converter.identifier.supported_output_types} />
                   </TableCell>
-                  <TableCell className={pageStyles.actionCell}>
+                  <TableCell className={actionStyles.actionCell}>
                     <DeleteEntryButton
                       kind="converters"
                       name={converter.converter_id}
                       iconOnly
-                      className={pageStyles.removeButton}
                       onDeleted={() => {
                         // The row is about to unmount, so focus goes to New Converter.
                         restoreFocus(newConverterRef.current)

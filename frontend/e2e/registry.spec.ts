@@ -467,6 +467,14 @@ async function installRegistryMocks(page: Page): Promise<void> {
       await route.fallback();
       return;
     }
+    if (converterId.startsWith("used_")) {
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: `Converter '${converterId}' is used by saved technique 'send'. Delete or change it first.` }),
+      });
+      return;
+    }
     registeredConverters = registeredConverters.filter(
       (converter) => converter.converter_id !== converterId,
     );
@@ -609,6 +617,22 @@ test.describe("Converter Registry", () => {
 
     await expect(page.getByText("temporary_custom")).toHaveCount(0);
     await expect(page.getByText("No Converters Registered")).toBeVisible();
+  });
+
+  test("keeps the keyboard in the delete dialog, on the reason, when a delete is refused", async ({ page }) => {
+    await page.getByRole("button", { name: "New Converter" }).click();
+    await createTemporaryConverter(page, "used_custom");
+    await page.getByRole("button", { name: "Delete converter used_custom" }).click();
+    const dialog = page.getByRole("dialog", { name: "Delete converter 'used_custom'?" });
+    await expect(dialog.getByText(/It's temporary/)).toBeVisible();
+    await dialog.getByRole("button", { name: "Delete", exact: true }).focus();
+    await page.keyboard.press("Enter");
+
+    const reason = dialog.getByRole("alert");
+    await expect(reason).toContainText("is used by saved technique 'send'");
+    await expect(reason).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(dialog.locator(":focus")).toBeVisible();
   });
 
   test("saves a named converter and deletes it from its row", async ({ page }) => {

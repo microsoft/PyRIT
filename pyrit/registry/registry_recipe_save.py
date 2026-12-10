@@ -150,6 +150,10 @@ class SavedEntryStorageError(RuntimeError):
     """Saved entries can't be written right now."""
 
 
+class RegistryEntryChangedError(Exception):
+    """An entry, or the recipe it was saved in, changed since the caller read it."""
+
+
 @dataclass(frozen=True)
 class SavedEntryReplacement:
     """
@@ -644,8 +648,9 @@ async def save_then_register_async(
 
     Raises:
         RuntimeError: If an edit replaces a saved entry without holding the lock.
-        SavedEntryConflictError: If a saved or registered entry of the kind already has the name, an entry the
-            recipe names was deleted, or the recipe an edit replaces changed since it was read.
+        RegistryEntryChangedError: If the recipe an edit replaces changed since it was read.
+        SavedEntryConflictError: If a saved or registered entry of the kind already has the name, or an entry the
+            recipe names was deleted.
         SavedEntryStorageError: If the recipe can't be written, or can't be deleted or put back after registering
             failed.
     """
@@ -781,7 +786,8 @@ async def _replace_then_register_async(
     The old recipe is put back if registering fails.
 
     Raises:
-        SavedEntryConflictError: If the recipe changed since it was read, or registering refused the entry.
+        RegistryEntryChangedError: If the recipe changed since it was read.
+        SavedEntryConflictError: If registering refused the entry.
         SavedEntryStorageError: If the recipe can't be written, or can't be put back after registering failed.
     """
     singular = kind.value.removesuffix("s")
@@ -791,7 +797,7 @@ async def _replace_then_register_async(
             storage.replace_recipe, name=name, recipe=recipe, expected_version=replacing.version
         )
     except DocumentConflictError as error:
-        raise SavedEntryConflictError(
+        raise RegistryEntryChangedError(
             f"Saved {singular} '{name}' changed since it was read. Look at it again before changing it."
         ) from error
     except DocumentStorageUnavailableError as error:

@@ -51,7 +51,6 @@ if TYPE_CHECKING:
     from pyrit.registry.registry import InstanceHoldingRegistry, ParamBagRegistry, Registry
     from pyrit.registry.registry_metadata import RegistryMetadata
     from pyrit.registry.registry_recipe_delete import (
-        RegistryEntryChangedError,
         RegistryEntryInUseError,
         delete_registry_entry_async,
         delete_saved_recipe_async,
@@ -64,6 +63,7 @@ if TYPE_CHECKING:
     )
     from pyrit.registry.registry_recipe_save import (
         NotSaveableError,
+        RegistryEntryChangedError,
         SavedEntryConflictError,
         SavedEntryReplacement,
         SavedEntryStorageError,
@@ -112,7 +112,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "prepare_saved_params_async": "pyrit.registry.registry_recipe_save",
     "save_then_register_async": "pyrit.registry.registry_recipe_save",
     "hold_saved_entry_lock_async": "pyrit.registry.registry_recipe_save",
-    "RegistryEntryChangedError": "pyrit.registry.registry_recipe_delete",
+    "RegistryEntryChangedError": "pyrit.registry.registry_recipe_save",
     "RegistryEntryInUseError": "pyrit.registry.registry_recipe_delete",
     "delete_registry_entry_async": "pyrit.registry.registry_recipe_delete",
     "delete_saved_recipe_async": "pyrit.registry.registry_recipe_delete",

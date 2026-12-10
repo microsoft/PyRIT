@@ -2065,18 +2065,27 @@ class TestConverterRoutes:
         assert delete.call_args.kwargs["expected_hash"] == "abc123"
 
     @pytest.mark.parametrize(
-        ("refusal", "status_code"),
+        ("refusal", "status_code", "problem_type"),
         [
-            (RegistryEntryInUseError("Converter 'tone' is used by saved technique 'send'."), status.HTTP_409_CONFLICT),
-            (RegistryEntryChangedError("Converter 'tone' changed since it was read."), status.HTTP_409_CONFLICT),
+            (
+                RegistryEntryInUseError("Converter 'tone' is used by saved technique 'send'."),
+                status.HTTP_409_CONFLICT,
+                None,
+            ),
+            (
+                RegistryEntryChangedError("Converter 'tone' changed since it was read."),
+                status.HTTP_409_CONFLICT,
+                "/errors/entry-changed",
+            ),
             (
                 SavedEntryStorageError("Saved converters can't be deleted right now."),
                 status.HTTP_503_SERVICE_UNAVAILABLE,
+                None,
             ),
         ],
     )
     def test_delete_converter_says_why_it_was_refused(
-        self, client: TestClient, refusal: Exception, status_code: int
+        self, client: TestClient, refusal: Exception, status_code: int, problem_type: str | None
     ) -> None:
         with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
             mock_get_service.return_value.delete_converter_async = AsyncMock(side_effect=refusal)
@@ -2084,7 +2093,7 @@ class TestConverterRoutes:
             response = client.delete("/api/converters/tone")
 
         assert response.status_code == status_code
-        assert response.json()["detail"] == str(refusal)
+        assert (response.json()["detail"], response.json().get("type")) == (str(refusal), problem_type)
 
     @pytest.mark.parametrize(
         ("error", "status_code"),

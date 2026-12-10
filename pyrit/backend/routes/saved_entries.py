@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 
 from pyrit.backend.middleware.auth import has_admin_access, require_admin
 from pyrit.backend.models import ProblemDetail
-from pyrit.backend.models.common import NotSaveableProblemDetail
+from pyrit.backend.models.common import ENTRY_CHANGED_PROBLEM_TYPE, NotSaveableProblemDetail
 from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
 from pyrit.backend.routes.common import NOT_SAVEABLE_PROBLEM_TYPE, delete_refusals_as_http, not_saveable_response
 from pyrit.backend.services.saved_entries import delete_unrestored_entry_async
@@ -31,7 +31,6 @@ from pyrit.models import REGISTRY_NAME_PATTERN
 from pyrit.models.catalog import RegistryRecipeKind
 from pyrit.registry import (
     NotSaveableError,
-    RegistryEntryChangedError,
     SavedEntryConflictError,
     SavedEntryStorageError,
     SavedEntryUnusableError,
@@ -87,8 +86,8 @@ async def get_saved_entry(  # pyrit-async-suffix-exempt
         404: {"model": ProblemDetail, "description": "No saved entry of the kind has the name"},
         409: {
             "model": ProblemDetail,
-            "description": "It changed since it was read, can't be read, or the new settings conflict with another "
-            "entry",
+            "description": f"It changed since it was read (type {ENTRY_CHANGED_PROBLEM_TYPE}), can't be read, or the "
+            "new settings conflict with another entry",
         },
         422: {"model": ProblemDetail, "description": "The recipe changes the class or attack type, or isn't valid"},
         503: {"model": ProblemDetail, "description": "Saved entries can't be read or written right now"},
@@ -117,11 +116,11 @@ async def update_saved_entry(  # pyrit-async-suffix-exempt
             recipes_source=_recipes_source(request),
             is_admin=has_admin_access(request),
             server_credentials=getattr(request.app.state, "server_credentials", ()),
-            runtime=getattr(request.app.state, "runtime_lifecycle", None),
         )
     except SavedEntryNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
-    except (RegistryEntryChangedError, SavedEntryUnusableError, SavedEntryConflictError) as e:
+    # A file that changed since it was read is left to the app's handler, which answers with a typed 409.
+    except (SavedEntryUnusableError, SavedEntryConflictError) as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except SavedEntryRequestError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e

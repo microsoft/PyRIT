@@ -14,9 +14,11 @@ from fastapi.responses import JSONResponse
 
 from pyrit.backend.middleware.request_size import RequestTooLargeError, request_too_large_response
 from pyrit.backend.models import FieldError, ProblemDetail
+from pyrit.backend.models.common import ENTRY_CHANGED_PROBLEM_TYPE
 from pyrit.common.azure_storage import redact_urls
 from pyrit.exceptions.analytics_exception import AnalyticsException
 from pyrit.exceptions.dataset_exception import DatasetAPIException
+from pyrit.registry import RegistryEntryChangedError
 from pyrit.registry.file_document_storage import DocumentStorageUnavailableError, DocumentUnreadableError
 
 logger = logging.getLogger(__name__)
@@ -194,6 +196,26 @@ def register_error_handlers(app: FastAPI) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             content=problem.model_dump(exclude_none=True),
         )
+
+    @app.exception_handler(RegistryEntryChangedError)
+    async def entry_changed_handler(  # pyrit-async-suffix-exempt
+        request: Request,
+        exc: RegistryEntryChangedError,
+    ) -> JSONResponse:  # pyrit-keyword-only-exempt Starlette exception handler (request, exc)
+        """
+        Refuse a write to a registry entry that changed since the caller read it, with a type to read it again by.
+
+        Returns:
+            JSONResponse: RFC 7807 problem detail response with 409 status and type ``ENTRY_CHANGED_PROBLEM_TYPE``.
+        """
+        problem = ProblemDetail(
+            type=ENTRY_CHANGED_PROBLEM_TYPE,
+            title="Changed since it was read",
+            status=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+            instance=str(request.url.path),
+        )
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=problem.model_dump(exclude_none=True))
 
     @app.exception_handler(DocumentStorageUnavailableError)
     async def storage_unavailable_handler(  # pyrit-async-suffix-exempt

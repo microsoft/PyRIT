@@ -26,7 +26,7 @@ from pyrit.models.catalog import (
     TechniqueRecipe,
 )
 from pyrit.models.catalog.registry_recipe import RECIPE_SCHEMA_VERSION
-from pyrit.registry.file_document_storage import FileDocumentStorage, describe_storage_error
+from pyrit.registry.file_document_storage import DocumentUnreadableError, FileDocumentStorage
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -238,18 +238,17 @@ class RegistryRecipeStorage(FileDocumentStorage):
 
         Returns:
             StoredRecipe | RestoreFailure | None: The recipe, why its file can't be used, or None if no
-                recipe of this kind has the name.
+                recipe of this kind has the name. A file that exists but can't be read, such as a broken link, is
+                reported as listing reports it, with no version.
 
         Raises:
             ValueError: If the name isn't a legal registry name.
-            AzureError: If the Blob container can't be read.
+            DocumentStorageUnavailableError: If the folder or container can't be used.
         """
         try:
             content = self._read_document_bytes(name)
-        except OSError as error:
-            return self._failure(
-                name=name, reason=RestoreFailureReason.UNREADABLE_RECIPE, message=describe_storage_error(error)
-            )
+        except DocumentUnreadableError as error:
+            return self._failure(name=name, reason=RestoreFailureReason.UNREADABLE_RECIPE, message=error.reason)
         if content is None:
             return None
         return self._parse_recipe(name=name, content=content)

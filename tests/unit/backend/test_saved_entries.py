@@ -10,19 +10,22 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from fastapi import FastAPI
 
 from pyrit.auth import caller_principal_scope
+from pyrit.backend.authentication_policy import AuthenticationPolicy
+from pyrit.backend.middleware.runtime import RuntimeAdmissionMiddleware
 from pyrit.backend.models import CreateConverterRequest
-from pyrit.backend.models.techniques import CreateTechniqueRequest
+from pyrit.backend.routes import targets as target_routes
 from pyrit.backend.services import ConverterService, get_converter_service, get_target_service
 from pyrit.backend.services.configuration_file_service import ConfigurationFileService
 from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
-from pyrit.backend.services.saved_entries import delete_entry_async, delete_unrestored_entry_async
+from pyrit.backend.services.saved_entries import delete_unrestored_entry_async
 from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
 from pyrit.backend.services.scorer_service import get_scorer_service
-from pyrit.backend.services.technique_service import TechniqueService, get_technique_service
+from pyrit.backend.services.technique_service import get_technique_service
 from pyrit.converter import SearchReplaceConverter, ToneConverter
 from pyrit.models.catalog import (
     ComponentRecipe,
@@ -43,6 +46,7 @@ from pyrit.registry import (
     SavedEntryStorageError,
     ScorerRegistry,
     TargetRegistry,
+    delete_registry_entry_async,
     owner_metadata,
 )
 from pyrit.registry.file_document_storage import DocumentConflictError, DocumentStorageUnavailableError
@@ -118,17 +122,8 @@ def _hash(kind: RegistryRecipeKind, name: str) -> str:
     return registries[kind].get_registry_singleton().instances.get(name).get_identifier().hash
 
 
-async def _delete(
-    root: Path,
-    kind: RegistryRecipeKind,
-    name: str,
-    *,
-    expected_hash: str | None = None,
-    runtime: RuntimeLifecycle | None = None,
-) -> Any:
-    return await delete_entry_async(
-        kind=kind, name=name, expected_hash=expected_hash, recipes_source=str(root), runtime=runtime
-    )
+async def _delete(root: Path, kind: RegistryRecipeKind, name: str, *, expected_hash: str | None = None) -> Any:
+    return await delete_registry_entry_async(kind=kind, name=name, expected_hash=expected_hash, source=str(root))
 
 
 def _runtime() -> RuntimeLifecycle:
@@ -266,39 +261,38 @@ async def test_an_entry_another_saved_entry_names_isnt_deleted(tmp_path: Path) -
     assert (tmp_path / "targets" / "saved_chat.json").exists()
 
 
-async def test_an_entry_a_temporary_entry_holds_isnt_deleted(tmp_path: Path) -> None:
+async def test_an_entry_another_entry_holds_is_deleted_and_the_holder_keeps_it(tmp_path: Path) -> None:
     _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
     assert await _restore(tmp_path) == []
     targets = TargetRegistry.get_registry_singleton().instances
-    converters = ConverterRegistry.get_registry_singleton().instances
-    converters.register(ToneConverter(converter_target=targets.get("saved_chat"), tone="formal"), name="formal_tone")
+    target = targets.get("saved_chat")
+    tone = ToneConverter(converter_target=target, tone="formal")
+    ConverterRegistry.get_registry_singleton().instances.register(tone, name="formal_tone")
 
-    with pytest.raises(RegistryEntryInUseError) as refusal:
-        await _delete(tmp_path, TARGETS, "saved_chat")
+    assert await _delete(tmp_path, TARGETS, "saved_chat") is not None
 
-    assert str(refusal.value) == (
-        "Target 'saved_chat' is used by temporary converter 'formal_tone'. Delete or change it first. "
-        "A temporary entry is gone after the backend restarts or is reinitialized."
-    )
-    assert targets.get("saved_chat") is not None
+    assert targets.get("saved_chat") is None
+    assert not (tmp_path / "targets" / "saved_chat.json").exists()
+    assert tone._converter_target is target  # type: ignore[attr-defined]
 
 
-async def test_an_entry_another_users_private_entry_holds_isnt_deleted_and_isnt_named(tmp_path: Path) -> None:
-    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
-    assert await _restore(tmp_path) == []
+async def test_a_target_with_the_settings_of_one_a_startup_entry_holds_is_deleted(tmp_path: Path) -> None:
     targets = TargetRegistry.get_registry_singleton().instances
-    ConverterRegistry.get_registry_singleton().instances.register(
-        ToneConverter(converter_target=targets.get("saved_chat"), tone="formal"),
-        name="bens_tone",
-        metadata=owner_metadata(BEN_OID, private=True),
-    )
+    startup = OpenAIChatTarget(**_CHAT_PARAMS)
+    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+        targets.register(startup, name="default_chat")
+        ConverterRegistry.get_registry_singleton().instances.register(
+            ToneConverter(converter_target=startup, tone="formal"), name="default_tone"
+        )
+    mine = OpenAIChatTarget(**_CHAT_PARAMS)
+    targets.register(mine, name="my_chat")
+    # Same settings, so the same identifier hash, though nothing holds this one.
+    assert mine.get_identifier().hash == startup.get_identifier().hash
 
-    with caller_principal_scope(ADA.oid), pytest.raises(RegistryEntryInUseError) as refusal:
-        await _delete(tmp_path, TARGETS, "saved_chat")
+    assert await _delete(tmp_path, TARGETS, "my_chat") is not None
 
-    assert "another user's private converter" in str(refusal.value)
-    assert "bens_tone" not in str(refusal.value)
-    assert targets.get("saved_chat") is not None
+    assert targets.get("my_chat") is None
+    assert targets.get("default_chat") is startup
 
 
 async def test_a_startup_entry_a_saved_entry_names_isnt_deleted(tmp_path: Path) -> None:
@@ -325,57 +319,6 @@ async def test_a_startup_entry_a_saved_entry_names_isnt_deleted(tmp_path: Path) 
     assert targets.get("startup_chat") is not None
 
 
-async def test_a_temporary_target_a_temporary_converter_holds_isnt_deleted(tmp_path: Path) -> None:
-    targets = TargetRegistry.get_registry_singleton().instances
-    target = OpenAIChatTarget(**_CHAT_PARAMS)
-    targets.register(target, name="chat")
-    ConverterRegistry.get_registry_singleton().instances.register(
-        ToneConverter(converter_target=target, tone="formal"), name="formal_tone"
-    )
-
-    with pytest.raises(RegistryEntryInUseError) as refusal:
-        await _delete(tmp_path, TARGETS, "chat")
-
-    assert str(refusal.value).startswith("Target 'chat' is used by temporary converter 'formal_tone'.")
-    assert targets.get("chat") is target
-
-
-async def test_a_converter_a_temporary_technique_holds_isnt_deleted(tmp_path: Path) -> None:
-    await _save_replace(tmp_path)
-    await TechniqueService().create_async(
-        request=CreateTechniqueRequest(
-            name="replace_send", type="PromptSendingAttack", request_converters=["cat_replace"]
-        )
-    )
-
-    with pytest.raises(RegistryEntryInUseError) as refusal:
-        await _delete(tmp_path, CONVERTERS, "cat_replace")
-
-    assert "temporary technique 'replace_send'" in str(refusal.value)
-
-
-async def test_a_target_a_temporary_technique_holds_through_its_converter_isnt_deleted(tmp_path: Path) -> None:
-    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
-    assert await _restore(tmp_path) == []
-    converters = ConverterRegistry.get_registry_singleton().instances
-    tone = ToneConverter(
-        converter_target=TargetRegistry.get_registry_singleton().instances.get("saved_chat"), tone="formal"
-    )
-    converters.register(tone, name="formal_tone")
-    await TechniqueService().create_async(
-        request=CreateTechniqueRequest(
-            name="formal_send", type="PromptSendingAttack", request_converters=["formal_tone"]
-        )
-    )
-    # The converter is no longer registered, but the technique still holds it, and through it the target.
-    converters.unregister("formal_tone")
-
-    with pytest.raises(RegistryEntryInUseError) as refusal:
-        await _delete(tmp_path, TARGETS, "saved_chat")
-
-    assert "temporary technique 'formal_send'" in str(refusal.value)
-
-
 async def test_a_file_rewritten_after_it_was_read_isnt_deleted(tmp_path: Path) -> None:
     await _save_replace(tmp_path)
     path = tmp_path / "converters" / "cat_replace.json"
@@ -393,76 +336,6 @@ async def test_a_file_rewritten_after_it_was_read_isnt_deleted(tmp_path: Path) -
     assert "changed since it was read" in str(refusal.value)
     assert '"bird"' in path.read_text()
     assert ConverterRegistry.get_registry_singleton().instances.get("cat_replace") is not None
-
-
-async def test_a_running_entry_isnt_deleted_while_work_could_be_using_it(tmp_path: Path) -> None:
-    await _save_replace(tmp_path)
-    runtime = _runtime()
-
-    with (
-        patch.object(runtime, "_has_active_work", return_value=True),
-        patch("pyrit.backend.services.saved_entries._IDLE_WAIT_SECONDS", 0.1),
-    ):
-        with pytest.raises(RegistryEntryInUseError) as refusal:
-            await _delete(
-                tmp_path,
-                CONVERTERS,
-                "cat_replace",
-                runtime=runtime,
-            )
-
-    assert str(refusal.value) == (
-        "Saved converter 'cat_replace' could be in use by a request, run, or send in progress. "
-        "Try again when it finishes."
-    )
-    assert ConverterRegistry.get_registry_singleton().instances.get("cat_replace") is not None
-    assert (tmp_path / "converters" / "cat_replace.json").exists()
-
-
-async def test_a_delete_waits_for_requests_in_flight_to_finish(tmp_path: Path) -> None:
-    await _save_replace(tmp_path)
-    runtime = _runtime()
-
-    with patch.object(runtime, "_has_active_work", side_effect=[True, True, False]) as active:
-        await _delete(tmp_path, CONVERTERS, "cat_replace", runtime=runtime)
-
-    assert active.call_count == 3
-    assert not (tmp_path / "converters" / "cat_replace.json").exists()
-
-
-async def test_a_temporary_entry_is_deleted_while_work_is_in_progress(tmp_path: Path) -> None:
-    instances = ConverterRegistry.get_registry_singleton().instances
-    instances.register(SearchReplaceConverter(pattern="cat", replace="dog"), name="cat_replace")
-    runtime = _runtime()
-
-    with patch.object(runtime, "_has_active_work", return_value=True):
-        assert await _delete(tmp_path, CONVERTERS, "cat_replace", runtime=runtime) is not None
-
-    assert instances.get("cat_replace") is None
-
-
-async def test_an_entry_a_request_comes_to_hold_while_the_delete_waits_isnt_deleted(tmp_path: Path) -> None:
-    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
-    assert await _restore(tmp_path) == []
-    targets = TargetRegistry.get_registry_singleton().instances
-    runtime = _runtime()
-    busy = iter([True, False])
-
-    def finish_a_request_that_registers_a_holder(**_: object) -> bool:
-        still_busy = next(busy)
-        if not still_busy:
-            ConverterRegistry.get_registry_singleton().instances.register(
-                ToneConverter(converter_target=targets.get("saved_chat"), tone="formal"), name="formal_tone"
-            )
-        return still_busy
-
-    with patch.object(runtime, "_has_active_work", side_effect=finish_a_request_that_registers_a_holder):
-        with pytest.raises(RegistryEntryInUseError) as refusal:
-            await _delete(tmp_path, TARGETS, "saved_chat", runtime=runtime)
-
-    assert "temporary converter 'formal_tone'" in str(refusal.value)
-    assert targets.get("saved_chat") is not None
-    assert (tmp_path / "targets" / "saved_chat.json").exists()
 
 
 async def _delete_unrestored(root: Path, runtime: RuntimeLifecycle, name: str, *, version: str | None) -> bool:
@@ -530,7 +403,10 @@ async def test_a_failed_file_that_cant_be_used_is_deleted_with_the_version_it_wa
 ) -> None:
     _write(tmp_path, CONVERTERS, "broken", document)
     runtime = _runtime()
-    read = patch.object(RegistryRecipeStorage, "_read_document_bytes", side_effect=read_error) if read_error else None
+    # The storage wraps what the read raises, as it does for a broken link or a folder.
+    read = (
+        patch("pyrit.registry.file_document_storage._read_regular_file", side_effect=read_error) if read_error else None
+    )
     if read is not None:
         read.start()
     try:
@@ -573,34 +449,64 @@ async def test_an_entry_whose_file_cant_be_deleted_is_put_back(tmp_path: Path, e
     assert (tmp_path / "converters" / "cat_replace.json").exists()
 
 
-@pytest.mark.parametrize("also_registered", [False, True])
-async def test_a_deleted_entry_is_released_unless_it_is_still_registered(tmp_path: Path, also_registered: bool) -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        DocumentStorageUnavailableError(label="Converter", source="/srv/recipes", reason="No space left on device"),
+        DocumentConflictError(name="cat_replace", expected_version="a", actual_version="b"),
+    ],
+)
+async def test_a_name_taken_while_the_file_couldnt_be_deleted_keeps_the_newcomer_and_the_error(
+    tmp_path: Path, error: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _save_replace(tmp_path)
+    instances = ConverterRegistry.get_registry_singleton().instances
+    newcomer = SearchReplaceConverter(pattern="cat", replace="bird")
+
+    def take_the_name_then_fail(_storage: RegistryRecipeStorage, _name: str, **_: object) -> bool:
+        # Creating a converter that isn't saved doesn't wait for the saved entry lock.
+        instances.register(newcomer, name="cat_replace")
+        raise error
+
+    with patch.object(RegistryRecipeStorage, "delete_recipe", take_the_name_then_fail):
+        expected = RegistryEntryChangedError if isinstance(error, DocumentConflictError) else SavedEntryStorageError
+        with pytest.raises(expected):
+            await _delete(tmp_path, CONVERTERS, "cat_replace")
+
+    assert instances.get("cat_replace") is newcomer
+    assert (tmp_path / "converters" / "cat_replace.json").exists()
+    assert "comes back from its saved file at the next start" in caplog.text
+
+
+async def test_a_saved_target_is_deleted_at_once_while_other_work_runs_and_isnt_closed(tmp_path: Path) -> None:
     _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
     assert await _restore(tmp_path) == []
-    targets = TargetRegistry.get_registry_singleton().instances
-    target = targets.get("saved_chat")
-    if also_registered:
-        targets.register(target, name="same_chat")
+    target = TargetRegistry.get_registry_singleton().instances.get("saved_chat")
+    api = FastAPI()
+    api.state.authentication_policy = AuthenticationPolicy(mode="local")
+    api.state.registry_recipes_source = str(tmp_path)
+    runtime = RuntimeLifecycle(app=api, source=ConfigurationFileService(config_file_value=None))
+    runtime.state = "ready"
+    api.state.runtime_lifecycle = runtime
+    api.add_middleware(RuntimeAdmissionMiddleware)
+    api.include_router(target_routes.router, prefix="/api")
+    # Another user's request, such as a scan, is still running.
+    finish = asyncio.Event()
+    other = asyncio.create_task(finish.wait())
+    runtime.operations.add(other)
+    try:
+        with patch.object(target, "cleanup_target_async", AsyncMock()) as cleanup:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://test") as http:
+                response = await http.delete("/api/targets/saved_chat")
+    finally:
+        finish.set()
+        await other
+        runtime.operations.discard(other)
 
-    with patch("pyrit.backend.services.saved_entries.release_component_async", AsyncMock()) as release:
-        await _delete(tmp_path, TARGETS, "saved_chat")
-
-    assert targets.get("saved_chat") is None
-    if also_registered:
-        release.assert_not_awaited()
-    else:
-        release.assert_awaited_once_with(target)
-
-
-async def test_a_deleted_temporary_target_is_only_unregistered_so_work_holding_it_keeps_it(tmp_path: Path) -> None:
-    targets = TargetRegistry.get_registry_singleton().instances
-    targets.register(OpenAIChatTarget(**_CHAT_PARAMS), name="chat")
-
-    with patch("pyrit.backend.services.saved_entries.release_component_async", AsyncMock()) as release:
-        assert await _delete(tmp_path, TARGETS, "chat") is not None
-
-    assert targets.get("chat") is None
-    release.assert_not_awaited()
+    assert response.status_code == 204
+    assert not (tmp_path / "targets" / "saved_chat.json").exists()
+    # Work that resolved the target before it was deleted keeps using it.
+    cleanup.assert_not_awaited()
 
 
 async def test_a_delete_waits_for_a_save_in_progress_and_then_sees_it(tmp_path: Path) -> None:

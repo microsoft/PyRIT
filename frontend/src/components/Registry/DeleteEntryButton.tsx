@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { Ref } from 'react'
 
 import {
   Button,
@@ -12,11 +13,13 @@ import {
   MessageBarBody,
   Spinner,
   Text,
+  mergeClasses,
+  useMergedRefs,
 } from '@fluentui/react-components'
 import { DeleteRegular } from '@fluentui/react-icons'
 
 import { convertersApi, savedEntriesApi, scorersApi, targetsApi, techniquesApi } from '@/services/api'
-import { toApiError } from '@/services/errors'
+import { isEntryChangedError, toApiError } from '@/services/errors'
 import { fluentRef } from '@/utils/fluentRef'
 import type { RegistryEntryOrigin, RegistryRecipeKind, RestoreFailure } from '@/types'
 
@@ -37,6 +40,9 @@ const WARNINGS: Record<RegistryEntryOrigin, string> = {
     + 'backend restarts.',
   temporary: "It's temporary, so it's removed for everyone who can use it and doesn't come back.",
 }
+
+/** What deleting does to a saved file the runtime couldn't restore, which nobody could use. */
+const RESTORE_FAILURE_WARNING = "Its saved file couldn't be loaded. Deleting removes the file, so you can't fix it later."
 
 interface LoadedEntry {
   origin?: RegistryEntryOrigin | null
@@ -67,16 +73,25 @@ interface DeleteEntryDialogProps {
   onDeleted: () => void
 }
 
+// A refused delete answers the click on Delete, so it takes the keyboard, as a refused create does. Each refusal is a
+// new object, so the same message twice is focused twice.
+interface DeleteFailure {
+  message: string
+  // An entry that changed since it was read can be looked at again, which also gives its new identity.
+  changed: boolean
+}
+
 function DeleteEntryDialog({ kind, name, restoreFailure, onClose, onDeleted }: DeleteEntryDialogProps) {
   const styles = useDeleteEntryStyles()
   const singular = SINGULAR[kind]
   const [entry, setEntry] = useState<LoadedEntry | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
-  // An entry that changed since it was read can be looked at again, which also gives its new identity.
-  const [changed, setChanged] = useState(false)
+  const [failure, setFailure] = useState<DeleteFailure | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [reads, setReads] = useState(0)
+  const failureRef = useRef<HTMLDivElement>(null)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const changed = failure?.changed ?? false
 
   useEffect(() => {
     if (restoreFailure) return
@@ -87,32 +102,36 @@ function DeleteEntryDialog({ kind, name, restoreFailure, onClose, onDeleted }: D
     return () => { cancelled = true }
   }, [kind, name, restoreFailure, reads])
 
+  // Hand the keyboard to a refusal once React has committed it, as the create dialogs do.
+  useEffect(() => {
+    if (failure) failureRef.current?.focus()
+  }, [failure])
+
   const readAgain = () => {
+    // Look again goes away with the refusal it answers, so the keyboard moves to Cancel first.
+    cancelRef.current?.focus()
     setEntry(null)
     setLoadError(null)
-    setDeleteError(null)
-    setChanged(false)
+    setFailure(null)
     setReads((count) => count + 1)
   }
 
   const remove = async () => {
     setDeleting(true)
-    setDeleteError(null)
+    setFailure(null)
     try {
       if (restoreFailure) await savedEntriesApi.delete(kind, name, restoreFailure.version)
       else if (entry) await ENTRY_APIS[kind].remove(name, entry.identifier.hash)
       onDeleted()
     } catch (error) {
       const apiError = toApiError(error)
-      setDeleteError(apiError.detail)
-      setChanged(apiError.status === 409 && apiError.detail.includes('changed since it was read'))
+      setFailure({ message: apiError.detail, changed: isEntryChangedError(apiError) })
     } finally {
       setDeleting(false)
     }
   }
 
   const ready = restoreFailure !== undefined || entry !== null
-  const origin = restoreFailure ? 'saved' : entry?.origin ?? 'temporary'
   return (
     <Dialog open onOpenChange={(_, data) => { if (!data.open && !deleting) onClose() }}>
       <DialogSurface>
@@ -125,20 +144,22 @@ function DeleteEntryDialog({ kind, name, restoreFailure, onClose, onDeleted }: D
                 <MessageBar intent="error"><MessageBarBody>{loadError}</MessageBarBody></MessageBar>
               </div>
             )}
-            {ready && <Text>{WARNINGS[origin]}</Text>}
-            {restoreFailure && (
-              <Text>Its saved file couldn&apos;t be restored, so it&apos;s deleted as it is.</Text>
-            )}
-            {deleteError && (
-              <div role="alert">
-                <MessageBar intent="error"><MessageBarBody>{deleteError}</MessageBarBody></MessageBar>
-              </div>
+            {restoreFailure
+              ? <Text>{RESTORE_FAILURE_WARNING}</Text>
+              : entry && <Text>{WARNINGS[entry.origin ?? 'temporary']}</Text>}
+            {failure && (
+              <MessageBar intent="error">
+                <MessageBarBody ref={fluentRef(failureRef)} tabIndex={-1} role="alert">{failure.message}</MessageBarBody>
+              </MessageBar>
             )}
           </DialogContent>
           <DialogActions>
-            {changed && !restoreFailure && <Button disabled={deleting} onClick={readAgain}>Look again</Button>}
-            <Button disabled={deleting} onClick={onClose}>Cancel</Button>
-            <Button appearance="primary" disabled={!ready || deleting || changed} onClick={() => void remove()}>
+            {/* Focusable while unavailable, so the keyboard stays in the dialog while a delete runs. */}
+            {changed && !restoreFailure && (
+              <Button disabledFocusable={deleting} onClick={readAgain}>Look again</Button>
+            )}
+            <Button ref={fluentRef(cancelRef)} disabledFocusable={deleting} onClick={onClose}>Cancel</Button>
+            <Button appearance="primary" disabledFocusable={!ready || deleting || changed} onClick={() => void remove()}>
               {deleting ? 'Deleting...' : 'Delete'}
             </Button>
           </DialogActions>
@@ -158,25 +179,29 @@ interface DeleteEntryButtonProps {
   /** Show only the icon, for a row's actions column. */
   iconOnly?: boolean
   className?: string
+  /** The button, for a list that moves the keyboard to another row's button after a delete. */
+  buttonRef?: Ref<HTMLButtonElement> | undefined
 }
 
 /** A button that deletes a registry entry of any origin, after a dialog that says what deleting it does. */
 export default function DeleteEntryButton({
-  kind, name, onDeleted, restoreFailure, iconOnly = false, className,
+  kind, name, onDeleted, restoreFailure, iconOnly = false, className, buttonRef: outerButtonRef,
 }: DeleteEntryButtonProps) {
+  const styles = useDeleteEntryStyles()
   const [open, setOpen] = useState(false)
   // A fresh request per dismissal. It's honoured in the commit that unmounts the dialog, so the keyboard goes
   // straight back to this button rather than through <body>.
   const [focusRequest, setFocusRequest] = useState<object | null>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
+  const mergedButtonRef = useMergedRefs(buttonRef, outerButtonRef)
   useLayoutEffect(() => {
     if (focusRequest) buttonRef.current?.focus()
   }, [focusRequest])
   return (
     <>
       <Button
-        ref={fluentRef(buttonRef)}
-        className={className}
+        ref={fluentRef(mergedButtonRef)}
+        className={mergeClasses(iconOnly && styles.iconOnly, className)}
         appearance="subtle"
         size="small"
         icon={<DeleteRegular />}

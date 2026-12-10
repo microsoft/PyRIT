@@ -5,8 +5,8 @@
 Read and change saved registry entries through the API that creates them.
 
 An edit rebuilds the entry through the API's create path, so it passes every check a new entry does. The registry
-library replaces the saved recipe and the running entry together; the API releases the old entry's resources once
-nothing could be using it. Saved entries are shared, so anyone signed in can change one, as anyone can save one.
+library replaces the saved recipe and the running entry together, and work that resolved the old entry keeps it.
+Saved entries are shared, so anyone signed in can change one, as anyone can save one.
 """
 
 from __future__ import annotations
@@ -20,8 +20,6 @@ from pyrit.backend.models import CreateConverterRequest, CreateScorerRequest, Cr
 from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
 from pyrit.backend.models.techniques import CreateTechniqueRequest
 from pyrit.backend.services import get_converter_service, get_target_service
-from pyrit.backend.services.component_lifecycle import release_component_async
-from pyrit.backend.services.saved_entries import registered_anywhere
 from pyrit.backend.services.saved_entry_restore import saved_copy_source
 from pyrit.backend.services.scorer_service import get_scorer_service
 from pyrit.backend.services.technique_service import get_technique_service
@@ -37,7 +35,6 @@ from pyrit.registry.registry_recipe_restore import RecipeRejectedError
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
     from pyrit.models.catalog import ServerCredential
 
 
@@ -81,13 +78,12 @@ async def update_saved_entry_async(
     recipes_source: str | None,
     is_admin: bool,
     server_credentials: Sequence[ServerCredential],
-    runtime: RuntimeLifecycle | None,
 ) -> SavedEntryUpdateResponse:
     """
     Change a saved entry's settings, rebuilding it through the API that creates one.
 
-    The running entry is removed while it's rebuilt and put back if the edit fails. Registered entries that hold it
-    keep the old object until the next apply or restart. An entry that hadn't been restored is only saved; the next
+    The running entry is removed while it's rebuilt and put back if the edit fails. Work and entries that resolved the
+    old entry keep it until the next apply or restart. An entry that hadn't been restored is only saved; the next
     apply or restart restores it. The name, the class or attack type, the converter a copy copies, and who saved it
     stay the same.
 
@@ -99,15 +95,13 @@ async def update_saved_entry_async(
         is_admin (bool): Whether the caller is an administrator, which some settings take, as for a new entry.
         server_credentials (Sequence[ServerCredential]): The server credentials an administrator lets targets use,
             as for a new target.
-        runtime (RuntimeLifecycle | None): The runtime, to keep the old entry's resources open while work could still
-            be using it.
 
     Returns:
-        SavedEntryUpdateResponse: The saved file after the edit, and what still holds the old entry.
+        SavedEntryUpdateResponse: The saved file after the edit, and whether the entry was running.
 
     Raises:
         SavedEntryNotFoundError: If no saved entry of the kind has the name.
-        RegistryEntryChangedError: If the file changed since it was read.
+        RegistryEntryChangedError: If the file changed since it was read, including while the edit replaced it.
         SavedEntryUnusableError: If the file can't be read or isn't a valid entry.
         SavedEntryRequestError: If the recipe changes the class or attack type, or what a saved entry can't hold.
         NotSaveableError: If the new settings can't be saved, as for a new entry.
@@ -135,18 +129,8 @@ async def update_saved_entry_async(
     )
     if edit is None or edit.saved is None:
         raise SavedEntryNotFoundError(f"No saved {_singular(kind)} is named '{name}'.")
-    previous = edit.previous
-    if (
-        previous is not None
-        and not edit.still_using_old
-        and not registered_anywhere(previous.instance)
-        and (runtime is None or not runtime.has_active_work())
-    ):
-        await release_component_async(previous.instance)
     return SavedEntryUpdateResponse(
-        **_describe(kind=kind, name=name, stored=edit.saved).model_dump(),
-        running=previous is not None,
-        still_using_old=edit.still_using_old,
+        **_describe(kind=kind, name=name, stored=edit.saved).model_dump(), running=edit.previous is not None
     )
 
 

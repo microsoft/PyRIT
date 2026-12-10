@@ -1,6 +1,6 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { mobileTouchTarget, NARROW_VIEWPORT_QUERY } from '@/styles/touchTargets'
+import { NARROW_VIEWPORT_QUERY } from '@/styles/touchTargets'
 
 export const useConverterRegistryPageStyles = makeStyles({
   subtitle: {
@@ -41,27 +41,6 @@ export const useConverterRegistryPageStyles = makeStyles({
   },
   modalityColumn: {
     width: '12%',
-  },
-  actionColumn: {
-    width: '5rem',
-  },
-  actionCell: {
-    verticalAlign: 'top',
-    textAlign: 'right',
-    paddingTop: 0,
-    paddingBottom: 0,
-    paddingLeft: tokens.spacingHorizontalXXS,
-    paddingRight: tokens.spacingHorizontalXXS,
-  },
-  removeButton: {
-    ...mobileTouchTarget,
-    color: tokens.colorPaletteRedForeground1,
-    ':hover': {
-      color: tokens.colorPaletteRedForeground1,
-    },
-    ':active': {
-      color: tokens.colorPaletteRedForeground1,
-    },
   },
   type: {
     display: 'flex',

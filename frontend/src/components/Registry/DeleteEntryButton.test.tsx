@@ -25,10 +25,10 @@ function entry(origin: RegistryEntryOrigin, hash = 'h1'): never {
   return { origin, identifier: { hash } } as never
 }
 
-function apiError(status: number, detail: string): AxiosError {
+function apiError(status: number, detail: string, type?: string): AxiosError {
   const headers = new AxiosHeaders()
   return new AxiosError('Request failed', 'ERR_BAD_REQUEST', { headers }, null, {
-    status, statusText: '', headers: {}, config: { headers }, data: { detail },
+    status, statusText: '', headers: {}, config: { headers }, data: type ? { detail, type } : { detail },
   })
 }
 
@@ -78,7 +78,7 @@ describe('DeleteEntryButton', () => {
     expect(mockedScorers.deleteScorer).toHaveBeenCalledWith('cat_replace', 'h1')
   })
 
-  it('should show why a delete was refused and keep the dialog open', async () => {
+  it('should show why a delete was refused, with the keyboard on the reason, and keep the dialog open', async () => {
     mockedConverters.getConverter.mockResolvedValue(entry('configuration'))
     const detail = "Converter 'cat_replace' is used by saved technique 'formal_send'. Delete or change it first."
     mockedConverters.deleteConverter.mockRejectedValue(apiError(409, detail))
@@ -87,10 +87,25 @@ describe('DeleteEntryButton', () => {
 
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent(detail)
+    const reason = await within(dialog).findByRole('alert')
+    expect(reason).toHaveTextContent(detail)
+    // Delete was disabled while the request ran, which drops the keyboard to the page behind the dialog.
+    await waitFor(() => expect(reason).toHaveFocus())
     expect(onDeleted).not.toHaveBeenCalled()
     expect(within(dialog).queryByRole('button', { name: 'Look again' })).not.toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled()
+  })
+
+  it("should not offer to look again for a refusal that isn't typed as a changed entry", async () => {
+    mockedConverters.getConverter.mockResolvedValue(entry('saved'))
+    mockedConverters.deleteConverter.mockRejectedValue(apiError(409, 'It changed since it was read, says the text.'))
+    const { user, dialog } = await openDialog()
+    await within(dialog).findByText(/deleted for everyone/)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    await within(dialog).findByRole('alert')
+    expect(within(dialog).queryByRole('button', { name: 'Look again' })).not.toBeInTheDocument()
   })
 
   it('should look at an entry again after it changed, and delete what it then shows', async () => {
@@ -98,7 +113,7 @@ describe('DeleteEntryButton', () => {
       .mockResolvedValueOnce(entry('saved'))
       .mockResolvedValueOnce(entry('temporary', 'h2'))
     mockedConverters.deleteConverter
-      .mockRejectedValueOnce(apiError(409, "Converter 'cat_replace' changed since it was read. Look at it again before deleting it."))
+      .mockRejectedValueOnce(apiError(409, 'Someone else changed it.', '/errors/entry-changed'))
       .mockResolvedValueOnce()
     const { user, dialog, onDeleted } = await openDialog()
     await within(dialog).findByText(/deleted for everyone/)
@@ -106,8 +121,10 @@ describe('DeleteEntryButton', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
     const lookAgain = await within(dialog).findByRole('button', { name: 'Look again' })
     // What it showed is stale, so it can't be deleted until it's looked at again.
-    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'Delete' })).toHaveAttribute('aria-disabled', 'true')
     await user.click(lookAgain)
+    // Look again goes away with the refusal, so the keyboard stays in the dialog on Cancel.
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus()
     expect(await within(dialog).findByText(/It's temporary/)).toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
@@ -120,7 +137,7 @@ describe('DeleteEntryButton', () => {
     const { dialog } = await openDialog()
 
     expect(await within(dialog).findByRole('alert')).toHaveTextContent("Converter 'cat_replace' not found")
-    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'Delete' })).toHaveAttribute('aria-disabled', 'true')
   })
 
   it("should delete a saved file that couldn't be restored at the version the runtime listed", async () => {
@@ -130,7 +147,10 @@ describe('DeleteEntryButton', () => {
     }
     const { user, dialog, onDeleted } = await openDialog({ restoreFailure: failure })
 
-    expect(within(dialog).getByText("Its saved file couldn't be restored, so it's deleted as it is.")).toBeInTheDocument()
+    // Nobody could use it, so the dialog says only what deleting it does.
+    expect(within(dialog).getByText("Its saved file couldn't be loaded. Deleting removes the file, so you can't fix it later."))
+      .toBeInTheDocument()
+    expect(within(dialog).queryByText(/deleted for everyone/)).not.toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
     expect(mockedSavedEntries.delete).toHaveBeenCalledWith('converters', 'cat_replace', 'v1')

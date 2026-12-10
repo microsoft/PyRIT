@@ -18,6 +18,7 @@ import { originHeading } from '@/utils/registryOrigin'
 
 import CreateTechniqueDialog from './CreateTechniqueDialog'
 import DeleteEntryButton from './DeleteEntryButton'
+import { useRegistryActionStyles } from './DeleteEntryButton.styles'
 import RegistryIdentityRow from './RegistryIdentityRow'
 import { useTechniqueRegistryStyles } from './TechniqueRegistry.styles'
 import { fluentRef } from '@/utils/fluentRef'
@@ -29,6 +30,7 @@ interface TechniqueRegistryPageProps {
 
 function TechniqueRegistryPage({ ready, runtimeKey }: TechniqueRegistryPageProps) {
   const styles = useTechniqueRegistryStyles()
+  const actionStyles = useRegistryActionStyles()
   const restoreFocusTarget = useRestoreFocusTarget()
   const [items, setItems] = useState<TechniqueInstance[]>([])
   const [loading, setLoading] = useState(true)
@@ -154,20 +156,21 @@ function TechniqueRegistryPage({ ready, runtimeKey }: TechniqueRegistryPageProps
               <TableHeaderCell aria-label="Description"><ContextualHelpLabel term="Description">A short summary of the technique's purpose or setup.</ContextualHelpLabel></TableHeaderCell>
               <TableHeaderCell aria-label="Attack type"><ContextualHelpLabel term="Attack type">The algorithm that manages the attack conversation.</ContextualHelpLabel></TableHeaderCell>
               <TableHeaderCell aria-label="Tags"><ContextualHelpLabel term="Tags">Labels used to find and group techniques. Tags do not change the attack algorithm.</ContextualHelpLabel></TableHeaderCell>
+              <TableHeaderCell className={actionStyles.actionColumn} aria-label="Actions" />
             </TableRow></TableHeader>
             <TableBody>{visible.map((item) => (
-              <RegistryIdentityRow key={item.name} name={item.name} identity={item.identifier} columns={4}
+              <RegistryIdentityRow key={item.name} name={item.name} identity={item.identifier} columns={5}
                 expanded={expanded.has(item.name)} onToggle={() => toggleDetails(item.name)}
-                identityHeading={originHeading(item.origin, 'technique')}
-                nameContent={
-                  <DeleteEntryButton kind="techniques" name={item.name} onDeleted={() => {
-                    setFocusRestore((current) => current + 1)
-                    void load()
-                  }} />
-                }>
+                identityHeading={originHeading(item.origin, 'technique')}>
                 <TableCell>{item.description ?? 'No description'}</TableCell>
                 <TableCell className={styles.nameCell}>{item.attack_type}</TableCell>
                 <TableCell><div className={styles.tags}>{item.tags.map((tag) => <Badge key={tag}>{tag}</Badge>)}</div></TableCell>
+                <TableCell className={actionStyles.actionCell}>
+                  <DeleteEntryButton kind="techniques" name={item.name} iconOnly onDeleted={() => {
+                    setFocusRestore((current) => current + 1)
+                    void load()
+                  }} />
+                </TableCell>
               </RegistryIdentityRow>
             ))}</TableBody>
           </Table>

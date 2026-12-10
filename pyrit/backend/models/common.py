@@ -167,6 +167,10 @@ class ProblemDetail(BaseModel):
     errors: list[FieldError] | None = Field(None, description="Field-level errors for validation")
 
 
+# Problem type for a write refused because the entry changed since it was read, so it should be read again first.
+ENTRY_CHANGED_PROBLEM_TYPE = "/errors/entry-changed"
+
+
 class NotSaveableProblemDetail(ProblemDetail):
     """A problem response that can also say why an entry can't be saved as asked."""
 
