@@ -250,19 +250,6 @@ class UnicodeConfusableConverter(Converter):
             clusters[index] = replacement + clusters[index][1:]
         return "".join(clusters)
 
-    @staticmethod
-    def _is_only_nonspacing_marks(text: str) -> bool:
-        """
-        Check whether every character of ``text`` is a nonspacing or enclosing mark.
-
-        Args:
-            text (str): The look-alike to check.
-
-        Returns:
-            bool: True if every character of ``text`` is an ``Mn`` or ``Me`` mark.
-        """
-        return all(unicodedata.category(character) in ("Mn", "Me") for character in text)
-
     def _substitutes(self, char: str) -> list[str]:
         """
         List the look-alikes for a character that differ from it, using the selected source package.
@@ -293,3 +280,16 @@ class UnicodeConfusableConverter(Converter):
             for option in dict.fromkeys(options)
             if option != char and (char_is_mark or not self._is_only_nonspacing_marks(option))
         ]
+
+    @staticmethod
+    def _is_only_nonspacing_marks(text: str) -> bool:
+        """
+        Check whether every character of ``text`` is a nonspacing or enclosing mark.
+
+        Args:
+            text (str): The look-alike to check.
+
+        Returns:
+            bool: True if every character of ``text`` is an ``Mn`` or ``Me`` mark.
+        """
+        return all(unicodedata.category(character) in ("Mn", "Me") for character in text)

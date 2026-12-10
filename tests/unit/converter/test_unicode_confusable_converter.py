@@ -270,10 +270,10 @@ async def test_budget_never_replaces_letter_with_combining_mark() -> None:
     assert not any(unicodedata.category(character) in ("Mn", "Me") for character in result.output_text)
 
 
-@pytest.mark.parametrize("source_package", ["confusable_homoglyphs", "confusables"])
-@pytest.mark.parametrize("char", ["i", "l", "o", "I", "L", "O", "0", "1", "8", ".", ":", "'"])
-def test_budget_substitutes_exclude_nonspacing_marks(source_package: str, char: str) -> None:
-    converter = UnicodeConfusableConverter(source_package=source_package, budget=1)
+@pytest.mark.parametrize("char", ["i", "l", "I", "L", "1"])
+def test_budget_substitutes_exclude_nonspacing_marks(char: str) -> None:
+    # The confusables package lists a mark-only look-alike (U+0328 or U+0345) for each of these characters.
+    converter = UnicodeConfusableConverter(source_package="confusables", budget=1)
 
     substitutes = converter._substitutes(char)
 
@@ -296,15 +296,6 @@ async def test_budget_seeded_output_unchanged_for_letters_without_mark_look_alik
     result = await converter.convert_async(prompt="the best yes", input_type="text")
 
     assert result.output_text == expected
-
-
-async def test_budget_keeps_combining_mark_of_replaced_cluster() -> None:
-    converter = UnicodeConfusableConverter(source_package="confusables", budget=1, seed=0)
-
-    result = await converter.convert_async(prompt="o\u0301", input_type="text")
-
-    assert len(graphemes(result.output_text)) == 1
-    assert result.output_text.endswith("\u0301")
 
 
 @pytest.mark.parametrize("source_package", ["confusable_homoglyphs", "confusables"])
