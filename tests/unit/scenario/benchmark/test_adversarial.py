@@ -302,6 +302,49 @@ async def test_compound_estimate_uses_initialization_cap_async(
     assert sum(len(group.seed_group_ids) for group in plan.atomic_groups) == expected_count
 
 
+def _make_trials_bench(*, trials: int, use_cached: bool) -> AdversarialBenchmark:
+    scorer = MagicMock(spec=TrueFalseScorer)
+    scorer.get_identifier.return_value = ComponentIdentifier(class_name="MockScorer", class_module="test")
+    bench = AdversarialBenchmark(objective_scorer=scorer)
+    bench.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "adversarial_targets": ["trials_adversarial"],
+            "scenario_techniques": [bench._technique_class("red_teaming")],
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=f"objective {index}")]) for index in range(2)]
+            ),
+            "trials_per_objective": trials,
+            "use_cached": use_cached,
+        }
+    )
+    return bench
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_trials_repeat_each_benchmark_attack_without_cache_reuse_async() -> None:
+    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="trials_adversarial")
+    single = _make_trials_bench(trials=1, use_cached=False)
+    await single.initialize_async()
+    bench = _make_trials_bench(trials=2, use_cached=False)
+    await bench.initialize_async()
+
+    assert [(attack.atomic_attack_name, attack.trial_index) for attack in bench._atomic_attacks] == [
+        (f"{attack.atomic_attack_name}_trial_{n}", n) for attack in single._atomic_attacks for n in (1, 2)
+    ]
+    estimate = await bench.get_run_size_estimate_async()
+    assert estimate.effective_parameters["trials_per_objective"] == 2
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_cache_reuse_cannot_be_combined_with_trials_async() -> None:
+    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="trials_adversarial")
+    bench = _make_trials_bench(trials=2, use_cached=True)
+
+    with pytest.raises(ValueError, match="use_cached reuses one result per objective"):
+        await bench.initialize_async()
+
+
 # ---------------------------------------------------------------------------
 # Class metadata
 # ---------------------------------------------------------------------------

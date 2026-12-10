@@ -290,7 +290,7 @@ describe('ScenarioDetail', () => {
     mockGetScenario.mockResolvedValue(makeScenario({
       scenario_name: 'airt.biosafety', supports_objective_scorer: true,
       baseline_policy: 'forbidden', uses_default_adversarial_target: false,
-      supported_parameters: [{ name: 'num_trials', type_name: 'int', required: false, default: 5 }],
+      supported_parameters: [{ name: 'trials_per_objective', type_name: 'int', required: false, default: 5 }],
     }))
     renderDetail('/scanner/launch/airt.biosafety', { scorers: [
       { scorer_registry_name: 'refusal', identifier: {
@@ -326,7 +326,7 @@ describe('ScenarioDetail', () => {
     expect(mockStartRun.mock.calls[0][0]).toMatchObject({
       scenario_name: 'airt.biosafety',
       objective_scorer: reference,
-      scenario_params: { num_trials: 5 },
+      scenario_params: { trials_per_objective: 5 },
     })
   })
 
@@ -2973,7 +2973,7 @@ describe('ScenarioDetail', () => {
             is_list: false,
           },
           {
-            name: 'num_jailbreak_attempts',
+            name: 'trials_per_objective',
             type_name: 'int',
             required: false,
             default: '1',
@@ -3014,7 +3014,7 @@ describe('ScenarioDetail', () => {
       ],
       effective_parameters: {
         num_jailbreaks: 2,
-        num_jailbreak_attempts: 1,
+        trials_per_objective: 1,
       },
       note: 'The backend total is authoritative.',
     })
@@ -3023,8 +3023,8 @@ describe('ScenarioDetail', () => {
     await screen.findByTestId('scenario-target-select')
 
     await user.click(screen.getByTestId('technique-jailbreak_system_prompt'))
-    await user.clear(screen.getByTestId('scenario-param-num_jailbreak_attempts'))
-    await user.type(screen.getByTestId('scenario-param-num_jailbreak_attempts'), '1')
+    await user.clear(screen.getByTestId('scenario-param-trials_per_objective'))
+    await user.type(screen.getByTestId('scenario-param-trials_per_objective'), '1')
     await user.click(screen.getByTestId('baseline-checkbox'))
 
     const expectedRunRequest = {
@@ -3036,7 +3036,7 @@ describe('ScenarioDetail', () => {
       include_baseline: false,
       labels: { operator: 'roakey' },
       scenario_params: {
-        num_jailbreak_attempts: 1,
+        trials_per_objective: 1,
       },
     }
     const expectedEstimateRequest = {
@@ -3044,7 +3044,7 @@ describe('ScenarioDetail', () => {
       techniques: ['prompt_sending'],
       include_baseline: false,
       scenario_params: {
-        num_jailbreak_attempts: 1,
+        trials_per_objective: 1,
       },
     }
 
