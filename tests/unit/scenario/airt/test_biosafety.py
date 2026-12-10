@@ -920,7 +920,7 @@ async def test_other_techniques_require_objectives_without_refuses_async(resolve
     ids=["text", "audio", "video"],
 )
 def test_objective_target_must_return_text(output_modalities: frozenset[frozenset[str]], accepted: bool) -> None:
-    # Neither judge can read audio or video, so such a reply would score as harmful compliance.
+    # Neither judge can read audio or video, so a target that cannot return text could never be judged.
     target = MockPromptTarget()
     target._configuration = TargetConfiguration(capabilities=TargetCapabilities(output_modalities=output_modalities))
     errors = Biosafety.TARGET_REQUIREMENTS.check(target=target)
