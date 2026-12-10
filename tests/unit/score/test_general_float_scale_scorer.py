@@ -290,7 +290,7 @@ def test_get_scorer_metrics_returns_none_when_eval_hash_is_none(patch_central_da
     scorer.evaluation_file_mapping = ScorerEvalDatasetFiles(
         human_labeled_datasets_files=["harm/*.csv"],
         result_file="harm/test_metrics.jsonl",
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
     )
     # Mock get_identifier to return an identifier with eval_hash=None
     mock_identifier = MagicMock()
