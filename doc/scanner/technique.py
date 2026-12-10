@@ -180,9 +180,12 @@ await output_scenario_async(demo_result)  # type: ignore
 # Failure and undetermined outcomes start the next attempt.
 # An attempt that errors is recorded and linked, and the next attempt starts; it is never counted as a failure.
 # If no attempt succeeds and any attempt errored, the unit is incomplete, not a failure.
-# It is also incomplete at once when an attempt cannot be prepared or its result cannot be stored.
-# Error retries and saved-run resume run an incomplete unit again, sending only the attempts that errored
-# or never ran and reusing the stored results of the others.
+# It is also incomplete at once when an attempt fails before its error result is stored, for example when
+# its inputs cannot be built or its result cannot be stored.
+# An attempt that reports a preparation failure, such as a refusing adversarial chat, is not an error.
+# It counts as undetermined, so it neither leaves the unit incomplete nor uses `max_retries`.
+# Error retries and saved-run resume run an incomplete unit again, sending only the attempts that errored,
+# reported a preparation failure, or never ran, and reusing the stored results of the others.
 #
 # With objective retries, one compound unit holds the child attempt results. The run preview
 # counts one unit, not each child or turn. The baseline is off by default. Set

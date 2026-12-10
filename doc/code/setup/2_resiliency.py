@@ -121,10 +121,10 @@
 #
 # 1. **First pass**: Runs the atomic attacks. An objective that raises an unexpected exception ends incomplete and uses one retry; the pass keeps starting the remaining atomic attacks while the budget lasts.
 # 2. **Next pass**: If the pass finished with incomplete objectives, PyRIT queries memory for finished work and runs a new pass with only the incomplete objectives.
-# 3. **Inside a compound attack**: Only the children that didn't finish run again; the stored results of the others are reused.
+# 3. **Inside a compound attack**: Only the children that didn't finish run again; the stored results of the others are reused. A compound attack nested in another, or one with a compound child, reruns every child.
 # 4. **Repeat or give up**: Passes continue until every objective completes, or until the unplanned failures exceed `max_retries`. Then no new work starts and the run fails.
 #
-# So retries happen at three levels: an atomic attack is never rerun whole, only its incomplete objectives; finished objectives are skipped; and inside an unfinished compound attack, only its unfinished children run (a compound attack nested in another, or one with a compound child, reruns every child). An exception that an atomic attack raises itself also stops the pass and uses one retry, and cancellation stops the run right away.
+# An exception that an atomic attack raises itself also stops the pass and uses one retry, and cancellation stops the run right away.
 #
 # ### Example: Basic Scenario with Retries
 
@@ -256,7 +256,7 @@ print(f"Total results: {len(result.attack_results)}")
 # %% [markdown]
 # ## Understanding the Retry Hierarchy
 #
-# The five retry mechanisms work at different levels, with three core mechanisms handling most scenarios:
+# The three retry levels nest inside each other:
 #
 # ### Core Retry Mechanisms
 #
@@ -308,15 +308,15 @@ print(f"Total results: {len(result.attack_results)}")
 #
 # ```python
 # # Development: fail fast
-# dev_scenario = RedTeamAgent(
-#     objective_target=target,
-#     max_retries=0,  # No retries - see failures immediately
+# dev_scenario = RedTeamAgent()
+# dev_scenario.set_params_from_args(
+#     args={"objective_target": target, "max_retries": 0}  # No retries - see failures immediately
 # )
 #
 # # Production: resilient execution
-# prod_scenario = RedTeamAgent(
-#     objective_target=target,
-#     max_retries=3,  # Absorb up to three unplanned failures
+# prod_scenario = RedTeamAgent()
+# prod_scenario.set_params_from_args(
+#     args={"objective_target": target, "max_retries": 3}  # Absorb up to three unplanned failures
 # )
 # ```
 #

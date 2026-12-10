@@ -15,8 +15,8 @@
 # A compound attack orchestrates *other* attacks toward a **single objective**. It doesn't send
 # requests to the objective target itself — instead it runs a list of inner attacks (each a single- or
 # multi-turn executor) in order, and decides when to stop based on their outcomes. This keeps PyRIT's
-# one-objective → one-result invariant: the compound returns a single `AttackResult`, with each inner
-# attack's result preserved as a child.
+# one-objective → one-result invariant: the compound returns a single `AttackResult` that links each inner
+# attack's stored result.
 #
 # The targets work exactly as before. The **objective target** is still the system under test, and
 # each inner attack carries its own target configuration — e.g. the Crescendo below is constructed with
@@ -47,6 +47,9 @@
 # incomplete, never as FAILURE. Under a scenario, a retry or resume of that objective reruns only the children
 # that didn't finish and reuses the stored results of the others. A sequence nested in another, or one with a
 # compound child, reruns every child. The other policies raise at the first error.
+# A child that returns a preparation failure (`AttackPreparationFailure`, for example a refusing adversarial
+# chat) is not an error: it counts as UNDETERMINED, as at the top of a scenario. It never measured the objective,
+# so a retry or resume of that objective runs it again.
 # The compound never retries a child itself. Cancellation is never swallowed, and a child whose result could not
 # be stored still stops the sequence.
 #
@@ -122,8 +125,9 @@ result = await sequential.execute_async(objective=objective)  # type: ignore
 await output_attack_async(result)
 
 # %% [markdown]
-# The returned `SequentialAttackResult` exposes each inner attempt as a child result, so you can see
-# which attack landed (or that none did) while still treating the sequence as one objective.
+# The returned `SequentialAttackResult` lists every inner attempt that didn't error in `child_attack_results`,
+# so you can see which attack landed (or that none did) while still treating the sequence as one objective. An
+# errored attempt's stored result is linked only through `child_attack_result_ids`.
 
 # %%
 for index, child in enumerate(result.child_attack_results):

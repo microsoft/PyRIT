@@ -120,7 +120,10 @@ class _ScenarioLaunchOptions(BaseModel):
     )
     max_retries: _RequestMaxRetries | None = Field(
         None,
-        description="Maximum retry attempts on failure; omit to use the run default",
+        description=(
+            "Budget of unplanned failures: objectives that may end incomplete from unexpected exceptions "
+            "before the run fails; omit to use the run default"
+        ),
     )
     operation_id: UUID | None = Field(None, description="Saved Operation reference, or unassigned")
     labels: _RequestLabels | None = Field(None, description="Labels to attach to memory entries")
@@ -555,7 +558,9 @@ class RunScenarioRequest(_DatasetRequestModel, _ScenarioLaunchOptions):
         None, description="Technique names to use (uses scenario default if omitted)"
     )
     max_concurrency: _RequestMaxConcurrency | None = Field(10, description="Maximum concurrent operations")
-    max_retries: _RequestMaxRetries | None = Field(0, description="Maximum retry attempts on failure")
+    max_retries: _RequestMaxRetries | None = Field(
+        0, description="Budget of unplanned failures: objectives that may end incomplete before the run fails"
+    )
     include_baseline: bool | None = Field(
         None, description="Override the scenario baseline default; forbidden scenarios reject true"
     )

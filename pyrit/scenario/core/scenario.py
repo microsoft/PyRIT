@@ -558,7 +558,11 @@ class Scenario(ABC):
             ),
             Parameter(
                 name="max_retries",
-                description="Maximum number of automatic retries if the scenario raises an exception.",
+                description=(
+                    "Budget of unplanned failures: how many objectives may end incomplete from unexpected "
+                    "exceptions before the scenario stops starting new work and fails. Retries rerun only "
+                    "unfinished work."
+                ),
                 param_type=int,
                 default=0,
             ),

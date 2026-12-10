@@ -218,7 +218,8 @@ class SequentialChildAttack:
         memory_labels (Mapping[str, str]): Per-entry labels merged on top
             of the compound's ``context.memory_labels`` for this call.
         atomic_attack_identifier (AtomicAttackIdentifier | None): Caller-prepared source
-            identity, passed unchanged to the existing result-recording path.
+            identity, recorded unchanged on the child's results when it has no
+            ``technique_identifier``.
         result_metadata (Mapping[str, Any]): Caller-prepared result metadata.
         technique_identifier (ComponentIdentifier | None): Optional packaged technique
             identity used for the compound configuration and persisted child results.
@@ -247,7 +248,7 @@ class SequentialAttackResult(AttackResult):
     the inner results via:
 
     * ``child_attack_results`` — the in-memory ``AttackResult`` list of the
-      attempts that measured the objective, populated at execute time. Empty
+      attempts that didn't error, populated at execute time. Empty
       on freshly loaded-from-DB envelopes; use ``child_attack_result_ids`` and
       re-fetch from memory in that case.
     * ``child_attack_result_ids`` — every linked attempt, including errored
@@ -256,7 +257,7 @@ class SequentialAttackResult(AttackResult):
 
     Attributes:
         child_attack_results (list[AttackResult]): The inner per-child-attack
-            results that measured the objective, in dispatch order, including
+            results of the attempts that didn't error, in dispatch order, including
             results reused from an earlier run. Populated at execute time;
             empty after a DB round-trip.
         completion_policy (SequenceCompletionPolicy): The policy that
@@ -432,6 +433,12 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         """
         Run the attempts in order under the completion policy.
 
+        An attempt that returns a preparation failure (a result carrying ``AttackPreparationFailure``)
+        follows the same rule as at the top of a scenario: it is reported, not retried on its own.
+        It counts toward the outcome as UNDETERMINED, so it neither leaves the objective incomplete
+        nor uses the scenario's failure budget. It never measured the objective, so when the
+        objective runs again for another reason (a retry or resume), the attempt runs again.
+
         Returns:
             SequentialAttackResult: The envelope, when the policy is met.
 
@@ -504,12 +511,8 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
                     )
                     continue
                 child_ids.append(result.attack_result_id)
-                identity = await self._record_technique_identity_async(
-                    child_attack=child_attack, attack_result_id=result.attack_result_id
-                )
-                if identity is not None:
-                    result.atomic_attack_identifier = identity
 
+            # A preparation failure is reported, not an error: it counts below as UNDETERMINED.
             if result.outcome is AttackOutcome.ERROR:
                 reason = f": {_first_line(result.outcome_reason)}" if result.outcome_reason else ""
                 errored.append((attempt_index, result.attack_result_id, f"returned ERROR{reason}"))
@@ -536,7 +539,7 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         # last_response, or last_score — those live on the inner
         # per-child-attack rows surfaced via ``child_attack_results``.
         # ``executed_turns`` is the sum of the turns spent across every
-        # child attack that measured the objective.
+        # child attack that didn't error.
         return SequentialAttackResult(
             conversation_id="",
             objective=context.objective,
@@ -563,9 +566,10 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
 
         A scenario retry or resume runs the sequence again for an incomplete objective. Each
         attempt whose stored result measured the objective is reused instead of sent again,
-        so only unfinished attempts run. An attempt matches by position and by the identity its
-        result records (the packaged technique, the caller's identifier, or the child strategy),
-        so a different attack at the same position runs again.
+        so only unfinished attempts run: errored attempts, and preparation failures, which
+        count toward a pass's outcome but never measured the objective. An attempt matches by
+        position and by the identity its result records (the packaged technique, the caller's
+        identifier, or the child strategy), so a different attack at the same position runs again.
 
         The one read is keyed by the scenario linkage in ``context._attribution``: ``parent_id``
         is read as the scenario result ID its rows are persisted against, and the parent
@@ -601,6 +605,7 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
                 or data.get("parent_eval_hash") != attribution.parent_eval_hash
                 or data.get("seed_group_id") != attribution.seed_group_id
                 or row.atomic_attack_identifier is None
+                # Errors and preparation failures never measured the objective, so they run again.
                 or not is_measured_result(result=row)
             ):
                 continue
@@ -619,7 +624,10 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
 
     def _child_result_identity(self, child_attack: SequentialChildAttack) -> ComponentIdentifier:
         """
-        Return the identity a completed result of this child records.
+        Return the identity every result of this child records, completed or error.
+
+        ``_run_child_attack_async`` passes it into the child's one result write, so a stored
+        result matches the reuse lookup after a database round-trip.
 
         Returns:
             ComponentIdentifier: The packaged technique identity, else the caller's identifier,
@@ -650,24 +658,6 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
                 else child_attack.seed_group
             ),
         )
-
-    async def _record_technique_identity_async(
-        self, *, child_attack: SequentialChildAttack, attack_result_id: str
-    ) -> ComponentIdentifier | None:
-        """
-        Record a child's packaged technique identity on its stored result, without reading the row.
-
-        Returns:
-            ComponentIdentifier | None: The recorded identity, or None when the child has no packaged technique.
-        """
-        identity = self._technique_identity(child_attack=child_attack)
-        if identity is None:
-            return None
-        await self._memory.update_attack_result_by_id_async(
-            attack_result_id=attack_result_id,
-            update_fields={"atomic_attack_identifier": identity.model_dump()},
-        )
-        return identity
 
     async def _run_child_attack_async(
         self,
@@ -716,8 +706,6 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         executor_kwargs: dict[str, Any] = {}
         if expectation is not None:
             executor_kwargs["expectation"] = expectation
-        if child_attack.atomic_attack_identifier is not None:
-            executor_kwargs["atomic_attack_identifiers"] = [child_attack.atomic_attack_identifier]
         if child_attack.result_metadata:
             executor_kwargs["result_metadata"] = [child_attack.result_metadata]
         executor_result = await self._executor.execute_attack_from_seed_groups_async(
@@ -729,15 +717,17 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             operation_id=operation_id,
             return_partial_on_failure=True,
             attribution=attribution,
+            # The one result write, completed or error, records the identity the reuse lookup matches.
+            atomic_attack_identifiers=[
+                AtomicAttackIdentifier.from_component_identifier(self._child_result_identity(child_attack))
+            ],
             **executor_kwargs,
         )
         if executor_result.completed_results:
             return executor_result.completed_results[0]
         if executor_result.incomplete_objectives:
             if executor_result.incomplete_result_ids and executor_result.incomplete_result_ids[0] is not None:
-                result_id = executor_result.incomplete_result_ids[0]
-                child_result_ids.append(result_id)
-                await self._record_technique_identity_async(child_attack=child_attack, attack_result_id=result_id)
+                child_result_ids.append(executor_result.incomplete_result_ids[0])
             raise executor_result.incomplete_objectives[0][1]
         raise RuntimeError(  # pragma: no cover - defensive
             "AttackExecutor returned neither completed nor incomplete results."
@@ -759,7 +749,7 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         return False
 
     def _compute_outcome(self, *, results: list[AttackResult]) -> AttackOutcome:
-        # ``results`` holds only attempts that measured the objective; errored attempts never count.
+        # ``results`` holds only attempts that didn't error; errored attempts never count.
         if self._completion_policy is SequenceCompletionPolicy.LAST_RESULT:
             return results[-1].outcome
         if self._completion_policy is SequenceCompletionPolicy.STRICT_ALL:

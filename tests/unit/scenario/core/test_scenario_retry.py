@@ -610,6 +610,56 @@ class TestScenarioFailureBudget:
         assert stored.scenario_run_state == ScenarioRunState.FAILED
         assert stored.number_tries == 1
 
+    async def test_each_run_async_call_starts_with_a_fresh_budget(self, mock_objective_target):
+        call_order: list[str] = []
+        attack = create_mock_atomic_attack("attack_1", ["objective1"])
+        # The first call's two passes and the second call's first pass leave the objective incomplete.
+        attack.run_async = _incomplete_then_complete_run_async(
+            attack, objective="objective1", incomplete_calls=3, call_order=call_order
+        )
+        scenario = ConcreteScenario(name="Fresh Budget", version=1, atomic_attacks_to_return=[attack])
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_retries": 1})
+        await scenario.initialize_async()
+
+        with pytest.raises(ScenarioPartialFailureException):
+            await scenario.run_async()
+        assert call_order == ["attack_1"] * 2
+
+        # The second call gets the full budget again, so its one failure still leaves a retry.
+        result = await scenario.run_async()
+
+        assert call_order == ["attack_1"] * 4
+        assert result.scenario_run_state == ScenarioRunState.COMPLETED
+
+    async def test_a_raising_atomic_attack_uses_a_retry_after_counted_incomplete_objectives(
+        self, mock_objective_target
+    ):
+        call_order: list[str] = []
+        first = create_mock_atomic_attack("attack_1", ["objective1"])
+        first.run_async = _incomplete_then_complete_run_async(
+            first, objective="objective1", incomplete_calls=1, call_order=call_order
+        )
+        second = create_mock_atomic_attack("attack_2", ["objective2"])
+        second.run_async = AsyncMock(side_effect=RuntimeError("attack crashed"))
+        scenario = ConcreteScenario(name="Mixed Failures", version=1, atomic_attacks_to_return=[first, second])
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 1}
+        )
+        await scenario.initialize_async()
+
+        with pytest.raises(ExceptionGroup) as raised:
+            await scenario.run_async()
+
+        # One incomplete objective plus one raising atomic attack are two failures, over max_retries=1.
+        assert raised.group_contains(ScenarioPartialFailureException)
+        assert raised.group_contains(RuntimeError, match="attack crashed")
+        assert call_order == ["attack_1"]
+        second.run_async.assert_awaited_once()
+        [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
+            scenario_result_ids=[scenario._scenario_result_id]
+        )
+        assert stored.scenario_run_state == ScenarioRunState.FAILED
+
 
 class _ChildAttempt(AttackStrategy[AttackContext[AttackParameters], AttackResult]):
     """Real child attack that raises once for chosen seed groups and otherwise fails its objective."""
