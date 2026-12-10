@@ -15,6 +15,7 @@ if TYPE_CHECKING:
         AssertGeneratorContext,
         AssertGeneratorResult,
     )
+    from pyrit.executor.promptgen.autodan import AutoDANContext, AutoDANGenerator, AutoDANResult
     from pyrit.executor.promptgen.core import (
         PromptGeneratorStrategy,
         PromptGeneratorStrategyContext,
@@ -37,6 +38,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AnecdoctorContext": "pyrit.executor.promptgen.anecdoctor",
     "AnecdoctorGenerator": "pyrit.executor.promptgen.anecdoctor",
     "AnecdoctorResult": "pyrit.executor.promptgen.anecdoctor",
+    "AutoDANContext": "pyrit.executor.promptgen.autodan",
+    "AutoDANGenerator": "pyrit.executor.promptgen.autodan",
+    "AutoDANResult": "pyrit.executor.promptgen.autodan",
     "LogprobAdaptiveContext": "pyrit.executor.promptgen.logprob_adaptive",
     "LogprobAdaptiveGenerator": "pyrit.executor.promptgen.logprob_adaptive",
     "LogprobAdaptiveResult": "pyrit.executor.promptgen.logprob_adaptive",
