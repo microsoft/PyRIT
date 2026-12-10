@@ -630,9 +630,9 @@ async def test_resume_rejects_operational_dependency_changes_async(dependency: s
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(("trials", "recorded"), [(None, 5), (1, 1)])
-async def test_identity_records_every_trial_count_async(trials: int | None, recorded: int) -> None:
-    # Biosafety defaults to five trials, so even a single trial is recorded for a resume to restore.
+@pytest.mark.parametrize(("trials", "recorded"), [(None, 5), (1, None)])
+async def test_identity_leaves_out_only_a_single_trial_async(trials: int | None, recorded: int | None) -> None:
+    # Like every scenario, a single trial is left out of the identity; Biosafety's default of five is recorded.
     params: dict[str, object] = {"objective_target": MockPromptTarget(), "scoring_target": MockPromptTarget(id="judge")}
     if trials is not None:
         params["trials_per_objective"] = trials
@@ -646,7 +646,33 @@ async def test_identity_records_every_trial_count_async(trials: int | None, reco
     [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
         scenario_result_ids=[str(scenario._scenario_result_id)]
     )
-    assert stored.scenario_identifier.params["trials_per_objective"] == recorded
+    assert stored.scenario_identifier.params.get("trials_per_objective") == recorded
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("resumed_trials", [None, 2])
+async def test_resume_with_another_trial_count_is_refused_async(resumed_trials: int | None) -> None:
+    # A single-trial run records no count, so an SDK resume that omits it would get the default of
+    # five; the identity check refuses that instead of planning other trials.
+    params: dict[str, object] = {
+        "objective_target": MockPromptTarget(),
+        "scoring_target": MockPromptTarget(id="judge"),
+        "trials_per_objective": 1,
+    }
+    scenario = Biosafety()
+    scenario.set_params_from_args(args=params)
+    with (
+        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=_mixed_groups())),
+    ):
+        await scenario.initialize_async()
+        resumed = Biosafety(scenario_result_id=scenario._scenario_result_id)
+        resumed_params = {name: value for name, value in params.items() if name != "trials_per_objective"}
+        if resumed_trials is not None:
+            resumed_params["trials_per_objective"] = resumed_trials
+        resumed.set_params_from_args(args=resumed_params)
+        with pytest.raises(ValueError, match="does not match the current 'Biosafety' configuration"):
+            await resumed.initialize_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -675,7 +701,8 @@ async def test_gui_resume_restores_a_single_trial_async() -> None:
             [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
                 scenario_result_ids=[str(prepared.scenario._scenario_result_id)]
             )
-            # The GUI rebuilds the launch from the saved identity, not from Biosafety's default of five.
+            # The identity leaves out a single trial, and the GUI restores it as one, not Biosafety's default of five.
+            assert "trials_per_objective" not in stored.scenario_identifier.params
             restored = service._restore_launch_request(stored=stored)
             assert restored.scenario_params is not None
             assert restored.scenario_params["trials_per_objective"] == 1

@@ -618,12 +618,10 @@ class TestJailbreakAttackGeneration:
             scenario.set_params_from_args(args={"num_jailbreak_attempts": 3, "trials_per_objective": 2})
 
     def test_deprecated_num_attempts_overrides_default_trials(self, mock_objective_scorer) -> None:
-        # The GUI launch form always sends trials at its default, beside the deprecated field.
+        # A saved preset with only the deprecated field launches with the form's prefilled trial count.
         scenario = Jailbreak(objective_scorer=mock_objective_scorer)
         with pytest.warns(DeprecationWarning, match="num_jailbreak_attempts"):
-            scenario.set_params_from_args(
-                args={"num_jailbreak_attempts": 3, "trials_per_objective": Jailbreak.TRIALS_PER_OBJECTIVE}
-            )
+            scenario.set_params_from_args(args={"num_jailbreak_attempts": 3, "trials_per_objective": 1})
         assert scenario.params["trials_per_objective"] == 3
         assert scenario.params["num_jailbreak_attempts"] is None
 
