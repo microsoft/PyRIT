@@ -5,6 +5,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
+import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.output.finding_report.format import (
@@ -169,19 +170,34 @@ def test_word_renders_whole_reports_only() -> None:
 
 
 class _RendezvousFormat(MarkdownFindingReportFormat):
-    """Holds each render at its first finding until another render reaches the same point."""
+    """Holds each render at its first write until another render has started and reached the same point."""
 
     def __init__(self, *, barrier: threading.Barrier) -> None:
         super().__init__()
         self._barrier = barrier
+        # Per thread, so each render waits once whether or not it works on a copy.
+        self._held = threading.local()
 
-    def start_finding(self, *, heading: str, depth: int) -> None:
-        if depth == 0 and heading.startswith("1 "):
+    def _hold(self) -> None:
+        if not getattr(self._held, "done", False):
+            self._held.done = True
             self._barrier.wait()
-        super().start_finding(heading=heading, depth=depth)
+
+    def start_report(self, *, title: str, note: str) -> None:
+        self._hold()
+        super().start_report(title=title, note=note)
+
+    def write_fields(self, fields: tuple[FindingReportField, ...], *, column: FindingReportColumn) -> None:
+        self._hold()
+        super().write_fields(fields, column=column)
+
+    def write_value(self, value: str) -> None:
+        self._hold()
+        super().write_value(value)
 
 
-def test_concurrent_renders_on_one_instance_keep_their_own_state(rich_report: FindingReport) -> None:
+@pytest.mark.parametrize("method", ["render_report", "render_finding", "render_value"])
+def test_concurrent_renders_on_one_instance_keep_their_own_state(method: str, rich_report: FindingReport) -> None:
     other = FindingReport(
         operation_name="Other evaluation",
         findings=(
@@ -194,9 +210,15 @@ def test_concurrent_renders_on_one_instance_keep_their_own_state(rich_report: Fi
             ),
         ),
     )
+    inputs: list[object] = {
+        "render_report": [rich_report, other],
+        "render_finding": [rich_report.findings[0], other.findings[0]],
+        "render_value": ["Customer records left the tenant.", "Another value"],
+    }[method]
     shared = _RendezvousFormat(barrier=threading.Barrier(2, timeout=TEST_WATCHDOG_SECONDS))
 
+    # Both renders start before either finishes, so one that wrote on the shared instance would mix in the other's text.
     with ThreadPoolExecutor(max_workers=2) as pool:
-        rendered = list(pool.map(shared.render_report, [rich_report, other]))
+        rendered = list(pool.map(getattr(shared, method), inputs))
 
-    assert rendered == [MarkdownFindingReportFormat().render_report(report) for report in (rich_report, other)]
+    assert rendered == [getattr(MarkdownFindingReportFormat(), method)(item) for item in inputs]

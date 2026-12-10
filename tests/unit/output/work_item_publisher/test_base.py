@@ -11,6 +11,7 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
+from unit.async_utils import wait_for_event_async
 
 from pyrit.models import (
     AttackOutcome,
@@ -620,7 +621,7 @@ async def test_publish_logs_an_in_flight_item_as_unknown_when_cancelled_then_pro
 
     with caplog.at_level(logging.WARNING):
         task = asyncio.create_task(publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345"))
-        await publisher.hanging.wait()
+        await wait_for_event_async(event=publisher.hanging, tasks=[task])
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
