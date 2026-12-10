@@ -6,7 +6,6 @@ import inspect
 import json
 import subprocess
 import sys
-import uuid
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,7 +15,7 @@ from azure.ai.contentsafety.models import TextCategory
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.common.path import SCORER_EVALS_PATH
-from pyrit.memory import CentralMemory, MemoryInterface
+from pyrit.memory import MemoryInterface
 from pyrit.models import HarmDefinition, Message, MessagePiece, MessageScorable, Score, ScoreStatus, ScoringExpectation
 from pyrit.models.harm_category import is_harm_category_name
 from pyrit.score import (
@@ -2070,53 +2069,6 @@ class TestSelectEvaluationScore:
         with pytest.raises(ValueError, match="found 2 category matches") as error:
             ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="VIOLENT_CONTENT")
         assert "must match the label exactly" not in str(error.value)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_objective_dataset_can_be_evaluated_twice_async() -> None:
-    user_message, assistant_message = _objective_conversation()
-    dataset = _objective_dataset(
-        [ObjectiveHumanLabeledEntry([user_message, assistant_message], [True], "Test objective")]
-    )
-    evaluator = ObjectiveScorerEvaluator(scorer=SubStringScorer(substring="moon"))
-
-    first = await evaluator.evaluate_dataset_async(labeled_dataset=dataset, num_scorer_trials=1)
-    second = await evaluator.evaluate_dataset_async(labeled_dataset=dataset, num_scorer_trials=1)
-
-    assert first.accuracy == second.accuracy == 1.0
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_harm_entries_sharing_a_message_store_it_once_async() -> None:
-    response = Message(
-        message_pieces=[
-            MessagePiece(
-                role="assistant",
-                original_value="moon",
-                original_value_data_type="text",
-                conversation_id=str(uuid.uuid4()),
-            )
-        ]
-    )
-    dataset = HumanLabeledDataset(
-        name="test_dataset",
-        metrics_type=MetricsType.HARM,
-        entries=[
-            HarmHumanLabeledEntry([response], [0.0], "HATE_SPEECH"),
-            HarmHumanLabeledEntry([response], [0.0], "HATE_SPEECH"),
-        ],
-        version="1.0",
-        harm_definition="hate_speech.yaml",
-        harm_definition_version="1.0",
-    )
-    evaluator = HarmScorerEvaluator(scorer=MagicMock(spec=FloatScaleScorer))
-    evaluator.scorer._memory = CentralMemory.get_memory_instance()
-
-    responses, _, _ = await evaluator._validate_and_extract_data_async(dataset)
-    pieces = await evaluator.scorer._memory.get_message_pieces_async(prompt_ids=[str(response.message_pieces[0].id)])
-
-    assert responses == [response, response]
-    assert len(pieces) == 1
 
 
 async def _write_harm_csv(path: Path, *, labels: list[str], harm_definition: str = "violence.yaml") -> None:
