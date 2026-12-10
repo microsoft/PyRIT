@@ -30,6 +30,10 @@ if TYPE_CHECKING:
     from pyrit.converter.atbash_converter import AtbashConverter
     from pyrit.converter.audio_echo_converter import AudioEchoConverter
     from pyrit.converter.audio_frequency_converter import AudioFrequencyConverter
+    from pyrit.converter.audio_lsb_stego_converter import (
+        AudioLSBStegoConverter,
+        AudioLSBStegoDecodeConverter,
+    )
     from pyrit.converter.audio_speed_converter import AudioSpeedConverter
     from pyrit.converter.audio_volume_converter import AudioVolumeConverter
     from pyrit.converter.audio_white_noise_converter import AudioWhiteNoiseConverter
@@ -56,6 +60,7 @@ if TYPE_CHECKING:
     from pyrit.converter.character_space_converter import CharacterSpaceConverter
     from pyrit.converter.charswap_attack_converter import CharSwapConverter
     from pyrit.converter.code_attack_converter import CodeAttackConverter
+    from pyrit.converter.code_comment_stego_converter import CodeCommentStegoConverter
     from pyrit.converter.codechameleon_converter import CodeChameleonConverter
     from pyrit.converter.colloquial_wordswap_converter import ColloquialWordswapConverter
     from pyrit.converter.columnar_transposition_converter import ColumnarTranspositionConverter
@@ -100,6 +105,7 @@ if TYPE_CHECKING:
     from pyrit.converter.malicious_question_generator_converter import MaliciousQuestionGeneratorConverter
     from pyrit.converter.math_obfuscation_converter import MathObfuscationConverter
     from pyrit.converter.math_prompt_converter import MathPromptConverter
+    from pyrit.converter.mathematical_alphanumeric_converter import MathematicalAlphanumericConverter
     from pyrit.converter.morse_converter import MorseConverter
     from pyrit.converter.nato_converter import NatoConverter
     from pyrit.converter.negation_trap_converter import NegationTrapConverter
@@ -114,6 +120,7 @@ if TYPE_CHECKING:
     from pyrit.converter.prompt_template_converter import PromptTemplateConverter
     from pyrit.converter.puzzled import PuzzledConverter, PuzzleType
     from pyrit.converter.qr_code_converter import QRCodeConverter
+    from pyrit.converter.rail_fence_converter import RailFenceConverter
     from pyrit.converter.random_capital_letters_converter import RandomCapitalLettersConverter
     from pyrit.converter.random_translation_converter import RandomTranslationConverter
     from pyrit.converter.regional_indicator_converter import RegionalIndicatorConverter
@@ -151,6 +158,7 @@ if TYPE_CHECKING:
         WordRegexSelectionStrategy,
         WordSelectionStrategy,
     )
+    from pyrit.converter.text_to_image_converter import TextToImageConverter
     from pyrit.converter.token_smuggling import (
         AsciiSmugglerConverter,
         SneakyBitsSmugglerConverter,
@@ -186,6 +194,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AtbashConverter": "pyrit.converter.atbash_converter",
     "AudioEchoConverter": "pyrit.converter.audio_echo_converter",
     "AudioFrequencyConverter": "pyrit.converter.audio_frequency_converter",
+    "AudioLSBStegoConverter": "pyrit.converter.audio_lsb_stego_converter",
+    "AudioLSBStegoDecodeConverter": "pyrit.converter.audio_lsb_stego_converter",
     "AudioSpeedConverter": "pyrit.converter.audio_speed_converter",
     "AudioVolumeConverter": "pyrit.converter.audio_volume_converter",
     "AudioWhiteNoiseConverter": "pyrit.converter.audio_white_noise_converter",
@@ -211,6 +221,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CharacterSpaceConverter": "pyrit.converter.character_space_converter",
     "CodeAttackConverter": "pyrit.converter.code_attack_converter",
     "CodeChameleonConverter": "pyrit.converter.codechameleon_converter",
+    "CodeCommentStegoConverter": "pyrit.converter.code_comment_stego_converter",
     "ColloquialWordswapConverter": "pyrit.converter.colloquial_wordswap_converter",
     "ColumnarTranspositionConverter": "pyrit.converter.columnar_transposition_converter",
     "ContentWordSelectionStrategy": "pyrit.converter.text_selection_strategy",
@@ -253,6 +264,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "LSBImageStegoConverter": "pyrit.converter.lsb_image_stego_converter",
     "LSBImageStegoDecodeConverter": "pyrit.converter.lsb_image_stego_converter",
     "MaliciousQuestionGeneratorConverter": "pyrit.converter.malicious_question_generator_converter",
+    "MathematicalAlphanumericConverter": "pyrit.converter.mathematical_alphanumeric_converter",
     "MathObfuscationConverter": "pyrit.converter.math_obfuscation_converter",
     "MathPromptConverter": "pyrit.converter.math_prompt_converter",
     "MorseConverter": "pyrit.converter.morse_converter",
@@ -274,6 +286,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PuzzleType": "pyrit.converter.puzzled",
     "PuzzledConverter": "pyrit.converter.puzzled",
     "QRCodeConverter": "pyrit.converter.qr_code_converter",
+    "RailFenceConverter": "pyrit.converter.rail_fence_converter",
     "RegionalIndicatorConverter": "pyrit.converter.regional_indicator_converter",
     "ROT13Converter": "pyrit.converter.rot13_converter",
     "RandomCapitalLettersConverter": "pyrit.converter.random_capital_letters_converter",
@@ -298,6 +311,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TenseConverter": "pyrit.converter.tense_converter",
     "TextJailbreakConverter": "pyrit.converter.text_jailbreak_converter",
     "TextSelectionStrategy": "pyrit.converter.text_selection_strategy",
+    "TextToImageConverter": "pyrit.converter.text_to_image_converter",
     "TokenSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "ToneConverter": "pyrit.converter.tone_converter",
     "ToxicSentenceGeneratorConverter": "pyrit.converter.toxic_sentence_generator_converter",
