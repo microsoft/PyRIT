@@ -10,11 +10,12 @@ class NatoConverter(WordLevelConverter):
     Converts text into NATO phonetic alphabet representation.
 
     This converter transforms standard text into NATO phonetic alphabet format,
-    where each ASCII letter is replaced with its corresponding NATO phonetic code
-    word (e.g., "A" becomes "Alfa", "B" becomes "Bravo"). Characters outside the
-    ASCII alphabet are preserved with their original casing, and grapheme clusters
-    (emoji sequences, letters with combining marks) are kept whole. Spaces are represented
-    by ``<space>`` so word boundaries remain distinct from code-word separators.
+    where each standalone ASCII letter is replaced with its corresponding NATO
+    phonetic code word (e.g., "A" becomes "Alfa", "B" becomes "Bravo"). Non-ASCII
+    grapheme clusters, including emoji sequences and ASCII letters with combining
+    marks or invisible extenders, are kept whole with their original casing.
+    Spaces are represented by ``<space>`` so word boundaries remain distinct from
+    code-word separators.
 
     The NATO phonetic alphabet is the most widely used spelling alphabet, designed
     to improve clarity of voice communication. This converter can be used to test
