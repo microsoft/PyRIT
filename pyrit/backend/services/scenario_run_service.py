@@ -749,6 +749,9 @@ class ScenarioRunService:
             for name, value in identifier.params.items()
             if name not in {"version", "techniques", "datasets"}
         }
+        if "trials_per_objective" in declared_names:
+            # The run identity leaves out a single trial, including for runs saved before trials existed.
+            custom_params.setdefault("trials_per_objective", 1)
         saved_policy = raw_request.get(
             "incompatible_technique_policy", stored.metadata.get("incompatible_technique_policy")
         )

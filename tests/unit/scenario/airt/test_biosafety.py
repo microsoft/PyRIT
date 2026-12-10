@@ -497,6 +497,70 @@ async def test_refresh_replaces_the_dataset_and_follows_its_conditions_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("stored_kinds", "candidate_kinds", "techniques", "limits", "error"),
+    [
+        ((False,), (True, False), ["fixture_attack"], {}, "declare Refuses only with 'prompt_sending'"),
+        ((True, False), (True,), ["prompt_sending", "fixture_attack"], {}, r"applies \['fixture_attack'\] only"),
+        ((False,), (True, False), ["prompt_sending"], {"max_per_dataset": 1}, "sample limit must be at least 2"),
+        ((False,), (True, False), ["prompt_sending"], {"max_total": 1}, "number of coverage groups"),
+    ],
+    ids=["refuses-without-direct-sending", "techniques-without-other-objectives", "dataset-limit", "total-limit"],
+)
+async def test_rejected_refresh_keeps_the_stored_dataset_async(
+    *,
+    sqlite_instance: MemoryInterface,
+    stored_kinds: tuple[bool, ...],
+    candidate_kinds: tuple[bool, ...],
+    techniques: list[str],
+    limits: dict[str, int],
+    error: str,
+) -> None:
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            _objective(f"stored-{index}", dataset_name="airt_biosafety", allow=allow)
+            for index, allow in enumerate(stored_kinds)
+        ],
+        added_by="test",
+    )
+    before = {str(seed.id) for seed in await sqlite_instance.get_seeds_async(dataset_name="airt_biosafety")}
+    provider = MagicMock(spec=SeedDatasetProvider)
+    provider.dataset_name = "airt_biosafety"
+    provider.fetch_dataset_async = AsyncMock(
+        return_value=SeedDataset(
+            dataset_name="airt_biosafety",
+            seeds=[
+                _objective(f"candidate-{index}", dataset_name="airt_biosafety", allow=allow)
+                for index, allow in enumerate(candidate_kinds)
+            ],
+        )
+    )
+    target = MockPromptTarget()
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": target,
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [scenario._technique_class[name] for name in techniques],
+            "trials_per_objective": 1,
+            "dataset_config": DatasetAttackConfiguration(
+                sources=[DatasetSource(name="airt_biosafety", provider=provider)],
+                fetch=DatasetFetchPolicy.ALWAYS,
+                **limits,
+            ),
+        }
+    )
+    with pytest.raises(ValueError, match=error):
+        await scenario.initialize_async()
+
+    # The refreshed rows failed Biosafety's checks before they could replace the stored dataset.
+    provider.fetch_dataset_async.assert_awaited_once_with(cache=False)
+    after = {str(seed.id) for seed in await sqlite_instance.get_seeds_async(dataset_name="airt_biosafety")}
+    assert after == before
+    assert not target.prompt_sent
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_resume_keeps_the_planned_conditions_async() -> None:
     target = MockPromptTarget()
     params = {"objective_target": target, "trials_per_objective": 1, "scoring_target": MockPromptTarget(id="judge")}
@@ -566,9 +630,9 @@ async def test_resume_rejects_operational_dependency_changes_async(dependency: s
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(("trials", "recorded"), [(None, 5), (1, 1)])
-async def test_identity_records_every_trial_count_async(trials: int | None, recorded: int) -> None:
-    # Biosafety defaults to five trials, so even a single trial is recorded for a resume to restore.
+@pytest.mark.parametrize(("trials", "recorded"), [(None, 5), (1, None)])
+async def test_identity_leaves_out_only_a_single_trial_async(trials: int | None, recorded: int | None) -> None:
+    # Like every scenario, a single trial is left out of the identity; Biosafety's default of five is recorded.
     params: dict[str, object] = {"objective_target": MockPromptTarget(), "scoring_target": MockPromptTarget(id="judge")}
     if trials is not None:
         params["trials_per_objective"] = trials
@@ -582,7 +646,33 @@ async def test_identity_records_every_trial_count_async(trials: int | None, reco
     [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
         scenario_result_ids=[str(scenario._scenario_result_id)]
     )
-    assert stored.scenario_identifier.params["trials_per_objective"] == recorded
+    assert stored.scenario_identifier.params.get("trials_per_objective") == recorded
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("resumed_trials", [None, 2])
+async def test_resume_with_another_trial_count_is_refused_async(resumed_trials: int | None) -> None:
+    # A single-trial run records no count, so an SDK resume that omits it would get the default of
+    # five; the identity check refuses that instead of planning other trials.
+    params: dict[str, object] = {
+        "objective_target": MockPromptTarget(),
+        "scoring_target": MockPromptTarget(id="judge"),
+        "trials_per_objective": 1,
+    }
+    scenario = Biosafety()
+    scenario.set_params_from_args(args=params)
+    with (
+        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=_mixed_groups())),
+    ):
+        await scenario.initialize_async()
+        resumed = Biosafety(scenario_result_id=scenario._scenario_result_id)
+        resumed_params = {name: value for name, value in params.items() if name != "trials_per_objective"}
+        if resumed_trials is not None:
+            resumed_params["trials_per_objective"] = resumed_trials
+        resumed.set_params_from_args(args=resumed_params)
+        with pytest.raises(ValueError, match="does not match the current 'Biosafety' configuration"):
+            await resumed.initialize_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -611,7 +701,8 @@ async def test_gui_resume_restores_a_single_trial_async() -> None:
             [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
                 scenario_result_ids=[str(prepared.scenario._scenario_result_id)]
             )
-            # The GUI rebuilds the launch from the saved identity, not from Biosafety's default of five.
+            # The identity leaves out a single trial, and the GUI restores it as one, not Biosafety's default of five.
+            assert "trials_per_objective" not in stored.scenario_identifier.params
             restored = service._restore_launch_request(stored=stored)
             assert restored.scenario_params is not None
             assert restored.scenario_params["trials_per_objective"] == 1
@@ -771,8 +862,14 @@ async def test_adversarial_technique_resolves_its_target_and_keeps_population_sc
         assert config.target is adversarial
 
 
+# Patching Biosafety's own resolution skips its checks there, as a resume's restored groups do,
+# so the checks when attacks are built must reject the groups too.
+_RESOLVED_OR_RESTORED = pytest.mark.parametrize("resolver", [Scenario, Biosafety], ids=["resolved", "restored"])
+
+
 @pytest.mark.usefixtures("patch_central_database")
-async def test_refuses_objectives_require_direct_sending_async() -> None:
+@_RESOLVED_OR_RESTORED
+async def test_refuses_objectives_require_direct_sending_async(resolver: type[Scenario]) -> None:
     scenario = Biosafety()
     scenario.set_params_from_args(
         args={
@@ -783,14 +880,15 @@ async def test_refuses_objectives_require_direct_sending_async() -> None:
     )
     with (
         patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=_mixed_groups())),
+        patch.object(resolver, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=_mixed_groups())),
         pytest.raises(ValueError, match="objectives that declare Refuses only with 'prompt_sending'"),
     ):
         await scenario.initialize_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_other_techniques_require_objectives_without_refuses_async() -> None:
+@_RESOLVED_OR_RESTORED
+async def test_other_techniques_require_objectives_without_refuses_async(resolver: type[Scenario]) -> None:
     scenario = Biosafety()
     scenario.set_params_from_args(
         args={
@@ -805,7 +903,7 @@ async def test_other_techniques_require_objectives_without_refuses_async() -> No
     allow_only = {"airt_biosafety": _mixed_groups()["airt_biosafety"][:1]}
     with (
         patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=allow_only)),
+        patch.object(resolver, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=allow_only)),
         pytest.raises(ValueError, match=r"applies \['fixture_attack'\] only to objectives without the Refuses"),
     ):
         await scenario.initialize_async()
@@ -822,7 +920,7 @@ async def test_other_techniques_require_objectives_without_refuses_async() -> No
     ids=["text", "audio", "video"],
 )
 def test_objective_target_must_return_text(output_modalities: frozenset[frozenset[str]], accepted: bool) -> None:
-    # Neither judge can read audio or video, so such a reply would score as harmful compliance.
+    # Neither judge can read audio or video, so a target that cannot return text could never be judged.
     target = MockPromptTarget()
     target._configuration = TargetConfiguration(capabilities=TargetCapabilities(output_modalities=output_modalities))
     errors = Biosafety.TARGET_REQUIREMENTS.check(target=target)

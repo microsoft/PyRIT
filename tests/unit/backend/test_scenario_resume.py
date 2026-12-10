@@ -1085,7 +1085,12 @@ async def test_resume_preserves_completed_objectives_and_original_id_async(
     assert request.max_concurrency == 1
     assert request.max_retries == 0
     assert request.include_baseline is False
-    assert request.scenario_params == {"marker": "original", "incompatible_technique_policy": "skip"}
+    assert request.scenario_params == {
+        "marker": "original",
+        "incompatible_technique_policy": "skip",
+        # The identity leaves out a single trial, which the restore reads as one.
+        "trials_per_objective": 1,
+    }
     assert request.labels == _LABELS
     assert response.scenario_result_id == run_id
     assert target.prompt_sent == [_SECOND_OBJECTIVE]
@@ -1816,7 +1821,12 @@ async def test_restore_launch_request_keeps_saved_settings_and_canonical_params_
     }
     assert request.operation_id == _OPERATION_ID
     assert request.scenario_result_id == str(stored.id)
-    assert request.scenario_params == {"marker": "original", "incompatible_technique_policy": "skip"}
+    assert request.scenario_params == {
+        "marker": "original",
+        "incompatible_technique_policy": "skip",
+        # The identity leaves out a single trial, which the restore reads as one.
+        "trials_per_objective": 1,
+    }
     assert request.labels == _LABELS
     assert request.initializers is None
     assert request.initializer_args is None
