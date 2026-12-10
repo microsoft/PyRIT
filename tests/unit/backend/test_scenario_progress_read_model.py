@@ -1378,23 +1378,6 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
         await service.close_async()
 
 
-@pytest.mark.parametrize("outcome", [AttackOutcome.ERROR, AttackOutcome.UNDETERMINED])
-def test_historical_trial_metadata_does_not_replace_recorded_parent_outcome(outcome: AttackOutcome) -> None:
-    delta = _make_delta(run_id="non-decided-trials")
-    delta.attack_metadata["independent_trials"] = {
-        "num_trials": 3,
-        "attack_success_rate": 1.0,
-        "successful_trials": 3,
-        "trials": [{"outcome": value.value} for value in (AttackOutcome.SUCCESS, AttackOutcome.FAILURE, outcome)],
-    }
-    mapped = ScenarioProgressReadModel._map_progress_delta(
-        delta=delta, plan_lookup=ScenarioPlanLookup.from_plan(plan=None)
-    )
-    node = ScenarioProgressReadModel._map_hierarchy_node(delta=delta, result=mapped)
-    assert mapped.outcome is delta.outcome
-    assert node.outcome is delta.outcome
-
-
 @pytest.mark.parametrize(
     ("active_group_ids", "terminal", "plan_complete", "expected_status", "expected_planned"),
     [

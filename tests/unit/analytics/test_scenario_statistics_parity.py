@@ -68,7 +68,6 @@ class _Attempt:
     total_retries: int = 0
     attempt_index: int | None = None
     child_indices: tuple[int, ...] = ()
-    independent_trials: bool = False
 
 
 @dataclass(frozen=True)
@@ -335,7 +334,6 @@ _HISTORIES = {
                 seed_group_id="a",
                 result_role=AttackResultRole.ORCHESTRATION,
                 child_indices=(0, 1),
-                independent_trials=True,
             ),
             _Attempt(
                 "attack",
@@ -353,7 +351,6 @@ _HISTORIES = {
                 seed_group_id="a",
                 result_role=AttackResultRole.ORCHESTRATION,
                 child_indices=(3,),
-                independent_trials=True,
             ),
         ],
     ),
@@ -746,18 +743,6 @@ async def _persist(memory: MemoryInterface, history: _History) -> str:
                 seed_group=_seed_group(attempt.objective, attempt.seed_context),
             )
         attack_metadata: dict[str, object] = {"child_attack_result_ids": [result_ids[i] for i in attempt.child_indices]}
-        if attempt.independent_trials:
-            attack_metadata["independent_trials"] = {
-                "num_trials": len(attempt.child_indices),
-                "trials": [
-                    {
-                        "trial_index": trial_index,
-                        "attack_result_id": result_ids[child_index],
-                        "outcome": history.attempts[child_index].outcome.value,
-                    }
-                    for trial_index, child_index in enumerate(attempt.child_indices, start=1)
-                ],
-            }
         attack_results.append(
             AttackResult(
                 attack_result_id=result_ids[index],

@@ -25,10 +25,8 @@ from pyrit.backend.services.scenario_run_service import ScenarioRunConflictError
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     SCENARIO_RUN_PLAN_METADATA_KEY,
-    AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
-    ComponentIdentifier,
     MessagePiece,
     ScenarioProgressCounts,
     ScenarioProgressHeader,
@@ -666,18 +664,6 @@ class TestGetScenarioRunArtifactsRoute:
             atomic_attack_name="trial group",
             envelope_outcome=AttackOutcome.SUCCESS,
             child_outcomes=[AttackOutcome.SUCCESS, AttackOutcome.FAILURE],
-        )
-        parent.metadata["independent_trials"] = {
-            "num_trials": 2,
-            "trials": [
-                {"trial_index": index, "attack_result_id": child.attack_result_id, "outcome": child.outcome.value}
-                for index, child in enumerate(children, start=1)
-            ],
-        }
-        parent.atomic_attack_identifier = AtomicAttackIdentifier.build(
-            attack_identifier=ComponentIdentifier(
-                class_name="RepeatedAttack", class_module="pyrit.executor.attack.compound.repeated_attack"
-            )
         )
         response_piece = MessagePiece(
             role="assistant", original_value="Synthetic trial response", conversation_id=children[0].conversation_id
