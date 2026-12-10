@@ -24,7 +24,6 @@ from pyrit.models import (
     Message,
     MessagePiece,
     PromptResponseError,
-    TargetHealth,
     TargetHealthProblem,
     TargetHealthSource,
     TargetHealthStatus,
@@ -458,10 +457,11 @@ class TestRecordedHealth:
             patch.object(source, "_send_prompt_to_target_async", new_callable=AsyncMock, return_value=[reply]),
         ):
             copy_check = asyncio.create_task(check_target_health_async(target=copy))
-            source_check: asyncio.Task[TargetHealth] | None = None
+            checks = [copy_check]
             try:
                 await wait_for_event_async(event=started, tasks=[copy_check])
                 source_check = asyncio.create_task(check_target_health_async(target=source))
+                checks.append(source_check)
                 await asyncio.sleep(0)
                 release.set()
                 copy_health, source_health = await asyncio.wait_for(
@@ -469,7 +469,7 @@ class TestRecordedHealth:
                 )
             finally:
                 release.set()
-                await settle_tasks_async(*(task for task in (copy_check, source_check) if task is not None))
+                await settle_tasks_async(*checks)
 
         assert copy_health.problem is TargetHealthProblem.CREDENTIALS_REJECTED
         assert source_health.status is TargetHealthStatus.HEALTHY
