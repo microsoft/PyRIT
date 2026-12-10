@@ -49,6 +49,7 @@ from pyrit.prompt_target.common.prompt_target import (
     _ANSWERED_RESPONSE_ERRORS,
     _CREDENTIAL_REJECTION_STATUS_CODES,
     PromptTarget,
+    _health_events,
 )
 
 logger = logging.getLogger(__name__)
@@ -130,9 +131,20 @@ async def check_target_health_async(*, target: PromptTarget, max_age_seconds: fl
     return await target._check_health_async(max_age_seconds=max_age_seconds)
 
 
-async def ensure_targets_healthy_async(
-    *, targets: Iterable[PromptTarget], max_age_seconds: float | None = None
-) -> None:
+def health_checkpoint() -> int:
+    """
+    Mark this point in a run, so a later check can reuse only what requests and health checks showed after it.
+
+    The marks follow the order in which targets are observed, not the clock, so they hold however close together
+    the observations are.
+
+    Returns:
+        int: The mark, for ``ensure_targets_healthy_async``'s ``observed_since``.
+    """
+    return next(_health_events)
+
+
+async def ensure_targets_healthy_async(*, targets: Iterable[PromptTarget], observed_since: int | None = None) -> None:
     """
     Check the targets a run will use, and stop the run if any of them can't be used.
 
@@ -142,7 +154,9 @@ async def ensure_targets_healthy_async(
 
     Args:
         targets (Iterable[PromptTarget]): The targets the run will send to.
-        max_age_seconds (float | None): How old reused health may be. None uses the defaults; 0 always probes.
+        observed_since (int | None): A ``health_checkpoint``, such as the start of an attempt that failed. When
+            given, the check reuses only health recorded after it: unhealthy health however old, and other health
+            while it's recent enough and no later request to the target failed. Other targets get a test request.
 
     Raises:
         TargetUnhealthyError: If any target is unhealthy, naming each unhealthy target and why.
@@ -151,7 +165,7 @@ async def ensure_targets_healthy_async(
         return
     distinct = list({id(target): target for target in targets}.values())
     results = await asyncio.gather(
-        *(check_target_health_async(target=target, max_age_seconds=max_age_seconds) for target in distinct)
+        *(target._check_health_async(max_age_seconds=None, observed_since=observed_since) for target in distinct)
     )
     unhealthy = [
         (_describe_target(target), health)
@@ -162,21 +176,26 @@ async def ensure_targets_healthy_async(
         raise TargetUnhealthyError(unhealthy_targets=unhealthy)
 
 
-async def _check_recorded_health_async(*, target: PromptTarget, max_age_seconds: float | None) -> TargetHealth:
+async def _check_recorded_health_async(
+    *, target: PromptTarget, max_age_seconds: float | None, observed_since: int | None = None
+) -> TargetHealth:
     """
     Check a target that isn't composite, reusing its recorded health while it's recent enough.
 
     Args:
         target (PromptTarget): The target to check.
         max_age_seconds (float | None): How old reused health may be.
+        observed_since (int | None): The ``health_checkpoint`` reused health must follow, or None for any.
 
     Returns:
         TargetHealth: The recorded health, or what a new test request showed.
     """
-    recorded = target.health
-    if recorded is not None and _is_fresh(health=recorded, max_age_seconds=max_age_seconds):
-        return recorded
     owner = target._health_owner()
+    recorded = owner._health
+    if recorded is not None and _reusable(
+        owner=owner, health=recorded, max_age_seconds=max_age_seconds, observed_since=observed_since
+    ):
+        return recorded
     # Changing the credentials drops the probe of the old ones, so a running probe checks these.
     probe = owner._health_probe
     if probe is None or probe.done() or probe.get_loop() is not asyncio.get_running_loop():
@@ -405,6 +424,32 @@ def _error_chain(error: BaseException) -> list[BaseException]:
         if linked is not None:
             pending.append(linked)
     return chain
+
+
+def _reusable(
+    *, owner: PromptTarget, health: TargetHealth, max_age_seconds: float | None, observed_since: int | None
+) -> bool:
+    """
+    Check whether a target's recorded health can be reused instead of sending a test request.
+
+    Args:
+        owner (PromptTarget): The target that records the health.
+        health (TargetHealth): The recorded health.
+        max_age_seconds (float | None): The largest age to reuse, or None for the default for the health's status.
+        observed_since (int | None): The ``health_checkpoint`` the health must follow, or None for any.
+
+    Returns:
+        bool: Whether the health can be reused.
+    """
+    if observed_since is not None:
+        if owner._health_event <= observed_since:
+            return False
+        # A target that isn't sent test requests couldn't show an unhealthy result again, so it stands.
+        if health.status is TargetHealthStatus.UNHEALTHY:
+            return True
+        if owner._failed_request_event > owner._health_event:
+            return False
+    return _is_fresh(health=health, max_age_seconds=max_age_seconds)
 
 
 def _is_fresh(*, health: TargetHealth, max_age_seconds: float | None) -> bool:

@@ -25,7 +25,6 @@ from pyrit.models import (
     ToolDefinition,
 )
 from pyrit.prompt_target.common.prompt_target import PromptTarget
-from pyrit.prompt_target.common.target_health import check_target_health_async
 from pyrit.prompt_target.common.target_requirements import CHAT_TARGET_REQUIREMENTS
 
 logger = logging.getLogger(__name__)
@@ -320,18 +319,24 @@ class RoundRobinTarget(PromptTarget):
     def _record_health(self, *, health: TargetHealth, generation: int) -> None:
         """Record nothing: a round robin's health comes from its inner targets, which record their own requests."""
 
-    async def _check_health_async(self, *, max_age_seconds: float | None) -> TargetHealth:
+    async def _check_health_async(
+        self, *, max_age_seconds: float | None, observed_since: int | None = None
+    ) -> TargetHealth:
         """
         Check every inner target, and combine their results.
 
         Args:
             max_age_seconds (float | None): How old an inner target's reused health may be.
+            observed_since (int | None): The ``health_checkpoint`` an inner target's reused health must follow.
 
         Returns:
             TargetHealth: The combined result, with each inner target's reason when none is healthy.
         """
         results = await asyncio.gather(
-            *(check_target_health_async(target=target, max_age_seconds=max_age_seconds) for target in self._targets)
+            *(
+                target._check_health_async(max_age_seconds=max_age_seconds, observed_since=observed_since)
+                for target in self._targets
+            )
         )
         combined = _combine_inner_target_health(results)
         assert combined is not None  # Every inner target's check has a result.

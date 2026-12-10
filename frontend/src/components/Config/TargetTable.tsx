@@ -183,20 +183,34 @@ function ModelCell({ target }: { target: TargetInstance }) {
   return <Text size={200}>{displayName}</Text>
 }
 
-function credentialsRejectedMessage(name: string, canUpdate: boolean): string {
-  const rejected = 'The last request was rejected. The credentials may be expired or invalid. '
+/** When a health result was observed, in the viewer's local time, so an old result doesn't look current. */
+function checkedAt(health: TargetHealth): string {
+  return new Date(health.observed_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+function credentialsRejectedReason(health: TargetHealth): string {
+  return `Credentials rejected (checked ${checkedAt(health)}): ${health.reason}`
+}
+
+function credentialsRejectedMessage(name: string, canUpdate: boolean, health: TargetHealth): string {
+  const rejected = `${credentialsRejectedReason(health)} `
   return canUpdate
     ? rejected + `Update them through the API (PUT /api/targets/${name}/credentials) or with `
       + `pyrit_scan set-target-credential ${name}.`
     : rejected + "This target doesn't allow credential updates, so ask whoever set it up to update them."
 }
 
-/** A red lock that explains, on click, how to update credentials the provider rejected. */
-function RejectedCredentialsButton({ name, canUpdate }: { name: string; canUpdate: boolean }) {
+/**
+ * A red lock labeled with when and why the provider rejected the credentials, which explains, on click, how to update
+ * them.
+ */
+function RejectedCredentialsButton(
+  { name, canUpdate, health }: { name: string; canUpdate: boolean; health: TargetHealth },
+) {
   const styles = useTargetTableStyles()
   const [infoOpen, setInfoOpen] = useState(false)
   const [hoverVisible, setHoverVisible] = useState(false)
-  const message = credentialsRejectedMessage(name, canUpdate)
+  const message = credentialsRejectedMessage(name, canUpdate, health)
   return (
     <Popover withArrow open={infoOpen} onOpenChange={(_, data) => {
       setInfoOpen(data.open)
@@ -215,7 +229,7 @@ function RejectedCredentialsButton({ name, canUpdate }: { name: string; canUpdat
         </Tooltip>
       </PopoverTrigger>
       <PopoverSurface className={styles.credentialsHelp}>
-        The last request was rejected. The credentials may be expired or invalid.{' '}
+        {credentialsRejectedReason(health)}{' '}
         {canUpdate ? (
           <>
             Update them through the API (<code>PUT /api/targets/{name}/credentials</code>) or with{' '}
@@ -235,8 +249,7 @@ function RejectedCredentialsButton({ name, canUpdate }: { name: string; canUpdat
  */
 function UnhealthyIndicator({ health }: { health: TargetHealth }) {
   const styles = useTargetTableStyles()
-  const checkedAt = new Date(health.observed_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-  const label = `Unhealthy (checked ${checkedAt}): ${health.reason}`
+  const label = `Unhealthy (checked ${checkedAt(health)}): ${health.reason}`
   return (
     <Tooltip content={label} relationship="label">
       <ErrorCircleFilled className={styles.unhealthyIcon} role="img" aria-label={label} tabIndex={0} />
@@ -255,6 +268,7 @@ function HealthStatus({ target }: { target: TargetInstance }) {
       <RejectedCredentialsButton
         name={target.target_registry_name}
         canUpdate={target.allow_credential_updates === true}
+        health={target.health}
       />
     )
   }

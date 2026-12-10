@@ -64,6 +64,9 @@ export const useTargetConfigStyles = makeStyles({
   touchTarget: {
     ...mobileTouchTarget,
   },
+  createdWarning: {
+    marginBottom: tokens.spacingVerticalM,
+  },
   emptyState: {
     display: 'flex',
     flexDirection: 'column',

@@ -541,7 +541,7 @@ initializers:
 # Suppress initialization messages
 silent: false
 
-# Check targets with one test request before runs use them (on by default)
+# Check targets before runs use them (on by default)
 # target_health_checks: false
 
 # Backend connection and local startup settings

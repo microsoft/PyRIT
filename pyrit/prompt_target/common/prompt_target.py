@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import abc
+import itertools
 import logging
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
@@ -57,6 +58,9 @@ logger = logging.getLogger(__name__)
 _CREDENTIAL_REJECTION_STATUS_CODES = frozenset({401, 403})
 # Reply errors that still show the target answered: a content filter block or a truncated reply.
 _ANSWERED_RESPONSE_ERRORS: frozenset[str] = frozenset({"none", "blocked", "empty"})
+# Numbers what requests and health checks observe about targets in the order it happens, so a check can tell what
+# came after a point in a run however coarse the clock is.
+_health_events = itertools.count(1)
 
 
 def _credential_rejection(error: BaseException) -> tuple[BaseException, int] | None:
@@ -156,6 +160,10 @@ class PromptTarget(Identifiable):
     # What the latest request through this target, or the latest health check, showed about whether it can be
     # used, or None until one shows it. Forgotten when the credentials change.
     _health: TargetHealth | None = None
+    # When ``_health`` was recorded, and when a request last failed without showing the target's health, as numbers
+    # from ``_health_events``.
+    _health_event: int = 0
+    _failed_request_event: int = 0
     # The health check probing this target's current credentials now, which concurrent checks share.
     _health_probe: "asyncio.Task[TargetHealth] | None" = None
     # The target a copy reports its health into, so its registered source reflects the copy's requests.
@@ -735,8 +743,8 @@ class PromptTarget(Identifiable):
         Send, and record what the outcome shows about whether the target can be used.
 
         An answer records the target healthy, and a provider authentication failure (401 or 403) records it
-        unhealthy. Other failures, which can be transient or specific to the request, and requests for older
-        credentials leave the record unchanged.
+        unhealthy. Other failures, which can be transient or specific to the request, leave the health unchanged but
+        note that a request failed after it. Requests for older credentials record nothing.
 
         Args:
             normalized_conversation (list[Message]): The normalized conversation to send.
@@ -765,6 +773,10 @@ class PromptTarget(Identifiable):
                     ),
                     generation=generation,
                 )
+            else:
+                owner = self._health_owner()
+                if generation == owner._credential_generation:
+                    owner._failed_request_event = next(_health_events)
             raise
         if _answered(response):
             self._record_health(
@@ -842,6 +854,7 @@ class PromptTarget(Identifiable):
         if owner._health is not None and owner._health.observed_at > health.observed_at:
             return
         owner._health = health
+        owner._health_event = next(_health_events)
 
     @property
     def supports_credential_updates(self) -> bool:
@@ -1320,14 +1333,18 @@ class PromptTarget(Identifiable):
         """
         return {}
 
-    async def _check_health_async(self, *, max_age_seconds: float | None) -> TargetHealth:
+    async def _check_health_async(
+        self, *, max_age_seconds: float | None, observed_since: int | None = None
+    ) -> TargetHealth:
         """
         Check whether this target can be used, reusing its recorded health while it's recent enough.
 
-        ``check_target_health_async`` calls this. Composite targets override it to check their inner targets.
+        ``check_target_health_async`` and ``ensure_targets_healthy_async`` call this. Composite targets override it
+        to check their inner targets.
 
         Args:
             max_age_seconds (float | None): How old reused health may be, as ``check_target_health_async`` takes it.
+            observed_since (int | None): A ``health_checkpoint``, as ``ensure_targets_healthy_async`` takes it.
 
         Returns:
             TargetHealth: The recorded health, or what a new test request showed.
@@ -1335,7 +1352,9 @@ class PromptTarget(Identifiable):
         # Local import to avoid a circular dependency: the health check module imports this one.
         from pyrit.prompt_target.common.target_health import _check_recorded_health_async
 
-        return await _check_recorded_health_async(target=self, max_age_seconds=max_age_seconds)
+        return await _check_recorded_health_async(
+            target=self, max_age_seconds=max_age_seconds, observed_since=observed_since
+        )
 
     async def _probe_health_async(self) -> TargetHealth:
         """

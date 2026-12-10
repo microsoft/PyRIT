@@ -12,7 +12,6 @@ import ast
 import asyncio
 import logging
 import threading
-import time
 import uuid
 from abc import ABC, abstractmethod
 from collections import Counter
@@ -90,6 +89,7 @@ from pyrit.prompt_target import (
     PromptTarget,
     TargetRequirements,
     ensure_targets_healthy_async,
+    health_checkpoint,
     target_health_checks_enabled,
 )
 from pyrit.registry import ScorerRegistry
@@ -2888,8 +2888,8 @@ class Scenario(ABC):
 
         Every target the remaining atomic attacks use (their objective, adversarial, converter, and scorer targets)
         is health checked before any atomic attack starts, reusing what recent requests showed about it, and again
-        after each failed attempt, reusing only what that attempt's requests showed. An unhealthy target fails the
-        run instead of spending its attempts (see ``ensure_targets_healthy_async``).
+        after each failed attempt, reusing only what that attempt showed unless a later request to the target failed.
+        An unhealthy target fails the run instead of spending its attempts (see ``ensure_targets_healthy_async``).
 
         Returns:
             ScenarioResult: Contains scenario identifier and aggregated list of all
@@ -2943,7 +2943,7 @@ class Scenario(ABC):
                 # Implement retry logic
                 last_exception = None
                 for retry_attempt in range(self._max_retries + 1):  # +1 for initial attempt
-                    attempt_started_at = time.monotonic()
+                    attempt_start = health_checkpoint()
                     try:
                         with override_default_adversarial_target(self._resolved_adversarial_target):
                             return await self._execute_scenario_async()
@@ -2961,11 +2961,10 @@ class Scenario(ABC):
 
                         # A target that stopped working fails the run as unhealthy, after any attempt, instead of
                         # failing every retry or failing for the error it caused. The check reuses only what the
-                        # failed attempt's requests showed about each target, and probes the others again.
+                        # failed attempt showed about each target, and probes the others again.
                         with override_default_adversarial_target(self._resolved_adversarial_target):
                             await self._ensure_targets_healthy_async(
-                                scenario_result_id=scenario_result_id,
-                                max_age_seconds=time.monotonic() - attempt_started_at,
+                                scenario_result_id=scenario_result_id, observed_since=attempt_start
                             )
 
                         if remaining_retries > 0:
@@ -3011,7 +3010,7 @@ class Scenario(ABC):
         """Run subclass pre-work while this process owns the run."""
 
     async def _ensure_targets_healthy_async(
-        self, *, scenario_result_id: str, max_age_seconds: float | None = None
+        self, *, scenario_result_id: str, observed_since: int | None = None
     ) -> None:
         """
         Check every target the remaining atomic attacks use, and fail the run if one can't be used.
@@ -3022,7 +3021,7 @@ class Scenario(ABC):
 
         Args:
             scenario_result_id (str): The run to mark failed.
-            max_age_seconds (float | None): How old reused health may be, or None for the defaults.
+            observed_since (int | None): The ``health_checkpoint`` reused health must follow, or None for any.
 
         Raises:
             TargetUnhealthyError: If a target is unhealthy. The run is marked failed first.
@@ -3037,7 +3036,7 @@ class Scenario(ABC):
                 if atomic_attack.seed_groups
                 for target in atomic_attack.get_targets()
             ]
-            await ensure_targets_healthy_async(targets=targets, max_age_seconds=max_age_seconds)
+            await ensure_targets_healthy_async(targets=targets, observed_since=observed_since)
         except TargetUnhealthyError as error:
             logger.error(f"Scenario '{self._name}' stopped because a target it uses can't be used: {error}")
             await self._mark_scenario_failed_async(scenario_result_id=scenario_result_id, error=error)

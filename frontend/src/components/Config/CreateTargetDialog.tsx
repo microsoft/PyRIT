@@ -254,7 +254,8 @@ function isAzureMlEndpoint(endpoint: string): boolean {
 interface CreateTargetDialogProps {
   open: boolean
   onClose: () => void
-  onCreated: () => void
+  /** Called with the registered target, whose ``health`` says whether its check found it usable. */
+  onCreated: (target: TargetInstance) => void
   /** Existing targets, passed from the parent to avoid a redundant API call. */
   existingTargets?: TargetInstance[]
 }
@@ -845,7 +846,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       setError(null)
 
       try {
-        await targetsApi.createTarget({
+        const created = await targetsApi.createTarget({
           name: nameValue,
           type: 'RoundRobinTarget',
           params: {
@@ -856,7 +857,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
           private: onlyMe,
         })
         resetForm()
-        onCreated()
+        onCreated(created)
       } catch (err) {
         handleCreateError(err, persist)
       } finally {
@@ -898,7 +899,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     setHttpRequestError(null)
 
     try {
-      await targetsApi.createTarget({
+      const created = await targetsApi.createTarget({
         name: nameValue,
         type: targetType,
         params: formParams.params,
@@ -913,7 +914,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       })
 
       resetForm()
-      onCreated()
+      onCreated(created)
     } catch (err) {
       handleCreateError(err, persist)
     } finally {

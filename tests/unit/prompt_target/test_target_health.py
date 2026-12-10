@@ -44,6 +44,7 @@ from pyrit.prompt_target import (
     check_target_health_async,
     configure_target_health_checks,
     ensure_targets_healthy_async,
+    health_checkpoint,
     target_health_checks_enabled,
 )
 from pyrit.prompt_target.common import target_health
@@ -214,14 +215,20 @@ class TestCheckTargetHealth:
         assert (health.status, health.problem) == (TargetHealthStatus.UNHEALTHY, TargetHealthProblem.UNREACHABLE)
         assert "couldn't be reached" in health.reason
 
-    async def test_openai_target_at_a_refused_port_is_unreachable(self) -> None:
-        # A port bound without listening refuses connections, so the real OpenAI client fails to connect.
-        with socket.socket() as closed:
-            closed.bind(("127.0.0.1", 0))
-            port = closed.getsockname()[1]
-            target = OpenAIChatTarget(model_name="gpt-4o", endpoint=f"http://127.0.0.1:{port}/v1", api_key="key")
+    async def test_openai_target_whose_connection_is_refused_is_unreachable(self) -> None:
+        # The real OpenAI client gets a refused connection from its transport, without opening a socket.
+        def refuse(request: httpx2.Request) -> httpx2.Response:
+            raise httpx2.ConnectError("Connection refused", request=request)
 
-            health = await check_target_health_async(target=target)
+        transport = httpx2.MockTransport(refuse)
+        target = OpenAIChatTarget(
+            model_name="gpt-4o",
+            endpoint="https://api.example.test/v1",
+            api_key="key",
+            httpx_client_kwargs={"http_client": httpx2.AsyncClient(transport=transport), "max_retries": 0},
+        )
+
+        health = await check_target_health_async(target=target)
 
         assert (health.status, health.problem) == (TargetHealthStatus.UNHEALTHY, TargetHealthProblem.UNREACHABLE)
 
@@ -389,21 +396,28 @@ class TestCheckTargetHealth:
         assert "secret-key" not in health.reason
         assert "secret-key" not in caplog.text
 
-    async def test_reason_keeps_text_that_only_contains_a_short_header_value(self) -> None:
+    @pytest.mark.parametrize(
+        ("header_value", "message"),
+        [("1", "max_tokens is too large: 128000."), ("2", "The model gpt-4 turbo v2 isn't available.")],
+        ids=["value-starts-a-token", "value-ends-a-token"],
+    )
+    async def test_reason_keeps_text_that_only_contains_a_short_header_value(
+        self, header_value: str, message: str
+    ) -> None:
         target = OpenAIChatTarget(
             model_name="gpt-4o",
             endpoint="https://api.example.test/v1",
             api_key="secret-key",
-            headers='{"X-Priority": "1"}',
+            headers=f'{{"X-Priority": "{header_value}"}}',
         )
         error = _status_error(openai.BadRequestError, 400)
-        error.message = "max_tokens is too large: 128000. The key was secret-key."
+        error.message = f"{message} The key was secret-key."
         error.args = (error.message,)
 
         with patch.object(target, "_send_prompt_to_target_async", new_callable=AsyncMock, side_effect=error):
             health = await check_target_health_async(target=target)
 
-        assert "max_tokens is too large: 128000. The key was [REDACTED]." in health.reason
+        assert f"{message} The key was [REDACTED]." in health.reason
 
 
 async def _send_async(target: _ProbedTarget) -> None:
@@ -431,6 +445,18 @@ class TestRecordedHealth:
 
         assert (health.status, health.source) == (TargetHealthStatus.HEALTHY, TargetHealthSource.REQUEST)
         assert target.conversation_ids == ["attack"]
+
+    @pytest.mark.parametrize("response_error", ["unknown", "processing"])
+    async def test_a_request_answered_with_an_error_reply_records_no_health(
+        self, response_error: PromptResponseError
+    ) -> None:
+        target = _RepliesWithError(response_error=response_error)
+        await _send_async(target)
+        assert target.health is None
+
+        await check_target_health_async(target=target)
+
+        assert len(target.conversation_ids) == 2
 
     async def test_a_request_with_rejected_credentials_fails_the_check_without_a_probe(self) -> None:
         target = _ProbedTarget(error=_status_error(openai.AuthenticationError, 401))
@@ -722,6 +748,55 @@ class TestEnsureTargetsHealthy:
 
         assert len(target.conversation_ids) == 1
 
+    async def test_check_since_a_checkpoint_probes_a_target_seen_only_before_it(self) -> None:
+        seen_before, answered = _ProbedTarget(), _ProbedTarget()
+        await check_target_health_async(target=seen_before)
+        checkpoint = health_checkpoint()
+        await _send_async(answered)
+
+        await ensure_targets_healthy_async(targets=[seen_before, answered], observed_since=checkpoint)
+
+        assert len(seen_before.conversation_ids) == 2
+        assert answered.conversation_ids == ["attack"]
+
+    async def test_check_since_a_checkpoint_probes_a_target_whose_request_failed_after_it_answered(self) -> None:
+        target = _ProbedTarget()
+        checkpoint = health_checkpoint()
+        await _send_async(target)
+        target.error = _status_error(openai.NotFoundError, 404)
+        with pytest.raises(openai.NotFoundError):
+            await _send_async(target)
+
+        with pytest.raises(TargetUnhealthyError, match="HTTP 404"):
+            await ensure_targets_healthy_async(targets=[target], observed_since=checkpoint)
+
+        assert len(target.conversation_ids) == 3
+
+    async def test_check_since_a_checkpoint_probes_healthy_health_past_the_usual_age(self) -> None:
+        target = _ProbedTarget()
+        checkpoint = health_checkpoint()
+        await _send_async(target)
+
+        with patch.object(target_health, "RESULT_MAX_AGE_SECONDS", -1.0):
+            await ensure_targets_healthy_async(targets=[target], observed_since=checkpoint)
+
+        assert len(target.conversation_ids) == 2
+
+    async def test_check_since_a_checkpoint_reuses_unhealthy_health_however_old(self) -> None:
+        # Most targets aren't sent test requests, so a probe couldn't show the rejection again.
+        target = _ProbedTarget(error=_status_error(openai.AuthenticationError, 401))
+        checkpoint = health_checkpoint()
+        with pytest.raises(openai.AuthenticationError):
+            await _send_async(target)
+
+        with (
+            patch.object(target_health, "UNHEALTHY_RESULT_MAX_AGE_SECONDS", -1.0),
+            pytest.raises(TargetUnhealthyError, match="HTTP 401"),
+        ):
+            await ensure_targets_healthy_async(targets=[target], observed_since=checkpoint)
+
+        assert target.conversation_ids == ["attack"]
+
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_ensure_targets_healthy_async_does_nothing_when_checks_are_off() -> None:
@@ -799,6 +874,15 @@ class TestRoundRobinHealth:
         assert round_robin._health is None
         assert sorted(child.conversation_ids[0] == "attack" for child in children) == [False, True]
         assert all(len(child.conversation_ids) == 1 for child in children)
+
+    async def test_round_robin_checks_its_inner_targets_since_a_checkpoint(self) -> None:
+        children = [_ProbedTarget(), _ProbedTarget()]
+        round_robin = RoundRobinTarget(targets=list(children))
+        await check_target_health_async(target=round_robin)
+
+        await ensure_targets_healthy_async(targets=[round_robin], observed_since=health_checkpoint())
+
+        assert all(len(child.conversation_ids) == 2 for child in children)
 
     async def test_round_robin_health_is_unknown_until_an_inner_target_shows_it(self) -> None:
         round_robin = RoundRobinTarget(targets=[_ProbedTarget(), _ProbedTarget()])

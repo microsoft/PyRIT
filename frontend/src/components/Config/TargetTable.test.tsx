@@ -1286,13 +1286,18 @@ describe('TargetTable', () => {
   })
 
   describe('account', () => {
-    const REJECTED_MESSAGE = 'The last request was rejected. The credentials may be expired or invalid. '
+    // Labels say when the check ran, in the viewer's local time, so an old result doesn't look current.
+    const checkedAt = (health: TargetHealth) =>
+      new Date(health.observed_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    const REJECTED_REASON = `Credentials rejected (checked ${checkedAt(CREDENTIALS_REJECTED)}): `
+      + CREDENTIALS_REJECTED.reason
+    const REJECTED_MESSAGE = `${REJECTED_REASON} `
       + 'Update them through the API (PUT /api/targets/my_rejected/credentials) '
       + 'or with pyrit_scan set-target-credential my_rejected.'
     const acceptedTarget = makeTarget({
       target_registry_name: 'my_accepted', private: true, health: HEALTHY,
     })
-    const NOT_UPDATABLE_MESSAGE = 'The last request was rejected. The credentials may be expired or invalid. '
+    const NOT_UPDATABLE_MESSAGE = `${REJECTED_REASON} `
       + "This target doesn't allow credential updates, so ask whoever set it up to update them."
     const rejectedTarget = makeTarget({
       target_registry_name: 'my_rejected', private: true, health: CREDENTIALS_REJECTED, allow_credential_updates: true,
@@ -1360,11 +1365,7 @@ describe('TargetTable', () => {
       },
     )
 
-    // The label says when the check ran, in the viewer's local time, so an old result doesn't look current.
-    const unhealthyLabel = (health: TargetHealth) => {
-      const checkedAt = new Date(health.observed_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-      return `Unhealthy (checked ${checkedAt}): ${health.reason}`
-    }
+    const unhealthyLabel = (health: TargetHealth) => `Unhealthy (checked ${checkedAt(health)}): ${health.reason}`
 
     const MIXED_PROBLEMS: TargetHealth = {
       status: 'unhealthy',
@@ -1415,6 +1416,23 @@ describe('TargetTable', () => {
 
       const icon = rowFor('my_target').getByRole('img', { name: /^Unhealthy \(checked / })
       expect(icon).toHaveAccessibleName(expect.stringMatching(/^Unhealthy \(checked [^)]*2026[^)]*\): The provider has no such/))
+    })
+
+    it('should say when and why the credentials were rejected on the lock', () => {
+      const health: TargetHealth = {
+        ...CREDENTIALS_REJECTED,
+        reason: "The provider rejected the target's credentials: PermissionDeniedError (HTTP 403): The principal "
+          + 'does not have access to API/Operation.',
+        status_code: 403,
+        observed_at: '2026-03-04T15:30:00Z',
+      }
+      const target = makeTarget({ target_registry_name: 'my_target', private: true, health })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const lock = rowFor('my_target').getByRole('button', { name: /^Credentials rejected \(checked / })
+      expect(lock).toHaveAccessibleName(expect.stringMatching(
+        /^Credentials rejected \(checked [^)]*2026[^)]*\): The provider rejected .*HTTP 403\): The principal does not have access/,
+      ))
     })
 
     it('should show no icon for an inconclusive check', () => {
