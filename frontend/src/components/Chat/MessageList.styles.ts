@@ -19,15 +19,16 @@ export const useMessageListStyles = makeStyles({
   },
   messagePreview: {
     maxHeight: `calc(8 * ${tokens.lineHeightBase300})`,
-    overflow: 'hidden',
+    overflowX: 'auto',
+    overflowY: 'hidden',
   },
   messageExpandButton: {
+    alignSelf: 'flex-start',
+    flexShrink: 0,
     minWidth: 'auto',
-    marginTop: tokens.spacingVerticalXXS,
-    padding: `${tokens.spacingVerticalXXS} 0`,
-    color: tokens.colorBrandForegroundLink,
-    fontWeight: tokens.fontWeightSemibold,
-    ...mobileTouchTarget,
+    whiteSpace: 'nowrap',
+    color: tokens.colorBrandForeground1,
+    ...mobileTouchTargetHeight,
   },
   message: {
     display: 'flex',
