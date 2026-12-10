@@ -114,7 +114,7 @@ class _MultiJailDataset(_RemoteDatasetLoader):
         if languages is None:
             self.languages = list(MultiJailLanguage)
         else:
-            self._validate_enums(languages, MultiJailLanguage, "language")
+            self._validate_enums(values=languages, enum_cls=MultiJailLanguage, label="language")
             self.languages = languages
 
     @property

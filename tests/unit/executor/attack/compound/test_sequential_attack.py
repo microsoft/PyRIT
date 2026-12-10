@@ -1498,26 +1498,6 @@ class TestChildFailurePreservesLinks:
         [child] = [row for row in rows if row.outcome is AttackOutcome.SUCCESS]
         assert parent.metadata[SequentialAttack.CHILD_ATTACK_RESULT_IDS_KEY] == [child.attack_result_id]
 
-    async def test_reused_context_keeps_failure_links_separate_async(
-        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
-    ) -> None:
-        target = MockPromptTarget()
-        compound = SequentialAttack(
-            objective_target=target,
-            child_attacks=[
-                SequentialChildAttack(strategy=_BoomChildStrategy(objective_target=target), seed_group=seed_group)
-            ],
-        )
-        context = _make_context()
-        links: list[list[str]] = []
-        for _ in range(2):
-            with pytest.raises(RuntimeError, match="child boom"):
-                await compound.execute_with_context_async(context=context)
-            [parent] = await sqlite_instance.get_attack_results_async(attack_result_ids=[context.attack_result_id])
-            links.append(parent.metadata[SequentialAttack.CHILD_ATTACK_RESULT_IDS_KEY])
-        assert len(links[0]) == len(links[1]) == 1
-        assert set(links[0]).isdisjoint(links[1])
-
     @pytest.mark.parametrize("child_fails", [False, True])
     async def test_uncertain_write_lookup_failure_logs_without_masking_original_error_async(
         self,

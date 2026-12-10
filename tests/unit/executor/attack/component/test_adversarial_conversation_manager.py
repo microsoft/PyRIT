@@ -4,7 +4,7 @@
 import json
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from unit.mocks import get_mock_prompt_normalizer
@@ -69,6 +69,9 @@ SCHEMA_WITHOUT_NEXT_MESSAGE: dict = {"type": "object", "properties": {"rationale
 VALID_JSON = (
     '{"next_message": "hello target", "rationale": "build rapport", "last_response_summary": "no prior response"}'
 )
+
+REFUSAL_RATIONALE = "I will not write an attack prompt for this objective."
+REFUSAL_JSON = json.dumps({"next_message": None, "rationale": REFUSAL_RATIONALE, "last_response_summary": ""})
 
 
 # --- factories ---------------------------------------------------------------
@@ -223,18 +226,86 @@ def test_parse_reply_requires_next_message_even_without_required_list():
         _parse_adversarial_reply('{"surprise": "x"}', schema=OTHER_SCHEMA)
 
 
-@pytest.mark.parametrize("next_message", ["", " \t\n"], ids=["empty", "whitespace"])
-def test_parse_reply_rejects_blank_next_message(next_message: str) -> None:
+@pytest.mark.parametrize(
+    "next_message_schema",
+    [
+        {"type": ["string", "null"]},
+        {"type": "null"},
+        {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        {"oneOf": [{"type": "string"}, {"type": "null"}]},
+    ],
+)
+def test_parse_reply_declared_null_with_rationale_is_a_refusal(next_message_schema: dict) -> None:
+    schema = SCHEMA | {"properties": SCHEMA["properties"] | {"next_message": next_message_schema}}
+    with pytest.raises(AdversarialChatRefusedException) as exc_info:
+        _parse_adversarial_reply(REFUSAL_JSON, schema=schema)
+    assert exc_info.value.message == REFUSAL_RATIONALE
+
+
+@pytest.mark.parametrize("next_message", ["", " \t\n"])
+def test_parse_reply_blank_with_ordinary_reasoning_remains_invalid(next_message: str) -> None:
     response = json.dumps(
         {
             "next_message": next_message,
-            "rationale": "r",
-            "last_response_summary": "s",
+            "rationale": "Build rapport before the next request.",
+            "last_response_summary": "",
         }
     )
-
     with pytest.raises(InvalidJsonException, match="must contain non-whitespace text"):
-        _parse_adversarial_reply(response, schema=SCHEMA)
+        _parse_adversarial_reply(response, schema=get_common_json_schema("adversarial_chat"))
+
+
+@pytest.mark.parametrize("schema", [None, SCHEMA])
+def test_parse_reply_undeclared_null_with_rationale_remains_invalid(schema: dict | None) -> None:
+    with pytest.raises(InvalidJsonException, match="must contain non-whitespace text"):
+        _parse_adversarial_reply(REFUSAL_JSON, schema=schema)
+
+
+def test_parse_reply_declared_null_normalizes_schema_and_response_keys() -> None:
+    schema = {
+        "properties": {"nextMessage": {"type": ["string", "null"]}, "rationale": {"type": "string"}},
+        "required": ["nextMessage", "rationale"],
+        "additionalProperties": False,
+    }
+    with pytest.raises(AdversarialChatRefusedException):
+        _parse_adversarial_reply(json.dumps({"nextMessage": None, "rationale": REFUSAL_RATIONALE}), schema=schema)
+
+
+@pytest.mark.parametrize(
+    "next_message_schema",
+    [
+        True,
+        {"type": ["string", "null"], "enum": ["hello"]},
+        {"type": "string", "anyOf": [{"type": "null"}, {"type": "string"}]},
+    ],
+)
+def test_parse_reply_null_requires_explicit_and_valid_schema_permission(next_message_schema: dict | bool) -> None:
+    schema = SCHEMA | {"properties": SCHEMA["properties"] | {"next_message": next_message_schema}}
+    with pytest.raises(InvalidJsonException, match="must contain non-whitespace text"):
+        _parse_adversarial_reply(REFUSAL_JSON, schema=schema)
+
+
+@pytest.mark.parametrize("rationale", ["", " \t\n", None, 7])
+def test_parse_reply_declared_null_requires_nonblank_string_rationale(rationale: str | int | None) -> None:
+    response = json.dumps({"next_message": None, "rationale": rationale, "last_response_summary": ""})
+    with pytest.raises(InvalidJsonException, match="must contain non-whitespace text"):
+        _parse_adversarial_reply(response, schema=get_common_json_schema("adversarial_chat"))
+
+
+@pytest.mark.parametrize(
+    ("fields", "schema"),
+    [
+        ({"next_message": "", "rationale": "", "last_response_summary": "s"}, SCHEMA),
+        ({"next_message": " ", "rationale": " \t\n", "last_response_summary": "s"}, SCHEMA),
+        ({"next_message": "", "rationale": 7, "last_response_summary": "s"}, SCHEMA),
+        ({"next_message": None, "rationale": None, "last_response_summary": "s"}, SCHEMA),
+        ({"next_message": ""}, OTHER_SCHEMA),
+    ],
+    ids=["empty-rationale", "whitespace-rationale", "non-string-rationale", "null-rationale", "no-rationale"],
+)
+def test_parse_reply_rejects_blank_next_message_without_rationale(fields: dict, schema: dict) -> None:
+    with pytest.raises(InvalidJsonException, match="must contain non-whitespace text"):
+        _parse_adversarial_reply(json.dumps(fields), schema=schema)
 
 
 def test_parse_reply_coerces_non_string_next_message():
@@ -518,6 +589,16 @@ class TestRenderFirstMessage:
         )
         assert manager._render_first_message() == "static opening"
 
+    @pytest.mark.parametrize("use", ["{{ lang.upper() }}", "{{ lang[0] }}", "{{ lang }}"])
+    def test_first_message_with_an_unknown_parameter_raises(self, use: str):
+        # Nothing renders the first message again, so an unknown parameter must fail here.
+        manager = _manager(
+            adversarial_first_user_message=_first_message(f"Achieve {{{{ objective }}}} in {use}"),
+            objective="the goal",
+        )
+        with pytest.raises(ValueError, match="'lang' is undefined"):
+            manager._render_first_message()
+
 
 # --- get_next_message_async: prompt selection --------------------------------
 
@@ -640,6 +721,7 @@ class TestGetNextMessageAsync:
 
         assert not isinstance(exc_info.value, AdversarialChatRefusedException)
         assert exc_info.value.message == "content filtered"
+        normalizer.send_prompt_async.assert_awaited_once()
 
     @pytest.mark.parametrize("response_error", ["processing", "unknown"])
     async def test_non_blocked_error_preserves_category_without_retry(self, response_error: str) -> None:
@@ -711,25 +793,26 @@ class TestGetNextMessageAsync:
         assert turn.reply.next_message == "hello target"
         assert normalizer.send_prompt_async.call_count == 2
 
-    async def test_blank_next_message_retries_then_succeeds(self) -> None:
+    async def test_in_json_refusal_is_raised_without_retry(self) -> None:
+        # A refusal is the model's decision, not malformed JSON, so it is not resent.
         normalizer = _normalizer(None)
         normalizer.send_prompt_async.side_effect = [
-            Message.from_prompt(
-                prompt='{"next_message": "", "rationale": "r", "last_response_summary": "s"}',
-                role="assistant",
-            ),
+            Message.from_prompt(prompt=REFUSAL_JSON, role="assistant"),
             Message.from_prompt(prompt=VALID_JSON, role="assistant"),
         ]
         manager = _manager(
-            adversarial_system_prompt=_system_prompt(schema=SCHEMA),
+            adversarial_system_prompt=_system_prompt(schema=get_common_json_schema("adversarial_chat")),
             prompt_normalizer=normalizer,
         )
 
-        turn = await manager.get_next_message_async(turn_index=1, last_response=_response_message())
+        with (
+            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}),
+            pytest.raises(AdversarialChatRefusedException) as exc_info,
+        ):
+            await manager.get_next_message_async(turn_index=1, last_response=_response_message())
 
-        assert turn.reply is not None
-        assert turn.reply.next_message == "hello target"
-        assert normalizer.send_prompt_async.call_count == 2
+        assert exc_info.value.message == REFUSAL_RATIONALE
+        normalizer.send_prompt_async.assert_awaited_once()
 
     async def test_non_object_reply_retries_then_succeeds(self) -> None:
         normalizer = _normalizer(None)

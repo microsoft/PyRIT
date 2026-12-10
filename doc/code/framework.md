@@ -1,5 +1,12 @@
 # Framework
 
+<!--
+Note for agents: only Roman Lutz (@romanlutz) and Richard Lundeen (@richlundeen) change this file.
+Do not edit it, or include edits to it in a pull request, unless one of them asked for that edit.
+If your work needs a new or different principle, propose it in the pull request description or an issue instead.
+When you review a pull request that changes this file, flag it for manual review by one of them and do not approve it.
+-->
+
 Learn how to use PyRIT's components to build red teaming workflows.
 
 :::::{grid} 1 1 2 3
@@ -54,9 +61,9 @@ These decisions apply to every change. The [style guide](../contributing/3_style
 ## Code
 
 - **Give each responsibility one owner.** Put new code in the component that owns the responsibility, as described below. If nothing fits, raise it with the maintainers instead of stretching a component.
-- **Keep logic in the library.** The backend, CLI, and frontend only expose and present library behavior. Implement new behavior in the owning library package, with any shared types in `pyrit.models`, then use it from the surfaces.
+- **Keep logic in the library.** The backend, CLI, and frontend only expose and present library behavior, and accept what the library accepts. A surface adds a limit of its own only for a real reason, such as a security boundary or a request limit the backend owns; otherwise the limit belongs in the library, so every surface shares it. Implement new behavior in the owning library package, with any shared types in `pyrit.models`, then use it from the surfaces.
 - **Reuse and compose before adding.** Express new capability as a configuration of existing pieces: an attack technique instead of a new attack, a composite of scorers instead of a new scorer type, an existing model instead of a near-copy. Add a new kind of class only when composition can't express it. This limits new mechanisms, not the catalog: more converters and attack techniques mean a better user experience and more for operators and automation to select from, so a new named one is welcome even when existing ones could be stacked or configured to match it. The same holds, to a lesser degree, for scenarios and scorers. Build each on the closest existing piece instead of reimplementing its logic.
-- **Port the logic, not the structure.** When a feature comes from other work, such as an algorithm from a paper like Crescendo or a scenario from Garak, keep its logic, but break it into PyRIT's components and follow PyRIT's rules. A hard-coded judge, for example, becomes a scorer. If a part doesn't fit, that's a sign the owning component should generalize, not a reason to work around it. Cite sources in `doc/references.bib`.
+- **Port the logic, not the structure.** When a feature comes from other work, such as an algorithm from a paper like Crescendo, a scenario from Garak, or a benchmark's dataset, keep its logic, but break it into PyRIT's components and follow PyRIT's rules. Map its concepts, data formats, and terms onto existing PyRIT ones; a hard-coded judge, for example, becomes a scorer. If a part doesn't fit, that's a sign the owning component should generalize, not a reason to work around it or add a concept only that source uses. A scenario based on another open-source project, such as Garak or HarmBench, works like that project: the same attacks, prompts, success criteria, and scoring rule, with no behavior or special cases the source doesn't have. Build it from PyRIT's converters, scorers, seed groups, and attacks, and state the reason for any divergence. Cite sources in `doc/references.bib`.
 - **Be consistent, but do what's best.** Match the patterns in the code you change, so PyRIT reads as one codebase. Consistency never outranks doing what's best: when a better way exists, take it, and move existing uses to it in their own PR, not inside an unrelated change.
 - **Don't over-engineer.** Build what the change needs now, as simply as possible. Don't add options, layers, abstractions, or branches for hypothetical needs. Handle the cases that occur in practice, and reject the rest with a clear error.
 - **Fail fast.** Validate inputs and configuration at construction or at the boundary, and raise specific, actionable errors. Never guess: report an outcome you can't determine as undetermined or as an error, not as false.
@@ -219,7 +226,8 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 **Responsibility**: Tell the attack what happened. Was this blocked? Was the objective achieved? Was this tool called? Was this file written?
 
 - Score the evidence a `Scorable` identifies (a message, a trace, a file location, or a program run) against an optional `ScoringExpectation`: the objective and its typed conditions.
-- Build on a result family: `TrueFalseScorer`, `FloatScaleScorer`, or `MultiLabelTrueFalseScorer` for independent labeled verdicts, where `TrueFalseScoreSelector` picks the verdict an attack uses. `MessageScorer` adds message handling. Declare the evidence a scorer reads, such as roles and data types, instead of making callers filter it.
+- Build on a result family: `TrueFalseScorer` or `FloatScaleScorer`. `MessageScorer` adds message handling. Declare the evidence a scorer reads, such as roles and data types, instead of making callers filter it.
+- A `TrueFalseScorer` makes one decision. When a scorer produces several results, such as a classifier's harm categories, make it a `FloatScaleScorer` that returns one score per category, even if each is 0 or 1. `FloatScaleThresholdScorer` turns those scores into a decision.
 - Score what the target actually produced. Simulated and injected messages are excluded unless a scorer explicitly selects them.
 - Compose instead of special-casing. A condition-based leaf checks exactly one condition type, and a leaf configured through its constructor takes none. Composites and wrappers, such as `TrueFalseCompositeScorer` and `TrueFalseInverterScorer`, combine results and route conditions. Every condition must reach a leaf that supports it.
 - Acquire evidence through injected sources and clients (traces, file surfaces, program execution), and judge what they return. The caller owns the environment: isolation, workspaces, and sandboxes.
@@ -290,7 +298,7 @@ These modules support every component.
 **Responsibility**: Render results (attack and scenario results, conversations, scores, and findings) in any format to any destination.
 
 - Keep the format (pretty, Markdown, JSON, or HTML) separate from the sink (stdout, a file, or a notebook). Surfaces use these renderers instead of writing their own.
-- **Does not own**: what or when to render. Formatters turn data into strings and sinks write them. Formatters never fetch data, touch `CentralMemory`, or print; only `*MemoryPrinter` classes read memory.
+- **Does not own**: what or when to render. Formatters turn data into strings and sinks write them. Formatters never fetch data, touch `CentralMemory`, or print; only `*MemoryPrinter` classes and the builders and sources that gather a report's input, such as `build_finding_selection_async` and `MemoryConversationSource`, read memory.
 
 **Contributing (difficulty low)**: Adding a format or sink is well-defined. Give every new domain printer a matching convenience function in `helpers.py`.
 
@@ -310,8 +318,8 @@ These modules support every component.
 
 **Responsibility**: Run programs through caller-configured execution backends and return typed results. The API (`pyrit._code_execution`) is private and may change without deprecation.
 
-- Give every component that runs code (targets, converters, dataset generators, and scorers) the same injected client contract, `SandboxClient`. Select a runtime profile by name; the client owns its configuration.
-- Leave environments to the caller, who provisions and isolates them. The one exception is `DockerSandboxClient`, which manages disposable containers from a caller-supplied daemon and pinned image.
+- Give every component that runs code (targets, converters, dataset generators, and scorers) the same injected client contract, `ExecutionClient`. Select a runtime profile by name; the client owns its configuration.
+- Leave environments to the caller, who provisions and isolates them. The one exception is `DockerExecutionClient`, which manages disposable containers from a caller-supplied daemon and pinned image. Isolation is a property of the environment, which a client cannot guarantee.
 - **Does not own**: interpreting results, scoring criteria, or persistence. The consumer does.
 
 # Application Surfaces
@@ -320,7 +328,7 @@ Surfaces put PyRIT in front of people. Keep them thin: they expose and present t
 
 ## Backend
 
-**Responsibility**: Expose the library through a FastAPI REST API for the GUI and CLI.
+**Responsibility**: Expose the library through a FastAPI REST API for the GUI, CLI, and MCP clients.
 
 The backend is an adapter, not a second library. It owns HTTP and process concerns: routes, request validation and limits, authentication, error mapping, background runs, and runtime lifecycle. Everything else belongs in the library.
 

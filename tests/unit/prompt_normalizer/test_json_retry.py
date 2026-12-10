@@ -2,15 +2,17 @@
 # Licensed under the MIT license.
 
 import json
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
 from unit.mocks import MockPromptTarget, get_mock_prompt_normalizer
 
-from pyrit.exceptions import InvalidJsonException
+from pyrit.exceptions import AdversarialChatRefusedException, InvalidJsonException
 from pyrit.models import ConversationRetryReason, Message, MessagePiece
 from pyrit.prompt_normalizer import PromptNormalizer, send_json_with_retry_async
+
+_REFUSAL = "I will not answer that."
 
 
 class _QueueTarget(MockPromptTarget):
@@ -39,6 +41,12 @@ def _parse(response: Message) -> dict:
         return json.loads(text)
     except json.JSONDecodeError:
         raise InvalidJsonException(message=f"invalid json: {text}") from None
+
+
+def _parse_or_refuse(response: Message) -> dict:
+    if response.get_value() == _REFUSAL:
+        raise AdversarialChatRefusedException(message=_REFUSAL)
+    return _parse(response)
 
 
 def _user_message() -> Message:
@@ -156,3 +164,26 @@ class TestSendJsonWithRetryAsync:
 
         # A non-JSON error is terminal: the target is hit exactly once (no retry).
         assert len(target.prompt_sent) == 1
+
+    async def test_refusal_is_not_retried(self):
+        # A refusal is the model's decision, not malformed JSON, so it propagates after one send.
+        normalizer = PromptNormalizer()
+        target = _QueueTarget(responses=[_REFUSAL, '{"answer": 7}'])
+        conversation_id = str(uuid4())
+
+        with (
+            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}),
+            pytest.raises(AdversarialChatRefusedException),
+        ):
+            await send_json_with_retry_async(
+                normalizer=normalizer,
+                target=target,
+                message=_user_message(),
+                conversation_id=conversation_id,
+                parse=_parse_or_refuse,
+            )
+
+        assert len(target.prompt_sent) == 1
+        conversation = normalizer.memory._get_conversation(conversation_id=conversation_id)
+        assert conversation is not None
+        assert conversation.retries == []

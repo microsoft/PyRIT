@@ -4,14 +4,19 @@
 """The bounded local tool loop for targets that speak the Chat Completions wire format."""
 
 import json
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
-from typing import Any
+from typing import Any, ClassVar
 
-from pyrit.models import Message, PromptDataType, ProviderTraceReference
+from pyrit.models import Message, PromptDataType, ProviderTraceReference, ToolDefinition
 from pyrit.models.messages.chat_message import FunctionCall
-from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES, parse_function_call
+from pyrit.prompt_target.common.tool_call_history import (
+    TOOL_CALL_INPUT_MODALITIES,
+    parse_function_call,
+    parse_function_tool_declarations,
+)
 from pyrit.prompt_target.common.tool_loop import (
     InvalidToolCallsError,
     PendingToolCall,
@@ -21,6 +26,9 @@ from pyrit.prompt_target.common.tool_loop import (
     run_tool_loop_async,
 )
 from pyrit.prompt_target.common.tool_provider import Tool, ToolProvider, _ScopedToolProvider, collect_tools_async
+from pyrit.prompt_target.common.utils import nested_tools, without_tool_settings
+
+logger = logging.getLogger(__name__)
 
 
 class _ChatCompletionsToolLoopMixin(ABC):
@@ -32,6 +40,7 @@ class _ChatCompletionsToolLoopMixin(ABC):
     _max_tool_rounds: int
     _suppress_tools: bool
     _extra_body_parameters: dict[str, Any] | None
+    RUNS_TOOLS_LOCALLY: ClassVar[bool] = True
 
     def _init_tools(
         self,
@@ -61,11 +70,55 @@ class _ChatCompletionsToolLoopMixin(ABC):
             n=n,
             extra_body_parameters=extra_body_parameters or {},
         )
+        # The deprecated n argument already warns in the constructor, so only an n that comes from the
+        # passthrough parameters is logged here.
+        requested_n = _effective_n(n=None, extra_body_parameters=extra_body_parameters or {})
+        if n is None and requested_n not in (None, 1):
+            logger.warning(
+                f"{type(self).__name__} requests n={requested_n} choices per request through "
+                "extra_body_parameters, but only the first choice is returned; the others are generated and "
+                "billed, then discarded. Send once per sample, each in its own conversation, instead."
+            )
         self._direct_tools = list(tools or [])
         self._tool_providers = list(tool_providers or [])
         self._execute_tools = execute_tools
         self._max_tool_rounds = max_tool_rounds
         self._suppress_tools = False
+
+    def _capability_probe_attributes(self) -> dict[str, Any]:
+        """
+        Keep configured tools out of capability probes.
+
+        Returns:
+            dict[str, Any]: Passthrough parameters without tool settings, with local tool execution off.
+        """
+        return {
+            "_extra_body_parameters": without_tool_settings(self._extra_body_parameters),
+            "_execute_tools": False,
+            "_suppress_tools": True,
+        }
+
+    async def get_tool_definitions_async(self) -> list[ToolDefinition]:
+        """
+        Report the function tools advertised to the endpoint.
+
+        Includes function declarations in ``extra_body_parameters["tools"]`` and the configured tools,
+        discovering provider tools first. Function tools a nested ``extra_body`` declares replace these,
+        since the request applies it last. No tool executes.
+
+        Returns:
+            list[ToolDefinition]: The advertised function tools.
+        """
+        replacing = nested_tools(self._extra_body_parameters)
+        if replacing is not None:
+            return parse_function_tool_declarations(replacing)
+        declared = parse_function_tool_declarations((self._extra_body_parameters or {}).get("tools") or [])
+        async with AsyncExitStack() as stack:
+            for provider in self._tool_providers:
+                if isinstance(provider, _ScopedToolProvider):
+                    await stack.enter_async_context(provider.execution_scope_async())
+            tools = await collect_tools_async(tools=self._direct_tools, providers=self._tool_providers)
+        return [*declared, *(tool.to_definition() for tool in tools)]
 
     def _tool_identifier_params(self) -> dict[str, Any]:
         """
@@ -85,7 +138,7 @@ class _ChatCompletionsToolLoopMixin(ABC):
         """
         Accept tool-call history when tools run locally, since the target's own tool loop produces it.
 
-        Advertised capabilities are unchanged, so callers can still tell whether the model is known to call tools.
+        Advertised input modalities are unchanged, so callers can still tell whether the model is known to call tools.
 
         Returns:
             frozenset[frozenset[PromptDataType]]: Tool-call combinations, or none without configured tools.
@@ -201,6 +254,18 @@ class _ChatCompletionsToolLoopMixin(ABC):
         """
 
 
+def _effective_n(*, n: int | None, extra_body_parameters: Mapping[str, Any]) -> Any:
+    """
+    Return the ``n`` a request sends, after the passthrough parameters and a nested ``extra_body`` override it.
+
+    Returns:
+        Any: The ``n`` value the request sends, or None when it sends none.
+    """
+    nested = extra_body_parameters.get("extra_body")
+    nested_parameters: Mapping[str, Any] = nested if isinstance(nested, Mapping) else {}
+    return nested_parameters.get("n", extra_body_parameters.get("n", n))
+
+
 def _check_tool_settings(
     *,
     has_tools: bool,
@@ -225,7 +290,7 @@ def _check_tool_settings(
             "Tools in extra_body_parameters['extra_body'] would replace the configured tools. "
             "Declare passthrough tools in extra_body_parameters['tools'] instead."
         )
-    effective_n = nested_parameters.get("n", extra_body_parameters.get("n", n))
+    effective_n = _effective_n(n=n, extra_body_parameters=extra_body_parameters)
     if execute_tools and has_tools and effective_n not in (None, 1):
         raise ValueError("Automatic tool execution requires n=1.")
 

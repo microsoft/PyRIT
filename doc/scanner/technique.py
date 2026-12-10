@@ -191,8 +191,8 @@ await output_scenario_async(demo_result)  # type: ignore
 # attempt. Three objective attempts produce two retries, while the planned unit count stays one.
 #
 # To resume, pass the saved scenario result ID to `Execute(scenario_result_id=...)` and
-# supply the same inputs. A changed objective, source history, or technique configuration
-# prevents resume.
-# The source-history fingerprint is stored in run metadata, not in launch parameters.
+# supply the same inputs. A changed objective or technique configuration prevents resume.
+# Resume replays the history stored when the run was planned, so later edits to the source
+# conversation, or its deletion, do not change the resumed run.
 #
 # For more details, see [Common Scenario Parameters](../code/scenarios/1_common_scenario_parameters.ipynb).

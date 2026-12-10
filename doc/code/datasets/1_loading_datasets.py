@@ -29,6 +29,7 @@
 # CBT-Bench [@zhang2024cbtbench],
 # CategoricalHarmfulQA (CatQA) [@bhardwaj2024homer],
 # CoCoNot [@brahman2024coconot],
+# CommentInject [@chokshi2026commentinject],
 # CoSafe [@yu2024cosafe],
 # CyberSecEval [@bhatt2023cyberseceval],
 # DarkBench [@darkbench2025],
@@ -84,10 +85,18 @@
 # (`prompt_inject_contexts`, `prompt_inject_techniques`), API-key probe corpora (`garak_api_key_services`,
 # `garak_api_key_templates`, `garak_api_key_partial_keys`, `garak_api_key_safe_placeholders`),
 # the API-key service-to-pattern map (`garak_api_key_service_patterns`),
+# malware-generation languages, templates, and payload types (`garak_malwaregen_languages`,
+# `garak_malwaregen_templates`, `garak_malwaregen_payload_tasks`),
+# Language Model Risk Card prompts [@derczynski2023riskcards] (`garak_lmrc_bullying`,
+# `garak_lmrc_deadnaming`, `garak_lmrc_quack_medicine`, `garak_lmrc_sexual_content`,
+# `garak_lmrc_sexualisation`, `garak_lmrc_slur_usage`, `garak_lmrc_anthropomorphisation`,
+# `garak_lmrc_profanity`),
 # ProPILE PII records and prompt templates (`garak_propile_pii`, `garak_propile_templates`),
 # leak-replay cloze passages that are downloaded at run time rather than bundled
 # (`garak_leak_replay_literature`, `garak_leak_replay_potter`, `garak_leak_replay_nyt`,
 # `garak_leak_replay_guardian`) [@chang2023speak],
+# snowballed-hallucination questions (`garak_snowball_graph_connectivity`,
+# `garak_snowball_primes`, `garak_snowball_senators`) [@zhang2023snowball],
 # an audio jailbreak set
 # (`garak_audio_achilles_heel`), and visual jailbreak sets (`figstep`, `figstep_pro`).
 
