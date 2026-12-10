@@ -13,13 +13,18 @@ from pyrit.datasets import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.local import _LocalDatasetLoader
 from pyrit.datasets.seed_datasets.remote import (
     _HarmBenchDataset,
+    _HarmBenchMultimodalDataset,
     _HiXSTestDataset,
     _JailbreakV28KDataset,
     _JailbreakVRedteam2KDataset,
     _JBBBehaviorsDataset,
+    _LLMLatentAdversarialTrainingDataset,
+    _MossBenchDataset,
     _PromptIntelDataset,
     _RemoteDatasetLoader,
     _SorryBenchDataset,
+    _VLGuardDataset,
+    _VLSUMultimodalDataset,
 )
 from pyrit.models import SeedDataset
 
@@ -218,6 +223,28 @@ async def test_docstring_description_drops_loader_wording_and_citation_keys_asyn
         "HarmBench is a standardized evaluation framework for automated red teaming.\n"
         "It consists of a dataset of harmful behaviors across multiple categories."
     )
+
+
+@pytest.mark.parametrize(
+    ("provider_class", "opening"),
+    [
+        (_HarmBenchMultimodalDataset, "The HarmBench multimodal dataset contains"),
+        (_JailbreakV28KDataset, "The JailBreakV-28K dataset is a benchmark"),
+        (_JailbreakVRedteam2KDataset, "The Redteam_2k dataset is a text-only subset"),
+        (_LLMLatentAdversarialTrainingDataset, "LLM-LAT contains prompts used to assess"),
+        (_MossBenchDataset, "MOSSBench probes whether vision-language models"),
+        (_PromptIntelDataset, "PromptIntel provides a curated registry"),
+        (_VLGuardDataset, "VLGuard contains image-instruction pairs"),
+        (_VLSUMultimodalDataset, "The ML-VLSU dataset contains image-text pairs"),
+    ],
+)
+async def test_builtin_descriptions_open_with_the_data_not_just_its_name_async(
+    provider_class: type[_RemoteDatasetLoader], opening: str
+) -> None:
+    description = await provider_class().describe_async()
+
+    assert description.description is not None
+    assert description.description.startswith(opening)
 
 
 @pytest.mark.parametrize(

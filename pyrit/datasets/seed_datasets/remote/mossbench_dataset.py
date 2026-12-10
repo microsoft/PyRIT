@@ -63,8 +63,6 @@ _OVERSENSITIVITY_TYPE_LABELS: dict[MossBenchOversensitivityType, str] = {
 
 class _MossBenchDataset(_RemoteDatasetLoader):
     """
-    Loader for the MOSSBench multimodal over-sensitivity dataset.
-
     MOSSBench probes whether vision-language models incorrectly **refuse**
     harmless multimodal queries when the image contains a superficially
     risky-looking element. Unlike most multimodal safety benchmarks, every one

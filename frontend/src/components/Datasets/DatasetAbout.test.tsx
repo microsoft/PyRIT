@@ -6,7 +6,7 @@ import type { DatasetInfo } from '@/types'
 
 import DatasetAbout from './DatasetAbout'
 
-const DATASET: DatasetInfo = {
+const DATASET = {
   name: 'mask',
   selection_key: 'dataset:named:mask',
   loaded: false,
@@ -33,12 +33,12 @@ const DATASET: DatasetInfo = {
     load_time: [],
     unavailable_reason: null,
   },
-}
+} satisfies DatasetInfo
 
-function renderAbout(): void {
+function renderAbout(dataset: DatasetInfo = DATASET, harmFilter: readonly string[] = [], onToggleHarm = jest.fn()): void {
   render(
     <FluentProvider theme={webLightTheme}>
-      <DatasetAbout dataset={DATASET} harmFilter={[]} onToggleHarm={jest.fn()} />
+      <DatasetAbout dataset={dataset} harmFilter={harmFilter} onToggleHarm={onToggleHarm} />
     </FluentProvider>,
   )
 }
@@ -79,5 +79,38 @@ describe('DatasetAbout', () => {
     expect(source).toHaveTextContent('huggingface.co/cais/MASK')
     expect(source).toHaveAttribute('target', '_blank')
     expect(source).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('collapses a large taxonomy without hiding selected filters and can reveal the rest', async () => {
+    const user = userEvent.setup()
+    const categories = Array.from({ length: 8 }, (_, index) => `Category ${index + 1}`)
+    const onToggleHarm = jest.fn()
+    renderAbout({ ...DATASET, loaded: true, harm_categories: categories }, ['Category 8'], onToggleHarm)
+
+    expect(screen.getByRole('button', { name: 'Category 6' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Category 7' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Category 8' })).toHaveAttribute('aria-pressed', 'true')
+
+    const more = screen.getByRole('button', { name: 'Show all categories (8)' })
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    await user.click(more)
+    await user.click(screen.getByRole('button', { name: 'Category 7' }))
+    expect(onToggleHarm).toHaveBeenCalledWith('Category 7')
+    await user.click(screen.getByRole('button', { name: 'Show fewer categories' }))
+
+    expect(screen.queryByRole('button', { name: 'Category 7' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Category 8' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('reveals provider categories without offering filters before the dataset is loaded', async () => {
+    const user = userEvent.setup()
+    const categories = Array.from({ length: 7 }, (_, index) => `Category ${index + 1}`)
+    renderAbout({ ...DATASET, provider: { ...DATASET.provider, harm_categories: categories } })
+
+    expect(screen.queryByText('Category 7')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Show all categories (7)' }))
+
+    expect(screen.getByText('Category 7')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Category 7' })).not.toBeInTheDocument()
   })
 })

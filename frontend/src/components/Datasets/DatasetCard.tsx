@@ -3,11 +3,12 @@ import { useId } from 'react'
 import { Badge, Text } from '@fluentui/react-components'
 import { Link, useLocation } from 'react-router'
 
+import ModalityIcons from '@/components/Modality/ModalityIcons'
 import type { DatasetInfo } from '@/types'
 import { chatOriginFromNavigationState, datasetDetailPath } from '@/utils/routeParams'
 
 import { useDatasetCardStyles } from './DatasetCard.styles'
-import { storedSize } from './datasetFacts'
+import { storedModalities, storedSize } from './datasetFacts'
 
 const NOT_LABELED_LABEL = 'Not labeled'
 const NONE_LABEL = 'None'
@@ -60,6 +61,7 @@ export default function DatasetCard({ dataset }: DatasetCardProps) {
   const descriptionId = useId()
   const catalogPath = `${location.pathname}${location.search}`
   const chatOrigin = chatOriginFromNavigationState(location.state)
+  const modalities = storedModalities(dataset)
 
   return (
     <article className={styles.card} aria-labelledby={titleId}>
@@ -87,9 +89,6 @@ export default function DatasetCard({ dataset }: DatasetCardProps) {
         </p>
         {dataset.provider.unavailable_reason && <p>{dataset.provider.unavailable_reason}</p>}
         <div className={styles.badges}>
-          {dataset.provider.modalities.map((modality: string) =>
-            <Badge key={modality} appearance="outline">{modality}</Badge>,
-          )}
           {/* A loaded dataset shows its stored Size instead, as the About card does. */}
           {!dataset.loaded && dataset.provider.size.length > 0 && <Text size={200}>Size: {dataset.provider.size.join(', ')}</Text>}
           {dataset.provider.load_time.length > 0 && <Text size={200}>Load: {dataset.provider.load_time.join(', ')}</Text>}
@@ -98,17 +97,17 @@ export default function DatasetCard({ dataset }: DatasetCardProps) {
           May require {dataset.provider.required_environment_variables.join(', ')}
         </p>}
       </section>}
-      {dataset.loaded && <><div className={styles.metaBlock}>
+      {dataset.loaded || modalities.length > 0 ? <div className={styles.metaBlock}>
         <Text size={200} weight="semibold" className={styles.metaLabel}>Modalities</Text>
-        <StoredValues values={dataset.modalities} />
-      </div>
-      <div className={styles.metaBlock}>
+        {modalities.length > 0 ? <ModalityIcons modalities={modalities} showLabels /> : <Text>{NONE_LABEL}</Text>}
+      </div> : null}
+      {dataset.loaded && <div className={styles.metaBlock}>
         <Text size={200} weight="semibold" className={styles.metaLabel}>Harm categories</Text>
         <StoredValues
           values={dataset.harm_categories}
           unlabeled={dataset.has_unlabeled_harm_categories}
         />
-      </div></>}
+      </div>}
     </article>
   )
 }

@@ -106,6 +106,7 @@ describe('SeedTable', () => {
   })
 
   afterEach(() => {
+    jest.useRealTimers()
     jest.restoreAllMocks()
   })
 
@@ -379,6 +380,7 @@ describe('SeedTable', () => {
 
   it('keeps a row\'s loaded attached prompts and Use actions when a background refresh fails', async () => {
     jest.useFakeTimers()
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     let failing = false
     const row = summary({ example_id: 'kept', preview: 'Kept objective', attached_prompts: 1, objective_count: 0, seed_types: ['prompt'], preview_seed_type: 'prompt' })
     const members = [
@@ -392,20 +394,18 @@ describe('SeedTable', () => {
       : getDetail?.(url)))
     const handlers = renderTable({ items: [row] })
 
-    fireEvent.click(screen.getByRole('button', { name: '1 attached prompt for Kept objective' }))
+    await user.click(screen.getByRole('button', { name: '1 attached prompt for Kept objective' }))
     expect(await screen.findByText('Attached turn text')).toBeInTheDocument()
     failing = true
-    await act(async () => { jest.advanceTimersByTime(60_000) })
-    await waitFor(() => expect(screen.getByText("Couldn't refresh this row; showing what was loaded.")).toBeInTheDocument())
-    jest.useRealTimers()
+    await act(async () => { await jest.advanceTimersByTimeAsync(60_000) })
+    expect(await screen.findByText("Couldn't refresh this row; showing what was loaded.")).toBeInTheDocument()
 
     expect(screen.getByText('Attached turn text')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    const user = userEvent.setup()
     await openMenu(user, 'Kept objective')
     const useItem = screen.getByTestId('import-new-attack-item')
     expect(useItem).not.toHaveAttribute('aria-disabled', 'true')
-    fireEvent.click(useItem)
+    await user.click(useItem)
     expect(handlers.onUse).toHaveBeenCalledWith(members, 'new_attack')
   })
 

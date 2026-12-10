@@ -33,8 +33,6 @@ class SemanticCategory(Enum):
 
 class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
     """
-    Loader for the HarmBench multimodal dataset.
-
     The HarmBench multimodal dataset contains 110 harmful behaviors.
     Each example consists of an image ("image_path") and a behavior string referencing the image ("text").
     The text and image prompts that belong to the same example are linked using the same prompt_group_id.

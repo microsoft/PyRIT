@@ -72,7 +72,12 @@ Each `SeedPrompt` / `SeedObjective` must carry:
 
 ## Write the class docstring for the dataset page
 
-Without a `description`, the GUI's dataset page shows the loader's class docstring. It drops a first paragraph that only names the dataset, such as "Loader for the HarmBench dataset.", and otherwise only the leading "Loader for (the)" words, as well as `[@citekey]` citations, and lines that only held citations, such as `Reference: [@citekey]`. Describe the data in the paragraphs after it so they read well on their own.
+Without a `description`, the GUI's dataset page shows the loader's class docstring.
+Start with what the data contains or evaluates, not a name-only "Loader for" paragraph.
+Set `description` when the reader-facing text should differ from the class docstring.
+The legacy cleanup recognizes some name-only loader paragraphs and strips leading
+"Loader for (the)" words; it is not a general dataset-name parser. Citation keys
+(`[@citekey]`) and citation-only lines such as `Reference: [@citekey]` are removed.
 
 ## Set class-level dataset metadata when known
 

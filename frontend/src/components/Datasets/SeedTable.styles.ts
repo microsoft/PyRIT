@@ -71,6 +71,13 @@ export const useSeedTableStyles = makeStyles({
     flexDirection: 'column',
     gap: tokens.spacingVerticalXS,
   },
+  textContent: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalXS,
+    minWidth: 0,
+    width: '100%',
+  },
   text: {
     margin: 0,
     minWidth: 0,

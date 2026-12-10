@@ -372,41 +372,43 @@ function SeedRow({
               {item.preview_seed_type ? (
                 <Badge className={styles.typeTag} appearance="tint" size="small">{SEED_TYPE_LABELS[item.preview_seed_type]}</Badge>
               ) : null}
-              {showText ? (
-                <p
-                  id={textId}
-                  ref={textRef}
-                  className={mergeClasses(styles.text, !expanded && styles.clamp3)}
-                  data-testid="seed-row-text"
-                >
-                  <Highlighted text={text} search={search} />
-                </p>
-              ) : null}
+              <div className={styles.textContent}>
+                {showText ? (
+                  <p
+                    id={textId}
+                    ref={textRef}
+                    className={mergeClasses(styles.text, !expanded && styles.clamp3)}
+                    data-testid="seed-row-text"
+                  >
+                    <Highlighted text={text} search={search} />
+                  </p>
+                ) : null}
+                {loadingFullText ? <Spinner size="extra-tiny" label="Loading the full text…" /> : null}
+                {expanded && item.preview_truncated && detail.notFound ? (
+                  <p className={styles.note} role="status">{ROW_GONE}</p>
+                ) : null}
+                {expanded && item.preview_truncated && detail.error && !detail.detail ? (
+                  <p className={styles.note} role="alert">
+                    {"Couldn't load the full text."}{' '}
+                    <Button className={styles.touchTarget} size="small" appearance="transparent" onClick={detail.retry}>
+                      Try again
+                    </Button>
+                  </p>
+                ) : null}
+                {canExpand ? (
+                  <Link
+                    as="button"
+                    className={styles.toggle}
+                    aria-label={`${expanded ? 'Show less' : 'Show more'} of ${rowLabel}`}
+                    aria-expanded={expanded}
+                    aria-controls={textId}
+                    onClick={toggleExpanded}
+                  >
+                    {expanded ? 'Show less' : 'Show more'}
+                  </Link>
+                ) : null}
+              </div>
             </div>
-            {loadingFullText ? <Spinner size="extra-tiny" label="Loading the full text…" /> : null}
-            {expanded && item.preview_truncated && detail.notFound ? (
-              <p className={styles.note} role="status">{ROW_GONE}</p>
-            ) : null}
-            {expanded && item.preview_truncated && detail.error && !detail.detail ? (
-              <p className={styles.note} role="alert">
-                {"Couldn't load the full text."}{' '}
-                <Button className={styles.touchTarget} size="small" appearance="transparent" onClick={detail.retry}>
-                  Try again
-                </Button>
-              </p>
-            ) : null}
-            {canExpand ? (
-              <Link
-                as="button"
-                className={styles.toggle}
-                aria-label={`${expanded ? 'Show less' : 'Show more'} of ${rowLabel}`}
-                aria-expanded={expanded}
-                aria-controls={textId}
-                onClick={toggleExpanded}
-              >
-                {expanded ? 'Show less' : 'Show more'}
-              </Link>
-            ) : null}
             {compact ? (
               <div className={styles.rowFooter}>
                 <HarmChips categories={item.harm_categories} />

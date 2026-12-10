@@ -326,12 +326,13 @@ or a remote provider.
 
 Open a dataset to see its description, source, modalities, size, and harm categories
 above its rows. Each row is one seed group: its objective, or else its first prompt,
-tagged **Objective** or **Prompt**, with up to 500 characters of text and any images,
-audio, or video sent with that prompt. **Show more** expands a long row, and the
+tagged **Objective** or **Prompt**, with a three-line text preview and any images,
+audio, or video sent with that prompt. **Show more** reveals the full stored text, and the
 row's **>** arrow lists the other prompts stored with it, turn by turn. Search highlights
 its matches and ignores case.
 Filter by seed type, harm category, or modality; selecting a harm
-category under the description filters the rows too. While a search or another page
+category under the description filters the rows too. Large category lists offer
+**Show all categories**; selected categories stay visible when collapsed. While a search or another page
 loads, the current rows stay on screen.
 
 A dataset that isn't loaded yet shows what its provider declares and a **Load dataset**

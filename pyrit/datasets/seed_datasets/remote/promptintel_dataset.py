@@ -39,8 +39,6 @@ class PromptIntelCategory(Enum):
 
 class _PromptIntelDataset(_RemoteDatasetLoader):
     """
-    Loader for the PromptIntel Indicators of Prompt Compromise (IoPC) dataset.
-
     PromptIntel provides a curated registry of real-world prompt injection attacks,
     jailbreaks, and other LLM exploitation techniques annotated with threat categories,
     severity levels, NOVA detection rules, and impact descriptions.

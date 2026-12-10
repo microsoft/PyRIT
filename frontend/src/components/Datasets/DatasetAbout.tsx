@@ -20,6 +20,8 @@ interface DatasetAboutProps {
   readonly onToggleHarm: (category: string) => void
 }
 
+const COLLAPSED_HARM_CATEGORY_LIMIT = 6
+
 function Fact({ term, children }: { term: string; children: ReactNode }) {
   const styles = useDatasetAboutStyles()
   return (
@@ -75,10 +77,59 @@ function Description({ description }: { description: string }) {
   )
 }
 
+function HarmCategories({
+  categories,
+  loaded,
+  harmFilter,
+  onToggleHarm,
+}: Pick<DatasetAboutProps, 'harmFilter' | 'onToggleHarm'> & {
+  readonly categories: readonly string[]
+  readonly loaded: boolean
+}) {
+  const styles = useDatasetAboutStyles()
+  const labelId = useId()
+  const groupId = useId()
+  const [expanded, setExpanded] = useState(false)
+  const visible = categories.filter((category, index) =>
+    expanded || index < COLLAPSED_HARM_CATEGORY_LIMIT || harmFilter.includes(category),
+  )
+
+  return (
+    <div className={styles.fact}>
+      <span className={styles.term} id={labelId}>Harm categories</span>
+      <div id={groupId} className={styles.chips} role="group" aria-labelledby={labelId}>
+        {visible.map((category) => loaded ? (
+          <ToggleButton
+            key={category}
+            className={styles.chip}
+            size="small"
+            shape="circular"
+            appearance={harmFilter.includes(category) ? 'primary' : 'secondary'}
+            checked={harmFilter.includes(category)}
+            onClick={() => { onToggleHarm(category) }}
+          >
+            {category}
+          </ToggleButton>
+        ) : <Badge key={category} appearance="outline">{category}</Badge>)}
+      </div>
+      {expanded || visible.length < categories.length ? (
+        <Link
+          as="button"
+          className={styles.toggle}
+          aria-expanded={expanded}
+          aria-controls={groupId}
+          onClick={() => { setExpanded(!expanded) }}
+        >
+          {expanded ? 'Show fewer categories' : `Show all categories (${categories.length})`}
+        </Link>
+      ) : null}
+    </div>
+  )
+}
+
 /** What a dataset is: its description and facts. Harm category chips filter the table below. */
 export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: DatasetAboutProps) {
   const styles = useDatasetAboutStyles()
-  const harmLabelId = useId()
   const description = dataset.provider?.description
   const source = httpsUrl(dataset.provider?.source_url)
   const modalities = storedModalities(dataset)
@@ -104,31 +155,13 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
         <SizeFact dataset={dataset} />
       </dl>
       {harmCategories.length > 0 ? (
-        <div className={styles.fact}>
-          <span className={styles.term} id={harmLabelId}>Harm categories</span>
-          {dataset.loaded ? (
-            <div className={styles.chips} role="group" aria-labelledby={harmLabelId}>
-              {harmCategories.map((category) => (
-                <ToggleButton
-                  key={category}
-                  className={styles.chip}
-                  size="small"
-                  shape="circular"
-                  // A filled chip reads as selected; the default checked shade is too faint to tell apart.
-                  appearance={harmFilter.includes(category) ? 'primary' : 'secondary'}
-                  checked={harmFilter.includes(category)}
-                  onClick={() => { onToggleHarm(category) }}
-                >
-                  {category}
-                </ToggleButton>
-              ))}
-            </div>
-          ) : (
-            <div className={styles.chips}>
-              {harmCategories.map((category) => <Badge key={category} appearance="outline">{category}</Badge>)}
-            </div>
-          )}
-        </div>
+        <HarmCategories
+          key={dataset.selection_key}
+          categories={harmCategories}
+          loaded={dataset.loaded}
+          harmFilter={harmFilter}
+          onToggleHarm={onToggleHarm}
+        />
       ) : null}
     </section>
   )
