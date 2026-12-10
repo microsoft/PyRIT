@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type SubmitEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   Button,
@@ -201,7 +201,6 @@ function ScenarioPresetEditorContent({
   useBeforeUnload(useCallback((event: BeforeUnloadEvent): void => {
     if (hasUnsavedChanges && !allowNavigation.current) {
       event.preventDefault()
-      event.returnValue = ''
     }
   }, [hasUnsavedChanges]))
 
@@ -280,7 +279,7 @@ function ScenarioPresetEditorContent({
     setValidationError(null)
   }, [])
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+  const handleSubmit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     if (saving || loaded === null) {
       return
