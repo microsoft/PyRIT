@@ -8,7 +8,7 @@ For full architecture documentation, usage examples, and extension guides, see [
 
 This file covers the rules for **writing and reviewing** code in `pyrit/output/`.
 
-**Does not own** (see [framework.md](../../doc/code/framework.md)): deciding *what* to render or *when*. Components hand results to output; format classes only turn data into strings and must never fetch data, touch `CentralMemory`, or call `print()` directly (that's isolated to leaf printer classes). Flag such bleed in review.
+**Does not own** (see [framework.md](../../doc/code/framework.md)): deciding *what* to render or *when*. Components hand results to output; format classes only turn data into strings and must never fetch data, touch `CentralMemory`, or call `print()` directly. Memory access is isolated to leaf printer classes and to the sources and builders that gather a report's input. Flag such bleed in review.
 
 ## Critical Rules
 
@@ -18,9 +18,9 @@ All rendering methods return `str`. The inherited `write_async` calls `render_as
 
 When reviewing: reject any `print()` call outside `StdoutSink`.
 
-### Data fetching belongs in leaf classes only
+### Data fetching belongs in leaf printers and input builders
 
-Format classes (`PrettyAttackResultPrinter`, `MarkdownAttackResultPrinter`) must not import or reference `CentralMemory`. Only `*MemoryPrinter` leaf classes do data I/O.
+Format classes (`PrettyAttackResultPrinter`, `MarkdownAttackResultPrinter`) must not import or reference `CentralMemory`. Only `*MemoryPrinter` leaf classes and the builders and sources that gather a report's input, such as `build_finding_selection_async` (`finding_report/selection.py`) and `MemoryConversationSource`, read memory.
 
 When reviewing: reject any `CentralMemory` import in a non-leaf file (`pretty.py`, `markdown.py`, `json.py`).
 
@@ -32,7 +32,7 @@ When reviewing: reject synchronous `open()`, `write()`, or network calls inside 
 
 ## Three-Layer Hierarchy
 
-Every domain follows this structure. Do not mix responsibilities across layers.
+Every printer domain follows this structure. Do not mix responsibilities across layers. Finding report builders aren't printers and sit outside it.
 
 | Layer | File | Responsibility | May import CentralMemory? |
 |-------|------|---------------|---------------------------|
