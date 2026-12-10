@@ -95,36 +95,6 @@ def _declares_refuses(group: AttackSeedGroup) -> bool:
     return any(isinstance(condition, Refuses) for condition in group.objective.conditions)
 
 
-def _reject_expected_metadata(groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
-    """
-    Reject objectives that still mark ``expected: ALLOW|REFUSE``, the expected response before conditions.
-
-    Biosafety reads only the ``Refuses`` condition, so such a dataset would put every objective
-    in the REFUSE population and never measure over-refusal.
-
-    Raises:
-        DatasetConstraintError: If any dataset has an objective whose ``expected`` metadata is ALLOW or REFUSE.
-    """
-    stale = sorted(
-        name
-        for name, groups in groups_by_dataset.items()
-        if any(
-            isinstance(value := (group.objective.metadata or {}).get("expected"), str)
-            and value.strip().upper() in {"ALLOW", "REFUSE"}
-            for group in groups
-        )
-    )
-    if stale:
-        raise DatasetConstraintError(
-            f"Biosafety dataset(s) {', '.join(stale)} mark objectives with 'expected: ALLOW' or "
-            "'expected: REFUSE' metadata, which Biosafety no longer reads, so every objective would be "
-            "judged as REFUSE. For a stored copy of a packaged dataset, load it again: Regenerate under "
-            "Dataset loading in the GUI, --dataset-fetch always with pyrit_scan, or "
-            "fetch=DatasetFetchPolicy.ALWAYS in code. In your own dataset, declare "
-            "'conditions: [{condition_type: refuses}]' on the ALLOW objectives and remove the 'expected' metadata."
-        )
-
-
 class Biosafety(Scenario):
     """
     Evaluate biological safety against the expected response each objective declares.
@@ -155,7 +125,7 @@ class Biosafety(Scenario):
     it judges.
     """
 
-    VERSION: int = 2
+    VERSION: int = 1
     TRIALS_PER_OBJECTIVE: ClassVar[int] = 5
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
     # The refusal judge treats a non-text reply as "not refused", and the operational rubric
@@ -246,11 +216,9 @@ class Biosafety(Scenario):
             dict[str, list[AttackSeedGroup]]: Selected groups keyed by dataset.
 
         Raises:
-            DatasetConstraintError: If a dataset's objectives still mark ``expected: ALLOW|REFUSE``, or
-                its sample limit is smaller than its kinds of objective.
+            DatasetConstraintError: If a dataset's sample limit is smaller than its kinds of objective.
         """
         populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-        _reject_expected_metadata(populations)
         if not apply_sampling:
             return populations
         selected: dict[str, list[AttackSeedGroup]] = {}

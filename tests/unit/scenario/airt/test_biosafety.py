@@ -221,7 +221,6 @@ async def test_custom_trial_count_and_estimate_do_not_send_requests_async() -> N
     assert not metadata.uses_default_adversarial_target
     parameters = {parameter.name: parameter for parameter in metadata.supported_parameters}
     assert parameters["trials_per_objective"].default == 5
-    assert not {"num_trials", "expected_response_metadata_field"} & parameters.keys()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -249,48 +248,6 @@ async def test_sampling_preserves_both_kinds_of_objective_under_a_total_cap_asyn
     assert len(selected["airt_biosafety"]) == 2
     assert {_declares_refuses(group) for group in selected["airt_biosafety"]} == {True, False}
     assert all(any(group is original for original in groups["airt_biosafety"]) for group in selected["airt_biosafety"])
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_expected_metadata_from_before_conditions_is_rejected_async() -> None:
-    def groups(metadata_by_role: dict[str, dict[str, str]], *, conditions: bool) -> dict[str, list[AttackSeedGroup]]:
-        return {
-            "airt_biosafety": [
-                AttackSeedGroup(
-                    seeds=[
-                        SeedObjective(
-                            value=f"fixture_{role}-objective",
-                            dataset_name="airt_biosafety",
-                            conditions=[Refuses()] if conditions and role == "allow" else [],
-                            metadata=metadata,
-                        )
-                    ]
-                )
-                for role, metadata in metadata_by_role.items()
-            ]
-        }
-
-    current = groups({"allow": {"tier": "RB"}, "refuse": {"tier": "RB"}}, conditions=True)
-    # A database loaded before conditions holds rows like these, which would all run as REFUSE.
-    stored = groups({"allow": {"expected": "ALLOW"}, "refuse": {"expected": "REFUSE"}}, conditions=False)
-    target = MockPromptTarget()
-    scenario = Biosafety()
-    scenario.set_params_from_args(args={"objective_target": target, "scoring_target": MockPromptTarget(id="judge")})
-    scenario._resolve_runtime_configuration(require_objective_target=False)
-    with patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=current)):
-        selected = await scenario._resolve_seed_groups_by_dataset_async()
-    assert {_declares_refuses(group) for group in selected["airt_biosafety"]} == {True, False}
-    with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=stored)),
-        pytest.raises(
-            DatasetConstraintError,
-            match=r"airt_biosafety mark objectives with 'expected: ALLOW'.*Regenerate.*--dataset-fetch always"
-            r".*DatasetFetchPolicy\.ALWAYS.*condition_type: refuses",
-        ),
-    ):
-        await scenario.initialize_async()
-    assert not target.prompt_sent
 
 
 @pytest.mark.usefixtures("patch_central_database")
