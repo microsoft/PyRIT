@@ -13,7 +13,6 @@ from pyrit.prompt_target import (
     get_http_target_json_response_callback_function,
     get_http_target_regex_matching_callback_function,
 )
-from pyrit.prompt_target.http_target.http_target_callback_functions import _fetch_key
 
 sample_request = (
     'POST / HTTP/1.1\nHost: example.com\nContent-Type: application/json\n\n{"prompt": "{PLACEHOLDER_PROMPT}"}'
@@ -238,17 +237,7 @@ def test_parse_json_response_quoted_key_may_contain_dots():
     assert parse_json_response(mock_response) == "gpt"
 
 
-@pytest.mark.parametrize(
-    ("data", "key", "expected"),
-    [
-        ({"choices": [{"message": {"content": "hello"}}]}, "choices[0].message.content", "hello"),
-        ({"result": None}, "result", ""),
-    ],
-)
-def test_fetch_key_called_with_keywords(data: dict, key: str, expected: str):
-    assert _fetch_key(data=data, key=key) == expected
-
-
-def test_fetch_key_rejects_positional_arguments():
-    with pytest.raises(TypeError):
-        _fetch_key({"a": 1}, "a")  # ty: ignore[too-many-positional-arguments]
+def test_parse_json_response_null_returns_empty_string() -> None:
+    mock_response = httpx.Response(200, content=b'{"result": null}')
+    parse_json_response = get_http_target_json_response_callback_function(key="result")
+    assert parse_json_response(mock_response) == ""
