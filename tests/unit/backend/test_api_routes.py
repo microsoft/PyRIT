@@ -1698,7 +1698,7 @@ class TestTargetRoutes:
         with (
             patch("pyrit.backend.routes.targets.has_admin_access", return_value=False),
             patch(
-                "pyrit.backend.services.target_service._fetch_akv_secret_value_async",
+                "pyrit.setup.environment_loading._fetch_akv_secret_value_async",
                 new_callable=AsyncMock,
                 return_value="sk-from-the-vault",
             ) as read_secret,
@@ -1724,7 +1724,7 @@ class TestTargetRoutes:
         with (
             patch("pyrit.backend.routes.targets.has_admin_access", return_value=True),
             patch(
-                "pyrit.backend.services.target_service._fetch_akv_secret_value_async",
+                "pyrit.setup.environment_loading._fetch_akv_secret_value_async",
                 new_callable=AsyncMock,
                 return_value="sk-from-the-vault",
             ) as read_secret,

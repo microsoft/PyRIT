@@ -16,7 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from azure.core.exceptions import ClientAuthenticationError, ResourceNotFoundError
+from azure.core.exceptions import ResourceNotFoundError
 from pydantic import ValidationError
 
 from pyrit.backend.models import CreateTargetRequest
@@ -2396,7 +2396,7 @@ def _key_vault_request(*, persist: bool = False, target_type: str = "OpenAIChatT
 def _key_vault(value: str | None = _VAULT_KEY, *, error: Exception | None = None) -> Any:
     """Stand in for Key Vault: reading the secret returns ``value``, or raises ``error``."""
     return patch(
-        "pyrit.backend.services.target_service._fetch_akv_secret_value_async",
+        "pyrit.setup.environment_loading._fetch_akv_secret_value_async",
         new_callable=AsyncMock,
         return_value=value,
         side_effect=error,
@@ -2488,35 +2488,13 @@ class TestKeyVaultSecrets:
         ]
         assert "vault_chat" not in TargetRegistry.get_registry_singleton().instances.get_names()
 
-    @pytest.mark.parametrize(
-        ("secret", "message"),
-        [
-            (
-                {"error": ClientAuthenticationError(message="DefaultAzureCredential failed to retrieve a token")},
-                (
-                    f"Couldn't read Key Vault secret '{_KEY_VAULT_SECRET}': DefaultAzureCredential failed to "
-                    "retrieve a token"
-                ),
-            ),
-            ({"value": None}, f"Key Vault secret '{_KEY_VAULT_SECRET}' has no value."),
-            (
-                {"value": f"{_VAULT_KEY}\nnext-line"},
-                (
-                    f"Key Vault secret '{_KEY_VAULT_SECRET}' can't be sent as a key: 'api_key' contains a line "
-                    "break or another control character."
-                ),
-            ),
-        ],
-    )
-    async def test_refuses_a_secret_it_cant_read_as_a_key(
-        self, tmp_path: Path, secret: dict[str, Any], message: str
-    ) -> None:
-        with _key_vault(**secret), pytest.raises(ValueError) as refusal:
+    async def test_refuses_a_secret_it_cant_read_before_saving_anything(self, tmp_path: Path) -> None:
+        with _key_vault(None), pytest.raises(ValueError) as refusal:
             await TargetService().create_target_async(
                 request=_key_vault_request(persist=True), is_admin=True, recipes_source=str(tmp_path)
             )
 
-        assert str(refusal.value) == message
+        assert str(refusal.value) == f"Key Vault secret '{_KEY_VAULT_SECRET}' has no value."
         assert TargetRegistry.get_registry_singleton().instances.get("vault_chat") is None
         assert not (tmp_path / "targets").exists()
 

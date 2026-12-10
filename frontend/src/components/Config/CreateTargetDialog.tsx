@@ -36,7 +36,7 @@ import {
 } from '@/components/Parameters/parameterForm'
 import { useSaveOrTemporary } from '@/hooks/useSaveOrTemporary'
 import { targetsApi } from '@/services/api'
-import { apiErrorMessage, isNotSaveableError, notSaveableReason, toApiError } from '@/services/errors'
+import { bodyFieldErrorMessage, isNotSaveableError, notSaveableReason, toApiError } from '@/services/errors'
 import { listRegisteredTargets } from '@/services/targetRegistry'
 import type { TargetAuthMode, TargetInstance, TargetSaveabilityRequest, TargetTypeEntry } from '@/types'
 import { suggestRegistryName, validateRegistryName } from '@/utils/registryName'
@@ -354,6 +354,7 @@ export default function CreateTargetDialog({
   const [httpRequestError, setHttpRequestError] = useState<string | null>(null)
   const errorMessageRef = useRef<HTMLDivElement>(null)
   const httpRequestFieldRef = useRef<HTMLTextAreaElement>(null)
+  const keyVaultSecretInputRef = useRef<HTMLInputElement>(null)
   const [fieldErrors, setFieldErrors] = useState<{
     targetType?: string | undefined
     endpoint?: string
@@ -371,10 +372,12 @@ export default function CreateTargetDialog({
   useEffect(() => {
     if (httpRequestError) {
       httpRequestFieldRef.current?.focus()
+    } else if (fieldErrors.keyVaultSecret) {
+      keyVaultSecretInputRef.current?.focus()
     } else if (error) {
       errorMessageRef.current?.focus()
     }
-  }, [error, httpRequestError])
+  }, [error, httpRequestError, fieldErrors.keyVaultSecret])
 
   // --- RoundRobin-specific state ---
   // The list of targets available for selection (fetched once when dialog opens).
@@ -833,10 +836,14 @@ export default function CreateTargetDialog({
       if (nameInputRef.current?.value === nameValue) nameInputRef.current.focus()
       return
     }
+    const keyVaultSecretMessage = bodyFieldErrorMessage(apiError, 'key_vault_secret')
+    if (keyVaultSecretMessage !== null) {
+      setFieldErrors((previous) => ({ ...previous, keyVaultSecret: keyVaultSecretMessage }))
+      return
+    }
     // Surface the backend's RFC 7807 `detail` (e.g. RoundRobinTarget validation
-    // messages) rather than the generic axios "Request failed with status code 400",
-    // with a 422's field messages, such as why a Key Vault secret URL was refused.
-    setError(apiErrorMessage(apiError))
+    // messages) rather than the generic axios "Request failed with status code 400".
+    setError(apiError.detail)
     setHttpRequestError(
       targetType === 'HTTPTarget' && apiError.status === 400 ? apiError.detail : null,
     )
@@ -1430,6 +1437,7 @@ export default function CreateTargetDialog({
                       validationState={fieldErrors.keyVaultSecret ? 'error' : 'none'}
                     >
                       <Input
+                        ref={fluentRef(keyVaultSecretInputRef)}
                         placeholder="https://your-vault.vault.azure.net/secrets/your-secret"
                         value={keyVaultSecret}
                         disabled={submitting}

@@ -11,7 +11,7 @@ import unicodedata
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import unquote, urlsplit
 
-from pyrit.auth import parse_request_headers
+from pyrit.auth import clean_credential_value, parse_request_headers
 from pyrit.auth.credential_values import FRAMING_HEADER_NAMES
 from pyrit.models.catalog import RestoreFailureReason, normalized_endpoint
 
@@ -171,6 +171,44 @@ def get_key_vault_secret_parameter(cls: type) -> str:
             message=f"'{cls.__name__}' can't use a Key Vault secret.",
         )
     return declared[0]
+
+
+async def resolve_key_vault_secret_async(*, cls: type, secret_url: str) -> tuple[str, str]:
+    """
+    Read the key an entry takes from an Azure Key Vault secret, and find the parameter that takes it.
+
+    The secret is read with this machine's Azure identity (``DefaultAzureCredential``), and the entry can send the
+    key to any address, so callers decide who may name a secret. Like a typed key, surrounding whitespace is removed
+    and a value that can't be sent in a request is refused.
+
+    Args:
+        cls (type): The class the entry is built from.
+        secret_url (str): The secret's URL, ``https://{vault}.vault.azure.net/secrets/{name}[/{version}]``.
+
+    Returns:
+        tuple[str, str]: The parameter that takes the key, and the key.
+
+    Raises:
+        SavedEntryRefusedError: If the class can't take its key from a Key Vault secret, or the secret can't be read,
+            has no value, or can't be sent as a key. The message names the secret, never its value.
+    """
+    # pyrit.setup builds on the registries, so it's imported only when a secret is read.
+    from pyrit.setup.environment_loading import _fetch_akv_secret_value_async
+
+    parameter = get_key_vault_secret_parameter(cls)
+    try:
+        key = await _fetch_akv_secret_value_async(secret_url)
+    except Exception as error:
+        message = f"Couldn't read Key Vault secret '{secret_url}': {error}"
+        raise SavedEntryRefusedError(reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL, message=message) from error
+    if not key:
+        message = f"Key Vault secret '{secret_url}' has no value."
+        raise SavedEntryRefusedError(reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL, message=message)
+    try:
+        return parameter, clean_credential_value(key, name=parameter)
+    except ValueError as error:
+        message = f"Key Vault secret '{secret_url}' can't be sent as a key: {error}"
+        raise SavedEntryRefusedError(reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL, message=message) from error
 
 
 def _is_address(address: object, *, endpoint: str) -> bool:

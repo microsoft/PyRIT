@@ -86,9 +86,9 @@ from pyrit.registry.instance_registry import (
 from pyrit.registry.registry_recipe_rules import (
     SavedEntryRefusedError,
     get_key_vault_secret_parameter,
+    resolve_key_vault_secret_async,
     resolve_listed_credential,
 )
-from pyrit.setup.environment_loading import _fetch_akv_secret_value_async
 
 logger = logging.getLogger(__name__)
 
@@ -844,9 +844,10 @@ class TargetService:
             return self._listed_credential(
                 request=request, target_cls=target_cls, params=params, server_credentials=server_credentials
             )
-        parameter = self._key_vault_secret_parameter(target_cls)
-        key = await self._read_key_vault_secret_async(secret_url=request.key_vault_secret, parameter=parameter)
-        return parameter, key
+        try:
+            return await resolve_key_vault_secret_async(cls=target_cls, secret_url=request.key_vault_secret)
+        except SavedEntryRefusedError as error:
+            raise ValueError(str(error)) from error
 
     @staticmethod
     def _listed_credential(
@@ -892,31 +893,6 @@ class TargetService:
             return get_key_vault_secret_parameter(target_cls)
         except SavedEntryRefusedError as error:
             raise ValueError(str(error)) from error
-
-    @staticmethod
-    async def _read_key_vault_secret_async(*, secret_url: str, parameter: str) -> str:
-        """
-        Read a target's key from a Key Vault secret with this server's Azure identity.
-
-        Like a typed key, surrounding whitespace is removed and a value that can't be sent in a request is refused.
-
-        Returns:
-            str: The key.
-
-        Raises:
-            ValueError: If the secret can't be read, has no value, or can't be sent as a key. The message names the
-                secret, never its value.
-        """
-        try:
-            key = await _fetch_akv_secret_value_async(secret_url)
-        except Exception as error:
-            raise ValueError(f"Couldn't read Key Vault secret '{secret_url}': {error}") from error
-        if not key:
-            raise ValueError(f"Key Vault secret '{secret_url}' has no value.")
-        try:
-            return clean_credential_value(key, name=parameter)
-        except ValueError as error:
-            raise ValueError(f"Key Vault secret '{secret_url}' can't be sent as a key: {error}") from error
 
     async def _requested_params_async(
         self,

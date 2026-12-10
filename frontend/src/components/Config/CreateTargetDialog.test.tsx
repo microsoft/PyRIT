@@ -3752,7 +3752,7 @@ describe("CreateTargetDialog saving", () => {
     expect(screen.queryByRole("textbox", { name: /Key Vault secret URL/ })).not.toBeInTheDocument();
   });
 
-  it("should say why the server refused a Key Vault secret URL", async () => {
+  it("should show why the server refused a Key Vault secret URL on that field and focus it", async () => {
     const user = userEvent.setup();
     mockedTargetsApi.listTargetTypes.mockResolvedValue(KEY_VAULT_TYPES);
     mockedTargetsApi.createTarget.mockRejectedValueOnce(axiosError(422, {
@@ -3771,12 +3771,14 @@ describe("CreateTargetDialog saving", () => {
 
     await fillAzureOpenAiChat(user);
     await user.click(screen.getByRole("radio", { name: "Key Vault secret" }));
-    await pasteInto(user, screen.getByRole("textbox", { name: /Key Vault secret URL/ }), "openai-key");
+    const urlInput = screen.getByRole("textbox", { name: /Key Vault secret URL/ });
+    await pasteInto(user, urlInput, "openai-key");
     await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
-    expect(await screen.findByText(
-      "Request validation failed: key_vault_secret: Invalid AKV secret URL: 'openai-key'.",
-    )).toBeInTheDocument();
+    await waitFor(() => expect(urlInput).toHaveFocus());
+    expect(urlInput).toBeInvalid();
+    expect(urlInput).toHaveAccessibleDescription(/Invalid AKV secret URL: 'openai-key'\./);
+    expect(screen.queryByText(/Request validation failed/)).not.toBeInTheDocument();
   });
 
   it("should offer Temporary with the reason when the target uses an API key", async () => {

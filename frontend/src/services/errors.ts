@@ -153,6 +153,12 @@ export function apiErrorMessage(error: ApiError): string {
   return messages.length > 0 ? `${error.detail}: ${messages.join('; ')}` : error.detail
 }
 
+/** A 422's message for one request body field, such as `key_vault_secret`, or null when it gives none. */
+export function bodyFieldErrorMessage(error: ApiError, field: string): string | null {
+  const fieldError = error.fieldErrors.find((item) => item.field === `body.${field}`)
+  return fieldError ? fieldError.message.replace(VALUE_ERROR_PREFIX, '') : null
+}
+
 /** Problem type the backend gives a target it refused to save, which can still be created without saving it. */
 const NOT_SAVEABLE_ERROR_TYPE = '/errors/not-saveable'
 

@@ -3,9 +3,11 @@
 
 from collections.abc import Iterator
 from typing import Any
+from unittest.mock import AsyncMock, patch
 from urllib.parse import quote
 
 import pytest
+from azure.core.exceptions import ClientAuthenticationError
 
 from pyrit.models.catalog import RestoreFailureReason, ServerCredential
 from pyrit.registry import ConverterRegistry, TargetRegistry
@@ -14,6 +16,7 @@ from pyrit.registry.registry_recipe_rules import (
     check_saveable_class,
     check_saved_copy_params,
     check_saved_entry_params,
+    resolve_key_vault_secret_async,
     resolve_listed_credential,
 )
 
@@ -641,6 +644,58 @@ def test_resolve_listed_credential_refuses_a_key_that_isnt_set(
 
     assert refusal.value.reason is RestoreFailureReason.UNSUPPORTED_CREDENTIAL
     assert str(refusal.value) == "Server credential 'contoso' isn't set on this server."
+
+
+_KEY_VAULT_SECRET = "https://contoso-vault.vault.azure.net/secrets/openai-key"
+
+
+def _key_vault(value: str | None = None, *, error: Exception | None = None) -> Any:
+    """Stand in for Key Vault: reading the secret returns ``value``, or raises ``error``."""
+    return patch(
+        "pyrit.setup.environment_loading._fetch_akv_secret_value_async",
+        new_callable=AsyncMock,
+        return_value=value,
+        side_effect=error,
+    )
+
+
+async def test_resolve_key_vault_secret_async_reads_the_key_for_the_class_key_parameter() -> None:
+    cls = TargetRegistry.get_registry_singleton().get_class("OpenAIChatTarget")
+
+    with _key_vault("sk-from-the-vault\n") as read_secret:
+        resolved = await resolve_key_vault_secret_async(cls=cls, secret_url=_KEY_VAULT_SECRET)
+
+    assert resolved == ("api_key", "sk-from-the-vault")
+    read_secret.assert_awaited_once_with(_KEY_VAULT_SECRET)
+
+
+@pytest.mark.parametrize(
+    ("secret", "message"),
+    [
+        (
+            {"error": ClientAuthenticationError(message="DefaultAzureCredential failed to retrieve a token")},
+            f"Couldn't read Key Vault secret '{_KEY_VAULT_SECRET}': DefaultAzureCredential failed to retrieve a token",
+        ),
+        ({"value": None}, f"Key Vault secret '{_KEY_VAULT_SECRET}' has no value."),
+        (
+            {"value": "sk-from-the-vault\nnext-line"},
+            (
+                f"Key Vault secret '{_KEY_VAULT_SECRET}' can't be sent as a key: 'api_key' contains a line break or "
+                "another control character."
+            ),
+        ),
+    ],
+)
+async def test_resolve_key_vault_secret_async_refuses_a_secret_it_cant_read_as_a_key(
+    secret: dict[str, Any], message: str
+) -> None:
+    cls = TargetRegistry.get_registry_singleton().get_class("OpenAIChatTarget")
+
+    with _key_vault(**secret), pytest.raises(SavedEntryRefusedError) as refusal:
+        await resolve_key_vault_secret_async(cls=cls, secret_url=_KEY_VAULT_SECRET)
+
+    assert refusal.value.reason is RestoreFailureReason.UNSUPPORTED_CREDENTIAL
+    assert str(refusal.value) == message
 
 
 @pytest.mark.parametrize("class_name", _OPENAI_CLASSES)
