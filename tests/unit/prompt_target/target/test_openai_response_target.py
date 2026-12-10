@@ -1722,7 +1722,7 @@ def test_validate_response_success(target: OpenAIResponseTarget, dummy_text_mess
     mock_response.status = "completed"
     mock_response.output = [{"type": "message", "content": [{"text": "Hello"}]}]
 
-    result = target._validate_response(mock_response, dummy_text_message_piece)
+    result = target._validate_response(response=mock_response, request=dummy_text_message_piece)
     assert result is None
 
 
@@ -1738,7 +1738,7 @@ def test_validate_response_non_content_filter_error(
     mock_response.status = "completed"
 
     with pytest.raises(PyritException, match="Response error: invalid_request"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def test_validate_response_invalid_status(target: OpenAIResponseTarget, dummy_text_message_piece: MessagePiece):
@@ -1749,7 +1749,7 @@ def test_validate_response_invalid_status(target: OpenAIResponseTarget, dummy_te
     mock_response.output = []
 
     with pytest.raises(PyritException, match="Unexpected status: failed"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def test_validate_response_empty_output(target: OpenAIResponseTarget, dummy_text_message_piece: MessagePiece):
@@ -1760,7 +1760,7 @@ def test_validate_response_empty_output(target: OpenAIResponseTarget, dummy_text
     mock_response.output = []
 
     with pytest.raises(EmptyResponseException, match="empty response"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def _make_reasoning_section() -> MagicMock:
@@ -1816,7 +1816,7 @@ def test_validate_response_truncated_warns_and_does_not_raise(
     response = _make_truncated_response(output=[_make_reasoning_section(), _make_empty_message_section()])
 
     with caplog.at_level(logging.WARNING):
-        result = target._validate_response(response, dummy_text_message_piece)
+        result = target._validate_response(response=response, request=dummy_text_message_piece)
 
     assert result is None
     assert "max_output_tokens" in caplog.text
@@ -2207,7 +2207,7 @@ async def test_content_filter_captures_usage_status_and_incomplete_reason(target
     response.usage = _make_usage()
     response.model_dump_json.return_value = "{}"
 
-    message = target._handle_content_filter_response(response, request)
+    message = target._handle_content_filter_response(response=response, request=request)
 
     piece = message.message_pieces[0]
     assert piece.response_error == "blocked"
