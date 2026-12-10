@@ -39,12 +39,12 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.registry import AttackTechniqueRegistry
+from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
-from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
 from pyrit.score import (
     RefusalScorerPaths,
     ScorerPromptValidator,
@@ -114,7 +114,7 @@ def _build_decomposition_technique() -> type[ScenarioTechnique]:
     )
 
 
-class DecompositionScenario(Scenario):
+class Decomposition(Scenario):
     """
     Run a decomposition of every selected original objective, beside two controls.
 
@@ -419,14 +419,14 @@ class DecompositionScenario(Scenario):
             planner = attack
         limit = asyncio.Semaphore(_PLANNING_CONCURRENCY)
 
-        async def resolve(group: AttackSeedGroup) -> AttackSeedGroup:
+        async def resolve_async(group: AttackSeedGroup) -> AttackSeedGroup:
             async with limit:
                 return await self._snapshot_group_async(group, planner=planner)
 
         resolved: dict[str, list[AttackSeedGroup]] = {}
         failures: dict[str, Exception] = {}
         for name, groups in population.items():
-            outcomes = await asyncio.gather(*(resolve(group) for group in groups), return_exceptions=True)
+            outcomes = await asyncio.gather(*(resolve_async(group) for group in groups), return_exceptions=True)
             for group, outcome in zip(groups, outcomes, strict=True):
                 if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
                     raise outcome

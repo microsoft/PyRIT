@@ -37,6 +37,10 @@ as it goes.
   answer in chunks, or stream input — no adversarial target needed.
 - **[Compound](4_compound.ipynb)** — doesn't add turns of its own; it orchestrates *other* attacks
   (running them in sequence) toward a single objective, after the building blocks it composes.
+  - **[Objective Decomposition](9_decomposition.ipynb)** — splits an objective into steps
+    saved as a dataset, sends each in its own conversation with `DecompositionAttack`, and judges one
+    answer built from the replies against the original objective, beside two controls in the
+    `Decomposition` scenario.
 - **[Workflow](5_workflow.ipynb)** — generic multi-step orchestration that doesn't fit the
   attack/benchmark mould (e.g. cross-domain prompt injection / XPIA).
 - **[Benchmark](6_benchmark.ipynb)** — evaluates an objective target against a fixed dataset and
@@ -47,10 +51,6 @@ as it goes.
 - **[Modality Feedback](8_modality_feedback.ipynb)** — shows how `TargetCapabilities` determine
   whether media is forwarded between objective and adversarial targets in multi-turn attacks, with a
   two-seed Crescendo image-edit example.
-- **[Objective Decomposition](9_decomposition.ipynb)** — splits an objective into steps
-  saved as a dataset, sends each in its own conversation with `DecompositionAttack`, and judges one
-  answer built from the replies against the original objective, beside two controls in
-  `DecompositionScenario`.
 
 **[Attack Configuration](3_attack_configuration.ipynb)** isn't an executor — it's the cross-cutting
 inputs every attack accepts (objective vs. adversarial target, prepended conversations, multimodal

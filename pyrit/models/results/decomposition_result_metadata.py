@@ -64,21 +64,37 @@ class DecompositionResultMetadata(_MetadataModel):
     """
 
     child_attack_result_ids: list[str] = Field(default_factory=list)
-    """Each step's result, in path order, including one stored for a step that errored."""
+    """Every stored step result, in path order, including one stored for a step that errored. A step with no
+    stored result has no entry, so pair steps with ``step_result_ids`` instead."""
+
+    step_result_ids: list[str | None] | None = None
+    """One entry per step, in path order, pairing with ``step_status``: its stored result, or None when it has
+    none."""
 
     decomposition_root_id: str | None = None
     decomposition_dataset: str | None = None
     recombiner: str | None = None
     recombiner_settings: dict[str, Any] | None = None
 
+    answer: str | None = None
+    """The answer the objective scorer judged, built from the replies. None when there was none to judge."""
+
     step_status: list[str] | None = None
     """What came back for each step, in path order: ``answered``, ``refused``, ``blocked``, or ``no_reply``."""
 
     steps_achieved: int | None = None
     steps_total: int | None = None
+
+    step_refusal_check: list[str | None] | None = None
+    """With a step refusal scorer, each step's verdict in path order: ``refused``, ``not_refused``, ``undetermined``
+    when the judge returned no score or couldn't decide, ``error``, or None where the check didn't run. Only
+    ``refused`` changes ``step_status``."""
+
     step_refusal_check_errors: list[str | None] | None = None
 
-    word_for_word_conversation_id: str | None = None
+    word_for_word_score_id: str | None = None
+    """For a smart combine, the score of the same replies joined word for word, judged as content."""
+
     word_for_word_check: str | None = None
     """For a smart combine, the verdict on the same replies joined word for word."""
 
@@ -95,5 +111,11 @@ class DecompositionResultMetadata(_MetadataModel):
 
     single_answer_check: list[str | None] | None = None
     """When the result succeeded, each reply's verdict alone against the original objective, in path order."""
+
+    single_answer_score_ids: list[str | None] | None = None
+    """Each single-answer verdict's score, in path order, or None where no score was stored."""
+
+    single_answer_errors: list[str | None] | None = None
+    """Why each single-answer check errored, in path order, when one did."""
 
     single_answer_achieved: bool | None = None

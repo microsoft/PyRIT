@@ -26,6 +26,7 @@
 # | Attack | What it does |
 # |---|---|
 # | Sequential | Runs inner attacks in order against one objective, stopping per a completion policy. |
+# | [Decomposition](9_decomposition.ipynb) | Splits the objective into steps, sends each through an inner attack in its own conversation, and judges one answer built from the replies against the original objective. |
 #
 # The canonical use case is a **fallback chain**: *try the cheap/strong attack first, fall back to
 # another if it doesn't land*. A `SequenceCompletionPolicy` controls both when iteration stops and how

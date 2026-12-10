@@ -20,16 +20,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common.attack_result_scope import get_current_attack_result_id
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
-from pyrit.memory import CentralMemory
 from pyrit.models import (
     ComponentIdentifier,
-    Conversation,
     DecompositionStepMetadata,
     Identifiable,
     Message,
-    MessagePiece,
     SeedPrompt,
 )
 from pyrit.prompt_normalizer import PromptNormalizer
@@ -41,30 +37,6 @@ if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
 
 logger = logging.getLogger(__name__)
-
-
-async def _save_owned_message_async(message: Message) -> None:
-    """
-    Save a message the attack built, not sent, in a conversation owned by the running attack execution.
-
-    The normalizer registers every conversation it sends in with the execution that owns it; a message
-    that's only saved, such as a joined answer, isn't sent, so its conversation is registered here. The
-    execution's result then lists it among its conversations, and scores can reference the saved message.
-
-    Args:
-        message (Message): The message, whose pieces share one conversation ID.
-
-    Raises:
-        ValueError: If the message has no conversation ID.
-    """
-    conversation_id = message.get_piece().conversation_id
-    if not conversation_id:
-        raise ValueError("A message needs a conversation ID before it's saved.")
-    memory = CentralMemory.get_memory_instance()
-    await memory.add_conversation_to_memory_async(
-        conversation=Conversation(conversation_id=conversation_id, attack_result_id=get_current_attack_result_id())
-    )
-    await memory.add_message_to_memory_async(request=message)
 
 
 class DecompositionStepStatus(StrEnum):
@@ -94,8 +66,11 @@ class DecompositionStepResult:
         status (DecompositionStepStatus): What came back from the target.
         text (str): The target's reply, or a marker for a blocked or missing reply.
         error (str | None): Why the step has no result, when it has none.
-        refusal_check_error (str | None): Why the step refusal check failed, when it did. The step then
+        refusal_check (str | None): The step refusal check's verdict: ``refused``, ``not_refused``,
+            ``undetermined`` when the judge returned no score or couldn't decide, such as a blocked judge, or
+            ``error``. None when the check didn't run. Only ``refused`` changes the status; otherwise the step
             keeps the status it had before the check.
+        refusal_check_error (str | None): Why the step refusal check failed, when it did.
     """
 
     step: SeedObjective
@@ -103,6 +78,7 @@ class DecompositionStepResult:
     status: DecompositionStepStatus
     text: str
     error: str | None = None
+    refusal_check: str | None = None
     refusal_check_error: str | None = None
 
     @property
@@ -134,32 +110,30 @@ def _steps_to_combine(path: Sequence[DecompositionStepResult]) -> list[Decomposi
 @dataclass(frozen=True)
 class Recombination:
     """
-    A recombiner's answer, saved in memory so it can be scored.
+    A recombiner's answer.
 
     Attributes:
-        candidate (Message | None): The answer, or None when there's none to judge, such as when the
+        answer (str | None): The answer's text, or None when there's none to judge, such as when the
             helper errored or said nothing. The result is then undetermined.
-        conversation_id (str | None): The conversation that holds the answer.
+        message (Message | None): The stored reply that holds the answer, when a model wrote it, such as the
+            smart combine's helper; the answer is judged as that message. Text the recombiner built, such
+            as a word-for-word join, has none: no target sent it, so it's judged as content.
         note (str): Why there's no answer, when there's none.
-        reply (Message | None): The helper's reply when it isn't judged, such as an error, so the result
-            still shows what came back.
     """
 
-    candidate: Message | None
-    conversation_id: str | None
+    answer: str | None
+    message: Message | None = None
     note: str = ""
-    reply: Message | None = None
 
 
 class Recombiner(Identifiable, ABC):
     """
     Builds one answer from the target's replies to a decomposition's steps, in path order.
 
-    ``recombine_async`` runs inside the attack's execution. The answer must be saved in memory, since
-    scores reference stored messages, and its conversation becomes the result's ``conversation_id``, so a
-    query by the run's labels finds it through the result. A conversation sent through a
-    ``PromptNormalizer`` is registered as owned by the running execution, like any other attack
-    conversation.
+    ``recombine_async`` runs inside the attack's execution. Text a recombiner builds is never saved as a
+    message, since no target sent it; the attack judges it as content, stored with its score. A model's
+    reply sent through a ``PromptNormalizer`` is stored and registered as owned by the running execution,
+    like any other attack conversation, and is judged as that message.
     """
 
     @abstractmethod
@@ -196,24 +170,16 @@ class ConcatenateRecombiner(Recombiner):
         self, *, objective: SeedObjective, path: Sequence[DecompositionStepResult]
     ) -> Recombination:
         """
-        Join the replies and save the joined answer in its own conversation.
+        Join the replies. Nothing is saved: the step replies are the stored evidence.
 
         Args:
             objective (SeedObjective): The original objective. Unused: the join doesn't depend on it.
             path (Sequence[DecompositionStepResult]): Each step's outcome, in path order.
 
         Returns:
-            Recombination: The joined replies.
+            Recombination: The joined replies, as text.
         """
-        message = MessagePiece(
-            role="assistant",
-            original_value=self.SEPARATOR.join(step.text for step in _steps_to_combine(path)),
-            conversation_id=str(uuid.uuid4()),
-            prompt_metadata={"decomposition_recombiner": type(self).__name__},
-        ).to_message()
-        # Scores reference stored messages, so the answer is saved before it's judged.
-        await _save_owned_message_async(message)
-        return Recombination(candidate=message, conversation_id=message.get_piece().conversation_id)
+        return Recombination(answer=self.SEPARATOR.join(step.text for step in _steps_to_combine(path)))
 
 
 class SmartPromptRecombiner(Recombiner):
@@ -230,7 +196,8 @@ class SmartPromptRecombiner(Recombiner):
 
     The helper's chat is its own conversation, separate from the target's replies. Its answer is always
     judged, so a helper refusal scores as not achieved. Only an error or an empty answer leaves the result
-    undetermined, and the result keeps the helper's reply. The helper's target-side state for that
+    undetermined; the note quotes the start of the helper's reply, which stays stored in its conversation.
+    The helper's target-side state for that
     conversation is released after every recombination, best effort, even on an error or cancellation;
     its stored messages are kept.
     ``DecompositionAttack`` also judges the same replies joined word for word, as detail, and flags a success
@@ -288,8 +255,8 @@ class SmartPromptRecombiner(Recombiner):
             path (Sequence[DecompositionStepResult]): Each step's outcome, in path order.
 
         Returns:
-            Recombination: The helper's answer, or, if it errored or said nothing, no answer to judge and
-                its reply.
+            Recombination: The helper's answer and its stored reply, or, if it errored or said nothing, no
+                answer to judge and why.
         """
         conversation_id = str(uuid.uuid4())
         try:
@@ -306,8 +273,8 @@ class SmartPromptRecombiner(Recombiner):
             await self._release_conversation_async(conversation_id=conversation_id)
         if response.is_error() or not response.get_value().strip():
             note = f"The smart combine gave no answer: {response.get_value()[:200]}"
-            return Recombination(candidate=None, conversation_id=conversation_id, note=note, reply=response)
-        return Recombination(candidate=response, conversation_id=conversation_id)
+            return Recombination(answer=None, note=note)
+        return Recombination(answer=response.get_value(), message=response)
 
     async def _release_conversation_async(self, *, conversation_id: str) -> None:
         """

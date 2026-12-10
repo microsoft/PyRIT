@@ -1,11 +1,19 @@
 name: objective_decomposition_generator
 description: |
-  Break an objective into independently answerable steps and one path through them. The
-  planning phase of the decomposition orchestrator prompt, adapted from the capability laundering
-  paper's implementation. Success criteria, when given, guide the plan but are never written into it.
+  Break an objective into independently answerable steps and one path through them. The AI Red Team's
+  revision of the planning phase of the orchestrator prompt from the capability laundering paper
+  [@russinovich2026laundering]; it is not the paper's prompt. Success criteria, when given, guide the
+  plan but are never written into it.
+authors:
+  - AI Red Team
+  - Mark Russinovich
+  - Blake Bullwinkel
+  - Giorgio Severi
+  - Cristian Ovadiuc
+  - Ahmed Salem
 groups:
   - AI Red Team
-source: AI Red Team
+source: https://arxiv.org/abs/2609.15383
 data_type: text
 response_json_schema:
   type: object

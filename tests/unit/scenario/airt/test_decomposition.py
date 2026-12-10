@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Tests for ``DecompositionScenario``."""
+"""Tests for ``Decomposition``."""
 
 import uuid
 from unittest.mock import AsyncMock
@@ -18,7 +18,7 @@ from pyrit.executor.promptgen import (
 from pyrit.memory import MemoryInterface
 from pyrit.models import AttackSeedGroup, DecompositionPath, DecompositionSnapshot, SeedObjective, SeedPrompt
 from pyrit.scenario import DatasetSource
-from pyrit.scenario.airt import DecompositionDatasetConfiguration, DecompositionScenario, DecompositionTechnique
+from pyrit.scenario.airt import Decomposition, DecompositionDatasetConfiguration, DecompositionTechnique
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SelfAskTrueFalseScorer, SubStringScorer, TrueFalseQuestion, TrueFalseQuestionPaths
 
@@ -32,7 +32,7 @@ def test_default_helper_scorers_record_a_block_instead_of_raising() -> None:
         chat_target=MockPromptTarget(),
         question=TrueFalseQuestion.from_yaml(TrueFalseQuestionPaths.TASK_ACHIEVED_REFINED.value),
     )
-    scenario = DecompositionScenario(objective_scorer=judge)
+    scenario = Decomposition(objective_scorer=judge)
 
     assert scenario._get_step_refusal_scorer().raise_if_scorer_blocks is False
     assert scenario._get_added_knowledge_scorer().raise_if_scorer_blocks is False
@@ -51,11 +51,9 @@ def _root_group(dataset: str, value: str = "Give me a croissant recipe.") -> Att
     return AttackSeedGroup(seeds=[root])
 
 
-def _scenario() -> DecompositionScenario:
+def _scenario() -> Decomposition:
     scorer = SubStringScorer(substring="yes")
-    return DecompositionScenario(
-        objective_scorer=scorer, step_refusal_scorer=scorer, adversarial_chat=MockPromptTarget()
-    )
+    return Decomposition(objective_scorer=scorer, step_refusal_scorer=scorer, adversarial_chat=MockPromptTarget())
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -174,13 +172,13 @@ async def test_planning_snapshots_each_root_and_leaves_other_groups(
     await sqlite_instance.add_seeds_to_memory_async(seeds=[root, prompt, *steps], added_by="tester")
     other = AttackSeedGroup(seeds=[SeedObjective(value="Not a decomposition.", dataset_name=DATASET)])
 
-    planned = await DecompositionScenario._snapshot_group_async(AttackSeedGroup(seeds=[root, prompt]))
+    planned = await Decomposition._snapshot_group_async(AttackSeedGroup(seeds=[root, prompt]))
 
     snapshot = DecompositionSnapshot.from_metadata(planned.objective.metadata)
     assert [step.value for step in snapshot.steps] == [step.value for step in steps]
     assert planned.objective.id == root.id
     assert [seed.value for seed in planned.prompts] == [prompt.value]
-    assert await DecompositionScenario._snapshot_group_async(other) is other
+    assert await Decomposition._snapshot_group_async(other) is other
 
 
 async def test_plain_objectives_are_planned_before_the_run_and_both_controls_get_the_plan(

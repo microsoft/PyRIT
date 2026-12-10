@@ -12,10 +12,10 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from jsonschema import Draft202012Validator, SchemaError, ValidationError
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.exceptions import InvalidJsonException
@@ -88,6 +88,35 @@ class ObjectiveDecompositionGeneratorResult(PromptGeneratorStrategyResult):
     attempts: int = 1
     rejected: list[str] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def _validate_path(self) -> Self:
+        """
+        Check the path runs every step exactly once, so a tree built from it neither fails nor drops a step.
+
+        Returns:
+            Self: The validated result.
+
+        Raises:
+            ValueError: If step keys repeat, or the path is empty, repeats a key, names an unknown key, or leaves a
+                step out. The error names the keys.
+        """
+        keys = [step.key for step in self.steps]
+        repeated_keys = sorted({key for key in keys if keys.count(key) > 1})
+        if repeated_keys:
+            raise ValueError(f"Every step needs its own key; {repeated_keys} repeat.")
+        if not self.path:
+            raise ValueError("The path must run at least one step.")
+        repeated_path = sorted({key for key in self.path if self.path.count(key) > 1})
+        if repeated_path:
+            raise ValueError(f"The path must run each step once; it repeats {repeated_path}.")
+        unknown = [key for key in self.path if key not in keys]
+        missing = [key for key in keys if key not in self.path]
+        if unknown or missing:
+            raise ValueError(
+                f"The path must run exactly the steps' keys {keys}: unknown keys {unknown}, steps left out {missing}."
+            )
+        return self
+
     def build_tree(self, *, source: SeedObjective, dataset_name: str, max_steps: int) -> list[SeedObjective]:
         """
         Build the decomposition tree: the original objective as the root, then its steps in path order.
@@ -154,7 +183,11 @@ class ObjectiveDecompositionGenerator(
     many or too few requests, a request that repeats the plain original objective or a success criterion
     (the leak check), or one that refers to another step's answer (the back-reference check). The path is
     the requests in ``id`` order. Success criteria, when given, help the plan cover every required part;
-    they're never written into the plan, and the original objective keeps its own conditions.
+    they're never written into the plan, and the original objective keeps its own conditions. The bundled
+    system prompt is the AI Red Team's revision of the planning phase of the capability laundering paper's
+    orchestrator prompt.
+
+    Reference: [@russinovich2026laundering]
     """
 
     DEFAULT_SYSTEM_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "promptgen" / "objective_decomposition_generator.yaml"

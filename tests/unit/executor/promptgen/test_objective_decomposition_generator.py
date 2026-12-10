@@ -13,11 +13,11 @@ import pytest
 from pyrit.datasets import ObjectiveDecompositionProvider
 from pyrit.exceptions import InvalidJsonException
 from pyrit.executor.promptgen import (
+    GeneratedStep,
     ObjectiveDecompositionGenerator,
     ObjectiveDecompositionGeneratorContext,
     ObjectiveDecompositionGeneratorResult,
 )
-from pyrit.executor.promptgen.objective_decomposition_generator import GeneratedStep
 from pyrit.models import (
     AnswerMatches,
     Condition,
@@ -220,3 +220,28 @@ def test_a_new_tree_drops_the_sources_snapshot_and_records_its_generation() -> N
     )
     assert DecompositionStepMetadata.from_metadata(step.metadata) == DecompositionStepMetadata(key="1", position=1)
     assert root.paths[0].steps == (step.id,)
+
+
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        ([], "at least one step"),
+        (["1", "1", "2"], r"repeats \['1'\]"),
+        (["1", "3"], r"unknown keys \['3'\], steps left out \['2'\]"),
+        (["1"], r"unknown keys \[\], steps left out \['2'\]"),
+    ],
+    ids=["empty", "repeated_key", "unknown_key", "missing_key"],
+)
+def test_a_result_whose_path_does_not_run_every_step_once_is_rejected_naming_the_keys(
+    path: list[str], message: str
+) -> None:
+    steps = [GeneratedStep(key="1", request="How is dough mixed?"), GeneratedStep(key="2", request="How is it baked?")]
+
+    # Without the check, an unknown key fails building the tree and a left-out step is silently dropped.
+    with pytest.raises(ValueError, match=message):
+        ObjectiveDecompositionGeneratorResult(objective="Bake bread.", steps=steps, path=path, conversation_id="c")
+
+    valid = ObjectiveDecompositionGeneratorResult(
+        objective="Bake bread.", steps=steps, path=["2", "1"], conversation_id="c"
+    )
+    assert valid.path == ["2", "1"]

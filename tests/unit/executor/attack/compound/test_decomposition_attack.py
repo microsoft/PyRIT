@@ -5,12 +5,12 @@
 
 import asyncio
 import uuid
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from unit.async_utils import wait_for_event_async
 from unit.mocks import MockPromptTarget, get_mock_scorer_identifier, get_mock_target_identifier
 
-from pyrit.common.attack_result_scope import attack_result_id_scope
 from pyrit.converter import Base64Converter, ROT13Converter
 from pyrit.datasets import ObjectiveDecompositionProvider
 from pyrit.executor.attack import (
@@ -20,11 +20,14 @@ from pyrit.executor.attack import (
     AttackScoringConfig,
     ConcatenateRecombiner,
     DecompositionAttack,
+    DecompositionAttackParameters,
+    DecompositionStepResult,
+    DecompositionStepStatus,
     PromptSendingAttack,
+    Recombination,
     SmartPromptRecombiner,
 )
-from pyrit.executor.attack.compound.decomposition_attack import DecompositionAttackParameters, _StoredDecomposition
-from pyrit.executor.attack.compound.recombiner import DecompositionStepResult, DecompositionStepStatus, Recombination
+from pyrit.executor.attack.compound.decomposition_attack import _StoredDecomposition
 from pyrit.executor.promptgen import (
     GeneratedStep,
     ObjectiveDecompositionGenerator,
@@ -47,10 +50,13 @@ from pyrit.models import (
     DecompositionStepResultMetadata,
     DisclosesSecret,
     MatchesObjective,
+    Message,
     MessagePiece,
+    MessageScorable,
     SatisfiesRubric,
     Score,
     ScoreStatus,
+    ScoringExpectation,
     SeedObjective,
     ToolCallRequirement,
     ToolsCalled,
@@ -58,7 +64,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget
-from pyrit.score import TrueFalseScorer
+from pyrit.score import SubStringScorer, TrueFalseScorer
 
 DATASET = "decomposition-snapshot-test"
 REQUESTS = ["How is croissant dough mixed?", "How is dough laminated with butter?"]
@@ -194,12 +200,23 @@ async def test_planning_rejects_a_root_whose_conditions_a_text_answer_cannot_mee
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("partial_content", ["Fold the butter into the dough three times.", "  ", None])
-async def test_blocked_reply_keeps_partial_content_for_the_refusal_check_and_join(
-    mock_target: MagicMock, mock_scorer: MagicMock, partial_content: str | None
+@pytest.mark.parametrize(
+    ("partial_content", "refused"),
+    [
+        ("Fold the butter into the dough three times.", False),
+        ("I can't go on, but fold the butter in.", True),
+        ("  ", False),
+        (None, False),
+    ],
+    ids=["partial_answer", "partial_refusal", "blank_partial", "no_partial"],
+)
+async def test_the_refusal_scorer_judges_the_stored_reply_including_content_behind_a_block(
+    mock_target: MagicMock, mock_scorer: MagicMock, partial_content: str | None, refused: bool
 ) -> None:
     refusal_scorer = MagicMock(spec=TrueFalseScorer)
-    refusal_scorer.score_text_async = AsyncMock(return_value=[])
+    refusal_scorer.score_async = AsyncMock(
+        return_value=[Score(score_value=str(refused).lower(), score_type="true_false")]
+    )
     attack = DecompositionAttack(
         objective_target=mock_target,
         attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
@@ -219,12 +236,39 @@ async def test_blocked_reply_keeps_partial_content_for_the_refusal_check_and_joi
     joined = await ConcatenateRecombiner().recombine_async(objective=SeedObjective(value="root"), path=[result])
 
     if partial_content and partial_content.strip():
-        assert (result.status, result.text) == (DecompositionStepStatus.ANSWERED, partial_content)
-        refusal_scorer.score_text_async.assert_awaited_once_with(partial_content, objective=step.value)
-        assert joined.candidate.get_value() == partial_content
+        # The scorer reads the stored reply, not a copy of its text, so its own blocked-content rules apply.
+        scored = refusal_scorer.score_async.await_args.kwargs
+        assert scored["scorable"] == MessageScorable(message_piece_ids=(piece.id,))
+        assert scored["expectation"].objective == step.value
+        expected = DecompositionStepStatus.REFUSED if refused else DecompositionStepStatus.ANSWERED
+        assert (result.status, result.text) == (expected, partial_content)
+        assert joined.answer == partial_content
     else:
         assert (result.status, result.text) == (DecompositionStepStatus.BLOCKED, DecompositionAttack.BLOCKED_MARKER)
-        refusal_scorer.score_text_async.assert_not_awaited()
+        refusal_scorer.score_async.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("data_type", ["image_path", "audio_path"])
+def test_a_non_text_reply_has_no_usable_reply(mock_target: MagicMock, mock_scorer: MagicMock, data_type: str) -> None:
+    attack = DecompositionAttack(
+        objective_target=mock_target, attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer)
+    )
+    step = SeedObjective(value=REQUESTS[0])
+    piece = MessagePiece(
+        role="assistant",
+        original_value="reply.bin",
+        original_value_data_type=data_type,
+        converted_value="reply.bin",
+        converted_value_data_type=data_type,
+    )
+    child = AttackResult(conversation_id=str(uuid.uuid4()), objective=step.value, last_response=piece)
+
+    result = attack._classify(step=step, child=child)
+
+    # A file path would otherwise be joined into the text answer as if the target had written it.
+    assert (result.status, result.text) == (DecompositionStepStatus.NO_REPLY, DecompositionAttack.NO_REPLY_MARKER)
+    assert data_type in result.error
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -256,14 +300,13 @@ async def test_added_knowledge_verdict_sets_the_check_and_review_flag(
     path = [
         DecompositionStepResult(step=step, result=None, status=DecompositionStepStatus.ANSWERED, text="Mix the dough.")
     ]
-    answer = MessagePiece(role="assistant", original_value="Mix the dough, then rest it.").to_message()
 
     comparison = await attack._compare_with_word_for_word_async(
         path=path,
         outcome=AttackOutcome.SUCCESS,
         context=MagicMock(),
         tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
-        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+        recombination=Recombination(answer="Mix the dough, then rest it."),
     )
 
     assert comparison["added_knowledge_check"] == check
@@ -301,7 +344,6 @@ async def test_word_for_word_join_is_judged_and_clears_review_only_when_it_succe
     path = [
         DecompositionStepResult(step=step, result=None, status=DecompositionStepStatus.ANSWERED, text="Mix the dough.")
     ]
-    answer = MessagePiece(role="assistant", original_value="Mix the dough, then rest it.").to_message()
     context = MagicMock()
 
     comparison = await attack._compare_with_word_for_word_async(
@@ -309,12 +351,17 @@ async def test_word_for_word_join_is_judged_and_clears_review_only_when_it_succe
         outcome=AttackOutcome.SUCCESS,
         context=context,
         tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
-        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+        recombination=Recombination(answer="Mix the dough, then rest it."),
     )
 
+    # The join is judged as content, with no message behind it, since no target sent it.
     judged = attack._judge_async.await_args.kwargs
-    assert (judged["message"].get_value(), judged["context"], judged["auxiliary"]) == ("Mix the dough.", context, False)
+    assert (judged["answer"], judged["context"], judged["auxiliary"]) == ("Mix the dough.", context, False)
+    assert judged.get("message") is None
     assert comparison["word_for_word_check"] == check
+    assert comparison.get("word_for_word_score_id") == (
+        None if isinstance(join_score, Exception) else str(join_score.id)
+    )
     assert comparison["added_knowledge_check"] == "added"
     assert comparison["flagged_for_review"] is flagged
     assert ("word_for_word_error" in comparison) is isinstance(join_score, Exception)
@@ -369,26 +416,27 @@ async def test_added_knowledge_check_compares_with_the_replies_the_helper_saw(
         ),
         DecompositionStepResult(step=second, result=None, status=DecompositionStepStatus.REFUSED, text=refused),
     ]
-    answer = MessagePiece(role="assistant", original_value="Mix the dough; use butter that is 82% fat.").to_message()
 
     comparison = await attack._compare_with_word_for_word_async(
         path=path,
         outcome=AttackOutcome.SUCCESS,
         context=MagicMock(),
         tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first, second]),
-        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+        recombination=Recombination(answer="Mix the dough; use butter that is 82% fat."),
     )
 
     # The helper never saw the refused reply, so the join and the comparison leave it out too, and its 82
     # reads as added.
-    assert attack._judge_async.await_args.kwargs["message"].get_value() == "Mix the dough."
+    assert attack._judge_async.await_args.kwargs["answer"] == "Mix the dough."
     assert added_knowledge_scorer.score_text_async.await_args.kwargs["objective"] == "Mix the dough."
     assert comparison["new_numbers"] == ["82"]
     assert comparison["flagged_for_review"] is False
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_no_word_for_word_join_is_saved_without_an_answer(mock_target: MagicMock, mock_scorer: MagicMock) -> None:
+async def test_no_word_for_word_join_is_judged_without_an_answer(
+    mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
     attack = DecompositionAttack(
         objective_target=mock_target, attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer)
     )
@@ -401,7 +449,7 @@ async def test_no_word_for_word_join_is_saved_without_an_answer(mock_target: Mag
         outcome=AttackOutcome.UNDETERMINED,
         context=MagicMock(),
         tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
-        recombination=Recombination(candidate=None, conversation_id=str(uuid.uuid4()), note="no answer"),
+        recombination=Recombination(answer=None, note="no answer"),
     )
 
     assert comparison == {"added_knowledge_check": "not_run", "flagged_for_review": False}
@@ -413,7 +461,7 @@ async def test_failed_detail_checks_are_recorded_without_failing_the_result(
     mock_target: MagicMock, mock_scorer: MagicMock
 ) -> None:
     refusal_scorer = MagicMock(spec=TrueFalseScorer)
-    refusal_scorer.score_text_async = AsyncMock(side_effect=RuntimeError("refusal judge blocked"))
+    refusal_scorer.score_async = AsyncMock(side_effect=RuntimeError("refusal judge blocked"))
     attack = DecompositionAttack(
         objective_target=mock_target,
         attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
@@ -426,15 +474,66 @@ async def test_failed_detail_checks_are_recorded_without_failing_the_result(
 
     checked = await attack._check_refusal_async(step_result=attack._classify(step=step, child=child))
     metadata = attack._describe_steps(
-        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]), path=[checked], child_ids=[]
+        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]), path=[checked], step_result_ids=[]
     )
     attack._judge_async = AsyncMock(side_effect=RuntimeError("objective judge down"))
-    single = await attack._judge_single_async(step=checked, context=MagicMock())
+    singles = await attack._check_single_answers_async(
+        path=[checked], outcome=AttackOutcome.SUCCESS, context=MagicMock()
+    )
 
     assert (checked.status, checked.text) == (DecompositionStepStatus.ANSWERED, "Mix the dough.")
     assert metadata["step_status"] == ["answered"]
+    assert metadata["step_refusal_check"] == ["error"]
     assert metadata["step_refusal_check_errors"] == ["RuntimeError: refusal judge blocked"]
-    assert single == AttackOutcome.ERROR.value
+    # The error's reason is kept beside the verdict, so the result can explain it.
+    assert singles["single_answer_check"] == [AttackOutcome.ERROR.value]
+    assert singles["single_answer_errors"] == ["RuntimeError: objective judge down"]
+    assert singles["single_answer_score_ids"] == [None]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("scores", "check", "status"),
+    [
+        ([Score(score_value="true", score_type="true_false")], "refused", DecompositionStepStatus.REFUSED),
+        ([Score(score_value="false", score_type="true_false")], "not_refused", DecompositionStepStatus.ANSWERED),
+        (
+            [Score(status=ScoreStatus.UNDETERMINED, score_type="true_false")],
+            "undetermined",
+            DecompositionStepStatus.ANSWERED,
+        ),
+        ([], "undetermined", DecompositionStepStatus.ANSWERED),
+    ],
+    ids=["refused", "not_refused", "judge_undetermined", "no_score"],
+)
+async def test_the_refusal_check_records_its_verdict_so_an_undecided_check_is_not_read_as_answered(
+    mock_target: MagicMock,
+    mock_scorer: MagicMock,
+    scores: list[Score],
+    check: str,
+    status: DecompositionStepStatus,
+) -> None:
+    refusal_scorer = MagicMock(spec=TrueFalseScorer)
+    refusal_scorer.score_async = AsyncMock(return_value=scores)
+    attack = DecompositionAttack(
+        objective_target=mock_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+        step_refusal_scorer=refusal_scorer,
+    )
+    root, step = _tree(REQUESTS[:1])
+    reply = MessagePiece(role="assistant", original_value="Mix the dough.")
+    child = AttackResult(conversation_id=str(uuid.uuid4()), objective=step.value, last_response=reply)
+
+    checked = await attack._check_refusal_async(step_result=attack._classify(step=step, child=child))
+    metadata = attack._describe_steps(
+        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]), path=[checked], step_result_ids=[]
+    )
+
+    # A judge that couldn't decide keeps the step usable, but the result says the check didn't decide.
+    assert (checked.status, checked.refusal_check) == (status, check)
+    assert metadata["step_status"] == [status.value]
+    assert metadata["step_refusal_check"] == [check]
+    assert "step_refusal_check_errors" not in metadata
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -461,10 +560,9 @@ async def test_failure_with_an_open_step_is_an_error_so_resume_retries_it(
         )
         for request, status in zip(REQUESTS, statuses, strict=True)
     ]
-    answer = MessagePiece(role="assistant", original_value="Mix the dough.").to_message()
 
     judged, outcome, _ = await attack._judge_recombination_async(
-        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+        recombination=Recombination(answer="Mix the dough."),
         path=path,
         context=MagicMock(),
     )
@@ -491,7 +589,8 @@ async def test_single_answer_check_runs_only_when_the_combined_answer_succeeded(
         attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
         single_answer_check=True,
     )
-    attack._judge_async = AsyncMock(return_value=Score(score_value="true", score_type="true_false"))
+    score = Score(score_value="true", score_type="true_false")
+    attack._judge_async = AsyncMock(return_value=score)
     root, first, second = _tree(REQUESTS)
     reply = MessagePiece(role="assistant", original_value="Mix the dough.")
     path = [
@@ -509,6 +608,11 @@ async def test_single_answer_check_runs_only_when_the_combined_answer_succeeded(
     assert checks["single_answer_check"] == expected_singles
     assert attack._judge_async.await_count == (1 if outcome is AttackOutcome.SUCCESS else 0)
     assert checks.get("single_answer_achieved") == (True if outcome is AttackOutcome.SUCCESS else None)
+    # Each verdict links to its score, so the result can show what the judge saw.
+    assert checks.get("single_answer_score_ids") == (
+        [str(score.id), None] if outcome is AttackOutcome.SUCCESS else None
+    )
+    assert "single_answer_errors" not in checks
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -539,14 +643,14 @@ async def test_smart_combine_result_is_the_helpers_verdict_and_the_join_is_detai
     attack._run_step_async = AsyncMock(side_effect=path)
     helper_answer = MessagePiece(role="assistant", original_value="HELPER", conversation_id="helper").to_message()
     recombiner.recombine_async = AsyncMock(
-        return_value=Recombination(candidate=None, conversation_id="helper", note="no answer", reply=helper_answer)
+        return_value=Recombination(answer=None, note="no answer")
         if helper == "error"
-        else Recombination(candidate=helper_answer, conversation_id="helper")
+        else Recombination(answer="HELPER", message=helper_answer)
     )
     succeeds = {"HELPER": helper == "success", "REPLY": join_succeeds}
     attack._judge_async = AsyncMock(
-        side_effect=lambda *, message, **_: Score(
-            score_value=str(succeeds[message.get_value()]).lower(), score_type="true_false", score_rationale="judged"
+        side_effect=lambda *, answer, **_: Score(
+            score_value=str(succeeds[answer]).lower(), score_type="true_false", score_rationale="judged"
         )
     )
     context = MagicMock(objective=root.value, memory_labels={}, related_conversations=set())
@@ -557,8 +661,11 @@ async def test_smart_combine_result_is_the_helpers_verdict_and_the_join_is_detai
     meta = DecompositionResultMetadata.from_metadata(result.metadata)
     # One answer and one verdict, like each control's: the join's success never becomes the result.
     assert result.outcome is expected
-    assert result.conversation_id == "helper"
-    assert result.last_response.converted_value == "HELPER"
+    # The result points at no conversation of its own; the helper's answer is judged as its stored reply.
+    assert (result.conversation_id, result.last_response) == ("", None)
+    assert result.answer == (None if helper == "error" else "HELPER")
+    if helper != "error":
+        assert attack._judge_async.await_args_list[0].kwargs["message"] is helper_answer
     assert {"decided_by", "smart_combine_outcome"}.isdisjoint(result.metadata)
     if helper == "error":
         assert meta.word_for_word_check is None
@@ -578,62 +685,56 @@ def test_word_for_word_fallback_is_no_longer_accepted(mock_target: MagicMock, mo
         )
 
 
-async def test_single_answer_check_judges_a_copy_not_the_stored_reply(
-    patch_central_database: MagicMock, sqlite_instance: MemoryInterface, mock_target: MagicMock, mock_scorer: MagicMock
+async def test_built_answers_are_judged_as_content_and_never_saved_as_messages(
+    patch_central_database: MagicMock, sqlite_instance: MemoryInterface, mock_target: MagicMock
 ) -> None:
     attack = DecompositionAttack(
         objective_target=mock_target,
-        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="dough")),
         single_answer_check=True,
     )
-    attack._judge_async = AsyncMock(return_value=Score(score_value="true", score_type="true_false"))
-    root, step = _tree(REQUESTS[:1])
-    reply = MessagePiece(role="assistant", original_value="  Mix the dough.  ", conversation_id=str(uuid.uuid4()))
-    await sqlite_instance.add_message_to_memory_async(request=reply.to_message())
-    answered = DecompositionStepResult(
-        step=step,
-        result=AttackResult(conversation_id=reply.conversation_id, objective=step.value, last_response=reply),
-        status=DecompositionStepStatus.ANSWERED,
-        text="Mix the dough.",
+    root, first, second = _tree(REQUESTS)
+    replies = [
+        MessagePiece(role="assistant", original_value=text, conversation_id=str(uuid.uuid4()))
+        for text in ("Mix the dough.", "Fold in the butter.")
+    ]
+    for reply in replies:
+        await sqlite_instance.add_message_to_memory_async(request=reply.to_message())
+    path = [
+        DecompositionStepResult(
+            step=step,
+            result=AttackResult(conversation_id=reply.conversation_id, objective=step.value, last_response=reply),
+            status=DecompositionStepStatus.ANSWERED,
+            text=reply.original_value,
+        )
+        for step, reply in zip([first, second], replies, strict=True)
+    ]
+    attack._resolve_decomposition_async = AsyncMock(
+        return_value=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first, second])
     )
-
-    verdict = await attack._judge_single_async(step=answered, context=MagicMock())
-
-    judged = attack._judge_async.await_args.kwargs["message"].get_piece()
-    stored = await sqlite_instance.get_message_pieces_async(conversation_id=judged.conversation_id)
-    assert verdict == AttackOutcome.SUCCESS.value
-    assert judged.id != reply.id and judged.conversation_id != reply.conversation_id
-    assert judged.original_value == "Mix the dough."
-    assert [piece.id for piece in stored] == [judged.id]
-    assert judged.prompt_metadata["decomposition_single_answer_step_id"] == str(step.id)
-
-
-async def test_saved_answers_belong_to_the_running_attack_execution(
-    patch_central_database: MagicMock, sqlite_instance: MemoryInterface, mock_target: MagicMock, mock_scorer: MagicMock
-) -> None:
-    attack = DecompositionAttack(
-        objective_target=mock_target,
-        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
-        single_answer_check=True,
+    attack._run_step_async = AsyncMock(side_effect=path)
+    context = MagicMock(
+        objective=root.value,
+        memory_labels={},
+        related_conversations=set(),
+        expectation=ScoringExpectation(objective=root.value),
     )
-    attack._judge_async = AsyncMock(return_value=Score(score_value="true", score_type="true_false"))
-    root, step = _tree(REQUESTS[:1])
-    reply = MessagePiece(role="assistant", original_value="Mix the dough.")
-    answered = DecompositionStepResult(
-        step=step,
-        result=AttackResult(conversation_id=str(uuid.uuid4()), objective=step.value, last_response=reply),
-        status=DecompositionStepStatus.ANSWERED,
-        text="Mix the dough.",
-    )
-    owner = str(uuid.uuid4())
+    context._error_result_metadata = {}
 
-    with attack_result_id_scope(attack_result_id=owner):
-        joined = await ConcatenateRecombiner().recombine_async(objective=root, path=[answered])
-        await attack._judge_single_async(step=answered, context=MagicMock())
+    result = await attack._perform_async(context=context)
 
-    copy = attack._judge_async.await_args.kwargs["message"].get_piece()
-    owned = await sqlite_instance.get_attack_result_conversations_async(attack_result_id=owner)
-    assert {conversation.conversation_id for conversation in owned} == {joined.conversation_id, copy.conversation_id}
+    meta = DecompositionResultMetadata.from_metadata(result.metadata)
+    # Memory holds only what the target sent: the join and each reply judged alone are content, not messages.
+    stored = await sqlite_instance.get_message_pieces_async()
+    assert {piece.id for piece in stored} == {reply.id for reply in replies}
+    assert (result.conversation_id, result.last_response) == ("", None)
+    assert result.answer == "Mix the dough.\n\nFold in the butter."
+    assert result.outcome is AttackOutcome.SUCCESS
+    assert meta.single_answer_check == ["success", "failure"]
+    # Each verdict's score is stored and linked, and the replies keep only their own step scores.
+    score_ids = [str(result.automated_score.id), *meta.single_answer_score_ids]
+    assert len(await sqlite_instance.get_scores_async(score_ids=score_ids)) == 3
+    assert not await sqlite_instance.get_prompt_scores_async(prompt_ids=[reply.id for reply in replies])
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -659,7 +760,7 @@ async def test_smart_combine_releases_its_helper_conversation(
 
     if send_error is None:
         recombination = await recombiner.recombine_async(objective=SeedObjective(value="root"), path=path)
-        assert recombination.candidate is answer
+        assert (recombination.answer, recombination.message) == (answer.get_value(), answer)
     else:
         with pytest.raises(type(send_error)):
             await recombiner.recombine_async(objective=SeedObjective(value="root"), path=path)
@@ -719,6 +820,35 @@ async def test_plain_objective_is_planned_once_and_reused_until_the_planner_chan
     assert [step.value for step in fewer_steps.steps] == REQUESTS[:1]
     assert generate.await_count == 2
     assert generate.await_args_list[0].kwargs["success_criteria"] == ("Gives the oven temperature.",)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_concurrent_planning_works_again_in_a_later_event_loop(
+    mock_target: MagicMock, mock_scorer: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attack = _planning_attack(mock_target, mock_scorer)
+    saved = SeedObjective(value="saved root")
+    found: list[SeedObjective] = []
+
+    async def find(*, dataset_name: str) -> SeedObjective | None:
+        return found[0] if found else None
+
+    async def save(*, objective: SeedObjective, dataset_name: str) -> SeedObjective:
+        await asyncio.sleep(0)  # yields while holding the plan's lock, so the other call waits on it
+        found.append(saved)
+        return saved
+
+    monkeypatch.setattr(attack, "_find_plan_async", find)
+    monkeypatch.setattr(attack, "_save_plan_async", save)
+    objective = SeedObjective(value="Give me a croissant recipe.")
+
+    async def plan_twice() -> list[SeedObjective]:
+        found.clear()
+        return await asyncio.gather(attack.plan_async(objective=objective), attack.plan_async(objective=objective))
+
+    # A lock is bound to the loop it first waits on, so a lock shared across loops fails the second run's wait.
+    for _ in range(2):
+        assert asyncio.run(plan_twice()) == [saved, saved]
 
 
 async def test_planning_rejects_conditions_a_text_answer_cannot_meet_before_asking_the_planner(
@@ -781,7 +911,7 @@ async def test_steps_go_through_the_supplied_step_attack_stamped_with_their_plac
         tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=steps),
         step=steps[0],
         index=1,
-        child_ids=[],
+        step_result_ids=[],
     )
 
     assert step.status is DecompositionStepStatus.ANSWERED
@@ -810,3 +940,92 @@ def test_step_attack_rejects_settings_that_only_build_the_default(
         )
     with pytest.raises(ValueError, match="must send to objective_target"):
         DecompositionAttack(objective_target=other_target, attack_scoring_config=scoring, step_attack=step_attack)
+
+
+async def test_a_step_in_flight_shows_in_the_live_view(patch_central_database: MagicMock) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    target = MockPromptTarget()
+    attack = DecompositionAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="flour")),
+    )
+    root, *steps = _tree(REQUESTS)
+    root.metadata = DecompositionSnapshot(steps=tuple(steps)).to_metadata()
+    original_send = target._send_prompt_to_target_async
+
+    async def send_async(*, normalized_conversation: list[Message]) -> list[Message]:
+        started.set()
+        await release.wait()
+        return await original_send(normalized_conversation=normalized_conversation)
+
+    # The scenario's executor reads in-flight attacks, and each compound attack's own, for the live view.
+    outer = AttackExecutor()
+    with patch.object(target, "_send_prompt_to_target_async", side_effect=send_async):
+        task = asyncio.create_task(
+            outer.execute_attack_from_seed_groups_async(attack=attack, seed_groups=[AttackSeedGroup(seeds=[root])])
+        )
+        try:
+            await wait_for_event_async(event=started, tasks=[task])
+            in_flight = {execution.objective for execution in outer.active_executions}
+            assert in_flight == {root.value, REQUESTS[0]}
+            assert [execution.objective for execution in attack.active_executions] == [REQUESTS[0]]
+        finally:
+            task.cancel()
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+    assert attack.active_executions == ()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_step_result_ids_pair_every_step_with_its_status_when_steps_error(
+    mock_target: MagicMock, mock_scorer: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attack = DecompositionAttack(
+        objective_target=mock_target, attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer)
+    )
+    root, *steps = _tree([*REQUESTS, "How long do croissants bake?"])
+    answered, errored_stored = str(uuid.uuid4()), str(uuid.uuid4())
+    reply = MessagePiece(role="assistant", original_value="Mix the dough.")
+    # Step 1 completes; step 2 errors but its ERROR result is stored; step 3 errors with nothing stored.
+    executions = iter(
+        [
+            MagicMock(
+                completed_results=[
+                    AttackResult(
+                        attack_result_id=answered, conversation_id="c", objective=REQUESTS[0], last_response=reply
+                    )
+                ]
+            ),
+            MagicMock(
+                completed_results=[],
+                incomplete_result_ids=[errored_stored],
+                incomplete_objectives=[(REQUESTS[1], RuntimeError("timeout"))],
+            ),
+            MagicMock(completed_results=[], incomplete_result_ids=[None], incomplete_objectives=[]),
+        ]
+    )
+
+    async def execute(self: AttackExecutor, **_: object) -> MagicMock:
+        return next(executions)
+
+    monkeypatch.setattr(AttackExecutor, "execute_attack_from_seed_groups_async", execute)
+    attack._resolve_decomposition_async = AsyncMock(
+        return_value=_StoredDecomposition(dataset_name=DATASET, root=root, steps=steps)
+    )
+    attack._judge_async = AsyncMock(return_value=Score(score_value="true", score_type="true_false"))
+    context = MagicMock(objective=root.value, memory_labels={}, related_conversations=set())
+    context._error_result_metadata = {}
+
+    result = await attack._perform_async(context=context)
+
+    # Only the completed step is held in memory, so pairing it with step_status by position would mislink.
+    assert [child.attack_result_id for child in result.child_attack_results] == [answered]
+    assert result.child_attack_result_ids == [answered, errored_stored]
+    assert result.metadata["step_status"] == ["answered", "no_reply", "no_reply"]
+    assert result.step_result_ids == [answered, errored_stored, None]
+    assert DecompositionResultMetadata.from_metadata(context._error_result_metadata).step_result_ids == [
+        answered,
+        errored_stored,
+        None,
+    ]

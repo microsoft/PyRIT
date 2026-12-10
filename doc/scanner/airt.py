@@ -426,7 +426,7 @@ from pyrit.datasets import ObjectiveDecompositionProvider
 from pyrit.executor.promptgen import ObjectiveDecompositionGenerator
 from pyrit.models import ObjectiveDecompositionConfig
 from pyrit.scenario import DatasetFetchPolicy
-from pyrit.scenario.airt import DecompositionDatasetConfiguration, DecompositionScenario
+from pyrit.scenario.airt import Decomposition, DecompositionDatasetConfiguration
 from pyrit.scenario.core import get_default_adversarial_target
 
 dataset_name = "airt_decomposition_demo"
@@ -441,7 +441,7 @@ dataset_config = DecompositionDatasetConfiguration(
     sources=[DatasetSource(name=dataset_name, provider=provider, fetch=DatasetFetchPolicy.ALWAYS)]
 )
 
-scenario = DecompositionScenario()
+scenario = Decomposition()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,

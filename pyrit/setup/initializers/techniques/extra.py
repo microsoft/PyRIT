@@ -266,7 +266,7 @@ def build_decomposition_factory() -> AttackTechniqueFactory:
 
     Its adversarial chat plans the steps, each sent in its own fresh conversation, and the objective scorer
     judges the replies joined into one answer. It isn't ``light``: each objective costs a planning call, then a
-    send and a judgment per step. ``DecompositionScenario`` builds its attack from this factory too, so it
+    send and a judgment per step. The ``Decomposition`` scenario builds its attack from this factory too, so it
     runs without the ``extra`` group being registered.
 
     Returns:

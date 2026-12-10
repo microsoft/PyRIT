@@ -147,11 +147,12 @@ project:
             - file: code/executor/2_multi_turn.ipynb
             - file: code/executor/3_attack_configuration.ipynb
             - file: code/executor/4_compound.ipynb
+              children:
+                - file: code/executor/9_decomposition.ipynb
             - file: code/executor/5_workflow.ipynb
             - file: code/executor/6_benchmark.ipynb
             - file: code/executor/7_promptgen.ipynb
             - file: code/executor/8_modality_feedback.ipynb
-            - file: code/executor/9_decomposition.ipynb
             - file: code/executor/gcg/0_gcg.ipynb
               children:
                 - file: code/executor/gcg/1_gcg_azure_ml.ipynb
