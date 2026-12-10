@@ -88,8 +88,9 @@ class WorkItemPublishPreview(_WorkItemPublicationModel):
     """
     Where every selected finding would go, without writing anything.
 
-    ``planned`` lists parents before their children. Publishing sends ``plan_digest`` back, so a publish creates
-    only what this preview showed.
+    ``planned`` lists parents before their children. Publishing sends ``plan_digest`` back, which fixes which findings
+    go where: the destination, each planned finding's parent and the skipped findings. It doesn't cover their
+    content, so a finding edited after this preview publishes with its edits.
     """
 
     destination: WorkItemPublishDestination

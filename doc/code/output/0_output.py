@@ -287,10 +287,15 @@ await output_finding_report_async(build_finding_report(selection=selection, fiel
 # Jira, or GitHub Issues, use a work-item publisher. `preview_async` shows where every finding would
 # go and writes nothing. `publish_async` creates the items, parents first, and reports every
 # finding's outcome: created, skipped because it wasn't demonstrated, failed (saying whether the item
-# might exist anyway), or not attempted. Pass the preview's `plan_digest` so the publish creates only
-# what the preview showed; if the findings, the destination, or the publisher changed, it raises
-# `WorkItemPublishPlanChangedError` before writing anything. Each publish has a run ID that every
-# created item records, and publishing again creates new items.
+# might exist anyway), or not attempted. A work item asks someone to act on a demonstrated issue, so
+# findings that weren't demonstrated get no item; they stay in the Markdown, HTML, and Word exports
+# with their status.
+#
+# Pass the preview's `plan_digest` to fix which findings go where: the destination, each finding's
+# parent, and the skipped findings. If any of them or the publisher changed, the publish raises
+# `WorkItemPublishPlanChangedError` before writing anything. The digest doesn't cover titles,
+# values, or evidence, so a finding edited after the preview publishes with its edits. Each publish
+# has a run ID that every created item records, and publishing again creates new items.
 #
 # A `WorkItemFieldMap` sends each finding field and cascade level, including `severity`, to a native
 # field of the tracker, to the item's body, or to `unmapped_keys`, which are deliberately not

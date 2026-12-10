@@ -55,10 +55,11 @@ class WorkItemPublishPlan:
 
     def digest(self, *, identifier_hash: str, destination: str) -> str:
         """
-        Fingerprint what a publish would create, so it can check that nothing changed since a preview.
+        Fingerprint which findings go where, so a publish can check that this hasn't changed since a preview.
 
-        Titles and field values are left out, because a publish checks them again. Evidence links are left out too:
-        they change what an item says, not which items are created or where.
+        The digest fixes the destination, which findings are planned and under which parent, and which are skipped.
+        It doesn't cover what an item says: titles, field values and evidence are left out, so a finding edited after
+        the preview publishes with its edits. A publish checks the values again.
 
         Args:
             identifier_hash (str): The publisher's identifier hash, which covers its configuration.
@@ -85,6 +86,9 @@ def plan_work_item_publish(
 ) -> WorkItemPublishPlan:
     """
     Plan a publish: order the findings as the reports do, skip those that weren't demonstrated, and decide nesting.
+
+    A work item asks someone to act on a demonstrated issue, so a finding that wasn't demonstrated gets no item. It
+    still appears, with its status, in the Markdown, HTML and Word exports of the same selection.
 
     A sub-finding goes under its parent's new item only when nesting is on and the parent is planned in the same run.
     Otherwise it goes to the top level of the destination, and its entry's ``part_of`` names its parent: when the

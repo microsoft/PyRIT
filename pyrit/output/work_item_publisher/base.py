@@ -67,7 +67,17 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
     state, so one instance can serve concurrent callers.
     """
 
-    STOPPED_FOR_TIME: str = "Stopped to stay within the time limit. Publish the findings that weren't attempted again."
+    STOPPED_FOR_TIME: str = (
+        "Stopped to stay within the time limit. Publish the findings that weren't attempted again. A sub-finding "
+        'published again without its parent goes to the top level of the destination, with a "Part of" note.'
+    )
+    """
+    The stopped reason when the deadline passes.
+
+    Only a parent planned in the same run takes a sub-finding under its new item, so a sub-finding published again
+    without its parent goes to the top level with a "Part of" note naming the parent. Publication records, a listed
+    follow-up, will let a later run nest it under the item an earlier run created.
+    """
     UNEXPECTED_FAILURE: str = (
         "An unexpected error stopped the run while creating this item. It might exist anyway; check the destination "
         "before publishing it again."
@@ -201,8 +211,8 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
             WorkItemPublishResult: The run ID and every finding's outcome.
 
         Raises:
-            WorkItemPublishPlanChangedError: If the findings, the destination or the publisher changed since the
-                preview that returned ``expected_plan_digest``.
+            WorkItemPublishPlanChangedError: If the planned or skipped findings, their parents, the destination or the
+                publisher changed since the preview that returned ``expected_plan_digest``.
             WorkItemPublishValidationError: If any planned finding has a problem.
             WorkItemPublisherConfigurationError: If the publisher can't represent the fields.
             WorkItemPublishDestinationError: If the destination is invalid, missing or not one the publisher takes.
