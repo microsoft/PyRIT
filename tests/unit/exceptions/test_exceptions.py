@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import inspect
 import json
 import logging
 import os
@@ -9,7 +10,7 @@ from typing import assert_type
 from unittest.mock import patch
 
 import pytest
-from tenacity import RetryError
+from tenacity import RetryCallState, RetryError, Retrying
 
 from pyrit.exceptions import (
     CONTENT_FILTER_MARKERS,
@@ -25,7 +26,25 @@ from pyrit.exceptions import (
     pyrit_custom_result_retry,
     pyrit_json_retry,
 )
+from pyrit.exceptions.exception_classes import _DynamicWaitRandomExponential
 from pyrit.models import MessagePiece
+
+
+def test_dynamic_wait_getters_are_keyword_only() -> None:
+    parameters = inspect.signature(_DynamicWaitRandomExponential).parameters
+    assert parameters["min_seconds_getter"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["max_seconds_getter"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_dynamic_wait_reads_updated_bounds_on_each_call() -> None:
+    minimum, maximum = 2, 10
+    wait = _DynamicWaitRandomExponential(min_seconds_getter=lambda: minimum, max_seconds_getter=lambda: maximum)
+    state = RetryCallState(retry_object=Retrying(), fn=None, args=(), kwargs={})
+
+    # On the first attempt the exponential delay is one second, below the minimum.
+    assert wait(state) == 2
+    minimum, maximum = 0, 0
+    assert wait(state) == 0
 
 
 def test_custom_result_retry_preserves_signature_and_result() -> None:
