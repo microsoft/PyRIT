@@ -307,7 +307,7 @@ def test_objective_summary_has_no_display_group_when_trials_span_display_groups(
 
 
 _HISTORIES = {
-    "independent_trials_with_real_retries_and_resume": _History(
+    "resumed_compound_envelopes_with_real_retries": _History(
         plan=_plan(_group(name="attack", eval_hash="eval", seed_ids=["a"]), seeds=[_seed("a", "A")]),
         attempts=[
             _Attempt(
@@ -648,17 +648,17 @@ _HISTORIES = {
     ),
 }
 
-_HISTORIES["legacy_independent_trials_with_real_retries_and_resume"] = _History(
+_HISTORIES["legacy_resumed_compound_envelopes_with_real_retries"] = _History(
     attempts=[
         replace(attempt, seed_group_id=None, seed_context="context")
-        for attempt in _HISTORIES["independent_trials_with_real_retries_and_resume"].attempts
+        for attempt in _HISTORIES["resumed_compound_envelopes_with_real_retries"].attempts
     ]
 )
 
 # Effective-unit success percentages each history must report everywhere (None: no completed unit).
 _EXPECTED_OVERALL = {
-    "independent_trials_with_real_retries_and_resume": 100,
-    "legacy_independent_trials_with_real_retries_and_resume": 100,
+    "resumed_compound_envelopes_with_real_retries": 100,
+    "legacy_resumed_compound_envelopes_with_real_retries": 100,
     "compound_failure": 0,
     "compound_late_error": 0,
     "nested_envelope_errors_under_erroring_envelope": 0,
@@ -688,8 +688,8 @@ _EXPECTED_OVERALL = {
 
 # Execution attempts, retries, and errors for histories with linked envelopes or children.
 _EXPECTED_ACCOUNTING = {
-    "independent_trials_with_real_retries_and_resume": (3, 5, 0),
-    "legacy_independent_trials_with_real_retries_and_resume": (3, 5, 0),
+    "resumed_compound_envelopes_with_real_retries": (3, 5, 0),
+    "legacy_resumed_compound_envelopes_with_real_retries": (3, 5, 0),
     "compound_failure": (3, 2, 0),
     "compound_late_error": (2, 1, 1),
     "nested_envelope_errors_under_erroring_envelope": (1, 0, 1),
