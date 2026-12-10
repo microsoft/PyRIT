@@ -526,7 +526,7 @@ function ErrorsCell({ count, message }: ErrorsCellProps) {
   const styles = useAttackExecutionTableStyles()
   return (
     <TableCell aria-label="Errors">
-      {count > 0 && <Text block>{count} {count === 1 ? 'error' : 'errors'}</Text>}
+      {count > 0 && <Text block className={styles.nowrap}>{count} {count === 1 ? 'error' : 'errors'}</Text>}
       {count > 0 && message && (
         <Text size={200} className={mergeClasses(styles.hint, styles.errorMessage)} title={message}>{message}</Text>
       )}

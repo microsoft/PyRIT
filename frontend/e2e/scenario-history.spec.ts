@@ -1269,6 +1269,10 @@ test.describe("Scenario run objectives", () => {
     expect(messageBox?.height).toBeLessThanOrEqual(countBox?.height ?? 0);
     expect(await message.evaluate((element) => element.scrollHeight > element.clientHeight
       || element.scrollWidth > element.clientWidth)).toBe(true);
+    // The error line never widens the table: on a 1024 px window it still fits its box without sideways scrolling.
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect.poll(() => table.locator("xpath=..").evaluate((box) => box.scrollWidth - box.clientWidth))
+      .toBeLessThanOrEqual(1);
     await expect(table.getByRole("row", { name: /^View attack details for Trial 1/ })).toHaveCount(1);
     await expect(table.getByRole("button", { name: /^Expand/ })).toHaveCount(0);
     await expect(trial(2).getByRole("cell", { name: "Attack outcome", exact: true })).toHaveText("False");
