@@ -2877,7 +2877,8 @@ class Scenario(ABC):
         stops because an atomic attack, or the scenario itself, raised. While the budget lasts,
         a pass keeps starting atomic attacks past incomplete objectives, and the next pass
         reruns only the unfinished work: finished objectives are skipped, and a compound attack
-        reruns only its unfinished children. Once failures exceed ``max_retries``, no new
+        reruns only its unfinished children (a nested one, or one with a compound child, reruns
+        every child). Once failures exceed ``max_retries``, no new
         atomic attack starts and the run fails; the stored work stays resumable. Each pass
         increments the stored ``number_tries``, and each call starts with a fresh budget.
 

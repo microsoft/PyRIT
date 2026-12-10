@@ -45,7 +45,8 @@
 # `EXHAUSTIVE` the child's error result is linked from the compound's result and the next child runs; that is
 # progress, not a retry. When the policy is still unmet, the compound raises, so the objective is reported as
 # incomplete, never as FAILURE. Under a scenario, a retry or resume of that objective reruns only the children
-# that didn't finish and reuses the stored results of the others. The other policies raise at the first error.
+# that didn't finish and reuses the stored results of the others. A sequence nested in another, or one with a
+# compound child, reruns every child. The other policies raise at the first error.
 # The compound never retries a child itself. Cancellation is never swallowed, and a child whose result could not
 # be stored still stops the sequence.
 #

@@ -271,7 +271,7 @@ print_scenario_list(items=response.items)
 #         EXECUTOR_RESULT --> HAS_INCOMPLETE{"Any incomplete objectives?"}
 #
 #         HAS_INCOMPLETE -->|Yes| SCENARIO_RETRY{"Scenario retry budget remains?"}
-#         SCENARIO_RETRY -->|Yes; resume only<br/>incomplete objectives| RESUME["Repeat objective flow<br/>for incomplete objectives"]
+#         SCENARIO_RETRY -->|Yes; keep going, then<br/>rerun only unfinished work| RESUME["Continue with the next atomic attack;<br/>a later pass repeats the objective flow<br/>for incomplete objectives"]
 #         SCENARIO_RETRY -->|No / exhausted| PARTIAL["Raise ScenarioPartialFailureException<br/>structured counts, incomplete objectives, preserved cause<br/>completed_count may be zero"]
 #         PARTIAL --> SCENARIO_FAILED["Persist ScenarioRunState.FAILED"]
 #

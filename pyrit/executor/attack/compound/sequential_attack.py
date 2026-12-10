@@ -80,7 +80,8 @@ class SequenceCompletionPolicy(StrEnum):
     the next attempt; when the policy is unmet without it, the sequence raises and the
     objective stays incomplete. The other policies raise at the first error. The sequence
     never retries an attempt itself: a scenario retry or resume reruns only the unfinished
-    attempts and reuses the stored results of the finished ones.
+    attempts and reuses the stored results of the finished ones. A sequence nested in another,
+    or one with a compound child, reruns every attempt.
     """
 
     FIRST_SUCCESS = "first_success"
@@ -163,7 +164,7 @@ class _SequenceIncompleteError(PyritException):
 
     An errored attempt is unfinished work, not a result, so the objective is incomplete rather
     than a FAILURE. The errored attempts' results stay linked from the sequence's own error
-    result, and a scenario retry or resume reruns only the unfinished attempts.
+    result, and a scenario retry or resume reruns the unfinished attempts.
     """
 
     def __init__(
