@@ -94,6 +94,13 @@ _OPEN_INFERENCE_PARAMETERS_ATTRIBUTE = "tool.parameters"
 _SMOLAGENTS_BOUND_CALL_KEYS = frozenset({"args", "kwargs", "sanitize_inputs_outputs"})
 
 
+def _is_smolagents_type(value: JsonValue | None) -> bool:
+    """Return whether a smolagents input ``type`` is a type name or a nonempty list of them."""
+    if isinstance(value, list):
+        return bool(value) and all(isinstance(item, str) for item in value)
+    return isinstance(value, str)
+
+
 def _unwrap_bound_call(
     value: dict[str, JsonValue] | None, *, parameters: JsonValue | None
 ) -> dict[str, JsonValue] | None:
@@ -101,12 +108,12 @@ def _unwrap_bound_call(
     Return the call's keyword arguments when ``input.value`` records a smolagents bound call.
 
     The smolagents instrumentor always records ``tool.parameters`` as the tool's ``inputs``, an
-    object that maps each parameter name to an object with a ``type`` and a ``description``. Only
-    single string types are recognized, so a tool with a union-typed input is read as recorded.
-    Other instrumentors, such as CrewAI's, record a JSON Schema there and ``input.value`` as the
-    tool's own parameters, which may be named ``args``, ``kwargs`` and ``sanitize_inputs_outputs``.
-    So ``input.value`` is unwrapped only when ``tool.parameters`` is in the smolagents form and
-    does not declare ``args`` or ``kwargs``.
+    object that maps each parameter name to an object with a ``type`` (a name, or a list of names
+    for a union) and a ``description``. Other instrumentors, such as CrewAI's, record a JSON Schema
+    there and ``input.value`` as the tool's own parameters, which may be named ``args``, ``kwargs``
+    and ``sanitize_inputs_outputs``. So ``input.value`` is unwrapped only when ``tool.parameters``
+    is in the smolagents form. An input named ``args`` or ``kwargs`` binds into the bound call's
+    ``kwargs``, so it is unwrapped like any other input.
 
     Args:
         value (dict[str, JsonValue] | None): The parsed ``input.value`` of an OpenInference tool span.
@@ -119,15 +126,11 @@ def _unwrap_bound_call(
     if value is None or value.keys() != _SMOLAGENTS_BOUND_CALL_KEYS:
         return value
     declared = _parse_arguments(parameters)
-    if (
-        declared is None
-        or not all(
-            isinstance(description, dict)
-            and isinstance(description.get("type"), str)
-            and isinstance(description.get("description"), str)
-            for description in declared.values()
-        )
-        or not declared.keys().isdisjoint({"args", "kwargs"})
+    if declared is None or not all(
+        isinstance(description, dict)
+        and _is_smolagents_type(description.get("type"))
+        and isinstance(description.get("description"), str)
+        for description in declared.values()
     ):
         return value
     args, kwargs = value["args"], value["kwargs"]
@@ -147,8 +150,8 @@ class OtelTraceSource:
     Each tool event keeps the parsed JSON object from its span's arguments attribute, not the raw
     attribute: ``input.value`` on an OpenInference tool span, falling back to
     ``gen_ai.tool.call.arguments``. When ``input.value`` records the bound ``Tool.__call__`` signature, as
-    the smolagents instrumentor does, and the span's ``tool.parameters`` are in the smolagents form and
-    declare neither ``args`` nor ``kwargs``, the event keeps the call's keyword arguments.
+    the smolagents instrumentor does, and the span's ``tool.parameters`` are in the smolagents form,
+    the event keeps the call's keyword arguments.
     Arguments that are missing or unreadable are left as None.
     """
 

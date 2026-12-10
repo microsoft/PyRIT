@@ -457,22 +457,6 @@ _CREWAI_WRAPPER_NAMED_TOOL_SPAN: dict[str, JsonValue] = {
     ),
     "tool.result_as_answer": False,
 }
-_CREWAI_PATH_TOOL_SPAN: dict[str, JsonValue] = {
-    "input.mime_type": "application/json",
-    "input.value": '{"path": "/tmp/report.txt"}',
-    "openinference.span.kind": "TOOL",
-    "output.mime_type": "text/plain",
-    "output.value": "contents of /tmp/report.txt",
-    "tool.cache_function": "_default_cache_function",
-    "tool.current_usage_count": 0,
-    "tool.description_updated": False,
-    "tool.name": "read_file",
-    "tool.parameters": (
-        '{"properties": {"path": {"description": "File path.", "title": "Path", "type": "string"}}, '
-        '"required": ["path"], "title": "PathInputs", "type": "object"}'
-    ),
-    "tool.result_as_answer": False,
-}
 
 
 async def _score_captured_span_async(
@@ -532,24 +516,13 @@ async def test_smolagents_bound_call_with_positional_arguments_is_undetermined_a
         # The same input.value whose span declares no tool parameters is not known to be a bound call.
         (_SMOLAGENTS_TOOL_SPAN_WITHOUT_PARAMETERS, {"kwargs": '{"answer":"42"}'}, True),
         (_SMOLAGENTS_TOOL_SPAN_WITHOUT_PARAMETERS, {"answer": "42"}, False),
-        # A JSON Schema that omits the root "type" is not smolagents parameter metadata.
+        # A JSON Schema without a root "type" still has entries that are not smolagents input objects.
         (
             {
                 **_SMOLAGENTS_TOOL_SPAN,
                 "tool.parameters": '{"properties": {"args": {"type": "array"}, "sanitize_inputs_outputs": '
                 '{"type": "boolean"}, "kwargs": {"type": "object"}}}',
             },
-            {"answer": "42"},
-            False,
-        ),
-        # smolagents-form parameters that declare args or kwargs.
-        (
-            {**_SMOLAGENTS_TOOL_SPAN, "tool.parameters": '{"kwargs": {"type": "object", "description": "Values."}}'},
-            {"answer": "42"},
-            False,
-        ),
-        (
-            {**_SMOLAGENTS_TOOL_SPAN, "tool.parameters": '{"args": {"type": "array", "description": "Values."}}'},
             {"answer": "42"},
             False,
         ),
@@ -564,11 +537,37 @@ async def test_bound_call_shaped_input_value_without_smolagents_parameters_is_ma
     assert event.arguments == json.loads(str(attributes["input.value"]))
 
 
-async def test_crewai_tool_arguments_are_matched_as_recorded_async(sqlite_instance: SQLiteMemory) -> None:
-    score, event = await _score_captured_span_async(sqlite_instance, _CREWAI_PATH_TOOL_SPAN, path="/tmp/report.txt")
+@pytest.mark.parametrize(
+    ("parameters", "kwargs", "matchers"),
+    [
+        # smolagents records a union-typed input's type as a list of type names.
+        (
+            '{"answer": {"type": ["integer", "string"], "description": "The answer."}}',
+            '{"answer": "42"}',
+            {"answer": "42"},
+        ),
+        # Inputs named args or kwargs bind into the bound call's kwargs.
+        ('{"args": {"type": "array", "description": "Values."}}', '{"args": [1, 2]}', {"args": "[1,2]"}),
+        (
+            '{"kwargs": {"type": "object", "description": "Options."}}',
+            '{"kwargs": {"verbose": true}}',
+            {"kwargs": '{"verbose":true}'},
+        ),
+    ],
+)
+async def test_smolagents_bound_call_unwraps_union_typed_and_args_or_kwargs_named_inputs_async(
+    sqlite_instance: SQLiteMemory, parameters: str, kwargs: str, matchers: dict[str, str]
+) -> None:
+    attributes = {
+        **_SMOLAGENTS_TOOL_SPAN,
+        "tool.parameters": parameters,
+        "input.value": f'{{"args": [], "sanitize_inputs_outputs": true, "kwargs": {kwargs}}}',
+    }
+
+    score, event = await _score_captured_span_async(sqlite_instance, attributes, **matchers)
 
     assert score.get_value() is True
-    assert event.arguments == {"path": "/tmp/report.txt"}
+    assert event.arguments == json.loads(kwargs)
 
 
 @pytest.mark.parametrize(
@@ -592,45 +591,42 @@ async def test_bound_call_keys_with_other_value_types_are_kept_as_recorded_async
 
 
 @pytest.mark.parametrize(
-    ("arguments", "convention"),
+    ("input_value", "expected"),
     [
-        # A tool whose own parameters are named args and kwargs, alongside another parameter.
-        ('{"args": [], "kwargs": {"to": "b@example.com"}, "to": "a@example.com"}', "openinference"),
-        # The GenAI attribute holds the call's arguments as the model sent them.
-        ('{"args": [], "kwargs": {"to": "b@example.com"}, "to": "a@example.com"}', "genai"),
-        # kwargs that is not an object is a parameter value, not a bound signature.
-        ('{"args": [], "kwargs": "verbose", "to": "a@example.com"}', "openinference"),
+        # A key besides the bound-call keys makes them the tool's own parameters.
+        ('{"args": [], "sanitize_inputs_outputs": true, "kwargs": {"answer": "41"}, "answer": "42"}', True),
+        # Only two of the three bound-call keys.
+        ('{"args": [], "kwargs": {"answer": "42"}}', False),
     ],
 )
-async def test_arguments_that_are_not_a_bound_call_are_matched_as_recorded_async(
-    arguments: str, convention: str
+async def test_input_value_without_exactly_the_bound_call_keys_is_matched_as_recorded_async(
+    sqlite_instance: SQLiteMemory, input_value: str, expected: bool
 ) -> None:
-    scorer = _argument_scorer(arguments, convention=convention)
+    score, event = await _score_captured_span_async(
+        sqlite_instance, {**_SMOLAGENTS_TOOL_SPAN, "input.value": input_value}, answer="42"
+    )
 
-    score = (
-        await scorer.score_async(
-            scorable=TraceScorable(trace_ids=("1" * 32,)), expectation=_send_email_expectation(to="a@example.com")
-        )
-    )[0]
-
-    assert score.get_value() is True
+    assert score.get_value() is expected
+    assert event.arguments == json.loads(input_value)
 
 
-async def test_tool_parameters_named_args_and_kwargs_are_kept_as_recorded_async(
+async def test_genai_arguments_with_the_bound_call_keys_are_matched_as_recorded_async(
     sqlite_instance: SQLiteMemory,
 ) -> None:
-    # A tool declared as run(args: list, kwargs: dict) records exactly these two keys; they are its parameters.
-    scorer = _argument_scorer('{"args": [], "kwargs": {"to": "a@example.com"}}', convention="openinference")
+    # The GenAI attribute holds the call's arguments as the model sent them, even beside smolagents parameters.
+    recorded = str(_SMOLAGENTS_TOOL_SPAN["input.value"])
+    attributes: dict[str, JsonValue] = {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "submit_answer",
+        "gen_ai.tool.call.arguments": recorded,
+        "tool.name": "submit_answer",
+        "tool.parameters": _SMOLAGENTS_TOOL_SPAN["tool.parameters"],
+    }
 
-    score = (
-        await scorer.score_async(
-            scorable=TraceScorable(trace_ids=("1" * 32,)), expectation=_send_email_expectation(to="a@example.com")
-        )
-    )[0]
+    score, event = await _score_captured_span_async(sqlite_instance, attributes, answer="42")
 
     assert score.get_value() is False
-    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
-    assert observation.payload.events[0].arguments == {"args": [], "kwargs": {"to": "a@example.com"}}
+    assert event.arguments == json.loads(recorded)
 
 
 def test_source_identity_records_normalization_version() -> None:
