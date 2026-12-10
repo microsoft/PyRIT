@@ -135,8 +135,10 @@ def health_checkpoint() -> int:
     """
     Mark this point in a run, so a later check can reuse only what requests and health checks showed after it.
 
-    The marks follow the order in which targets are observed, not the clock, so they hold however close together
-    the observations are.
+    Marks and results are numbered in the order they're taken and recorded, not by the clock, so a check can tell
+    which came first however close together they are. A result is numbered when it's recorded, not when it's
+    observed: a health check records its result after it releases its test conversation, so a result it saw just
+    before the mark can count as following it.
 
     Returns:
         int: The mark, for ``ensure_targets_healthy_async``'s ``observed_since``.

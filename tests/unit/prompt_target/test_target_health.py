@@ -772,6 +772,33 @@ class TestEnsureTargetsHealthy:
 
         assert len(target.conversation_ids) == 3
 
+    async def test_check_since_a_checkpoint_reuses_an_answer_after_a_failed_request(self) -> None:
+        target = _ProbedTarget(error=_status_error(openai.NotFoundError, 404))
+        checkpoint = health_checkpoint()
+        with pytest.raises(openai.NotFoundError):
+            await _send_async(target)
+        target.error = None
+        await _send_async(target)
+
+        await ensure_targets_healthy_async(targets=[target], observed_since=checkpoint)
+
+        assert target.conversation_ids == ["attack", "attack"]
+
+    async def test_check_since_a_checkpoint_probes_the_source_of_a_copy_that_failed_after_it_answered(self) -> None:
+        source, copy = _ProbedTarget(), _ProbedTarget()
+        copy.attach_reconstruction_source(source)
+        checkpoint = health_checkpoint()
+        await _send_async(copy)
+        copy.error = _status_error(openai.NotFoundError, 404)
+        with pytest.raises(openai.NotFoundError):
+            await _send_async(copy)
+        source.error = _status_error(openai.NotFoundError, 404)
+
+        with pytest.raises(TargetUnhealthyError, match="HTTP 404"):
+            await ensure_targets_healthy_async(targets=[source], observed_since=checkpoint)
+
+        assert len(source.conversation_ids) == 1
+
     async def test_check_since_a_checkpoint_probes_healthy_health_past_the_usual_age(self) -> None:
         target = _ProbedTarget()
         checkpoint = health_checkpoint()
