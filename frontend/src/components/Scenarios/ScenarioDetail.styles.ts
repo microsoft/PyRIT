@@ -176,8 +176,6 @@ export const useScenarioDetailStyles = makeStyles({
   },
   launchSection: {
     display: 'flex',
-    flexDirection: 'column',
-    gap: tokens.spacingVerticalS,
     minWidth: 0,
     padding: 0,
     borderRadius: tokens.borderRadiusLarge,

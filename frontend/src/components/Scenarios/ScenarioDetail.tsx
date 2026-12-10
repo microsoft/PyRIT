@@ -1222,13 +1222,11 @@ function ScenarioLaunchForm({
                 className={styles.launchButton}
                 appearance="primary"
                 type="submit"
-                aria-describedby={techniqueEditError ? 'technique-launch-status' : undefined}
                 disabled={!runtime.ready || !defaultsReady || staleSelection || unavailableSelection || submitting || conversationBusy || Boolean(techniqueEditError) || techniqueSelectionError !== null || (supportsDatasets && datasetError !== null) || linkedDatasetError !== null}
                 data-testid="launch-scenario-btn"
               >
                 Launch scan
               </Button>
-              {techniqueEditError && <Text id="technique-launch-status" role="status">{techniqueEditError}</Text>}
             </section>
           </form>
 
