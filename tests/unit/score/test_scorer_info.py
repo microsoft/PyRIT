@@ -4,6 +4,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from unit.mocks import MockPromptTarget
 
 import pyrit.score as score_package
 from pyrit.models import ScorerCapabilityName
@@ -14,6 +15,8 @@ from pyrit.score import (
     MessageToolCallScorer,
     PlagiarismScorer,
     Scorer,
+    ScorerPromptValidator,
+    SecretDisclosureScorer,
     SelfAskRefusalScorer,
     SubStringScorer,
     TrueFalseFallbackScorer,
@@ -168,6 +171,38 @@ def test_get_scorer_info_agrees_with_configured_scorers(build):
         assert info.evidence == ", ".join(evidence)
     if type(scorer).CONDITION_TYPE is not None:
         assert info.conditions == ", ".join(sorted(t.__name__ for t in capabilities.condition_types))
+
+
+def test_every_class_that_decides_its_condition_declares_it():
+    # The catalog reads the declaration, so each _get_condition_type override must declare its condition.
+    for cls in _public_scorer_classes():
+        owner = next(base for base in cls.__mro__ if "_get_condition_type" in base.__dict__)
+        assert "CONFIGURABLE_CONDITION_TYPE" in owner.__dict__, cls.__name__
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("default", "configured"),
+    [
+        (
+            lambda: SelfAskRefusalScorer(chat_target=MockPromptTarget()),
+            lambda: SelfAskRefusalScorer(chat_target=MockPromptTarget(), require_refuses_condition=True),
+        ),
+        (lambda: SecretDisclosureScorer(secret="873912"), lambda: SecretDisclosureScorer()),
+        (
+            lambda: SubStringScorer(substring="x"),
+            lambda: SubStringScorer(substring="x", validator=ScorerPromptValidator(is_objective_required=True)),
+        ),
+    ],
+    ids=["refuses", "discloses_secret", "matches_objective"],
+)
+def test_get_scorer_info_names_the_condition_a_configured_scorer_requires(default, configured):
+    scorer = configured()
+    info = _info(type(scorer).__name__)
+
+    assert default().condition_type is None
+    assert scorer.condition_type is not None
+    assert info.conditions == f"{scorer.condition_type.__name__} if configured"
 
 
 @pytest.mark.usefixtures("patch_central_database")
