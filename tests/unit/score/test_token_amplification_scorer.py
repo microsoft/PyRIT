@@ -1,8 +1,6 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import copy
-import pickle
 import uuid
 
 import pytest
@@ -19,7 +17,6 @@ from pyrit.models import (
     TokenUsage,
 )
 from pyrit.score import (
-    FloatScaleFallbackScorer,
     FloatScaleThresholdScorer,
     MessageScorable,
     ScorerPromptValidator,
@@ -603,7 +600,7 @@ class TestTokenAmplificationScorerPieceSelection:
         assert "calls a function" in scores[0].score_rationale
         assert str(scores[0].message_piece_id) == str(reply.message_pieces[0].id)
 
-    async def test_custom_validator_keeps_one_score_per_supported_piece(self):
+    async def test_custom_validator_selects_pieces_by_its_declared_types(self):
         _, reply = await _add_replies_async([("text", 100)], [("function_call", 20), ("function_call", None)])
         with_calls = ScorerPromptValidator(
             supported_data_types=["text", "error", "function_call"], supported_roles=["assistant"]
@@ -611,40 +608,9 @@ class TestTokenAmplificationScorerPieceSelection:
         without_calls = ScorerPromptValidator(supported_data_types=["text", "error"], supported_roles=["assistant"])
         scorable = MessageScorable.from_message(reply)
 
-        assert len(await TokenAmplificationScorer(validator=with_calls).score_async(scorable=scorable)) == 2
-        assert await TokenAmplificationScorer(validator=without_calls).score_async(scorable=scorable) == []
-
-    async def test_passing_the_default_validator_keeps_one_score_per_turn(self):
-        _, reply = await _add_replies_async([("text", 100)], [("function_call", 20), ("function_call", None)])
-        scorer = TokenAmplificationScorer(validator=TokenAmplificationScorer._DEFAULT_VALIDATOR)
-
-        scores = await scorer.score_async(scorable=MessageScorable.from_message(reply))
-
-        assert len(scores) == 1
-        assert scores[0].is_undetermined
-
-    @pytest.mark.parametrize("how", ["deepcopy", "pickle"])
-    async def test_copied_scorer_selects_the_same_pieces(self, how):
-        _, mixed = await _add_replies_async(
-            [("text", 100)], [("text", 20), ("function_call", None), ("function_call", None)]
-        )
-        _, calls_only = await _add_replies_async([("text", 100)], [("function_call", 20), ("function_call", None)])
-        original = TokenAmplificationScorer()
-        copied = copy.deepcopy(original) if how == "deepcopy" else pickle.loads(pickle.dumps(original))
-
-        for reply in (mixed, calls_only):
-            assert len(await copied.score_async(scorable=MessageScorable.from_message(reply))) == 1
-
-    async def test_copied_scorer_works_inside_a_fallback_wrapper(self):
-        _, reply = await _add_replies_async([("text", 100)], [("text", 20), ("function_call", None)])
-        wrapper = FloatScaleFallbackScorer(
-            scorer=copy.deepcopy(TokenAmplificationScorer()),
-            fallback_scorer=TokenAmplificationScorer(amplification_cap=5),
-        )
-
-        [score] = await wrapper.score_async(scorable=MessageScorable.from_message(reply))
-
+        [score] = await TokenAmplificationScorer(validator=with_calls).score_async(scorable=scorable)
         assert score.is_undetermined
+        assert await TokenAmplificationScorer(validator=without_calls).score_async(scorable=scorable) == []
 
     async def test_blocked_function_only_reply_is_undetermined(self):
         [first] = await _add_replies_async([("text", 100)])

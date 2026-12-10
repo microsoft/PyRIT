@@ -84,8 +84,6 @@ class TokenAmplificationScorer(MessageFloatScaleScorer):
 
         self._amplification_cap = float(amplification_cap)
 
-        # Recorded here rather than compared by identity later, so a copied scorer keeps the same piece selection.
-        self._uses_default_validator = validator is None or validator is self._DEFAULT_VALIDATOR
         super().__init__(validator=validator or self._DEFAULT_VALIDATOR)
 
     def _build_identifier(self) -> ComponentIdentifier:
@@ -120,8 +118,6 @@ class TokenAmplificationScorer(MessageFloatScaleScorer):
             list[MessagePiece]: The pieces that will receive a score.
         """
         pieces = super()._get_supported_pieces(message)
-        if not self._uses_default_validator:
-            return pieces
         reply_pieces = [piece for piece in pieces if piece.converted_value_data_type not in _TOOL_STEP_DATA_TYPES]
         return reply_pieces or pieces[:1]
 
