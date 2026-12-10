@@ -55,8 +55,7 @@ class ScenarioRunPlanSeedSnapshot(BaseModel):
 
     A run's artifacts report these, so later edits to the source dataset don't change what a
     finished run says it used. The seed's value isn't repeated: the plan's objective and prompts
-    carry it. Plans saved before this model stored every seed field; fields not listed here are
-    ignored when they load.
+    carry it.
     """
 
     id: UUID | None = None
