@@ -28,20 +28,16 @@ from pyrit.backend.models.operations import (
 from pyrit.memory import CentralMemory
 from pyrit.memory.memory_interface import FindingHierarchyError
 from pyrit.models import (
-    AttackResult,
-    AttackResultSelection,
     Finding,
     FindingCreate,
     FindingEvidence,
     FindingFields,
     Operation,
     OperationCreate,
+    ResolvedFindingEvidence,
     is_finding_path_complete,
 )
 from pyrit.setup.finding_fields import get_active_finding_fields
-
-# Keeps every ID list a batch reads within SQL Server's 2100-parameter limit.
-_EVIDENCE_BATCH_SIZE = 500
 
 _STALE_FINDING_EDIT = (
     "This finding has changed since you opened it. Your edits have not been saved. "
@@ -362,182 +358,14 @@ class OperationService:
             finding_id=finding_id, limit=limit + 1, offset=offset
         )
         has_more = len(evidence) > limit
+        resolved = await CentralMemory.get_memory_instance().get_resolved_finding_evidence_async(
+            evidence=evidence[:limit]
+        )
         return FindingEvidenceListResponse(
-            items=await self._resolve_evidence_async(evidence=evidence[:limit]),
+            items=[_evidence_item(item) for item in resolved],
             has_more=has_more,
             next_offset=offset + limit if has_more else None,
         )
-
-    async def get_finding_subtrees_async(self, *, operation_id: UUID, finding_ids: Sequence[UUID]) -> list[Finding]:
-        """
-        Read selected findings of an operation with all of their sub-findings, at any depth.
-
-        Returns:
-            list[Finding]: Each finding once, ordered as ``list_findings_async`` orders findings.
-
-        Raises:
-            OperationNotFoundError: If no operation has this ID.
-            FindingNotFoundError: If a selected finding is not in the operation.
-        """
-        await self.get_async(operation_id)
-        findings = await CentralMemory.get_memory_instance().get_finding_subtrees_async(
-            operation_id=operation_id,
-            finding_ids=finding_ids,
-            severity_order=get_active_finding_fields().severity_order,
-        )
-        found = {finding.id for finding in findings}
-        missing = next((finding_id for finding_id in finding_ids if finding_id not in found), None)
-        if missing is not None:
-            raise FindingNotFoundError(f"Finding '{missing}' not found in operation '{operation_id}'.")
-        return findings
-
-    async def get_finding_titles_async(self, *, operation_id: UUID, finding_ids: Sequence[UUID]) -> dict[UUID, str]:
-        """
-        Read the titles of an operation's findings. IDs that are not in the operation are omitted.
-
-        Returns:
-            dict[UUID, str]: Each found finding's title.
-        """
-        findings = await CentralMemory.get_memory_instance().get_findings_by_ids_async(
-            operation_id=operation_id, finding_ids=finding_ids
-        )
-        return {finding.id: finding.title for finding in findings}
-
-    async def get_findings_with_evidence_async(
-        self, *, operation_id: UUID, finding_ids: Sequence[UUID]
-    ) -> list[tuple[Finding, list[FindingEvidenceItem]]]:
-        """
-        Read selected findings of an operation, each with all its evidence as the evidence page shows it.
-
-        Returns:
-            list[tuple[Finding, list[FindingEvidenceItem]]]: Each finding with its evidence, newest evidence first,
-                ordered as ``list_findings_async`` orders findings.
-
-        Raises:
-            OperationNotFoundError: If no operation has this ID.
-            FindingNotFoundError: If a requested finding is not in the operation.
-        """
-        await self.get_async(operation_id)
-        memory = CentralMemory.get_memory_instance()
-        findings = await memory.get_findings_by_ids_async(
-            operation_id=operation_id,
-            finding_ids=finding_ids,
-            severity_order=get_active_finding_fields().severity_order,
-        )
-        found = {finding.id for finding in findings}
-        missing = next((finding_id for finding_id in finding_ids if finding_id not in found), None)
-        if missing is not None:
-            raise FindingNotFoundError(f"Finding '{missing}' not found in operation '{operation_id}'.")
-        return await self.get_evidence_for_findings_async(findings=findings)
-
-    async def get_evidence_for_findings_async(
-        self, *, findings: Sequence[Finding]
-    ) -> list[tuple[Finding, list[FindingEvidenceItem]]]:
-        """
-        Pair findings that were already read with all their evidence, as the evidence page shows it.
-
-        The findings are kept as given, not read again, so a tree read in one snapshot stays consistent.
-
-        Returns:
-            list[tuple[Finding, list[FindingEvidenceItem]]]: Each finding in input order with its evidence, newest
-                evidence first.
-        """
-        evidence = await CentralMemory.get_memory_instance().get_finding_evidence_for_findings_async(
-            finding_ids=[finding.id for finding in findings]
-        )
-        resolved = await self._resolve_evidence_async(
-            evidence=[item for finding in findings for item in evidence.get(finding.id, [])]
-        )
-        by_id = {item.item.id: item for item in resolved}
-        return [(finding, [by_id[item.id] for item in evidence.get(finding.id, [])]) for finding in findings]
-
-    async def _resolve_evidence_async(self, *, evidence: Sequence[FindingEvidence]) -> list[FindingEvidenceItem]:
-        """
-        Show each evidence link with its attack's current outcome, score, and conversation.
-
-        Returns:
-            list[FindingEvidenceItem]: The evidence in input order.
-        """
-        items: list[FindingEvidenceItem] = []
-        for start in range(0, len(evidence), _EVIDENCE_BATCH_SIZE):
-            batch = evidence[start : start + _EVIDENCE_BATCH_SIZE]
-            items.extend(await self._resolve_evidence_batch_async(evidence=batch))
-        return items
-
-    async def _resolve_evidence_batch_async(self, *, evidence: Sequence[FindingEvidence]) -> list[FindingEvidenceItem]:
-        memory = CentralMemory.get_memory_instance()
-        attacks = await memory.get_attack_results_async(
-            attack_result_ids=list({str(item.attack_result_id) for item in evidence}),
-            result_selection=AttackResultSelection.ALL_RESULTS,
-        )
-        owners = {attack.attack_result_id: attack for attack in attacks}
-        linked_ids = {attack.operation_id for attack in attacks if attack.operation_id is not None}
-        operation_names = (
-            {saved.id: saved.name for saved in await memory.get_operations_async(operation_ids=list(linked_ids))}
-            if linked_ids
-            else {}
-        )
-        conversations = await self._score_conversations_async(attacks=attacks)
-        stats = await memory.get_conversation_stats_async(conversation_ids=list(set(conversations.values())))
-        items = []
-        for item in evidence:
-            owner = owners.get(str(item.attack_result_id))
-            if owner is None:
-                items.append(
-                    FindingEvidenceItem(
-                        item=item, availability=EvidenceAvailability.UNAVAILABLE, scenario_result_id=None
-                    )
-                )
-                continue
-            conversation_id = conversations[owner.attack_result_id]
-            available = conversation_id in stats and stats[conversation_id].message_count > 0
-            items.append(
-                FindingEvidenceItem(
-                    item=item,
-                    availability=EvidenceAvailability.AVAILABLE if available else EvidenceAvailability.UNAVAILABLE,
-                    scenario_result_id=UUID(owner.attribution_parent_id) if owner.attribution_parent_id else None,
-                    source_operation_id=owner.operation_id,
-                    source_operation_name=(
-                        operation_names.get(owner.operation_id) if owner.operation_id else owner.operation
-                    ),
-                    objective=owner.objective,
-                    outcome=owner.outcome,
-                    score=ScoreView.from_domain(owner.last_score, is_objective_score=True)
-                    if owner.last_score
-                    else None,
-                    conversation_id=conversation_id,
-                )
-            )
-        return items
-
-    @staticmethod
-    async def _score_conversations_async(*, attacks: Sequence[AttackResult]) -> dict[str, str]:
-        """
-        Find the conversation holding each attack's score, so the score shown and the transcript opened agree.
-
-        Returns:
-            dict[str, str]: By attack result ID, the active conversation holding its score, otherwise its main one.
-        """
-        piece_ids = [
-            str(attack.last_score.message_piece_id)
-            for attack in attacks
-            if attack.last_score is not None and attack.last_score.message_piece_id is not None
-        ]
-        pieces = (
-            await CentralMemory.get_memory_instance().get_message_pieces_async(prompt_ids=piece_ids)
-            if piece_ids
-            else []
-        )
-        scored_in: dict[str, str] = {str(piece.id): str(piece.conversation_id) for piece in pieces}
-        conversations: dict[str, str] = {}
-        for attack in attacks:
-            score = attack.last_score
-            scored = scored_in.get(str(score.message_piece_id)) if score is not None else None
-            active = attack.get_active_conversation_ids()
-            conversations[attack.attack_result_id] = (
-                scored if scored is not None and scored in active else attack.conversation_id
-            )
-        return conversations
 
     async def detach_finding_evidence_async(self, *, operation_id: UUID, finding_id: UUID, evidence_id: UUID) -> None:
         """Unlink evidence, but only if it belongs to the requested finding."""
@@ -685,3 +513,23 @@ class OperationService:
             raise FindingNotFoundError(str(exc)) from exc
         except FindingHierarchyError as exc:
             raise FindingConflictError(str(exc)) from exc
+
+
+def _evidence_item(resolved: ResolvedFindingEvidence) -> FindingEvidenceItem:
+    """
+    Show resolved evidence as the evidence page lists it, with its score as the attack's objective score.
+
+    Returns:
+        FindingEvidenceItem: The evidence with its availability and attack context.
+    """
+    return FindingEvidenceItem(
+        item=resolved.evidence,
+        availability=EvidenceAvailability.AVAILABLE if resolved.available else EvidenceAvailability.UNAVAILABLE,
+        scenario_result_id=resolved.scenario_result_id,
+        source_operation_id=resolved.source_operation_id,
+        source_operation_name=resolved.source_operation_name,
+        objective=resolved.objective,
+        outcome=resolved.outcome,
+        score=ScoreView.from_domain(resolved.score, is_objective_score=True) if resolved.score else None,
+        conversation_id=resolved.conversation_id,
+    )
