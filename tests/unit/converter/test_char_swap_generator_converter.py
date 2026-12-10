@@ -164,9 +164,9 @@ async def test_char_swap_converter_proportion_unchanged_with_iterations():
     "prompt,mock_positions,expected",
     [
         # Decomposed "naïve": the diaeresis stays on the i, which swaps with v as one character
-        ("naïve", [2], "navïe"),
+        ("nai\u0308ve", [2], "navi\u0308e"),
         # Decomposed "café": the accent stays on the e when the last two characters swap
-        ("café", [2], "caéf"),
+        ("cafe\u0301", [2], "cae\u0301f"),
     ],
 )
 async def test_char_swap_converter_keeps_combining_marks_with_base_async(
@@ -185,11 +185,11 @@ async def test_char_swap_converter_keeps_combining_marks_with_base_async(
 
 
 async def test_char_swap_converter_counts_user_perceived_characters_async() -> None:
-    # "éte" is three characters on screen, so it is too short to perturb
+    # "e\u0301te" is three characters on screen, so it is too short to perturb
     converter = CharSwapConverter(
         max_iterations=1, word_selection_strategy=WordProportionSelectionStrategy(proportion=1.0)
     )
 
-    result = await converter.convert_async(prompt="éte")
+    result = await converter.convert_async(prompt="e\u0301te")
 
-    assert result.output_text == "éte"
+    assert result.output_text == "e\u0301te"
