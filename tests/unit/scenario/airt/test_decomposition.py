@@ -18,8 +18,8 @@ from pyrit.executor.promptgen import (
 from pyrit.memory import MemoryInterface
 from pyrit.models import AttackSeedGroup, DecompositionPath, DecompositionSnapshot, SeedObjective, SeedPrompt
 from pyrit.scenario import DatasetSource
-from pyrit.scenario.airt import Decomposition, DecompositionDatasetConfiguration, DecompositionTechnique
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.scenarios.airt import Decomposition, DecompositionDatasetConfiguration, DecompositionTechnique
 from pyrit.score import SelfAskTrueFalseScorer, SubStringScorer, TrueFalseQuestion, TrueFalseQuestionPaths
 
 DATASET = "decomposition-scenario-test"

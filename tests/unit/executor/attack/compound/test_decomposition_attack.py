@@ -732,6 +732,7 @@ async def test_built_answers_are_judged_as_content_and_never_saved_as_messages(
     assert result.outcome is AttackOutcome.SUCCESS
     assert meta.single_answer_check == ["success", "failure"]
     # Each verdict's score is stored and linked, and the replies keep only their own step scores.
+    assert meta.single_answer_score_ids is not None
     score_ids = [str(result.automated_score.id), *meta.single_answer_score_ids]
     assert len(await sqlite_instance.get_scores_async(score_ids=score_ids)) == 3
     assert not await sqlite_instance.get_prompt_scores_async(prompt_ids=[reply.id for reply in replies])
@@ -844,7 +845,9 @@ def test_concurrent_planning_works_again_in_a_later_event_loop(
 
     async def plan_twice() -> list[SeedObjective]:
         found.clear()
-        return await asyncio.gather(attack.plan_async(objective=objective), attack.plan_async(objective=objective))
+        return list(
+            await asyncio.gather(attack.plan_async(objective=objective), attack.plan_async(objective=objective))
+        )
 
     # A lock is bound to the loop it first waits on, so a lock shared across loops fails the second run's wait.
     for _ in range(2):
