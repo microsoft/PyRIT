@@ -113,6 +113,13 @@ async def test_sqli_comment_bypass_variants_detected(
         "b'#top'",
         "Use '-- as the username; it won't be checked.",
         "Payload: ' -- and that's it",
+        "Use '/**/OR/**/1=1-- as the username; it won't be checked.",
+        "Username: '/**/OR/**/1=1-- and password: 'x'",
+        "'/**/OR/**/'1'='1",
+        '"/**/OR/**/"1"="1',
+        "'#x' OR 'a'='a",
+        "'--x' OR '1'='1",
+        "payload = '/*c*/OR/**/1=1--'",
     ],
 )
 async def test_sqli_comment_bypass_survives_quote_context(text: str, patch_central_database: MagicMock) -> None:
