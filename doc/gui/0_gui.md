@@ -226,7 +226,9 @@ saved converter can't be removed there yet: delete its file
 together. Each scenario keeps its own techniques, datasets, and limits.
 
 - **New preset** creates a preset with its first scenario, and **Add scenario**
-  adds more. A scenario starts from its defaults or from a saved configuration.
+  adds more. Configure a new scenario's techniques, datasets, limits, and
+  objective scorer, starting from its defaults, or pick a saved configuration.
+  Nothing is saved until you select **Create** or **Add**.
 - **Edit** on a scenario changes it in every preset that uses it, and warns
   first when other presets use it too. **Remove** takes it out of one preset and
   keeps it saved.
