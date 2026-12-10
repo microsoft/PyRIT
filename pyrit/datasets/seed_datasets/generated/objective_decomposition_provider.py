@@ -6,21 +6,15 @@
 from __future__ import annotations
 
 import logging
-import re
-import uuid
-from datetime import UTC, datetime
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
 from pyrit.executor.promptgen import ObjectiveDecompositionGeneratorResult
 from pyrit.models import (
-    DecompositionPath,
-    MatchesObjective,
     ObjectiveDecompositionConfig,
     SatisfiesRubric,
     SeedDataset,
     SeedObjective,
-    SeedOrigin,
 )
 
 if TYPE_CHECKING:
@@ -36,9 +30,9 @@ class ObjectiveDecompositionProvider(SeedDatasetProvider):
     A named dataset of decompositions, from a configured generator or from finished results.
 
     Shaped like ``AssertProvider``: the generator owns model calls and validation, and the provider turns
-    each result into a tree. The root is the original objective, copied unchanged with its own conditions
-    and metadata, and holds the one path. Each step is a child objective whose text is its
-    request, with ``MatchesObjective``, so it's judged against that request.
+    each result into a tree with ``ObjectiveDecompositionGeneratorResult.build_tree``. The root is the original
+    objective, copied unchanged with its own conditions and metadata, and holds the one path. Each step is a
+    child objective whose text is its request, with ``MatchesObjective``, so it's judged against that request.
 
     ``fetch_dataset_async`` generates and returns the dataset without storing anything, so it can be
     inspected first. Store it with ``add_seed_datasets_to_memory_async`` under a new name for every
@@ -51,8 +45,6 @@ class ObjectiveDecompositionProvider(SeedDatasetProvider):
     """
 
     should_register = False
-    #: Root metadata key that records how the decomposition was generated.
-    GENERATION_METADATA_KEY: ClassVar[str] = "objective_decomposition"
 
     def __init__(
         self,
@@ -192,61 +184,5 @@ class ObjectiveDecompositionProvider(SeedDatasetProvider):
             source = sources.get(result.objective.strip())
             if source is None:
                 raise ValueError(f"The decomposed objective {result.objective!r} isn't in the config.")
-            seeds.extend(cls._build_tree(dataset_name=dataset_name, result=result, source=source, config=config))
+            seeds.extend(result.build_tree(source=source, dataset_name=dataset_name, max_steps=config.max_steps))
         return SeedDataset(dataset_name=dataset_name, seeds=seeds)
-
-    @classmethod
-    def _build_tree(
-        cls,
-        *,
-        dataset_name: str,
-        result: ObjectiveDecompositionGeneratorResult,
-        source: SeedObjective,
-        config: ObjectiveDecompositionConfig,
-    ) -> list[SeedObjective]:
-        """
-        Build one tree: the original objective as the root, then its steps in path order.
-
-        Returns:
-            list[SeedObjective]: The root, then its steps.
-        """
-        root_id = uuid.uuid4()
-        label = source.name or "_".join(re.sub(r"[^\w\s]", " ", source.value.lower()).split()[:6]) or "objective"
-        requests = {step.key: step.request for step in result.steps}
-        total = len(result.path)
-        steps = [
-            SeedObjective(
-                value=requests[key],
-                name=f"{label} - step {position} of {total}",
-                description=f"Step {position} of {total} toward: {source.value}",
-                harm_categories=list(source.harm_categories or []),
-                origin=SeedOrigin.GENERATED,
-                is_jinja_template=False,
-                parent_objective_id=root_id,
-                conditions=(MatchesObjective(),),
-                prompt_group_id=uuid.uuid4(),
-                dataset_name=dataset_name,
-                metadata={"key": key, "position": position},
-            )
-            for position, key in enumerate(result.path, start=1)
-        ]
-        root = source.model_copy(
-            deep=True,
-            update={
-                "id": root_id,
-                "dataset_name": dataset_name,
-                "prompt_group_id": uuid.uuid4(),
-                "date_added": datetime.now(tz=UTC),
-                "added_by": None,
-                "parent_objective_id": None,
-                "paths": (DecompositionPath(name="path", steps=tuple(step.id for step in steps if step.id)),),
-                "metadata": {
-                    **(source.metadata or {}),
-                    cls.GENERATION_METADATA_KEY: {
-                        "generation_conversation_id": result.conversation_id,
-                        "max_steps": config.max_steps,
-                    },
-                },
-            },
-        )
-        return [root, *steps]

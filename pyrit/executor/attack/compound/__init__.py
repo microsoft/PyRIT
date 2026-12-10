@@ -14,7 +14,6 @@ if TYPE_CHECKING:
         DecompositionAttackContext,
         DecompositionAttackParameters,
         DecompositionAttackResult,
-        StepsInOnePromptAttack,
         is_decomposition_root,
     )
     from pyrit.executor.attack.compound.recombiner import (
@@ -47,7 +46,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SequentialAttackResult": "pyrit.executor.attack.compound.sequential_attack",
     "SequentialChildAttack": "pyrit.executor.attack.compound.sequential_attack",
     "SmartPromptRecombiner": "pyrit.executor.attack.compound.recombiner",
-    "StepsInOnePromptAttack": "pyrit.executor.attack.compound.decomposition_attack",
     "is_decomposition_root": "pyrit.executor.attack.compound.decomposition_attack",
 }
 

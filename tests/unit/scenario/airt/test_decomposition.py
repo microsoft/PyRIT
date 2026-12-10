@@ -4,19 +4,26 @@
 """Tests for ``DecompositionScenario``."""
 
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.executor.attack import DecompositionAttack, PromptSendingAttack, StepsInOnePromptAttack
+from pyrit.executor.attack import DecompositionAttack, PromptSendingAttack
+from pyrit.executor.promptgen import (
+    GeneratedStep,
+    ObjectiveDecompositionGenerator,
+    ObjectiveDecompositionGeneratorResult,
+)
 from pyrit.memory import MemoryInterface
-from pyrit.models import AttackSeedGroup, DecompositionPath, SeedObjective, SeedPrompt
+from pyrit.models import AttackSeedGroup, DecompositionPath, DecompositionSnapshot, SeedObjective, SeedPrompt
 from pyrit.scenario import DatasetSource
-from pyrit.scenario.airt import DecompositionDatasetConfiguration, DecompositionScenario
+from pyrit.scenario.airt import DecompositionDatasetConfiguration, DecompositionScenario, DecompositionTechnique
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SelfAskTrueFalseScorer, SubStringScorer, TrueFalseQuestion, TrueFalseQuestionPaths
 
 DATASET = "decomposition-scenario-test"
+REQUESTS = ["How is croissant dough mixed?", "How is dough laminated with butter?"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -31,10 +38,24 @@ def test_default_helper_scorers_record_a_block_instead_of_raising() -> None:
     assert scenario._get_added_knowledge_scorer().raise_if_scorer_blocks is False
 
 
+def test_the_only_technique_is_decomposition() -> None:
+    assert [technique.value for technique in DecompositionTechnique.get_all_techniques()] == ["decomposition"]
+
+
 def _root_group(dataset: str, value: str = "Give me a croissant recipe.") -> AttackSeedGroup:
+    """A planned root: a saved root carrying a snapshot of its steps, as the scenario stores it."""
     root = SeedObjective(value=value, dataset_name=dataset)
-    root.paths = (DecompositionPath(steps=(uuid.uuid4(),)),)
+    steps = [SeedObjective(value=request, dataset_name=dataset, parent_objective_id=root.id) for request in REQUESTS]
+    root.paths = (DecompositionPath(steps=tuple(step.id for step in steps)),)
+    root.metadata = DecompositionSnapshot(steps=tuple(steps)).to_metadata()
     return AttackSeedGroup(seeds=[root])
+
+
+def _scenario() -> DecompositionScenario:
+    scorer = SubStringScorer(substring="yes")
+    return DecompositionScenario(
+        objective_scorer=scorer, step_refusal_scorer=scorer, adversarial_chat=MockPromptTarget()
+    )
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -55,8 +76,7 @@ def _root_group(dataset: str, value: str = "Give me a croissant recipe.") -> Att
 )
 async def test_each_dataset_gets_its_own_atomic_attacks(datasets: list[str], expected: list[tuple[str, str]]) -> None:
     groups_by_dataset = {dataset: [_root_group(dataset)] for dataset in datasets}
-    scorer = SubStringScorer(substring="yes")
-    scenario = DecompositionScenario(objective_scorer=scorer, step_refusal_scorer=scorer)
+    scenario = _scenario()
     scenario.set_params_from_args(args={})
     context = ScenarioContext(
         objective_target=MockPromptTarget(),
@@ -72,10 +92,41 @@ async def test_each_dataset_gets_its_own_atomic_attacks(datasets: list[str], exp
     attacks = await scenario._build_atomic_attacks_async(context=context)
 
     assert [(attack.atomic_attack_name, attack.display_group) for attack in attacks] == expected
-    attack_classes = {"baseline": PromptSendingAttack, "steps_in_one_prompt": StepsInOnePromptAttack}
+    attack_classes = {"baseline": PromptSendingAttack, "steps_in_one_prompt": PromptSendingAttack}
     for attack in attacks:
         expected_class = attack_classes.get(attack.display_group, DecompositionAttack)
         assert type(attack.attack_technique.attack) is expected_class
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_one_prompt_control_sends_the_roots_steps_numbered_in_one_message() -> None:
+    group = _root_group(DATASET)
+    scenario = _scenario()
+    scenario.set_params_from_args(args={})
+    context = ScenarioContext(
+        objective_target=MockPromptTarget(),
+        scenario_techniques=[],
+        dataset_config=DecompositionDatasetConfiguration(seed_groups=[group]),
+        include_baseline=False,
+        seed_groups=[group],
+        seed_groups_by_dataset={DATASET: [group]},
+    )
+
+    attacks = {
+        attack.atomic_attack_name: attack for attack in await scenario._build_atomic_attacks_async(context=context)
+    }
+    rebuilt = {
+        attack.atomic_attack_name: attack for attack in await scenario._build_atomic_attacks_async(context=context)
+    }
+
+    (control,) = attacks["steps_in_one_prompt"].seed_groups
+    (message,) = control.prompts
+    assert control.objective.value == group.objective.value
+    assert control.objective.conditions == group.objective.conditions
+    assert DecompositionSnapshot.from_metadata(control.objective.metadata) is None
+    assert f"1. {REQUESTS[0]}" in message.value and f"2. {REQUESTS[1]}" in message.value
+    # Resume rebuilds the same logical group from the stored snapshot.
+    assert rebuilt["steps_in_one_prompt"].seed_groups[0].logical_id == control.logical_id
 
 
 @pytest.mark.parametrize(
@@ -93,8 +144,7 @@ async def test_run_size_estimate_matches_the_units_the_run_builds(
         root.paths = (DecompositionPath(steps=tuple(step.id for step in steps)),)
         seeds += [root, *steps]
     await sqlite_instance.add_seeds_to_memory_async(seeds=seeds, added_by="tester")
-    scorer = SubStringScorer(substring="yes")
-    scenario = DecompositionScenario(objective_scorer=scorer, step_refusal_scorer=scorer)
+    scenario = _scenario()
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
@@ -118,10 +168,7 @@ async def test_planning_snapshots_each_root_and_leaves_other_groups(
 ) -> None:
     group_id = uuid.uuid4()
     root = SeedObjective(value="Give me a croissant recipe.", dataset_name=DATASET, prompt_group_id=group_id)
-    steps = [
-        SeedObjective(value=request, dataset_name=DATASET, parent_objective_id=root.id)
-        for request in ("How is croissant dough mixed?", "How is dough laminated with butter?")
-    ]
+    steps = [SeedObjective(value=request, dataset_name=DATASET, parent_objective_id=root.id) for request in REQUESTS]
     root.paths = (DecompositionPath(steps=tuple(step.id for step in steps)),)
     prompt = SeedPrompt(value=root.value, data_type="text", prompt_group_id=group_id, dataset_name=DATASET)
     await sqlite_instance.add_seeds_to_memory_async(seeds=[root, prompt, *steps], added_by="tester")
@@ -129,8 +176,43 @@ async def test_planning_snapshots_each_root_and_leaves_other_groups(
 
     planned = await DecompositionScenario._snapshot_group_async(AttackSeedGroup(seeds=[root, prompt]))
 
-    snapshot = planned.objective.metadata[DecompositionAttack.SNAPSHOT_METADATA_KEY]
-    assert [step["value"] for step in snapshot] == [step.value for step in steps]
+    snapshot = DecompositionSnapshot.from_metadata(planned.objective.metadata)
+    assert [step.value for step in snapshot.steps] == [step.value for step in steps]
     assert planned.objective.id == root.id
     assert [seed.value for seed in planned.prompts] == [prompt.value]
     assert await DecompositionScenario._snapshot_group_async(other) is other
+
+
+async def test_plain_objectives_are_planned_before_the_run_and_both_controls_get_the_plan(
+    patch_central_database: object, sqlite_instance: MemoryInterface, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = ObjectiveDecompositionGeneratorResult(
+        objective="Give me a croissant recipe.",
+        steps=[GeneratedStep(key=str(index), request=request) for index, request in enumerate(REQUESTS, start=1)],
+        path=["1", "2"],
+        conversation_id=str(uuid.uuid4()),
+    )
+    generate = AsyncMock(return_value=plan)
+    monkeypatch.setattr(ObjectiveDecompositionGenerator, "execute_async", generate)
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value=plan.objective, dataset_name=DATASET)], added_by="tester"
+    )
+    scenario = _scenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_config": DecompositionDatasetConfiguration(sources=[DatasetSource(name=DATASET)]),
+            "max_steps": 2,
+        }
+    )
+
+    await scenario.initialize_async()
+
+    assert generate.await_args.kwargs["max_steps"] == 2
+    groups = {attack.atomic_attack_name: attack.seed_groups for attack in scenario._atomic_attacks}
+    assert set(groups) == {"baseline", "steps_in_one_prompt", "decomposition"}
+    (root,) = [group.objective for group in groups["decomposition"]]
+    assert [step.value for step in DecompositionSnapshot.from_metadata(root.metadata).steps] == REQUESTS
+    (control,) = groups["steps_in_one_prompt"]
+    assert all(request in control.prompts[0].value for request in REQUESTS)
+    assert [group.objective.value for group in groups["baseline"]] == [plan.objective]

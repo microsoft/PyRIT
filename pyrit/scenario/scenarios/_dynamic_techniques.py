@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
     AdversarialBenchmarkTechnique: type[ScenarioTechnique]
     CyberTechnique: type[ScenarioTechnique]
+    DecompositionTechnique: type[ScenarioTechnique]
     DoctorTechnique: type[ScenarioTechnique]
     ExecuteTechnique: type[ScenarioTechnique]
     JailbreakTechnique: type[ScenarioTechnique]
@@ -39,6 +40,10 @@ _REGISTRY_TECHNIQUE_BUILDERS = {
 _TECHNIQUE_BUILDERS = {
     **_REGISTRY_TECHNIQUE_BUILDERS,
     # Fixed scenario-owned pools must keep enum identity across unrelated registry resets.
+    "DecompositionTechnique": (
+        "pyrit.scenario.scenarios.airt.decomposition",
+        "_build_decomposition_technique",
+    ),
     "DoctorTechnique": ("pyrit.scenario.scenarios.garak.doctor", "_build_doctor_technique"),
     "JailbreakTechnique": ("pyrit.scenario.scenarios.airt.jailbreak", "_build_jailbreak_technique"),
 }

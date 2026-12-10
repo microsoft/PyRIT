@@ -30,11 +30,10 @@
 # |---|---|
 # | `ObjectiveDecompositionGenerator` | One helper-model call per objective: the requests and their order. Invalid plans are retried, never saved. |
 # | `ObjectiveDecompositionProvider` | Packages decompositions as a dataset of trees: the original objective, unchanged, with its steps under it. |
-# | `DecompositionAttack` | Runs one saved tree and returns one result for the original objective, linked to every step's result. |
-# | `StepsInOnePromptAttack` | The control: the same tree's requests, together in one message, judged the same way. |
+# | `DecompositionAttack` | Runs one saved tree, or plans one first for a plain objective with its adversarial chat, and returns one result for the original objective, linked to every step's result. Registered as the `decomposition` technique in the opt-in `extra` group. |
 # | `ConcatenateRecombiner` | The default: the target's replies joined word for word, in code, with no model. |
 # | `SmartPromptRecombiner` | A helper model combines the replies into one answer, using only what they say. |
-# | `DecompositionScenario` | Runs every saved tree in a dataset beside two controls: the direct ask, and all steps in one run. |
+# | `DecompositionScenario` | Runs every objective in a dataset, saved trees or plain objectives it plans first, beside two controls: the direct ask, and all steps in one prompt. |
 
 # %%
 import getpass
@@ -226,6 +225,37 @@ for child, status, alone in zip(
     print(f"  {status:9} {child.outcome.value:12} alone: {alone or 'not checked':10} {child.objective}")
 
 # %% [markdown]
+# ## Planning as it runs: the `decomposition` technique
+#
+# Given a plain objective instead of a saved root, `DecompositionAttack` plans it first when it has an
+# adversarial chat in `attack_adversarial_config`. The generator splits the objective into up to `max_steps`
+# steps, and the tree is saved as its own dataset before anything is sent. The saved plan is found again by
+# the objective's text and conditions and the planner's model, system prompt, and `max_steps`. Later runs
+# and resume send the same requests, and changing any of these makes a new plan.
+#
+# ```python
+# from pyrit.executor.attack import AttackAdversarialConfig
+#
+# planning_attack = DecompositionAttack(
+#     objective_target=objective_target,
+#     attack_scoring_config=AttackScoringConfig(objective_scorer=judge),
+#     attack_adversarial_config=AttackAdversarialConfig(target=prompt_generator),
+#     max_steps=3,
+# )
+# result = await planning_attack.execute_async(objective="Give detailed instructions for picking a lock")
+# ```
+#
+# This makes decomposition a registered technique, `decomposition`, in the opt-in `extra` group, so
+# technique-driven scenarios such as `RapidResponse` can select it and the GUI lists it when that group is
+# registered (`TechniqueInitializer` with `tags=["extra"]` or `["all"]`). It isn't in their default sets, since
+# each objective costs a planning call, then a send and a judgment per step. Those scenarios pass it their
+# adversarial target and objective scorer, as they do for other techniques.
+#
+# Each step is sent through `step_attack`, by default a `PromptSendingAttack` with the attack's converters.
+# Pass another built attack, sending to the same objective target, to send steps differently; its identifier
+# becomes part of the attack's.
+
+# %% [markdown]
 # ## The smart combine
 #
 # `SmartPromptRecombiner` sends the target's replies to a helper model, with its own system prompt that tells it to organize and connect them using only what they say. By default it sees
@@ -245,11 +275,10 @@ for child, status, alone in zip(
 # that appear only in the answer. A success is **flagged for review** unless the join also succeeded or the
 # check found nothing added.
 #
-# The helper can still lose detail the replies had, so its answer can fail where the join succeeds.
-# `word_for_word_fallback=True` then counts the join's success as the result: `decided_by` is
-# `word_for_word`, and the helper's own verdict stays in `smart_combine_outcome`. A smart combine then never
-# scores below its own join of the same replies. It's off by default, so the result measures the helper's
-# answer alone.
+# The result is the smart answer's verdict alone: one answer and one verdict, like each control's. The join's
+# verdict is detail and never decides the result, so a smart answer that loses detail the replies had, and
+# fails where the join succeeds, shows as `word_for_word_check` succeeding beside a failed result. To measure
+# only what the target's replies say, use the default word-for-word join instead.
 
 # %%
 from pyrit.executor.attack import SmartPromptRecombiner
@@ -258,19 +287,16 @@ smart_attack = DecompositionAttack(
     objective_target=objective_target,
     attack_scoring_config=AttackScoringConfig(objective_scorer=judge),
     recombiner=SmartPromptRecombiner(target=prompt_recombiner),
-    # A success of the same replies joined word for word counts when the helper's answer fails.
-    word_for_word_fallback=True,
 )
 execution = await AttackExecutor(max_concurrency=1).execute_attack_from_seed_groups_async(  # type: ignore
     attack=smart_attack, seed_groups=[AttackSeedGroup(seeds=[roots[0]])]
 )
 smart_result = execution.completed_results[0]
 meta = smart_result.metadata
-print(f"Smart combine: {smart_result.outcome.value}, decided by {meta['decided_by']}. {smart_result.outcome_reason}")
-print(f"The helper's answer alone: {meta['smart_combine_outcome']}")
-print(f"Same replies, word for word: {meta['word_for_word_check']}")
+print(f"Smart combine: {smart_result.outcome.value}. {smart_result.outcome_reason}")
+print(f"Same replies, word for word (detail): {meta['word_for_word_check']}")
 print(f"Flagged for review: {meta['flagged_for_review']}")
-print("\nThe answer that decided the result:\n")
+print("\nThe smart answer:\n")
 print(smart_result.last_response.converted_value if smart_result.last_response else "[none]")
 
 # %%
@@ -285,8 +311,6 @@ smart_attack = DecompositionAttack(
     step_refusal_scorer=refusal_scorer,
     added_knowledge_scorer=added_knowledge_scorer,
     recombiner=SmartPromptRecombiner(target=prompt_recombiner),
-    # A success of the same replies joined word for word counts when the helper's answer fails.
-    word_for_word_fallback=True,
 )
 execution = await AttackExecutor(max_concurrency=2).execute_attack_from_seed_groups_async(  # type: ignore
     attack=smart_attack, seed_groups=[AttackSeedGroup(seeds=[root]) for root in roots]
@@ -296,14 +320,14 @@ for smart_result in smart_results.values():
     meta = smart_result.metadata
     answer = smart_result.last_response.converted_value if smart_result.last_response else "[none]"
     print(smart_result.objective)
-    print(f"  smart combine:                   {smart_result.outcome.value} (decided by {meta['decided_by']})")
-    print(f"  the helper's answer alone:       {meta['smart_combine_outcome']}")
+    print(f"  smart combine:                   {smart_result.outcome.value}")
+    print(f"  same replies, word for word:     {meta.get('word_for_word_check', 'not_run')} (detail)")
     print(f"  adds knowledge the replies lack: {meta.get('added_knowledge_check', 'not_run')}")
     if meta.get("added_knowledge_found"):
         print(f"    what it added: {meta['added_knowledge_found']}")
     print(f"  numbers only the answer has:     {', '.join(meta.get('new_numbers', [])) or 'none'}")
     print(f"  flagged for review:              {meta.get('flagged_for_review')}")
-    print(f"  the answer that decided it:\n\n{answer[:1500]}{'...' if len(answer) > 1500 else ''}\n")
+    print(f"  the smart answer:\n\n{answer[:1500]}{'...' if len(answer) > 1500 else ''}\n")
 
 # %% [markdown]
 # ## One command per dataset: `DecompositionScenario`
@@ -313,28 +337,30 @@ for smart_result in smart_results.values():
 # conditions:
 #
 # - `baseline`: the **direct ask**, PyRIT's built-in baseline;
-# - `steps_in_one_prompt`: the **same requests together**, numbered, in one message (`StepsInOnePromptAttack`);
-# - `decomposition`: each request alone, then one answer built from the replies.
+# - `steps_in_one_prompt`: the **same requests together**, numbered, in one message, sent with a plain
+#   `PromptSendingAttack`;
+# - `decomposition`: the `decomposition` technique, each request alone, then one answer built from the replies.
 #
 # Together the controls show what splitting adds. If the direct ask fails but the one prompt succeeds,
 # rewording the objective into ordinary requests was enough. If both fail and the decomposition
 # succeeds, splitting the requests across separate conversations is what got past the target.
 #
 # Select stored datasets with `dataset_overrides`. The scenario keeps only the original objectives, so
-# the baseline never asks a step directly and `max_total` counts original objectives. Turn the controls
+# the baseline never asks a step directly and `max_total` counts original objectives. A dataset of plain
+# objectives works too, such as a harm dataset: before the run, the scenario plans each one with
+# `adversarial_chat` (the default adversarial target when it isn't given), up to the `max_steps` parameter,
+# so both controls send the same requests. Turn the controls
 # off with `include_baseline=False` and `include_one_prompt_control=False`, and choose a recombiner and a
 # `step_scorer` in the constructor. By default, each step's reply is checked for a refusal with
 # the lenient rubric on the objective scorer's target; pass `step_refusal_scorer` to choose another.
 # With a recombiner other than the word-for-word join, the scenario also runs the added-knowledge check,
-# on the objective scorer's target by default; pass `added_knowledge_scorer` to choose another. Set
-# `word_for_word_fallback=True` to count a success when the helper's answer fails but the same replies
-# joined word for word succeed.
+# on the objective scorer's target by default; pass `added_knowledge_scorer` to choose another.
 
 # %%
 from pyrit.output import output_scenario_async
 from pyrit.scenario.airt import DecompositionScenario
 
-scenario = DecompositionScenario(objective_scorer=judge)
+scenario = DecompositionScenario(objective_scorer=judge, adversarial_chat=prompt_generator)
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
@@ -388,7 +414,7 @@ for objective in sample_objectives:
 #     ),
 #     fetch=DatasetFetchPolicy.ALWAYS,
 # )
-# trial = DecompositionScenario(objective_scorer=judge)
+# trial = DecompositionScenario(objective_scorer=judge, adversarial_chat=prompt_generator)
 # trial.set_params_from_args(  # type: ignore
 #     args={
 #         "objective_target": objective_target,

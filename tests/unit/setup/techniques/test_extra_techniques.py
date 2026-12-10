@@ -12,7 +12,13 @@ from PIL import Image
 from unit.mocks import MockPromptTarget
 
 from pyrit.converter import CodeAttackConverter, PromptTemplateConverter, SearchReplaceConverter
-from pyrit.executor.attack import AttackExecutor, AttackScoringConfig, CrescendoAttack, PromptSendingAttack
+from pyrit.executor.attack import (
+    AttackExecutor,
+    AttackScoringConfig,
+    CrescendoAttack,
+    DecompositionAttack,
+    PromptSendingAttack,
+)
 from pyrit.memory import CentralMemory
 from pyrit.models import AttackOutcome, AttackSeedGroup, Message, MessagePiece, SeedObjective, SeedPrompt
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
@@ -631,3 +637,21 @@ class TestContextWrapTechnique:
         assert pieces[1].original_value_data_type == "image_path"
         assert pieces[1].converted_value_data_type == "image_path"
         assert pieces[1].converted_value == str(image_path)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_decomposition_technique_is_opt_in_and_plans_with_the_adversarial_chat():
+    factory = next(f for f in extra.get_technique_factories() if f.name == "decomposition")
+    chat = MockPromptTarget()
+
+    technique = factory.create(
+        objective_target=MockPromptTarget(),
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="yes")),
+        adversarial_chat=chat,
+    )
+
+    assert "decomposition" not in {f.name for f in core.get_technique_factories()}
+    assert "light" not in factory.technique_tags
+    assert factory.uses_default_adversarial_target
+    assert isinstance(technique.attack, DecompositionAttack)
+    assert technique.attack.get_attack_adversarial_config().target is chat

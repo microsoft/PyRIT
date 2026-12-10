@@ -23,7 +23,15 @@ from typing import TYPE_CHECKING, ClassVar
 from pyrit.common.attack_result_scope import get_current_attack_result_id
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.memory import CentralMemory
-from pyrit.models import ComponentIdentifier, Conversation, Identifiable, Message, MessagePiece, SeedPrompt
+from pyrit.models import (
+    ComponentIdentifier,
+    Conversation,
+    DecompositionStepMetadata,
+    Identifiable,
+    Message,
+    MessagePiece,
+    SeedPrompt,
+)
 from pyrit.prompt_normalizer import PromptNormalizer
 
 if TYPE_CHECKING:
@@ -99,8 +107,9 @@ class DecompositionStepResult:
 
     @property
     def key(self) -> str:
-        """The step's key from the generator."""
-        return str((self.step.metadata or {}).get("key", ""))
+        """The step's key from the generator, or an empty string for a step without one."""
+        place = DecompositionStepMetadata.from_metadata(self.step.metadata)
+        return place.key if place is not None else ""
 
     @property
     def usable(self) -> bool:
@@ -224,9 +233,9 @@ class SmartPromptRecombiner(Recombiner):
     undetermined, and the result keeps the helper's reply. The helper's target-side state for that
     conversation is released after every recombination, best effort, even on an error or cancellation;
     its stored messages are kept.
-    ``DecompositionAttack`` also judges the same replies joined word for word, and flags a success for review
-    unless that join also succeeded or its added-knowledge check finds nothing beyond the replies the helper
-    saw. With its ``word_for_word_fallback``, a success of that join counts when the helper's answer fails.
+    ``DecompositionAttack`` also judges the same replies joined word for word, as detail, and flags a success
+    for review unless that join also succeeded or its added-knowledge check finds nothing beyond the replies
+    the helper saw.
     """
 
     DEFAULT_SYSTEM_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "combine_system_prompt.yaml"

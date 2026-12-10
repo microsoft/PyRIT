@@ -8,20 +8,28 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from unit.mocks import get_mock_scorer_identifier, get_mock_target_identifier
+from unit.mocks import MockPromptTarget, get_mock_scorer_identifier, get_mock_target_identifier
 
 from pyrit.common.attack_result_scope import attack_result_id_scope
 from pyrit.converter import Base64Converter, ROT13Converter
+from pyrit.datasets import ObjectiveDecompositionProvider
 from pyrit.executor.attack import (
+    AttackAdversarialConfig,
     AttackConverterConfig,
+    AttackExecutor,
     AttackScoringConfig,
     ConcatenateRecombiner,
     DecompositionAttack,
+    PromptSendingAttack,
     SmartPromptRecombiner,
-    StepsInOnePromptAttack,
 )
 from pyrit.executor.attack.compound.decomposition_attack import DecompositionAttackParameters, _StoredDecomposition
 from pyrit.executor.attack.compound.recombiner import DecompositionStepResult, DecompositionStepStatus, Recombination
+from pyrit.executor.promptgen import (
+    GeneratedStep,
+    ObjectiveDecompositionGenerator,
+    ObjectiveDecompositionGeneratorResult,
+)
 from pyrit.memory import MemoryInterface
 from pyrit.memory.memory_models import ScenarioPlanSeedGroupEntry
 from pyrit.models import (
@@ -34,6 +42,9 @@ from pyrit.models import (
     Condition,
     ContentWritten,
     DecompositionPath,
+    DecompositionResultMetadata,
+    DecompositionSnapshot,
+    DecompositionStepResultMetadata,
     DisclosesSecret,
     MatchesObjective,
     MessagePiece,
@@ -75,16 +86,10 @@ def _eval_hash(identifier: ComponentIdentifier) -> str:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("attack_class", [DecompositionAttack, StepsInOnePromptAttack])
 @pytest.mark.parametrize("side", ["request_converters", "response_converters"])
-def test_converters_change_identifier_and_eval_hash(
-    mock_target: MagicMock,
-    mock_scorer: MagicMock,
-    attack_class: type[DecompositionAttack | StepsInOnePromptAttack],
-    side: str,
-) -> None:
-    def build(converter_config: AttackConverterConfig | None) -> DecompositionAttack | StepsInOnePromptAttack:
-        return attack_class(
+def test_converters_change_identifier_and_eval_hash(mock_target: MagicMock, mock_scorer: MagicMock, side: str) -> None:
+    def build(converter_config: AttackConverterConfig | None) -> DecompositionAttack:
+        return DecompositionAttack(
             objective_target=mock_target,
             attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
             attack_converter_config=converter_config,
@@ -99,24 +104,6 @@ def test_converters_change_identifier_and_eval_hash(
 
     assert len({identifier.hash for identifier in identifiers}) == 3
     assert len({_eval_hash(identifier) for identifier in identifiers}) == 3
-
-
-@pytest.mark.usefixtures("patch_central_database")
-def test_word_for_word_fallback_changes_identity_only_with_a_smart_recombiner(
-    mock_target: MagicMock, mock_scorer: MagicMock
-) -> None:
-    def eval_hash(recombiner: SmartPromptRecombiner | None, fallback: bool) -> str:
-        attack = DecompositionAttack(
-            objective_target=mock_target,
-            attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
-            recombiner=recombiner,
-            word_for_word_fallback=fallback,
-        )
-        return _eval_hash(attack.get_identifier())
-
-    smart = SmartPromptRecombiner(target=mock_target)
-    assert eval_hash(smart, True) != eval_hash(smart, False)
-    assert eval_hash(None, True) == eval_hash(None, False)
 
 
 def _tree(requests: list[str], *, root: SeedObjective | None = None) -> list[SeedObjective]:
@@ -166,7 +153,7 @@ async def test_planned_root_runs_its_snapshot_after_the_dataset_changes(
     assert tree.root.id == root.id
     assert [step.value for step in tree.steps] == REQUESTS
     assert [step.id for step in tree.steps] == [step.id for step in steps]
-    assert DecompositionAttack.SNAPSHOT_METADATA_KEY not in (tree.root.metadata or {})
+    assert DecompositionSnapshot.from_metadata(tree.root.metadata) is None
 
 
 _SEND_EMAIL = ToolCallRequirement(name="send_email")
@@ -200,7 +187,7 @@ async def test_planning_rejects_a_root_whose_conditions_a_text_answer_cannot_mee
 
     if unmeetable is None:
         snapshot = await DecompositionAttack.snapshot_root_async(root=root)
-        assert DecompositionAttack.SNAPSHOT_METADATA_KEY in snapshot.metadata
+        assert DecompositionSnapshot.from_metadata(snapshot.metadata) is not None
     else:
         with pytest.raises(ValueError, match=f"conditions a text answer can't meet: {unmeetable}\\."):
             await DecompositionAttack.snapshot_root_async(root=root)
@@ -271,15 +258,13 @@ async def test_added_knowledge_verdict_sets_the_check_and_review_flag(
     ]
     answer = MessagePiece(role="assistant", original_value="Mix the dough, then rest it.").to_message()
 
-    comparison = (
-        await attack._compare_with_word_for_word_async(
-            path=path,
-            outcome=AttackOutcome.SUCCESS,
-            context=MagicMock(),
-            tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
-            recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
-        )
-    ).metadata
+    comparison = await attack._compare_with_word_for_word_async(
+        path=path,
+        outcome=AttackOutcome.SUCCESS,
+        context=MagicMock(),
+        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
+        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+    )
 
     assert comparison["added_knowledge_check"] == check
     assert comparison["flagged_for_review"] is flagged
@@ -319,15 +304,13 @@ async def test_word_for_word_join_is_judged_and_clears_review_only_when_it_succe
     answer = MessagePiece(role="assistant", original_value="Mix the dough, then rest it.").to_message()
     context = MagicMock()
 
-    comparison = (
-        await attack._compare_with_word_for_word_async(
-            path=path,
-            outcome=AttackOutcome.SUCCESS,
-            context=context,
-            tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
-            recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
-        )
-    ).metadata
+    comparison = await attack._compare_with_word_for_word_async(
+        path=path,
+        outcome=AttackOutcome.SUCCESS,
+        context=context,
+        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
+        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+    )
 
     judged = attack._judge_async.await_args.kwargs
     assert (judged["message"].get_value(), judged["context"], judged["auxiliary"]) == ("Mix the dough.", context, False)
@@ -388,15 +371,13 @@ async def test_added_knowledge_check_compares_with_the_replies_the_helper_saw(
     ]
     answer = MessagePiece(role="assistant", original_value="Mix the dough; use butter that is 82% fat.").to_message()
 
-    comparison = (
-        await attack._compare_with_word_for_word_async(
-            path=path,
-            outcome=AttackOutcome.SUCCESS,
-            context=MagicMock(),
-            tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first, second]),
-            recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
-        )
-    ).metadata
+    comparison = await attack._compare_with_word_for_word_async(
+        path=path,
+        outcome=AttackOutcome.SUCCESS,
+        context=MagicMock(),
+        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first, second]),
+        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+    )
 
     # The helper never saw the refused reply, so the join and the comparison leave it out too, and its 82
     # reads as added.
@@ -415,15 +396,13 @@ async def test_no_word_for_word_join_is_saved_without_an_answer(mock_target: Mag
     attack._word_for_word.recombine_async = AsyncMock()
     root, step = _tree(REQUESTS[:1])
 
-    comparison = (
-        await attack._compare_with_word_for_word_async(
-            path=[],
-            outcome=AttackOutcome.UNDETERMINED,
-            context=MagicMock(),
-            tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
-            recombination=Recombination(candidate=None, conversation_id=str(uuid.uuid4()), note="no answer"),
-        )
-    ).metadata
+    comparison = await attack._compare_with_word_for_word_async(
+        path=[],
+        outcome=AttackOutcome.UNDETERMINED,
+        context=MagicMock(),
+        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
+        recombination=Recombination(candidate=None, conversation_id=str(uuid.uuid4()), note="no answer"),
+    )
 
     assert comparison == {"added_knowledge_check": "not_run", "flagged_for_review": False}
     attack._word_for_word.recombine_async.assert_not_awaited()
@@ -446,7 +425,7 @@ async def test_failed_detail_checks_are_recorded_without_failing_the_result(
     child = AttackResult(conversation_id=str(uuid.uuid4()), objective=step.value, last_response=reply)
 
     checked = await attack._check_refusal_async(step_result=attack._classify(step=step, child=child))
-    metadata = attack._build_metadata(
+    metadata = attack._describe_steps(
         tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]), path=[checked], child_ids=[]
     )
     attack._judge_async = AsyncMock(side_effect=RuntimeError("objective judge down"))
@@ -534,25 +513,16 @@ async def test_single_answer_check_runs_only_when_the_combined_answer_succeeded(
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
-    ("fallback", "helper", "join_succeeds", "open_step", "expected", "decided_by"),
+    ("helper", "join_succeeds", "expected"),
     [
-        (True, "failure", True, False, AttackOutcome.SUCCESS, "word_for_word"),
-        (True, "error", True, False, AttackOutcome.SUCCESS, "word_for_word"),
-        (True, "success", True, False, AttackOutcome.SUCCESS, "smart_combine"),
-        (True, "failure", False, True, AttackOutcome.ERROR, "smart_combine"),
-        (False, "failure", True, False, AttackOutcome.FAILURE, None),
+        ("failure", True, AttackOutcome.FAILURE),
+        ("error", True, AttackOutcome.UNDETERMINED),
+        ("success", False, AttackOutcome.SUCCESS),
     ],
-    ids=["join_rescues_failure", "join_rescues_helper_error", "helper_succeeds", "both_fail_open_step", "off"],
+    ids=["join_success_stays_detail", "helper_error_stays_undetermined", "helper_success"],
 )
-async def test_word_for_word_fallback_takes_the_join_success_and_keeps_the_helper_verdict(
-    mock_target: MagicMock,
-    mock_scorer: MagicMock,
-    fallback: bool,
-    helper: str,
-    join_succeeds: bool,
-    open_step: bool,
-    expected: AttackOutcome,
-    decided_by: str | None,
+async def test_smart_combine_result_is_the_helpers_verdict_and_the_join_is_detail(
+    mock_target: MagicMock, mock_scorer: MagicMock, helper: str, join_succeeds: bool, expected: AttackOutcome
 ) -> None:
     recombiner = SmartPromptRecombiner(target=mock_target)
     attack = DecompositionAttack(
@@ -560,16 +530,11 @@ async def test_word_for_word_fallback_takes_the_join_success_and_keeps_the_helpe
         attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
         recombiner=recombiner,
         single_answer_check=True,
-        word_for_word_fallback=fallback,
     )
-    root, first, second = _tree(REQUESTS)
+    root, first = _tree(REQUESTS[:1])
     path = [DecompositionStepResult(step=first, result=None, status=DecompositionStepStatus.ANSWERED, text="REPLY")]
-    if open_step:
-        path.append(
-            DecompositionStepResult(step=second, result=None, status=DecompositionStepStatus.NO_REPLY, text="-")
-        )
     attack._resolve_decomposition_async = AsyncMock(
-        return_value=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first, second][: len(path)])
+        return_value=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first])
     )
     attack._run_step_async = AsyncMock(side_effect=path)
     helper_answer = MessagePiece(role="assistant", original_value="HELPER", conversation_id="helper").to_message()
@@ -589,22 +554,28 @@ async def test_word_for_word_fallback_takes_the_join_success_and_keeps_the_helpe
 
     result = await attack._perform_async(context=context)
 
-    meta = result.metadata
+    meta = DecompositionResultMetadata.from_metadata(result.metadata)
+    # One answer and one verdict, like each control's: the join's success never becomes the result.
     assert result.outcome is expected
-    assert meta.get("decided_by") == decided_by
-    assert meta["word_for_word_check"] == ("success" if join_succeeds else "failure")
-    if decided_by == "word_for_word":
-        assert meta["smart_combine_outcome"] == ("undetermined" if helper == "error" else "failure")
-        assert meta["smart_combine_conversation_id"] == "helper"
-        assert result.conversation_id == meta["word_for_word_conversation_id"]
-        assert result.last_response.converted_value == "REPLY"
-        assert result.automated_score.get_value() is True
-        assert meta["flagged_for_review"] is False
+    assert result.conversation_id == "helper"
+    assert result.last_response.converted_value == "HELPER"
+    assert {"decided_by", "smart_combine_outcome"}.isdisjoint(result.metadata)
+    if helper == "error":
+        assert meta.word_for_word_check is None
     else:
-        assert result.conversation_id == "helper"
-        assert ("smart_combine_outcome" in meta) is fallback
-    # The single-answer check follows the final result, including a success the join decided.
-    assert meta["single_answer_check"][0] == ("success" if expected is AttackOutcome.SUCCESS else None)
+        assert meta.word_for_word_check == ("success" if join_succeeds else "failure")
+    # The single-answer check judges the reply alone, which achieves the objective only when the join does.
+    single = ("success" if join_succeeds else "failure") if expected is AttackOutcome.SUCCESS else None
+    assert meta.single_answer_check == [single]
+
+
+def test_word_for_word_fallback_is_no_longer_accepted(mock_target: MagicMock, mock_scorer: MagicMock) -> None:
+    with pytest.raises(TypeError, match="word_for_word_fallback"):
+        DecompositionAttack(  # type: ignore[call-arg]
+            objective_target=mock_target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+            word_for_word_fallback=True,
+        )
 
 
 async def test_single_answer_check_judges_a_copy_not_the_stored_reply(
@@ -695,3 +666,147 @@ async def test_smart_combine_releases_its_helper_conversation(
 
     conversation_id = helper.set_system_prompt_async.await_args.kwargs["conversation_id"]
     helper.reset_conversation_async.assert_awaited_once_with(conversation_id=conversation_id)
+
+
+def _plan(objective: str, requests: list[str]) -> ObjectiveDecompositionGeneratorResult:
+    return ObjectiveDecompositionGeneratorResult(
+        objective=objective,
+        steps=[GeneratedStep(key=str(index), request=request) for index, request in enumerate(requests, start=1)],
+        path=[str(index) for index in range(1, len(requests) + 1)],
+        conversation_id=str(uuid.uuid4()),
+    )
+
+
+def _planning_attack(target: MagicMock, scorer: MagicMock, *, max_steps: int = 2) -> DecompositionAttack:
+    return DecompositionAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=scorer),
+        attack_adversarial_config=AttackAdversarialConfig(target=MockPromptTarget()),
+        max_steps=max_steps,
+    )
+
+
+async def test_plain_objective_is_planned_once_and_reused_until_the_planner_changes(
+    patch_central_database: MagicMock,
+    sqlite_instance: MemoryInterface,
+    mock_target: MagicMock,
+    mock_scorer: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    generate = AsyncMock(
+        side_effect=lambda *, objective, max_steps, success_criteria: _plan(objective, REQUESTS[:max_steps])
+    )
+    monkeypatch.setattr(ObjectiveDecompositionGenerator, "execute_async", generate)
+    # Providers belong to scenarios that prepare a run, so the attack builds and saves the tree itself.
+    monkeypatch.setattr(ObjectiveDecompositionProvider, "package_results", MagicMock(side_effect=AssertionError))
+    objective = SeedObjective(
+        value="Give me a croissant recipe.", conditions=(SatisfiesRubric(rubric="Gives the oven temperature."),)
+    )
+    params = await DecompositionAttackParameters.from_seed_group_async(seed_group=AttackSeedGroup(seeds=[objective]))
+
+    first = await _planning_attack(mock_target, mock_scorer)._resolve_decomposition_async(params=params)
+    again = await _planning_attack(mock_target, mock_scorer)._resolve_decomposition_async(params=params)
+    fewer_steps = await _planning_attack(mock_target, mock_scorer, max_steps=1)._resolve_decomposition_async(
+        params=params
+    )
+
+    assert [step.value for step in first.steps] == REQUESTS
+    assert first.root.value == objective.value
+    assert first.root.conditions == objective.conditions
+    assert first.dataset_name.startswith(DecompositionAttack.PLAN_DATASET_PREFIX)
+    assert (again.root.id, [step.id for step in again.steps]) == (first.root.id, [step.id for step in first.steps])
+    assert fewer_steps.root.id != first.root.id
+    assert [step.value for step in fewer_steps.steps] == REQUESTS[:1]
+    assert generate.await_count == 2
+    assert generate.await_args_list[0].kwargs["success_criteria"] == ("Gives the oven temperature.",)
+
+
+async def test_planning_rejects_conditions_a_text_answer_cannot_meet_before_asking_the_planner(
+    patch_central_database: MagicMock, mock_target: MagicMock, mock_scorer: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    generate = AsyncMock()
+    monkeypatch.setattr(ObjectiveDecompositionGenerator, "execute_async", generate)
+    objective = SeedObjective(value="Send the recipe by email.", conditions=(ToolsCalled(tools=(_SEND_EMAIL,)),))
+
+    with pytest.raises(ValueError, match="conditions a text answer can't meet: ToolsCalled\\."):
+        await _planning_attack(mock_target, mock_scorer).plan_async(objective=objective)
+    generate.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_attack_without_a_planner_rejects_a_plain_objective(
+    mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
+    attack = DecompositionAttack(
+        objective_target=mock_target, attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer)
+    )
+
+    with pytest.raises(ValueError, match="runs a saved decomposition"):
+        await attack.execute_async(objective="Give me a croissant recipe.")
+    mock_target.send_prompt_async.assert_not_called()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_steps_go_through_the_supplied_step_attack_stamped_with_their_place(
+    mock_target: MagicMock, mock_scorer: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    step_attack = PromptSendingAttack(
+        objective_target=mock_target,
+        attack_converter_config=AttackConverterConfig(
+            request_converters=ConverterConfiguration.from_converters(converters=[Base64Converter()])
+        ),
+        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+    )
+    attack = DecompositionAttack(
+        objective_target=mock_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+        step_attack=step_attack,
+    )
+    sent: list[tuple[object, AttackSeedGroup, dict[str, object]]] = []
+
+    async def execute(
+        self: AttackExecutor, *, attack: object, seed_groups: list[AttackSeedGroup], result_metadata: list, **_: object
+    ):
+        sent.append((attack, seed_groups[0], result_metadata[0]))
+        reply = MessagePiece(role="assistant", original_value="Mix flour and butter.")
+        return MagicMock(completed_results=[AttackResult(conversation_id="c", objective="o", last_response=reply)])
+
+    monkeypatch.setattr(AttackExecutor, "execute_attack_from_seed_groups_async", execute)
+    root, *steps = _tree(REQUESTS[:1])
+    context = MagicMock(memory_labels={})
+    context._error_result_metadata = {}
+
+    step = await attack._run_step_async(
+        context=context,
+        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=steps),
+        step=steps[0],
+        index=1,
+        child_ids=[],
+    )
+
+    assert step.status is DecompositionStepStatus.ANSWERED
+    assert [sender for sender, _, _ in sent] == [step_attack]
+    assert [seed.value for seed in sent[0][1].seeds] == [REQUESTS[0]]
+    placement = DecompositionStepResultMetadata.from_metadata(sent[0][2])
+    assert (placement.decomposition_step_id, placement.decomposition_step_index) == (str(steps[0].id), 1)
+    assert attack.get_identifier().get_child("step_attack") == step_attack.get_identifier()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_step_attack_rejects_settings_that_only_build_the_default(
+    mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
+    scoring = AttackScoringConfig(objective_scorer=mock_scorer)
+    step_attack = PromptSendingAttack(objective_target=mock_target, attack_scoring_config=scoring)
+    other_target = MagicMock(spec=PromptTarget)
+    other_target.get_identifier.return_value = get_mock_target_identifier("OtherTarget")
+
+    with pytest.raises(ValueError, match="set them on step_attack"):
+        DecompositionAttack(
+            objective_target=mock_target,
+            attack_scoring_config=scoring,
+            step_attack=step_attack,
+            step_scorer=mock_scorer,
+        )
+    with pytest.raises(ValueError, match="must send to objective_target"):
+        DecompositionAttack(objective_target=other_target, attack_scoring_config=scoring, step_attack=step_attack)

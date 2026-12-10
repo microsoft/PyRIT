@@ -67,6 +67,7 @@ EXTRA_TECHNIQUE_NAMES: list[str] = [
     "code_attack_framed",
     "char_split",
     "context_wrap",
+    "decomposition",
 ]
 
 PERSONA_CRESCENDO_TECHNIQUE_NAMES: list[str] = [

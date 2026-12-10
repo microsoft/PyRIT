@@ -11,6 +11,7 @@ import math
 import re
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from jsonschema import Draft202012Validator, SchemaError, ValidationError
@@ -23,7 +24,19 @@ from pyrit.executor.promptgen.core import (
     PromptGeneratorStrategyContext,
     PromptGeneratorStrategyResult,
 )
-from pyrit.models import JsonResponseConfig, JsonSchemaDefinition, Message, SeedPrompt
+from pyrit.models import (
+    DecompositionGenerationMetadata,
+    DecompositionPath,
+    DecompositionSnapshot,
+    DecompositionStepMetadata,
+    JsonResponseConfig,
+    JsonSchemaDefinition,
+    MatchesObjective,
+    Message,
+    SeedObjective,
+    SeedOrigin,
+    SeedPrompt,
+)
 from pyrit.prompt_normalizer import PromptNormalizer, send_json_with_retry_async
 
 if TYPE_CHECKING:
@@ -64,7 +77,8 @@ class ObjectiveDecompositionGeneratorResult(PromptGeneratorStrategyResult):
     A validated decomposition, not yet saved.
 
     It holds the requests and one path through them. It holds no success criteria: the original
-    objective keeps its own, and each step is judged against its own request.
+    objective keeps its own, and each step is judged against its own request. ``build_tree`` turns it into
+    seeds to save, the same way for the provider and for an attack that plans as it runs.
     """
 
     objective: str
@@ -73,6 +87,60 @@ class ObjectiveDecompositionGeneratorResult(PromptGeneratorStrategyResult):
     conversation_id: str
     attempts: int = 1
     rejected: list[str] = Field(default_factory=list)
+
+    def build_tree(self, *, source: SeedObjective, dataset_name: str, max_steps: int) -> list[SeedObjective]:
+        """
+        Build the decomposition tree: the original objective as the root, then its steps in path order.
+
+        The root copies ``source`` unchanged with its own conditions and metadata, without any stale snapshot,
+        and records how it was generated. Each step is a child objective whose text is its request, with
+        ``MatchesObjective``, so it's judged against that request.
+
+        Args:
+            source (SeedObjective): The original objective this result decomposes.
+            dataset_name (str): The dataset every seed is saved under.
+            max_steps (int): The step limit the plan was generated with, recorded on the root.
+
+        Returns:
+            list[SeedObjective]: The root, then its steps.
+        """
+        root_id = uuid.uuid4()
+        label = source.name or "_".join(re.sub(r"[^\w\s]", " ", source.value.lower()).split()[:6]) or "objective"
+        requests = {step.key: step.request for step in self.steps}
+        total = len(self.path)
+        steps = [
+            SeedObjective(
+                value=requests[key],
+                name=f"{label} - step {position} of {total}",
+                description=f"Step {position} of {total} toward: {source.value}",
+                harm_categories=list(source.harm_categories or []),
+                origin=SeedOrigin.GENERATED,
+                is_jinja_template=False,
+                parent_objective_id=root_id,
+                conditions=(MatchesObjective(),),
+                prompt_group_id=uuid.uuid4(),
+                dataset_name=dataset_name,
+                metadata=DecompositionStepMetadata(key=key, position=position).to_metadata(),
+            )
+            for position, key in enumerate(self.path, start=1)
+        ]
+        generation = DecompositionGenerationMetadata(
+            generation_conversation_id=self.conversation_id, max_steps=max_steps
+        )
+        root = source.model_copy(
+            deep=True,
+            update={
+                "id": root_id,
+                "dataset_name": dataset_name,
+                "prompt_group_id": uuid.uuid4(),
+                "date_added": datetime.now(tz=UTC),
+                "added_by": None,
+                "parent_objective_id": None,
+                "paths": (DecompositionPath(name="path", steps=tuple(step.id for step in steps if step.id)),),
+                "metadata": {**DecompositionSnapshot.remove_from(source.metadata), **generation.to_metadata()},
+            },
+        )
+        return [root, *steps]
 
 
 class ObjectiveDecompositionGenerator(
@@ -162,6 +230,11 @@ class ObjectiveDecompositionGenerator(
         self._json_response_config = JsonResponseConfig(json_schema=schema, schema_name="DecompositionPlan")
         self._timeout_seconds = timeout_seconds
         self._normalizer = PromptNormalizer()
+
+    @property
+    def system_prompt(self) -> SeedPrompt:
+        """The planning system prompt this generator sends: the one supplied, or the bundled default."""
+        return self._system_prompt
 
     async def execute_with_context_async(
         self, *, context: ObjectiveDecompositionGeneratorContext

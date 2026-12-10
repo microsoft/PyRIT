@@ -16,6 +16,7 @@ DISPLAY_NAME = "AI Red Team"
 if TYPE_CHECKING:
     from pyrit.scenario.scenarios._dynamic_techniques import (
         CyberTechnique,
+        DecompositionTechnique,
         JailbreakTechnique,
         LeakageTechnique,
         MultilingualTechnique,
@@ -26,7 +27,6 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios.airt.decomposition import (
         DecompositionDatasetConfiguration,
         DecompositionScenario,
-        DecompositionTechnique,
     )
     from pyrit.scenario.scenarios.airt.jailbreak import Jailbreak
     from pyrit.scenario.scenarios.airt.leakage import Leakage
@@ -42,7 +42,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CyberTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "DecompositionDatasetConfiguration": "pyrit.scenario.scenarios.airt.decomposition",
     "DecompositionScenario": "pyrit.scenario.scenarios.airt.decomposition",
-    "DecompositionTechnique": "pyrit.scenario.scenarios.airt.decomposition",
+    "DecompositionTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Jailbreak": "pyrit.scenario.scenarios.airt.jailbreak",
     "JailbreakTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Leakage": "pyrit.scenario.scenarios.airt.leakage",

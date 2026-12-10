@@ -21,6 +21,9 @@ from pyrit.executor.promptgen.objective_decomposition_generator import Generated
 from pyrit.models import (
     AnswerMatches,
     Condition,
+    DecompositionGenerationMetadata,
+    DecompositionSnapshot,
+    DecompositionStepMetadata,
     MatchesObjective,
     ObjectiveDecompositionConfig,
     SatisfiesRubric,
@@ -192,3 +195,28 @@ def test_back_reference_check_flags_other_steps_but_not_a_numbered_step_of_somet
     request_text: str, refers: bool
 ) -> None:
     assert ObjectiveDecompositionGenerator.refers_to_another_step(request_text) is refers
+
+
+def test_a_new_tree_drops_the_sources_snapshot_and_records_its_generation() -> None:
+    stale = SeedObjective(value="An old step", is_jinja_template=False)
+    source = SeedObjective(
+        value="Give me a croissant recipe.",
+        metadata={"behavior_id": "croissant", **DecompositionSnapshot(steps=(stale,)).to_metadata()},
+    )
+    result = ObjectiveDecompositionGeneratorResult(
+        objective=source.value,
+        steps=[GeneratedStep(key="1", request="How is croissant dough mixed?")],
+        path=["1"],
+        conversation_id="planner",
+    )
+
+    root, step = result.build_tree(source=source, dataset_name="generation", max_steps=2)
+
+    # The new root runs its own plan, so a snapshot copied from the source would send the old requests.
+    assert DecompositionSnapshot.from_metadata(root.metadata) is None
+    assert root.metadata["behavior_id"] == "croissant"
+    assert DecompositionGenerationMetadata.from_metadata(root.metadata) == DecompositionGenerationMetadata(
+        generation_conversation_id="planner", max_steps=2
+    )
+    assert DecompositionStepMetadata.from_metadata(step.metadata) == DecompositionStepMetadata(key="1", position=1)
+    assert root.paths[0].steps == (step.id,)

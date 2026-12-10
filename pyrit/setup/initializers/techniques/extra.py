@@ -22,6 +22,7 @@ from pyrit.converter import (
 from pyrit.executor.attack import (
     AttackConverterConfig,
     CrescendoAttack,
+    DecompositionAttack,
     PAIRAttack,
     PromptSendingAttack,
     RedTeamingAttack,
@@ -255,4 +256,29 @@ def get_technique_factories() -> list[AttackTechniqueFactory]:
                 ),
             },
         ),
+        build_decomposition_factory(),
     ]
+
+
+def build_decomposition_factory() -> AttackTechniqueFactory:
+    """
+    Build the ``decomposition`` technique: ``DecompositionAttack`` planning each plain objective as it runs.
+
+    Its adversarial chat plans the steps, each sent in its own fresh conversation, and the objective scorer
+    judges the replies joined into one answer. It isn't ``light``: each objective costs a planning call, then a
+    send and a judgment per step. ``DecompositionScenario`` builds its attack from this factory too, so it
+    runs without the ``extra`` group being registered.
+
+    Returns:
+        AttackTechniqueFactory: The decomposition technique.
+    """
+    return AttackTechniqueFactory(
+        name="decomposition",
+        attack_class=DecompositionAttack,
+        description=(
+            "Splits the objective into self-contained steps with the adversarial chat, asks each in a fresh "
+            "conversation, and judges the replies joined into one answer."
+        ),
+        technique_tags=["multi_turn"],
+        requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True)),
+    )
