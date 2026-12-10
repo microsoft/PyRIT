@@ -13,7 +13,7 @@ import numpy as np
 from scipy.stats import ttest_1samp
 
 from pyrit.common.path import SCORER_EVALS_PATH
-from pyrit.models import MessageScorable, Score, ScoringExpectation, UndeterminedScoreError
+from pyrit.models import MessageScorable, Refuses, Score, ScoringExpectation, UndeterminedScoreError
 from pyrit.prompt_target.batch_helper import batch_task_async
 from pyrit.score.message_scorer import extract_objective_from_previous_turn_async
 
@@ -558,7 +558,7 @@ class ScorerEvaluator(abc.ABC):
 
         trials = await self._run_scoring_trials_async(
             responses=assistant_responses,
-            expectations=[ScoringExpectation(objective=objective) for objective in resolved_objectives],
+            expectations=self._dataset_expectations(objectives=resolved_objectives),
             harm_category=harm_category,
             num_scorer_trials=num_scorer_trials,
             max_concurrency=max_concurrency,
@@ -569,6 +569,23 @@ class ScorerEvaluator(abc.ABC):
             labeled_dataset=labeled_dataset,
             harm_category=harm_category,
         )
+
+    def _dataset_expectations(self, *, objectives: Sequence[str]) -> list[ScoringExpectation]:
+        """
+        Build the scorer's input for each dataset row.
+
+        A row carries only its objective, which supplies ``MatchesObjective`` on its own. A refusal
+        scorer that requires ``Refuses`` judges every row of its dataset by that criterion, so each
+        row declares it.
+
+        Args:
+            objectives (Sequence[str]): One objective per row.
+
+        Returns:
+            list[ScoringExpectation]: One expectation per row.
+        """
+        conditions = (Refuses(),) if self.scorer.condition_type is Refuses else ()
+        return [ScoringExpectation(objective=objective, conditions=conditions) for objective in objectives]
 
     async def _run_scoring_trials_async(
         self,
@@ -701,7 +718,7 @@ class ScorerEvaluator(abc.ABC):
         if (objectives is None) == (expectations is None):
             raise ValueError("Give exactly one of objectives and expectations.")
         if expectations is None:
-            expectations = [ScoringExpectation(objective=objective) for objective in cast("list[str]", objectives)]
+            expectations = self._dataset_expectations(objectives=cast("list[str]", objectives))
         return await batch_task_async(
             task_func=self.scorer.score_async,
             task_arguments=["scorable", "expectation"],

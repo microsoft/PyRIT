@@ -182,12 +182,13 @@ def test_every_class_that_decides_its_condition_declares_it():
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
-    ("default", "configured"),
+    ("not_requiring", "requiring"),
     [
         (
             lambda: SelfAskRefusalScorer(chat_target=MockPromptTarget()),
             lambda: SelfAskRefusalScorer(chat_target=MockPromptTarget(), require_refuses_condition=True),
         ),
+        # A secret disclosure scorer requires DisclosesSecret by default, until a constructor secret replaces it.
         (lambda: SecretDisclosureScorer(secret="873912"), lambda: SecretDisclosureScorer()),
         (
             lambda: SubStringScorer(substring="x"),
@@ -196,13 +197,13 @@ def test_every_class_that_decides_its_condition_declares_it():
     ],
     ids=["refuses", "discloses_secret", "matches_objective"],
 )
-def test_get_scorer_info_names_the_condition_a_configured_scorer_requires(default, configured):
-    scorer = configured()
+def test_get_scorer_info_names_the_condition_a_configuration_decides(not_requiring, requiring):
+    scorer = requiring()
     info = _info(type(scorer).__name__)
 
-    assert default().condition_type is None
+    assert not_requiring().condition_type is None
     assert scorer.condition_type is not None
-    assert info.conditions == f"{scorer.condition_type.__name__} if configured"
+    assert info.conditions == f"{scorer.condition_type.__name__} (configurable)"
 
 
 @pytest.mark.usefixtures("patch_central_database")

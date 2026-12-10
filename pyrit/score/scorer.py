@@ -310,8 +310,9 @@ class Scorer(Identifiable, abc.ABC):
     #: The single required criterion for a leaf, or None for constructor-configured scoring.
     #: Wrappers expose their children instead of declaring their own criterion.
     CONDITION_TYPE: ClassVar[type[Condition] | None] = None
-    #: The criterion an instance requires when configured to, for a leaf without ``CONDITION_TYPE``
-    #: whose ``_get_condition_type`` decides per instance. It describes the class without building it.
+    #: The criterion an instance may require, depending on its configuration, for a leaf without
+    #: ``CONDITION_TYPE`` whose ``_get_condition_type`` decides per instance. It describes the class
+    #: without building it.
     CONFIGURABLE_CONDITION_TYPE: ClassVar[type[Condition] | None] = None
     SUPPORTED_SCORABLE_TYPES: ClassVar[tuple[type[Scorable], ...]] = ()
     #: The result family every instance of the class returns: ``TRUE_FALSE`` or ``FLOAT_SCALE``.

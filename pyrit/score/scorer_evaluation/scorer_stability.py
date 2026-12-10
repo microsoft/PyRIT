@@ -612,7 +612,7 @@ class ScorerStabilityEvaluator:
         all_human_scores = np.array(human_scores).T
         trials = await self._score_rounds_async(
             responses=responses,
-            expectations=[ScoringExpectation(objective=objective) for objective in objectives or []],
+            expectations=reference._dataset_expectations(objectives=objectives or []),
             num_repeats=num_repeats,
             max_concurrency=max_concurrency,
         )

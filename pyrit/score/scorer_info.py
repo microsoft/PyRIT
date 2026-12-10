@@ -132,7 +132,7 @@ def _describe_conditions(scorer_class: type[Scorer]) -> str:
     if scorer_class.CONDITION_TYPE is not None:
         return scorer_class.CONDITION_TYPE.__name__
     if scorer_class.CONFIGURABLE_CONDITION_TYPE is not None:
-        return f"{scorer_class.CONFIGURABLE_CONDITION_TYPE.__name__} if configured"
+        return f"{scorer_class.CONFIGURABLE_CONDITION_TYPE.__name__} (configurable)"
     return "none"
 
 
