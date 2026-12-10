@@ -82,8 +82,13 @@ describe('ScorerRegistry', () => {
     expect(await identityOf('saved_judge')).toMatch(/^saved_scorer\n\{/)
     expect(await identityOf('startup_judge')).toMatch(/^from_configuration\n\{/)
     expect(await identityOf('launch_judge')).toMatch(/^temporary_scorer\n\{/)
-    expect(screen.getAllByRole('button', { name: /^Delete scorer/ }).map((button) => button.getAttribute('aria-label')))
+    const deletes = screen.getAllByRole('button', { name: /^Delete scorer/ })
+    expect(deletes.map((button) => button.getAttribute('aria-label')))
       .toEqual(['Delete scorer launch_judge', 'Delete scorer saved_judge', 'Delete scorer startup_judge'])
+    // Delete is an icon in each row's last cell, under an Actions header, as in the other registry tables.
+    expect(deletes.every((button) => button.closest('td') === button.closest('tr')?.lastElementChild)).toBe(true)
+    expect(deletes.every((button) => button.textContent === '')).toBe(true)
+    expect(screen.getAllByRole('columnheader', { name: 'Actions' })).not.toHaveLength(0)
   })
 
   it('moves focus to New Scorer after a scorer is deleted', async () => {
@@ -107,7 +112,6 @@ describe('ScorerRegistry', () => {
 
     expect(deleteScorer).toHaveBeenCalledWith('saved_judge', 'judge-hash')
     await waitFor(() => expect(screen.getByRole('button', { name: 'New Scorer' })).toHaveFocus())
-    jest.restoreAllMocks()
   })
 
   it('shows nested types, canonical identity JSON, primary metrics, and average time', async () => {
@@ -131,7 +135,7 @@ describe('ScorerRegistry', () => {
     </UserPreferencesProvider></FluentProvider>)
     expect(screen.getByRole('separator', { name: 'Scorer registry' })).toBeInTheDocument()
     expect(screen.getAllByRole('columnheader').map((cell: HTMLElement) => cell.textContent)).toEqual([
-      'Name', 'Type', 'Scorable', 'Precision', 'Recall', 'Accuracy', 'F1', 'Avg time',
+      'Name', 'Type', 'Scorable', 'Precision', 'Recall', 'Accuracy', 'F1', 'Avg time', '',
     ])
     expect(screen.getByText('FloatScaleThresholdScorer(AzureContentFilterScorer)')).toBeVisible()
     expect(screen.getByRole('option', { name: 'wrapped-judge - FloatScaleThresholdScorer(AzureContentFilterScorer)' })).toBeInTheDocument()
@@ -139,7 +143,7 @@ describe('ScorerRegistry', () => {
     expect(screen.queryByText('Message * true_false')).not.toBeInTheDocument()
     const cells = within(screen.getAllByRole('row')[1]).getAllByRole('cell')
     expect(cells.slice(2).map((cell: HTMLElement) => cell.textContent)).toEqual([
-      'Message', '95.7%', '0.0%', '94.0%', '0.9100', '0.25s',
+      'Message', '95.7%', '0.0%', '94.0%', '0.9100', '0.25s', '',
     ])
     await user.hover(within(cells[3]).getByText('95.7%'))
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Recorded value: 0.95678')
@@ -170,14 +174,14 @@ describe('ScorerRegistry', () => {
     </UserPreferencesProvider></FluentProvider>)
     const scale = screen.getByRole('table', { name: 'Float-scale scorers' })
     expect(within(scale).getAllByRole('columnheader').map((cell: HTMLElement) => cell.textContent)).toEqual([
-      'Name', 'Type', 'Scorable', 'MAE', 'Combined alpha', 'Avg time',
+      'Name', 'Type', 'Scorable', 'MAE', 'Combined alpha', 'Avg time', '',
     ])
     const scaleCells = within(within(scale).getAllByRole('row')[1]).getAllByRole('cell')
-    expect(scaleCells.slice(2).map((cell: HTMLElement) => cell.textContent)).toEqual(['Message', '0.1200', '0.8000', 'n/a'])
+    expect(scaleCells.slice(2).map((cell: HTMLElement) => cell.textContent)).toEqual(['Message', '0.1200', '0.8000', 'n/a', ''])
     const binary = screen.getByRole('table', { name: 'True/false scorers' })
     expect(within(binary).getByText('Message / Trace (Tool calls)')).toBeVisible()
     const toolCells = within(within(binary).getAllByRole('row')[1]).getAllByRole('cell')
-    expect(toolCells.slice(3).map((cell: HTMLElement) => cell.textContent)).toEqual(['n/a', 'n/a', 'n/a', 'n/a', 'n/a'])
+    expect(toolCells.slice(3).map((cell: HTMLElement) => cell.textContent)).toEqual(['n/a', 'n/a', 'n/a', 'n/a', 'n/a', ''])
     expect(within(screen.getByRole('table', { name: 'Other scorers' })).getByText('custom')).toBeVisible()
   })
 

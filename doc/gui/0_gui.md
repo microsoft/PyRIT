@@ -219,17 +219,17 @@ JSON. Target identity inspection is independent of expanding composite target
 members; defaults, visibility, and the target's configuration columns remain
 available. Converter inputs and outputs stay visible in the table.
 
-**Delete** on a target, converter, scorer, or technique opens one dialog for
-every origin, which says what deleting it does. A saved entry's file is deleted
-too, so it doesn't come back after a restart. An entry from configuration comes
-back when PyRIT is reinitialized or the backend restarts, and a temporary one
-doesn't come back. An entry that a saved entry uses, or that another registered
-entry holds, isn't deleted until that one is deleted or changed, and a saved
-entry isn't deleted while a run, send, or request could be using it. If the entry
-changed since the dialog read it, **Look again** shows the current one. A saved
-entry that couldn't be restored keeps PyRIT from becoming ready; an administrator
-can delete it from the list on the **Configuration** page, then select
-**Reinitialize PyRIT** or restart the backend.
+The delete icon at the end of each row of the Targets, Converters, Scorers, and
+Techniques tables opens one dialog for every origin, which says what deleting it
+does. A saved entry's file is deleted too, so it doesn't come back after a
+restart. An entry from configuration comes back when PyRIT is reinitialized or
+the backend restarts, and a temporary one doesn't come back. An entry that a
+saved entry uses isn't deleted until that one is deleted or changed. Runs and
+chats that already use a deleted entry keep using it until they finish. If the
+entry changed since the dialog read it, **Look again** shows the current one. A
+saved entry that couldn't be restored keeps PyRIT from becoming ready; an
+administrator can delete its file from the list on the **Configuration** page,
+then select **Reinitialize PyRIT** or restart the backend.
 
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.
@@ -265,7 +265,7 @@ is reinitialized. Give it a registry name of lowercase letters, digits, and
 underscores that starts with a letter; the dialog suggests one from the target
 type and model. Saved targets are kept in `registry_recipes_source`
 (`~/.pyrit/registry_recipes` unless set in your `.pyrit_conf`). To remove a saved
-target, select **Delete** on its row in the Targets table. If a startup initializer later
+target, select the delete icon at the end of its row in the Targets table. If a startup initializer later
 registers a target under a saved target's name, the saved one isn't restored and
 the backend isn't ready until that file is renamed or removed and the backend
 restarted. Before that restart, update or remove the file of each saved round
@@ -308,7 +308,7 @@ the backend can't save, such as one that uses a Temporary converter or adversari
 target, is created as **Temporary** instead, and the dialog says why. Settings changed for a single run
 in Scanner stay with that run. The Techniques table shows where each technique
 comes from the same way, such as `saved_technique`. To remove a saved technique,
-select **Delete** under its name.
+select the delete icon at the end of its row.
 
 Temporary converters and techniques added only to the live registry must be
 recreated after a backend restart or reinitialization. Use
