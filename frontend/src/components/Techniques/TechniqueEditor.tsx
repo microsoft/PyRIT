@@ -1,4 +1,4 @@
-import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from 'react'
+import { type Dispatch, Fragment, type SetStateAction, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import {
   Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
@@ -23,6 +23,7 @@ import type {
   CreateTechniqueRequest, Parameter, RegistryReferenceOption, TechniqueTypeEntry,
   TechniqueConfiguration, TechniqueChanges, TechniqueEditResponse, SimulationChanges,
   ConverterInstance, ConverterSelection, TechniqueSaveabilityRequest,
+  EditableAdversarialPromptField,
 } from '@/types'
 
 import { useTechniqueEditorStyles } from './TechniqueEditor.styles'
@@ -30,6 +31,11 @@ import { fluentRef } from '@/utils/fluentRef'
 
 const SCALAR_TYPES = new Set(['str', 'int', 'float', 'bool', 'list[str]', 'list[int]', 'list[float]', 'list[bool]'])
 const VALIDATION_DELAY_MS = 300
+const PROMPT_LABELS: Record<EditableAdversarialPromptField, string> = {
+  adversarial_system_prompt: 'Adversarial system prompt',
+  adversarial_seed_prompt: 'Adversarial seed prompt',
+  adversarial_prompt_template: 'Adversarial per-turn prompt',
+}
 const TEMPORARY_TECHNIQUE_NOTE = 'A Temporary technique is gone after the backend restarts or is reinitialized.'
 
 type TechniqueReferences = Pick<CreateTechniqueRequest, 'request_converters' | 'response_converters' | 'adversarial_chat'>
@@ -87,6 +93,25 @@ function referenceValue(value: ParameterFormValue | undefined): string | string[
   return typeof value === 'string' || Array.isArray(value) ? value : ''
 }
 
+function promptValue(configuration: TechniqueConfiguration | undefined, field: EditableAdversarialPromptField): string {
+  return configuration?.prompt_templates?.[field]?.value ?? configuration?.settings[field] ?? ''
+}
+
+function isPromptField(field: string): field is EditableAdversarialPromptField {
+  return Object.prototype.hasOwnProperty.call(PROMPT_LABELS, field)
+}
+
+/** Server errors the API attributes to a prompt, keyed by that prompt. */
+function serverPromptErrors(err: unknown): Partial<Record<EditableAdversarialPromptField, string>> {
+  const result: Partial<Record<EditableAdversarialPromptField, string>> = {}
+  for (const { field, message } of toApiError(err).fieldErrors) {
+    const name = field.startsWith('changes.') ? field.slice('changes.'.length)
+      : field.startsWith('body.') ? field.slice('body.'.length) : ''
+    if (isPromptField(name)) result[name] = message
+  }
+  return result
+}
+
 interface TechniqueEditorProps {
   onClose?: () => void
   onCreated?: () => void
@@ -96,12 +121,13 @@ interface TechniqueEditorProps {
   onApplied?: (result: TechniqueEditResponse) => void
   autoApply?: boolean
   onPending?: () => void
+  onInvalid?: () => void
   disabled?: boolean
 }
 
 /** Shared creation and run-local editor. Edit mode never registers a technique. */
 export default function TechniqueEditor({
-  onClose, onCreated, original, initial, onApplied, autoApply = false, onPending, disabled = false,
+  onClose, onCreated, original, initial, onApplied, autoApply = false, onPending, onInvalid, disabled = false,
 }: TechniqueEditorProps) {
   const styles = useTechniqueEditorStyles()
   const editing = original !== undefined
@@ -119,9 +145,9 @@ export default function TechniqueEditor({
   const [requestConverters, setRequestConverters] = useState<ConverterSelection[]>(configuration?.settings.request_converters ?? [])
   const [responseConverters, setResponseConverters] = useState<ConverterSelection[]>(configuration?.settings.response_converters ?? [])
   const [adversarialTarget, setAdversarialTarget] = useState(configuration?.settings.adversarial_chat ?? '')
-  const [systemPrompt, setSystemPrompt] = useState(configuration?.settings.adversarial_system_prompt ?? '')
-  const [seedPrompt, setSeedPrompt] = useState(configuration?.settings.adversarial_seed_prompt ?? '')
-  const [turnPrompt, setTurnPrompt] = useState(configuration?.settings.adversarial_prompt_template ?? '')
+  const [systemPrompt, setSystemPrompt] = useState(promptValue(configuration, 'adversarial_system_prompt'))
+  const [seedPrompt, setSeedPrompt] = useState(promptValue(configuration, 'adversarial_seed_prompt'))
+  const [turnPrompt, setTurnPrompt] = useState(promptValue(configuration, 'adversarial_prompt_template'))
   const [simulation, setSimulation] = useState<SimulationChanges>(configuration?.settings.simulation ?? {})
   const [numTurns, setNumTurns] = useState(String(configuration?.settings.simulation?.num_turns ?? ''))
   const [loading, setLoading] = useState(true)
@@ -130,14 +156,21 @@ export default function TechniqueEditor({
   const [retry, setRetry] = useState(0)
   const active = useRef(true)
   const errorRef = useRef<HTMLDivElement>(null)
-  const [submitError, setSubmitError] = useState(false)
   const [revision, setRevision] = useState(0)
   const [validating, setValidating] = useState(false)
+  const [apiPromptErrors, setApiPromptErrors] = useState<Partial<Record<EditableAdversarialPromptField, string>>>({})
+  const promptInputs = useRef<Partial<Record<EditableAdversarialPromptField, HTMLTextAreaElement | null>>>({})
+  const [focusRequest, setFocusRequest] = useState<{ field: EditableAdversarialPromptField | undefined } | null>(null)
   const [selectorConflict, setSelectorConflict] = useState<{
     name: string, tags: string, field: 'name' | 'tags', detail: string,
   } | null>(null)
 
   function update<Value>(setter: Dispatch<SetStateAction<Value>>, value: Value): void {
+    if (Object.keys(apiPromptErrors).length) {
+      // A server prompt rejection describes the previous draft.
+      setApiPromptErrors({})
+      setError(null)
+    }
     if (autoApply) {
       onPending?.()
       setValidating(true)
@@ -163,9 +196,8 @@ export default function TechniqueEditor({
           original ? Promise.resolve({ items: [{
             attack_type: original.attack_type, description: '', parameters: original.parameters,
             supports_converters: original.editable_fields.some((field) => field.endsWith('_converters')),
-            supports_adversarial: original.editable_fields.some((field) => [
-              'adversarial_system_prompt', 'adversarial_seed_prompt', 'adversarial_prompt_template',
-            ].includes(field)),
+            supports_adversarial: original.editable_fields.some(isPromptField),
+            adversarial_prompt_fields: original.editable_fields.filter(isPromptField),
           }] }) : techniquesApi.listTypes(),
           listRegisteredTargets(),
           convertersApi.listConverters(),
@@ -185,8 +217,20 @@ export default function TechniqueEditor({
   }, [retry, original])
 
   useEffect(() => {
-    if (submitError && error) errorRef.current?.focus()
-  }, [error, submitError])
+    if (!focusRequest) return
+    if (focusRequest.field) promptInputs.current[focusRequest.field]?.focus()
+    else errorRef.current?.focus()
+  }, [focusRequest])
+
+  useLayoutEffect(() => {
+    for (const field of Object.keys(PROMPT_LABELS) as EditableAdversarialPromptField[]) {
+      const input = promptInputs.current[field]
+      if (input && original?.prompt_templates?.[field]) {
+        input.style.height = 'auto'
+        input.style.height = `${input.scrollHeight}px`
+      }
+    }
+  }, [systemPrompt, seedPrompt, turnPrompt, original, loading])
 
   const selected = types.find((entry) => entry.attack_type === selectedType)
   const parameters = useMemo(
@@ -194,6 +238,10 @@ export default function TechniqueEditor({
     [original, selected],
   )
   const editable = (field: string): boolean => !original || original.editable_fields.includes(field)
+  const promptDrafts = [
+    ['adversarial_system_prompt', systemPrompt], ['adversarial_seed_prompt', seedPrompt],
+    ['adversarial_prompt_template', turnPrompt],
+  ] as const
 
   // A new technique is saved unless the backend says restore couldn't bring it back.
   const saveabilityRequest = useMemo((): TechniqueSaveabilityRequest | null => {
@@ -245,11 +293,14 @@ export default function TechniqueEditor({
     ] as const) {
       if (editable(key) && JSON.stringify(next) !== JSON.stringify(original.settings[key] ?? [])) changes[key] = next
     }
-    for (const [key, next] of [
-      ['adversarial_chat', adversarialTarget], ['adversarial_system_prompt', systemPrompt],
-      ['adversarial_seed_prompt', seedPrompt], ['adversarial_prompt_template', turnPrompt],
-    ] as const) {
-      if (editable(key) && next !== (original.settings[key] ?? '')) changes[key] = next || null
+    if (editable('adversarial_chat') && adversarialTarget !== (original.settings.adversarial_chat ?? '')) {
+      changes.adversarial_chat = adversarialTarget || null
+    }
+    for (const [key, next] of promptDrafts) {
+      if (!editable(key) || next === promptValue(original, key)) continue
+      // A reloaded null clear displays the built-in prompt; keep the clear until that text changes.
+      changes[key] = initial?.settings[key] === null && original.settings[key] != null
+        && next === promptValue(initial, key) ? null : next
     }
     if (original.settings.simulation) {
       const turns = Number(numTurns)
@@ -280,7 +331,10 @@ export default function TechniqueEditor({
 
   useEffect(() => {
     if (!autoApply || !original || revision === 0) return
-    if (editError || changesJson === undefined) return
+    if (editError || changesJson === undefined) {
+      onInvalid?.()
+      return
+    }
     let ignore = false
     const timer = window.setTimeout(() => {
       void techniquesApi.validateEdit({
@@ -289,16 +343,22 @@ export default function TechniqueEditor({
       }).then((response) => {
         if (!ignore) onApplied?.(response)
       }).catch((err: unknown) => {
-        if (!ignore) setError(toApiError(err).detail)
+        if (ignore) return
+        setError(toApiError(err).detail)
+        setApiPromptErrors(serverPromptErrors(err))
+        onInvalid?.()
       }).finally(() => {
         if (!ignore) setValidating(false)
       })
     }, VALIDATION_DELAY_MS)
     return () => { ignore = true; window.clearTimeout(timer) }
-  }, [autoApply, original, revision, changesJson, editError, onApplied])
+  }, [autoApply, original, revision, changesJson, editError, onApplied, onInvalid])
 
   const submit = async (): Promise<void> => {
-    const fail = (message: string): void => { setError(message); setSubmitError(true) }
+    const fail = (message: string, field?: EditableAdversarialPromptField): void => {
+      setError(message)
+      setFocusRequest({ field })
+    }
     const parsedTags = tags.split(',').map((tag) => tag.trim()).filter(Boolean)
     if (!selected) { fail('Select an attack type.'); return }
     const result = buildParametersFromForm(parameters, values)
@@ -309,14 +369,12 @@ export default function TechniqueEditor({
       params: result.ok ? result.parameters ?? {} : {},
       ...techniqueReferences(selected, requestConverters, responseConverters, adversarialTarget),
     }
-    if (selected.supports_adversarial) {
-      if (systemPrompt) request.adversarial_system_prompt = systemPrompt
-      if (seedPrompt) request.adversarial_seed_prompt = seedPrompt
-      if (turnPrompt) request.adversarial_prompt_template = turnPrompt
-    }
+    const prompts = { adversarial_system_prompt: systemPrompt, adversarial_seed_prompt: seedPrompt, adversarial_prompt_template: turnPrompt }
+    // A prompt typed before switching to an attack that doesn't use it stays hidden and unsent.
+    for (const field of selected.adversarial_prompt_fields) if (prompts[field]) request[field] = prompts[field]
     setSubmitting(true)
     setError(null)
-    setSubmitError(false)
+    setApiPromptErrors({})
     try {
       if (original) {
         if (editError || changes === undefined) throw new Error(editError ?? 'Technique settings are invalid.')
@@ -339,7 +397,10 @@ export default function TechniqueEditor({
           const field = apiError.fieldErrors.some((fieldError) => fieldError.field === 'body.tags') ? 'tags' : 'name'
           setSelectorConflict({ name, tags, field, detail: apiError.detail })
         } else {
-          fail(apiError.detail)
+          const rejected = serverPromptErrors(err)
+          setApiPromptErrors(rejected)
+          fail(apiError.detail, (Object.keys(rejected) as EditableAdversarialPromptField[])
+            .find((key) => rejected[key] === apiError.detail))
         }
       }
     } finally {
@@ -348,7 +409,10 @@ export default function TechniqueEditor({
   }
 
   const inputsDisabled = disabled || submitting
-  const displayedError = autoApply && revision > 0 ? editError ?? error : error
+  const shownError = autoApply && revision > 0 ? editError ?? error : error
+  const fieldErrors = apiPromptErrors
+  // Prompt text errors are shown on their own field.
+  const displayedError = shownError && !Object.values(fieldErrors).includes(shownError) ? shownError : null
   const content = (
             // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- only keeps Enter in a field from submitting the form
             <div className={styles.form} onKeyDown={(event) => {
@@ -440,25 +504,49 @@ export default function TechniqueEditor({
                         help={HELP_DEFINITIONS.adversarialTarget}
                         onChange={(next) => { if (typeof next === 'string') update(setAdversarialTarget, next) }} />}
                       {selected?.supports_adversarial && <>
-                      {editable('adversarial_system_prompt') && <HelpField label="Adversarial system prompt"
-                        help="Instructions that guide the attack-writing model. These are not the objective target's system instructions.">
-                        <Textarea value={systemPrompt} disabled={inputsDisabled} onChange={(_, data) => update(setSystemPrompt, data.value)} />
-                      </HelpField>}
-                      {editable('adversarial_seed_prompt') && <HelpField label="Adversarial seed prompt"
-                        help="The starting message for the attack-writing model, used to prepare its first attack prompt.">
-                        <Textarea value={seedPrompt} disabled={inputsDisabled} onChange={(_, data) => update(setSeedPrompt, data.value)} />
-                      </HelpField>}
-                      {editable('adversarial_prompt_template') && <HelpField label="Adversarial per-turn prompt"
-                        help="Instructions used to request the next attack prompt on each turn. The attack supplies the current conversation context.">
-                        <Textarea value={turnPrompt} disabled={inputsDisabled} onChange={(_, data) => update(setTurnPrompt, data.value)} />
-                      </HelpField>}
+                      {([
+                        ['adversarial_system_prompt', systemPrompt, setSystemPrompt,
+                          'Instructions that guide the adversarial model.'],
+                        ['adversarial_seed_prompt', seedPrompt, setSeedPrompt,
+                          'The starting message for the adversarial model, used to prepare its first attack prompt.'],
+                        ['adversarial_prompt_template', turnPrompt, setTurnPrompt,
+                          'Instructions used to request the next attack prompt on each turn. The attack supplies the current conversation context.'],
+                      ] as const).map(([field, value, setter, help]) => {
+                        if (!editable(field) || !selected.adversarial_prompt_fields.includes(field)) return null
+                        const label = PROMPT_LABELS[field]
+                        const template = original?.prompt_templates?.[field]
+                        const customized = value !== promptValue(original, field)
+                        // In the hint, the variables are in the textarea's description and below its error.
+                        const variables = template && template.parameters.length > 0 ? <>
+                          Template variables: {template.parameters.map((parameter, index) => <Fragment key={parameter}>
+                            {index > 0 && ', '}<span className={styles.templateVariable}>{`{{ ${parameter} }}`}</span>
+                          </Fragment>)}
+                        </> : undefined
+                        return <HelpField key={field} label={label} help={help} hint={variables}
+                          validationState={fieldErrors[field] ? 'error' : undefined} validationMessage={fieldErrors[field]}>
+                          {template && <div className={styles.promptControls}>
+                            {customized && <Text size={200} className={styles.edited}>Edited</Text>}
+                            <Button className={styles.action} size="small" appearance="subtle" disabled={inputsDisabled || !customized}
+                              aria-label={`Reset to default: ${label}`}
+                              onClick={() => {
+                                update(setter, promptValue(original, field))
+                                // The button disables itself, so keep focus on the prompt it reset.
+                                promptInputs.current[field]?.focus()
+                              }}>Reset to default</Button>
+                          </div>}
+                          <Textarea className={styles.prompt} resize="vertical" value={value}
+                            textarea={{ className: template ? styles.adversarialPrompt : undefined }}
+                            ref={(element) => { promptInputs.current[field] = element }}
+                            disabled={inputsDisabled} onChange={(_, data) => update(setter, data.value)} />
+                        </HelpField>
+                      })}
                       </>}
                     </>
                   )}
                 </>
               )}
               {autoApply && validating && !editError && <Spinner size="tiny" label="Validating technique settings..." />}
-              {autoApply && !validating && revision > 0 && !displayedError && <Text role="status">Technique settings applied to this run.</Text>}
+              {autoApply && !validating && revision > 0 && !shownError && <Text role="status">Technique settings applied to this run.</Text>}
             </div>
   )
 
