@@ -1,4 +1,4 @@
-import { createElement, StrictMode, type ReactNode } from 'react'
+import { useEffect } from 'react'
 
 import { act, renderHook } from '@testing-library/react'
 
@@ -323,6 +323,26 @@ describe('useConversationDraft', () => {
     expect(onSaved).not.toHaveBeenCalled()
   })
 
+  it('saves an import consumed on mount after StrictMode replays effects', async () => {
+    const consumeImport = jest.fn<ConversationSaveInput | undefined, []>()
+      .mockReturnValueOnce({ ...initial, unsavedImport: true })
+    jest.mocked(attacksApi.saveConversation).mockResolvedValue(savedResponse)
+    const onSaved = jest.fn()
+    const { result } = renderHook(() => {
+      const { begin, save } = useConversationDraft()
+      useEffect(() => {
+        const pending = consumeImport()
+        if (pending) begin(pending)
+      }, [begin])
+      return save
+    }, { reactStrictMode: true })
+
+    expect(consumeImport).toHaveBeenCalledTimes(2)
+    await act(async () => { await expect(result.current('new_attack', onSaved)).resolves.toBe(true) })
+    expect(attacksApi.saveConversation).toHaveBeenCalledTimes(1)
+    expect(onSaved).toHaveBeenCalledWith(savedResponse)
+  })
+
   it('prevents duplicate saves while an imported draft is saving', async () => {
     const response = deferred<AddMessageResponse>()
     jest.mocked(attacksApi.saveConversation).mockReturnValue(response.promise)
@@ -348,9 +368,7 @@ describe('useConversationDraft', () => {
     const response = deferred<AddMessageResponse>()
     jest.mocked(attacksApi.saveConversation).mockReturnValueOnce(response.promise)
     const onSaved = jest.fn()
-    const { result, unmount } = renderHook(() => useConversationDraft(), {
-      wrapper: ({ children }: { children: ReactNode }) => createElement(StrictMode, null, children),
-    })
+    const { result, unmount } = renderHook(() => useConversationDraft(), { reactStrictMode: true })
     act(() => { result.current.begin({ ...initial, unsavedImport: true }) })
     const staleSave = result.current.save
     let pending: Promise<boolean>
