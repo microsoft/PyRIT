@@ -31,24 +31,28 @@
 # another if it doesn't land*. A `SequenceCompletionPolicy` controls both when iteration stops and how
 # the envelope's outcome is derived:
 #
-# | Policy | Stops when | If a child raises | Envelope outcome |
+# | Policy | Stops when | If a child errors | Envelope outcome |
 # |---|---|---|---|
-# | `FIRST_SUCCESS` *(default)* | a child succeeds (continues past all other outcomes) | recorded as ERROR; the next child runs | SUCCESS if any child did |
-# | `FIRST_DECISIVE` | a child succeeds **or** errors | stops; the exception propagates | SUCCESS if any child did |
-# | `STRICT_ALL` | the first non-success | stops; the exception propagates | SUCCESS only if **every** child did (pipeline) |
-# | `EXHAUSTIVE` | never (runs all) | recorded as ERROR; the next child runs | SUCCESS if any child did |
-# | `LAST_RESULT` | never (runs all) | stops; the exception propagates | inherits the last child's outcome |
+# | `FIRST_SUCCESS` *(default)* | a child succeeds (continues past all other outcomes) | linked; the next child runs. Without a later success, the objective is incomplete | SUCCESS if any child did |
+# | `FIRST_DECISIVE` | a child succeeds **or** errors | the objective is incomplete at once | SUCCESS if any child did |
+# | `STRICT_ALL` | the first non-success | the objective is incomplete at once | SUCCESS only if **every** child did (pipeline) |
+# | `EXHAUSTIVE` | never (runs all) | linked; the next child runs. The objective is incomplete after the last child | SUCCESS if any child did |
+# | `LAST_RESULT` | never (runs all) | the objective is incomplete at once | inherits the last child's outcome |
 #
-# **Child exceptions:** under `FIRST_SUCCESS` and `EXHAUSTIVE`, a child attack that raises (for example a target
-# error after its retries, or a scorer or converter error) is recorded as ERROR: its error result is already stored
-# and linked from the compound's result, and the next child runs. If every child raises, the last child's exception
-# is re-raised with a note counting the failures, so the objective is still reported as incomplete. Cancellation is
-# never swallowed, and a child whose result could not be stored still stops the sequence.
+# **Child errors:** a child *errors* when it raises after its error result is stored (for example a target
+# error after its retries, or a scorer or converter error) or when it returns an ERROR outcome. An error is
+# unfinished work, not a result: it never counts toward the envelope's outcome. Under `FIRST_SUCCESS` and
+# `EXHAUSTIVE` the child's error result is linked from the compound's result and the next child runs; that is
+# progress, not a retry. When the policy is still unmet, the compound raises, so the objective is reported as
+# incomplete, never as FAILURE. Under a scenario, a retry or resume of that objective reruns only the children
+# that didn't finish and reuses the stored results of the others. The other policies raise at the first error.
+# The compound never retries a child itself. Cancellation is never swallowed, and a child whose result could not
+# be stored still stops the sequence.
 #
 # **Outcome correction:** An undecided child no longer becomes FAILURE in the compound result.
-# Without success, the any-success policies report ERROR when every child errored, UNDETERMINED
-# when any child is undecided, and otherwise FAILURE. `STRICT_ALL` stops at the first non-success
-# and reports that child's outcome: ERROR, FAILURE, or UNDETERMINED. If all children succeed, it reports SUCCESS.
+# Without success, the any-success policies report UNDETERMINED when any child is undecided,
+# and otherwise FAILURE. `STRICT_ALL` stops at the first non-success and reports that child's
+# outcome: FAILURE or UNDETERMINED. If all children succeed, it reports SUCCESS.
 # A supplied execution expectation passes to each child unchanged. Otherwise, each child uses
 # its own preparation inputs and objective fallback, not the compound's display objective.
 # Compound implementations declare `DELEGATES_SCORING = True`; each child validates its own criteria.

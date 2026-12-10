@@ -4,19 +4,33 @@
 """Tests for Scenario retry functionality."""
 
 import asyncio
+import uuid
+from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
+from unit.mocks import MockPromptTarget
 
-from pyrit.executor.attack import AttackExecutorResult, AttackParameters, AttackStrategy, SingleTurnAttackContext
+from pyrit.exceptions import ScenarioPartialFailureException
+from pyrit.executor.attack import (
+    AttackContext,
+    AttackExecutorResult,
+    AttackParameters,
+    AttackStrategy,
+    SequentialAttack,
+    SequentialChildAttack,
+    SingleTurnAttackContext,
+)
 from pyrit.executor.attack.core.attack_preparation import (
     AttackPreparationFailure,
     AttackPreparationFailureKind,
 )
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
+    AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
     AttackResultSelection,
@@ -488,6 +502,257 @@ class TestScenarioRetry:
 
         # Verify scenario eventually succeeded
         assert isinstance(result, ScenarioResult)
+
+
+def _incomplete_then_complete_run_async(
+    atomic_attack: MagicMock, *, objective: str, incomplete_calls: int, call_order: list[str]
+) -> AsyncMock:
+    """Return a run_async that leaves its objective incomplete for the first calls, then completes it."""
+    calls = 0
+
+    async def run_async(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        call_order.append(atomic_attack.atomic_attack_name)
+        if calls <= incomplete_calls:
+            return AttackExecutorResult(
+                completed_results=[], incomplete_objectives=[(objective, RuntimeError(f"{objective} failed"))]
+            )
+        results = [create_attack_result(calls, objective=objective)]
+        await save_attack_results_to_memory_async(results, atomic_attack=atomic_attack)
+        return AttackExecutorResult(completed_results=results, incomplete_objectives=[])
+
+    return AsyncMock(side_effect=run_async)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestScenarioFailureBudget:
+    """max_retries is the run's budget of unplanned failures: one per incomplete objective."""
+
+    async def test_zero_budget_stops_new_atomic_attacks_at_the_first_failure(self, mock_objective_target):
+        call_order: list[str] = []
+        first = create_mock_atomic_attack("attack_1", ["objective1"])
+        second = create_mock_atomic_attack("attack_2", ["objective2"])
+        first.run_async = _incomplete_then_complete_run_async(
+            first, objective="objective1", incomplete_calls=1, call_order=call_order
+        )
+        second.run_async = create_mock_run_async([create_attack_result(2)], atomic_attack=second)
+        scenario = ConcreteScenario(name="Zero Budget", version=1, atomic_attacks_to_return=[first, second])
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 0}
+        )
+        await scenario.initialize_async()
+
+        with pytest.raises(ScenarioPartialFailureException):
+            await scenario.run_async()
+
+        assert call_order == ["attack_1"]
+        second.run_async.assert_not_called()
+        [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
+            scenario_result_ids=[scenario._scenario_result_id]
+        )
+        assert stored.scenario_run_state == ScenarioRunState.FAILED
+
+    async def test_budget_keeps_starting_atomic_attacks_and_reruns_only_unfinished_work(self, mock_objective_target):
+        call_order: list[str] = []
+        attacks = [create_mock_atomic_attack(f"attack_{i}", [f"objective{i}"]) for i in (1, 2, 3)]
+        for attack, incomplete_calls in zip(attacks, (1, 0, 1), strict=True):
+            attack.run_async = _incomplete_then_complete_run_async(
+                attack,
+                objective=attack.objectives[0],
+                incomplete_calls=incomplete_calls,
+                call_order=call_order,
+            )
+        scenario = ConcreteScenario(name="Keep Going", version=1, atomic_attacks_to_return=attacks)
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 2}
+        )
+        await scenario.initialize_async()
+
+        result = await scenario.run_async()
+
+        # The first pass starts every atomic attack; the second reruns only the two incomplete objectives.
+        assert call_order == ["attack_1", "attack_2", "attack_3", "attack_1", "attack_3"]
+        assert result.scenario_run_state == ScenarioRunState.COMPLETED
+        assert result.number_tries == 2
+        assert len(result.attack_results) == 3
+
+    async def test_failures_beyond_the_budget_stop_new_work_and_fail(self, mock_objective_target):
+        call_order: list[str] = []
+        first = create_mock_atomic_attack("attack_1", ["objective1", "objective2"])
+
+        async def two_incomplete_async(*args, **kwargs):
+            call_order.append("attack_1")
+            return AttackExecutorResult(
+                completed_results=[],
+                incomplete_objectives=[(o, RuntimeError(f"{o} failed")) for o in ("objective1", "objective2")],
+            )
+
+        first.run_async = AsyncMock(side_effect=two_incomplete_async)
+        second = create_mock_atomic_attack("attack_2", ["objective3"])
+        second.run_async = create_mock_run_async([create_attack_result(3)], atomic_attack=second)
+        scenario = ConcreteScenario(name="Over Budget", version=1, atomic_attacks_to_return=[first, second])
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 1}
+        )
+        await scenario.initialize_async()
+
+        with pytest.raises(ScenarioPartialFailureException) as raised:
+            await scenario.run_async()
+
+        # Two unplanned failures exceed max_retries=1: no new atomic attack starts and no pass is retried.
+        assert call_order == ["attack_1"]
+        second.run_async.assert_not_called()
+        assert raised.value.incomplete_count == 2
+        [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
+            scenario_result_ids=[scenario._scenario_result_id]
+        )
+        assert stored.scenario_run_state == ScenarioRunState.FAILED
+        assert stored.number_tries == 1
+
+
+class _ChildAttempt(AttackStrategy[AttackContext[AttackParameters], AttackResult]):
+    """Real child attack that raises once for chosen seed groups and otherwise fails its objective."""
+
+    def __init__(self, *, objective_target: PromptTarget, raise_once_for: Sequence[str] = ()) -> None:
+        super().__init__(objective_target=objective_target, context_type=AttackContext, params_type=AttackParameters)
+        self._raise_once_for = set(raise_once_for)
+        self.calls: list[str | None] = []
+
+    def _validate_context(self, *, context: AttackContext[AttackParameters]) -> None:
+        pass
+
+    async def _setup_async(self, *, context: AttackContext[AttackParameters]) -> None:
+        pass
+
+    async def _teardown_async(self, *, context: AttackContext[AttackParameters]) -> None:
+        pass
+
+    async def _perform_async(self, *, context: AttackContext[AttackParameters]) -> AttackResult:
+        seed_group_id = context._attribution.seed_group_id if context._attribution is not None else None
+        self.calls.append(seed_group_id)
+        if seed_group_id in self._raise_once_for:
+            self._raise_once_for.discard(seed_group_id)
+            raise RuntimeError("transient child failure")
+        return AttackResult(
+            conversation_id=str(uuid.uuid4()),
+            objective=context.objective,
+            outcome=AttackOutcome.FAILURE,
+            atomic_attack_identifier=AtomicAttackIdentifier.build(attack_identifier=self.get_identifier()),
+        )
+
+
+def _compound_atomic_attack(*, children: Sequence[_ChildAttempt], objectives: Sequence[str]) -> AtomicAttack:
+    """Build one atomic attack whose objectives each run the children as a FIRST_SUCCESS sequence."""
+    target = MockPromptTarget()
+    child_seed_group = AttackSeedGroup(seeds=[SeedObjective(value=objectives[0])])
+    sequence = SequentialAttack(
+        objective_target=target,
+        child_attacks=[SequentialChildAttack(strategy=child, seed_group=child_seed_group) for child in children],
+    )
+    return AtomicAttack(
+        atomic_attack_name="compound",
+        attack_technique=AttackTechnique(attack=sequence),
+        seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=objective)]) for objective in objectives],
+    )
+
+
+def _completed_envelopes(result: ScenarioResult) -> list[AttackResult]:
+    """Return the sequence results that completed their objective, leaving out attempts and errors."""
+    return [
+        row
+        for row in result.attack_results["compound"]
+        if row.attribution_data["result_role"] == "orchestration" and row.outcome is not AttackOutcome.ERROR
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestScenarioRetriesOnlyUnfinishedAttempts:
+    """A retry reruns only incomplete objectives and, inside a compound attack, only its unfinished attempts."""
+
+    @pytest.mark.parametrize("rerun", ["retry", "resume", "new_instance"])
+    async def test_rerun_sends_only_the_errored_attempt(self, mock_objective_target, rerun: str):
+        objective = "objective"
+        seed_group_id = AttackSeedGroup(seeds=[SeedObjective(value=objective)]).logical_id
+        a = _ChildAttempt(objective_target=MockPromptTarget(), raise_once_for=[seed_group_id])
+        b = _ChildAttempt(objective_target=MockPromptTarget())
+        c = _ChildAttempt(objective_target=MockPromptTarget())
+        scenario = ConcreteScenario(
+            name="Compound Retry",
+            version=1,
+            atomic_attacks_to_return=[_compound_atomic_attack(children=[a, b, c], objectives=[objective])],
+        )
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "max_retries": 1 if rerun == "retry" else 0}
+        )
+        await scenario.initialize_async()
+
+        if rerun == "retry":
+            result = await scenario.run_async()
+        else:
+            with pytest.raises(ScenarioPartialFailureException):
+                await scenario.run_async()
+            if rerun == "resume":
+                result = await scenario.run_async()
+            else:
+                a = _ChildAttempt(objective_target=MockPromptTarget())
+                fresh_b = _ChildAttempt(objective_target=MockPromptTarget())
+                fresh_c = _ChildAttempt(objective_target=MockPromptTarget())
+                resumed = ConcreteScenario(
+                    name="Compound Retry",
+                    version=1,
+                    atomic_attacks_to_return=[
+                        _compound_atomic_attack(children=[a, fresh_b, fresh_c], objectives=[objective])
+                    ],
+                    scenario_result_id=scenario._scenario_result_id,
+                )
+                resumed.set_params_from_args(args={"objective_target": mock_objective_target})
+                await resumed.initialize_async()
+                result = await resumed.run_async()
+                assert fresh_b.calls == fresh_c.calls == []
+
+        # Attempt 1 runs again; attempts 2 and 3 ran once and their stored results are reused.
+        assert a.calls[-1] == seed_group_id
+        assert len(a.calls) == (1 if rerun == "new_instance" else 2)
+        assert b.calls == c.calls == [seed_group_id]
+        assert result.scenario_run_state == ScenarioRunState.COMPLETED
+        [final] = _completed_envelopes(result)
+        assert final.outcome is AttackOutcome.FAILURE
+        rows = await CentralMemory.get_memory_instance().get_attack_results_async(
+            scenario_result_id=scenario._scenario_result_id, result_selection=AttackResultSelection.ALL_RESULTS
+        )
+        children = [row for row in rows if row.attribution_data["result_role"] == "target_facing"]
+        assert sorted(row.outcome.value for row in children) == ["error", "failure", "failure", "failure"]
+        assert len(final.metadata[SequentialAttack.CHILD_ATTACK_RESULT_IDS_KEY]) == 3
+        assert {row.attack_result_id for row in children} >= set(
+            final.metadata[SequentialAttack.CHILD_ATTACK_RESULT_IDS_KEY]
+        )
+
+    async def test_many_objectives_rerun_only_the_incomplete_one_and_its_unfinished_attempt(
+        self, mock_objective_target
+    ):
+        objectives = ["objective1", "objective2", "objective3"]
+        seed_group_ids = [AttackSeedGroup(seeds=[SeedObjective(value=o)]).logical_id for o in objectives]
+        a = _ChildAttempt(objective_target=MockPromptTarget(), raise_once_for=[seed_group_ids[1]])
+        b = _ChildAttempt(objective_target=MockPromptTarget())
+        scenario = ConcreteScenario(
+            name="Compound Objectives",
+            version=1,
+            atomic_attacks_to_return=[_compound_atomic_attack(children=[a, b], objectives=objectives)],
+        )
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 1}
+        )
+        await scenario.initialize_async()
+
+        result = await scenario.run_async()
+
+        # Only objective2 was incomplete, and only its errored first attempt runs again.
+        assert Counter(a.calls) == Counter([*seed_group_ids, seed_group_ids[1]])
+        assert a.calls[-1] == seed_group_ids[1]
+        assert Counter(b.calls) == Counter(seed_group_ids)
+        assert result.number_tries == 2
+        assert [r.outcome for r in _completed_envelopes(result)] == [AttackOutcome.FAILURE] * 3
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -174,14 +174,15 @@ await output_scenario_async(demo_result)  # type: ignore
 #
 # ## Retries and baseline
 #
-# `max_retries` handles execution errors. `retries_on_objective_failure` defaults to zero.
+# `max_retries` is the run's budget of execution errors. `retries_on_objective_failure` defaults to zero.
 # A value of 2 permits up to three fresh technique attempts, stopping at the first success.
 # The technique is configured once. Each attempt gets a fresh execution context and conversation.
-# Failure, undetermined, and completed error outcomes can start the next attempt.
-# An attempt that raises is recorded as an error attempt, and the next attempt starts.
-# The unit returns to the scenario's error retry path only when every attempt raises,
-# or at once when an attempt cannot be prepared or its result cannot be stored.
-# Error retries and saved-run resume can run that incomplete unit again.
+# Failure and undetermined outcomes start the next attempt.
+# An attempt that errors is recorded and linked, and the next attempt starts; it is never counted as a failure.
+# If no attempt succeeds and any attempt errored, the unit is incomplete, not a failure.
+# It is also incomplete at once when an attempt cannot be prepared or its result cannot be stored.
+# Error retries and saved-run resume run an incomplete unit again, sending only the attempts that errored
+# or never ran and reusing the stored results of the others.
 #
 # With objective retries, one compound unit holds the child attempt results. The run preview
 # counts one unit, not each child or turn. The baseline is off by default. Set

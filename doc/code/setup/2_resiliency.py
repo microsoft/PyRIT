@@ -21,7 +21,9 @@
 #
 # 1. Low-level Retries (e.g. `pyrit_target_retry`). These automatically attempt to retry certain target errors under known conditions. For example, if there is an HTTP `RateLimitError` on an LLM endpoint, the target can use this attribute to automatically make the HTTP request again with an exponential backoff.
 # 2. Mid-level Retries (e.g. `pyrit_json_retry`). These automatically attempt to retry under known conditions. As an example, if a scorer expects an LLM response to have specific JSON, and that JSON is malformed, the scorer can use this attribute to ask the LLM to try scoring again. This does not have an exponential backoff.
-# 3. High-level/Scenario-Level Retries: High-level workflow that retries the entire scenario when anything goes wrong, including unknown exceptions. If you are sending thousands of prompts, this can happen! It has logic to pick up where it left off in the scenario execution.
+# 3. High-level/Scenario-Level Retries: The scenario owns everything else, including unknown exceptions. If you are sending thousands of prompts, this can happen! `max_retries` sets how many unplanned failures a run absorbs; the scenario keeps going while that budget lasts, then retries only the work that didn't finish.
+#
+# Nothing between these levels retries or swallows an unknown exception. Content-filter blocks are the one exception: targets return them as blocked responses.
 #
 # Understanding when and how to use each is key to building robust security testing workflows. It's also important to understand these retries are stacked on top of each other. For example, if a target is unresponsive for five requests (a low level retry), a higher level still counts that as a "success".
 
@@ -101,26 +103,28 @@
 #
 # ### What is Scenario-Level Retry?
 #
-# Scenario-level retry is the **highest-level** retry mechanism in PyRIT. When enabled via the `max_retries` parameter, it allows an entire scenario execution to automatically retry if an exception occurs during the workflow.
+# Scenario-level retry is the **highest-level** retry mechanism in PyRIT. The scenario owns every failure the lower levels don't handle, including unknown exceptions. The `max_retries` parameter is the run's **budget of unplanned failures**: each objective that ends incomplete because of an unexpected exception uses one retry.
 #
 # But also note, if you rerun the same scenario manually, that follows the same logic and is always an option.
 #
 # ### Key Features
 #
-# - **Picks up where it left off**: On retry, the scenario skips already-completed objectives and continues from the point of exception
+# - **Keeps going while the budget lasts**: An incomplete objective doesn't stop the run. The scenario keeps starting atomic attacks, then comes back to the unfinished work.
+# - **Never repeats finished work**: A retry reruns only incomplete objectives and, within a compound attack (one that tries several attacks in turn), only the children that didn't finish.
 # - **Broad exception handling**: Catches any exception during scenario execution (network issues, target failures, scoring errors, etc.)
-# - **Configurable attempts**: Set `max_retries` to control how many additional attempts are allowed
-# - **Progress tracking**: The `number_tries` field in `ScenarioResult` tracks total attempts
+# - **Fails early when the budget runs out**: Once the unplanned failures exceed `max_retries`, no new atomic attack starts and the run fails. Everything already stored stays resumable.
+# - **Progress tracking**: The `number_tries` field in `ScenarioResult` counts the execution passes started for the run, across retries and resumes
 #
 # ### How It Works
 #
 # When you call `scenario.run_async()`, PyRIT:
 #
-# 1. **Initial Attempt**: Executes all atomic attacks in sequence
-# 2. **On Exception**: If an exception occurs, checks if retries remain
-# 3. **Retry with Resume**: On retry, queries memory to identify completed objectives and skips them
-# 4. **Continue from Exception Point**: Executes only the remaining objectives
-# 5. **Repeat**: Continues retrying until success or `max_retries` exhausted
+# 1. **First pass**: Runs the atomic attacks. An objective that raises an unexpected exception ends incomplete and uses one retry; the pass keeps starting the remaining atomic attacks while the budget lasts.
+# 2. **Next pass**: If the pass finished with incomplete objectives, PyRIT queries memory for finished work and runs a new pass with only the incomplete objectives.
+# 3. **Inside a compound attack**: Only the children that didn't finish run again; the stored results of the others are reused.
+# 4. **Repeat or give up**: Passes continue until every objective completes, or until the unplanned failures exceed `max_retries`. Then no new work starts and the run fails.
+#
+# So retries happen at three levels: an atomic attack is never rerun whole, only its incomplete objectives; finished objectives are skipped; and inside an unfinished compound attack, only its unfinished children run. An exception that an atomic attack raises itself also stops the pass and uses one retry, and cancellation stops the run right away.
 #
 # ### Example: Basic Scenario with Retries
 
@@ -164,13 +168,13 @@ print(f"Total results: {len(result.attack_results)}")
 #
 # ### Configuring max_retries
 #
-# The `max_retries` parameter controls how many **additional attempts** are allowed after the initial attempt:
+# The `max_retries` parameter is the number of **unplanned failures** a run absorbs:
 #
-# - `max_retries=0` (default): No retries - fail immediately on first error
-# - `max_retries=1`: 2 total attempts (1 initial + 1 retry)
-# - `max_retries=3`: 4 total attempts (1 initial + 3 retries)
+# - `max_retries=0` (default): No retries - the first incomplete objective stops new work and fails the run
+# - `max_retries=1`: One objective may end incomplete; the scenario finishes its pass and reruns that objective. A second failure stops the run
+# - `max_retries=3`: Up to three failures are retried, whether three different objectives or the same objective failing in three passes
 #
-# **Formula**: `total_attempts = 1 + max_retries`
+# Each retry reruns only unfinished work, so a larger budget costs only the work that actually failed.
 #
 # ### When to Use Scenario-Level Retries
 #
@@ -229,12 +233,12 @@ print(f"Total results: {len(result.attack_results)}")
 # %% [markdown]
 # ### Resume from Partial Completion
 #
-# One of the most powerful features of scenario-level retry is **resumption**. When a scenario raises an exception partway through:
+# One of the most powerful features of scenario-level retry is **resumption**. When objectives end incomplete:
 #
-# 1. **Completed objectives are saved** to memory before the exception
-# 2. **On retry**, PyRIT queries memory to find completed objectives
-# 3. **Skips completed work** and continues from the point of exception
-# 4. **No duplicate execution** of already-successful tests
+# 1. **Finished work is saved** to memory as it completes
+# 2. **On retry or resume**, PyRIT queries memory to find finished objectives and skips them
+# 3. **Within a compound attack**, finished children are reused and only the unfinished ones run
+# 4. **No duplicate execution** of finished work
 #
 # This is particularly valuable for:
 # - Large test suites with hundreds of objectives
@@ -243,11 +247,11 @@ print(f"Total results: {len(result.attack_results)}")
 #
 # #### Example Scenario
 #
-# Imagine a scenario with 100 objectives:
-# - First attempt completes 60 objectives successfully
-# - Objective 61 fails due to network timeout
-# - On retry: PyRIT skips objectives 1-60 and resumes from objective 61
-# - No wasted work - only the remaining 40 objectives are attempted
+# Imagine a scenario with 100 objectives and `max_retries=3`:
+# - The first pass runs all 100 objectives; objective 61 ends incomplete because of a network timeout
+# - The pass keeps going, because one failure fits the budget
+# - The next pass reruns only objective 61
+# - No wasted work - the other 99 objectives are never attempted again
 
 # %% [markdown]
 # ## Understanding the Retry Hierarchy
@@ -260,7 +264,7 @@ print(f"Total results: {len(result.attack_results)}")
 # ┌─────────────────────────────────────────────────────────────┐
 # │ Scenario-Level Retry (max_retries)                          │
 # │ • Handles ANY exception in the entire workflow              │
-# │ • Resumes from point of exception                           │
+# │ • Reruns only unfinished work                               │
 # │ • Configurable per scenario                                 │
 # │                                                             │
 # │  ┌───────────────────────────────────────────────────────┐  │
@@ -290,8 +294,10 @@ print(f"Total results: {len(result.attack_results)}")
 # 1. **Target retry** handles transient API failures with exponential backoff
 # 2. **JSON retry** wraps target calls and retries immediately if JSON is malformed (which then uses target retry for the actual call)
 # 3. If retries exhaust their attempts, the exception bubbles up
-# 4. **Scenario retry** catches it and retries the entire workflow
+# 4. **Scenario retry** catches it, counts the objective as incomplete, and later reruns only the unfinished work
 # 5. On scenario retry, target/JSON retries get a fresh set of attempts
+#
+# An error is unfinished work, not a result: it is recorded and linked, but never reported as a failure or counted toward an outcome. A compound attack may move on to its next planned child after one raises; that is progress, not a retry. If its policy is still unmet, the objective is incomplete and the scenario comes back to it.
 
 # %% [markdown]
 # ## Best Practices
@@ -310,7 +316,7 @@ print(f"Total results: {len(result.attack_results)}")
 # # Production: resilient execution
 # prod_scenario = RedTeamAgent(
 #     objective_target=target,
-#     max_retries=3,  # Automatic retry after transient exceptions
+#     max_retries=3,  # Absorb up to three unplanned failures
 # )
 # ```
 #
@@ -336,5 +342,5 @@ print(f"Total results: {len(result.attack_results)}")
 # logging.basicConfig(level=logging.INFO)
 #
 # # Look for patterns like:
-# # ERROR - Scenario 'Test' failed on attempt 1 ... Retrying... (2 retries remaining)
+# # ERROR - Scenario 'Test' failed on attempt 1 ... Retrying unfinished work... (2 retries remaining)
 # ```
