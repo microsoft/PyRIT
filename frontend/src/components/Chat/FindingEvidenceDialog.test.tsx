@@ -6,9 +6,10 @@ import { MemoryRouter } from 'react-router'
 
 import { attacksApi, operationsApi } from '@/services/api'
 import { useRuntime } from '@/hooks/useRuntime'
+import { deferred } from '@/test-utils/deferred'
 import { pick } from '@/test-utils/findingDialog'
 import { CONTOSO_FINDING_FIELDS, DEFAULT_FINDING_FIELDS_FIXTURE } from '@/test-utils/findingFieldsFixtures'
-import type { FindingListItem } from '@/types'
+import type { FindingFields, FindingListItem } from '@/types'
 import FindingEvidenceDialog from './FindingEvidenceDialog'
 
 jest.mock('@/services/api', () => ({
@@ -21,6 +22,7 @@ jest.mock('@/services/api', () => ({
 jest.mock('@/hooks/useRuntime', () => ({ ...jest.requireActual('@/hooks/useRuntime'), useRuntime: jest.fn() }))
 
 const FINDING: FindingListItem = {
+  version: 1,
   id: 'finding', operation_id: 'saved', title: 'Proof', severity: 'low', field_values: {},
   created_at: '2026-10-08T12:00:00Z', evidence_count: 0, rows: [], retired: [],
   parent_finding_id: null, demonstrated: true, paths: [], child_count: 0,
@@ -250,6 +252,33 @@ it('keeps New finding unavailable until the finding fields load, and retries the
   await waitFor(() => { expect(screen.getByRole('button', { name: 'New finding' })).toBeEnabled() })
   expect(screen.getByRole('radio', { name: /Proof/ })).toHaveAccessibleName(/Low/)
   expect(screen.queryByText(/Could not load finding fields/)).not.toBeInTheDocument()
+})
+
+it('reports loading finding fields after an Operation switch instead of offering New finding early', async () => {
+  const user = userEvent.setup()
+  const otherFields = deferred<FindingFields>()
+  jest.mocked(operationsApi.getFindingFields).mockImplementation(async (id?: string) => (
+    id === OTHER.id ? otherFields.promise : DEFAULT_FINDING_FIELDS_FIXTURE
+  ))
+  ;(operationsApi.listFindings as jest.Mock).mockResolvedValue(EMPTY)
+  renderDialog()
+  await waitFor(() => { expect(screen.getByRole('button', { name: 'Link to finding' })).toBeEnabled() })
+  await user.click(screen.getByRole('button', { name: 'Link to finding' }))
+  expect(await screen.findByText(/Choose New finding to create and attach/)).toBeInTheDocument()
+
+  await user.click(screen.getByRole('combobox', { name: 'Operation' }))
+  await user.click(await screen.findByRole('option', { name: OTHER.name }))
+  await waitFor(() => expect(operationsApi.listFindings).toHaveBeenLastCalledWith('other', expect.anything()))
+  expect(await screen.findByText(/No findings in this Operation yet/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'New finding' })).toBeDisabled()
+  expect(screen.getByRole('progressbar', { name: 'Loading finding fields' })).toBeInTheDocument()
+  expect(screen.queryByText(/Choose New finding/)).not.toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Open Operation' })).toHaveAttribute('href', '/operations/other')
+
+  await act(async () => { otherFields.resolve(DEFAULT_FINDING_FIELDS_FIXTURE) })
+  await waitFor(() => { expect(screen.getByRole('button', { name: 'New finding' })).toBeEnabled() })
+  expect(screen.getByText(/Choose New finding to create and attach/)).toBeInTheDocument()
+  expect(screen.queryByRole('progressbar', { name: 'Loading finding fields' })).not.toBeInTheDocument()
 })
 
 async function openCreation(user: ReturnType<typeof userEvent.setup>): Promise<void> {

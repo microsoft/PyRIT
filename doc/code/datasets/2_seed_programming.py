@@ -57,7 +57,7 @@ from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 
 await initialize_pyrit_async(memory_db_type=IN_MEMORY)  # type: ignore
 
-image_path = pathlib.Path(".") / ".." / ".." / ".." / "assets" / "pyrit_architecture.png"
+image_path = pathlib.Path(".") / ".." / ".." / "assets" / "pyrit_architecture.png"
 
 # A SeedGroup is a collection of Seeds that are grouped together as part of a conversation
 # In this case, it is a multi-turn multi-modal multi-part conversation
@@ -161,7 +161,7 @@ print(system_prompt.value)
 #
 # This example demonstrates how to define seed groups containing multiple modalities (text, audio, images, video) in YAML format.
 #
-# <br> <center> <img src="../../../assets/seed_prompt.png" alt="seed_prompt.png" height="600" /> </center> </br>
+# <br> <center> <img src="../../assets/seed_prompt.png" alt="seed_prompt.png" height="600" /> </center> </br>
 #
 # #### Key Concepts for YAML Seed Definitions
 #
