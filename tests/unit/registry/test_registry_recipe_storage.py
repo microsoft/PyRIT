@@ -417,6 +417,7 @@ class TestRegistryRecipeStorageWrites:
 
         assert "owner" not in json.loads((tmp_path / "targets" / "contoso_gpt4o.json").read_text())
 
+    @pytest.mark.parametrize("replace", [False, True])
     @pytest.mark.parametrize(
         ("kind", "recipe"),
         [
@@ -424,13 +425,17 @@ class TestRegistryRecipeStorageWrites:
             (RegistryRecipeKind.TECHNIQUES, TechniqueRecipe.model_validate({"type": "RedTeamingAttack"})),
         ],
     )
-    def test_labels_a_new_recipe_with_the_format_version_this_pyrit_writes(
-        self, tmp_path: Path, kind: RegistryRecipeKind, recipe: ComponentRecipe | TechniqueRecipe
+    def test_labels_a_new_or_changed_recipe_with_the_format_version_this_pyrit_writes(
+        self, tmp_path: Path, kind: RegistryRecipeKind, recipe: ComponentRecipe | TechniqueRecipe, replace: bool
     ) -> None:
         storage = RegistryRecipeStorage(kind=kind, source=str(tmp_path))
+        version = storage.create_recipe(name="contoso", recipe=recipe) if replace else None
 
         with patch("pyrit.registry.registry_recipe_storage.RECIPE_SCHEMA_VERSION", 2):
-            storage.create_recipe(name="contoso", recipe=recipe)
+            if version is None:
+                storage.create_recipe(name="contoso", recipe=recipe)
+            else:
+                storage.replace_recipe(name="contoso", recipe=recipe, expected_version=version)
 
         assert json.loads((tmp_path / kind.value / "contoso.json").read_text())["schema_version"] == 2
         assert recipe.schema_version == 1

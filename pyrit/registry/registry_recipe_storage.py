@@ -222,12 +222,12 @@ class RegistryRecipeStorage(FileDocumentStorage):
         Raises:
             DocumentConflictError: If the stored recipe is gone or isn't ``expected_version``.
             ValueError: If the name isn't a legal registry name.
-            TimeoutError: If a local write could not acquire the document lock.
-            OSError: If the local folder can't be written.
-            AzureError: If the Blob container can't be written.
+            DocumentStorageUnavailableError: If the folder or container can't be written, or a local write
+                could not acquire the document lock.
         """
-        content = recipe.model_dump_json(indent=2, exclude_none=True).encode("utf-8")
-        return self._save_document_conditional(name=name, content=content, expected_version=expected_version)
+        return self._save_document_conditional(
+            name=name, content=self._serialize(recipe), expected_version=expected_version
+        )
 
     def read_recipe(self, name: str) -> StoredRecipe | RestoreFailure | None:
         """
