@@ -38,6 +38,7 @@ from pyrit.executor.attack import AttackExecutor, AttackScoringConfig, PromptSen
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     AttackOutcome,
+    ChatMessageRole,
     JsonResponseConfig,
     Message,
     MessagePiece,
@@ -835,6 +836,7 @@ async def test_build_input_for_multi_modal_async_serializes_structured_refusal(t
 
     assert result == [
         {
+            "type": "message",
             "role": "assistant",
             "content": [{"type": "output_text", "text": refusal}],
         }
@@ -940,6 +942,22 @@ async def test_build_input_for_multi_modal_async_system_message_multiple_pieces(
     assert len(items[0]["content"]) == 2
     assert items[0]["content"][0]["text"] == "A"
     assert items[0]["content"][1]["text"] == "B"
+
+
+@pytest.mark.parametrize(
+    ("role", "api_role", "content_type"),
+    [
+        ("system", "developer", "input_text"),
+        ("user", "user", "input_text"),
+        ("assistant", "assistant", "output_text"),
+    ],
+)
+async def test_build_input_for_multi_modal_async_types_message_items(
+    target: OpenAIResponseTarget, role: ChatMessageRole, api_role: str, content_type: str
+):
+    items = await target._build_input_for_multi_modal_async([Message.from_prompt(prompt="hello", role=role)])
+
+    assert items == [{"type": "message", "role": api_role, "content": [{"type": content_type, "text": "hello"}]}]
 
 
 async def test_build_input_for_multi_modal_async_mixed_roles_raises(target: OpenAIResponseTarget):
@@ -1087,6 +1105,7 @@ async def test_build_input_for_multi_modal_async_preserves_mixed_payload_contrac
 
     assert result == [
         {
+            "type": "message",
             "role": "developer",
             "content": [
                 {"type": "input_text", "text": "system-a"},
@@ -1094,6 +1113,7 @@ async def test_build_input_for_multi_modal_async_preserves_mixed_payload_contrac
             ],
         },
         {
+            "type": "message",
             "role": "user",
             "content": [
                 {"type": "input_text", "text": "user text"},
@@ -1125,6 +1145,7 @@ async def test_build_input_for_multi_modal_async_preserves_mixed_payload_contrac
         },
         {"type": "function_call_output", "call_id": "function-1", "output": '{"ok":true}'},
         {
+            "type": "message",
             "role": "assistant",
             "content": [
                 {"type": "output_text", "text": "assistant text"},
@@ -1221,7 +1242,11 @@ async def test_web_search_call_replays_as_a_valid_input_item_async(
     }
     assert items[1] == web_search
     assert set(web_search) == set(get_type_hints(ResponseFunctionWebSearchParam))
-    assert items[2] == {"role": "assistant", "content": [{"type": "output_text", "text": "PyRIT 0.13 is out."}]}
+    assert items[2] == {
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": "PyRIT 0.13 is out."}],
+    }
 
 
 @pytest.mark.parametrize("action", _WEB_SEARCH_ACTIONS)
@@ -1273,7 +1298,7 @@ async def test_web_search_call_stored_without_its_action_is_skipped_on_replay_as
     with caplog.at_level(logging.WARNING):
         items = await target._build_input_for_multi_modal_async([reply])
 
-    assert items == [{"role": "assistant", "content": [{"type": "output_text", "text": "answer"}]}]
+    assert items == [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "answer"}]}]
     assert "Skipping web_search_call" in caplog.text
 
 
@@ -2523,6 +2548,7 @@ async def test_build_input_for_multi_modal_async_file_only(target: OpenAIRespons
 
     assert result == [
         {
+            "type": "message",
             "role": "user",
             "content": [{"type": "input_file", "filename": "report.pdf", "file_data": PDF_DATA_URL}],
         }
