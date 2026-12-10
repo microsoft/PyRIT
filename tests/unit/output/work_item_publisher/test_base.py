@@ -491,7 +491,13 @@ async def test_publish_creates_parents_first_and_nests_children_under_their_new_
         ("Child B", WorkItemPublishCreateError("No answer.", outcome_unknown=True), 1, ("No answer.", True), False),
         ("Child B", WorkItemPublishDeadlineError("Too late."), 1, None, True),
         ("Root A", WorkItemPublishDeadlineError("Too late."), 0, None, True),
-        ("Child B", RuntimeError("Bug."), 1, (WorkItemPublisher.UNEXPECTED_FAILURE, True), False),
+        (
+            "Child B",
+            RuntimeError("Bug."),
+            1,
+            (WorkItemPublisher.UNEXPECTED_FAILURE.format(error_type="RuntimeError"), True),
+            False,
+        ),
     ],
     ids=[
         "complete",
@@ -576,7 +582,7 @@ async def test_publish_reports_an_invalid_create_result_as_possibly_created(
     assert [item.title for item in result.created] == ["Root A"]
     assert result.failure is not None
     assert (result.failure.title, result.failure.outcome_unknown) == ("Child B", True)
-    assert result.failure.message == WorkItemPublisher.UNEXPECTED_FAILURE
+    assert result.failure.message == WorkItemPublisher.UNEXPECTED_FAILURE.format(error_type="TypeError")
     assert [item.title for item in result.not_attempted] == ["Root C", "Root D"]
     assert _outcome_ids(result) == PLAN_ORDER
     [summary] = [line for line in _summaries(caplog) if " to destination " in line]
@@ -591,6 +597,20 @@ async def test_publish_logs_an_unexpected_create_error_with_its_traceback(caplog
 
     assert result.failure is not None and result.failure.outcome_unknown
     assert any(record.exc_info and record.exc_info[1] is not None for record in caplog.records)
+
+
+@pytest.mark.parametrize("error", [TimeoutError("Read timed out at secret.example.com"), ValueError("Bad JSON")])
+async def test_an_unexpected_create_error_names_its_type_but_not_its_text(error: Exception) -> None:
+    publisher = _FakePublisher(outcomes={"Root A": error})
+
+    result = await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345")
+
+    assert result.failure is not None
+    assert result.failure.message == (
+        f"An unexpected error ({type(error).__name__}) stopped the run while creating this item. It might exist "
+        "anyway; check the destination before publishing it again."
+    )
+    assert str(error) not in result.failure.message
 
 
 async def test_publish_logs_an_in_flight_item_as_unknown_when_cancelled_then_propagates(

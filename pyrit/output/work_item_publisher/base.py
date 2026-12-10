@@ -79,9 +79,15 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
     follow-up, will let a later run nest it under the item an earlier run created.
     """
     UNEXPECTED_FAILURE: str = (
-        "An unexpected error stopped the run while creating this item. It might exist anyway; check the destination "
-        "before publishing it again."
+        "An unexpected error ({error_type}) stopped the run while creating this item. It might exist anyway; check the "
+        "destination before publishing it again."
     )
+    """
+    The failure message for an error that ``_create_item_async`` doesn't classify.
+
+    ``{error_type}`` is the exception's type name, such as ``TimeoutError``, so an operator can tell a timeout from a
+    bug without the server log. The exception's text is never included, because it may hold the service's message.
+    """
 
     def __init__(self, *, field_map: WorkItemFieldMap) -> None:
         """
@@ -425,9 +431,10 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         except WorkItemPublishCreateError as exc:
             run.fail(item=item, message=str(exc), outcome_unknown=exc.outcome_unknown, diagnostics=exc.diagnostics)
             return False
-        except Exception:
+        except Exception as exc:
             logger.warning("Finding publish run %s stopped on an unexpected error.", run.run_id, exc_info=True)
-            run.fail(item=item, message=self.UNEXPECTED_FAILURE, outcome_unknown=True)
+            message = self.UNEXPECTED_FAILURE.format(error_type=type(exc).__name__)
+            run.fail(item=item, message=message, outcome_unknown=True)
             return False
         return True
 
