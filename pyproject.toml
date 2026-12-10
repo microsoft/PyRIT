@@ -13,8 +13,9 @@ license-files = [
     "LICENSES/ComicJailbreak-MIT.txt",
     "LICENSES/PromptInject-MIT.txt",
     "THIRD_PARTY_NOTICES.txt",
-    "third_party/garak-provenance.json",
-    "third_party/promptinject-provenance.json",
+    "LICENSES/third_party/assert-provenance.json",
+    "LICENSES/third_party/garak-provenance.json",
+    "LICENSES/third_party/promptinject-provenance.json",
 ]
 keywords = [
     "llm",
@@ -491,7 +492,7 @@ extend-select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["pyrit"]
+known-first-party = ["pyrit", "test_support"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"

@@ -5,8 +5,11 @@
 
 import asyncio
 import hashlib
+import os
+import signal
 import sys
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -20,7 +23,7 @@ from sqlalchemy.orm import Session
 from pyrit.backend.models.datasets import DatasetUploadManifest
 from pyrit.backend.services.dataset_upload_service import _validated_seeds
 from pyrit.common import Singleton
-from pyrit.memory import CentralMemory, PromptMemoryEntry, SeedEntry, SQLiteMemory
+from pyrit.memory import AzureBlobStorageIO, CentralMemory, PromptMemoryEntry, SeedEntry, SQLiteMemory
 from pyrit.memory.dataset_lifecycle import (
     DatasetCleanupResult,
     DatasetNameConflictError,
@@ -35,6 +38,7 @@ from pyrit.memory.dataset_mutation import (
     dataset_version,
     editable_seed,
 )
+from pyrit.memory.dataset_upload_lease import _try_file_lease
 from pyrit.memory.memory_models import DatasetLifecycleEntry, ScenarioPlanSeedGroupEntry
 from pyrit.models import (
     AttackSeedGroup,
@@ -60,6 +64,25 @@ def test_media_keys_deduplicates_path_aliases(tmp_path: Path) -> None:
     with Session(bind=create_engine("sqlite://")) as session:
         assert _media_keys(session, values=[asset, alias]) == {media_key(asset)}
         assert _media_keys(session, values=[]) == set()
+
+
+@pytest.mark.parametrize(
+    ("url", "name"),
+    [
+        (
+            "https://account.blob.core.windows.net/container/figures/r%C3%A9sum%C3%A9%201%23.png?sv=signed",
+            "figures/résumé 1#.png",
+        ),
+        (
+            "https://account.blob.core.windows.net/container/figures/literal%2520plus%2B.png",
+            "figures/literal%20plus+.png",
+        ),
+        ("https://account.blob.core.windows.net/container/figures\\image.png", "figures/image.png"),
+    ],
+)
+def test_media_key_without_storage_matches_blob_storage_identity(url: str, name: str) -> None:
+    storage = AzureBlobStorageIO(container_url="https://account.blob.core.windows.net/container")
+    assert media_key(url) == media_key(name, storage=storage)
 
 
 async def _open_memory_async(path: Path) -> SQLiteMemory:
@@ -649,20 +672,46 @@ async def test_recovery_does_not_consume_another_runtime_live_reservation(
         assert (await session.scalars(select(SeedEntry.dataset_name))).all() == ["live"]
 
 
+async def _wait_for_abandoned_lease_async(*, database: Path, upload_id: UUID) -> None:
+    """Wait until a dead holder's native lease is released; Windows may unlock it after the process exits."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + TEST_WATCHDOG_SECONDS
+    while (
+        lease := await asyncio.to_thread(_try_file_lease, database=str(database), upload_id=upload_id, loop=loop)
+    ) is None:
+        if loop.time() >= deadline:
+            pytest.fail("The dead reservation holder's native lease was never released.")
+        await asyncio.sleep(0.01)
+
+    def _release_probe() -> None:
+        assert lease.file is not None
+        try:
+            # Unlock explicitly: closing an outstanding lock may release it asynchronously.
+            if os.name == "nt":
+                import msvcrt
+
+                lease.file.seek(0)
+                msvcrt.locking(lease.file.fileno(), msvcrt.LK_UNLCK, 1)
+        finally:
+            lease.file.close()
+
+    await asyncio.to_thread(_release_probe)
+
+
 async def test_recovery_proves_process_abandonment_before_reclaiming(
     memories: tuple[SQLiteMemory, SQLiteMemory], tmp_path: Path
 ) -> None:
     first, second = memories
     path = tmp_path / "process-partial.bin"
     script = """
-import asyncio, sys
+import asyncio, os, sys
 from pathlib import Path
 from pyrit.memory import SQLiteMemory
 async def main_async():
     memory = SQLiteMemory(db_path=sys.argv[1], silent=True)
     operation = await memory.reserve_dataset_upload_async(dataset_name="process-owned", paths=[sys.argv[2]])
     await asyncio.to_thread(Path(sys.argv[2]).write_bytes, b"partial")
-    print("LEASE:" + str(operation), flush=True)
+    print(f"LEASE:{operation}:{os.getpid()}", flush=True)
     await asyncio.Event().wait()
 asyncio.run(main_async())
 """
@@ -675,13 +724,15 @@ asyncio.run(main_async())
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
+    holder_pid: int | None = None
     try:
         assert process.stdout is not None
         while True:
             line = await asyncio.wait_for(process.stdout.readline(), TEST_WATCHDOG_SECONDS)
             assert line, "Reservation process exited before announcing its lease."
             if line.startswith(b"LEASE:"):
-                operation_id = UUID(line.decode().strip().removeprefix("LEASE:"))
+                operation, pid = line.decode().strip().removeprefix("LEASE:").rsplit(":", 1)
+                operation_id, holder_pid = UUID(operation), int(pid)
                 break
         await second.recover_dataset_cleanup_async()
         async with await second.get_session_async() as session:
@@ -689,8 +740,14 @@ asyncio.run(main_async())
         assert path.read_bytes() == b"partial"
     finally:
         if process.returncode is None:
-            process.terminate()
+            if holder_pid is None:
+                process.terminate()
+            else:
+                # A Windows venv python.exe is a launcher that exits only after the lock holder it waits on.
+                with suppress(ProcessLookupError, PermissionError):
+                    os.kill(holder_pid, signal.SIGTERM)
         await asyncio.wait_for(process.communicate(), TEST_WATCHDOG_SECONDS)
+    await _wait_for_abandoned_lease_async(database=first.db_path, upload_id=operation_id)
     await second.recover_dataset_cleanup_async()
     assert not path.exists()
     async with await second.get_session_async() as session:
