@@ -1,4 +1,4 @@
-import { type SubmitEvent, useEffect, useState } from 'react'
+import { type SubmitEvent, useEffect, useEffectEvent, useMemo, useState } from 'react'
 
 import {
   Badge,
@@ -10,16 +10,20 @@ import {
   DialogSurface,
   DialogTitle,
   MessageBar,
+  MessageBarActions,
   MessageBarBody,
   Text,
+  mergeClasses,
 } from '@fluentui/react-components'
 import { useNavigate } from 'react-router'
 
+import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import TargetSelect from '@/components/Config/TargetSelect'
 import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useRuntime } from '@/hooks/useRuntime'
+import { type SuiteReadiness, useSuiteReadiness } from '@/hooks/useSuiteReadiness'
 import SingleStepSpinButton from '@/components/Parameters/SingleStepSpinButton'
 import {
   DEFAULT_MAX_CONCURRENCY,
@@ -34,7 +38,12 @@ import { scenarioSuitesApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type {
   LaunchScenarioSuiteRequest,
+  RegisteredComponentReference,
+  ScenarioConfigurationIssue,
+  ScenarioSuiteEntryStatus,
+  ScenarioSuiteReadinessRequest,
   ScenarioSuiteResponse,
+  ScorerInstance,
   TargetInstance,
 } from '@/types'
 
@@ -54,8 +63,79 @@ interface LaunchSuiteDialogProps {
   operationId: string | null
   /** False while server defaults or the global Operation selection are unresolved. */
   defaultsReady: boolean
+  scorers?: ScorerInstance[] | undefined
+  scorersLoading?: boolean | undefined
+  scorersError?: string | null | undefined
   onDismiss: () => void
   onSuiteChanged: () => void
+}
+
+/**
+ * Present the library's resolution of one entry's objective scorer as name, source and status. The
+ * server owns precedence and binding; reasons and remediation appear once, in the issue bar.
+ */
+function entryScorerLabel(
+  entry: ScenarioSuiteEntryStatus,
+  readiness: SuiteReadiness,
+  override: RegisteredComponentReference | null,
+): string {
+  if (readiness.state === 'loading') return 'Resolving...'
+  if (readiness.state === 'error') return 'Could not resolve'
+  const forEntry = (item: { entry_id?: string | null }) => item.entry_id === entry.entry_id
+  const matches = (item: { entry_id?: string | null; role: string }) =>
+    forEntry(item) && item.role === 'objective_scorer'
+  const binding = readiness.readiness.bindings.find(matches)
+  const issue = readiness.readiness.issues.find(matches)
+  if (!binding && !issue) {
+    // A scenario that picks from compatible scorers reports candidates instead of one scorer.
+    if (readiness.readiness.bindings.some(
+      (item) => forEntry(item) && item.role.startsWith('objective_scorer_candidate:'),
+    )) {
+      return 'Scenario default scorer'
+    }
+    // Readiness could not configure the entry far enough to resolve a scorer.
+    return 'Unresolved'
+  }
+  const source = binding?.source ?? issue?.source
+  if (source === 'unsupported') return 'Scenario default scorer (selected scorer not applicable)'
+  const configured = source === 'launch'
+    ? { name: override?.registry_name, origin: 'launch override' }
+    : source === 'preset'
+      ? { name: entry.launch_defaults?.objective_scorer, origin: 'from scenario' }
+      : null
+  const name = configured?.name ?? 'Scenario default scorer'
+  const details = [configured?.origin, issue ? 'unavailable' : undefined].filter(Boolean)
+  return details.length > 0 ? `${name} (${details.join('; ')})` : name
+}
+
+// Scorer and configuration issues belong to their entry's preset, so they keep its attribution.
+const ENTRY_OWNED_ROLES = new Set(['objective_scorer', 'configuration'])
+
+/**
+ * List the library's readiness issues for display. The suite service prefixes each issue with
+ * "Entry N (preset): "; a launch-level issue (e.g. a missing target) that several entries report with
+ * the same role, reason and remediation is listed once without that prefix.
+ */
+function suiteIssueMessages(
+  issues: ScenarioConfigurationIssue[],
+  entries: ScenarioSuiteEntryStatus[],
+): string[] {
+  const prefixes = new Map(entries.map((entry, index) => [entry.entry_id, `Entry ${index + 1} (${entry.preset_name}): `]))
+  const sharedKey = (issue: ScenarioConfigurationIssue) => JSON.stringify([issue.role, issue.reason, issue.remediation])
+  const reporters = new Map<string, Set<string>>()
+  for (const issue of issues) {
+    if (!issue.entry_id || ENTRY_OWNED_ROLES.has(issue.role)) continue
+    const key = sharedKey(issue)
+    reporters.set(key, (reporters.get(key) ?? new Set()).add(issue.entry_id))
+  }
+  return [...new Set(issues.map((issue) => {
+    const prefix = issue.entry_id ? prefixes.get(issue.entry_id) : undefined
+    const shared = !ENTRY_OWNED_ROLES.has(issue.role) && (reporters.get(sharedKey(issue))?.size ?? 0) > 1
+    const component = shared && prefix && issue.component.startsWith(prefix)
+      ? issue.component.slice(prefix.length)
+      : issue.component
+    return `${component}: ${issue.reason} ${issue.remediation}`
+  }))]
 }
 
 function initialTargetName(
@@ -80,6 +160,9 @@ export default function LaunchSuiteDialog({
   labels,
   operationId,
   defaultsReady,
+  scorers,
+  scorersLoading,
+  scorersError,
   onDismiss,
   onSuiteChanged,
 }: LaunchSuiteDialogProps) {
@@ -106,24 +189,51 @@ export default function LaunchSuiteDialog({
   )
   const [maxConcurrency, setMaxConcurrency] = useState(DEFAULT_MAX_CONCURRENCY)
   const [maxRetries, setMaxRetries] = useState(DEFAULT_MAX_RETRIES)
+  const [scorerOverride, setScorerOverride] = useState<RegisteredComponentReference | null>(null)
+  // Readiness checks the scenario versions the card showed, which are also what the launch runs.
+  const readinessRequest = useMemo<ScenarioSuiteReadinessRequest>(() => ({
+    expected_version: suite.version,
+    entries: members.map(memberLaunchEntry),
+    ...(targetName === '' ? {} : { target_name: targetName }),
+    ...(adversarialTargetName === '' ? {} : { adversarial_target_name: adversarialTargetName }),
+    ...(scorerOverride ? { objective_scorer: scorerOverride } : {}),
+  }), [suite.version, members, targetName, adversarialTargetName, scorerOverride])
+  const { readiness, retry: retryReadiness } = useSuiteReadiness(
+    suite.suite.name, readinessRequest, !staleSelection && runtime.ready,
+  )
+  // A 409 means the reviewed suite or a preset changed; the catalog refreshes instead of reporting an error.
+  const suiteChanged = readiness.state === 'error' && readiness.status === 409
+  // A server or network failure may pass on another try; a rejected request (4xx) would fail the same way.
+  const readinessRetryable = readiness.state === 'error' && (readiness.status === null || readiness.status >= 500)
+  // The library reports these for the current selection; launching would refuse them.
+  const blockingIssues = readiness.state === 'ready' ? readiness.readiness.issues : []
+  // The empty Target field already asks for a target; the library's hint stays only when none exists to select.
+  const shownIssues = targetName === '' && targets.length > 0
+    ? blockingIssues.filter((issue) => issue.role !== 'objective_target')
+    : blockingIssues
+  const issueMessages = suiteIssueMessages(shownIssues, suite.entry_statuses)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Launching requires a successful, issue-free readiness check for the current selection.
+  const canLaunch = !staleSelection && runtime.ready && defaultsReady && targetName !== '' && !submitting
+    && readiness.state === 'ready' && blockingIssues.length === 0
 
   useEffect(() => {
     if (staleSelection) onDismiss()
   }, [staleSelection, onDismiss])
 
+  const reportSuiteChanged = useEffectEvent(onSuiteChanged)
+  useEffect(() => {
+    if (suiteChanged) reportSuiteChanged()
+  }, [suiteChanged])
+
   const handleSubmit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
-    if (staleSelection || !runtime.ready || targetName === '' || submitting || !defaultsReady) {
-      return
-    }
+    if (!canLaunch) return
 
     const request: LaunchScenarioSuiteRequest = {
-      expected_version: suite.version,
-      entries: members.map(memberLaunchEntry),
+      ...readinessRequest,
       target_name: targetName,
-      ...(adversarialTargetName === '' ? {} : { adversarial_target_name: adversarialTargetName }),
       max_concurrency: maxConcurrency,
       max_retries: maxRetries,
       ...(operationId ? { operation_id: operationId } : {}),
@@ -172,10 +282,43 @@ export default function LaunchSuiteDialog({
                           </Badge>
                         )}
                       </span>
+                      <Text
+                        as="p"
+                        size={200}
+                        className={mergeClasses(
+                          styles.entryScorer,
+                          blockingIssues.some((issue) => issue.entry_id === entry.entry_id && issue.role === 'objective_scorer')
+                            ? styles.entryIssue : styles.summaryText,
+                        )}
+                        data-testid={`launch-suite-entry-scorer-${entry.entry_id}`}
+                      >
+                        Scorer: {entryScorerLabel(entry, readiness, scorerOverride)}
+                      </Text>
                     </li>
                   ))}
                 </ol>
               </div>
+              {shownIssues.length > 0 && (
+                <MessageBar intent="warning" aria-label="Preset configuration issues" className={styles.issueBar}>
+                  <MessageBarBody>
+                    <ul className={styles.issueList}>
+                      {issueMessages.map((message) => (
+                        <li key={message}>{message}</li>
+                      ))}
+                    </ul>
+                  </MessageBarBody>
+                </MessageBar>
+              )}
+              {readiness.state === 'error' && !suiteChanged && (
+                <MessageBar intent="error" aria-label="Preset readiness error" className={styles.issueBar}>
+                  <MessageBarBody>Could not check whether this preset can launch: {readiness.detail}</MessageBarBody>
+                  {readinessRetryable && (
+                    <MessageBarActions>
+                      <Button className={styles.touchTarget} onClick={retryReadiness}>Retry</Button>
+                    </MessageBarActions>
+                  )}
+                </MessageBar>
+              )}
               {error && (
                 <MessageBar intent="error">
                   <MessageBarBody>{error}</MessageBarBody>
@@ -200,6 +343,18 @@ export default function LaunchSuiteDialog({
                 hint="Only used by scenarios that require a second target."
                 placeholder="Use server default"
                 disabled={submitting}
+              />
+              <ChatScorerPicker
+                label="Objective scorer override"
+                usage="scenario"
+                emptyOptionLabel="Use each scenario's scorer"
+                help="Replaces the objective scorer of every scenario that accepts one, for this launch only. Other scenarios use their default scorer."
+                value={scorerOverride}
+                scorers={scorers ?? []}
+                loading={scorersLoading}
+                error={scorersError}
+                disabled={submitting}
+                onChange={setScorerOverride}
               />
               <HelpField label="Max concurrency per run" help={HELP_DEFINITIONS.maxConcurrency}>
                 <SingleStepSpinButton
@@ -231,7 +386,7 @@ export default function LaunchSuiteDialog({
               <Button
                 appearance="primary"
                 type="submit"
-                disabled={!runtime.ready || targetName === '' || submitting || !defaultsReady}
+                disabled={!canLaunch}
                 data-testid="confirm-launch-suite"
               >
                 {submitting ? 'Launching...' : 'Launch'}

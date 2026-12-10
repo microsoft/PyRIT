@@ -3,9 +3,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, FiniteFloat
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+from typing_extensions import TypeVar
 
 from pyrit.models.target.target_capabilities import CapabilityName
 
@@ -37,8 +38,29 @@ class RequestGenerationConfig(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid", allow_inf_nan=False)
 
     METADATA_KEY: ClassVar[str] = "request_generation_config"
-    FIELD_CAPABILITIES: ClassVar[dict[str, CapabilityName]] = {"temperature": CapabilityName.TEMPERATURE}
+    FIELD_CAPABILITIES: ClassVar[dict[str, CapabilityName]] = {
+        "temperature": CapabilityName.TEMPERATURE,
+        "logprobs": CapabilityName.LOGPROBS,
+        "top_logprobs": CapabilityName.LOGPROBS,
+    }
     temperature: float | None = None
+    logprobs: bool | None = None
+    top_logprobs: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_logprobs(self) -> RequestGenerationConfig:
+        """
+        Require log probabilities when requesting alternatives.
+
+        Returns:
+            RequestGenerationConfig: The validated configuration.
+
+        Raises:
+            ValueError: Alternatives were requested without enabling log probabilities.
+        """
+        if self.top_logprobs is not None and self.logprobs is not True:
+            raise ValueError("top_logprobs requires logprobs=True.")
+        return self
 
     @property
     def required_capabilities(self) -> frozenset[CapabilityName]:
@@ -96,13 +118,20 @@ class RequestGenerationConfig(BaseModel):
         metadata.pop(cls.METADATA_KEY, None)
 
 
-class ParameterResolution(BaseModel):
-    """The requested numeric value, submitted parameter, and origin of that parameter."""
+_ResolvedValueT = TypeVar("_ResolvedValueT", default=float)
+
+
+class ParameterResolution(BaseModel, Generic[_ResolvedValueT]):
+    """
+    The requested value, submitted parameter, and origin of that parameter.
+
+    The value type defaults to ``float``; ``RequestGenerationInfo`` declares the type of each option.
+    """
 
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid", allow_inf_nan=False)
 
-    requested: float | None
-    resolved: float | None
+    requested: _ResolvedValueT | None
+    resolved: _ResolvedValueT | None
     source: Literal["request", "target_default", "provider_default"]
 
 
@@ -112,7 +141,9 @@ class RequestGenerationInfo(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid", allow_inf_nan=False)
 
     METADATA_KEY: ClassVar[str] = "_pyrit_generation"
-    temperature: ParameterResolution
+    temperature: ParameterResolution[float]
+    logprobs: ParameterResolution[bool] | None = None
+    top_logprobs: ParameterResolution[int] | None = None
     request_piece_ids: tuple[str, ...] = ()
 
     def to_metadata(self) -> dict[str, Any]:
@@ -122,7 +153,8 @@ class RequestGenerationInfo(BaseModel):
         Returns:
             dict[str, Any]: JSON-compatible evidence metadata.
         """
-        return {self.METADATA_KEY: self.model_dump(mode="json")}
+        excluded = {name for name in ("logprobs", "top_logprobs") if getattr(self, name) is None}
+        return {self.METADATA_KEY: self.model_dump(mode="json", exclude=excluded)}
 
     @classmethod
     def from_metadata(cls, *, metadata: dict[str, Any] | None) -> RequestGenerationInfo | None:

@@ -276,7 +276,7 @@ export const useScenarioRunPageStyles = makeStyles({
   },
   displayGroupSummary: {
     display: 'grid',
-    gridTemplateColumns: `${MINIMUM_TOUCH_TARGET_SIZE} minmax(18rem, 1fr) minmax(30rem, 1.4fr)`,
+    gridTemplateColumns: `${MINIMUM_TOUCH_TARGET_SIZE} minmax(0, 1fr) minmax(0, 1.4fr)`,
     alignItems: 'center',
     gap: tokens.spacingHorizontalM,
     minHeight: MINIMUM_TOUCH_TARGET_SIZE,
@@ -299,7 +299,7 @@ export const useScenarioRunPageStyles = makeStyles({
   },
   displayGroupMetrics: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(4, minmax(6rem, 1fr))',
+    gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
     gap: tokens.spacingHorizontalM,
     [NARROW_VIEWPORT_QUERY]: {
       gridColumn: '1 / -1',
@@ -310,12 +310,37 @@ export const useScenarioRunPageStyles = makeStyles({
     display: 'flex',
     flexDirection: 'column',
     gap: tokens.spacingVerticalXXS,
-    whiteSpace: 'nowrap',
+    whiteSpace: 'normal',
   },
   displayGroupPanel: {
     padding: tokens.spacingVerticalM,
     borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
     backgroundColor: tokens.colorNeutralBackground2,
+  },
+  objectiveTrialSummary: {
+    display: 'grid',
+    gridTemplateColumns: `${MINIMUM_TOUCH_TARGET_SIZE} minmax(0, 1fr) minmax(0, 1.4fr)`,
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalM,
+    padding: tokens.spacingVerticalM,
+    [NARROW_VIEWPORT_QUERY]: {
+      gridTemplateColumns: `${MINIMUM_TOUCH_TARGET_SIZE} minmax(0, 1fr)`,
+    },
+  },
+  objectiveTrialMetrics: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalL}`,
+    [NARROW_VIEWPORT_QUERY]: {
+      gridColumn: '2',
+    },
+  },
+  trialResults: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalM,
+    padding: tokens.spacingVerticalM,
+    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
   },
   nowrap: {
     whiteSpace: 'nowrap',

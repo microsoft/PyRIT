@@ -4,6 +4,7 @@ import {
   Button,
   Field,
   MessageBar,
+  MessageBarActions,
   MessageBarBody,
   Spinner,
   Text,
@@ -11,6 +12,7 @@ import {
 } from '@fluentui/react-components'
 import { useBeforeUnload, useBlocker, useNavigate, useParams } from 'react-router'
 
+import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import ParameterField from '@/components/Parameters/ParameterField'
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
@@ -35,8 +37,10 @@ import type {
   ScenarioPresetResponse,
   ScenarioRunSizeEstimateRequest,
   ScenarioRunSizeEstimateResponse,
+  ScorerInstance,
 } from '@/types'
 import { routerPathParamValue } from '@/utils/routeParams'
+import { scorerNameReference } from '@/utils/scorerPresentation'
 
 import { useScenarioPresetEditorStyles } from './ScenarioPresetEditor.styles'
 import { presetDraftSignature, type PresetDraft } from './presetDraftSignature'
@@ -58,23 +62,39 @@ interface DatasetProjectionResult {
   error: string | null
 }
 
+interface ScorerOptions {
+  scorers: ScorerInstance[]
+  scorersLoading?: boolean | undefined
+  scorersError?: string | null | undefined
+}
+
 /**
  * Edits one scenario of a preset: a stored scenario preset's techniques, datasets,
- * parameters, and description. Its name and scenario are fixed; presets create
- * scenarios from the Registry's Scenario presets page.
+ * parameters, objective scorer, and description. Its name and scenario are fixed;
+ * presets create scenarios from the Registry's Scenario presets page.
  */
-export default function ScenarioPresetEditor() {
+export default function ScenarioPresetEditor({ scorers = [], scorersLoading, scorersError }: Partial<ScorerOptions>) {
   const { presetName } = useParams<{ presetName: string }>()
   // Remount on navigation between two scenarios so every field resets to the
   // newly loaded document rather than retaining the previous one's edits.
-  return <ScenarioPresetEditorContent key={presetName} presetName={presetName ?? ''} />
+  return (
+    <ScenarioPresetEditorContent
+      key={presetName}
+      presetName={presetName ?? ''}
+      scorers={scorers}
+      scorersLoading={scorersLoading}
+      scorersError={scorersError}
+    />
+  )
 }
 
-interface ScenarioPresetEditorContentProps {
+interface ScenarioPresetEditorContentProps extends ScorerOptions {
   presetName: string
 }
 
-function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContentProps) {
+function ScenarioPresetEditorContent({
+  presetName, scorers, scorersLoading, scorersError,
+}: ScenarioPresetEditorContentProps) {
   const styles = useScenarioPresetEditorStyles()
   const navigate = useNavigate()
   const decodedName = routerPathParamValue(presetName)
@@ -92,6 +112,7 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
   const [loaded, setLoaded] = useState<ScenarioPresetResponse | null>(null)
 
   const [description, setDescription] = useState('')
+  const [objectiveScorer, setObjectiveScorer] = useState<string | null>(null)
   const [scenario, setScenario] = useState<RegisteredScenario | null>(null)
   const [scenarioLoading, setScenarioLoading] = useState(false)
   const [config, setConfig] = useState<ScenarioConfigFormState | null>(null)
@@ -122,6 +143,7 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
       if (cancelled) return
       setLoaded(response)
       setDescription(response.preset.description ?? '')
+      setObjectiveScorer(response.preset.launch_defaults?.objective_scorer ?? null)
       setScenarioLoading(true)
       // The stored fields are the baseline for the leave guard as soon as
       // they are on screen. The configuration joins the baseline once it has
@@ -131,6 +153,7 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
         name: response.preset.name,
         description: response.preset.description ?? '',
         showInScanner: response.preset.show_in_scanner !== false,
+        objectiveScorer: response.preset.launch_defaults?.objective_scorer ?? null,
         scenarioName: response.preset.scenario_name,
         config: null,
       })
@@ -161,9 +184,9 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
   }, [decodedName])
 
   // The name, scenario and scanner visibility are fixed here, so only the
-  // description and configuration can differ from the saved baseline.
+  // description, objective scorer and configuration can differ from the saved baseline.
   const readOnly = loaded !== null && loaded.version === null
-  const currentDraft: PresetDraft | null = savedDraft && { ...savedDraft, description, config }
+  const currentDraft: PresetDraft | null = savedDraft && { ...savedDraft, description, objectiveScorer, config }
   const hasUnsavedChanges = status === 'ready'
     && !readOnly
     && savedDraft !== null
@@ -206,6 +229,10 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
     [loaded, scenario],
   )
   const techniqueIssues = loaded?.issues.filter((issue) => issue.field === 'techniques') ?? []
+  const storedScorer = loaded?.preset.launch_defaults?.objective_scorer ?? null
+  // A scenario without a scorer control keeps the stored scorer until the operator removes it.
+  const unsupportedScorer = scenario && !scenario.supports_objective_scorer && objectiveScorer === storedScorer
+    ? storedScorer : null
   const builtConfig = useMemo(
     () => (scenario && config ? buildPresetScenarioConfig(scenario, config, loaded?.preset ?? null) : null),
     [config, loaded, scenario],
@@ -277,7 +304,12 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
     setValidationError(null)
 
     const preset = configToPreset(
-      { name: loaded.preset.name, scenarioName: scenario.scenario_name, description },
+      {
+        name: loaded.preset.name,
+        scenarioName: scenario.scenario_name,
+        description,
+        objectiveScorer: scenario.supports_objective_scorer ? objectiveScorer : unsupportedScorer,
+      },
       builtConfig.config,
       { scenario, previous: loaded.preset },
     )
@@ -418,6 +450,32 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
                 Parameters
               </Text>
               <div className={styles.dynamicParameters}>
+                {scenario.supports_objective_scorer && (
+                  <ChatScorerPicker
+                    label="Objective scorer"
+                    usage="scenario"
+                    value={scorerNameReference(objectiveScorer, scorers)}
+                    scorers={scorers}
+                    loading={scorersLoading}
+                    error={scorersError}
+                    disabled={saving}
+                    onChange={(value) => {
+                      setObjectiveScorer(value?.registry_name ?? null)
+                      setValidationError(null)
+                    }}
+                  />
+                )}
+                {unsupportedScorer && (
+                  <MessageBar intent="warning" data-testid="unsupported-scorer-warning">
+                    <MessageBarBody>
+                      This saved scenario stores objective scorer {unsupportedScorer}, which {scenario.scenario_name}{' '}
+                      cannot use. Presets that include it refuse to launch until you remove the scorer.
+                    </MessageBarBody>
+                    <MessageBarActions>
+                      <Button disabled={saving} onClick={() => setObjectiveScorer(null)}>Remove scorer</Button>
+                    </MessageBarActions>
+                  </MessageBar>
+                )}
                 {dynamicParameters.map((parameter) => (
                   <ParameterField
                     key={parameter.name}
