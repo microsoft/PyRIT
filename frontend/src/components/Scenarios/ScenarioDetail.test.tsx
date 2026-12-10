@@ -83,7 +83,8 @@ function techniqueConfiguration(name: string): TechniqueConfiguration {
 
 const MISSING_HARMBENCH: DatasetInfo = {
   name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: false, provider_available: true,
-  logical_examples: null, seed_pieces: null, objectives: null, modalities: [], harm_categories: [],
+  logical_examples: null, seed_pieces: null, objectives: null, objective_rows: null, prompt_rows: null,
+  attached_prompts: null, seed_types: [], modalities: [], harm_categories: [],
   has_unlabeled_harm_categories: false,
 }
 
@@ -392,7 +393,8 @@ describe('ScenarioDetail', () => {
     jest.mocked(scenariosApi.listCompatibleDatasets).mockReset().mockResolvedValue({
       items: ['harmbench', 'ds_a', 'ds_b', 'remote', 'stale-dataset'].map((name) => ({
         name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-        logical_examples: 8, modalities: ['text', 'image_path', 'audio_path'],
+        logical_examples: 8, objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective' as const],
+        modalities: ['text', 'image_path', 'audio_path'],
         harm_categories: ['cyber', 'violence', 'other'], has_unlabeled_harm_categories: false,
       })),
     })
@@ -1924,12 +1926,18 @@ describe('ScenarioDetail', () => {
     await user.clear(turns)
     await user.type(turns, '0')
     expect(screen.getByRole('alert')).toHaveTextContent('Turn count must be a positive integer.')
+    expect(within(screen.getByTestId('run-estimate')).getByRole('status'))
+      .toHaveTextContent(/Fix the technique settings before launch\./)
+    expect(screen.getAllByText(/Fix the technique settings before launch\./)).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
     expect(mockTechniques.validateEdit).not.toHaveBeenCalled()
     await user.clear(turns)
     await user.type(turns, '3')
     await waitFor(() => expect(mockTechniques.validateEdit).toHaveBeenCalledTimes(1))
     expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
+    expect(within(screen.getByTestId('run-estimate')).getByRole('status'))
+      .toHaveTextContent(/Validating technique settings before launch\./)
+    expect(screen.getAllByText(/Validating technique settings before launch\./)).toHaveLength(1)
     const configuration = techniqueConfiguration('default_technique')
     await act(async () => {
       resolveEdit({
@@ -1946,10 +1954,14 @@ describe('ScenarioDetail', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Cannot validate this draft')
     expect(turns).toHaveValue(4)
     expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
+    expect(within(screen.getByTestId('run-estimate')).getByRole('status'))
+      .toHaveTextContent(/Fix the technique settings before launch\./)
+    expect(screen.getAllByText(/Fix the technique settings before launch\./)).toHaveLength(1)
     expect(mockStartRun).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Edited - click to reset' }))
     expect(await screen.findByRole('spinbutton', { name: 'Turn count' })).toHaveValue(2)
     await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+    expect(screen.queryByText(/Fix the technique settings before launch\./)).not.toBeInTheDocument()
   })
 
   it('should hide unsupported history controls without silently discarding an existing conversation', async () => {
@@ -2647,7 +2659,8 @@ describe('ScenarioDetail', () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValueOnce({ items: [{
       name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: true, provider_available: true,
-      logical_examples: 8, origins: [origin], modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
+      logical_examples: 8, objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective'],
+      origins: [origin], modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
     }] })
     mockEstimateRun.mockResolvedValue({
       ...makeEstimate(8), effective_datasets: {

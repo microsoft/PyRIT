@@ -88,29 +88,6 @@ export const useTargetTableStyles = makeStyles({
     width: '160px',
     textAlign: 'center',
   },
-  modalityRow: {
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: tokens.spacingHorizontalXS,
-    flexWrap: 'wrap',
-  },
-  modalityIcon: {
-    fontSize: tokens.fontSizeBase500,
-    color: tokens.colorNeutralForeground2,
-  },
-  compositeIcon: {
-    position: 'relative',
-    display: 'inline-flex',
-    lineHeight: 0,
-  },
-  compositeBadge: {
-    position: 'absolute',
-    top: '-4px',
-    right: '-6px',
-    fontSize: tokens.fontSizeBase300,
-    color: tokens.colorNeutralForeground2,
-  },
   capabilityIconSupported: {
     color: tokens.colorPaletteGreenForeground1,
     fontSize: tokens.fontSizeBase500,

@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from pyrit.converter import ROT13Converter
-from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, CrescendoAttack, PromptSendingAttack
+from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack, RedTeamingAttack
 from pyrit.memory import MemoryInterface
 from pyrit.models import ComponentIdentifier, SeedPrompt
 from pyrit.prompt_normalizer import ConverterConfiguration
@@ -902,9 +902,10 @@ class TestGetEditableSettingsProjection:
     def test_prompt_fields_pass_through_and_unregistered_chat_drops(
         self, scenario_selection_registry: AttackTechniqueRegistry
     ) -> None:
+        # RedTeamingAttack consumes all three prompt slots; unconsumed slots are not editable.
         factory = AttackTechniqueFactory(
             name="test",
-            attack_class=CrescendoAttack,
+            attack_class=RedTeamingAttack,
             adversarial_chat=MagicMock(spec=PromptTarget),
             adversarial_system_prompt="Be evil",
             adversarial_seed_prompt=SeedPrompt(value="seed text", data_type="text"),

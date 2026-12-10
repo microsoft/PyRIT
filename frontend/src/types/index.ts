@@ -367,6 +367,8 @@ export interface ChatSendOutcome {
 export interface FilterOption {
   value: string
   label: string
+  /** Optional explanation shown under the label in the list. */
+  description?: string
 }
 
 // ============================================================================
@@ -724,6 +726,8 @@ export interface TechniqueTypeEntry {
   description: string
   parameters: Parameter[]
   supports_adversarial: boolean
+  /** The adversarial prompt fields the attack uses; creation rejects the others. */
+  adversarial_prompt_fields: EditableAdversarialPromptField[]
   supports_converters: boolean
 }
 
@@ -809,6 +813,15 @@ export interface TechniqueConfiguration {
   read_only: Record<string, string>
   supports_prepended_conversation: boolean
   supports_prompt?: boolean
+  prompt_templates?: Partial<Record<EditableAdversarialPromptField, TechniquePromptTemplate>>
+}
+
+export type EditableAdversarialPromptField = 'adversarial_system_prompt' | 'adversarial_seed_prompt' | 'adversarial_prompt_template'
+
+export interface TechniquePromptTemplate {
+  value: string
+  /** Variables execution supplies to this prompt slot. */
+  parameters: string[]
 }
 
 export interface TechniqueEditResponse {
@@ -1597,6 +1610,13 @@ export interface DatasetInfo {
   logical_examples: number | null
   seed_pieces: number | null
   objectives: number | null
+  /** Rows with an objective, rows without one, and seeds beyond each row's first; the library counts them. */
+  objective_rows: number | null
+  prompt_rows: number | null
+  /** Counted only in a list requested for one `selection_key`; null in the full catalog. */
+  attached_prompts: number | null
+  /** Stored seed types; the seed-type filter offers only these. */
+  seed_types: SeedType[]
   modalities: string[]
   modality_aliases?: Readonly<Record<string, string>>
   harm_categories: string[]
@@ -1679,16 +1699,33 @@ export interface SeedRecord {
   is_general_technique?: boolean
 }
 
+/** An image, audio, or video seed a row shows beside its preview. */
+export interface SeedPreviewMedia {
+  id: string
+  data_type: PromptDataType
+  value_url: string | null
+}
+
 /** Wire shape of one logical example from `GET /api/datasets/seeds`. */
 export interface SeedExampleSummary {
   example_id: string
   name: string | null
+  /** Up to 500 characters, or a type label. */
   preview: string
+  /** Whether the preview was shortened. */
   preview_truncated: boolean
+  /** The seed the preview shows: the objective, or else the first prompt. */
+  preview_seed_id: string | null
+  /** The seed type of the seed the preview shows. */
+  preview_seed_type: SeedType | null
+  /** Media in the same turn as a previewed prompt. */
+  preview_media: SeedPreviewMedia[]
   modalities: string[]
   seed_types: string[]
   piece_count: number
   objective_count: number
+  /** Seeds beyond the previewed one and preview_media. */
+  attached_prompts: number
   harm_categories: string[]
   has_unlabeled_harm: boolean
 }
