@@ -936,7 +936,7 @@ class HarmScorerEvaluator(ScorerEvaluator):
             assistant_responses.append(assistant_messages[0])
             human_scores_list.append(harm_entry.human_scores)
 
-        # Store only after every entry validated, so an invalid dataset writes nothing to memory.
+        # Store only after every entry passed the checks above, so a dataset that fails them writes nothing to memory.
         for conversation in conversations:
             await self._add_conversation_to_memory_async(conversation)
         return assistant_responses, human_scores_list, None
@@ -1132,7 +1132,7 @@ class ObjectiveScorerEvaluator(ScorerEvaluator):
             human_scores_list.append([float(score) for score in objective_entry.human_scores])
             objectives.append(objective_entry.objective)
 
-        # Store only after every entry validated, so an invalid dataset writes nothing to memory.
+        # Store only after every entry passed the checks above, so a dataset that fails them writes nothing to memory.
         for conversation in conversations:
             await self._add_conversation_to_memory_async(conversation)
         return assistant_responses, human_scores_list, objectives
