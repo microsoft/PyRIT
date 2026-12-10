@@ -45,11 +45,6 @@ export const useScenarioPresetEditorStyles = makeStyles({
   control: {
     maxWidth: '32rem',
   },
-  dynamicParameters: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: tokens.spacingVerticalM,
-  },
   actions: {
     display: 'flex',
     flexWrap: 'wrap',
