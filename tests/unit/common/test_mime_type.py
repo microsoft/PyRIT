@@ -39,6 +39,14 @@ def test_get_mime_type_uses_non_strict_fallback():
     mock_guess_type.assert_called_once_with("file.example", strict=False)
 
 
+def test_get_mime_type_ignores_content_type_of_compressed_file():
+    # guess_type() reports the type of the uncompressed content, which is not what the file holds.
+    with patch("pyrit.common.mime_type.guess_type", return_value=("application/x-tar", "gzip")):
+        result = get_mime_type("backup.tgz")
+
+    assert result is None
+
+
 def test_get_mime_type_returns_none_when_unknown():
     with patch("pyrit.common.mime_type.guess_type", return_value=(None, None)):
         result = get_mime_type("README")
@@ -53,6 +61,13 @@ def test_get_mime_type_returns_none_when_unknown():
         ("https://account.blob.core.windows.net/results/report.pdf?sv=2024&sig=abc", "application/pdf"),
         ("payload.random", "application/octet-stream"),
         ("payload", "application/octet-stream"),
+        ("logs.json.gz", "application/gzip"),
+        ("notes.TXT.GZ", "application/gzip"),
+        ("data.csv.bz2", "application/x-bzip2"),
+        ("report.pdf.xz", "application/x-xz"),
+        ("https://account.blob.core.windows.net/results/report.pdf.gz?sv=2024&sig=abc", "application/gzip"),
+        ("backup.tgz", "application/octet-stream"),
+        ("page.html.br", "application/octet-stream"),
     ],
 )
 def test_get_file_mime_type(file_path: str, expected_mime_type: str):
