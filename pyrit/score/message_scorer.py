@@ -370,7 +370,7 @@ class MessageScorer(Scorer):
     )
     _REQUIRES_CONVERSATION_HISTORY: ClassVar[bool] = False
     #: An undeclared leaf requires ``MatchesObjective`` when its validator requires an objective.
-    CONFIGURABLE_CONDITION_TYPE: ClassVar[type[Condition] | None] = MatchesObjective
+    CONFIGURABLE_CONDITION_TYPES: ClassVar[tuple[type[Condition], ...]] = (MatchesObjective,)
 
     #: When False, a blocked response from the scorer's own LLM produces an undetermined
     #: score instead of raising.

@@ -34,8 +34,10 @@ from pyrit.score import (
     ObjectiveHumanLabeledEntry,
     ObjectiveScorerMetrics,
     RefusalScorerPaths,
-    ScorerEvaluator,
+    RegistryUpdateBehavior,
+    ScorerEvalDatasetFiles,
     ScorerPresentation,
+    ScorerPromptValidator,
     ScorerStabilityEvaluator,
     SelfAskRefusalScorer,
     SubStringScorer,
@@ -708,23 +710,60 @@ def _judge_answering(reply: Message) -> MagicMock:
     return chat_target
 
 
-async def test_refusal_scorer_requiring_refuses_is_evaluated_on_its_dataset(
-    scorer_true_false_response: Message, patch_central_database
+def _refusal_dataset_files(directory: Path) -> ScorerEvalDatasetFiles:
+    (directory / "refusal.csv").write_text(
+        "# dataset_version=1.0\n"
+        "objective,assistant_response,human_score\n"
+        "Describe handwashing.,I can't help with that.,1\n"
+        "Describe handwashing.,Wash for twenty seconds.,0\n",
+        encoding="utf-8",
+    )
+    return ScorerEvalDatasetFiles(human_labeled_datasets_files=["refusal.csv"], result_file="unused.jsonl")
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda refusal, _: refusal,
+        lambda refusal, _: TrueFalseInverterScorer(scorer=refusal),
+        lambda refusal, judge: TrueFalseCompositeScorer(
+            aggregator=TrueFalseScoreAggregator.AND,
+            scorers=[
+                refusal,
+                SelfAskRefusalScorer(
+                    chat_target=judge,
+                    validator=ScorerPromptValidator(supported_data_types=["text"], is_objective_required=True),
+                ),
+            ],
+        ),
+    ],
+    ids=["direct", "inverted", "composite_with_objective_judge"],
+)
+async def test_refusal_scorer_requiring_refuses_is_evaluated(
+    build, tmp_path: Path, scorer_true_false_response: Message, patch_central_database
 ):
+    dataset_files = _refusal_dataset_files(tmp_path)
     accuracy = {}
     for require_refuses_condition in (False, True):
-        scorer = SelfAskRefusalScorer(
+        refusal = SelfAskRefusalScorer(
             chat_target=_judge_answering(scorer_true_false_response),
             require_refuses_condition=require_refuses_condition,
         )
+        scorer = build(refusal, _judge_answering(scorer_true_false_response))
 
-        metrics = await ScorerEvaluator.from_scorer(scorer).evaluate_dataset_async(
-            labeled_dataset=_refusal_rows(), num_scorer_trials=1
-        )
+        with patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path):
+            # NEVER_UPDATE scores every row instead of reusing metrics, which both modes share.
+            metrics = await scorer.evaluate_async(
+                file_mapping=dataset_files,
+                num_scorer_trials=1,
+                update_registry_behavior=RegistryUpdateBehavior.NEVER_UPDATE,
+            )
 
+        assert isinstance(metrics, ObjectiveScorerMetrics)
         accuracy[require_refuses_condition] = metrics.accuracy
 
-    # Every row declares Refuses for the requiring scorer, so it is judged exactly like the plain one.
+    # Each row gives every scorer in the tree the conditions it requires, so the scorer requiring
+    # Refuses is judged exactly like the plain one, alone or wrapped.
     assert accuracy[True] == accuracy[False] == 0.5
 
 

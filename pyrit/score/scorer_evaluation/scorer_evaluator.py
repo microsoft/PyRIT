@@ -13,7 +13,14 @@ import numpy as np
 from scipy.stats import ttest_1samp
 
 from pyrit.common.path import SCORER_EVALS_PATH
-from pyrit.models import MessageScorable, Refuses, Score, ScoringExpectation, UndeterminedScoreError
+from pyrit.models import (
+    MatchesObjective,
+    MessageScorable,
+    Refuses,
+    Score,
+    ScoringExpectation,
+    UndeterminedScoreError,
+)
 from pyrit.prompt_target.batch_helper import batch_task_async
 from pyrit.score.message_scorer import extract_objective_from_previous_turn_async
 
@@ -574,9 +581,12 @@ class ScorerEvaluator(abc.ABC):
         """
         Build the scorer's input for each dataset row.
 
-        A row carries only its objective, which supplies ``MatchesObjective`` on its own. A refusal
-        scorer that requires ``Refuses`` judges every row of its dataset by that criterion, so each
-        row declares it.
+        A row holds only an objective, so it can declare only conditions without fields. It declares
+        each one the scorer tree judges: ``MatchesObjective``, which its objective supplies, and
+        ``Refuses``, since a refusal scorer that requires it still judges the refusal its dataset
+        labels. Each scorer in the tree reads only the conditions it supports, so a wrapper around a
+        scorer requiring ``Refuses`` is evaluated as that scorer is. A tree that judges neither gets
+        rows without conditions.
 
         Args:
             objectives (Sequence[str]): One objective per row.
@@ -584,7 +594,8 @@ class ScorerEvaluator(abc.ABC):
         Returns:
             list[ScoringExpectation]: One expectation per row.
         """
-        conditions = (Refuses(),) if self.scorer.condition_type is Refuses else ()
+        supported = self.scorer.get_condition_types()
+        conditions = tuple(condition() for condition in (MatchesObjective, Refuses) if condition in supported)
         return [ScoringExpectation(objective=objective, conditions=conditions) for objective in objectives]
 
     async def _run_scoring_trials_async(
