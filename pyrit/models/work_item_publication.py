@@ -12,13 +12,6 @@ class _WorkItemPublicationModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-class WorkItemPublisherInfo(_WorkItemPublicationModel):
-    """How a surface asks for a publisher's destination: the input's label and the hint under it."""
-
-    destination_label: str
-    destination_hint: str
-
-
 class WorkItemPublishDestination(_WorkItemPublicationModel):
     """
     Where new items go, as the publisher understands it, such as an existing work item or a repository.

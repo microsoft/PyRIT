@@ -22,7 +22,6 @@ from pyrit.models import (
     ResolvedFindingEvidence,
     WorkItemPublishDestination,
     WorkItemPublishedItem,
-    WorkItemPublisherInfo,
     WorkItemPublishProblem,
     WorkItemPublishRequester,
     WorkItemPublishResult,
@@ -124,10 +123,6 @@ class _FakePublisher(WorkItemPublisher[str]):
         self.hanging = asyncio.Event()
         self.links: list[str | None] = []
         self._next_id = 100
-
-    @property
-    def info(self) -> WorkItemPublisherInfo:
-        return WorkItemPublisherInfo(destination_label="Parent", destination_hint="Paste the parent's ID.")
 
     @property
     def item_format(self) -> TextFindingReportFormat:

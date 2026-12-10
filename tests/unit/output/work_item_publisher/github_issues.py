@@ -19,7 +19,6 @@ from pyrit.models import (
     FindingFields,
     WorkItemPublishDestination,
     WorkItemPublishedItem,
-    WorkItemPublisherInfo,
     WorkItemPublishRequester,
 )
 from pyrit.output import (
@@ -135,10 +134,6 @@ class GitHubIssuesPublisher(WorkItemPublisher[GitHubRepository]):
         super().__init__(field_map=field_map)
         self._transport = transport
         self._nest_sub_findings = nest_sub_findings
-
-    @property
-    def info(self) -> WorkItemPublisherInfo:
-        return WorkItemPublisherInfo(destination_label="Repository", destination_hint="Paste owner/repo or its URL.")
 
     @property
     def item_format(self) -> TextFindingReportFormat:

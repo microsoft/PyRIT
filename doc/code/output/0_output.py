@@ -299,11 +299,11 @@ await output_finding_report_async(build_finding_report(selection=selection, fiel
 # unmapped goes into the body, with the finding's paths and evidence. A tracker without a body must
 # map or list every field, so `check_fields` fails on a new field rather than dropping it.
 #
-# To support a tracker, subclass `WorkItemPublisher` and implement its hooks: `info`, the label and
-# hint for the destination; `item_format`, the report format the tracker's rich text takes;
-# `_open_destination_async`, which reads the destination; `_create_item_async`, which creates one
-# item from values the base class has already rendered; and `_build_identifier`, which records every
-# setting that shapes the items and never a credential. The base class checks the fields, plans the
+# To support a tracker, subclass `WorkItemPublisher` and implement its hooks: `item_format`, the
+# report format the tracker's rich text takes; `_open_destination_async`, which reads the
+# destination; `_create_item_async`, which creates one item from values the base class has already
+# rendered; and `_build_identifier`, which records every setting that shapes the items and never a
+# credential. The base class checks the fields, plans the
 # items, renders them, and accounts for every outcome. This publisher keeps its items in memory and
 # writes Markdown:
 
@@ -316,7 +316,6 @@ from pyrit.models import (
     Finding,
     WorkItemPublishDestination,
     WorkItemPublishedItem,
-    WorkItemPublisherInfo,
 )
 from pyrit.output import DestinationField, FieldKind, FindingSelection, WorkItemFieldMap, WorkItemPublisher
 from pyrit.output.finding_report.markdown import MarkdownFindingReportFormat
@@ -326,10 +325,6 @@ class InMemoryTrackerPublisher(WorkItemPublisher[str]):
     def __init__(self, *, field_map: WorkItemFieldMap) -> None:
         super().__init__(field_map=field_map)
         self.items: dict[str, dict[str, str | None]] = {}
-
-    @property
-    def info(self) -> WorkItemPublisherInfo:
-        return WorkItemPublisherInfo(destination_label="Board", destination_hint="Name a board.")
 
     @property
     def item_format(self) -> MarkdownFindingReportFormat:
