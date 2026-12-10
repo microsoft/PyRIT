@@ -50,7 +50,7 @@ def _html_sections(report: FindingReport) -> list[tuple[str, list[str]]]:
 def _word_sections(report: FindingReport) -> list[tuple[str, list[str]]]:
     """Each row's heading, then the labels of its Assessment cell and its Finding cell, outside lists."""
     table = Document(BytesIO(WordFindingReportFormat().render_report(report))).tables[0]
-    sections = []
+    sections: list[tuple[str, list[str]]] = []
     for row in table.rows[1:]:
         finding, assessment = row.cells
         heading, *account = finding.paragraphs
@@ -94,7 +94,7 @@ def test_every_format_shows_the_same_sections_in_the_same_order(rich_report: Fin
 
 
 def _markdown_text(tokens: list[object]) -> str:
-    lines = []
+    lines: list[str] = []
     for token in tokens:
         children = getattr(token, "children", None) or []
         lines.append(
