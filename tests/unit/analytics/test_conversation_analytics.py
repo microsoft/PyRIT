@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import logging
 from collections.abc import Sequence
 from unittest.mock import AsyncMock, MagicMock
 
@@ -74,7 +75,9 @@ async def test_get_similar_chat_messages_by_embedding(mock_memory_interface, sam
 
 
 async def test_embedding_search_skips_missing_vectors_and_includes_threshold_boundary(
-    mock_memory_interface: MagicMock, sample_message_pieces: Sequence[MessagePiece]
+    mock_memory_interface: MagicMock,
+    sample_message_pieces: Sequence[MessagePiece],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     matching = EmbeddingDataEntry(id=sample_message_pieces[0].id, embedding=[1.0, 0.0], embedding_type_name="test")
     missing = EmbeddingDataEntry(id=sample_message_pieces[1].id, embedding=None, embedding_type_name="test")
@@ -87,11 +90,14 @@ async def test_embedding_search_skips_missing_vectors_and_includes_threshold_bou
     mock_memory_interface.get_all_embeddings.return_value = entries
     analytics = ConversationAnalytics(memory_interface=mock_memory_interface)
 
-    actual = await analytics.get_similar_chat_messages_by_embedding_async(
-        chat_message_embedding=[1.0, 0.0], threshold=1.0
-    )
-    with pytest.warns(DeprecationWarning, match="get_similar_chat_messages_by_embedding"):
-        legacy = analytics.get_similar_chat_messages_by_embedding(chat_message_embedding=[1.0, 0.0], threshold=1.0)
+    with caplog.at_level(logging.DEBUG, logger="pyrit.analytics.conversation_analytics"):
+        actual = await analytics.get_similar_chat_messages_by_embedding_async(
+            chat_message_embedding=[1.0, 0.0], threshold=1.0
+        )
+        with pytest.warns(DeprecationWarning, match="get_similar_chat_messages_by_embedding"):
+            legacy = analytics.get_similar_chat_messages_by_embedding(chat_message_embedding=[1.0, 0.0], threshold=1.0)
+    skip_messages = [record.message for record in caplog.records if "does not match query dimension" in record.message]
+    assert len(skip_messages) == 2  # one per entry point
     for matches in (actual, legacy):
         assert len(matches) == 1
         assert matches[0].uuid == matching.id

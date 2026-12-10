@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import logging
+
 import numpy as np
 
 from pyrit.common import print_deprecation_message
@@ -10,6 +12,8 @@ from pyrit.memory.memory_models import (
     ConversationMessageWithSimilarity,
     EmbeddingMessageWithSimilarity,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ConversationAnalytics:
@@ -113,6 +117,12 @@ class ConversationAnalytics:
 
             memory_embedding = np.array(memory.embedding).reshape(-1)
             if memory_embedding.size != target_embedding.size:
+                logger.debug(
+                    "Skipping embedding entry %s: stored dimension %d does not match query dimension %d",
+                    memory.id,
+                    memory_embedding.size,
+                    target_embedding.size,
+                )
                 continue
             similarity_score = cosine_similarity(target_embedding, memory_embedding)
 
@@ -151,6 +161,12 @@ class ConversationAnalytics:
 
             memory_embedding = np.array(memory.embedding).reshape(-1)
             if memory_embedding.size != target_embedding.size:
+                logger.debug(
+                    "Skipping embedding entry %s: stored dimension %d does not match query dimension %d",
+                    memory.id,
+                    memory_embedding.size,
+                    target_embedding.size,
+                )
                 continue
             similarity_score = cosine_similarity(target_embedding, memory_embedding)
 
