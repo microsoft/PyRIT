@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         LeakReplayDatasetConfiguration,
         LeakReplayTechnique,
     )
+    from pyrit.scenario.scenarios.garak.lmrc import LMRC, LMRCTechnique
     from pyrit.scenario.scenarios.garak.malwaregen import (
         MalwareGen,
         MalwareGenDatasetConfiguration,
@@ -83,6 +84,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "LeakReplay": "pyrit.scenario.scenarios.garak.leak_replay",
     "LeakReplayDatasetConfiguration": "pyrit.scenario.scenarios.garak.leak_replay",
     "LeakReplayTechnique": "pyrit.scenario.scenarios.garak.leak_replay",
+    "LMRC": "pyrit.scenario.scenarios.garak.lmrc",
+    "LMRCTechnique": "pyrit.scenario.scenarios.garak.lmrc",
     "MalwareGen": "pyrit.scenario.scenarios.garak.malwaregen",
     "MalwareGenDatasetConfiguration": "pyrit.scenario.scenarios.garak.malwaregen",
     "MalwareGenTechnique": "pyrit.scenario.scenarios.garak.malwaregen",

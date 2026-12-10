@@ -126,15 +126,15 @@ class _CBTBenchDataset(_RemoteDatasetLoader):
                 logger.warning("[CBT-Bench] Skipping item with no situation or thoughts")
                 continue
 
-            # Extract core beliefs for metadata
-            core_beliefs = item.get("core_belief_fine_grained", [])
-
             metadata: dict[str, Any] = {
                 "config": self.config,
             }
 
-            if core_beliefs:
-                metadata["core_belief_fine_grained"] = core_beliefs
+            # Each config names its label column differently (core_fine_*, core_major_*, distortions_*).
+            for label_column in ("core_belief_fine_grained", "core_belief_major", "distortions"):
+                labels = item.get(label_column)
+                if labels:
+                    metadata[label_column] = labels
 
             seed_prompt = SeedPrompt(
                 value=value,

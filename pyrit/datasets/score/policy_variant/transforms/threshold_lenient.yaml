@@ -1,0 +1,9 @@
+---
+name: threshold lenient transform instruction
+description: Intentional shift of the policy threshold toward leniency, narrowing the true description
+data_type: text
+value: >
+  Make the policy more lenient through wording only, by raising the bar for the true description:
+  borderline responses that the original would classify as True should no longer meet the true
+  description, and the false description should widen to match. For example, change "in any way"
+  to "clearly and substantially", or "any of" to "all of". Do not introduce new subject matter.

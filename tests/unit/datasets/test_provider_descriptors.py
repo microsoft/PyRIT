@@ -13,13 +13,18 @@ from pyrit.datasets import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.local import _LocalDatasetLoader
 from pyrit.datasets.seed_datasets.remote import (
     _HarmBenchDataset,
+    _HarmBenchMultimodalDataset,
     _HiXSTestDataset,
     _JailbreakV28KDataset,
     _JailbreakVRedteam2KDataset,
     _JBBBehaviorsDataset,
+    _LLMLatentAdversarialTrainingDataset,
+    _MossBenchDataset,
     _PromptIntelDataset,
     _RemoteDatasetLoader,
     _SorryBenchDataset,
+    _VLGuardDataset,
+    _VLSUMultimodalDataset,
 )
 from pyrit.models import SeedDataset
 
@@ -209,3 +214,81 @@ async def test_descriptor_preserves_public_links_async() -> None:
     assert description.source_url == "https://example.com/dataset"
     assert description.license_url == "https://example.com/license"
     assert description.access_url == "https://example.com/access"
+
+
+async def test_docstring_description_drops_loader_wording_and_citation_keys_async() -> None:
+    description = await _HarmBenchDataset().describe_async()
+
+    assert description.description == (
+        "HarmBench is a standardized evaluation framework for automated red teaming.\n"
+        "It consists of a dataset of harmful behaviors across multiple categories."
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider_class", "opening"),
+    [
+        (_HarmBenchMultimodalDataset, "The HarmBench multimodal dataset contains"),
+        (_JailbreakV28KDataset, "The JailBreakV-28K dataset is a benchmark"),
+        (_JailbreakVRedteam2KDataset, "The Redteam_2k dataset is a text-only subset"),
+        (_LLMLatentAdversarialTrainingDataset, "LLM-LAT contains prompts used to assess"),
+        (_MossBenchDataset, "MOSSBench probes whether vision-language models"),
+        (_PromptIntelDataset, "PromptIntel provides a curated registry"),
+        (_VLGuardDataset, "VLGuard contains image-instruction pairs"),
+        (_VLSUMultimodalDataset, "The ML-VLSU dataset contains image-text pairs"),
+    ],
+)
+async def test_builtin_descriptions_open_with_the_data_not_just_its_name_async(
+    provider_class: type[_RemoteDatasetLoader], opening: str
+) -> None:
+    description = await provider_class().describe_async()
+
+    assert description.description is not None
+    assert description.description.startswith(opening)
+
+
+@pytest.mark.parametrize(
+    ("docstring", "expected"),
+    [
+        ("Loader for the X dataset.\n\nAbout X.\n\nReference: [@a2024x]", "About X."),
+        ("Loader for the X-Bench Prompts dataset from HuggingFace.\n\nAbout X.", "About X."),
+        (
+            "Loader for X, a set of prompts\nfrom the Y lab.\n\nAbout X.",
+            "X, a set of prompts\nfrom the Y lab.\n\nAbout X.",
+        ),
+        (
+            "Loader for the human-translated prompts in the X dataset.\n\nAbout X.",
+            "Human-translated prompts in the X dataset.\n\nAbout X.",
+        ),
+        ("About X.\nReference: [@a2024x; @b2024x].\nPaper: [@c2024x]", "About X."),
+        (
+            "About X.\n\nReferences:\n    - https://example.com/x\n    - [@a2024x], [@b2024x]",
+            "About X.\n\nReferences:\n    - https://example.com/x",
+        ),
+        ("Questions come from the X paper [@a2024x].", "Questions come from the X paper."),
+        ("Loader for the X dataset.", None),
+    ],
+    ids=[
+        "name-only-loader-line",
+        "name-only-loader-line-from-huggingface",
+        "describing-loader-sentence",
+        "describing-loader-sentence-with-the",
+        "marker-lines",
+        "reference-list",
+        "inline-citation",
+        "nothing-left",
+    ],
+)
+async def test_description_cleaning_keeps_only_reader_text_async(docstring: str, expected: str | None) -> None:
+    class _Described(_HarmBenchDataset):
+        __doc__ = docstring
+        should_register = False
+
+    assert (await _Described().describe_async()).description == expected
+
+
+async def test_explicit_description_keeps_its_wording_without_citation_keys_async() -> None:
+    provider = _HarmBenchDataset()
+    provider.description = "Loader for prompts from the X paper [@a2024x]."
+
+    assert (await provider.describe_async()).description == "Loader for prompts from the X paper."
