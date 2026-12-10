@@ -132,8 +132,10 @@ async def edit_saved_entry_async(
                 SavedEntryReplacement(version=stored.version, previous=stored.recipe, running=entry is not None)
             )
         except BaseException:
-            # A cancelled edit finishes saving before it stops, so the rebuilt entry may hold the name by now.
-            if instances.get_entry(name) is None:
+            # A cancelled edit finishes saving before it stops, so the rebuilt entry may hold the name by now. An entry
+            # that isn't saved may have taken it while storage was written, and then the put-back logs the failure.
+            current = instances.get_entry(name)
+            if current is None or registry_entry_origin(current.metadata) is not RegistryEntryOrigin.SAVED:
                 _put_back(kind=kind, entry=entry)
             raise
         saved = await _read_async(storage=storage, kind=kind, name=name)

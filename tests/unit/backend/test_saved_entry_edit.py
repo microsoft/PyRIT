@@ -848,23 +848,25 @@ async def test_a_new_entry_that_cant_be_registered_puts_the_old_file_and_entry_b
     assert instances.get("cat_replace") is old
 
 
-async def test_an_old_entry_that_cant_be_put_back_keeps_the_edits_own_error(
+async def test_a_name_taken_while_the_edit_was_saved_keeps_the_newcomer_and_the_error(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     await _save_replace(tmp_path)
     instances = ConverterRegistry.get_registry_singleton().instances
-    old = instances.get("cat_replace")
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
     before = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
+    newcomer = SearchReplaceConverter(pattern="cat", replace="fish")
+    replace_recipe = RegistryRecipeStorage.replace_recipe
 
-    def refuse_both(_registry: Any, instance: Any, **_: object) -> None:
-        if instance is old:
-            # Creating an entry that isn't saved doesn't wait for the saved entry lock, so the name can be taken.
-            raise RegistryNameTakenError("Instance 'cat_replace' already exists")
-        raise ValueError("refused")
+    def take_the_name_then_write(storage: RegistryRecipeStorage, **kwargs: Any) -> str:
+        if instances.get_entry("cat_replace") is None:
+            # Creating a converter that isn't saved doesn't wait for the saved entry lock.
+            with registration_origin(RegistryEntryOrigin.TEMPORARY):
+                instances.register(newcomer, name="cat_replace")
+        return replace_recipe(storage, **kwargs)
 
-    with patch.object(type(instances), "register", refuse_both):
-        with pytest.raises(ValueError, match="refused"):
+    with patch.object(RegistryRecipeStorage, "replace_recipe", take_the_name_then_write):
+        with pytest.raises(SavedEntryConflictError, match="already exists"):
             await _edit(
                 tmp_path,
                 CONVERTERS,
@@ -873,6 +875,7 @@ async def test_an_old_entry_that_cant_be_put_back_keeps_the_edits_own_error(
                 recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
             )
 
+    assert instances.get("cat_replace") is newcomer
     assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
     assert "comes back from its saved file at the next start" in caplog.text
 
