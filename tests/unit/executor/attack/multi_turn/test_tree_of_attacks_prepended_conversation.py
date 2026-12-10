@@ -190,7 +190,7 @@ async def test_prepended_conversation_sends_next_message_first(
 
 @pytest.mark.parametrize("attack_cls", [TreeOfAttacksWithPruningAttack, PAIRAttack])
 @pytest.mark.parametrize("response_error", ["processing", "unknown"])
-async def test_prepended_failed_exchange_does_not_use_a_depth_level(attack_cls, response_error, sqlite_instance):
+async def test_prepended_failed_exchange_does_not_use_a_depth_level_async(attack_cls, response_error, sqlite_instance):
     """A failed prepended exchange is never persisted, so it must not use up tree_depth."""
     objective_target = MockPromptTarget()
     attack = _build_attack(
@@ -214,7 +214,7 @@ async def test_prepended_failed_exchange_does_not_use_a_depth_level(attack_cls, 
     assert len(objective_target.prompt_sent) == 2
 
 
-async def test_pair_runs_every_remaining_level_after_failed_prepended_exchange(sqlite_instance):
+async def test_pair_runs_every_remaining_level_after_failed_prepended_exchange_async(sqlite_instance):
     objective_target = MockPromptTarget()
     attack = _build_attack(
         PAIRAttack, objective_target=objective_target, adversarial_chat=_AdversarialTarget(), score_value="0.1"
@@ -234,7 +234,7 @@ async def test_pair_runs_every_remaining_level_after_failed_prepended_exchange(s
 
 
 @pytest.mark.parametrize("attack_cls", [TreeOfAttacksWithPruningAttack, PAIRAttack])
-async def test_completed_prepended_turns_still_count_toward_depth(attack_cls, sqlite_instance):
+async def test_completed_prepended_turns_still_count_toward_depth_async(attack_cls, sqlite_instance):
     objective_target = MockPromptTarget()
     attack = _build_attack(
         attack_cls,
