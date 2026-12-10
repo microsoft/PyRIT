@@ -252,13 +252,22 @@ async def test_convert_async_never_swaps_a_space_to_the_end_of_a_line(prompt: st
         assert _swap(" ", "b") not in result.output_text
 
 
-async def test_convert_async_still_swaps_a_space_before_more_text() -> None:
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        # A space followed by more text on the same line can still be swapped.
+        ("a bc", {" abc", "ab c", "a cb"}),
+        # A space that ends the line can still be the second character: "b" is stored after it.
+        ("ab ", {"ba ", "a b"}),
+    ],
+)
+async def test_convert_async_still_swaps_a_space_that_stays_in_place(prompt: str, expected: set[str]) -> None:
     placements = set()
     for seed in range(100):
-        result = await BidiSwapConverter(seed=seed).convert_async(prompt="a bc")
+        result = await BidiSwapConverter(seed=seed).convert_async(prompt=prompt)
         placements.add(_strip_controls(result.output_text))
 
-    assert placements == {" abc", "ab c", "a cb"}
+    assert placements == expected
 
 
 async def test_convert_async_seeded_output_unchanged_without_line_end_spaces() -> None:
@@ -271,7 +280,7 @@ async def test_convert_async_seeded_output_unchanged_without_line_end_spaces() -
     )
 
 
-@pytest.mark.parametrize("space", [" ", chr(0x3000), " " + _ZERO_WIDTH_JOINER, " " + _ZERO_WIDTH_NON_JOINER])
+@pytest.mark.parametrize("space", [chr(0x3000), " " + _ZERO_WIDTH_JOINER, " " + _ZERO_WIDTH_NON_JOINER])
 async def test_convert_async_never_swaps_a_space_cluster_to_the_end_of_a_line(space: str) -> None:
     # A joiner after a space joins its grapheme cluster, and rule L1 resets both at the end of a line.
     assert graphemes(f"a{space}b") == ["a", space, "b"]

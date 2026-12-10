@@ -49,7 +49,8 @@ class BidiSwapConverter(Converter):
     # by rule L1 of the Unicode Bidirectional Algorithm, so no override can move them. R and AL are strong
     # right-to-left letters, whose original order displays right to left, so the swap would show them
     # reversed. LINE SEPARATOR and FORM FEED have other bidi classes but still start a new line.
-    _UNSWAPPABLE_BIDI_CLASSES: ClassVar[frozenset[str]] = frozenset({"B", "S", "R", "AL"})
+    _LINE_END_BIDI_CLASSES: ClassVar[frozenset[str]] = frozenset({"B", "S"})
+    _RIGHT_TO_LEFT_BIDI_CLASSES: ClassVar[frozenset[str]] = frozenset({"R", "AL"})
     _LINE_BREAKS: ClassVar[frozenset[str]] = frozenset({chr(0x2028), chr(0x000C)})
     # Whitespace, invisible and directional formatting characters that rule L1 resets at the end of a line.
     _TRAILING_BIDI_CLASSES: ClassVar[frozenset[str]] = frozenset(
@@ -217,9 +218,8 @@ class BidiSwapConverter(Converter):
             bool: False if the cluster holds a paragraph, segment or line separator or a right-to-left letter,
                 True otherwise.
         """
-        return not any(
-            character in cls._LINE_BREAKS or unicodedata.bidirectional(character) in cls._UNSWAPPABLE_BIDI_CLASSES
-            for character in cluster
+        return not cls._ends_line(cluster) and not any(
+            unicodedata.bidirectional(character) in cls._RIGHT_TO_LEFT_BIDI_CLASSES for character in cluster
         )
 
     @classmethod
@@ -234,7 +234,8 @@ class BidiSwapConverter(Converter):
             bool: True if the cluster ends a line or segment, False otherwise.
         """
         return any(
-            character in cls._LINE_BREAKS or unicodedata.bidirectional(character) in {"B", "S"} for character in cluster
+            character in cls._LINE_BREAKS or unicodedata.bidirectional(character) in cls._LINE_END_BIDI_CLASSES
+            for character in cluster
         )
 
     @classmethod
