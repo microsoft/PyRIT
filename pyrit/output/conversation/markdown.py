@@ -3,11 +3,13 @@
 
 import asyncio
 import hashlib
+import html
 import logging
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from pyrit.common import get_file_mime_type
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
 from pyrit.output.conversation.base import ConversationPrinterBase
 from pyrit.output.conversation.source import ConversationSource, MemoryConversationSource
@@ -345,7 +347,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
 
             from pyrit.output._image_utils import blur_image_bytes
 
-            blurred_bytes = blur_image_bytes(image_bytes=original_bytes, radius=self._blur_radius)
+            blurred_bytes = blur_image_bytes(image_bytes=original_bytes, radius=self._blur_radius, raise_on_error=True)
             directory.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(dir=directory) as staging:
                 temp_path = Path(staging) / "preview.png"
@@ -369,7 +371,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         lines: list[str] = []
         lines.append("<audio controls>")
         audio_type = self._get_audio_mime_type(audio_path=audio_path)
-        lines.append(f'<source src="{audio_path}" type="{audio_type}">')
+        lines.append(f'<source src="{html.escape(audio_path)}" type="{audio_type}">')
         lines.append("Your browser does not support the audio element.")
         lines.append("</audio>\n")
         return lines
@@ -385,13 +387,8 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         Returns:
             str: The appropriate MIME type for the audio file.
         """
-        if audio_path.lower().endswith(".wav"):
-            return "audio/wav"
-        if audio_path.lower().endswith(".ogg"):
-            return "audio/ogg"
-        if audio_path.lower().endswith(".m4a"):
-            return "audio/mp4"
-        return "audio/mpeg"
+        mime_type = get_file_mime_type(audio_path)
+        return mime_type if mime_type.startswith("audio/") else "audio/mpeg"
 
     def _format_error_content(self, *, piece: MessagePiece) -> list[str]:
         """

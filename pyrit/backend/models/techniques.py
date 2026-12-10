@@ -50,6 +50,8 @@ class TechniqueTypeEntry(BaseModel):
     description: str
     parameters: list[Parameter]
     supports_adversarial: bool
+    # The adversarial prompt fields the attack uses; creation rejects the others.
+    adversarial_prompt_fields: list[str]
     supports_converters: bool
 
 
@@ -57,6 +59,14 @@ class TechniqueTypeResponse(BaseModel):
     """Attack constructor metadata for the basic creation form."""
 
     items: list[TechniqueTypeEntry]
+
+
+class TechniquePromptTemplate(BaseModel):
+    """Effective template display, separate from the source settings and edit patch."""
+
+    value: str
+    # Variables execution supplies to this prompt slot, which an edited prompt may use.
+    parameters: list[str] = Field(default_factory=list)
 
 
 class TechniqueConfiguration(BaseModel):
@@ -72,6 +82,7 @@ class TechniqueConfiguration(BaseModel):
     read_only: dict[str, str]
     supports_prepended_conversation: bool = False
     supports_prompt: bool = False
+    prompt_templates: dict[str, TechniquePromptTemplate] = Field(default_factory=dict)
 
 
 class TechniqueEditResponse(BaseModel):

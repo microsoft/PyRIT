@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from PIL import Image
 
 from pyrit.models import MessagePiece
@@ -180,6 +181,18 @@ def test_markdown_default_does_not_blur(tmp_path, monkeypatch):
 
     assert list(work_dir.iterdir()) == [image_path]
     assert lines[0] == "![Image](img.png)\n"
+
+
+def test_markdown_does_not_embed_original_after_blur_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    source = Path("figure.jpg")
+    Image.new("CMYK", (8, 8)).save(source)
+    before = set(tmp_path.iterdir())
+
+    lines = _ConcreteMarkdown(blur_images=True)._format_image_content(image_path=str(source))
+
+    assert lines == ["[image (blur failed — original)](figure.jpg)\n"]
+    assert set(tmp_path.iterdir()) == before
 
 
 def test_markdown_blur_failure_emits_text_link_to_original(tmp_path, monkeypatch, caplog):
