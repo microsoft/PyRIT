@@ -93,7 +93,7 @@ describe("api service", () => {
     });
     it("nests finding requests under an encoded operation ID", async () => {
       const request = { title: "Assessment", severity: "low", field_values: { description: "Notes" } };
-      const update = { ...request, keep_retired_keys: ["retired_owner"], remove_retired_keys: ["contoso_ticket"] };
+      const update = { ...request, expected_version: 3, keep_retired_keys: ["retired_owner"], remove_retired_keys: ["contoso_ticket"] };
       (apiClient.post as jest.Mock).mockResolvedValueOnce({ data: { name: "Case" } });
       await operationsApi.create({ name: " Case / α% " });
       expect(apiClient.post).toHaveBeenCalledWith("/operations", { name: " Case / α% " });
@@ -869,11 +869,13 @@ describe("api service", () => {
       (apiClient.post as jest.Mock).mockResolvedValueOnce(mockResponse);
 
       const result = await targetsApi.createTarget({
+        name: "new-target",
         type: "OpenAIChatTarget",
         params: { endpoint: "https://test.openai.azure.com/" },
       });
 
       expect(apiClient.post).toHaveBeenCalledWith("/targets", {
+        name: "new-target",
         type: "OpenAIChatTarget",
         params: { endpoint: "https://test.openai.azure.com/" },
       });
@@ -1676,6 +1678,17 @@ describe("api service", () => {
       expect(apiClient.get).toHaveBeenCalledTimes(1);
       expect(apiClient.get).toHaveBeenCalledWith("/datasets", {
         params: { loaded_only: true },
+        signal: undefined,
+      });
+    });
+
+    it("lists one dataset when given its selection key", async () => {
+      (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: { items: [] } });
+
+      await datasetsApi.listDatasets({ loaded_only: false, selection_key: "dataset:named:harmbench" });
+
+      expect(apiClient.get).toHaveBeenCalledWith("/datasets", {
+        params: { loaded_only: false, selection_key: "dataset:named:harmbench" },
         signal: undefined,
       });
     });

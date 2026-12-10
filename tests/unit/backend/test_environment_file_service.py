@@ -196,6 +196,37 @@ async def test_environment_file_service_lists_and_updates_akv_before_files(tmp_p
     update_mock.assert_awaited_once_with(secret_url=secret_url, content="AKV=after\n")
 
 
+@pytest.mark.parametrize("suffix, pinned", [("", False), ("/version-1", True)])
+async def test_akv_source_reports_editability_in_list_and_read_async(suffix: str, pinned: bool) -> None:
+    url = f"https://vault.vault.azure.net/secrets/bootstrap{suffix}"
+    service = EnvironmentFileService(resolved_env_files=[], env_akv_ref=[url])
+    with patch(
+        "pyrit.backend.services.environment_file_service._fetch_akv_document_async",
+        new=AsyncMock(return_value=("NAME=value", "https://vault.vault.azure.net")),
+    ) as fetch:
+        (listed,) = await service.list_async()
+        fetch.assert_not_awaited()
+        loaded = await service.read_async(file_id=listed.id)
+
+    assert listed.read_only is pinned
+    assert loaded.read_only is pinned
+    assert listed.read_only_reason == loaded.read_only_reason
+    if pinned:
+        assert loaded.read_only_reason and "read-only" in loaded.read_only_reason
+    else:
+        assert loaded.read_only_reason is None
+
+
+async def test_pinned_akv_source_rejects_update_before_fetch_async() -> None:
+    url = "https://vault.vault.azure.net/secrets/bootstrap/version-1"
+    service = EnvironmentFileService(resolved_env_files=[], env_akv_ref=[url])
+    (listed,) = await service.list_async()
+    with patch("pyrit.backend.services.environment_file_service._fetch_akv_document_async") as fetch:
+        with pytest.raises(ValueError, match="read-only"):
+            await service.update_async(file_id=listed.id, content="NAME=edited", expected_version="unused")
+        fetch.assert_not_awaited()
+
+
 async def test_environment_file_service_rejects_versioned_akv_update() -> None:
     """Test that editing cannot silently bypass a pinned AKV secret version."""
     with patch("azure.identity.aio.DefaultAzureCredential") as credential_mock:

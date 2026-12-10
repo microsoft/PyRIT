@@ -32,6 +32,7 @@ import type {
   CreateTechniqueRequest,
   TechniqueInstance,
   TechniqueListResponse,
+  TechniqueSaveabilityRequest,
   TechniqueTypeResponse,
   TechniqueConfiguration,
   TechniqueOverride,
@@ -49,6 +50,7 @@ import type {
   AttackSummary,
   AttackMetadata,
   AttackListResponse,
+  DatasetInfo,
   DatasetListResponse,
   SeedExampleDetailResponse,
   SeedExampleListParams,
@@ -144,6 +146,8 @@ import type {
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api'
 // The longest the server waits for a running send or agent turn to end before answering a progress read.
 const PROGRESS_WAIT_MS = 1_000
+/** Loading datasets from their providers can take minutes, for a scan's datasets or for one dataset. */
+const DATASET_LOAD_TIMEOUT_MS = 300_000
 
 function withConfig(opts: {
   signal?: AbortSignal | undefined
@@ -583,6 +587,11 @@ export const techniquesApi = {
     (await apiClient.get<TechniqueTypeResponse>('/techniques/types')).data,
   createTechnique: async (request: CreateTechniqueRequest): Promise<TechniqueInstance> =>
     (await apiClient.post<TechniqueInstance>('/techniques', request)).data,
+  checkSaveability: async (
+    request: TechniqueSaveabilityRequest,
+    signal?: AbortSignal,
+  ): Promise<SaveabilityResponse> =>
+    (await apiClient.post<SaveabilityResponse>('/techniques/saveability', request, withConfig({ signal }))).data,
   getConfiguration: async (name: string): Promise<TechniqueConfiguration> =>
     (await apiClient.get<TechniqueConfiguration>(`/techniques/${encodeURIComponent(name)}/configuration`)).data,
   validateEdit: async (request: TechniqueOverride): Promise<TechniqueEditResponse> =>
@@ -870,7 +879,7 @@ export const scenariosApi = {
     scenarioName: string, request: ScenarioRunSizeEstimateRequest,
   ): Promise<ScenarioDatasetLoadResponse> => {
     const response = await apiClient.post<ScenarioDatasetLoadResponse>(
-      `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets/load`, request, { timeout: 300_000 },
+      `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets/load`, request, { timeout: DATASET_LOAD_TIMEOUT_MS },
     )
     return response.data
   },
@@ -1211,13 +1220,14 @@ export const datasetsApi = {
   /**
    * Lists dataset summaries. Counts, modalities, and harm categories on the
    * cards come from this payload; callers do not page seeds to compute them.
+   * A selection key lists only that dataset and counts its attached prompts.
    */
   listDatasets: async (
-    { loaded_only }: { readonly loaded_only: boolean },
+    { loaded_only, selection_key }: { readonly loaded_only: boolean; readonly selection_key?: string | undefined },
     signal?: AbortSignal,
   ): Promise<DatasetListResponse> => {
     const response = await apiClient.get<DatasetListResponse>('/datasets', withConfig({
-      params: { loaded_only },
+      params: selection_key === undefined ? { loaded_only } : { loaded_only, selection_key },
       signal,
     }))
     return response.data
@@ -1258,6 +1268,17 @@ export const datasetsApi = {
       params: { selection_key: selectionKey },
       signal,
     }))
+    return response.data
+  },
+
+  /**
+   * Loads one dataset from its registered provider unless it is already stored.
+   * Large providers can take minutes, so this uses the same timeout as loading a scan's datasets.
+   */
+  loadDataset: async (selectionKey: string): Promise<DatasetInfo> => {
+    const response = await apiClient.post<DatasetInfo>(
+      '/datasets/load', { selection_key: selectionKey }, { timeout: DATASET_LOAD_TIMEOUT_MS },
+    )
     return response.data
   },
 }

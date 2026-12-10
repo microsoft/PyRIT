@@ -54,6 +54,7 @@ def create_mock_completion(content: str = "hi", finish_reason: str = "stop"):
     """Helper to create a mock OpenAI completion response"""
     mock_completion = MagicMock(spec=ChatCompletion)
     mock_completion.choices = [MagicMock()]
+    mock_completion.choices[0].logprobs = None
     mock_completion.choices[0].finish_reason = finish_reason
     mock_completion.choices[0].message.content = content
     mock_completion.choices[0].message.audio = None
@@ -2125,6 +2126,7 @@ async def test_construct_message_from_response_audio_transcript_has_metadata(
     # Create mock response with audio (transcript + data)
     mock_response = MagicMock(spec=ChatCompletion)
     mock_response.choices = [MagicMock()]
+    mock_response.choices[0].logprobs = None
     mock_response.choices[0].finish_reason = "stop"
     mock_response.choices[0].message.content = None  # No text content
     mock_response.choices[0].message.audio = MagicMock()
@@ -2183,6 +2185,7 @@ def create_mock_completion_with_tool_calls(tool_calls: list, finish_reason: str 
     """Helper to create a mock OpenAI completion response with tool calls."""
     mock_completion = MagicMock(spec=ChatCompletion)
     mock_completion.choices = [MagicMock()]
+    mock_completion.choices[0].logprobs = None
     mock_completion.choices[0].finish_reason = finish_reason
     mock_completion.choices[0].message.content = None
     mock_completion.choices[0].message.audio = None
