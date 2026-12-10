@@ -106,9 +106,9 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         """
         Check that this publisher can represent every active finding field.
 
-        Every field and cascade level, including ``severity``, must reach a native field, the body or
-        ``unmapped_keys``, and each mapped key must fit its native field's kind. ``_destination_field_errors`` adds
-        the destination's own rules.
+        Every field and cascade level, including ``severity``, that isn't mapped or in ``unmapped_keys`` goes into the
+        body. Every mapped or unmapped key must be a finding field or level, and each mapped key must fit its native
+        field's kind. ``_destination_field_errors`` adds the destination's own rules.
 
         Args:
             fields (FindingFields): The active finding fields.
@@ -326,9 +326,7 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
             if target.kind == FieldKind.RICH_TEXT:
                 value = self.item_format.render_value(value)
             values.append(WorkItemFieldValue(key=key, field=target, value=value))
-        body = None
-        if self._field_map.body is not None:
-            body = self.item_format.render_finding(entry, omit=self._field_map.body_omit)
+        body = self.item_format.render_finding(entry, omit=self._field_map.body_omit)
         return WorkItemContent(values=tuple(values), body=body)
 
     def _find_problems(self, *, plan: WorkItemPublishPlan, fields: FindingFields) -> list[WorkItemPublishProblem]:

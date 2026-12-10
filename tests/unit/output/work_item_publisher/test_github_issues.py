@@ -305,11 +305,11 @@ async def test_default_severity_and_harm_type_publish_their_display_text_as_labe
             "GitHub issues have no field 'milestone'",
         ),
         (
-            WorkItemFieldMap(fields={}, unmapped_keys={"severity", "harm_type", "description"}),
+            WorkItemFieldMap(fields={}, body=DestinationField("description", FieldKind.RICH_TEXT)),
             "Set the field map's body to the issue's 'body'.",
         ),
     ],
-    ids=["shared kind rule", "destination rule", "no body"],
+    ids=["shared kind rule", "destination rule", "another body"],
 )
 def test_check_fields_joins_shared_and_github_rules(field_map: WorkItemFieldMap, message: str) -> None:
     with pytest.raises(WorkItemPublisherConfigurationError, match=message.replace("(", r"\(")):

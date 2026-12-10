@@ -57,7 +57,8 @@ FIELD_MAP = WorkItemFieldMap(
     fields={
         "severity": DestinationField("Severity", FieldKind.CHOICE),
         "description": DestinationField("Description", FieldKind.RICH_TEXT),
-    }
+    },
+    body=DestinationField("Body", FieldKind.RICH_TEXT),
 )
 DESTINATION = WorkItemPublishDestination(
     id="12345", title="Operation Contoso", url="https://example.com/12345", location="Example / Project"
@@ -310,19 +311,17 @@ async def test_publish_renders_rich_text_with_the_item_format_and_choices_as_the
     await publisher.publish_async(selection=_selection(ROOT, SECOND), fields=FIELDS, destination="12345")
 
     html = HtmlFindingReportFormat()
-    assert publisher.contents == [
-        WorkItemContent(
-            values=(
-                WorkItemFieldValue(key="severity", field=FIELD_MAP.fields["severity"], value="high"),
-                WorkItemFieldValue(
-                    key="description",
-                    field=FIELD_MAP.fields["description"],
-                    value=html.render_value("Secret description"),
-                ),
-            )
+    assert [content.values for content in publisher.contents] == [
+        (
+            WorkItemFieldValue(key="severity", field=FIELD_MAP.fields["severity"], value="high"),
+            WorkItemFieldValue(
+                key="description",
+                field=FIELD_MAP.fields["description"],
+                value=html.render_value("Secret description"),
+            ),
         ),
         # Empty values are left out.
-        WorkItemContent(values=(WorkItemFieldValue(key="severity", field=FIELD_MAP.fields["severity"], value="high"),)),
+        (WorkItemFieldValue(key="severity", field=FIELD_MAP.fields["severity"], value="high"),),
     ]
 
 
@@ -345,10 +344,10 @@ async def test_publish_renders_the_body_without_mapped_and_unmapped_keys() -> No
     [item] = plan_work_item_publish(selection=_selection(finding), fields=fields).items
     assert content.values == (WorkItemFieldValue(key="severity", field=field_map.fields["severity"], value="High"),)
     assert content.body == HtmlFindingReportFormat().render_finding(item.entry, omit={"severity", "notes"})
-    assert content.body is not None and "In the body" in content.body and "Private" not in content.body
+    assert "In the body" in content.body and "Private" not in content.body
 
 
-async def test_flat_publisher_without_a_body_creates_every_finding_at_the_top_with_part_of() -> None:
+async def test_flat_publisher_creates_every_finding_at_the_top_with_part_of_in_its_body() -> None:
     root = _finding("Root")
     child = _finding("Child", parent=root, minutes=1)
     publisher = _FakePublisher(nest=False)
@@ -364,7 +363,13 @@ async def test_flat_publisher_without_a_body_creates_every_finding_at_the_top_wi
     ]
     assert publisher.calls[2:] == ["create Root under the top", "create Child under the top"]
     assert [item.parent_external_id for item in result.created] == [None, None]
-    assert [content.body for content in publisher.contents] == [None, None]
+    plan = plan_work_item_publish(selection=_selection(root, child), fields=FIELDS, nest_sub_findings=False)
+    html = HtmlFindingReportFormat()
+    assert [content.body for content in publisher.contents] == [
+        html.render_finding(item.entry, omit=FIELD_MAP.body_omit) for item in plan.items
+    ]
+    assert "<p><b>Part of:</b> Root</p>" in publisher.contents[1].body
+    assert "Part of" not in publisher.contents[0].body
 
 
 async def test_preview_opens_the_destination_despite_problems() -> None:
@@ -391,16 +396,14 @@ async def test_preview_leaves_retired_values_and_skipped_findings_unchecked() ->
 
 
 @pytest.mark.parametrize("method", ["preview_async", "publish_async"])
-async def test_a_field_without_a_map_change_stops_before_the_destination_is_opened(method: str) -> None:
-    fields = FindingFields(
-        severity=FIELDS.severity, fields=[*FIELDS.fields, FindingField(key="mitigation", label="Fix", type="text")]
-    )
+async def test_a_removed_field_still_in_the_map_stops_before_the_destination_is_opened(method: str) -> None:
+    fields = FindingFields(severity=FIELDS.severity, fields=[])
     publisher = _FakePublisher()
 
     with pytest.raises(
         WorkItemPublisherConfigurationError,
-        match=r"^_FakePublisher can't publish these finding fields\. Map 'mitigation' to a destination field, or "
-        r"list it in unmapped_keys\.$",
+        match=r"^_FakePublisher can't publish these finding fields\. 'description' in the field map isn't a finding "
+        r"field or level\.$",
     ):
         await getattr(publisher, method)(selection=SELECTION, fields=fields, destination="12345")
 
@@ -408,15 +411,21 @@ async def test_a_field_without_a_map_change_stops_before_the_destination_is_open
 
 
 def test_check_fields_adds_the_destination_rules_after_the_shared_ones() -> None:
-    field_map = WorkItemFieldMap(fields={"severity": DestinationField("Severity", FieldKind.CHOICE)})
+    field_map = WorkItemFieldMap(
+        fields={
+            "severity": DestinationField("Severity", FieldKind.CHOICE),
+            "retired": DestinationField("Old", FieldKind.TEXT),
+        },
+        body=FIELD_MAP.body,
+    )
     publisher = _FakePublisher(field_map=field_map, destination_errors=["'Severity' is read-only."])
 
     with pytest.raises(WorkItemPublisherConfigurationError) as raised:
         publisher.check_fields(fields=FIELDS)
 
     assert str(raised.value) == (
-        "_FakePublisher can't publish these finding fields. Map 'description' to a destination field, or list it in "
-        "unmapped_keys. 'Severity' is read-only."
+        "_FakePublisher can't publish these finding fields. 'retired' in the field map isn't a finding field or "
+        "level. 'Severity' is read-only."
     )
 
 

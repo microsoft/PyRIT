@@ -295,17 +295,16 @@ await output_finding_report_async(build_finding_report(selection=selection, fiel
 # A `WorkItemFieldMap` sends each finding field and cascade level, including `severity`, to a native
 # field of the tracker, to the item's body, or to `unmapped_keys`, which are deliberately not
 # published. A native field is a `CHOICE` (the option key), `TEXT` (the display text), or
-# `RICH_TEXT` (the display text in the tracker's format). Everything that is neither mapped nor
-# unmapped goes into the body, with the finding's paths and evidence. A tracker without a body must
-# map or list every field, so `check_fields` fails on a new field rather than dropping it.
+# `RICH_TEXT` (the display text in the tracker's format). Every map names a `RICH_TEXT` body.
+# Everything that is neither mapped nor unmapped goes into it, with the finding's paths, evidence,
+# and "Part of" note, so a new field is published in the body rather than dropped.
 #
 # To support a tracker, subclass `WorkItemPublisher` and implement its hooks: `item_format`, the
 # report format the tracker's rich text takes; `_open_destination_async`, which reads the
 # destination; `_create_item_async`, which creates one item from values the base class has already
 # rendered; and `_build_identifier`, which records every setting that shapes the items and never a
-# credential. The base class checks the fields, plans the
-# items, renders them, and accounts for every outcome. This publisher keeps its items in memory and
-# writes Markdown:
+# credential. The base class checks the fields, plans the items, renders them, and accounts for
+# every outcome. This publisher keeps its items in memory and writes Markdown:
 
 # %%
 from uuid import uuid4

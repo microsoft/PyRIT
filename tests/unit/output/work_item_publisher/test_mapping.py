@@ -33,20 +33,10 @@ EVERY_KEY = {
 
 
 def test_a_map_that_covers_every_field_and_level_has_no_errors() -> None:
-    assert WorkItemFieldMap(fields=EVERY_KEY).coverage_errors(FIELDS) == []
+    assert WorkItemFieldMap(fields=EVERY_KEY, body=BODY).coverage_errors(FIELDS) == []
 
 
-def test_without_a_body_every_field_and_level_must_be_mapped_or_unmapped() -> None:
-    field_map = WorkItemFieldMap(fields={"severity": EVERY_KEY["severity"]}, unmapped_keys={"build", "cvss"})
-
-    assert field_map.coverage_errors(FIELDS) == [
-        "Map 'description' to a destination field, or list it in unmapped_keys.",
-        "Map 'harm_type' to a destination field, or list it in unmapped_keys.",
-        "Map 'severity_reason' to a destination field, or list it in unmapped_keys.",
-    ]
-
-
-def test_with_a_body_unmapped_fields_go_into_it() -> None:
+def test_fields_neither_mapped_nor_unmapped_go_into_the_body() -> None:
     field_map = WorkItemFieldMap(fields={"severity": EVERY_KEY["severity"]}, body=BODY)
 
     assert field_map.coverage_errors(FIELDS) == []
@@ -61,7 +51,9 @@ def test_the_body_leaves_out_mapped_and_unmapped_keys() -> None:
 
 def test_keys_mapped_twice_or_unknown_are_errors() -> None:
     field_map = WorkItemFieldMap(
-        fields={**EVERY_KEY, "retired": DestinationField("Old", FieldKind.TEXT)}, unmapped_keys={"build", "typo"}
+        fields={**EVERY_KEY, "retired": DestinationField("Old", FieldKind.TEXT)},
+        body=BODY,
+        unmapped_keys={"build", "typo"},
     )
 
     assert field_map.coverage_errors(FIELDS) == [
@@ -87,7 +79,7 @@ def test_keys_mapped_twice_or_unknown_are_errors() -> None:
     ],
 )
 def test_each_mapped_key_must_fit_its_kind(key: str, kind: FieldKind, error: str | None) -> None:
-    field_map = WorkItemFieldMap(fields={**EVERY_KEY, key: DestinationField("Target", kind)})
+    field_map = WorkItemFieldMap(fields={**EVERY_KEY, key: DestinationField("Target", kind)}, body=BODY)
 
     errors = field_map.coverage_errors(FIELDS)
 
@@ -98,13 +90,28 @@ def test_each_mapped_key_must_fit_its_kind(key: str, kind: FieldKind, error: str
         assert message.startswith(error)
 
 
-def test_a_kind_error_suggests_the_body_when_there_is_one() -> None:
-    field_map = WorkItemFieldMap(fields={"harm_type": DestinationField("Harm", FieldKind.CHOICE)}, body=BODY)
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    [
+        (
+            FieldKind.CHOICE,
+            (
+                "'description' is a multiline field, so it can't go to choice field 'Description'; map it to a text "
+                "or rich_text field or leave it to the body."
+            ),
+        ),
+        (
+            FieldKind.TEXT,
+            (
+                "'description' is a multiline field, so it can't go to text field 'Description'; map it to a "
+                "rich_text field or leave it to the body."
+            ),
+        ),
+    ],
+)
+def test_a_kind_error_suggests_the_body(kind: FieldKind, message: str) -> None:
+    field_map = WorkItemFieldMap(fields={"description": DestinationField("Description", kind)}, body=BODY)
 
-    message = (
-        "'harm_type' takes Other text, so it can't go to choice field 'Harm'; map it to a text or rich_text field or "
-        "leave it to the body."
-    )
     assert field_map.coverage_errors(FIELDS) == [message]
 
 
@@ -114,32 +121,36 @@ def test_default_severity_and_harm_type_are_publishable() -> None:
             "severity": DestinationField("Severity", FieldKind.TEXT),
             "harm_type": DestinationField("Harm", FieldKind.RICH_TEXT),
             "description": DestinationField("Description", FieldKind.RICH_TEXT),
-        }
+        },
+        body=BODY,
     )
 
     assert field_map.coverage_errors(DEFAULT_FINDING_FIELDS) == []
 
 
-def test_a_new_field_without_a_map_change_is_an_error_not_dropped() -> None:
-    field_map = WorkItemFieldMap(fields=EVERY_KEY)
+def test_a_new_field_without_a_map_change_goes_into_the_body_not_dropped() -> None:
+    field_map = WorkItemFieldMap(fields=EVERY_KEY, body=BODY)
     fields = FIELDS.model_copy(
         update={"fields": [*FIELDS.fields, FindingField(key="impact", label="Impact", type="text")]}
     )
 
-    assert field_map.coverage_errors(fields) == ["Map 'impact' to a destination field, or list it in unmapped_keys."]
+    assert field_map.coverage_errors(fields) == []
+    assert "impact" not in field_map.body_omit
 
 
 @pytest.mark.parametrize(
     ("arguments", "error", "message"),
     [
+        ({"fields": {}}, TypeError, "body"),
         ({"fields": {}, "body": DestinationField("body", FieldKind.TEXT)}, ValueError, "must be a rich_text field"),
         (
             {"fields": {"build": DestinationField("body", FieldKind.TEXT)}, "body": BODY},
             ValueError,
             "'build' maps to 'body', which is the body.",
         ),
-        ({"fields": {}, "unmapped_keys": "build"}, TypeError, "not one string"),
+        ({"fields": {}, "body": BODY, "unmapped_keys": "build"}, TypeError, "not one string"),
     ],
+    ids=["no body", "plain text body", "key mapped to the body", "one string"],
 )
 def test_the_map_rejects_an_invalid_shape(arguments: dict[str, object], error: type[Exception], message: str) -> None:
     with pytest.raises(error, match=message):

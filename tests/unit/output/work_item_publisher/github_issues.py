@@ -150,7 +150,7 @@ class GitHubIssuesPublisher(WorkItemPublisher[GitHubRepository]):
                 errors.append(f"GitHub issues have no field '{target.name}'; map '{key}' to labels or the body.")
             elif target.kind == FieldKind.RICH_TEXT:
                 errors.append(f"Labels take plain text, so '{key}' can't go to them as rich_text.")
-        if self.field_map.body is None or self.field_map.body.name != BODY:
+        if self.field_map.body.name != BODY:
             errors.append("Set the field map's body to the issue's 'body'.")
         return errors
 
@@ -194,7 +194,7 @@ class GitHubIssuesPublisher(WorkItemPublisher[GitHubRepository]):
         labels = [value.value for value in content.values]
         try:
             created = await self._transport.request_async(
-                "POST", issues, {"title": item.entry.title, "body": content.body or "", "labels": labels}
+                "POST", issues, {"title": item.entry.title, "body": content.body, "labels": labels}
             )
         except FakeGitHubError as exc:
             known = exc.status is not None and exc.status < 500
