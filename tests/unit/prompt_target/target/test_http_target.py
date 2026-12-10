@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import inspect
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -441,6 +442,20 @@ def test_parse_raw_http_absolute_form_scheme_is_case_insensitive(patch_central_d
     target = HTTPTarget(http_request=request)
     _, _, parsed_url, _, _ = target.parse_raw_http_request(request)
     assert parsed_url == url
+
+
+def test_infer_full_url_from_host_is_keyword_only() -> None:
+    parameters = inspect.signature(HTTPTarget._infer_full_url_from_host).parameters
+
+    assert parameters["path"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["headers_dict"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_infer_full_url_from_host_rejects_positional_arguments(patch_central_database) -> None:
+    target = HTTPTarget(http_request="POST / HTTP/1.1\nHost: example.com\n\n")
+
+    with pytest.raises(TypeError, match="positional"):
+        target._infer_full_url_from_host("/api/chat", {"host": "example.com"})  # type: ignore[misc]
 
 
 async def test_send_prompt_async_client_kwargs(patch_central_database):
