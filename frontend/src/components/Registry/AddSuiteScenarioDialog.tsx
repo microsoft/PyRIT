@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react'
+import { type SubmitEvent, useState } from 'react'
 
 import {
   Button,
@@ -46,7 +46,7 @@ export default function AddSuiteScenarioDialog({
   const [saving, setSaving] = useState(false)
   const scenario = sourceOf(source)
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+  const handleSubmit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     if (scenario === null) return
     setSaving(true)
