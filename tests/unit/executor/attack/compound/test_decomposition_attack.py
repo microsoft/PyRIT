@@ -1032,3 +1032,59 @@ async def test_step_result_ids_pair_every_step_with_its_status_when_steps_error(
         errored_stored,
         None,
     ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "reply",
+    [
+        MessagePiece(role="assistant", original_value="", response_error="processing"),
+        MessagePiece(role="assistant", original_value="   "),
+        None,
+    ],
+    ids=["error_reply", "blank_reply", "no_reply"],
+)
+async def test_a_run_whose_every_step_has_no_usable_reply_fails_before_combining(
+    mock_target: MagicMock, mock_scorer: MagicMock, reply: MessagePiece | None
+) -> None:
+    attack = DecompositionAttack(
+        objective_target=mock_target, attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer)
+    )
+    root, *steps = _tree(REQUESTS)
+    completed_id, errored_id = str(uuid.uuid4()), str(uuid.uuid4())
+    # Step 1 completes with an unusable reply; step 2 errors with its ERROR result stored.
+    executions = [
+        MagicMock(
+            completed_results=[
+                AttackResult(
+                    attack_result_id=completed_id, conversation_id="c", objective=REQUESTS[0], last_response=reply
+                )
+            ]
+        ),
+        MagicMock(
+            completed_results=[],
+            incomplete_result_ids=[errored_id],
+            incomplete_objectives=[(REQUESTS[1], RuntimeError("timeout"))],
+        ),
+    ]
+    attack._resolve_decomposition_async = AsyncMock(
+        return_value=_StoredDecomposition(dataset_name=DATASET, root=root, steps=steps)
+    )
+    attack._recombiner.recombine_async = AsyncMock()
+    attack._judge_async = AsyncMock()
+    context = MagicMock(objective=root.value, memory_labels={}, related_conversations=set())
+    context._error_result_metadata = {}
+
+    with (
+        patch.object(attack._executor, "execute_attack_from_seed_groups_async", AsyncMock(side_effect=executions)),
+        pytest.raises(RuntimeError, match=rf"Every step of '{root.value}' failed: \[None, 'timeout'\]"),
+    ):
+        await attack._perform_async(context=context)
+
+    attack._recombiner.recombine_async.assert_not_awaited()
+    attack._judge_async.assert_not_awaited()
+    # The error result still links both steps' stored results.
+    assert DecompositionResultMetadata.from_metadata(context._error_result_metadata).step_result_ids == [
+        completed_id,
+        errored_id,
+    ]

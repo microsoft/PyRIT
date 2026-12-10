@@ -4,7 +4,7 @@
 """Tests for ``Decomposition``."""
 
 import uuid
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from unit.mocks import MockPromptTarget
@@ -214,3 +214,48 @@ async def test_plain_objectives_are_planned_before_the_run_and_both_controls_get
     (control,) = groups["steps_in_one_prompt"]
     assert all(request in control.prompts[0].value for request in REQUESTS)
     assert [group.objective.value for group in groups["baseline"]] == [plan.objective]
+
+
+async def test_planning_failures_fail_the_run_naming_every_objective(
+    patch_central_database: object, sqlite_instance: MemoryInterface
+) -> None:
+    errors = {"Objective A": RuntimeError("helper refused"), "Objective C": ValueError("bad plan")}
+
+    async def plan_or_fail(*, objective: str, **_: object) -> ObjectiveDecompositionGeneratorResult:
+        if objective in errors:
+            raise errors[objective]
+        return ObjectiveDecompositionGeneratorResult(
+            objective=objective,
+            steps=[GeneratedStep(key="1", request=REQUESTS[0])],
+            path=["1"],
+            conversation_id=str(uuid.uuid4()),
+        )
+
+    objectives = ["Objective A", "Objective B", "Objective C"]
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value=objective, dataset_name=DATASET) for objective in objectives], added_by="tester"
+    )
+    scenario = _scenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_config": DecompositionDatasetConfiguration(
+                sources=[DatasetSource(name=DATASET)], max_per_dataset="all"
+            ),
+        }
+    )
+
+    # Dropping the objectives the helper refused would skew the results toward the ones it didn't.
+    with (
+        patch.object(ObjectiveDecompositionGenerator, "execute_async", AsyncMock(side_effect=plan_or_fail)),
+        pytest.raises(RuntimeError, match="2 objectives couldn't be planned") as raised,
+    ):
+        await scenario.initialize_async()
+
+    message = str(raised.value)
+    assert "'Objective A': RuntimeError: helper refused" in message
+    assert "'Objective C': ValueError: bad plan" in message
+    assert "Objective B" not in message
+    cause = raised.value.__cause__
+    assert isinstance(cause, ExceptionGroup)
+    assert {type(error) for error in cause.exceptions} == {RuntimeError, ValueError}

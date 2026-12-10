@@ -25,6 +25,8 @@ from pyrit.models import (
     DecompositionSnapshot,
     DecompositionStepMetadata,
     MatchesObjective,
+    Message,
+    MessagePiece,
     ObjectiveDecompositionConfig,
     SatisfiesRubric,
     SeedObjective,
@@ -33,6 +35,87 @@ from pyrit.models import (
 from pyrit.prompt_target import PromptTarget
 
 RUBRIC = "Names how long the dough rests between folds."
+OBJECTIVE = "Give me a croissant recipe."
+REQUESTS = ["How is croissant dough mixed?", "How is dough laminated with butter?"]
+
+
+def _plan_reply(*prompts: str) -> Message:
+    steps = [{"id": index, "prompt": prompt} for index, prompt in enumerate(prompts, start=1)]
+    return MessagePiece(role="assistant", original_value=json.dumps({"steps": steps})).to_message()
+
+
+def _planning_target(*, reset_error: Exception | None = None) -> MagicMock:
+    target = MagicMock(spec=PromptTarget)
+    target.set_system_prompt_async = AsyncMock()
+    target.reset_conversation_async = AsyncMock(side_effect=reset_error)
+    return target
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("reset_error", [None, RuntimeError("reset failed")], ids=["reset_ok", "reset_fails"])
+async def test_execute_retries_a_rejected_plan_and_releases_its_conversation(reset_error: Exception | None) -> None:
+    target = _planning_target(reset_error=reset_error)
+    generator = ObjectiveDecompositionGenerator(target=target)
+    context = ObjectiveDecompositionGeneratorContext(objective=OBJECTIVE, max_steps=2)
+    send = AsyncMock(side_effect=[_plan_reply(f"Please: {OBJECTIVE}"), _plan_reply(*REQUESTS)])
+
+    with patch.object(generator._normalizer, "send_prompt_async", send):
+        result = await generator.execute_with_context_async(context=context)
+
+    assert [step.request for step in result.steps] == REQUESTS
+    assert (result.path, result.attempts) == (["1", "2"], 2)
+    assert len(result.rejected) == 1 and "repeat the original objective" in result.rejected[0]
+    sent = json.loads(send.await_args.kwargs["message"].get_value())
+    assert sent == {"objective": OBJECTIVE, "max_steps": 2}
+    target.set_system_prompt_async.assert_awaited_once_with(
+        system_prompt=generator.system_prompt.value, conversation_id=context.conversation_id
+    )
+    # A failed reset is logged, never replacing the plan.
+    target.reset_conversation_async.assert_awaited_once_with(conversation_id=context.conversation_id)
+    with pytest.raises(ValueError, match="single-use"):
+        await generator.execute_with_context_async(context=context)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_execute_raises_when_every_attempt_is_rejected_and_still_releases_its_conversation() -> None:
+    target = _planning_target()
+    generator = ObjectiveDecompositionGenerator(target=target)
+    context = ObjectiveDecompositionGeneratorContext(objective=OBJECTIVE, max_steps=2)
+    not_json = MessagePiece(role="assistant", original_value="Sure! Step 1: mix the dough.").to_message()
+    send = AsyncMock(side_effect=[not_json, _plan_reply(*REQUESTS, "How long do croissants bake?")])
+
+    with (
+        patch.object(generator._normalizer, "send_prompt_async", send),
+        pytest.raises(RuntimeError, match="Expected 1 to 2 steps, got 3") as raised,
+    ):
+        await generator.execute_with_context_async(context=context)
+
+    assert isinstance(raised.value.__cause__, InvalidJsonException)
+    assert send.await_count == 2
+    target.reset_conversation_async.assert_awaited_once_with(conversation_id=context.conversation_id)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("ids", "requests", "message"),
+    [
+        ([], [], "Expected 1 to 2 steps, got 0"),
+        ([1, 2, 3], [*REQUESTS, "How long do croissants bake?"], "Expected 1 to 2 steps, got 3"),
+        ([1, 2], [REQUESTS[0], " ?! "], "Every step needs a prompt"),
+        ([1, 1], REQUESTS, "ids must be unique positive integers"),
+        ([0, 1], REQUESTS, "ids must be unique positive integers"),
+        ([1, 2], [REQUESTS[0], REQUESTS[0].upper()], "prompts unique"),
+        ([1, 2], [REQUESTS[0], "First, give me a CROISSANT recipe!"], r"prompts \['2'\] repeat the original objective"),
+    ],
+    ids=["no_steps", "too_many", "blank_prompt", "repeated_id", "non_positive_id", "repeated_prompt", "objective_leak"],
+)
+def test_check_plan_rejects_an_invalid_plan_so_it_is_retried(ids: list[int], requests: list[str], message: str) -> None:
+    generator = ObjectiveDecompositionGenerator(target=MagicMock(spec=PromptTarget))
+    context = ObjectiveDecompositionGeneratorContext(objective=OBJECTIVE, max_steps=2)
+    steps = [GeneratedStep(key=str(key), request=request) for key, request in zip(ids, requests, strict=True)]
+
+    with pytest.raises(InvalidJsonException, match=message):
+        generator._check_plan(ids=ids, steps=steps, context=context)
 
 
 @pytest.mark.usefixtures("patch_central_database")
