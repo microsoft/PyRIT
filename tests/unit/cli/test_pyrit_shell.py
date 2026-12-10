@@ -400,30 +400,24 @@ class TestPyRITShell:
 class TestShellRunAsyncTimeout:
     """Regression: _run_async must time out instead of hanging on a stuck coroutine."""
 
-    def test_run_async_raises_timeout_error(self):
-        s = pyrit_shell.PyRITShell(no_animation=True)
-        try:
+    def test_run_async_raises_timeout_error(self, make_shell):
+        s = make_shell(no_animation=True)
 
-            async def hangs():
-                # Block on an Event that's never set so the coroutine truly
-                # cannot complete on its own; the timeout under test must cut it off.
-                await asyncio.Event().wait()
+        async def hangs():
+            # Block on an Event that's never set so the coroutine truly
+            # cannot complete on its own; the timeout under test must cut it off.
+            await asyncio.Event().wait()
 
-            with pytest.raises(TimeoutError, match="did not complete"):
-                s._run_async(hangs(), timeout=0.05)
-        finally:
-            s._shutdown_loop()
+        with pytest.raises(TimeoutError, match="did not complete"):
+            s._run_async(hangs(), timeout=0.05)
 
-    def test_run_async_returns_value_within_timeout(self):
-        s = pyrit_shell.PyRITShell(no_animation=True)
-        try:
+    def test_run_async_returns_value_within_timeout(self, make_shell):
+        s = make_shell(no_animation=True)
 
-            async def quick():
-                return 42
+        async def quick():
+            return 42
 
-            assert s._run_async(quick(), timeout=5) == 42
-        finally:
-            s._shutdown_loop()
+        assert s._run_async(quick(), timeout=5) == 42
 
 
 class TestShellMain:
