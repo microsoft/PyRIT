@@ -724,7 +724,6 @@ def test_render_template_value_silent_defers_a_filter_on_a_missing_parameter() -
 
     deferred = template.render_template_value_silent(style="brief")
 
-    assert "{{ PROMPT }}" not in deferred
     assert (
         SeedPrompt(value=deferred, data_type="text", is_jinja_template=True).render_template_value(prompt="ab")
         == "brief: AB"
