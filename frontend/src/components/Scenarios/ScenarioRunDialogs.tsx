@@ -13,10 +13,11 @@ import {
   mergeClasses,
 } from '@fluentui/react-components'
 
-import type { ScenarioProgressResult, ScenarioRunPlanSeedGroup } from '@/types'
+import type { ScenarioHierarchyNode, ScenarioObjectiveSummary, ScenarioProgressResult, ScenarioRunPlanSeedGroup } from '@/types'
 import type { UseScenarioResultHierarchyResult } from '@/hooks/useScenarioResultHierarchy'
 
 import AttackExecutionTable from './AttackExecutionTable'
+import ObjectiveTrialGroup from './ObjectiveTrialGroup'
 import { useScenarioRunPageStyles } from './ScenarioRunPage.styles'
 
 const EMPTY_HIERARCHY: UseScenarioResultHierarchyResult = {
@@ -46,17 +47,22 @@ interface ObjectiveDetailsDialogProps {
   readonly objective: ScenarioRunPlanSeedGroup | null
   readonly onClose: () => void
   readonly attempts: ScenarioProgressResult[]
-  readonly onOpenAttempt: (attempt: ScenarioProgressResult, trigger: HTMLElement) => void
+  readonly onOpenAttempt: (attempt: ScenarioProgressResult | ScenarioHierarchyNode, trigger: HTMLElement) => void
   readonly scenarioResultId: string
   /** Technique shorthand per atomic group, shown under each attack. */
   readonly techniqueNames: ReadonlyMap<string, string>
+  readonly objectiveSummaries: ScenarioObjectiveSummary[]
+  readonly hierarchy: UseScenarioResultHierarchyResult
 }
 
 /** An objective's text, its seed prompts, and the attacks that pursued it. */
 export function ObjectiveDetailsDialog({
-  objective, onClose, attempts, onOpenAttempt, scenarioResultId, techniqueNames,
+  objective, onClose, attempts, onOpenAttempt, scenarioResultId, techniqueNames, objectiveSummaries, hierarchy,
 }: ObjectiveDetailsDialogProps) {
   const styles = useScenarioRunPageStyles()
+  const repeatedObjectives = objectiveSummaries.filter((summary) => summary.planned > 1)
+  const trialIds = new Set(repeatedObjectives.flatMap((summary) => summary.atomic_group_ids))
+  const remainingAttempts = attempts.filter((attempt) => !trialIds.has(attempt.atomic_group_id))
 
   return (
     <Dialog
@@ -94,10 +100,25 @@ export function ObjectiveDetailsDialog({
               </div>
               <section className={styles.section}>
                 <Text as="h3" size={400} weight="semibold">Atomic attacks</Text>
-                <AttackExecutionTable label="Atomic attacks" attempts={attempts} totalAttempts={attempts.length}
-                  roots={[]} hierarchy={EMPTY_HIERARCHY}
-                  scenarioResultId={scenarioResultId} seedObjectives={new Map([[objective.id, objective.objective]])}
-                  techniqueNames={techniqueNames} onOpenDetails={onOpenAttempt} showTimestamp={false} booleanOutcome />
+                {repeatedObjectives.map((summary) => (
+                  <ObjectiveTrialGroup
+                    key={JSON.stringify([summary.seed_group_id, summary.atomic_group_ids])}
+                    summary={summary}
+                    scenarioResultId={scenarioResultId}
+                    attempts={attempts}
+                    roots={hierarchy.roots.groups.flatMap((group) => group.roots)}
+                    hierarchy={hierarchy}
+                    seedObjectives={new Map([[objective.id, objective.objective]])}
+                    onOpenDetails={onOpenAttempt}
+                    initiallyExpanded
+                  />
+                ))}
+                {(repeatedObjectives.length === 0 || remainingAttempts.length > 0) && (
+                  <AttackExecutionTable label="Atomic attacks" attempts={remainingAttempts} totalAttempts={remainingAttempts.length}
+                    roots={[]} hierarchy={EMPTY_HIERARCHY}
+                    scenarioResultId={scenarioResultId} seedObjectives={new Map([[objective.id, objective.objective]])}
+                    techniqueNames={techniqueNames} onOpenDetails={onOpenAttempt} showTimestamp={false} booleanOutcome />
+                )}
               </section>
             </DialogContent>
           )}

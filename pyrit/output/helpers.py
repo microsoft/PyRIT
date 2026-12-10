@@ -393,7 +393,8 @@ async def output_scorer_async(
 
     Args:
         scorer_identifier (ComponentIdentifier): The scorer identifier.
-        harm_category (str | None): The harm category. None for objective scorers.
+        harm_category (str | None): The harm's HarmCategory or HarmCategoryPillar name, e.g.
+            "VIOLENT_CONTENT". None for objective scorers.
         format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
 
