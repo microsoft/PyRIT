@@ -364,9 +364,7 @@ def _effective_adversarial_prompts(factory: AttackTechniqueFactory) -> tuple[str
     requirements = factory.attack_class.get_adversarial_prompt_requirements()
     resolved = _AdversarialConversationManager.resolve_config(
         config=factory._build_adversarial_config(create_time_target=MockPromptTarget()),
-        default_system_prompt_path=requirements.default_system_prompt_path,
-        system_prompt_required_parameters=list(requirements.system_prompt_parameters),
-        resolve_user_messages=requirements.accepts_user_messages,
+        requirements=requirements,
     )
     first_message = resolved.first_message.value if resolved.first_message is not None else None
     return resolved.system_prompt.value, first_message
@@ -415,9 +413,7 @@ def test_effective_prompt_defaults_match_execution_without_materializing_setting
     requirements = attack_class.get_adversarial_prompt_requirements()
     resolved = _AdversarialConversationManager.resolve_config(
         config=source._build_adversarial_config(create_time_target=target),
-        default_system_prompt_path=requirements.default_system_prompt_path,
-        system_prompt_required_parameters=list(requirements.system_prompt_parameters),
-        resolve_user_messages=requirements.accepts_user_messages,
+        requirements=requirements,
     )
     assert configuration.prompt_templates["adversarial_system_prompt"].value == resolved.system_prompt.value
     assert configuration.settings.adversarial_system_prompt is None
@@ -473,9 +469,7 @@ def test_inherited_prompt_edit_preserves_metadata_prefix_and_replay(edit_catalog
     requirements = CrescendoAttack.get_adversarial_prompt_requirements()
     resolved = _AdversarialConversationManager.resolve_config(
         config=edited._build_adversarial_config(create_time_target=MockPromptTarget()),
-        default_system_prompt_path=requirements.default_system_prompt_path,
-        system_prompt_required_parameters=list(requirements.system_prompt_parameters),
-        resolve_user_messages=requirements.accepts_user_messages,
+        requirements=requirements,
     )
     assert resolved.system_prompt.value == f"Use concise questions.\n\n{text}"
     assert source.get_effective_settings().adversarial_system_prompt is None

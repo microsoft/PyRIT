@@ -144,8 +144,10 @@ describe('scenario launch requests', () => {
     ['too many techniques', {
       scenario: makeScenario({ max_concrete_techniques: 1 }), techniques: ['get_key', 'complete_key'],
     }, 'Select at most 1 concrete technique(s).'],
-    ['pending technique edits', { techniqueEditError: 'Wait for valid technique settings before launch.' },
-      'Wait for valid technique settings before launch.'],
+    ['pending technique edits', { techniqueEditError: 'Validating technique settings before launch.' },
+      'Validating technique settings before launch.'],
+    ['rejected technique edits', { techniqueEditError: 'Fix the technique settings before launch.' },
+      'Fix the technique settings before launch.'],
     ['invalid datasets', { datasetError: 'Bad dataset limit.' }, 'Bad dataset limit.'],
     ['linked datasets that cannot launch', { linkedDatasetError: 'Linked problem.' }, 'Linked problem.'],
     ['an unsupported conversation', {

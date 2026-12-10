@@ -192,21 +192,6 @@ class TechniqueAdmissionError(ValueError):
     """A technique can't be registered for a reason of its own, such as a name a scenario can't use."""
 
 
-class TechniquePromptError(ValueError):
-    """An edited adversarial prompt can't be admitted; ``field`` names the rejected prompt."""
-
-    def __init__(self, message: str, *, field: str) -> None:
-        """
-        Initialize the error with the rejected prompt field.
-
-        Args:
-            message (str): The user-facing rejection reason.
-            field (str): The editable prompt field that was rejected.
-        """
-        super().__init__(message)
-        self.field = field
-
-
 class TechniqueInstanceRegistry(DefaultInstanceRegistry["AttackTechniqueFactory"]):
     """Factory storage with an atomic runtime-admission path."""
 
@@ -570,6 +555,7 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
             ValueError: If a supplied field is read-only, invalid, or no longer registered.
         """
         from pyrit.registry.resolution import resolve_constructor_args, resolve_reference_value
+        from pyrit.scenario.core.attack_technique_factory import TechniquePromptError
 
         supplied = changes.model_fields_set - {"params"}
         if unsupported := supplied - self.get_editable_settings(source).keys():
@@ -591,8 +577,6 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
         for name in supplied - {"simulation", "request_converters", "response_converters"}:
             value = getattr(changes, name)
             if name.startswith("adversarial_") and name != "adversarial_chat" and isinstance(value, str):
-                if not value.strip():
-                    raise TechniquePromptError("Prompt text cannot be blank.", field=name)
                 try:
                     source.validate_adversarial_prompt(field=name, prompt=value)
                 except ValueError as error:

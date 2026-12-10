@@ -26,10 +26,6 @@ from pyrit.exceptions import (
     remove_markdown_json,
 )
 from pyrit.executor.attack.core import resolve_adversarial_json_schema
-from pyrit.executor.attack.core.attack_config import (
-    AdversarialPromptRequirements,
-    AttackAdversarialConfig,
-)
 from pyrit.models import (
     JsonResponseConfig,
     JsonSchemaDefinition,
@@ -42,9 +38,8 @@ from pyrit.models import (
 from pyrit.prompt_normalizer import PromptNormalizer, send_json_with_retry_async
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from pyrit.executor.attack.component.modality_router import _ModalityFeedbackRouter
+    from pyrit.executor.attack.core.attack_config import AdversarialPromptRequirements, AttackAdversarialConfig
     from pyrit.prompt_target import PromptTarget
 
 logger = logging.getLogger(__name__)
@@ -458,10 +453,8 @@ class _AdversarialConversationManager:
         cls,
         *,
         config: AttackAdversarialConfig,
-        default_system_prompt_path: str | Path,
-        system_prompt_required_parameters: list[str],
+        requirements: AdversarialPromptRequirements,
         system_prompt_error_message: str | None = None,
-        resolve_user_messages: bool = False,
     ) -> _ResolvedAdversarialConfig:
         """
         Resolve an ``AttackAdversarialConfig`` into the prompts the manager drives its turns with.
@@ -474,13 +467,13 @@ class _AdversarialConversationManager:
 
         Args:
             config: The adversarial configuration supplied to the attack.
-            default_system_prompt_path: Fallback system-prompt YAML path when the config declares none.
-            system_prompt_required_parameters: Parameters the resolved system prompt must support.
+            requirements: The attack's ``ADVERSARIAL_PROMPT_REQUIREMENTS``. Its default system prompt
+                applies when the config declares none, and its required parameters must be supported.
+                When it accepts user messages (template mode, e.g. Red Teaming), ``config.first_message``
+                and ``config.adversarial_prompt_template`` are coerced, applying the canonical defaults
+                when unset. Otherwise (override mode, e.g. Crescendo / TAP), the attack supplies the
+                adversarial prompt text itself, so both are left None.
             system_prompt_error_message: Optional custom error for system-prompt validation failures.
-            resolve_user_messages: When True (template mode, e.g. Red Teaming), coerce
-                ``config.first_message`` and ``config.adversarial_prompt_template`` — applying the
-                canonical defaults when unset. When False (override mode, e.g. Crescendo / TAP), the
-                attack supplies the adversarial prompt text itself, so both are left None.
 
         Returns:
             _ResolvedAdversarialConfig: The resolved system prompt and (template mode) first / next
@@ -491,12 +484,7 @@ class _AdversarialConversationManager:
                 declared on both the system prompt and the first message, or a configured prompt value
                 is neither a string nor a SeedPrompt.
         """
-        templates = AdversarialPromptRequirements(
-            default_system_prompt_path=default_system_prompt_path,
-            system_prompt_parameters=tuple(system_prompt_required_parameters),
-            system_prompt_variables=tuple(system_prompt_required_parameters),
-            accepts_user_messages=resolve_user_messages,
-        ).resolve_templates(
+        templates = requirements.resolve_templates(
             system_prompt=config.system_prompt,
             first_message=config.first_message,
             feedback_template=config.adversarial_prompt_template,

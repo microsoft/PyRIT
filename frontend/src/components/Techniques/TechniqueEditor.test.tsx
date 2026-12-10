@@ -66,10 +66,10 @@ function promptConfiguration(): TechniqueConfiguration {
   }
 }
 
-function promptRejection(message: string) {
+function promptRejection(message: string, location = 'changes') {
   return {
     isAxiosError: true, message: 'Request failed', config: {}, toJSON: () => ({}),
-    response: { status: 400, data: { detail: message, errors: [{ field: 'changes.adversarial_system_prompt', message }] },
+    response: { status: 400, data: { detail: message, errors: [{ field: `${location}.adversarial_system_prompt`, message }] },
       headers: { 'Content-Type': 'application/json' }, config: {} },
   }
 }
@@ -176,8 +176,9 @@ describe('TechniqueEditor', () => {
     techniques.validateEdit.mockRejectedValueOnce(promptRejection(message))
     const original = promptConfiguration()
     const onApplied = jest.fn()
+    const onInvalid = jest.fn()
     render(<FluentProvider theme={webLightTheme}>
-      <TechniqueEditor original={original} autoApply onApplied={onApplied} />
+      <TechniqueEditor original={original} autoApply onApplied={onApplied} onInvalid={onInvalid} />
     </FluentProvider>)
     const field = await screen.findByRole('textbox', { name: 'Adversarial system prompt' })
     await user.clear(field)
@@ -190,6 +191,7 @@ describe('TechniqueEditor', () => {
     expect(fieldError.compareDocumentPosition(screen.getByText(/Template variables:/)))
       .toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(onApplied).not.toHaveBeenCalled()
+    expect(onInvalid).toHaveBeenCalledTimes(1)
     await user.click(screen.getByRole('button', { name: 'Reset to default: Adversarial system prompt' }))
     expect(field).toHaveFocus()
     expect(field).toHaveValue(original.prompt_templates?.adversarial_system_prompt?.value)
@@ -331,6 +333,31 @@ describe('TechniqueEditor', () => {
     expect(screen.getByRole('spinbutton', { name: 'count' })).toBeEnabled()
     await user.type(screen.getByRole('spinbutton', { name: 'count' }), '7')
     expect(screen.getByRole('spinbutton', { name: 'count' })).toHaveValue(7)
+  })
+
+  it('should show a creation prompt rejection on its field', async () => {
+    const user = userEvent.setup()
+    const message = 'Prompt text cannot be blank.'
+    techniques.listTypes.mockResolvedValue({ items: [{
+      attack_type: 'RedTeamingAttack', description: '', parameters: [],
+      supports_converters: false, supports_adversarial: true,
+      adversarial_prompt_fields: ['adversarial_system_prompt'],
+    }] })
+    techniques.createTechnique.mockRejectedValueOnce(promptRejection(message, 'body'))
+    render(<FluentProvider theme={webLightTheme}><UserPreferencesProvider>
+      <TechniqueEditor />
+    </UserPreferencesProvider></FluentProvider>)
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Attack type' }), 'RedTeamingAttack')
+    await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'custom_prompt')
+    const field = screen.getByRole('textbox', { name: 'Adversarial system prompt' })
+    await user.type(field, '   ')
+    const save = screen.getByRole('button', { name: 'Save technique' })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+    await waitFor(() => expect(field).toHaveAttribute('aria-invalid', 'true'))
+    expect(field).toHaveFocus()
+    expect(field).toHaveValue('   ')
+    expect(screen.getAllByText(message)).toHaveLength(1)
   })
 
   it('should exclude SDK-only targets from technique references', async () => {

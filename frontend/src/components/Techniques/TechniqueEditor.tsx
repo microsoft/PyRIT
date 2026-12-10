@@ -1,4 +1,4 @@
-import { type Dispatch, Fragment, type SetStateAction, useEffect, useMemo, useRef, useState } from 'react'
+import { type Dispatch, Fragment, type SetStateAction, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import {
   Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
@@ -101,11 +101,12 @@ function isPromptField(field: string): field is EditableAdversarialPromptField {
   return Object.prototype.hasOwnProperty.call(PROMPT_LABELS, field)
 }
 
-/** Server errors the API attributes to an edited prompt, keyed by that prompt. */
+/** Server errors the API attributes to a prompt, keyed by that prompt. */
 function serverPromptErrors(err: unknown): Partial<Record<EditableAdversarialPromptField, string>> {
   const result: Partial<Record<EditableAdversarialPromptField, string>> = {}
   for (const { field, message } of toApiError(err).fieldErrors) {
-    const name = field.startsWith('changes.') ? field.slice('changes.'.length) : ''
+    const name = field.startsWith('changes.') ? field.slice('changes.'.length)
+      : field.startsWith('body.') ? field.slice('body.'.length) : ''
     if (isPromptField(name)) result[name] = message
   }
   return result
@@ -120,12 +121,13 @@ interface TechniqueEditorProps {
   onApplied?: (result: TechniqueEditResponse) => void
   autoApply?: boolean
   onPending?: () => void
+  onInvalid?: () => void
   disabled?: boolean
 }
 
 /** Shared creation and run-local editor. Edit mode never registers a technique. */
 export default function TechniqueEditor({
-  onClose, onCreated, original, initial, onApplied, autoApply = false, onPending, disabled = false,
+  onClose, onCreated, original, initial, onApplied, autoApply = false, onPending, onInvalid, disabled = false,
 }: TechniqueEditorProps) {
   const styles = useTechniqueEditorStyles()
   const editing = original !== undefined
@@ -219,6 +221,16 @@ export default function TechniqueEditor({
     if (focusRequest.field) promptInputs.current[focusRequest.field]?.focus()
     else errorRef.current?.focus()
   }, [focusRequest])
+
+  useLayoutEffect(() => {
+    for (const field of Object.keys(PROMPT_LABELS) as EditableAdversarialPromptField[]) {
+      const input = promptInputs.current[field]
+      if (input && original?.prompt_templates?.[field]) {
+        input.style.height = 'auto'
+        input.style.height = `${input.scrollHeight}px`
+      }
+    }
+  }, [systemPrompt, seedPrompt, turnPrompt, original, loading])
 
   const selected = types.find((entry) => entry.attack_type === selectedType)
   const parameters = useMemo(
@@ -319,7 +331,10 @@ export default function TechniqueEditor({
 
   useEffect(() => {
     if (!autoApply || !original || revision === 0) return
-    if (editError || changesJson === undefined) return
+    if (editError || changesJson === undefined) {
+      onInvalid?.()
+      return
+    }
     let ignore = false
     const timer = window.setTimeout(() => {
       void techniquesApi.validateEdit({
@@ -331,12 +346,13 @@ export default function TechniqueEditor({
         if (ignore) return
         setError(toApiError(err).detail)
         setApiPromptErrors(serverPromptErrors(err))
+        onInvalid?.()
       }).finally(() => {
         if (!ignore) setValidating(false)
       })
     }, VALIDATION_DELAY_MS)
     return () => { ignore = true; window.clearTimeout(timer) }
-  }, [autoApply, original, revision, changesJson, editError, onApplied])
+  }, [autoApply, original, revision, changesJson, editError, onApplied, onInvalid])
 
   const submit = async (): Promise<void> => {
     const fail = (message: string, field?: EditableAdversarialPromptField): void => {

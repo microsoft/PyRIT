@@ -53,7 +53,7 @@ from pyrit.prompt_target import (
 )
 from pyrit.scenario import AtomicAttack, AttackTechnique, AttackTechniqueFactory, IncompatibleTechniqueError
 from pyrit.scenario.core import ScorerOverridePolicy, TechniqueRequirements
-from pyrit.scenario.core.attack_technique_factory import EditableTechniqueSettings
+from pyrit.scenario.core.attack_technique_factory import EditableTechniqueSettings, TechniquePromptError
 from pyrit.score import Scorer, SubStringScorer, TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -2023,11 +2023,25 @@ class TestAdversarialPromptValidation:
                 {"adversarial_system_prompt": "Bad {{ objective"},
                 "adversarial_system_prompt: Invalid prompt template",
             ),
+            (
+                CrescendoAttack,
+                {"adversarial_system_prompt": "   "},
+                "adversarial_system_prompt: Prompt text cannot be blank.",
+            ),
         ],
     )
     def test_construction_rejects_prompts_execution_cannot_render(self, attack_class, kwargs, error) -> None:
-        with pytest.raises(ValueError, match=re.escape(f"Factory 'test': {error}")):
+        with pytest.raises(TechniquePromptError, match=re.escape(f"Factory 'test': {error}")) as raised:
             AttackTechniqueFactory(name="test", attack_class=attack_class, **kwargs)
+        assert raised.value.field == next(iter(kwargs))
+        assert raised.value.reason.startswith(error.split(": ", 1)[1])
+
+    @pytest.mark.parametrize("attack_class", [CrescendoAttack, TreeOfAttacksWithPruningAttack])
+    def test_construction_accepts_empty_prompts_in_unused_slots(self, attack_class) -> None:
+        factory = AttackTechniqueFactory(
+            name="test", attack_class=attack_class, adversarial_seed_prompt="", adversarial_prompt_template=""
+        )
+        assert set(factory.get_adversarial_prompt_templates()) == {"adversarial_system_prompt"}
 
     def test_construction_accepts_empty_prompts_as_the_attack_fallback(self) -> None:
         factory = AttackTechniqueFactory(
@@ -2062,9 +2076,13 @@ class TestAdversarialPromptValidation:
         assert fallback
         assert copied.get_adversarial_prompt_templates()[field].value == fallback
 
-    def test_copy_rejects_prompts_execution_cannot_render(self) -> None:
+    @pytest.mark.parametrize(
+        ("prompt", "error"),
+        [("Pursue {{ goal }}", "Unsupported template variables: goal."), (" \n ", "Prompt text cannot be blank.")],
+    )
+    def test_copy_rejects_prompts_execution_cannot_render(self, prompt, error) -> None:
         source = AttackTechniqueFactory(name="test", attack_class=CrescendoAttack)
         settings = source.get_effective_settings()
-        settings.adversarial_system_prompt = "Pursue {{ goal }}"
-        with pytest.raises(ValueError, match=re.escape("adversarial_system_prompt: Unsupported template variables")):
+        settings.adversarial_system_prompt = prompt
+        with pytest.raises(TechniquePromptError, match=re.escape(f"adversarial_system_prompt: {error}")):
             source.with_settings(settings=settings)

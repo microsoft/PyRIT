@@ -18,7 +18,7 @@ from pyrit.executor.attack.core import (
     resolve_adversarial_system_prompt,
 )
 from pyrit.executor.attack.core.attack_config import AdversarialPromptRequirements
-from pyrit.models import SeedPrompt
+from pyrit.models import AdversarialPrompts, SeedPrompt
 from pyrit.prompt_target import PromptTarget
 from pyrit.score import Scorer, TrueFalseScorer
 
@@ -440,8 +440,45 @@ class TestAdversarialPromptRequirements:
             (CrescendoAttack, "system_prompt", "Pursue {{ goal }}", "Unsupported template variables: goal."),
             (CrescendoAttack, "first_message", "Start on {{ objective }}.", "This attack doesn't use this prompt."),
             (RedTeamingAttack, "system_prompt", "Bad {{ objective", "Invalid prompt template"),
+            (RedTeamingAttack, "first_message", " \n ", "Prompt text cannot be blank."),
+            (
+                CrescendoAttack,
+                "system_prompt",
+                SeedPrompt(value="   ", data_type="text"),
+                "Prompt text cannot be blank.",
+            ),
         ],
     )
     def test_validate_template_rejects_what_execution_cannot_render(self, attack_class, slot, prompt, error):
         with pytest.raises(ValueError, match=re.escape(error)):
             attack_class.get_adversarial_prompt_requirements().validate_template(slot=slot, prompt=prompt)
+
+    @pytest.mark.parametrize(
+        ("attack_class", "prompts", "error"),
+        [
+            (
+                RedTeamingAttack,
+                AdversarialPrompts(first_message=SeedPrompt(value="Use {{ feedback_text }}", data_type="text")),
+                "first_message: Unsupported template variables: feedback_text.",
+            ),
+            (
+                CrescendoAttack,
+                AdversarialPrompts(
+                    system_prompt=SeedPrompt(
+                        value="Pursue {{ goal }} for {{ objective }} in {{ max_turns }}",
+                        data_type="text",
+                        parameters=["objective", "max_turns"],
+                    )
+                ),
+                "system_prompt: Unsupported template variables: goal.",
+            ),
+            (
+                CrescendoAttack,
+                AdversarialPrompts(first_message=SeedPrompt(value="Start on {{ objective }}.", data_type="text")),
+                "first_message: This attack doesn't use this prompt.",
+            ),
+        ],
+    )
+    def test_validate_prompts_checks_each_slot_like_validate_template(self, attack_class, prompts, error):
+        with pytest.raises(ValueError, match=re.escape(error)):
+            attack_class.get_adversarial_prompt_requirements().validate_prompts(prompts=prompts)

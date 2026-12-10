@@ -89,6 +89,24 @@ _ADVERSARIAL_PROMPT_SLOTS = (
 )
 
 
+class TechniquePromptError(ValueError):
+    """An adversarial prompt can't be admitted; ``field`` names the prompt and ``reason`` says why."""
+
+    def __init__(self, reason: str, *, field: str, factory_name: str | None = None) -> None:
+        """
+        Initialize the error with the rejected prompt field.
+
+        Args:
+            reason (str): The short, user-facing rejection reason.
+            field (str): The adversarial prompt field that was rejected.
+            factory_name (str | None): The factory being built, added with the field to the message. Defaults to
+                None, which leaves the message as the reason.
+        """
+        super().__init__(f"Factory '{factory_name}': {field}: {reason}" if factory_name else reason)
+        self.field = field
+        self.reason = reason
+
+
 @dataclass
 class TechniqueFactorySettings:
     """Supplied factory settings with independent containers and shared live dependencies."""
@@ -289,10 +307,11 @@ class AttackTechniqueFactory(Identifiable):
             ValueError: If ``objective_target`` or
                 ``attack_adversarial_config`` is included in ``attack_kwargs``,
                 if ``uses_adversarial=False`` while an adversarial chat or
-                prompt is wired, if an adversarial prompt is set for a slot the
-                attack doesn't use or uses template variables execution doesn't
-                supply, or if ``use_score_as_feedback`` is set for an attack that
-                does not accept ``attack_scoring_config``.
+                prompt is wired, or if ``use_score_as_feedback`` is set for an
+                attack that does not accept ``attack_scoring_config``.
+            TechniquePromptError: If an adversarial prompt is set for a slot the
+                attack doesn't use, is blank, or uses template variables execution
+                doesn't supply.
         """
         self._name = name
         self._attack_class = attack_class
@@ -590,8 +609,8 @@ class AttackTechniqueFactory(Identifiable):
         An empty string keeps meaning "use the attack's fallback", so it is not checked.
 
         Raises:
-            ValueError: If a prompt is set for a slot the attack doesn't use, has invalid template
-                syntax, or uses a variable execution doesn't supply.
+            TechniquePromptError: If a prompt is set for a slot the attack doesn't use, is blank, has
+                invalid template syntax, or uses a variable execution doesn't supply.
         """
         for field, _ in _ADVERSARIAL_PROMPT_SLOTS:
             prompt = getattr(self, f"_{field}")
@@ -600,7 +619,7 @@ class AttackTechniqueFactory(Identifiable):
             try:
                 self.validate_adversarial_prompt(field=field, prompt=prompt)
             except ValueError as error:
-                raise ValueError(f"Factory '{self._name}': {field}: {error}") from error
+                raise TechniquePromptError(str(error), field=field, factory_name=self._name) from error
 
     def _validate_converter_composition(self) -> None:
         """
@@ -979,7 +998,7 @@ class AttackTechniqueFactory(Identifiable):
 
     def validate_adversarial_prompt(self, *, field: str, prompt: str | SeedPrompt) -> None:
         """
-        Check that a prompt for one adversarial prompt field parses and uses only supplied variables.
+        Check that a prompt for one adversarial prompt field has text, parses, and uses only supplied variables.
 
         Attacks that don't declare ``ADVERSARIAL_PROMPT_REQUIREMENTS`` are not checked.
 
@@ -989,8 +1008,8 @@ class AttackTechniqueFactory(Identifiable):
             prompt (str | SeedPrompt): The prompt text or template.
 
         Raises:
-            ValueError: If the attack doesn't use the prompt, the template syntax is invalid, or the
-                template uses a variable execution doesn't supply.
+            ValueError: If the attack doesn't use the prompt, the text is blank, the template syntax is
+                invalid, or the template uses a variable execution doesn't supply.
         """
         requirements = self._attack_class.ADVERSARIAL_PROMPT_REQUIREMENTS
         if requirements is None or "attack_adversarial_config" not in self._compatibility_helper.accepted_params:

@@ -24,9 +24,7 @@ export const useTechniqueEditorStyles = makeStyles({
   select: { width: '100%', minWidth: 0, '& select': { width: '100%', minWidth: 0 } },
   section: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalS },
   prompt: { minHeight: '7rem' },
-  // Prefilled adversarial prompts hold long effective prompts, so they start at the 30vh other prompt boxes use and
-  // can be dragged taller. Empty ones, as in the New technique form, keep the prompt minimum.
-  adversarialPrompt: { height: '30vh', minHeight: '7rem', maxHeight: 'none' },
+  adversarialPrompt: { minHeight: '7rem', maxHeight: '30vh' },
   // Reset keeps its place whether or not Edited shows, so the prompt doesn't move while typing.
   promptControls: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: tokens.spacingHorizontalS },
   edited: { color: tokens.colorNeutralForeground3 },

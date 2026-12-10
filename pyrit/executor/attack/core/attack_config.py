@@ -126,15 +126,15 @@ class AdversarialPromptRequirements:
 
     def validate_template(self, *, slot: str, prompt: str | SeedPrompt) -> None:
         """
-        Check that a prompt parses and uses only the variables execution supplies to its slot.
+        Check that a prompt has text, parses, and uses only the variables execution supplies to its slot.
 
         Args:
             slot (str): The prompt slot: ``system_prompt``, ``first_message`` or ``feedback_template``.
             prompt (str | SeedPrompt): The prompt text or template.
 
         Raises:
-            ValueError: If the attack doesn't use the slot, the template syntax is invalid, or the
-                template uses a variable execution doesn't supply.
+            ValueError: If the attack doesn't use the slot, the text is blank, the template syntax is
+                invalid, or the template uses a variable execution doesn't supply.
         """
         supplied = self.get_template_variables().get(slot)
         if supplied is None:
@@ -143,6 +143,8 @@ class AdversarialPromptRequirements:
             prompt = SeedPrompt(value=prompt, data_type="text")
         if prompt.data_type != "text":
             return
+        if not prompt.value.strip():
+            raise ValueError("Prompt text cannot be blank.")
         if unknown := set(prompt.get_template_parameter_names()) - supplied:
             raise ValueError(f"Unsupported template variables: {', '.join(sorted(unknown))}.")
 
@@ -238,17 +240,17 @@ class AdversarialPromptRequirements:
         self, *, prompts: AdversarialPrompts, system_prompt_prefix: str | SeedPrompt | None = None
     ) -> None:
         """
-        Validate every supplied slot against the effective system prompt.
+        Validate every supplied slot with ``validate_template``, then against the effective system prompt.
 
         Raises:
-            ValueError: If an unused slot is supplied or the effective prompt contracts conflict.
+            ValueError: If a supplied slot fails ``validate_template`` or the effective prompt contracts conflict.
         """
-        if not self.accepts_user_messages:
-            unsupported = [
-                name for name in ("first_message", "feedback_template") if getattr(prompts, name) is not None
-            ]
-            if unsupported:
-                raise ValueError(f"Attack does not consume named prompt slots: {unsupported}.")
+        for slot in ("system_prompt", "first_message", "feedback_template"):
+            if (prompt := getattr(prompts, slot)) is not None:
+                try:
+                    self.validate_template(slot=slot, prompt=prompt)
+                except ValueError as error:
+                    raise ValueError(f"{slot}: {error}") from error
         system = self.resolve_system_prompt(
             system_prompt=prompts.system_prompt,
             system_prompt_prefix=system_prompt_prefix,

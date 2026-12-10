@@ -1924,12 +1924,14 @@ describe('ScenarioDetail', () => {
     await user.clear(turns)
     await user.type(turns, '0')
     expect(screen.getByRole('alert')).toHaveTextContent('Turn count must be a positive integer.')
+    expect(screen.getByText('Fix the technique settings before launch.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
     expect(mockTechniques.validateEdit).not.toHaveBeenCalled()
     await user.clear(turns)
     await user.type(turns, '3')
     await waitFor(() => expect(mockTechniques.validateEdit).toHaveBeenCalledTimes(1))
     expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
+    expect(screen.getByText('Validating technique settings before launch.')).toBeInTheDocument()
     const configuration = techniqueConfiguration('default_technique')
     await act(async () => {
       resolveEdit({
@@ -1946,10 +1948,12 @@ describe('ScenarioDetail', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Cannot validate this draft')
     expect(turns).toHaveValue(4)
     expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
+    expect(screen.getByText('Fix the technique settings before launch.')).toBeInTheDocument()
     expect(mockStartRun).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Edited - click to reset' }))
     expect(await screen.findByRole('spinbutton', { name: 'Turn count' })).toHaveValue(2)
     await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+    expect(screen.queryByText('Fix the technique settings before launch.')).not.toBeInTheDocument()
   })
 
   it('should hide unsupported history controls without silently discarding an existing conversation', async () => {
