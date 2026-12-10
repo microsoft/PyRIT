@@ -31,6 +31,7 @@ import {
 } from '@fluentui/react-icons'
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import MediaPreview from '@/components/Media/MediaPreview'
+import { useVerticalOverflow } from '@/hooks/useVerticalOverflow'
 
 import type { DisplayScore, Message, MessageAttachment } from '@/types'
 import { scoreSummaryFromBackendScore, scoreSummaryValue } from '@/utils/scoreSummary'
@@ -416,28 +417,27 @@ function MessageScores({ scores, groupId }: { scores: DisplayScore[]; groupId: s
 
 interface CollapsibleMessageContentProps {
   children: ReactNode
+  label: string
+  testId: string
 }
 
-function CollapsibleMessageContent({ children }: CollapsibleMessageContentProps) {
+function CollapsibleMessageContent({ children, label, testId }: CollapsibleMessageContentProps) {
   const styles = useMessageListStyles()
   const contentId = useId()
   const previewRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
+  const focusTargetRef = useRef<HTMLElement>(null)
   const [expanded, setExpanded] = useState(false)
-  const [overflowing, setOverflowing] = useState(false)
+  const overflowing = useVerticalOverflow({
+    containerRef: previewRef,
+    contentRef,
+    enabled: !expanded,
+  })
 
   useLayoutEffect(() => {
-    const preview = previewRef.current
-    const content = contentRef.current
-    if (!preview || !content) return
-    const measure = (): void => {
-      if (!expanded) setOverflowing(preview.scrollHeight > preview.clientHeight)
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(preview)
-    observer.observe(content)
-    return () => observer.disconnect()
+    if (!expanded) return
+    focusTargetRef.current?.scrollIntoView({ block: 'nearest' })
+    focusTargetRef.current = null
   }, [expanded])
 
   return (
@@ -449,7 +449,10 @@ function CollapsibleMessageContent({ children }: CollapsibleMessageContentProps)
         className={!expanded ? styles.messagePreview : undefined}
         onFocusCapture={(event: FocusEvent<HTMLDivElement>) => {
           // Pointer focus must not move the control before its click completes.
-          if (overflowing && event.target.matches(':focus-visible')) setExpanded(true)
+          if (!expanded && overflowing && event.target.matches(':focus-visible')) {
+            focusTargetRef.current = event.target
+            setExpanded(true)
+          }
         }}
       >
         <div ref={contentRef}>{children}</div>
@@ -463,6 +466,8 @@ function CollapsibleMessageContent({ children }: CollapsibleMessageContentProps)
           iconPosition="after"
           aria-expanded={expanded}
           aria-controls={contentId}
+          aria-label={`${expanded ? 'Show less' : 'Show more'} of ${label}`}
+          data-testid={testId}
           onClick={() => setExpanded((current: boolean) => !current)}
         >
           {expanded ? 'Show less' : 'Show more'}
@@ -570,6 +575,7 @@ export default function MessageList({
           : isUser ? 'User' : isSimulated ? 'Simulated'
           : message.role === 'system' ? 'System' : message.role === 'tool' ? 'Tool'
             : message.role === 'developer' ? 'Developer' : 'Assistant'
+        const messageLabel = `${avatarName.toLowerCase()} message ${index + 1}`
         const renderPieces = getRenderMessagePieces(message, index)
 
         return (
@@ -585,7 +591,6 @@ export default function MessageList({
               className={mergeClasses(styles.messageContent, isUser && styles.userMessageContent)}
               data-testid={`message-bubble-${index}`}
             >
-              <CollapsibleMessageContent key={conversationId}>
               {/* Error rendering */}
               {message.error && (
                 <div className={styles.errorContainer}>
@@ -604,10 +609,16 @@ export default function MessageList({
               {message.reasoningSummaries && message.reasoningSummaries.length > 0 && (
                 <div className={styles.reasoningContainer} data-testid="reasoning-summary">
                   <div className={styles.reasoningLabel}>Reasoning</div>
-                  {message.reasoningSummaries.map((summary, i) => (
-                    <Text key={i} className={styles.reasoningText} block>
-                      {summary}
-                    </Text>
+                  {message.reasoningSummaries.map((summary: string, i: number) => (
+                    <CollapsibleMessageContent
+                      key={`${conversationId ?? ''}:${i}`}
+                      label={`${messageLabel}, reasoning summary ${i + 1}`}
+                      testId={`toggle-message-${index}-reasoning-${i}-btn`}
+                    >
+                      <Text className={styles.reasoningText} block>
+                        {summary}
+                      </Text>
+                    </CollapsibleMessageContent>
                   ))}
                 </div>
               )}
@@ -617,7 +628,13 @@ export default function MessageList({
                 <div className={styles.originalSection} data-testid="original-section">
                   <div className={styles.sectionLabel}>Original</div>
                   {message.originalContent && (
-                    <Text className={styles.originalText}>{message.originalContent}</Text>
+                    <CollapsibleMessageContent
+                      key={conversationId}
+                      label={`${messageLabel}, original text`}
+                      testId={`toggle-message-${index}-original-btn`}
+                    >
+                      <Text className={styles.originalText}>{message.originalContent}</Text>
+                    </CollapsibleMessageContent>
                   )}
                   {message.originalAttachments && message.originalAttachments.length > 0 && (
                     <div className={styles.attachmentsContainer}>
@@ -658,22 +675,28 @@ export default function MessageList({
                           className={styles.pieceRow}
                           data-testid={`message-piece-${index}-${piece.pieceIndex}`}
                         >
-                          {message.isLoading ? (
-                            <Text className={styles.loadingEllipsis}>{piece.content}</Text>
-                          ) : globalMarkdown ? (
-                            <MarkdownContent content={piece.content} testId={markdownTestId} />
-                          ) : formatted !== null ? (
-                            <pre
-                              className={styles.messageJsonBlock}
-                              data-testid={message.displayPieces
-                                ? `message-json-${index}-${piece.pieceIndex}`
-                                : `message-json-${index}`}
-                            >
-                              {formatted}
-                            </pre>
-                          ) : (
-                            <Text className={styles.messageText}>{piece.content}</Text>
-                          )}
+                          <CollapsibleMessageContent
+                            key={conversationId}
+                            label={`${messageLabel}, text piece ${piece.pieceIndex + 1}`}
+                            testId={`toggle-message-${index}-piece-${piece.pieceIndex}-btn`}
+                          >
+                            {message.isLoading ? (
+                              <Text className={styles.loadingEllipsis}>{piece.content}</Text>
+                            ) : globalMarkdown ? (
+                              <MarkdownContent content={piece.content} testId={markdownTestId} />
+                            ) : formatted !== null ? (
+                              <pre
+                                className={styles.messageJsonBlock}
+                                data-testid={message.displayPieces
+                                  ? `message-json-${index}-${piece.pieceIndex}`
+                                  : `message-json-${index}`}
+                              >
+                                {formatted}
+                              </pre>
+                            ) : (
+                              <Text className={styles.messageText}>{piece.content}</Text>
+                            )}
+                          </CollapsibleMessageContent>
                           <div className={styles.scoreControls}>
                             {piece.scores && piece.scores.length > 0 && (
                               <MessageScores scores={piece.scores} groupId={groupId} />
@@ -736,8 +759,6 @@ export default function MessageList({
                   })}
                 </div>
               )}
-              </CollapsibleMessageContent>
-
               {!message.isLoading && !message.error && (
                 <div className={styles.messageActions} data-testid={`message-actions-${index}`}>
                   {onCopyToInput && (
