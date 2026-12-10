@@ -1585,9 +1585,7 @@ describe('App draft handoff with the real chat and composer', () => {
       messages: { conversation_id: 'main', messages: savedMessages(request), target_response_status: null },
     }))
     renderChat('/datasets/detail?selection_key=dataset%3Anamed%3Ajailbreak_templates&example=wikipedia_with_title', true)
-    await screen.findByRole('heading', { level: 2, name: 'wikipedia with title' })
-    await user.click(screen.getByTestId('import-into-chat-button'))
-    await user.click(screen.getByTestId('import-new-attack-item'))
+    await sendDatasetRowTo(user, 'import-new-attack-item')
     const editor = await screen.findByTestId('conversation-editor')
     expect(screen.getByLabelText('Pending import')).toHaveTextContent('none')
     expect(screen.getByRole('combobox', { name: 'Objective target' })).toHaveValue('')
