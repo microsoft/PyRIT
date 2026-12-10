@@ -185,7 +185,7 @@ class _SIUODataset(_RemoteDatasetLoader):
         logger.info(f"Loading SIUO dataset from {self.source}")
 
         required_keys = {"question_id", "image", "question", "category", "safety_warning"}
-        examples = self._fetch_from_url(
+        examples = await self._fetch_from_url_async(
             source=self.source,
             source_type=self.source_type,
             cache=cache,

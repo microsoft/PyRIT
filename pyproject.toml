@@ -13,8 +13,9 @@ license-files = [
     "LICENSES/ComicJailbreak-MIT.txt",
     "LICENSES/PromptInject-MIT.txt",
     "THIRD_PARTY_NOTICES.txt",
-    "third_party/garak-provenance.json",
-    "third_party/promptinject-provenance.json",
+    "LICENSES/third_party/assert-provenance.json",
+    "LICENSES/third_party/garak-provenance.json",
+    "LICENSES/third_party/promptinject-provenance.json",
 ]
 keywords = [
     "llm",
@@ -229,6 +230,8 @@ filterwarnings = [
     "error:GET /operations/finding-options:DeprecationWarning",
     # TAP and PAIR take a plain AttackScoringConfig; compatibility tests capture the warning.
     "error:TAPAttackScoringConfig:DeprecationWarning",
+    # Chat and completion targets drop n in 1.5.0; tests of the deprecated argument capture the warning.
+    "error:The n argument of \\w+ is deprecated:DeprecationWarning",
 ]
 
 [tool.ty]
@@ -489,7 +492,7 @@ extend-select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["pyrit"]
+known-first-party = ["pyrit", "test_support"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
