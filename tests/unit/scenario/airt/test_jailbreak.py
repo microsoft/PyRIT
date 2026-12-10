@@ -607,11 +607,25 @@ class TestJailbreakAttackGeneration:
             names = [a.atomic_attack_name for a in scenario._atomic_attacks]
             assert [a.trial_index for a in scenario._atomic_attacks] == [1, 2, 3]
             assert names == [f"{names[0].removesuffix('_trial_1')}_trial_{n}" for n in (1, 2, 3)]
+            # The identity, which a rerun restores its parameters from, records only the trial count.
+            identity_params = scenario._build_scenario_identifier().params
+            assert identity_params["trials_per_objective"] == 3
+            assert "num_jailbreak_attempts" not in identity_params
 
     def test_deprecated_num_attempts_must_agree_with_trials(self, mock_objective_scorer) -> None:
         scenario = Jailbreak(objective_scorer=mock_objective_scorer)
         with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="disagree"):
             scenario.set_params_from_args(args={"num_jailbreak_attempts": 3, "trials_per_objective": 2})
+
+    def test_deprecated_num_attempts_overrides_default_trials(self, mock_objective_scorer) -> None:
+        # The GUI launch form always sends trials at its default, beside the deprecated field.
+        scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+        with pytest.warns(DeprecationWarning, match="num_jailbreak_attempts"):
+            scenario.set_params_from_args(
+                args={"num_jailbreak_attempts": 3, "trials_per_objective": Jailbreak.TRIALS_PER_OBJECTIVE}
+            )
+        assert scenario.params["trials_per_objective"] == 3
+        assert scenario.params["num_jailbreak_attempts"] is None
 
 
 @pytest.mark.usefixtures(*FIXTURES)
