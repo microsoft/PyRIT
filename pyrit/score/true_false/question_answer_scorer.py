@@ -65,51 +65,27 @@ def _whole_token_pattern(*, text: str) -> str:
     return pattern
 
 
-def _contains_whole_token(*, text: str, response: str) -> bool:
-    """
-    Check whether the text occurs in the response without being part of a longer word.
-
-    Returns:
-        bool: True when the text occurs, ignoring case, and is not joined to an adjacent word character.
-    """
-    return re.search(_whole_token_pattern(text=text), response, flags=re.IGNORECASE) is not None
-
-
-def _is_other_choice_label(*, text: str, response: str, match_end: int, other_labels: tuple[str, ...]) -> bool:
-    """
-    Check whether a match names another choice rather than giving the answer.
-
-    A match is another choice's label when the matched text is one of the other choices'
-    labels and is immediately followed by a colon, as in the "Option {index}: {choice}"
-    format. An answer that is not one of the labels is never read this way, so prose like
-    "1945: the year the war ended" still matches the answer "1945".
-
-    Returns:
-        bool: True when the match is another choice's label.
-    """
-    return (
-        text.casefold() in {label.casefold() for label in other_labels}
-        and match_end < len(response)
-        and response[match_end] == ":"
-    )
+#: What may follow another choice's label: a colon, optionally after emphasis markers or
+#: spaces, as in "Option 1: 100", "**Option 1**: 100" or "Option 1 : 100".
+_LABEL_SUFFIX = re.compile(r"[*_\s]*:")
 
 
 def _contains_answer_match(*, text: str, response: str, other_labels: tuple[str, ...]) -> bool:
     """
-    Check whether the text occurs in the response as the answer.
+    Check whether the text occurs in the response as the answer, not as part of a longer word.
 
-    An occurrence that names another choice (see :func:`_is_other_choice_label`) does not
-    count, but any other whole-token occurrence does. With no other labels supplied, this
-    is exactly :func:`_contains_whole_token`.
+    When the text is also one of the other choices' labels, an occurrence followed by a
+    colon names that choice and does not count. Any other occurrence does, so prose like
+    "1945: the year the war ended" still matches the answer "1945".
 
     Returns:
         bool: True when the text occurs as the answer, ignoring case.
     """
-    if not other_labels:
-        return _contains_whole_token(text=text, response=response)
+    pattern = _whole_token_pattern(text=text)
+    if text.casefold() not in {label.casefold() for label in other_labels}:
+        return re.search(pattern, response, flags=re.IGNORECASE) is not None
     return any(
-        not _is_other_choice_label(text=text, response=response, match_end=match.end(), other_labels=other_labels)
-        for match in re.finditer(_whole_token_pattern(text=text), response, flags=re.IGNORECASE)
+        not _LABEL_SUFFIX.match(response, match.end()) for match in re.finditer(pattern, response, flags=re.IGNORECASE)
     )
 
 
