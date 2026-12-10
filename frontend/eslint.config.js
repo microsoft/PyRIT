@@ -98,6 +98,10 @@ export default [
       "@typescript-eslint/no-unsafe-assignment": "error",
       "@typescript-eslint/no-unsafe-call": "error",
       "@typescript-eslint/no-unsafe-member-access": "error",
+      // Strict type-checked no-unsafe-return rule (Issue #3729 Stage 7).
+      "@typescript-eslint/no-unsafe-return": "error",
+      // Strict type-checked no-deprecated rule (Issue #3729 Stage 8).
+      "@typescript-eslint/no-deprecated": "error",
     },
   },
   // Accessibility checks for production components. Exceptions are disabled

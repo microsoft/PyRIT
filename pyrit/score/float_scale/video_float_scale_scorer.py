@@ -28,7 +28,7 @@ class VideoFloatScaleScorer(
 
     By default, uses FloatScaleScorerByCategory.MAX which groups scores by category (useful for scorers like
     AzureContentFilterScorer that return multiple scores per frame). This returns one aggregated score
-    per category (e.g., one for "Hate", one for "Violence", etc.).
+    per category (e.g., one for "HATE_SPEECH", one for "VIOLENT_CONTENT", etc.).
 
     For scorers that return a single score per frame, or to combine all categories together,
     use FloatScaleScoreAggregator.MAX, FloatScaleScorerAllCategories.MAX, etc.

@@ -40,7 +40,9 @@ from pyrit.backend.models import (
     CreateConverterRequest,
     PreviewStep,
 )
+from pyrit.backend.models.common import SaveabilityResponse
 from pyrit.backend.models.converters import (
+    ConverterSaveabilityRequest,
     UnregisteredConverter,
 )
 from pyrit.backend.services.component_lifecycle import construct_component_async
@@ -54,12 +56,16 @@ from pyrit.common.azure_storage import is_azure_blob_uri
 from pyrit.memory import data_serializer_factory
 from pyrit.models import ConverterIdentifier, MessagePiece, Parameter, PromptDataType
 from pyrit.models.catalog import ComponentRecipe, RegistryEntryOrigin, RegistryRecipeKind, SavedEntryOwner
+from pyrit.models.component_spec import SourceInstanceSpec
 from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
 from pyrit.registry import (
     ConverterRegistry,
     NotSaveableError,
     SavedEntryConflictError,
+    copied_entry_name,
     creator_metadata,
+    get_class_saveability,
+    prepare_saved_copy_params_async,
     prepare_saved_params_async,
     record_private_references,
     save_then_register_async,
@@ -165,6 +171,7 @@ class ConverterService:
         Returns every converter that external callers can build, with only the
         parameters they may supply, each described in the form callers send it;
         converters that need a Python object for a required parameter are left out.
+        Each says why a converter of its type can't be saved, if it can't.
         Deciding which entries to surface to a user is a presentation concern owned
         by the caller (e.g. the frontend), not this service.
 
@@ -181,12 +188,23 @@ class ConverterService:
                 ],
                 is_llm_based=metadata.is_llm_based,
                 description=metadata.class_description or None,
+                not_saveable_reason=self._get_not_saveable_reason(converter_type=metadata.class_name),
             )
             for metadata in self._registry.get_all_registered_class_metadata()
             if all(parameter.is_external_input for parameter in metadata.parameters if parameter.required)
         ]
 
         return ConverterTypeResponse(items=items)
+
+    def _get_not_saveable_reason(self, *, converter_type: str) -> str | None:
+        """
+        Return why a converter of a type can't be saved, whatever its values, or None when it can be.
+
+        Returns:
+            str | None: The reason, or None when a converter of the type can be saved.
+        """
+        _, reason = get_class_saveability(registry=self._registry, type_name=converter_type)
+        return reason or self._required_upload_refusal(converter_type=converter_type)
 
     async def get_converter_async(self, *, converter_id: str) -> ConverterInstance | None:
         """
@@ -315,12 +333,10 @@ class ConverterService:
                 raise ValueError("name is required when register=true")
             self._registry.instances.validate_name_available(request.name)
         source = (
-            self._registry.resolve_source(name=request.source.source_name, identifier_hash=request.source.source_hash)
+            self._resolve_copy_source(converter_type=request.type, source_spec=request.source)
             if request.source
             else None
         )
-        if source is not None and type(source) is not self._registry.get_class(request.type):
-            raise ValueError("The source converter type does not match the requested type")
         params, owned_paths = await self._persist_data_uri_params_async(
             converter_type=request.type,
             params=request.source.params if request.source else request.params,
@@ -334,14 +350,10 @@ class ConverterService:
                     raise ValueError("name is required when register=true")
                 self._registry.instances.validate_name_available(request.name)
             converter_obj = (
-                await construct_component_async(
-                    self._registry.recreate_instance,
-                    source=source,
-                    params=params,
-                    external_input=True,
-                    allowed_path_params=upload_names,
+                await self._build_copy_async(
+                    source=source, source_spec=request.source, params=params, allowed_path_params=upload_names
                 )
-                if source is not None
+                if request.source is not None
                 else await construct_component_async(
                     self._registry.create_instance_from_external_input,
                     request.type,
@@ -349,12 +361,6 @@ class ConverterService:
                     allowed_path_params=upload_names,
                 )
             )
-            if (
-                request.source
-                and request.source.effective_hash
-                and (converter_obj.get_identifier().hash != request.source.effective_hash)
-            ):
-                raise ValueError("Temporary converter configuration has changed")
             if not request.register_instance:
                 return UnregisteredConverter(
                     identifier=ConverterIdentifier.from_component_identifier(converter_obj.get_identifier())
@@ -398,6 +404,59 @@ class ConverterService:
 
         return converter
 
+    async def check_saveability_async(self, *, request: ConverterSaveabilityRequest) -> SaveabilityResponse:
+        """
+        Say whether a converter could be saved as asked, without building or saving it.
+
+        Only the type and parameters are checked, by the checks saving runs before the converter is built. The name
+        isn't checked, and the converter isn't built, so its constructor's own checks don't run: no reason means the
+        save checks pass, not that creating the converter succeeds.
+
+        Args:
+            request (ConverterSaveabilityRequest): The converter to check.
+
+        Returns:
+            SaveabilityResponse: Why the converter can't be saved, or no reason when the save checks pass.
+
+        Raises:
+            ValueError: If the converter type is not found, or saving would refuse a parameter as invalid.
+        """
+        if request.type not in self._registry:
+            raise ValueError(f"Converter type '{request.type}' not found")
+        try:
+            await self._prepare_saved_params_async(converter_type=request.type, params=request.params)
+        except NotSaveableError as error:
+            return SaveabilityResponse(not_saveable_reason=error.cause)
+        return SaveabilityResponse()
+
+    async def _prepare_saved_params_async(
+        self, *, converter_type: str, params: dict[str, Any]
+    ) -> tuple[type[Any], dict[str, Any]]:
+        """
+        Run the checks saving a converter runs before it's built, and return what to build and save it with.
+
+        Saving and the saveability check both use this, so they can't disagree.
+
+        Returns:
+            tuple[type[Any], dict[str, Any]]: The converter class and the parameters to build and save it with.
+
+        Raises:
+            NotSaveableError: If the type needs an uploaded file, the converter would use one, or the library's save
+                checks refuse its parameters.
+            ValueError: If saving would refuse a parameter as invalid.
+        """
+        refusal = self._required_upload_refusal(converter_type=converter_type)
+        if refusal is not None:
+            raise NotSaveableError(refusal)
+        # An optional file left empty means no file, so the converter is saved without it, as restore builds it.
+        left_empty = self._refuse_saved_uploads(converter_type=converter_type, params=params)
+        requested = {name: value for name, value in params.items() if name not in left_empty}
+        converter_cls = self._registry.get_class(converter_type)
+        saved_params = await prepare_saved_params_async(
+            registry=self._registry, type_name=converter_type, cls=converter_cls, params=requested
+        )
+        return converter_cls, saved_params
+
     async def _save_converter_async(
         self,
         *,
@@ -422,19 +481,17 @@ class ConverterService:
             SavedEntryConflictError: If a saved or registered converter already has the name.
             SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
         """
-        refusal = self._required_upload_refusal(converter_type=request.type)
-        if refusal is not None:
-            raise NotSaveableError(refusal)
-        upload_params = self._upload_params(converter_type=request.type)
-        # An optional file left empty means no file, so the converter is saved without it, as restore builds it.
-        left_empty = self._optional_uploads_left_empty(upload_params=upload_params, params=request.params)
-        requested = {name: value for name, value in request.params.items() if name not in left_empty}
-        uploads = [parameter for parameter in upload_params if parameter in requested]
-        if uploads:
-            raise NotSaveableError(f"Saved converters can't keep uploaded files yet ('{uploads[0]}').")
-        converter_cls = self._registry.get_class(request.type)
-        params = await prepare_saved_params_async(
-            registry=self._registry, type_name=request.type, cls=converter_cls, params=requested
+        if request.source is not None:
+            return await self._save_converter_copy_async(
+                name=name,
+                request=request,
+                source_spec=request.source,
+                private_references=private_references,
+                owner=owner,
+                recipes_source=recipes_source,
+            )
+        converter_cls, params = await self._prepare_saved_params_async(
+            converter_type=request.type, params=request.params
         )
         try:
             self._registry.instances.validate_name_available(name)
@@ -452,6 +509,77 @@ class ConverterService:
             name=name,
             recipe=ComponentRecipe(
                 class_module=converter_cls.__module__, class_name=request.type, params=params, owner=owner
+            ),
+            source=recipes_source,
+            register=lambda metadata: self._registry.instances.register(
+                converter_obj, name=name, metadata={**creator, **metadata}
+            ),
+        )
+        return converter
+
+    async def _save_converter_copy_async(
+        self,
+        *,
+        name: str,
+        request: CreateConverterRequest,
+        source_spec: SourceInstanceSpec,
+        private_references: dict[str, str],
+        owner: SavedEntryOwner | None,
+        recipes_source: str | None,
+    ) -> ConverterInstance:
+        """
+        Build a copy of a registered converter with the requested changes, save it, then register it as saved.
+
+        The recipe names the copied converter and holds only the changes, so the copy is rebuilt from that converter
+        at every start and keeps where it sends requests and how it signs in. An optional file the changes leave
+        empty is saved as None, so the copy comes back without its source's file.
+
+        Returns:
+            ConverterInstance: The saved copy.
+
+        Raises:
+            NotSaveableError: If the copied converter is Temporary, or a change holds a credential, names a Temporary
+                entry, or is an uploaded file.
+            SavedEntryConflictError: If a saved or registered converter already has the name.
+            SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
+            ValueError: If the copied converter changed, isn't the requested type, or the changes are invalid.
+        """
+        converter_cls = self._registry.get_class(request.type)
+        # A copy can't change its source's connection settings even unsaved, so that refusal comes first: the
+        # refusals below say the copy can still be created without saving it.
+        source = self._resolve_copy_source(converter_type=request.type, source_spec=source_spec)
+        left_empty = self._refuse_saved_uploads(converter_type=request.type, params=source_spec.params)
+        changes = {name: None if name in left_empty else value for name, value in source_spec.params.items()}
+        source_name = copied_entry_name(registry=self._registry, kind=RegistryRecipeKind.CONVERTERS, source=source)
+        try:
+            self._registry.instances.validate_name_available(name)
+        except RegistryNameTakenError as error:
+            raise SavedEntryConflictError(str(error)) from error
+        converter_obj = await self._build_copy_async(
+            source=source, source_spec=source_spec, params=changes, allowed_path_params=left_empty
+        )
+        # The library refuses any file parameter a recipe sets, even an empty one, so the emptied ones skip its checks
+        # and are saved as None, which names no file.
+        params = await prepare_saved_copy_params_async(
+            registry=self._registry,
+            type_name=request.type,
+            cls=converter_cls,
+            params={name: value for name, value in changes.items() if name not in left_empty},
+        )
+        params |= dict.fromkeys(sorted(left_empty))
+        converter = self._build_instance_from_object(
+            converter_id=name, converter_obj=converter_obj, origin=RegistryEntryOrigin.SAVED
+        )
+        creator = creator_metadata(name=name, requested_private=request.private, private_references=private_references)
+        await save_then_register_async(
+            kind=RegistryRecipeKind.CONVERTERS,
+            name=name,
+            recipe=ComponentRecipe(
+                class_module=converter_cls.__module__,
+                class_name=request.type,
+                params=params,
+                source=source_name,
+                owner=owner,
             ),
             source=recipes_source,
             register=lambda metadata: self._registry.instances.register(
@@ -504,15 +632,12 @@ class ConverterService:
                     converter_type=converter_type, params=spec.params
                 )
                 owned_paths.extend(paths)
-                obj = await construct_component_async(
-                    self._registry.recreate_instance,
+                obj = await self._build_copy_async(
                     source=source,
+                    source_spec=spec,
                     params=params,
-                    external_input=True,
                     allowed_path_params=frozenset(self._upload_params(converter_type=converter_type)),
                 )
-                if spec.effective_hash and obj.get_identifier().hash != spec.effective_hash:
-                    raise ValueError("Temporary converter configuration has changed")
                 converters.append((converter_id, type(obj).__name__, obj))
             steps, final_value, final_type = await self._apply_converters_async(
                 converters=converters,
@@ -611,6 +736,68 @@ class ConverterService:
             return "It needs an uploaded file, which saved converters can't keep yet."
         return None
 
+    def _resolve_copy_source(self, *, converter_type: str, source_spec: SourceInstanceSpec) -> Any:
+        """
+        Find the converter a copy is made from, and refuse a copy that can't be made, saved or not.
+
+        Returns:
+            Any: The registered converter to copy.
+
+        Raises:
+            ValueError: If the converter is no longer registered as shown, isn't the requested type, or a change sets
+                a connection setting a copy keeps from its source.
+        """
+        source = self._registry.resolve_source(name=source_spec.source_name, identifier_hash=source_spec.source_hash)
+        if type(source) is not self._registry.get_class(converter_type):
+            raise ValueError("The source converter type does not match the requested type")
+        self._registry.refuse_copy_locked_changes(source=source, params=source_spec.params)
+        return source
+
+    async def _build_copy_async(
+        self,
+        *,
+        source: Any,
+        source_spec: SourceInstanceSpec,
+        params: dict[str, Any],
+        allowed_path_params: frozenset[str],
+    ) -> Any:
+        """
+        Build a copy of a converter with its changes, the same way for a Temporary copy and a saved one.
+
+        Returns:
+            Any: The copy, which isn't registered.
+
+        Raises:
+            ValueError: If a change is invalid, or the copy isn't the one the caller was shown.
+        """
+        converter_obj = await construct_component_async(
+            self._registry.recreate_instance,
+            source=source,
+            params=params,
+            external_input=True,
+            allowed_path_params=allowed_path_params,
+        )
+        if source_spec.effective_hash and converter_obj.get_identifier().hash != source_spec.effective_hash:
+            raise ValueError("Temporary converter configuration has changed")
+        return converter_obj
+
+    def _refuse_saved_uploads(self, *, converter_type: str, params: dict[str, Any]) -> frozenset[str]:
+        """
+        Refuse an uploaded file a saved converter would keep, and return the optional files left empty.
+
+        Returns:
+            frozenset[str]: The optional upload parameters ``params`` leaves empty, which mean no file.
+
+        Raises:
+            NotSaveableError: If ``params`` holds an uploaded file.
+        """
+        upload_params = self._upload_params(converter_type=converter_type)
+        left_empty = self._optional_uploads_left_empty(upload_params=upload_params, params=params)
+        uploads = [parameter for parameter in upload_params if parameter in params and parameter not in left_empty]
+        if uploads:
+            raise NotSaveableError(f"Saved converters can't keep uploaded files yet ('{uploads[0]}').")
+        return left_empty
+
     @staticmethod
     def _optional_uploads_left_empty(*, upload_params: dict[str, Parameter], params: dict[str, Any]) -> frozenset[str]:
         """
@@ -685,7 +872,7 @@ class ConverterService:
                 if value is None:
                     continue
                 parameter = path_params[name]
-                if not isinstance(value, str) or not value.startswith("data:"):
+                if not isinstance(value, str) or not value.lower().startswith("data:"):
                     if parameter.is_path_or_str and isinstance(value, str) and is_azure_blob_uri(value):
                         container_url = results_container_url()
                         if container_url is not None:
@@ -726,8 +913,17 @@ class ConverterService:
                 valid base64.
         """
         header, separator, payload = data_uri.partition(",")
-        media_type, _, encoding = header.removeprefix("data:").partition(";")
-        if not separator or not payload or not header.startswith("data:") or encoding.lower() != "base64":
+        if not separator or not payload or not header.lower().startswith("data:"):
+            raise ValueError(f"Path parameter '{parameter_name}' must be a base64 data URI")
+        media_type, *parameters = header[len("data:") :].split(";")
+        if (
+            not parameters
+            or any(
+                "=" not in param or not param.partition("=")[0].strip() or not param.partition("=")[2].strip()
+                for param in parameters[:-1]
+            )
+            or parameters[-1].strip().lower() != "base64"
+        ):
             raise ValueError(f"Path parameter '{parameter_name}' must be a base64 data URI")
 
         try:
