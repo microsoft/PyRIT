@@ -95,8 +95,6 @@ class WebSocketCopilotTarget(PromptTarget):
     RESPONSE_TIMEOUT_SECONDS: int = 60
     CONNECTION_TIMEOUT_SECONDS: int = 30
     not_saveable_reason: ClassVar[str | None] = "It signs in with the Copilot account this server is set up with."
-    # A test request would sign in, possibly through a browser, and post into a real Copilot conversation.
-    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,

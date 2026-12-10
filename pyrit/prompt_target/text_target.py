@@ -24,8 +24,6 @@ class TextTarget(PromptTarget):
 
     # Writing to a stream never produces a reply.
     _SUPPORTS_RESPONSES: ClassVar[bool] = False
-    # A test request would write to the stream.
-    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
 
     def __init__(
         self,

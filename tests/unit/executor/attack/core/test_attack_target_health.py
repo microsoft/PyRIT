@@ -10,7 +10,13 @@ import openai
 import pytest
 from unit.mocks import HealthCheckedTarget
 
-from pyrit.converter import ROT13Converter, TranslationConverter
+from pyrit.converter import (
+    JsonFieldConverter,
+    RegexSelectionStrategy,
+    ROT13Converter,
+    SelectiveTextConverter,
+    TranslationConverter,
+)
 from pyrit.exceptions import TargetUnhealthyError
 from pyrit.executor.attack import (
     AttackAdversarialConfig,
@@ -35,6 +41,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.score import (
+    CyberSecEvalMitreScorer,
     HarmBenchScorer,
     SelfAskQuestionAnswerScorer,
     SelfAskRefusalScorer,
@@ -128,6 +135,24 @@ class TestAttackTargetHealth:
 
         assert [type(error) for error in result.exceptions] == [TargetUnhealthyError]
         assert (adversarial_chat.attack_requests, target.attack_requests) == (0, 0)
+
+
+@pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
+async def test_executing_an_attack_checks_the_judge_of_an_auxiliary_scorer_its_expectation_runs() -> None:
+    target, judge, auxiliary_judge = HealthCheckedTarget(), HealthCheckedTarget(), _unhealthy_target()
+    attack = PromptSendingAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(
+            objective_scorer=SelfAskQuestionAnswerScorer(chat_target=judge),
+            auxiliary_scorers=[SelfAskQuestionAnswerScorer(chat_target=auxiliary_judge)],
+        ),
+    )
+    expectation = ScoringExpectation(conditions=(AnswerMatches(correct_answer="Paris", correct_answer_label="A"),))
+
+    with pytest.raises(TargetUnhealthyError, match="HTTP 401"):
+        await attack.execute_async(objective="objective", expectation=expectation)
+
+    assert target.attack_requests == 0
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -248,6 +273,41 @@ class TestGetTargets:
         )
 
         assert attack.get_targets() == [target, request_translator, response_translator]
+
+    def test_attack_reports_the_targets_of_wrapped_converters(self) -> None:
+        target, selective_translator, field_translator = (HealthCheckedTarget() for _ in range(3))
+        attack = PromptSendingAttack(
+            objective_target=target,
+            attack_converter_config=AttackConverterConfig(
+                request_converters=ConverterConfiguration.from_converters(
+                    converters=[
+                        SelectiveTextConverter(
+                            sub_converter=TranslationConverter(
+                                converter_target=selective_translator, language="French"
+                            ),
+                            selection_strategy=RegexSelectionStrategy(pattern="x"),
+                        ),
+                        JsonFieldConverter(
+                            sub_converter=TranslationConverter(converter_target=field_translator, language="French"),
+                            json_pointer="/state",
+                        ),
+                    ]
+                ),
+            ),
+        )
+
+        assert attack.get_targets() == [target, selective_translator, field_translator]
+
+    def test_attack_reports_a_scorers_separate_expansion_model(self) -> None:
+        target, judge, expansion = (HealthCheckedTarget() for _ in range(3))
+        attack = PromptSendingAttack(
+            objective_target=target,
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=CyberSecEvalMitreScorer(chat_target=judge, expansion_target=expansion)
+            ),
+        )
+
+        assert attack.get_targets() == [target, judge, expansion]
 
 
 @pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")

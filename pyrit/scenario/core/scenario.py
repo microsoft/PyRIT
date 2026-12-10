@@ -12,6 +12,7 @@ import ast
 import asyncio
 import logging
 import threading
+import time
 import uuid
 from abc import ABC, abstractmethod
 from collections import Counter
@@ -2886,9 +2887,9 @@ class Scenario(ABC):
         skipping completed objectives.
 
         Every target the remaining atomic attacks use (their objective, adversarial, converter, and scorer targets)
-        is health checked before any atomic attack starts and again after each failed attempt, reusing what recent
-        requests showed about it. An unhealthy target fails the run instead of spending its attempts (see
-        ``ensure_targets_healthy_async``).
+        is health checked before any atomic attack starts, reusing what recent requests showed about it, and again
+        after each failed attempt, reusing only what that attempt's requests showed. An unhealthy target fails the
+        run instead of spending its attempts (see ``ensure_targets_healthy_async``).
 
         Returns:
             ScenarioResult: Contains scenario identifier and aggregated list of all
@@ -2942,6 +2943,7 @@ class Scenario(ABC):
                 # Implement retry logic
                 last_exception = None
                 for retry_attempt in range(self._max_retries + 1):  # +1 for initial attempt
+                    attempt_started_at = time.monotonic()
                     try:
                         with override_default_adversarial_target(self._resolved_adversarial_target):
                             return await self._execute_scenario_async()
@@ -2958,10 +2960,13 @@ class Scenario(ABC):
                         remaining_retries = self._max_retries - retry_attempt
 
                         # A target that stopped working fails the run as unhealthy, after any attempt, instead of
-                        # failing every retry or failing for the error it caused. The check reuses what the failed
-                        # attempt's requests showed about each target.
+                        # failing every retry or failing for the error it caused. The check reuses only what the
+                        # failed attempt's requests showed about each target, and probes the others again.
                         with override_default_adversarial_target(self._resolved_adversarial_target):
-                            await self._ensure_targets_healthy_async(scenario_result_id=scenario_result_id)
+                            await self._ensure_targets_healthy_async(
+                                scenario_result_id=scenario_result_id,
+                                max_age_seconds=time.monotonic() - attempt_started_at,
+                            )
 
                         if remaining_retries > 0:
                             logger.error(
@@ -3005,34 +3010,42 @@ class Scenario(ABC):
     async def _prepare_run_async(self) -> None:  # noqa: B027
         """Run subclass pre-work while this process owns the run."""
 
-    async def _ensure_targets_healthy_async(self, *, scenario_result_id: str) -> None:
+    async def _ensure_targets_healthy_async(
+        self, *, scenario_result_id: str, max_age_seconds: float | None = None
+    ) -> None:
         """
         Check every target the remaining atomic attacks use, and fail the run if one can't be used.
 
-        A target's recent health, such as what a failed attempt's requests showed, is reused rather than probed
-        again. A run with nothing left to do sends nothing.
+        A target's recent health is reused rather than probed again. A run with nothing left to do sends nothing.
+        A check that fails for another reason, such as a failed read of what's left to run, is logged and leaves
+        the run to its attempts and their retry policy, as an inconclusive check does.
 
         Args:
             scenario_result_id (str): The run to mark failed.
+            max_age_seconds (float | None): How old reused health may be, or None for the defaults.
 
         Raises:
             TargetUnhealthyError: If a target is unhealthy. The run is marked failed first.
         """
         if not target_health_checks_enabled():
             return
-        remaining_attacks = await self._get_remaining_atomic_attacks_async()
-        targets = [
-            target
-            for atomic_attack in remaining_attacks
-            if atomic_attack.seed_groups
-            for target in atomic_attack.get_targets()
-        ]
         try:
-            await ensure_targets_healthy_async(targets=targets)
+            remaining_attacks = await self._get_remaining_atomic_attacks_async()
+            targets = [
+                target
+                for atomic_attack in remaining_attacks
+                if atomic_attack.seed_groups
+                for target in atomic_attack.get_targets()
+            ]
+            await ensure_targets_healthy_async(targets=targets, max_age_seconds=max_age_seconds)
         except TargetUnhealthyError as error:
             logger.error(f"Scenario '{self._name}' stopped because a target it uses can't be used: {error}")
             await self._mark_scenario_failed_async(scenario_result_id=scenario_result_id, error=error)
             raise
+        except Exception:
+            logger.warning(
+                f"Scenario '{self._name}' couldn't check its targets, so it goes on without the check", exc_info=True
+            )
 
     async def _execute_scenario_async(self) -> ScenarioResult:
         """

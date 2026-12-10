@@ -582,6 +582,8 @@ class HealthCheckedTarget(MockPromptTarget):
     the first attack requests fail, each with ``attack_error``.
     """
 
+    _SUPPORTS_HEALTH_PROBE = True
+
     def __init__(self, *, reply: str = "default") -> None:
         super().__init__()
         self.reply = reply

@@ -59,9 +59,9 @@ _CREDENTIAL_REJECTION_STATUS_CODES = frozenset({401, 403})
 _ANSWERED_RESPONSE_ERRORS: frozenset[str] = frozenset({"none", "blocked", "empty"})
 
 
-def _credential_rejection_status_code(error: BaseException) -> int | None:
+def _credential_rejection(error: BaseException) -> tuple[BaseException, int] | None:
     """
-    Get the status with which the provider rejected the target's credentials, if that's why a send failed.
+    Find the provider's rejection of the target's credentials, if that's why a send failed.
 
     OpenAI SDK errors (``AuthenticationError``, ``PermissionDeniedError``), LiteLLM's errors, and
     PyRIT exceptions carry the provider's ``status_code``; ``httpx.HTTPStatusError`` keeps it on its
@@ -72,7 +72,8 @@ def _credential_rejection_status_code(error: BaseException) -> int | None:
         error (BaseException): The error a send raised.
 
     Returns:
-        int | None: 401 or 403 when the error, or one it was raised from, has that status; otherwise None.
+        tuple[BaseException, int] | None: The error, or the one it was raised from, with status 401 or 403, and
+            that status; otherwise None.
     """
     seen: set[int] = set()
     current: BaseException | None = error
@@ -82,7 +83,7 @@ def _credential_rejection_status_code(error: BaseException) -> int | None:
             getattr(current, "response", None), "status_code", None
         )
         if isinstance(status_code, int) and status_code in _CREDENTIAL_REJECTION_STATUS_CODES:
-            return status_code
+            return current, status_code
         current = current.__cause__ or current.__context__
     return None
 
@@ -155,9 +156,8 @@ class PromptTarget(Identifiable):
     # What the latest request through this target, or the latest health check, showed about whether it can be
     # used, or None until one shows it. Forgotten when the credentials change.
     _health: TargetHealth | None = None
-    # The health check probing this target now, with the credential generation it checks, which concurrent checks
-    # of that generation share.
-    _health_probe: "tuple[int, asyncio.Task[TargetHealth]] | None" = None
+    # The health check probing this target's current credentials now, which concurrent checks share.
+    _health_probe: "asyncio.Task[TargetHealth] | None" = None
     # The target a copy reports its health into, so its registered source reflects the copy's requests.
     _health_source: "PromptTarget | None" = None
     _credential_generation: int = 0
@@ -177,10 +177,11 @@ class PromptTarget(Identifiable):
     # Whether capability discovery's chat probes (system prompt, multi-turn, JSON, tool history)
     # reach the provider as chat features. Targets that send a structured request instead keep False.
     _SUPPORTS_CHAT_CAPABILITY_PROBES: ClassVar[bool] = False
-    # Whether a health check may send this target a test request. Targets whose requests are expensive or have
-    # side effects (media generation, browser or websocket sessions, agents, storage writes), or that report
-    # provider errors as ordinary replies, set False unless they override ``_probe_health_async`` with a cheap check.
-    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
+    # Whether a health check may send this target a test request. Off unless a target class opts in, because a
+    # test request to an unknown target can be expensive or have side effects (an agent runs its tools, a
+    # generator makes media, a storage target writes). Chat targets whose test request is one cheap completion set
+    # True; others can override ``_probe_health_async`` with a cheap check of their own.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
     #: Whether this target runs its configured tools' calls itself and returns their results, so it can
     #: stand in for a tool-using target in a simulated conversation.
     RUNS_TOOLS_LOCALLY: ClassVar[bool] = False
@@ -747,13 +748,18 @@ class PromptTarget(Identifiable):
         try:
             response = await self._send_prompt_to_target_async(normalized_conversation=normalized_conversation)
         except Exception as error:
-            status_code = _credential_rejection_status_code(error)
-            if status_code is not None:
+            rejection = _credential_rejection(error)
+            if rejection is not None:
+                # Local import to avoid a circular dependency: the discovery module imports this one.
+                from pyrit.prompt_target.common.discover_target_capabilities import _describe_error
+
+                rejected, status_code = rejection
+                description = _describe_error(rejected, secrets=self._credential_values())
                 self._record_health(
                     health=TargetHealth(
                         status=TargetHealthStatus.UNHEALTHY,
                         problem=TargetHealthProblem.CREDENTIALS_REJECTED,
-                        reason=f"The provider rejected the target's credentials (HTTP {status_code}).",
+                        reason=f"The provider rejected the target's credentials: {description}.",
                         status_code=status_code,
                         source=TargetHealthSource.REQUEST,
                     ),
@@ -1336,9 +1342,9 @@ class PromptTarget(Identifiable):
         Check with one cheap request whether this target can be used.
 
         Health checks call this when the target's recorded health isn't recent enough. The default sends
-        ``capability_probe_text`` as a single text message, or reports an inconclusive result without a ``source``,
-        which isn't recorded, when ``_SUPPORTS_HEALTH_PROBE`` is False. Override it to check a target another way,
-        such as one whose requests are expensive.
+        ``capability_probe_text`` as a single text message when the class opts in with
+        ``_SUPPORTS_HEALTH_PROBE = True``, and otherwise reports an inconclusive result without a ``source``, which
+        isn't recorded. Override it to check a target another way, such as one whose requests are expensive.
 
         Returns:
             TargetHealth: Unhealthy only when the provider rejected the credentials, has no such model or
@@ -1347,8 +1353,8 @@ class PromptTarget(Identifiable):
         if not self._SUPPORTS_HEALTH_PROBE:
             return TargetHealth(
                 status=TargetHealthStatus.INCONCLUSIVE,
-                reason=f"{type(self).__name__} isn't health checked, since a test request could be expensive or "
-                "have side effects.",
+                reason=f"{type(self).__name__} isn't sent test requests, since one could be expensive or have side "
+                "effects.",
             )
         # Local import to avoid a circular dependency: the health check module imports this one.
         from pyrit.prompt_target.common.target_health import _send_health_probe_async

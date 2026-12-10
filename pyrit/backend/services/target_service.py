@@ -58,7 +58,7 @@ from pyrit.prompt_target import (
     RoundRobinTarget,
     check_target_health_async,
     discover_target_capabilities_async,
-    ensure_targets_healthy_async,
+    target_health_checks_enabled,
 )
 from pyrit.prompt_target.common.discover_target_capabilities import (
     DEFAULT_TEST_ASSETS,
@@ -630,9 +630,8 @@ class TargetService:
         target is registered, so a failed request leaves no registered target.
         With ``persist``, the target is saved so it is restored at every start;
         otherwise it is Temporary. With ``check_health``, the target is first sent
-        one test request, unless health checks are off, and one that can't be used
-        is refused, since every request to it would fail; any other result is
-        reported on the registered target.
+        one test request, unless health checks are off, and the result, unhealthy
+        or not, is reported in the registered target's ``health``.
 
         Args:
             request: The create target request with type, params, and auth_mode.
@@ -666,8 +665,6 @@ class TargetService:
             NotSaveableError: If a target to save would hold or use a credential, or uses a Temporary target.
             SavedEntryConflictError: If a target to save has the name of a registered or saved target.
             SavedEntryStorageError: If a target to save can't be written to storage.
-            TargetUnhealthyError: With ``check_health``, if the provider rejects the target's credentials, has no
-                such model or deployment, or can't be reached. Nothing is registered or saved.
         """
         if request.private and not request.register_instance:
             raise ValueError("A private target must be registered; set register=true.")
@@ -737,12 +734,12 @@ class TargetService:
                 requested_private=request.private,
                 private_references=private_references,
             )
-            # The test request goes out only once the request is otherwise valid, and before anything is saved or
-            # registered.
+            # The test request goes out only once the request is otherwise valid. The target records the result, so
+            # the response reports it in ``health``.
             if request.persist:
                 if check_health:
-                    await ensure_targets_healthy_async(targets=[target_obj])
-                instance = await self._save_and_register_async(
+                    await _check_new_target_health_async(target_obj)
+                return await self._save_and_register_async(
                     name=target_registry_name,
                     type_name=request.type,
                     target_cls=target_cls,
@@ -754,22 +751,21 @@ class TargetService:
                     recipes_source=recipes_source,
                     creator=creator,
                 )
-            else:
-                allowed = self._credential_updates_allowed(
-                    requested=request.allow_credential_updates,
-                    target=target_obj,
-                    private=bool(creator.get(PRIVATE_METADATA_KEY)),
-                )
-                metadata = {**creator, **credential_update_metadata(allowed=allowed)}
-                if check_health:
-                    await ensure_targets_healthy_async(targets=[target_obj])
-                entry = RegistryEntry(name=target_registry_name, instance=target_obj, metadata=metadata)
-                instance = self._build_instance_from_entry(entry, origin=RegistryEntryOrigin.TEMPORARY)
-                self._registry.instances.register(target_obj, name=target_registry_name, metadata=entry.metadata)
+            allowed = self._credential_updates_allowed(
+                requested=request.allow_credential_updates,
+                target=target_obj,
+                private=bool(creator.get(PRIVATE_METADATA_KEY)),
+            )
+            metadata = {**creator, **credential_update_metadata(allowed=allowed)}
+            if check_health:
+                await _check_new_target_health_async(target_obj)
+            entry = RegistryEntry(name=target_registry_name, instance=target_obj, metadata=metadata)
+            target = self._build_instance_from_entry(entry, origin=RegistryEntryOrigin.TEMPORARY)
+            self._registry.instances.register(target_obj, name=target_registry_name, metadata=entry.metadata)
+            return target
         except Exception:
             await release_component_async(target_obj)
             raise
-        return instance
 
     async def check_health_async(self, *, target_registry_name: str) -> TargetInstance | None:
         """
@@ -1192,6 +1188,12 @@ class TargetService:
 
 class CredentialUpdateConflictError(ValueError):
     """A credential update refused because the target isn't the one the caller expected."""
+
+
+async def _check_new_target_health_async(target: PromptTarget) -> None:
+    """Send a new target one test request, unless health checks are off; the target records the result."""
+    if target_health_checks_enabled():
+        await check_target_health_async(target=target)
 
 
 @lru_cache(maxsize=1)

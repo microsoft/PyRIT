@@ -276,10 +276,10 @@ Temporary target, or a target that only you can use or that allows credential
 updates is created as **Temporary** instead, and the dialog says why.
 A Temporary target is gone after the backend restarts or is reinitialized.
 
-Before creating a target, the backend sends it one test request. If the provider
-rejects its credentials, has no such model or deployment, or can't be reached,
-the target isn't created and the dialog says why. A result that can't tell, such
-as a rate limit, doesn't stop it. See
+When a target is created, the backend checks it, and the Targets table shows the
+result: a lock when its credentials are rejected, or an error icon with the
+reason when it can't be used for another reason. An unhealthy target is still
+created, and runs that use it stop until it's fixed. See
 [target health checks](../code/targets/0_prompt_targets.md#target-health-checks).
 
 Expand a target's name in the Targets table to see where it comes from: the

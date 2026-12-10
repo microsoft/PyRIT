@@ -45,6 +45,7 @@ This module exposes two complementary probes:
 import asyncio
 import json
 import logging
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
@@ -83,6 +84,10 @@ MAX_PROBE_RETRY_BACKOFF_SECONDS: float = 1.0
 # Longest error message a failed check reports, so a provider's full response body
 # does not flood the result.
 _MAX_ERROR_DETAIL_LENGTH: int = 500
+# Characters that continue a token around a redacted value: one next to a value means the value is part of a longer
+# token, such as a number, so it's left alone. A period after a value ends a sentence, so it doesn't count there.
+_TOKEN_BEFORE: str = r"[\w\-.+/]"
+_TOKEN_AFTER: str = r"[\w\-+/=]"
 
 # Exceptions that are deterministic on the probe payload and will not become
 # valid on a retry (malformed Message, type errors, missing attributes, etc.).
@@ -165,7 +170,8 @@ def _redact_secrets(text: str, *, secrets: Sequence[str]) -> str:
 
     Error messages can quote what a request sent, such as a header value an HTTP client refused, and the
     quoted value may be escaped (a key ending in a newline appears as ``key\\n``), so each value is also
-    matched without surrounding whitespace.
+    matched without surrounding whitespace. A value is replaced only where it stands as a whole token, so a short
+    header value such as ``1`` leaves a number such as ``128000`` alone.
 
     Args:
         text (str): The text to redact.
@@ -177,7 +183,7 @@ def _redact_secrets(text: str, *, secrets: Sequence[str]) -> str:
     variants = {form for secret in secrets for form in (secret, secret.strip()) if form.strip()}
     variants |= {form.encode("unicode_escape").decode("ascii") for form in variants}
     for variant in sorted(variants, key=len, reverse=True):
-        text = text.replace(variant, "[REDACTED]")
+        text = re.sub(rf"(?<!{_TOKEN_BEFORE}){re.escape(variant)}(?!{_TOKEN_AFTER})", "[REDACTED]", text)
     return text
 
 

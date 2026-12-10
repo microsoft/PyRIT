@@ -26,8 +26,8 @@ from pyrit.exceptions import (
     pyrit_custom_result_retry,
     pyrit_json_retry,
     pyrit_target_retry,
-    retry_attempt_limit,
 )
+from pyrit.exceptions.exception_classes import retry_attempt_limit
 from pyrit.models import MessagePiece, TargetHealth, TargetHealthStatus
 
 
@@ -403,3 +403,14 @@ def test_target_unhealthy_error_names_each_target_and_reason() -> None:
     assert "Target ChatTarget (model 'a') is unhealthy: The provider rejected it (HTTP 401)." in str(error)
     assert "Target Judge is unhealthy: There is no such model (HTTP 404)." in str(error)
     assert error.unhealthy_targets == [("ChatTarget (model 'a')", rejected), ("Judge", missing)]
+
+
+def test_target_unhealthy_error_is_a_pyrit_exception_with_a_status_code() -> None:
+    health = TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason="The endpoint couldn't be reached.")
+
+    error = TargetUnhealthyError(unhealthy_targets=[("ChatTarget", health)])
+
+    assert isinstance(error, PyritException)
+    assert isinstance(error, RuntimeError)
+    assert error.status_code == 503
+    assert error.message.startswith("Target ChatTarget is unhealthy: The endpoint couldn't be reached.")

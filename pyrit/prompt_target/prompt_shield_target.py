@@ -70,6 +70,8 @@ class PromptShieldTarget(PromptTarget):
     server_fallback_parameters: ClassVar[Mapping[str, str | None]] = MappingProxyType({"api_key": None})
     destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"endpoint": True})
     environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"endpoint"})
+    # A health check's test request is one short text analysis.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
 
     _endpoint: str
     _api_key: str | Callable[[], str] | None

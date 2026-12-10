@@ -284,8 +284,6 @@ class HackAPromptTarget(PromptTarget):
         {"session_id": None, "cookie": None}
     )
     environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"cookie", "session_id"})
-    # A test request would become part of the challenge session the platform grades.
-    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
 
     # Prefixes of the data-stream parts this target reads, see _parse_stream.
     # ``0:`` carries model text and ``3:`` carries an error the server chose to

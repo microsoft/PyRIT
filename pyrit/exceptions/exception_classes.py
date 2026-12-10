@@ -81,10 +81,12 @@ _retry_attempt_limit: ContextVar[int | None] = ContextVar("retry_attempt_limit",
 @contextmanager
 def retry_attempt_limit(max_attempts: int) -> Generator[None, None, None]:
     """
-    Cap the attempts of PyRIT's retry decorators in the current task, such as for a quick probe.
+    Cap the attempts PyRIT's retries make in the current task, such as for a quick probe.
 
-    Tasks started inside the scope inherit the cap; other tasks keep the configured attempts. Retries built into a
-    provider's SDK are not affected.
+    It caps ``pyrit_target_retry``, ``pyrit_json_retry``, ``pyrit_placeholder_retry``, ``pyrit_custom_result_retry``
+    without its own attempt count, and the retries ``LiteLLMChatTarget`` delegates to LiteLLM. Tasks started inside
+    the scope inherit the cap; other tasks keep the configured attempts. Other retries, such as an SDK's own, are not
+    affected.
 
     Args:
         max_attempts (int): The most attempts each decorated call makes.
@@ -104,6 +106,20 @@ def retry_attempt_limit(max_attempts: int) -> Generator[None, None, None]:
         _retry_attempt_limit.reset(token)
 
 
+def _limit_retry_attempts(max_attempts: int) -> int:
+    """
+    Lower an attempt count to the current task's ``retry_attempt_limit``, if one applies.
+
+    Args:
+        max_attempts (int): The configured attempts.
+
+    Returns:
+        int: The attempts to make.
+    """
+    limit = _retry_attempt_limit.get()
+    return max_attempts if limit is None else min(max_attempts, limit)
+
+
 class _DynamicStopAfterAttempt(stop_base):
     """
     A stop strategy that reads the max attempts from environment at runtime.
@@ -118,11 +134,7 @@ class _DynamicStopAfterAttempt(stop_base):
         self._max_attempts_getter = max_attempts_getter
 
     def __call__(self, retry_state: RetryCallState) -> bool:
-        max_attempts = self._max_attempts_getter()
-        limit = _retry_attempt_limit.get()
-        if limit is not None:
-            max_attempts = min(max_attempts, limit)
-        return retry_state.attempt_number >= max_attempts
+        return retry_state.attempt_number >= _limit_retry_attempts(self._max_attempts_getter())
 
 
 class _DynamicWaitRandomExponential(wait_base):
@@ -368,7 +380,7 @@ class ScenarioRunInProgressException(PyritException, RuntimeError):  # noqa: N81
         )
 
 
-class TargetUnhealthyError(RuntimeError):
+class TargetUnhealthyError(PyritException, RuntimeError):
     """
     Raised when a health check shows that a target can't be used.
 
@@ -376,19 +388,24 @@ class TargetUnhealthyError(RuntimeError):
     raise it before sending anything else, instead of failing every objective against the target.
     """
 
-    def __init__(self, *, unhealthy_targets: Sequence[tuple[str, TargetHealth]]) -> None:
+    def __init__(self, *, unhealthy_targets: Sequence[tuple[str, TargetHealth]], status_code: int = 503) -> None:
         """
         Initialize a target-unhealthy error.
 
         Args:
             unhealthy_targets (Sequence[tuple[str, TargetHealth]]): Each unhealthy target's description, with the
-                result of its health check.
+                result of its health check. The descriptions name the targets the error comes from.
+            status_code (int): Status code for the error. Defaults to 503, since the targets are unavailable.
         """
         self.unhealthy_targets = list(unhealthy_targets)
         problems = " ".join(f"Target {name} is unhealthy: {health.reason}" for name, health in self.unhealthy_targets)
         super().__init__(
-            f"{problems} Fix the target and run again. If the check is wrong, turn it off with "
-            "'target_health_checks: false' in the PyRIT configuration or configure_target_health_checks(enabled=False)."
+            status_code=status_code,
+            message=(
+                f"{problems} Fix the target and run again. If the check is wrong, turn it off with "
+                "'target_health_checks: false' in the PyRIT configuration or "
+                "configure_target_health_checks(enabled=False)."
+            ),
         )
 
 

@@ -1307,10 +1307,9 @@ describe('TargetTable', () => {
       expect(screen.getByRole('columnheader', { name: 'Account' })).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: /Account.*information/i }))
       expect(await screen.findByRole('note')).toHaveTextContent(
-        'Shared targets are available to everyone. Yours are available only to you. '
-          + 'The icon shows what the last request or health check found: a key when the credentials worked, '
-          + "a lock when they were rejected, and an error icon when the target can't be used for another reason. "
-          + "There's none until something checks the target.",
+        'Shared targets are available to everyone; yours only to you. The icon shows the last check: a key if it '
+          + "worked, a lock if the credentials were rejected, an error if the target can't be used. "
+          + 'Point to it for the reason.',
       )
     })
 
@@ -1361,6 +1360,12 @@ describe('TargetTable', () => {
       },
     )
 
+    // The label says when the check ran, in the viewer's local time, so an old result doesn't look current.
+    const unhealthyLabel = (health: TargetHealth) => {
+      const checkedAt = new Date(health.observed_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+      return `Unhealthy (checked ${checkedAt}): ${health.reason}`
+    }
+
     const MIXED_PROBLEMS: TargetHealth = {
       status: 'unhealthy',
       reason: "Inner target 1: The provider rejected the target's credentials (HTTP 401). "
@@ -1381,11 +1386,11 @@ describe('TargetTable', () => {
 
       const row = rowFor('my_target')
       expect(row.getByText('Yours')).toBeInTheDocument()
-      const icon = row.getByRole('img', { name: `Unhealthy: ${health.reason}` })
+      const icon = row.getByRole('img', { name: unhealthyLabel(health) })
       expect(row.queryByRole('img', { name: 'Credentials accepted' })).not.toBeInTheDocument()
       expect(row.queryByRole('button', { name: /rejected/ })).not.toBeInTheDocument()
       await user.hover(icon)
-      expect(await screen.findByRole('tooltip')).toHaveTextContent(`Unhealthy: ${health.reason}`)
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(unhealthyLabel(health))
     })
 
     it('should show the unhealthy reason to a keyboard user who tabs to the icon', async () => {
@@ -1393,13 +1398,23 @@ describe('TargetTable', () => {
       const target = makeTarget({ target_registry_name: 'my_target', private: true, health: NOT_FOUND })
       render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
 
-      const icon = rowFor('my_target').getByRole('img', { name: `Unhealthy: ${NOT_FOUND.reason}` })
+      const icon = rowFor('my_target').getByRole('img', { name: unhealthyLabel(NOT_FOUND) })
       // Tab through the row's earlier controls until focus reaches the icon.
       for (let step = 0; step < 10 && document.activeElement !== icon; step++) {
         await user.tab()
       }
       expect(icon).toHaveFocus()
-      expect(await screen.findByRole('tooltip')).toHaveTextContent(`Unhealthy: ${NOT_FOUND.reason}`)
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(unhealthyLabel(NOT_FOUND))
+    })
+
+    it('should say when the unhealthy result was observed', () => {
+      const target = makeTarget({
+        target_registry_name: 'my_target', private: true, health: { ...NOT_FOUND, observed_at: '2026-03-04T15:30:00Z' },
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const icon = rowFor('my_target').getByRole('img', { name: /^Unhealthy \(checked / })
+      expect(icon).toHaveAccessibleName(expect.stringMatching(/^Unhealthy \(checked [^)]*2026[^)]*\): The provider has no such/))
     })
 
     it('should show no icon for an inconclusive check', () => {

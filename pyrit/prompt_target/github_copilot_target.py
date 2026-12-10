@@ -49,8 +49,6 @@ class GitHubCopilotTarget(PromptTarget):
     GITHUB_TOKEN_ENVIRONMENT_VARIABLE: str = "GITHUB_TOKEN"
     caller_path_parameters: ClassVar[frozenset[str]] = frozenset({"working_directory"})
     server_fallback_parameters: ClassVar[Mapping[str, str | None]] = MappingProxyType({"github_token": None})
-    # A test request would start the Copilot runtime and an agent session, using Copilot quota.
-    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
 
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(supports_multi_turn=True, supports_system_prompt=True)

@@ -99,6 +99,8 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
     _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset(
         {CapabilityName.TEMPERATURE, CapabilityName.LOGPROBS}
     )
+    # A health check's test request is one short completion.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,

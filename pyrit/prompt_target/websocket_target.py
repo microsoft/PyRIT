@@ -4,7 +4,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any, ClassVar
+from typing import Any
 from weakref import WeakValueDictionary
 
 import websockets
@@ -35,8 +35,6 @@ class WebsocketTarget(PromptTarget):
     """
 
     RESPONSE_TIMEOUT_SECONDS: float = 30.0
-    # A test request would open and initialize a websocket session with the service.
-    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(supports_multi_turn=True)
     )

@@ -84,8 +84,6 @@ class A2ATarget(PromptTarget):
     destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType(
         {"endpoint": False, "agent_card_path": False}
     )
-    # A test request would run the remote agent, and submission errors come back as ordinary replies.
-    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,

@@ -359,6 +359,21 @@ async def test_strict_discovery_leaves_the_targets_credentials_out_of_the_failur
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_rejected_control_request_leaves_the_targets_credentials_out_of_the_failure() -> None:
+    target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="secret-key")
+    request = httpx.Request("POST", "https://api.example.test/v1/chat/completions")
+    # A rejected control request is recorded as a failure, which the error reports, rather than raised.
+    error = openai.BadRequestError(
+        "Invalid header 'Bearer secret-key'", response=httpx.Response(400, request=request), body=None
+    )
+    with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=error):
+        with pytest.raises(CapabilityDiscoveryError) as raised:
+            await discover_target_capabilities_async(target=target, raise_on_error=True, retries=0)
+    assert "BadRequestError (HTTP 400): Invalid header" in str(raised.value)
+    assert "secret-key" not in str(raised.value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     ("error", "reason"),
     [

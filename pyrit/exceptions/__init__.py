@@ -32,7 +32,6 @@ if TYPE_CHECKING:
         pyrit_json_retry,
         pyrit_placeholder_retry,
         pyrit_target_retry,
-        retry_attempt_limit,
     )
     from pyrit.exceptions.exception_context import (
         ComponentRole,
@@ -81,7 +80,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "RateLimitException": "pyrit.exceptions.exception_classes",
     "remove_markdown_json": "pyrit.exceptions.exceptions_helpers",
     "RetryCollector": "pyrit.exceptions.retry_collector",
-    "retry_attempt_limit": "pyrit.exceptions.exception_classes",
     "ScenarioPartialFailureException": "pyrit.exceptions.exception_classes",
     "ScenarioRunInProgressException": "pyrit.exceptions.exception_classes",
     "ScorerLLMResponseBlockedException": "pyrit.exceptions.exception_classes",

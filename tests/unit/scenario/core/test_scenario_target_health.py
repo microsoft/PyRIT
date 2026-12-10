@@ -5,10 +5,12 @@
 
 import asyncio
 import json
+from collections.abc import Callable
 from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import httpx2
 import openai
 import pytest
 from unit.mocks import HealthCheckedTarget
@@ -32,6 +34,16 @@ _REQUEST = httpx.Request("POST", "https://api.example.test/v1/chat/completions")
 
 def _auth_error() -> openai.AuthenticationError:
     return openai.AuthenticationError("rejected", response=httpx.Response(401, request=_REQUEST), body=None)
+
+
+def _not_found_error() -> openai.NotFoundError:
+    return openai.NotFoundError("no such deployment", response=httpx.Response(404, request=_REQUEST), body=None)
+
+
+def _connection_refused_error() -> openai.APIConnectionError:
+    error = openai.APIConnectionError(request=_REQUEST)
+    error.__cause__ = httpx2.ConnectError("refused")
+    return error
 
 
 class _TestTechnique(ScenarioTechnique):
@@ -144,11 +156,11 @@ class TestScenarioTargetHealth:
         with pytest.raises(ScenarioPartialFailureException):
             await scenario.run_async()
 
-        assert (target.probes, target.attack_requests) == (1, 1)
+        assert (target.probes, target.attack_requests) == (2, 1)
         [stored] = await sqlite_instance.get_scenario_results_async()
         assert stored.error_type == "ScenarioPartialFailureException"
 
-    async def test_retry_reuses_what_the_failed_attempt_showed(self) -> None:
+    async def test_retry_probes_a_target_the_failed_attempt_didnt_show_healthy(self) -> None:
         target = HealthCheckedTarget()
         target.failed_attack_requests = 1
         scenario = await _initialized_scenario_async(objective_target=target, max_retries=1)
@@ -156,7 +168,38 @@ class TestScenarioTargetHealth:
         result = await scenario.run_async()
 
         assert result.scenario_run_state == ScenarioRunState.COMPLETED
-        assert (target.probes, target.attack_requests) == (1, 2)
+        assert (target.probes, target.attack_requests) == (2, 2)
+
+    async def test_retry_reuses_what_the_failed_attempt_showed(self) -> None:
+        verdict = json.dumps({"score_value": "false", "rationale": "r", "description": "d", "metadata": ""})
+        target, judge = HealthCheckedTarget(), HealthCheckedTarget(reply=verdict)
+        judge.failed_attack_requests = 1
+        scenario = await _initialized_scenario_async(objective_target=target, max_retries=1, judge=judge)
+
+        result = await scenario.run_async()
+
+        assert result.scenario_run_state == ScenarioRunState.COMPLETED
+        # The target answered during the failed attempt, so only the judge, whose request failed, is probed again.
+        assert (target.probes, judge.probes) == (1, 2)
+
+    @pytest.mark.parametrize("make_error", [_not_found_error, _connection_refused_error], ids=["not-found", "refused"])
+    async def test_target_that_breaks_during_a_run_stops_its_retries(
+        self, sqlite_instance: MemoryInterface, make_error: Callable[[], Exception]
+    ) -> None:
+        # Requests record nothing for a missing deployment or a refused connection, so the check after the failed
+        # attempt probes again instead of reusing the healthy result from before it.
+        target = HealthCheckedTarget()
+        target.failed_attack_requests = 3
+        target.attack_error = make_error()
+        target.probe_errors = [None, make_error()]
+        scenario = await _initialized_scenario_async(objective_target=target, max_retries=2)
+
+        with pytest.raises(TargetUnhealthyError):
+            await scenario.run_async()
+
+        assert (target.probes, target.attack_requests) == (2, 1)
+        [stored] = await sqlite_instance.get_scenario_results_async()
+        assert stored.error_type == "TargetUnhealthyError"
 
     @pytest.mark.parametrize("cancelled_check", [1, 2], ids=["before-the-run", "before-a-retry"])
     async def test_cancelling_a_health_check_marks_the_run_cancelled(
@@ -180,6 +223,48 @@ class TestScenarioTargetHealth:
         [stored] = await sqlite_instance.get_scenario_results_async()
         assert stored.scenario_run_state == ScenarioRunState.CANCELLED
         assert stored.number_tries == cancelled_check - 1
+
+    @pytest.mark.parametrize(
+        ("failed_read", "max_retries", "state", "tries"),
+        [
+            (1, 0, ScenarioRunState.COMPLETED, 1),
+            (3, 1, ScenarioRunState.COMPLETED, 2),
+            (3, 0, ScenarioRunState.FAILED, 1),
+        ],
+        ids=["before-the-run", "after-a-failed-attempt", "after-the-last-attempt"],
+    )
+    async def test_check_that_fails_to_read_the_run_leaves_it_to_the_retry_policy(
+        self,
+        sqlite_instance: MemoryInterface,
+        failed_read: int,
+        max_retries: int,
+        state: ScenarioRunState,
+        tries: int,
+    ) -> None:
+        # Reads of what's left to run: 1 for the check before the run, 2 for the first attempt, 3 for the check after
+        # it fails.
+        target = HealthCheckedTarget()
+        target.failed_attack_requests = 0 if failed_read == 1 else 1
+        scenario = await _initialized_scenario_async(objective_target=target, max_retries=max_retries)
+        read = scenario._get_remaining_atomic_attacks_async
+        reads = 0
+
+        async def read_failing_once_async() -> Any:
+            nonlocal reads
+            reads += 1
+            if reads == failed_read:
+                raise ConnectionError("transient database read failure")
+            return await read()
+
+        with patch.object(scenario, "_get_remaining_atomic_attacks_async", side_effect=read_failing_once_async):
+            if state is ScenarioRunState.FAILED:
+                with pytest.raises(ScenarioPartialFailureException):
+                    await scenario.run_async()
+            else:
+                await scenario.run_async()
+
+        [stored] = await sqlite_instance.get_scenario_results_async()
+        assert (stored.scenario_run_state, stored.number_tries) == (state, tries)
 
     async def test_inconclusive_check_does_not_stop_the_run(self) -> None:
         target = HealthCheckedTarget()

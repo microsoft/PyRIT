@@ -40,8 +40,6 @@ class HuggingFaceChatTarget(PromptTarget):
     prevents it from generating; cancelling an active send waits for its generation to finish.
     """
 
-    # A test request would wait for the model to download and load, then generate locally.
-    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,

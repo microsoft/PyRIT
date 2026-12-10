@@ -163,7 +163,7 @@ print(f"Total results: {len(result.attack_results)}")
 # %% [markdown]
 # ### Target Health Checks
 #
-# Retries help with transient failures, not with a target that can't be used. Before any atomic attack starts, and again after each failed attempt, the scenario checks each target it uses, reusing what recent requests showed and sending a test request only when nothing recent is known. If the provider rejects a target's credentials, has no such model or deployment, or can't be reached, the run fails with `TargetUnhealthyError` instead of spending its retries. Rate limits and other inconclusive results never stop a run. See [target health checks](../targets/0_prompt_targets.md#target-health-checks).
+# Retries help with transient failures, not with a target that can't be used. Before any atomic attack starts, and again after each failed attempt, the scenario checks the targets it uses, and an unhealthy one, such as a target whose credentials are rejected, fails the run with `TargetUnhealthyError` instead of spending its retries. See [target health checks](../targets/0_prompt_targets.md#target-health-checks).
 
 # %% [markdown]
 #

@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import httpx2
 import openai
 import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS, settle_tasks_async, wait_for_event_async
@@ -30,8 +31,16 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import (
     AzureMLChatTarget,
+    HTTPTarget,
+    LiteLLMChatTarget,
     OpenAIChatTarget,
+    OpenAICompletionTarget,
+    OpenAIImageTarget,
+    OpenAIResponseTarget,
+    PromptShieldTarget,
+    PromptTarget,
     RoundRobinTarget,
+    TextTarget,
     check_target_health_async,
     configure_target_health_checks,
     ensure_targets_healthy_async,
@@ -44,6 +53,8 @@ _REQUEST = httpx.Request("POST", "https://api.example.test/v1/chat/completions")
 
 class _ProbedTarget(MockPromptTarget):
     """Answers like ``MockPromptTarget``, or raises the assigned error, and records each conversation it gets."""
+
+    _SUPPORTS_HEALTH_PROBE = True
 
     def __init__(self, *, error: BaseException | None = None) -> None:
         super().__init__()
@@ -182,15 +193,15 @@ class TestCheckTargetHealth:
     @pytest.mark.parametrize(
         "error",
         [
-            _caused_by(error=openai.APIConnectionError(request=_REQUEST), cause=httpx.ConnectError("refused")),
-            _caused_by(error=openai.APITimeoutError(request=_REQUEST), cause=httpx.ConnectTimeout("timed out")),
+            _caused_by(error=openai.APIConnectionError(request=_REQUEST), cause=httpx2.ConnectError("refused")),
+            _caused_by(error=openai.APITimeoutError(request=_REQUEST), cause=httpx2.ConnectTimeout("timed out")),
             httpx.ConnectError("[Errno 11001] getaddrinfo failed"),
             ConnectionRefusedError("Connection refused"),
             socket.gaierror("Name or service not known"),
             _caused_by(
                 error=RateLimitException(status_code=500),
                 cause=_caused_by(
-                    error=openai.APIConnectionError(request=_REQUEST), cause=httpx.ConnectError("refused")
+                    error=openai.APIConnectionError(request=_REQUEST), cause=httpx2.ConnectError("refused")
                 ),
             ),
             ExceptionGroup("startup failed", [ConnectionRefusedError("Connection refused")]),
@@ -202,6 +213,17 @@ class TestCheckTargetHealth:
 
         assert (health.status, health.problem) == (TargetHealthStatus.UNHEALTHY, TargetHealthProblem.UNREACHABLE)
         assert "couldn't be reached" in health.reason
+
+    async def test_openai_target_at_a_refused_port_is_unreachable(self) -> None:
+        # A port bound without listening refuses connections, so the real OpenAI client fails to connect.
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            port = closed.getsockname()[1]
+            target = OpenAIChatTarget(model_name="gpt-4o", endpoint=f"http://127.0.0.1:{port}/v1", api_key="key")
+
+            health = await check_target_health_async(target=target)
+
+        assert (health.status, health.problem) == (TargetHealthStatus.UNHEALTHY, TargetHealthProblem.UNREACHABLE)
 
     @pytest.mark.parametrize(
         ("error", "status_code"),
@@ -222,6 +244,35 @@ class TestCheckTargetHealth:
 
         assert health.status is TargetHealthStatus.INCONCLUSIVE
         assert health.status_code == status_code
+
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [
+            (
+                openai.PermissionDeniedError(
+                    "The principal lacks the required data action",
+                    response=httpx.Response(403, request=_REQUEST),
+                    body=None,
+                ),
+                (
+                    "The provider rejected the target's credentials: PermissionDeniedError (HTTP 403): The principal "
+                    "lacks the required data action."
+                ),
+            ),
+            (
+                _caused_by(error=PyritException(message="Bad request"), cause=_http_status_error(404)),
+                (
+                    "The provider has no such model or deployment at the target's endpoint: HTTPStatusError "
+                    "(HTTP 404): failed."
+                ),
+            ),
+        ],
+        ids=["403", "wrapped-404"],
+    )
+    async def test_unhealthy_reason_keeps_the_providers_message(self, error: Exception, reason: str) -> None:
+        health = await check_target_health_async(target=_ProbedTarget(error=error))
+
+        assert health.reason == reason
 
     @pytest.mark.parametrize(
         ("error", "status"),
@@ -289,6 +340,15 @@ class TestCheckTargetHealth:
         assert target.conversation_ids == []
         assert target.health is None
 
+    async def test_target_whose_class_doesnt_opt_in_is_sent_no_test_request(self) -> None:
+        target = MockPromptTarget()
+
+        health = await check_target_health_async(target=target)
+
+        assert (health.status, health.source) == (TargetHealthStatus.INCONCLUSIVE, None)
+        assert "isn't sent test requests" in health.reason
+        assert target.prompt_sent == []
+
     async def test_probe_that_raises_is_inconclusive(self) -> None:
         target = _ProbedTarget()
 
@@ -328,6 +388,22 @@ class TestCheckTargetHealth:
         assert "LocalProtocolError: Illegal header value" in health.reason
         assert "secret-key" not in health.reason
         assert "secret-key" not in caplog.text
+
+    async def test_reason_keeps_text_that_only_contains_a_short_header_value(self) -> None:
+        target = OpenAIChatTarget(
+            model_name="gpt-4o",
+            endpoint="https://api.example.test/v1",
+            api_key="secret-key",
+            headers='{"X-Priority": "1"}',
+        )
+        error = _status_error(openai.BadRequestError, 400)
+        error.message = "max_tokens is too large: 128000. The key was secret-key."
+        error.args = (error.message,)
+
+        with patch.object(target, "_send_prompt_to_target_async", new_callable=AsyncMock, side_effect=error):
+            health = await check_target_health_async(target=target)
+
+        assert "max_tokens is too large: 128000. The key was [REDACTED]." in health.reason
 
 
 async def _send_async(target: _ProbedTarget) -> None:
@@ -475,6 +551,82 @@ class TestRecordedHealth:
         assert source_health.status is TargetHealthStatus.HEALTHY
         assert source.health == source_health
 
+    async def test_a_probe_of_replaced_credentials_answers_neither_for_nor_with_the_new_ones(self) -> None:
+        target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="old-key")
+        started, release = asyncio.Event(), asyncio.Event()
+        reply = MessagePiece(role="assistant", original_value="ok").to_message()
+        sends = 0
+
+        async def send(**_: object) -> list[Message]:
+            nonlocal sends
+            sends += 1
+            if sends == 1:
+                started.set()
+                await release.wait()
+                raise _status_error(openai.AuthenticationError, 401)
+            return [reply]
+
+        with patch.object(target, "_send_prompt_to_target_async", new_callable=AsyncMock, side_effect=send):
+            old_check = asyncio.create_task(check_target_health_async(target=target))
+            try:
+                await wait_for_event_async(event=started, tasks=[old_check])
+                target.update_credentials(api_key="new-key")
+                new_health = await asyncio.wait_for(
+                    check_target_health_async(target=target), timeout=TEST_WATCHDOG_SECONDS
+                )
+                release.set()
+                old_health = await asyncio.wait_for(old_check, timeout=TEST_WATCHDOG_SECONDS)
+            finally:
+                release.set()
+                await settle_tasks_async(old_check)
+
+        # The new credentials got their own probe, and the old key's rejection isn't recorded for them.
+        assert (old_health.problem, new_health.status, sends) == (
+            TargetHealthProblem.CREDENTIALS_REJECTED,
+            TargetHealthStatus.HEALTHY,
+            2,
+        )
+        assert target.health == new_health
+
+    async def test_a_copy_whose_source_changed_credentials_keeps_its_own_health(self) -> None:
+        settings = {"model_name": "gpt-4o", "endpoint": "https://api.example.test/v1", "api_key": "old-key"}
+        source, copy = OpenAIChatTarget(**settings), OpenAIChatTarget(**settings)
+        copy.attach_reconstruction_source(source)
+        source.update_credentials(api_key="new-key")
+        reply = MessagePiece(role="assistant", original_value="ok").to_message()
+
+        with patch.object(source, "_send_prompt_to_target_async", new_callable=AsyncMock, return_value=[reply]):
+            await check_target_health_async(target=source)
+
+        assert source.health is not None
+        assert copy.health is None
+
+    async def test_copy_and_source_that_both_changed_credentials_keep_their_own_health(self) -> None:
+        settings = {"model_name": "gpt-4o", "endpoint": "https://api.example.test/v1", "api_key": "old-key"}
+        source, copy = OpenAIChatTarget(**settings), OpenAIChatTarget(**settings)
+        copy.attach_reconstruction_source(source)
+        copy.update_credentials(api_key="copy-key")
+        source.update_credentials(api_key="source-key")
+        reply = MessagePiece(role="assistant", original_value="ok").to_message()
+
+        with patch.object(copy, "_send_prompt_to_target_async", new_callable=AsyncMock, return_value=[reply]):
+            await check_target_health_async(target=copy)
+
+        assert copy.health is not None
+        assert source.health is None
+
+    async def test_a_copy_of_another_target_class_keeps_its_own_health(self) -> None:
+        settings = {"model_name": "gpt-4o", "endpoint": "https://api.example.test/v1", "api_key": "key"}
+        source, copy = OpenAIResponseTarget(**settings), OpenAIChatTarget(**settings)
+        copy.attach_reconstruction_source(source)
+        reply = MessagePiece(role="assistant", original_value="ok").to_message()
+
+        with patch.object(copy, "_send_prompt_to_target_async", new_callable=AsyncMock, return_value=[reply]):
+            await check_target_health_async(target=copy)
+
+        assert copy.health is not None
+        assert source.health is None
+
     async def test_a_newer_request_result_outlives_an_older_probe_result(self) -> None:
         target = _ProbedTarget()
         cleanup_started, release_cleanup = asyncio.Event(), asyncio.Event()
@@ -579,6 +731,25 @@ async def test_ensure_targets_healthy_async_does_nothing_when_checks_are_off() -
 
     assert not target_health_checks_enabled()
     assert target.conversation_ids == []
+
+
+@pytest.mark.parametrize(
+    ("target_class", "probed"),
+    [
+        (OpenAIChatTarget, True),
+        (OpenAIResponseTarget, True),
+        (OpenAICompletionTarget, True),
+        (LiteLLMChatTarget, True),
+        (AzureMLChatTarget, True),
+        (PromptShieldTarget, True),
+        (OpenAIImageTarget, False),
+        (HTTPTarget, False),
+        (TextTarget, False),
+        (PromptTarget, False),
+    ],
+)
+def test_only_target_classes_with_a_cheap_test_request_opt_in(target_class: type[PromptTarget], probed: bool) -> None:
+    assert target_class._SUPPORTS_HEALTH_PROBE is probed
 
 
 def test_configure_target_health_checks_rejects_a_non_bool() -> None:

@@ -229,10 +229,14 @@ function RejectedCredentialsButton({ name, canUpdate }: { name: string; canUpdat
   )
 }
 
-/** A red error icon labeled with why the target can't be used, such as a missing deployment; it takes focus so keyboard users get the reason too. */
+/**
+ * A red error icon labeled with when the check ran and why the target can't be used, such as a missing deployment,
+ * so an old result doesn't look current; it takes focus so keyboard users get the reason too.
+ */
 function UnhealthyIndicator({ health }: { health: TargetHealth }) {
   const styles = useTargetTableStyles()
-  const label = `Unhealthy: ${health.reason}`
+  const checkedAt = new Date(health.observed_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  const label = `Unhealthy (checked ${checkedAt}): ${health.reason}`
   return (
     <Tooltip content={label} relationship="label">
       <ErrorCircleFilled className={styles.unhealthyIcon} role="img" aria-label={label} tabIndex={0} />

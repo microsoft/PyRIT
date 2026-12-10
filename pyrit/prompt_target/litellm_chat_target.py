@@ -18,6 +18,7 @@ from pyrit.exceptions import (
     get_retry_max_num_attempts,
     handle_bad_request_exception,
 )
+from pyrit.exceptions.exception_classes import _limit_retry_attempts
 from pyrit.models import (
     ComponentIdentifier,
     JsonResponseConfig,
@@ -277,6 +278,8 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
     # model metadata at construction time (see ``_derive_capabilities_from_litellm``).
     _SUPPORTS_TOOL_CALL_HISTORY = True
     _SUPPORTS_CHAT_CAPABILITY_PROBES = True
+    # A health check's test request is one short completion.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,
@@ -722,7 +725,8 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
             "seed": self._seed,
             "n": self._n,
             "stop": self._stop,
-            "num_retries": self._num_retries,
+            # A retry_attempt_limit scope, such as a health check's, caps LiteLLM's retries as it caps PyRIT's.
+            "num_retries": _limit_retry_attempts(self._num_retries + 1) - 1,
             "response_format": build_response_format(json_config=json_config),
         }
 

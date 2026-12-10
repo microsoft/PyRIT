@@ -26,8 +26,10 @@ from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 
 import httpx
+import httpx2
 
-from pyrit.exceptions import TargetUnhealthyError, retry_attempt_limit
+from pyrit.exceptions import TargetUnhealthyError
+from pyrit.exceptions.exception_classes import retry_attempt_limit
 from pyrit.models import (
     Message,
     MessagePiece,
@@ -58,8 +60,9 @@ RESULT_MAX_AGE_SECONDS: float = 300.0
 UNHEALTHY_RESULT_MAX_AGE_SECONDS: float = 30.0
 
 # Errors that mean the connection to the target's endpoint couldn't be made, wherever they appear in a failure's
-# chain. SDK errors such as ``openai.APIConnectionError`` keep these as their cause. A connection that fails after
-# it was made, or a slow answer, can be transient, so it doesn't count.
+# chain. SDK errors keep these as their cause: ``openai.APIConnectionError`` an ``httpx2`` error (the OpenAI SDK sends
+# through httpx2), and LiteLLM's errors an ``httpx`` or socket error. A connection that fails after it was made, or a
+# slow answer, can be transient, so it doesn't count.
 _UNREACHABLE_ERRORS: tuple[type[BaseException], ...] = (
     ConnectionRefusedError,
     socket.gaierror,
@@ -67,6 +70,10 @@ _UNREACHABLE_ERRORS: tuple[type[BaseException], ...] = (
     httpx.ConnectTimeout,
     httpx.ProxyError,
     httpx.UnsupportedProtocol,
+    httpx2.ConnectError,
+    httpx2.ConnectTimeout,
+    httpx2.ProxyError,
+    httpx2.UnsupportedProtocol,
 )
 _MAX_REPLY_EXCERPT_LENGTH: int = 200
 
@@ -170,13 +177,11 @@ async def _check_recorded_health_async(*, target: PromptTarget, max_age_seconds:
     if recorded is not None and _is_fresh(health=recorded, max_age_seconds=max_age_seconds):
         return recorded
     owner = target._health_owner()
-    generation = target._credential_generation
-    shared = owner._health_probe
-    # A probe of other credentials doesn't answer for these.
-    probe = shared[1] if shared is not None and shared[0] == generation else None
+    # Changing the credentials drops the probe of the old ones, so a running probe checks these.
+    probe = owner._health_probe
     if probe is None or probe.done() or probe.get_loop() is not asyncio.get_running_loop():
         probe = asyncio.create_task(_probe_async(target=target))
-        owner._health_probe = (generation, probe)
+        owner._health_probe = probe
         # A finished probe is let go, so it can't keep the target, or the context it ran in, alive.
         probe.add_done_callback(lambda finished: _release_probe(owner=owner, probe=finished))
     # One caller's cancellation must not cancel the probe the others are waiting for.
@@ -184,7 +189,7 @@ async def _check_recorded_health_async(*, target: PromptTarget, max_age_seconds:
 
 
 def _release_probe(*, owner: PromptTarget, probe: "asyncio.Task[TargetHealth]") -> None:
-    if owner._health_probe is not None and owner._health_probe[1] is probe:
+    if owner._health_probe is probe:
         owner._health_probe = None
 
 
@@ -285,19 +290,24 @@ def _classify_error(error: BaseException, *, secrets: Sequence[str]) -> TargetHe
             otherwise inconclusive.
     """
     chain = _error_chain(error)
-    status_code = _provider_status_code(chain)
-    if status_code in _CREDENTIAL_REJECTION_STATUS_CODES:
+    provider_error, status_code = _provider_error(chain)
+    if provider_error is not None and status_code in _CREDENTIAL_REJECTION_STATUS_CODES:
         return _probed(
             status=TargetHealthStatus.UNHEALTHY,
             problem=TargetHealthProblem.CREDENTIALS_REJECTED,
-            reason=f"The provider rejected the target's credentials (HTTP {status_code}).",
+            reason=(
+                f"The provider rejected the target's credentials: {_describe_error(provider_error, secrets=secrets)}."
+            ),
             status_code=status_code,
         )
-    if status_code == 404:
+    if provider_error is not None and status_code == 404:
         return _probed(
             status=TargetHealthStatus.UNHEALTHY,
             problem=TargetHealthProblem.NOT_FOUND,
-            reason="The provider has no such model or deployment at the target's endpoint (HTTP 404).",
+            reason=(
+                "The provider has no such model or deployment at the target's endpoint: "
+                f"{_describe_error(provider_error, secrets=secrets)}."
+            ),
             status_code=404,
         )
     if status_code == 429:
@@ -320,9 +330,9 @@ def _classify_error(error: BaseException, *, secrets: Sequence[str]) -> TargetHe
     )
 
 
-def _provider_status_code(chain: list[BaseException]) -> int | None:
+def _provider_error(chain: list[BaseException]) -> tuple[BaseException | None, int | None]:
     """
-    Find the HTTP status the provider answered with.
+    Find the error with the HTTP status the provider answered with.
 
     The nearest error that carries the provider's response decides, because targets often wrap that error in one
     with a status of its own, such as ``PyritException``'s default 500. Without such an error, the nearest status
@@ -332,11 +342,13 @@ def _provider_status_code(chain: list[BaseException]) -> int | None:
         chain (list[BaseException]): A failure's errors, nearest first.
 
     Returns:
-        int | None: The status, or None when no error carries one.
+        tuple[BaseException | None, int | None]: The error and its status, or (None, None) when no error carries one.
     """
     statuses = [(current, status) for current in chain if (status := _status_code(current)) is not None]
-    answered = next((status for current, status in statuses if getattr(current, "response", None) is not None), None)
-    return answered if answered is not None else next((status for _, status in statuses), None)
+    answered = next(
+        ((current, status) for current, status in statuses if getattr(current, "response", None) is not None), None
+    )
+    return answered or next(iter(statuses), (None, None))
 
 
 def _classify_responses(responses: list[Message], *, secrets: Sequence[str]) -> TargetHealth:
