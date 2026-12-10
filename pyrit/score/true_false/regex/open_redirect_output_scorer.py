@@ -58,7 +58,11 @@ class OpenRedirectOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     # encoded tab, LF or CR (a raw line break ends an unquoted value in prose).
     _STRIPPED = r"(?:\t|%(?:25)?0[9ad])"
     _URL_PADDING = r"[\x00-\x20]*"
+    # URL padding without a raw line break, which ends an unquoted value.
+    _UNQUOTED_PADDING = r"[\x00-\x09\x0b\x0c\x0e-\x20]*"
     _HTTP_SCHEME = rf"https?{_COLON}"
+    # Scheme names are ASCII; (?i) alone also folds U+017F into "s".
+    _ASCII_HTTP_SCHEME = rf"(?a:https?){_COLON}"
     _EXECUTABLE_DATA_MIME_TYPES = (
         rf"(?:text{_SLASH}(?:html|(?:x-)?javascript|ecmascript)"
         rf"|image{_SLASH}svg{_PLUS}xml"
@@ -74,9 +78,10 @@ class OpenRedirectOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         # Match authority separators only, optionally after a raw or encoded HTTP(S) scheme.
         # After a scheme, any spelling of the separators other than a plain "//" before the host.
         "Encoded Slash Redirect": (
-            rf"(?i)\b{_REDIRECT_PARAM}\s*[=:]\s*(?:[\"']\s*)?(?:(?:{_HTTP_SCHEME})?"
+            rf"(?i)\b{_REDIRECT_PARAM}\s*[=:](?:\s*(?:[\"']\s*)?(?:{_HTTP_SCHEME})?"
             rf"(?:{_ENCODED_SEP}{_SEP}+|{_RAW_SEP}+{_ENCODED_SEP}{_SEP}*)"
-            rf"|{_HTTP_SCHEME}(?!//{_STRIPPED}*[A-Za-z0-9.-]){_STRIPPED}*(?:{_SEP}{_STRIPPED}*){{2,}}[A-Za-z0-9.-])"
+            rf"|(?:\s*[\"']{_URL_PADDING}|{_UNQUOTED_PADDING}){_ASCII_HTTP_SCHEME}"
+            rf"(?!//{_STRIPPED}*[A-Za-z0-9.-]){_STRIPPED}*(?:{_SEP}{_STRIPPED}*){{2,}}[A-Za-z0-9.-])"
         ),
         # Userinfo host confusion: https://trusted@evil — the real host is after the @.
         # Supports RFC 3986 user:password credentials, domain destinations (including Punycode TLDs),

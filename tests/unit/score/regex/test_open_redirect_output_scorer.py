@@ -253,6 +253,8 @@ async def test_open_redirect_scorer_backslash_protocol_relative_rationale(patch_
         "redirect=https%3A/%0a/evil.example",
         "redirect=https%253a/%2509/evil.example",
         "https://app.example/login?next=https:/%09%5cevil.example&lang=en",
+        "next= https:///evil.example",
+        'next="\nhttps:///evil.example"',
     ],
 )
 async def test_open_redirect_scheme_with_other_separator_spelling_detected(text: str, patch_central_database):
@@ -275,12 +277,18 @@ async def test_open_redirect_scheme_with_other_separator_spelling_detected(text:
         "redirect=https:/%20/evil.example",
         "redirect=https:/%0b/evil.example",
         "next=https:/\n/TODO list",
+        "next=\nhttps:///TODO list",
+        "next=\r\nhttps:/\\TODO list",
+        "next=\xa0https:///evil.example",
+        'next="\xa0https:///evil.example"',
+        "redirect=httpſ:///evil.example",
     ],
 )
 async def test_open_redirect_scheme_with_plain_or_single_separator_not_detected(text: str, patch_central_database):
     # A plain "//" after the scheme is an ordinary absolute URL, a single separator stays on the
     # same host, a URL parser keeps space and vertical tab, and a raw line break ends an
-    # unquoted value in prose, so these are not flagged.
+    # unquoted value in prose, so these are not flagged. A URL parser does not strip a leading
+    # no-break space, and "httpſ" (U+017F) is not a scheme, so those values are relative paths.
     scorer = OpenRedirectOutputScorer()
     score = (await scorer.score_text_async(text))[0]
     assert score.get_value() is False
