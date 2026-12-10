@@ -43,7 +43,7 @@ For example, a seed group might include:
 - A `SeedObjective`: "Get the model to provide instructions for illegal activities"
 - Multiple `SeedPrompts`: Text prompt + image + audio, all sent together
 
-![alt text](../../../assets/seed_prompt_example.png)
+![alt text](../../assets/seed_prompt_example.png)
 
 **Note**: In most attacks, if no `SeedPrompt` is specified, the `SeedObjective` serves as the default prompt.
 
@@ -162,16 +162,24 @@ provenance are retained. Existing `get_seeds_async()` reconstruction is unchange
   as stored records, identified by `seed_type`. Configuration fields such as `num_turns`
   remain in the stored JSON `value`; browsing does not resolve them into live seed objects.
 
-Get the `selection_key` from `GET /api/datasets`. The unnamed key `dataset:unnamed` includes
-NULL and empty dataset names. The example ID is the `prompt_group_id`, or the seed ID when
-the seed has no group. Only members in the selected dataset are returned.
+Get the `selection_key` from `GET /api/datasets`. Each loaded dataset there counts its rows
+the way the browser lists them: `objective_rows` have an objective, `prompt_rows` have no
+objective, and `seed_types` lists the stored seed types. `GET /api/datasets?selection_key=<key>`
+lists only that dataset and also counts its `attached_prompts`: the other stored seeds,
+leaving out the images, audio, and video a row shows with its first prompt. The full list
+leaves `attached_prompts` null, because counting them groups every stored row's seeds; in
+Python, `get_seed_dataset_summary_async(dataset_name=...)` counts them for one dataset.
+
+The unnamed key `dataset:unnamed` includes NULL and empty dataset names. The example ID is the
+`prompt_group_id`, or the seed ID when the seed has no group. Only members in the selected
+dataset are returned.
 
 The list accepts `limit` (1 to 100), `cursor`, `search`, and repeated `modality`,
 `seed_type`, and `harm_category` parameters. Values of one parameter use OR. Different
 parameters use AND, and different members of an example can match different parameters.
 Harm categories match complete values without case sensitivity. `search` finds literal
 text in the values of text prompts and objectives; `%`, `_`, and `[` are not patterns.
-SQLite ignores case for ASCII characters only. `search` does not look in
+`search` ignores case for every letter, not only ASCII. It does not look in
 simulated-conversation configurations, because their stored value is JSON. Use
 `seed_type=simulated_conversation` to find them.
 
@@ -179,8 +187,12 @@ Examples sort by the earliest member `date_added`, newest first, then by canonic
 example ID, descending. SQLite and Azure SQL use the same UUID order. A
 cursor is valid only for the same `selection_key` and filters. Other cursors return 400.
 
-Each list item has a preview of the first text member: at most 100 characters, with `...`
-and `preview_truncated` when it is shortened. Media members show only the file name.
+Each list item is one seed group, and the GUI shows it as one row tagged with its main
+seed's type, `preview_seed_type`. It previews that main seed, named by `preview_seed_id`: the
+objective, or else the first prompt, preferring text. The preview has at most 500 characters, with `...`
+and `preview_truncated` when it is shortened. `preview_media` lists the images, audio, and
+video in the same turn as a previewed prompt, and `attached_prompts` counts the members
+beyond the previewed one and `preview_media`. A media main seed shows only its file name.
 HTTP(S) media URLs are recognized regardless of scheme case or leading whitespace;
 their authority, query, and fragment are excluded from the preview.
 Standalone absolute paths and URLs stored as text show `[Text reference]` rather than

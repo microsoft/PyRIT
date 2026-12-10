@@ -34,7 +34,7 @@ if TYPE_CHECKING:
         get_caller_principal,
     )
     from pyrit.auth.copilot_authenticator import CopilotAuthenticator
-    from pyrit.auth.credential_values import clean_credential_value, clean_request_headers
+    from pyrit.auth.credential_values import clean_credential_value, clean_request_headers, parse_request_headers
     from pyrit.auth.manual_copilot_authenticator import ManualCopilotAuthenticator
     from pyrit.auth.openai_auth import resolve_openai_auth
 
@@ -49,6 +49,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "get_caller_principal": "pyrit.auth.caller_principal",
     "clean_credential_value": "pyrit.auth.credential_values",
     "clean_request_headers": "pyrit.auth.credential_values",
+    "parse_request_headers": "pyrit.auth.credential_values",
     "CopilotAuthenticator": "pyrit.auth.copilot_authenticator",
     "ManualCopilotAuthenticator": "pyrit.auth.manual_copilot_authenticator",
     "resolve_openai_auth": "pyrit.auth.openai_auth",
