@@ -530,7 +530,10 @@ async def test_a_failed_file_that_cant_be_used_is_deleted_with_the_version_it_wa
 ) -> None:
     _write(tmp_path, CONVERTERS, "broken", document)
     runtime = _runtime()
-    read = patch.object(RegistryRecipeStorage, "_read_document_bytes", side_effect=read_error) if read_error else None
+    # The storage wraps what the read raises, as it does for a broken link or a folder.
+    read = (
+        patch("pyrit.registry.file_document_storage._read_regular_file", side_effect=read_error) if read_error else None
+    )
     if read is not None:
         read.start()
     try:
