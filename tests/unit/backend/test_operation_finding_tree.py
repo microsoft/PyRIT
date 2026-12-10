@@ -43,7 +43,8 @@ def _create(client: TestClient, path: str, title: str, **fields: object) -> Any:
 
 def _editable(finding: dict[str, Any], **changes: object) -> dict[str, Any]:
     keys = ("title", "severity", "field_values")
-    return {key: finding[key] for key in (*keys, "parent_finding_id", "demonstrated")} | changes
+    editable = {key: finding[key] for key in (*keys, "parent_finding_id", "demonstrated")}
+    return editable | {"expected_version": finding["version"]} | changes
 
 
 def test_sub_findings_are_created_listed_and_counted(client: TestClient, findings_path: str) -> None:
