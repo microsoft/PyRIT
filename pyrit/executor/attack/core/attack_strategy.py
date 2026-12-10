@@ -204,6 +204,9 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
     technique generates next_message and prepended_conversation) can set the mutable
     override fields (_next_message_override, _prepended_conversation_override) during
     _setup_async.
+
+    A context holds the state of one execution. Executing it again raises ValueError;
+    create a new context, or call execute_async, for each run.
     """
 
     # Immutable parameters from the caller
@@ -1122,13 +1125,11 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
             AttackStrategyResultT: The completed and persisted attack result.
 
         Raises:
+            ValueError: If the context was already executed. Contexts are single-use.
             ExceptionGroup: If attack execution and recording its error result both fail.
         """
-        context._error_result_persistence_error = None
-        context._error_result_metadata.clear()
-        context._persisted_attack_result_id = None
-        context._objective_conversation_ids.clear()
-        context._current_objective_conversation_id = None
+        if context.attack_result_id is not None:
+            raise ValueError(f"{type(context).__name__} is single-use; create a new context for each execution.")
         await self._resolve_operation_async(context=context)
         self._validate_scoring_expectation(context=context)
         context._error_result_identifier_builder = lambda: AtomicAttackIdentifier.build(
