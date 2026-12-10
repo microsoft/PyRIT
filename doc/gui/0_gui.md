@@ -48,7 +48,7 @@ and branch or edit conversations to try another approach. The Clippy helper belo
 when sending is disabled, including for a saved conversation. Browsing does not download providers, create an attack, or send a prompt.
 When you open a dataset from Chat, **Return to Chat** takes you back to the originating draft or saved conversation,
 including unsaved edits, media, and converter work. Unsaved edits still require saving or confirming discard.
-Filters, pagination, and the selected example survive the round trip; paging history stays with its dataset.
+Filters, pagination, and the selected seed group survive the round trip; paging history stays with its dataset.
 While viewing dataset detail, the sidebar's **Datasets** action returns to the catalog with its previous filters.
 Opening Datasets from another workspace does not select an unrelated Chat destination.
 Add an objective and
@@ -320,13 +320,34 @@ for shared behavior.
 
 ## Datasets
 
-Browse datasets already loaded into backend memory. Open a dataset to inspect
-its examples, search text, or filter by seed type. Supported media can be
-previewed on request. The **Origins** filter lists datasets whose seeds came from
-a given origin, such as local files or a remote provider.
+Browse the datasets in backend memory, and load a provider's dataset from its page. The
+**Origins** filter lists datasets whose seeds came from a given origin, such as local files
+or a remote provider.
 
-Use **Import into Chat** to stage an example directly into Chat without copying
-text or reattaching files:
+Open a dataset to see its description, source, modalities, size, and harm categories
+above its rows. Each row is one seed group: its objective, or else its first prompt,
+tagged **Objective** or **Prompt**, with a three-line text preview and any images,
+audio, or video sent with that prompt. **Show more** reveals the full stored text, and the
+row's **>** arrow lists the other prompts stored with it, turn by turn. Search highlights
+its matches and ignores case.
+Filter by seed type, harm category, or modality; selecting a harm
+category under the description filters the rows too. Large category lists offer
+**Show all categories**; selected categories stay visible when collapsed. While a search or another page
+loads, the current rows stay on screen.
+
+A dataset that isn't loaded yet shows what its provider declares and a **Load dataset**
+button that loads it into memory without leaving the page. Scans that use a dataset
+also load it automatically.
+
+Each row's **…** menu copies the full text of a text row, opens **Details** below the
+table, or stages the row in Chat without copying text or reattaching files. **Use in a
+new attack** starts one. **Use in the current conversation** adds to the conversation
+you have open, and **Use in a new conversation** starts another one in the open attack.
+When **Details** shows a row that isn't on the current page, its **Use** button offers
+the same choices. A row with only an objective stages the objective as its prompt.
+
+Staging a row in Chat works as follows:
+
 - **Single prompt or multimodal message**: loads the text and attachments into the
   editable composer.
 - **Multi-turn conversation**: opens the conversation editor with all turns intact,
@@ -334,8 +355,6 @@ text or reattaching files:
   in a user turn, that turn is also visible and editable in the editor. Saving
   stores the preceding history and restores the edited final turn in the prompt box,
   ready for an explicit send.
-- **Import destinations**: choose between starting a new attack, continuing the
-  current conversation, or creating a new conversation within the current attack.
 - **Preserve evidence**: multi-turn imports can extend an unsent conversation in
   place. For a conversation containing sent responses or request traces, choose a
   new conversation or new attack instead. Conflicting system or developer instructions
@@ -345,8 +364,9 @@ text or reattaching files:
 - **No automatic sending**: importing and saving do not make model calls or execute
   tools; edits remain under your control until you explicitly send or save.
 
-Load data through PyRIT; the visible catalog checks for changes each minute. See
-[datasets](../code/datasets/0_dataset.md) for loading options.
+Load datasets without a provider, such as your own files, through PyRIT; see
+[datasets](../code/datasets/0_dataset.md) for loading options. The visible catalog checks
+for changes each minute.
 
 ![Datasets page with stored dataset summaries](images/datasets.png)
 
