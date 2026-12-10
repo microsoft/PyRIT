@@ -52,11 +52,17 @@ class FindingReportColumn(StrEnum):
 
 @dataclass(frozen=True)
 class FindingReportField:
-    """A labelled value, such as a finding's severity or an evidence item's score."""
+    """
+    A labelled value, such as a finding's severity or an evidence item's score.
+
+    ``key`` is the finding field's key for a finding's own values, including retired ones, and ``None`` for other
+    values. Labels aren't unique, so code that picks fields, such as ``render_finding``'s ``omit``, matches keys.
+    """
 
     label: str
     value: str
     column: FindingReportColumn = FindingReportColumn.FINDING
+    key: str | None = None
 
 
 NO_EVIDENCE = FindingReportField(label=EVIDENCE_LABEL, value="none attached")
@@ -205,7 +211,8 @@ def finding_report_entry(
     Lay out a finding for a report, labelled by finding fields.
 
     Multi-line fields go in the Finding column; choices and single-line text go in the Assessment column. Values that
-    no configured field uses are retired values in the Finding column, labelled by their stored keys.
+    no configured field uses are retired values in the Finding column, labelled by their stored keys. Every field
+    carries its key.
 
     Args:
         finding (FindingCreate): The finding's title, severity, field values and demonstrated flag.
@@ -222,16 +229,19 @@ def finding_report_entry(
             label=row.label,
             value=row.value,
             column=FindingReportColumn.FINDING if row.multiline else FindingReportColumn.ASSESSMENT,
+            key=row.key,
         )
         for row in description.rows
     )
     return FindingReportEntry(
         title=finding.title,
-        severity=FindingReportField(label=fields.severity.label, value=description.severity_label),
+        severity=FindingReportField(
+            label=fields.severity.label, value=description.severity_label, key=fields.severity.key
+        ),
         fields=tuple(current),
         evidence=tuple(evidence),
         demonstrated=finding.demonstrated,
-        retired=tuple(FindingReportField(label=key, value=value) for key, value in description.retired),
+        retired=tuple(FindingReportField(label=key, value=value, key=key) for key, value in description.retired),
     )
 
 

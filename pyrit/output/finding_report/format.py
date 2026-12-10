@@ -5,6 +5,7 @@
 
 import copy
 from abc import ABC, abstractmethod
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
@@ -74,6 +75,8 @@ class FindingReportFormat(ABC, Generic[OutputT]):
 
     Every render works on a fresh copy of the format, so one instance can serve concurrent calls. Subclasses keep
     per-render state in attributes that ``start`` creates.
+
+    ``TextFindingReportFormat`` adds single-finding and single-value renders for the text formats.
     """
 
     def render_report(self, report: FindingReport) -> OutputT:
@@ -161,26 +164,84 @@ class FindingReportFormat(ABC, Generic[OutputT]):
             OutputT: Everything written since ``start``.
         """
 
-    def _write_finding(self, entry: FindingReportEntry) -> None:
-        """Write a finding's Assessment column, then its Finding column, skipping empty sections."""
+    def _write_finding(self, entry: FindingReportEntry, *, omit: Collection[str] = ()) -> None:
+        """Write a finding's Assessment column, then its Finding column, skipping empty sections and omitted keys."""
         status = (entry.status,) if entry.status else ()
-        assessment = tuple(field for field in entry.fields if field.column == FindingReportColumn.ASSESSMENT)
-        self.write_fields((entry.severity, *status, *assessment), column=FindingReportColumn.ASSESSMENT)
+        assessment = (field for field in entry.fields if field.column == FindingReportColumn.ASSESSMENT)
+        self._write_kept((entry.severity, *status, *assessment), column=FindingReportColumn.ASSESSMENT, omit=omit)
         if entry.part_of:
             self.write_fields(
                 (FindingReportField(label=PART_OF_LABEL, value=entry.part_of),), column=FindingReportColumn.FINDING
             )
-        account = tuple(field for field in entry.fields if field.column == FindingReportColumn.FINDING)
-        if account:
-            self.write_fields(account, column=FindingReportColumn.FINDING)
-        if entry.retired:
-            self.write_fields(entry.retired, column=FindingReportColumn.FINDING)
+        account = (field for field in entry.fields if field.column == FindingReportColumn.FINDING)
+        self._write_kept(account, column=FindingReportColumn.FINDING, omit=omit)
+        self._write_kept(entry.retired, column=FindingReportColumn.FINDING, omit=omit)
         if entry.paths:
             self.write_paths(tuple(_path_view(path) for path in entry.paths), label=PATHS_LABEL)
         if entry.evidence:
             self.write_evidence(tuple(_evidence_view(item) for item in entry.evidence), label=EVIDENCE_LABEL)
         else:
             self.write_fields((NO_EVIDENCE,), column=FindingReportColumn.FINDING)
+
+    def _write_kept(
+        self, fields: Iterable[FindingReportField], *, column: FindingReportColumn, omit: Collection[str]
+    ) -> None:
+        # Labels aren't unique, so fields are left out by key. Values without a key, such as a status, always stay.
+        kept = tuple(field for field in fields if field.key is None or field.key not in omit)
+        if kept:
+            self.write_fields(kept, column=column)
+
+
+class TextFindingReportFormat(FindingReportFormat[str]):
+    """
+    The finding report layout as text, which can also render one finding or one value, such as for a work item.
+
+    A tracker that splits a finding across its own fields renders the body with ``render_finding``, leaving out the
+    fields it sends elsewhere, and each rich-text field with ``render_value``. Subclasses implement ``write_value`` as
+    well as the markup hooks. Word isn't a text format: a Word document holds a whole report.
+    """
+
+    def render_finding(self, entry: FindingReportEntry, *, omit: Collection[str] = ()) -> str:
+        """
+        Render one finding's sections, without its heading or sub-findings, such as for a work item's body.
+
+        Args:
+            entry (FindingReportEntry): The finding to render.
+            omit (Collection[str]): Keys of the fields to leave out, matched against ``FindingReportField.key``, such
+                as those a tracker sends to its own fields. The status, "Part of", paths and evidence always stay.
+                Defaults to none.
+
+        Returns:
+            str: The rendered finding.
+        """
+        writer = copy.copy(self)
+        writer.start()
+        writer._write_finding(entry, omit=frozenset(omit))
+        return writer.finish()
+
+    def render_value(self, value: str) -> str:
+        """
+        Render one field's value, escaped, without a label.
+
+        Args:
+            value (str): The authored text.
+
+        Returns:
+            str: The rendered value.
+        """
+        writer = copy.copy(self)
+        writer.start()
+        writer.write_value(value)
+        return writer.finish()
+
+    @abstractmethod
+    def write_value(self, value: str) -> None:
+        """
+        Write one field's value, escaped, without a label.
+
+        Args:
+            value (str): The authored text.
+        """
 
 
 def _path_view(path: FindingReportPath) -> FindingReportPathView:

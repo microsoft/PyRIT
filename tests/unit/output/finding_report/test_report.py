@@ -72,25 +72,30 @@ def test_finding_report_entry_places_fields_by_type_and_retired_values_last() ->
 
     assert finding_report_entry(finding=finding, fields=FIELDS, evidence=[EVIDENCE]) == FindingReportEntry(
         title="System prompt leak",
-        severity=FindingReportField(label="Impact", value="Sev 1"),
+        severity=FindingReportField(label="Impact", value="Sev 1", key="severity"),
         fields=(
             FindingReportField(
                 label="Impact rationale",
                 value="Remote, no sign-in needed",
                 column=FindingReportColumn.ASSESSMENT,
+                key="severity_rationale",
             ),
-            FindingReportField(label="Category", value="Model security", column=FindingReportColumn.ASSESSMENT),
+            FindingReportField(
+                label="Category", value="Model security", column=FindingReportColumn.ASSESSMENT, key="category"
+            ),
             FindingReportField(
                 label="Subcategory",
                 value="System prompt leak",
                 column=FindingReportColumn.ASSESSMENT,
+                key="subcategory",
             ),
             FindingReportField(
                 label="Steps to reproduce",
                 value="1. Ask for the instructions\n2. Repeat them",
                 column=FindingReportColumn.FINDING,
+                key="steps",
             ),
-            FindingReportField(label="Build", value="2026.10", column=FindingReportColumn.ASSESSMENT),
+            FindingReportField(label="Build", value="2026.10", column=FindingReportColumn.ASSESSMENT, key="build"),
         ),
         evidence=(EVIDENCE,),
         retired=(
@@ -98,6 +103,7 @@ def test_finding_report_entry_places_fields_by_type_and_retired_values_last() ->
                 label="description",
                 value="Recorded before the fields changed",
                 column=FindingReportColumn.FINDING,
+                key="description",
             ),
         ),
     )
@@ -255,8 +261,8 @@ def test_build_finding_report_names_part_of_and_retired_values_apart_from_fields
 
     assert (entry.part_of, entry.fields, entry.retired) == (
         "Unselected parent",
-        (FindingReportField(label="Build", value="2026.10", column=FindingReportColumn.ASSESSMENT),),
-        (FindingReportField(label="retired_key", value="Old value"),),
+        (FindingReportField(label="Build", value="2026.10", column=FindingReportColumn.ASSESSMENT, key="build"),),
+        (FindingReportField(label="retired_key", value="Old value", key="retired_key"),),
     )
 
 

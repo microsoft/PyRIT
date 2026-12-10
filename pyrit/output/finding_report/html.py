@@ -9,9 +9,9 @@ import re
 from pyrit.output.base import PrinterBase
 from pyrit.output.finding_report.format import (
     FindingReportEvidenceView,
-    FindingReportFormat,
     FindingReportPathView,
     FindingReportStepView,
+    TextFindingReportFormat,
 )
 from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
@@ -28,7 +28,7 @@ _FINDING_HEADING_LEVEL = 2
 _DEEPEST_HEADING_LEVEL = 6
 
 
-class HtmlFindingReportFormat(FindingReportFormat[str]):
+class HtmlFindingReportFormat(TextFindingReportFormat):
     """
     The finding report layout as an HTML fragment, to place in a page or a rich-text field.
 
@@ -71,6 +71,15 @@ class HtmlFindingReportFormat(FindingReportFormat[str]):
             column (FindingReportColumn): Unused: HTML has one column, which the layout orders.
         """
         self._parts.extend(f"<p>{_html_field(field)}</p>" for field in fields)
+
+    def write_value(self, value: str) -> None:
+        """
+        Write a value as an escaped paragraph.
+
+        Args:
+            value (str): The authored text.
+        """
+        self._parts.append(f"<p>{_html(value)}</p>")
 
     def write_paths(self, paths: tuple[FindingReportPathView, ...], *, label: str) -> None:
         """
