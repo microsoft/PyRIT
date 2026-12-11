@@ -36,7 +36,9 @@ async def _propose_async(toolset: MockRestToolset, arguments: dict[str, object])
     (start_tool,) = [tool for tool in tools if tool.name == "start_scenario_run"]
     output = await start_tool.execute_async(arguments=arguments)
     assert isinstance(output, dict)
-    return output["is_error"], output["content"][0]["text"]
+    is_error, text = output["is_error"], output["content"][0]["text"]
+    assert isinstance(is_error, bool) and isinstance(text, str)
+    return is_error, text
 
 
 @pytest.mark.parametrize(

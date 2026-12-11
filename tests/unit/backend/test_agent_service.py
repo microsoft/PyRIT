@@ -301,7 +301,7 @@ async def test_a_turn_that_ends_early_keeps_its_lookups_for_the_reader_and_the_n
     else:
         agent_target.hold, started = asyncio.Event(), agent_target.entered
     service = AgentService()
-    time_limit = 0.05 if ending == "time limit" else TEST_WATCHDOG_SECONDS
+    time_limit = 1.0 if ending == "time limit" else TEST_WATCHDOG_SECONDS
     with patch.object(AgentService, "TURN_TIME_LIMIT_SECONDS", time_limit):
         conversation, turn_id = await _send_async(service, "Which targets?", toolset=lookup_tools, wait=False)
         await asyncio.wait_for(started.wait(), timeout=TEST_WATCHDOG_SECONDS)
