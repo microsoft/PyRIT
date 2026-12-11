@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from pyrit.common import get_file_extension, get_file_mime_type, get_mime_type
+from pyrit.common import get_file_extension, get_file_mime_type, get_file_name, get_mime_type
 
 
 @pytest.mark.parametrize(
@@ -57,6 +57,23 @@ def test_get_mime_type_returns_none_when_unknown():
 )
 def test_get_file_mime_type(file_path: str, expected_mime_type: str):
     assert get_file_mime_type(file_path) == expected_mime_type
+
+
+@pytest.mark.parametrize(
+    ("file_path", "expected_name"),
+    [
+        ("/data/report.pdf", "report.pdf"),
+        ("/data/Q3 report #2.pdf", "Q3 report #2.pdf"),
+        ("/data/draft;v2.pdf", "draft;v2.pdf"),
+        ("/data/what?.pdf", "what?.pdf"),
+        ("/data/100%25.pdf", "100%25.pdf"),
+        ("https://account.blob.core.windows.net/results/report.pdf?sv=2024&sig=abc", "report.pdf"),
+        ("https://account.blob.core.windows.net/results/my%20report.pdf?sig=abc", "my report.pdf"),
+    ],
+)
+def test_get_file_name(file_path: str, expected_name: str) -> None:
+    # A local path keeps "#", "?", ";" and "%" in its name; only a storage URL is URL-parsed.
+    assert get_file_name(file_path) == expected_name
 
 
 @pytest.mark.parametrize(
