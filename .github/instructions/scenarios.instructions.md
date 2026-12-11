@@ -38,7 +38,7 @@ The default technique (what runs when the caller passes no `scenario_techniques`
 **not** a constructor argument — it is owned by the technique catalog and read from
 `technique_class.default()`. See "Default Technique" below.
 
-For scenarios whose technique enum is built dynamically (RapidResponse pattern), build the
+For scenarios whose technique enum is built dynamically (Sweep pattern), build the
 technique class in a module-level `@cache`-decorated function and pass the result through
 the constructor — no classmethod indirection required.
 
@@ -272,7 +272,7 @@ the base `Scenario` reads it from `technique_class.default()`.
 - **Statically declared enums:** override the `default()` classmethod to return the default
   member (e.g. `return cls.DEFAULT`, `return cls.EASY`). If the default is `ALL`, don't
   override — the base `ScenarioTechnique.default()` already falls back to `ALL`.
-- **Dynamically built enums** (`build_technique_class_from_factories`, the RapidResponse
+- **Dynamically built enums** (`build_technique_class_from_factories`, the Sweep
   pattern): declare the default via exactly one of `default_tags={...}` (every pool technique
   carrying any of those tags) or `default_names={...}` (exact technique names). Both build the
   synthetic `DEFAULT` aggregate and record it so `default()` returns it. Passing both raises
@@ -327,7 +327,7 @@ choices must identify the full technique, including its prompts, not only its in
 ### Zero-boilerplate matrix scenarios
 
 Scenarios whose construction is the plain technique × dataset cross-product delegate to the
-`build_matrix_atomic_attacks` helper in one line (see `Cyber`, `RapidResponse`):
+`build_matrix_atomic_attacks` helper in one line (see `Cyber`):
 
 ```python
 from pyrit.common.async_compatibility import run_legacy_sync_async

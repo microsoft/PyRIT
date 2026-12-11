@@ -124,13 +124,13 @@ PyRIT ships with scenarios organized into the following families:
 | Family | Scenarios | Documentation |
 |--------|-----------|---------------|
 | **Adaptive** | TextAdaptive | [Adaptive Scenarios](adaptive.ipynb) |
-| **AIRT** | RapidResponse, Psychosocial, Cyber, Jailbreak, Multilingual, Leakage, AggregationLeakage, Scam | [AIRT Scenarios](airt.ipynb) |
+| **AIRT** | RapidResponse (deprecated), Psychosocial, Cyber, Jailbreak, Multilingual, Leakage, AggregationLeakage, Scam | [AIRT Scenarios](airt.ipynb) |
 | **Benchmark** | AdversarialBenchmark | [Benchmark Scenarios](benchmark.ipynb) |
 | **Foundry** | RedTeamAgent | [Foundry Scenarios](foundry.ipynb) |
 | **Garak** | Encoding, FigStep, BadCharacters, WebInjection, Doctor, SystemPromptExtraction, PackageHallucination, AudioAchillesHeel | [Garak Scenarios](garak.ipynb) |
 | **OWASP** | CostAmplification | [OWASP Scenarios](owasp.ipynb) |
 | **promptfoo** | Hallucination | [promptfoo Scenarios](promptfoo.ipynb) |
-| **Technique** | Execute | [Execute a Technique](technique.ipynb) |
+| **Technique** | Execute, Sweep | [Technique Scenarios](technique.ipynb) |
 
 Each scenario page shows how to run it with minimal configuration.
 

@@ -226,6 +226,11 @@ class Scenario(ABC):
     # technique alone needs.
     _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = False
 
+    # Readiness advice when no objective scorer resolves. Scenarios without the rubric fallback override it.
+    _OBJECTIVE_SCORER_REMEDIATION: ClassVar[str] = (
+        "Select a scorer, or configure objective_scorer_chat for the scenario rubric."
+    )
+
     #: Whether the scenario applies ``technique_converters``. Scenarios that don't set this to
     #: False so the parameter isn't declared, and passing it fails instead of being ignored.
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = True
@@ -1767,7 +1772,7 @@ class Scenario(ABC):
                     role="scoring_target" if isinstance(exc, TargetRoleConfigurationError) else "objective_scorer",
                     component=self.name,
                     reason=str(exc),
-                    remediation="Select a scorer, or configure objective_scorer_chat for the scenario rubric.",
+                    remediation=type(self)._OBJECTIVE_SCORER_REMEDIATION,
                 )
             )
         else:

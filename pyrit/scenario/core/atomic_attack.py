@@ -16,6 +16,7 @@ have a common interface for scenarios.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from pyrit.common import print_deprecation_message
@@ -35,6 +36,8 @@ from pyrit.models import (
 from pyrit.scenario.core.technique_requirements import PreparedSeedGroup, prepare_seed_group
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.attack_technique import AttackTechnique
     from pyrit.score import ScorerSelection, TrueFalseScorer
@@ -74,6 +77,31 @@ def compute_atomic_group_id(
             "scorer_hash": objective_scorer_binding.scorer_hash,
         }
     return config_hash(key)
+
+
+def name_objective_attacks(*, prefix: str, seed_groups: Sequence[AttackSeedGroup]) -> list[tuple[str, AttackSeedGroup]]:
+    """
+    Name one atomic attack per objective, stably across resumes.
+
+    Each name is ``"{prefix}::{key}"``, where the key is the objective's SHA-256, or the seed
+    group's logical ID when the objective repeats. Remaining duplicates get an occurrence suffix.
+
+    Args:
+        prefix (str): The name prefix, such as the dataset name.
+        seed_groups (Sequence[AttackSeedGroup]): The seed groups, in order.
+
+    Returns:
+        list[tuple[str, AttackSeedGroup]]: Unique names with their seed groups, in order.
+    """
+    objective_counts = Counter(group.objective.value for group in seed_groups)
+    occurrences: Counter[str] = Counter()
+    named: list[tuple[str, AttackSeedGroup]] = []
+    for group in seed_groups:
+        key = group.logical_id if objective_counts[group.objective.value] > 1 else to_sha256(group.objective.value)
+        occurrences[key] += 1
+        suffix = f"__{occurrences[key]}" if occurrences[key] > 1 else ""
+        named.append((f"{prefix}::{key}{suffix}", group))
+    return named
 
 
 class AtomicAttack:
@@ -263,6 +291,16 @@ class AtomicAttack:
     def technique_name(self) -> str | None:
         """Catalog name of the technique that built this attack."""
         return self._technique_name
+
+    @property
+    def objective_scorer(self) -> TrueFalseScorer | None:
+        """The scorer that judges this attack's objectives, when one was supplied."""
+        return self._objective_scorer
+
+    @property
+    def adversarial_chat(self) -> PromptTarget | None:
+        """The chat target this attack uses to generate simulated conversations, when supplied."""
+        return self._adversarial_chat
 
     @property
     def group_kind(self) -> ScenarioRunPlanGroupKind:
