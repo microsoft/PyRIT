@@ -456,6 +456,7 @@ class HTTPTarget(PromptTarget):
 
     def _infer_full_url_from_host(
         self,
+        *,
         path: str,
         headers_dict: dict[str, str],
     ) -> str:
