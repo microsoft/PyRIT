@@ -516,10 +516,11 @@ def test_add_evaluation_results_preserves_last_record(tmp_path: Path, ending: by
     assert lines[0].rstrip(b"\r\n") == original
 
 
-def test_add_evaluation_results_to_write_only_registry(tmp_path: Path) -> None:
+@pytest.mark.parametrize("probe_error", [PermissionError, OSError], ids=["write-only", "probe-failure"])
+def test_add_evaluation_results_to_write_only_registry(tmp_path: Path, probe_error: type[OSError]) -> None:
     path = tmp_path / "metrics.jsonl"
     path.write_bytes(b'{"eval_hash":"first"}')
-    with patch.object(Path, "open", side_effect=PermissionError):
+    with patch.object(Path, "open", side_effect=probe_error):
         add_evaluation_results(
             file_path=path, scorer_identifier=_make_identifier(), eval_hash="second", metrics=_make_objective_metrics()
         )
