@@ -64,7 +64,16 @@ router = APIRouter(prefix="/scenarios", tags=["scenarios"])
 _SelectionOrProblemDetail = DatasetExampleSelectionProblemDetail | ProblemDetail
 
 
-@router.get("/runs/{scenario_result_id}/launch-configuration", response_model=RunScenarioRequest)
+@router.get(
+    "/runs/{scenario_result_id}/launch-configuration",
+    response_model=RunScenarioRequest,
+    responses={
+        409: {
+            "model": _SelectionOrProblemDetail,
+            "description": "A saved dependency or selected example changed since the run was configured",
+        },
+    },
+)
 async def get_launch_configuration_async(scenario_result_id: IdentifierStr) -> RunScenarioRequest:
     """
     Read the saved configuration for a new launch without starting a run.
@@ -74,6 +83,9 @@ async def get_launch_configuration_async(scenario_result_id: IdentifierStr) -> R
     """
     try:
         request = await get_scenario_run_service().get_launch_configuration_async(scenario_result_id)
+    except DatasetExampleSelectionError:
+        # The app-level handler returns the RFC 7807 problem naming the changed example.
+        raise
     except (ScenarioRunConflictError, ValueError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     if request is None:
@@ -107,22 +119,40 @@ async def get_scan_conversation_async(
 # ============================================================================
 
 
-@router.post("/catalog/{scenario_name}/readiness", response_model=ScenarioReadiness)
+@router.post(
+    "/catalog/{scenario_name}/readiness",
+    response_model=ScenarioReadiness,
+    responses={
+        400: {
+            "model": _SelectionOrProblemDetail,
+            "description": "Invalid readiness configuration or example selection",
+        },
+        409: {
+            "model": DatasetExampleSelectionProblemDetail,
+            "description": "Selected example changed since it was read",
+        },
+    },
+)
 async def get_scenario_readiness_async(
     *, scenario_name: IdentifierStr, request: ScenarioRunSizeEstimateRequest
 ) -> ScenarioReadiness:
     """
     Resolve scan roles independently of run-size estimation or dataset preparation.
 
+    An exact example selection is resolved first, so the preview reads the same
+    population a launch with this request would use.
+
     Returns:
         ScenarioReadiness: Effective roles and configuration issues.
     """
     try:
-        return await run_in_threadpool(
-            ScenarioConfigurationResolver.resolve_readiness,
+        return await ScenarioConfigurationResolver.resolve_readiness_async(
             scenario_name=scenario_name,
             request=request,
         )
+    except DatasetExampleSelectionError:
+        # The app-level handler returns the RFC 7807 problem with the selection error's code.
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 

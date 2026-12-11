@@ -127,6 +127,7 @@ from pyrit.scenario.core import get_default_adversarial_target, override_default
 from pyrit.setup.initializers import FindingsInitializer
 
 if TYPE_CHECKING:
+    from pyrit.scenario import DatasetAttackConfiguration
     from pyrit.setup.pyrit_initializer import PyRITInitializer
 
 logger = logging.getLogger(__name__)
@@ -387,7 +388,10 @@ class ScenarioRunService:
         if stored is None:
             return None
         request = await asyncio.to_thread(self._restore_launch_request, stored=stored)
-        await asyncio.to_thread(self._validate_rerun_references, stored=stored, request=request)
+        dataset_config = await self._rerun_dataset_configuration_async(request=request)
+        await asyncio.to_thread(
+            self._validate_rerun_references, stored=stored, request=request, dataset_config=dataset_config
+        )
         excluded = {"scenario_result_id", "datasets", "dataset_names", "max_dataset_size", "dataset_filters"}
         if request.example_selection is None:
             excluded.add("example_selection")
@@ -400,7 +404,36 @@ class ScenarioRunService:
             payload["labels"] = {key: value for key, value in request.labels.items() if key != "operation"}
         return RunScenarioRequest.model_validate(payload)
 
-    def _validate_rerun_references(self, *, stored: ScenarioResult, request: RunScenarioRequest) -> None:
+    async def _rerun_dataset_configuration_async(
+        self, *, request: RunScenarioRequest
+    ) -> "DatasetAttackConfiguration | None":
+        """
+        Resolve a saved exact selection so rerun readiness reads the launch population.
+
+        Returns:
+            DatasetAttackConfiguration | None: The exact-population configuration, or
+                None when the saved launch had no exact selection.
+
+        Raises:
+            DatasetExampleSelectionError: If a saved selected example is missing or changed.
+        """
+        if request.example_selection is None:
+            return None
+        scenario_class = ScenarioRegistry.get_registry_singleton().get_class(request.scenario_name)
+        return await self._configuration_resolver.resolve_exact_dataset_configuration_async(
+            scenario_class=scenario_class,
+            datasets=request.dataset_request,
+            example_selection=request.example_selection,
+            memory=self._memory,
+        )
+
+    def _validate_rerun_references(
+        self,
+        *,
+        stored: ScenarioResult,
+        request: RunScenarioRequest,
+        dataset_config: "DatasetAttackConfiguration | None" = None,
+    ) -> None:
         """Do not silently substitute changed runtime defaults for saved components."""
         registry = ScenarioRegistry.get_registry_singleton()
         scenario_class = registry.get_class(request.scenario_name)
@@ -417,6 +450,7 @@ class ScenarioRunService:
             readiness = self._configuration_resolver.resolve_readiness(
                 scenario_name=request.scenario_name,
                 request=request,
+                dataset_config=dataset_config,
             )
             current_references = {f"{binding.role}_hash": binding.identifier.hash for binding in readiness.bindings}
             if readiness.issues or current_references != references:

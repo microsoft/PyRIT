@@ -41,10 +41,23 @@ class ScenarioConfigurationResolver:
 
     @classmethod
     def create_configured_scenario(
-        cls, *, scenario_name: str, request: RunScenarioRequest | ScenarioRunSizeEstimateRequest
+        cls,
+        *,
+        scenario_name: str,
+        request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
+        dataset_config: DatasetAttackConfiguration | None = None,
     ) -> Scenario:
         """
         Build configuration only, sharing the launch parameter and reference rules.
+
+        Args:
+            scenario_name: Registry name of the scenario.
+            request: Launch or estimate inputs.
+            dataset_config: Population an exact example selection resolved to, built by
+                ``resolve_exact_dataset_configuration_async``. Readiness must read the
+                same population the run receives: its size, per-dataset scorer
+                requirements, and pool scorer binding all come from the dataset
+                configuration. Technique checks use stored inspection data only.
 
         Returns:
             Scenario: Configured, uninitialized scenario.
@@ -57,8 +70,11 @@ class ScenarioConfigurationResolver:
             scoring_target_name=request.scoring_target_name,
             techniques=request.techniques,
             technique_override=request.technique_override,
-            datasets=request.dataset_request,
+            datasets=request.dataset_request if dataset_config is None else None,
+            dataset_config=dataset_config,
             include_baseline=request.include_baseline,
+            scenario_params=request.scenario_params,
+            inspect_exact_selection=True,
         )
         return ScenarioRegistry.get_registry_singleton()._create_and_configure(
             scenario_name,
@@ -71,10 +87,18 @@ class ScenarioConfigurationResolver:
 
     @classmethod
     def resolve_readiness(
-        cls, *, scenario_name: str, request: RunScenarioRequest | ScenarioRunSizeEstimateRequest
+        cls,
+        *,
+        scenario_name: str,
+        request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
+        dataset_config: DatasetAttackConfiguration | None = None,
     ) -> ScenarioReadiness:
         """
         Preview exactly the roles a configured run requires, without executing work.
+
+        A request with an exact example selection must supply ``dataset_config`` from
+        ``resolve_exact_dataset_configuration_async``; use ``resolve_readiness_async``
+        to resolve both in one call.
 
         Returns:
             ScenarioReadiness: Effective bindings and actionable issues.
@@ -83,7 +107,9 @@ class ScenarioConfigurationResolver:
         configured = request.model_copy(update=updates)
         with override_default_adversarial_target(target):
             try:
-                scenario = cls.create_configured_scenario(scenario_name=scenario_name, request=configured)
+                scenario = cls.create_configured_scenario(
+                    scenario_name=scenario_name, request=configured, dataset_config=dataset_config
+                )
                 readiness = scenario.get_readiness()
             except ValueError as exc:
                 selected = configured.objective_scorer
@@ -108,6 +134,46 @@ class ScenarioConfigurationResolver:
         readiness.bindings = [binding for binding in readiness.bindings if binding.role not in invalid_roles]
         readiness.issues = issues + [issue for issue in readiness.issues if issue.role not in invalid_roles]
         return readiness
+
+    @classmethod
+    async def resolve_readiness_async(
+        cls,
+        *,
+        scenario_name: str,
+        request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
+        memory: MemoryInterface | None = None,
+    ) -> ScenarioReadiness:
+        """
+        Preview roles with the dataset population the run would use.
+
+        An exact example selection replaces the population, so it is resolved first and
+        readiness runs on the same dataset configuration a launch receives. Without a
+        selection this matches ``resolve_readiness``.
+
+        Returns:
+            ScenarioReadiness: Effective bindings and actionable issues.
+
+        Raises:
+            DatasetExampleSelectionError: If the exact selection is stale, missing,
+                conflicting, or unsupported.
+        """
+        dataset_config = None
+        if request.example_selection is not None:
+            try:
+                scenario_class = cls.resolve_scenario_class(scenario_name=scenario_name)
+            except ValueError:
+                # The sync path reports the unknown scenario as a configuration issue.
+                scenario_class = None
+            if scenario_class is not None:
+                dataset_config = await cls.resolve_exact_dataset_configuration_async(
+                    scenario_class=scenario_class,
+                    datasets=request.dataset_request,
+                    example_selection=request.example_selection,
+                    memory=memory,
+                )
+        return await asyncio.to_thread(
+            cls.resolve_readiness, scenario_name=scenario_name, request=request, dataset_config=dataset_config
+        )
 
     @classmethod
     def resolve_named_roles(
@@ -384,6 +450,59 @@ class ScenarioConfigurationResolver:
         return resolution.techniques, resolution.technique_converters
 
     @classmethod
+    async def resolve_exact_dataset_configuration_async(
+        cls,
+        *,
+        scenario_class: type[Scenario],
+        datasets: ScenarioDatasetRequest | None = None,
+        example_selection: DatasetExampleSelection | None = None,
+        memory: MemoryInterface | None = None,
+        reject_exact_selection: bool = False,
+        resume: bool = False,
+    ) -> DatasetAttackConfiguration | None:
+        """
+        Resolve an exact example selection into the dataset configuration a run receives.
+
+        Launch, estimates, the readiness preview, and rerun-reference validation all
+        resolve the selection through here, so they agree on what a selection means and
+        on which population dataset-dependent checks read.
+
+        Returns:
+            DatasetAttackConfiguration | None: The exact-population configuration, or
+                None without a selection.
+
+        Raises:
+            DatasetExampleSelectionError: If the selection is rejected here, combined
+                with dataset sources, unsupported by the scenario, stale, or missing.
+        """
+        if example_selection is None:
+            return None
+        if reject_exact_selection:
+            raise DatasetExampleSelectionError(
+                code="conflicting_mode",
+                detail="Exact example selection has nothing to fetch.",
+            )
+        if selection_conflicts_with_datasets(datasets):
+            raise DatasetExampleSelectionError(
+                code="conflicting_mode",
+                detail=("Exact example selection cannot be combined with dataset sources, filters, limits, or fetch."),
+            )
+        if not scenario_class.SUPPORTS_EXACT_EXAMPLE_SELECTION:
+            raise DatasetExampleSelectionError(
+                code="unsupported",
+                detail="This scenario does not support an exact example selection.",
+            )
+        if not scenario_accepts_dataset_config(scenario_class):
+            raise DatasetExampleSelectionError(
+                code="unsupported",
+                detail="This scenario does not accept a dataset configuration.",
+            )
+        if resume:
+            return ExactExampleDatasetConfiguration.for_resume()
+        resolved_examples = await resolve_dataset_example_selection_async(selection=example_selection, memory=memory)
+        return exact_example_dataset_configuration(resolved_examples)
+
+    @classmethod
     async def resolve_configuration_async(
         cls,
         *,
@@ -425,39 +544,15 @@ class ScenarioConfigurationResolver:
             DatasetExampleSelectionError: If the exact selection is stale, missing, or unsupported.
             ValueError: If techniques or dataset overrides are invalid.
         """
-        dataset_config = None
-        datasets_for_named_mode = datasets
-        if example_selection is not None:
-            if reject_exact_selection:
-                raise DatasetExampleSelectionError(
-                    code="conflicting_mode",
-                    detail="Exact example selection has nothing to fetch.",
-                )
-            if selection_conflicts_with_datasets(datasets):
-                raise DatasetExampleSelectionError(
-                    code="conflicting_mode",
-                    detail=(
-                        "Exact example selection cannot be combined with dataset sources, filters, limits, or fetch."
-                    ),
-                )
-            if not scenario_class.SUPPORTS_EXACT_EXAMPLE_SELECTION:
-                raise DatasetExampleSelectionError(
-                    code="unsupported",
-                    detail="This scenario does not support an exact example selection.",
-                )
-            if not scenario_accepts_dataset_config(scenario_class):
-                raise DatasetExampleSelectionError(
-                    code="unsupported",
-                    detail="This scenario does not accept a dataset configuration.",
-                )
-            if resume:
-                dataset_config = ExactExampleDatasetConfiguration.for_resume()
-            else:
-                resolved_examples = await resolve_dataset_example_selection_async(
-                    selection=example_selection, memory=memory
-                )
-                dataset_config = exact_example_dataset_configuration(resolved_examples)
-            datasets_for_named_mode = None
+        dataset_config = await cls.resolve_exact_dataset_configuration_async(
+            scenario_class=scenario_class,
+            datasets=datasets,
+            example_selection=example_selection,
+            memory=memory,
+            reject_exact_selection=reject_exact_selection,
+            resume=resume,
+        )
+        datasets_for_named_mode = datasets if dataset_config is None else None
         return await asyncio.to_thread(
             cls.resolve_configuration,
             scenario_name=scenario_name,

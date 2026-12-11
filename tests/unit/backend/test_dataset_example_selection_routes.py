@@ -16,7 +16,7 @@ from pyrit.backend.services import get_scenario_service
 from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import MemoryInterface, SeedEntry
-from pyrit.models import Seed, SeedObjective, SeedPrompt
+from pyrit.models import ScenarioDatasetOptions, Seed, SeedObjective, SeedPrompt
 from pyrit.registry import ScenarioRegistry, TargetRegistry
 from pyrit.scenario import AtomicAttack, DatasetAttackConfiguration, Scenario, ScenarioTechnique
 from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -26,6 +26,7 @@ from unit.mocks import MockPromptTarget
 DATASET = "exact-route"
 NAMED = f"dataset:named:{DATASET}"
 SCENARIO_NAME = "test.exact_selection_2757"
+SELECTABLE_SCENARIO_NAME = "test.exact_selection_readiness_2757"
 TARGET_NAME = "exact-target-2757"
 
 
@@ -54,11 +55,29 @@ class _RouteScenario(Scenario):
         raise RuntimeError("stop before execution")
 
 
+class _SelectableScenario(Scenario):
+    """Requires one named dataset unless the population is an exact selection."""
+
+    DATASET_OPTIONS = ScenarioDatasetOptions(min_selected=1)
+
+    def __init__(self) -> None:
+        super().__init__(
+            version=1,
+            technique_class=_Technique,
+            objective_scorer=SubStringScorer(substring="yes"),
+            default_dataset_config=DatasetAttackConfiguration(),
+        )
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        return []
+
+
 @pytest.fixture
 def registered_route_scenario() -> Iterator[None]:
     registry = ScenarioRegistry.get_registry_singleton()
     targets = TargetRegistry.get_registry_singleton()
     registry.register_class(_RouteScenario, name=SCENARIO_NAME)
+    registry.register_class(_SelectableScenario, name=SELECTABLE_SCENARIO_NAME)
     targets.instances.register(MockPromptTarget(), name=TARGET_NAME, replace=True)
     _RouteScenario.prepared_counts = []
     get_scenario_service.cache_clear()
@@ -66,6 +85,7 @@ def registered_route_scenario() -> Iterator[None]:
         yield
     finally:
         registry._classes.pop(SCENARIO_NAME, None)
+        registry._classes.pop(SELECTABLE_SCENARIO_NAME, None)
         registry._metadata_cache = None
         get_scenario_service.cache_clear()
 
@@ -195,6 +215,42 @@ async def test_launch_returns_unsupported_instead_of_a_server_error(
     assert problem["example_id"] == str(group)
     assert secret not in json.dumps(problem)
     assert _RouteScenario.prepared_counts == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_readiness_previews_the_population_the_run_would_use(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    seeds = [SeedObjective(value=f"goal {index}", dataset_name=DATASET, added_by="test") for index in range(2)]
+    await _store(sqlite_instance, *seeds)
+    body = await _selection_body(sqlite_instance, seeds)
+    readiness_url = f"/api/scenarios/catalog/{SELECTABLE_SCENARIO_NAME}/readiness"
+
+    default_view = await client.post(readiness_url, json={})
+    assert default_view.status_code == 200
+    assert any(issue["reason"] == "Select a dataset." for issue in default_view.json()["issues"])
+
+    exact_view = await client.post(readiness_url, json=body)
+    assert exact_view.status_code == 200
+    assert all(issue["reason"] != "Select a dataset." for issue in exact_view.json()["issues"])
+
+    async with await sqlite_instance.get_session_async() as session:
+        entry = await session.get(SeedEntry, seeds[0].id)
+        assert entry is not None
+        entry.value = "changed goal"
+        await session.commit()
+    stale = await client.post(readiness_url, json=body)
+    assert stale.status_code == 409
+    problem = stale.json()
+    assert problem["type"] == "/errors/dataset-example-selection"
+    assert problem["code"] == "stale"
+    assert problem["selection_key"] == NAMED
+    assert problem["example_id"] == str(seeds[0].id)
+
+    unsupported_body = {**body, "datasets": {"sources": [{"name": "other"}]}}
+    conflicting = await client.post(readiness_url, json=unsupported_body)
+    assert conflicting.status_code == 400
+    assert conflicting.json()["code"] == "conflicting_mode"
 
 
 @pytest.mark.usefixtures("patch_central_database")

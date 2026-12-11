@@ -18,6 +18,7 @@ from pyrit.backend.services.dataset_example_fingerprint import dataset_example_f
 from pyrit.backend.services.dataset_example_selection import resolve_dataset_example_selection_async
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.backend.services.scenario_run_service import (
+    _LAUNCH_REFERENCES_METADATA_KEY,
     _LAUNCH_REQUEST_FIELDS,
     _LAUNCH_REQUEST_METADATA_KEY,
     _OPTIONAL_LAUNCH_FIELDS,
@@ -46,6 +47,7 @@ from pyrit.models import (
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.component_spec import RegisteredComponentReference
+from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry
 from pyrit.scenario import (
     AtomicAttack,
@@ -833,6 +835,42 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
     resumed_config = registry.create_and_initialize_async.call_args.kwargs["dataset_config"]
     assert isinstance(resumed_config, ExactExampleDatasetConfiguration)
     assert resumed_config.get_size_budget().value == 0
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_rerun_reference_validation_reads_the_exact_population(sqlite_instance: MemoryInterface) -> None:
+    seed = _objective("goal")
+    await _store(sqlite_instance, seed)
+    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[seed.id], dataset_name=DATASET)
+    registry = MagicMock(spec=ScenarioRegistry)
+    registry.get_class.return_value = _ExactScenario
+    registry.get_class_metadata.return_value.scenario_version = 7
+    service = ScenarioRunService()
+    stored = MagicMock(spec=ScenarioResult)
+    stored.id = uuid4()
+    stored.scenario_version = 7
+    stored.metadata = {_LAUNCH_REFERENCES_METADATA_KEY: {}}
+    request_model = RunScenarioRequest(scenario_name="test.exact", target_name="target", example_selection=selection)
+    with (
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+        patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
+        patch.object(service, "_restore_launch_request", return_value=request_model),
+        patch.object(
+            type(service._configuration_resolver), "resolve_readiness", return_value=ScenarioReadiness()
+        ) as readiness,
+    ):
+        restored = await service.get_launch_configuration_async(str(stored.id))
+        assert restored is not None
+        assert restored.example_selection == selection
+        rerun_config = readiness.call_args.kwargs["dataset_config"]
+        assert isinstance(rerun_config, ExactExampleDatasetConfiguration)
+        assert rerun_config.get_size_budget().value == 1
+
+        await _mutate(sqlite_instance, seed.id, value="changed goal")
+        readiness.reset_mock()
+        with pytest.raises(DatasetExampleSelectionError, match="stale"):
+            await service.get_launch_configuration_async(str(stored.id))
+        readiness.assert_not_called()
 
 
 @pytest.mark.usefixtures("patch_central_database")
