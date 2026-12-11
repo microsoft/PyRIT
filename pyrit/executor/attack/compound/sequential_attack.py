@@ -271,6 +271,35 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         """Expose active child attempts through the executor that owns them."""
         return self._executor.active_executions
 
+    def get_targets(self, *, expectation: ScoringExpectation | None = None) -> list[PromptTarget]:
+        """
+        Get every target the child attacks send to.
+
+        The sequence's own objective target is only nominal, so it isn't included. Each child adds the targets its
+        attack uses for its seed group and, when the seed group has a simulated conversation, the targets that
+        generate it.
+
+        Args:
+            expectation (ScoringExpectation | None): The scoring question the sequence forwards to every child, or
+                None to leave it to each child's seed group.
+
+        Returns:
+            list[PromptTarget]: The distinct targets.
+        """
+        overrides = {"expectation": expectation} if expectation is not None else {}
+        targets = [
+            target
+            for child in self._child_attacks
+            for target in AttackExecutor.get_seed_group_targets(
+                attack=child.strategy,
+                seed_groups=[child.seed_group],
+                adversarial_chat=child.adversarial_chat,
+                objective_scorer=child.objective_scorer,
+                overrides=overrides,
+            )
+        ]
+        return list({id(target): target for target in targets}.values())
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Include explicitly packaged child configurations and the completion policy.

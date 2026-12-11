@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FluentProvider, webLightTheme } from "@fluentui/react-components";
-import { makeTarget } from "@/test-utils/targetFixtures";
+import { makeTarget, NOT_FOUND } from "@/test-utils/targetFixtures";
 import { SAVEABILITY_DEBOUNCE_MS } from "@/hooks/useSaveability";
 import type { Parameter, TargetTypeEntry, TargetTypeListResponse } from "@/types";
 import CreateTargetDialog from "./CreateTargetDialog";
@@ -807,13 +807,15 @@ describe("CreateTargetDialog", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("should create target and call onCreated on successful submit", async () => {
+  it("should create target and call onCreated with it on successful submit", async () => {
     const onCreated = jest.fn();
     const user = userEvent.setup();
-    mockedTargetsApi.createTarget.mockResolvedValue(makeTarget({
+    const created = makeTarget({
       target_registry_name: "openai_chat_new",
       target_type: "OpenAIChatTarget",
-    }));
+      health: NOT_FOUND,
+    });
+    mockedTargetsApi.createTarget.mockResolvedValue(created);
 
     render(
       <TestWrapper>
@@ -847,7 +849,7 @@ describe("CreateTargetDialog", () => {
         },
         private: false,
       });
-      expect(onCreated).toHaveBeenCalled();
+      expect(onCreated).toHaveBeenCalledWith(created);
     });
   });
 
@@ -4296,6 +4298,8 @@ describe("CreateTargetDialog saving", () => {
 
   it("should save a round robin over targets that come back after a restart", async () => {
     const user = userEvent.setup();
+    const created = makeTarget({ target_registry_name: "weighted_round_robin", target_type: "RoundRobinTarget" });
+    mockedTargetsApi.createTarget.mockResolvedValueOnce(created);
     render(
       <TestWrapper>
         <CreateTargetDialog
@@ -4327,6 +4331,7 @@ describe("CreateTargetDialog saving", () => {
     await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
     await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    expect(defaultProps.onCreated).toHaveBeenCalledWith(created);
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
       name: "weighted_round_robin",
       type: "RoundRobinTarget",

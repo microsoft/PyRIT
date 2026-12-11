@@ -11,6 +11,8 @@ own their own ``MessagePiece.prompt_metadata`` (de)serialization:
 * ``TokenUsage`` — provider-agnostic token accounting for a model call.
 * ``JsonResponseConfig`` — PyRIT's canonical JSON-response request config.
 * ``TargetCapabilities`` / ``CapabilityName`` — what a target natively supports.
+* ``TargetHealth`` / ``TargetHealthStatus`` / ``TargetHealthProblem`` / ``TargetHealthSource`` — what PyRIT
+  observed about whether a target can be used.
 * ``JsonSchemaDefinition`` and the shared JSON-schema registry / metadata keys.
 
 Everything here is re-exported from the top-level ``pyrit.models`` package, so
@@ -40,6 +42,12 @@ if TYPE_CHECKING:
         RequestGenerationInfo,
     )
     from pyrit.models.target.target_capabilities import CapabilityName, TargetCapabilities
+    from pyrit.models.target.target_health import (
+        TargetHealth,
+        TargetHealthProblem,
+        TargetHealthSource,
+        TargetHealthStatus,
+    )
     from pyrit.models.target.token_logprobs import TokenLogprob, TokenLogprobAlternative, TokenLogprobs
     from pyrit.models.target.token_usage import (
         TOKEN_USAGE_METADATA_PREFIX,
@@ -61,6 +69,10 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SEED_RESPONSE_JSON_SCHEMA_METADATA_KEY": "pyrit.models.target.json_schema_definition",
     "TOKEN_USAGE_METADATA_PREFIX": "pyrit.models.target.token_usage",
     "TargetCapabilities": "pyrit.models.target.target_capabilities",
+    "TargetHealth": "pyrit.models.target.target_health",
+    "TargetHealthProblem": "pyrit.models.target.target_health",
+    "TargetHealthSource": "pyrit.models.target.target_health",
+    "TargetHealthStatus": "pyrit.models.target.target_health",
     "ParameterResolution": "pyrit.models.target.request_generation_config",
     "TokenUsage": "pyrit.models.target.token_usage",
     "TokenLogprob": "pyrit.models.target.token_logprobs",

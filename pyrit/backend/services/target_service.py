@@ -56,7 +56,9 @@ from pyrit.prompt_target import (
     GitHubCopilotTarget,
     PromptTarget,
     RoundRobinTarget,
+    check_target_health_async,
     discover_target_capabilities_async,
+    target_health_checks_enabled,
 )
 from pyrit.prompt_target.common.discover_target_capabilities import (
     DEFAULT_TEST_ASSETS,
@@ -598,6 +600,7 @@ class TargetService:
         owner: SavedEntryOwner | None = None,
         recipes_source: str | None = None,
         server_credentials: Sequence[ServerCredential] = (),
+        check_health: bool = False,
     ) -> TargetInstance | UnregisteredTarget:
         """
         Create a new target instance from API request.
@@ -626,7 +629,9 @@ class TargetService:
         (such as a composite) is always private. The response is built before the
         target is registered, so a failed request leaves no registered target.
         With ``persist``, the target is saved so it is restored at every start;
-        otherwise it is Temporary.
+        otherwise it is Temporary. With ``check_health``, the target is first sent
+        one test request, unless health checks are off, and the result, unhealthy
+        or not, is reported in the registered target's ``health``.
 
         Args:
             request: The create target request with type, params, and auth_mode.
@@ -637,6 +642,8 @@ class TargetService:
             owner: The signed-in user, recorded on a saved target, or None when sign-in is off.
             recipes_source: Where saved entries are stored, or None for the default folder.
             server_credentials: The server credentials an administrator lets users pick.
+            check_health: Whether to health check a target before registering it. Restoring saved targets at
+                startup leaves this off, so a start doesn't send requests to every saved target.
 
         Returns:
             TargetInstance with the new target's details.
@@ -727,7 +734,11 @@ class TargetService:
                 requested_private=request.private,
                 private_references=private_references,
             )
+            # The test request goes out only once the request is otherwise valid. The target records the result, so
+            # the response reports it in ``health``.
             if request.persist:
+                if check_health:
+                    await _check_new_target_health_async(target_obj)
                 return await self._save_and_register_async(
                     name=target_registry_name,
                     type_name=request.type,
@@ -746,6 +757,8 @@ class TargetService:
                 private=bool(creator.get(PRIVATE_METADATA_KEY)),
             )
             metadata = {**creator, **credential_update_metadata(allowed=allowed)}
+            if check_health:
+                await _check_new_target_health_async(target_obj)
             entry = RegistryEntry(name=target_registry_name, instance=target_obj, metadata=metadata)
             target = self._build_instance_from_entry(entry, origin=RegistryEntryOrigin.TEMPORARY)
             self._registry.instances.register(target_obj, name=target_registry_name, metadata=entry.metadata)
@@ -753,6 +766,27 @@ class TargetService:
         except Exception:
             await release_component_async(target_obj)
             raise
+
+    async def check_health_async(self, *, target_registry_name: str) -> TargetInstance | None:
+        """
+        Check a registered target with a test request now, and return it with the result.
+
+        The request is sent even when health checks are turned off for runs, since the caller asked for it.
+        Concurrent checks of the same target share one request.
+
+        Args:
+            target_registry_name: The registry name of the target.
+
+        Returns:
+            TargetInstance | None: The target with its new ``health``, or None if the caller can't see a target by
+                that name.
+        """
+        entry = self._registry.instances.get_entry(target_registry_name)
+        if entry is None:
+            return None
+        # A target that can't be probed records nothing, so the check's own result is what answers.
+        health = await check_target_health_async(target=entry.instance, max_age_seconds=0)
+        return self._build_instance_from_entry(entry).model_copy(update={"health": health})
 
     async def check_saveability_async(
         self,
@@ -1154,6 +1188,12 @@ class TargetService:
 
 class CredentialUpdateConflictError(ValueError):
     """A credential update refused because the target isn't the one the caller expected."""
+
+
+async def _check_new_target_health_async(target: PromptTarget) -> None:
+    """Send a new target one test request, unless health checks are off; the target records the result."""
+    if target_health_checks_enabled():
+        await check_target_health_async(target=target)
 
 
 @lru_cache(maxsize=1)

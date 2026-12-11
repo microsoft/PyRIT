@@ -28,6 +28,8 @@ class OpenAICompletionTarget(OpenAITarget):
     """A prompt target for OpenAI completion endpoints."""
 
     _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset({CapabilityName.TEMPERATURE})
+    # A health check's test request is one short completion.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(capabilities=TargetCapabilities())
     _response_adapter = CompletionsResponseAdapter()
 

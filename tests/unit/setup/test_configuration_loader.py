@@ -8,6 +8,7 @@ from unittest import mock
 
 import pytest
 
+from pyrit.prompt_target import configure_target_health_checks, target_health_checks_enabled
 from pyrit.registry import InitializerRegistry, Registry
 from pyrit.setup import (
     ConfigurationLoader,
@@ -176,6 +177,15 @@ class TestConfigurationLoader:
     def test_rejects_non_boolean_allow_custom_initializers(self, invalid_value: object) -> None:
         with pytest.raises(TypeError, match=r"allow_custom_initializers must be a bool"):
             ConfigurationLoader(allow_custom_initializers=invalid_value)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("invalid_value", ["false", 0, 1, []])
+    def test_rejects_non_boolean_target_health_checks(self, invalid_value: object) -> None:
+        with pytest.raises(TypeError, match=r"target_health_checks must be a bool"):
+            ConfigurationLoader(target_health_checks=invalid_value)  # type: ignore[arg-type]
+
+    def test_target_health_checks_is_read_from_configuration_data(self) -> None:
+        assert ConfigurationLoader.from_dict({"target_health_checks": False}).target_health_checks is False
+        assert ConfigurationLoader().target_health_checks is None
 
     def test_valid_memory_db_types_snake_case(self):
         """Test all valid memory database types in snake_case."""
@@ -540,6 +550,38 @@ class TestConfigurationLoaderInitialization:
         assert call_kwargs["env_akv_ref"] is None
         assert call_kwargs["env_akv_strict"] is True
         assert call_kwargs["silent"] is False
+
+    @pytest.mark.parametrize(
+        ("current", "configured", "enabled"),
+        [(False, True, True), (True, False, False), (True, None, True), (False, None, False)],
+    )
+    @mock.patch("pyrit.setup.configuration_loader.initialize_pyrit_async")
+    async def test_initialize_pyrit_async_applies_target_health_checks_when_set(
+        self, mock_init, current, configured, enabled
+    ):
+        """An unset key leaves the process's setting alone at a start."""
+        configure_target_health_checks(enabled=current)
+        config = ConfigurationLoader(memory_db_type="in_memory", target_health_checks=configured)
+
+        await config.initialize_pyrit_async()
+
+        assert target_health_checks_enabled() is enabled
+
+    @pytest.mark.parametrize(("configured", "enabled"), [(None, True), (False, False)])
+    async def test_live_reinitialization_applies_target_health_checks(self, configured, enabled):
+        """A replaced configuration that no longer sets the key turns the checks back on, as a restart would."""
+        configure_target_health_checks(enabled=False)
+        config = ConfigurationLoader(memory_db_type="in_memory", target_health_checks=configured)
+
+        with (
+            mock.patch("pyrit.setup.initialization.validate_reinitialization_memory", return_value=mock.MagicMock()),
+            mock.patch("pyrit.setup.initialization.reset_setup_registries"),
+            mock.patch("pyrit.registry.InitializerRegistry.set_registry_singleton"),
+            mock.patch("pyrit.setup.configuration_loader.reinitialize_pyrit_async", new_callable=mock.AsyncMock),
+        ):
+            await config.apply_prepared_reinitialization_async(prepared=mock.MagicMock())
+
+        assert target_health_checks_enabled() is enabled
 
     @mock.patch("pyrit.setup.configuration_loader.initialize_pyrit_async")
     async def test_initialize_pyrit_async_with_env_akv_ref(self, mock_init):

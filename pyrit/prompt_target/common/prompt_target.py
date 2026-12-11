@@ -2,12 +2,13 @@
 # Licensed under the MIT license.
 
 import abc
+import itertools
 import logging
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import MappingProxyType
-from typing import Any, ClassVar, Self, final
+from typing import TYPE_CHECKING, Any, ClassVar, Self, final
 
 from pyrit.common import AuthMode, get_file_mime_type, print_deprecation_message
 from pyrit.common.async_compatibility import legacy_sync_override
@@ -26,6 +27,10 @@ from pyrit.models import (
     RequestGenerationConfig,
     RequestGenerationInfo,
     RequestTraceContext,
+    TargetHealth,
+    TargetHealthProblem,
+    TargetHealthSource,
+    TargetHealthStatus,
     TargetIdentifier,
     TokenLogprobs,
     ToolCaptureCoverage,
@@ -44,15 +49,23 @@ from pyrit.prompt_target.common.target_history import filter_non_replayable_mess
 from pyrit.prompt_target.common.target_send_context import TargetSendContext
 from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig, target_trace_context
 
+if TYPE_CHECKING:
+    import asyncio
+
 logger = logging.getLogger(__name__)
 
 # Provider status codes that mean the target's credentials were rejected.
 _CREDENTIAL_REJECTION_STATUS_CODES = frozenset({401, 403})
+# Reply errors that still show the target answered: a content filter block or a truncated reply.
+_ANSWERED_RESPONSE_ERRORS: frozenset[str] = frozenset({"none", "blocked", "empty"})
+# Numbers what requests and health checks observe about targets in the order it happens, so a check can tell what
+# came after a point in a run however coarse the clock is.
+_health_events = itertools.count(1)
 
 
-def _is_credential_rejection(error: BaseException) -> bool:
+def _credential_rejection(error: BaseException) -> tuple[BaseException, int] | None:
     """
-    Check whether a send failed because the provider rejected the target's credentials.
+    Find the provider's rejection of the target's credentials, if that's why a send failed.
 
     OpenAI SDK errors (``AuthenticationError``, ``PermissionDeniedError``), LiteLLM's errors, and
     PyRIT exceptions carry the provider's ``status_code``; ``httpx.HTTPStatusError`` keeps it on its
@@ -63,7 +76,8 @@ def _is_credential_rejection(error: BaseException) -> bool:
         error (BaseException): The error a send raised.
 
     Returns:
-        bool: True if the error, or one it was raised from, has status 401 or 403.
+        tuple[BaseException, int] | None: The error, or the one it was raised from, with status 401 or 403, and
+            that status; otherwise None.
     """
     seen: set[int] = set()
     current: BaseException | None = error
@@ -72,10 +86,25 @@ def _is_credential_rejection(error: BaseException) -> bool:
         status_code = getattr(current, "status_code", None) or getattr(
             getattr(current, "response", None), "status_code", None
         )
-        if status_code in _CREDENTIAL_REJECTION_STATUS_CODES:
-            return True
+        if isinstance(status_code, int) and status_code in _CREDENTIAL_REJECTION_STATUS_CODES:
+            return current, status_code
         current = current.__cause__ or current.__context__
-    return False
+    return None
+
+
+def _answered(responses: Sequence[Message]) -> bool:
+    """
+    Check whether replies show the target answered.
+
+    Args:
+        responses (Sequence[Message]): The target's replies.
+
+    Returns:
+        bool: True when there's a reply and none is an error reply, other than a content filter block or a
+            truncated reply.
+    """
+    pieces = [piece for response in responses for piece in response.message_pieces]
+    return bool(pieces) and all(piece.response_error in _ANSWERED_RESPONSE_ERRORS for piece in pieces)
 
 
 # ``AuthMode`` is imported above (and re-exported from this module for backward
@@ -128,11 +157,17 @@ class PromptTarget(Identifiable):
 
     _identifier: ComponentIdentifier | None = None
 
-    # Whether the provider rejected the credentials on the last request through this target, or None
-    # until a request through it completes or fails authentication.
-    _credentials_rejected: bool | None = None
-    # The target a copy reports credential rejections into, so its registered source reflects the copy's requests.
-    _credential_status_source: "PromptTarget | None" = None
+    # What the latest request through this target, or the latest health check, showed about whether it can be
+    # used, or None until one shows it. Forgotten when the credentials change.
+    _health: TargetHealth | None = None
+    # When ``_health`` was recorded, and when a request last failed without showing the target's health, as numbers
+    # from ``_health_events``.
+    _health_event: int = 0
+    _failed_request_event: int = 0
+    # The health check probing this target's current credentials now, which concurrent checks share.
+    _health_probe: "asyncio.Task[TargetHealth] | None" = None
+    # The target a copy reports its health into, so its registered source reflects the copy's requests.
+    _health_source: "PromptTarget | None" = None
     _credential_generation: int = 0
 
     # Class-level default configuration for this target type.
@@ -150,6 +185,11 @@ class PromptTarget(Identifiable):
     # Whether capability discovery's chat probes (system prompt, multi-turn, JSON, tool history)
     # reach the provider as chat features. Targets that send a structured request instead keep False.
     _SUPPORTS_CHAT_CAPABILITY_PROBES: ClassVar[bool] = False
+    # Whether a health check may send this target a test request. Off unless a target class opts in, because a
+    # test request to an unknown target can be expensive or have side effects (an agent runs its tools, a
+    # generator makes media, a storage target writes). Chat targets whose test request is one cheap completion set
+    # True; others can override ``_probe_health_async`` with a cheap check of their own.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
     #: Whether this target runs its configured tools' calls itself and returns their results, so it can
     #: stand in for a tool-using target in a simulated conversation.
     RUNS_TOOLS_LOCALLY: ClassVar[bool] = False
@@ -568,9 +608,7 @@ class PromptTarget(Identifiable):
                 if send_context:
                     send_context.mark_target_invoked()
                 try:
-                    response = await self._send_and_track_credentials_async(
-                        normalized_conversation=normalized_conversation
-                    )
+                    response = await self._send_and_record_health_async(normalized_conversation=normalized_conversation)
                 finally:
                     provider_reference = ProviderTraceReference.from_metadata(
                         normalized_request.get_piece().prompt_metadata
@@ -696,16 +734,17 @@ class PromptTarget(Identifiable):
         """
         token = self._DISPATCH_CAPABILITIES.set((self, capabilities))
         try:
-            return await self._send_and_track_credentials_async(normalized_conversation=normalized_conversation)
+            return await self._send_and_record_health_async(normalized_conversation=normalized_conversation)
         finally:
             self._DISPATCH_CAPABILITIES.reset(token)
 
-    async def _send_and_track_credentials_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+    async def _send_and_record_health_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
         """
-        Send, and record whether the provider accepted the target's credentials.
+        Send, and record what the outcome shows about whether the target can be used.
 
-        A provider authentication failure (401 or 403) marks them rejected; a completed request marks
-        them accepted. Other failures and requests for older credentials leave the state unchanged.
+        An answer records the target healthy, and a provider authentication failure (401 or 403) records it
+        unhealthy. Other failures, which can be transient or specific to the request, leave the health unchanged but
+        note that a request failed after it. Requests for older credentials record nothing.
 
         Args:
             normalized_conversation (list[Message]): The normalized conversation to send.
@@ -713,30 +752,109 @@ class PromptTarget(Identifiable):
         Returns:
             list[Message]: Response messages from the target.
         """
-        owner = self._credential_status_owner()
         generation = self._credential_generation
         try:
             response = await self._send_prompt_to_target_async(normalized_conversation=normalized_conversation)
         except Exception as error:
-            if generation == owner._credential_generation and _is_credential_rejection(error):
-                owner._credentials_rejected = True
+            rejection = _credential_rejection(error)
+            if rejection is not None:
+                # Local import to avoid a circular dependency: the discovery module imports this one.
+                from pyrit.prompt_target.common.discover_target_capabilities import _describe_error
+
+                rejected, status_code = rejection
+                description = _describe_error(rejected, secrets=self._credential_values())
+                self._record_health(
+                    health=TargetHealth(
+                        status=TargetHealthStatus.UNHEALTHY,
+                        problem=TargetHealthProblem.CREDENTIALS_REJECTED,
+                        reason=f"The provider rejected the target's credentials: {description}.",
+                        status_code=status_code,
+                        source=TargetHealthSource.REQUEST,
+                    ),
+                    generation=generation,
+                )
+            else:
+                owner = self._health_owner()
+                if generation == owner._credential_generation:
+                    owner._failed_request_event = next(_health_events)
             raise
-        if generation == owner._credential_generation:
-            owner._credentials_rejected = False
+        if _answered(response):
+            self._record_health(
+                health=TargetHealth(
+                    status=TargetHealthStatus.HEALTHY,
+                    reason="The target answered a request.",
+                    source=TargetHealthSource.REQUEST,
+                ),
+                generation=generation,
+            )
         return response
 
-    def _credential_status_owner(self) -> "PromptTarget":
-        return self._credential_status_source or self
+    def _health_owner(self) -> "PromptTarget":
+        source = self._health_source
+        # A copy speaks for its source only while both use the same credentials.
+        if source is not None and source._credential_generation == self._credential_generation:
+            return source
+        return self
+
+    def _credential_values(self) -> tuple[str, ...]:
+        """
+        Get the secret values this target sends with its requests, such as its API key and request headers.
+
+        Health checks compare them to decide whether a copy speaks for the target it was built from, and keep them
+        out of the error text they report. Targets that hold credentials override this.
+
+        Returns:
+            tuple[str, ...]: The values, or none for a target without credentials of its own.
+        """
+        return ()
+
+    def _shares_health_with(self, other: "PromptTarget") -> bool:
+        """
+        Check whether this target sends to the same model and endpoint as another, with the same credentials.
+
+        Args:
+            other (PromptTarget): The other target.
+
+        Returns:
+            bool: True when a request through either target shows whether the other can be used.
+        """
+        return (type(self), self._model_name, self._endpoint, self._credential_values()) == (
+            type(other),
+            other._model_name,
+            other._endpoint,
+            other._credential_values(),
+        )
 
     @property
-    def credentials_rejected(self) -> bool | None:
+    def health(self) -> TargetHealth | None:
         """
-        Whether the provider rejected the current credentials on the last request that used them.
+        What PyRIT last observed about whether this target can be used, or None until something shows it.
 
-        Requests through copies built from this target, such as a chat's temperature override, count too.
-        None until a request using the current credentials completes or fails authentication.
+        A request through the target, or through a copy built from it with the same model, endpoint, and
+        credentials such as a chat's temperature override, records it healthy when the target answers, and unhealthy
+        when the provider rejects the credentials (HTTP 401 or 403). A health check's test request records its own
+        result (see ``check_target_health_async``). The newest observation wins. Changing the credentials forgets it.
         """
-        return self._credential_status_owner()._credentials_rejected
+        return self._health_owner()._health
+
+    def _record_health(self, *, health: TargetHealth, generation: int) -> None:
+        """
+        Record what a request or a health check showed, unless the credentials changed since it started.
+
+        A record observed later than ``health``, such as a request that finished while a health check was still
+        cleaning up, is kept.
+
+        Args:
+            health (TargetHealth): What it showed.
+            generation (int): This target's credential generation when it started.
+        """
+        owner = self._health_owner()
+        if generation != owner._credential_generation:
+            return
+        if owner._health is not None and owner._health.observed_at > health.observed_at:
+            return
+        owner._health = health
+        owner._health_event = next(_health_events)
 
     @property
     def supports_credential_updates(self) -> bool:
@@ -760,21 +878,26 @@ class PromptTarget(Identifiable):
         raise ValueError(f"{type(self).__name__} can't update its credentials. Create a new target instead.")
 
     def _reset_credential_status(self) -> None:
-        """Forget whether the provider accepted the credentials, because they just changed."""
+        """Forget the target's health, because its credentials just changed."""
         # A copy whose credentials were changed no longer speaks for the source.
-        self._credential_status_source = None
+        self._health_source = None
         self._credential_generation += 1
-        self._credentials_rejected = None
+        self._health = None
+        # A health check of the old credentials doesn't answer for the new ones.
+        self._health_probe = None
 
     def attach_reconstruction_source(self, source: object) -> None:
         """
-        Report credential rejections into the target this copy was built from.
+        Report health into the target this copy was built from, when the copy connects the same way.
+
+        A copy with another model, endpoint, or credentials keeps its own health, since its requests don't show
+        whether the source can be used.
 
         Args:
             source (object): The registered target this copy was built from.
         """
-        if isinstance(source, PromptTarget):
-            self._credential_status_source = source._credential_status_owner()
+        if isinstance(source, PromptTarget) and self._shares_health_with(source):
+            self._health_source = source._health_owner()
             self._credential_generation = source._credential_generation
 
     def _validate_request(self, *, normalized_conversation: list[Message]) -> None:
@@ -1209,6 +1332,53 @@ class PromptTarget(Identifiable):
             dict[str, Any]: Values for this target's task-local attributes; empty when it has no tool settings.
         """
         return {}
+
+    async def _check_health_async(
+        self, *, max_age_seconds: float | None, observed_since: int | None = None
+    ) -> TargetHealth:
+        """
+        Check whether this target can be used, reusing its recorded health while it's recent enough.
+
+        ``check_target_health_async`` and ``ensure_targets_healthy_async`` call this. Composite targets override it
+        to check their inner targets.
+
+        Args:
+            max_age_seconds (float | None): How old reused health may be, as ``check_target_health_async`` takes it.
+            observed_since (int | None): A ``health_checkpoint``, as ``ensure_targets_healthy_async`` takes it.
+
+        Returns:
+            TargetHealth: The recorded health, or what a new test request showed.
+        """
+        # Local import to avoid a circular dependency: the health check module imports this one.
+        from pyrit.prompt_target.common.target_health import _check_recorded_health_async
+
+        return await _check_recorded_health_async(
+            target=self, max_age_seconds=max_age_seconds, observed_since=observed_since
+        )
+
+    async def _probe_health_async(self) -> TargetHealth:
+        """
+        Check with one cheap request whether this target can be used.
+
+        Health checks call this when the target's recorded health isn't recent enough. The default sends
+        ``capability_probe_text`` as a single text message when the class opts in with
+        ``_SUPPORTS_HEALTH_PROBE = True``, and otherwise reports an inconclusive result without a ``source``, which
+        isn't recorded. Override it to check a target another way, such as one whose requests are expensive.
+
+        Returns:
+            TargetHealth: Unhealthy only when the provider rejected the credentials, has no such model or
+                deployment, or couldn't be reached.
+        """
+        if not self._SUPPORTS_HEALTH_PROBE:
+            return TargetHealth(
+                status=TargetHealthStatus.INCONCLUSIVE,
+                reason=f"{type(self).__name__} isn't sent test requests, since one could be expensive or have side "
+                "effects.",
+            )
+        # Local import to avoid a circular dependency: the health check module imports this one.
+        from pyrit.prompt_target.common.target_health import _send_health_probe_async
+
+        return await _send_health_probe_async(target=self)
 
     @contextmanager
     def _probe_scope(

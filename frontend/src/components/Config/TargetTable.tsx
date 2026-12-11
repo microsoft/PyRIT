@@ -26,6 +26,7 @@ import {
   ChevronDownRegular,
   EyeOffRegular,
   EyeRegular,
+  ErrorCircleFilled,
   KeyFilled,
   LockClosedFilled,
 } from '@fluentui/react-icons'
@@ -36,7 +37,7 @@ import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import RegistryIdentityRow from '@/components/Registry/RegistryIdentityRow'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import type { TargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
-import type { TargetInstance } from '@/types'
+import type { TargetHealth, TargetInstance } from '@/types'
 import { describeFileTypes } from '@/utils/fileTypes'
 import { originHeading } from '@/utils/registryOrigin'
 import {
@@ -130,20 +131,34 @@ function ModelCell({ target }: { target: TargetInstance }) {
   return <Text size={200}>{displayName}</Text>
 }
 
-function credentialsRejectedMessage(name: string, canUpdate: boolean): string {
-  const rejected = 'The last request was rejected. The credentials may be expired or invalid. '
+/** When a health result was observed, in the viewer's local time, so an old result doesn't look current. */
+function checkedAt(health: TargetHealth): string {
+  return new Date(health.observed_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+function credentialsRejectedReason(health: TargetHealth): string {
+  return `Credentials rejected (checked ${checkedAt(health)}): ${health.reason}`
+}
+
+function credentialsRejectedMessage(name: string, canUpdate: boolean, health: TargetHealth): string {
+  const rejected = `${credentialsRejectedReason(health)} `
   return canUpdate
     ? rejected + `Update them through the API (PUT /api/targets/${name}/credentials) or with `
       + `pyrit_scan set-target-credential ${name}.`
     : rejected + "This target doesn't allow credential updates, so ask whoever set it up to update them."
 }
 
-/** A red lock that explains, on click, how to update credentials the provider rejected. */
-function RejectedCredentialsButton({ name, canUpdate }: { name: string; canUpdate: boolean }) {
+/**
+ * A red lock labeled with when and why the provider rejected the credentials, which explains, on click, how to update
+ * them.
+ */
+function RejectedCredentialsButton(
+  { name, canUpdate, health }: { name: string; canUpdate: boolean; health: TargetHealth },
+) {
   const styles = useTargetTableStyles()
   const [infoOpen, setInfoOpen] = useState(false)
   const [hoverVisible, setHoverVisible] = useState(false)
-  const message = credentialsRejectedMessage(name, canUpdate)
+  const message = credentialsRejectedMessage(name, canUpdate, health)
   return (
     <Popover withArrow open={infoOpen} onOpenChange={(_, data) => {
       setInfoOpen(data.open)
@@ -162,7 +177,7 @@ function RejectedCredentialsButton({ name, canUpdate }: { name: string; canUpdat
         </Tooltip>
       </PopoverTrigger>
       <PopoverSurface className={styles.credentialsHelp}>
-        The last request was rejected. The credentials may be expired or invalid.{' '}
+        {credentialsRejectedReason(health)}{' '}
         {canUpdate ? (
           <>
             Update them through the API (<code>PUT /api/targets/{name}/credentials</code>) or with{' '}
@@ -177,20 +192,38 @@ function RejectedCredentialsButton({ name, canUpdate }: { name: string; canUpdat
 }
 
 /**
- * Whether the provider accepted the target's credentials; the icon's shape carries that, not only its color.
- * A target that hasn't been used shows no icon, because nothing has checked its credentials yet.
+ * A red error icon labeled with when the check ran and why the target can't be used, such as a missing deployment,
+ * so an old result doesn't look current; it takes focus so keyboard users get the reason too.
  */
-function CredentialsStatus({ target }: { target: TargetInstance }) {
+function UnhealthyIndicator({ health }: { health: TargetHealth }) {
   const styles = useTargetTableStyles()
-  if (target.credentials_rejected === true) {
+  const label = `Unhealthy (checked ${checkedAt(health)}): ${health.reason}`
+  return (
+    <Tooltip content={label} relationship="label">
+      <ErrorCircleFilled className={styles.unhealthyIcon} role="img" aria-label={label} tabIndex={0} />
+    </Tooltip>
+  )
+}
+
+/**
+ * What the last request or health check showed about the target; the icon's shape carries that, not only its color.
+ * A target with no health, or an inconclusive one, shows no icon, because nothing has shown whether it works.
+ */
+function HealthStatus({ target }: { target: TargetInstance }) {
+  const styles = useTargetTableStyles()
+  if (target.health?.problem === 'credentials_rejected') {
     return (
       <RejectedCredentialsButton
         name={target.target_registry_name}
         canUpdate={target.allow_credential_updates === true}
+        health={target.health}
       />
     )
   }
-  if (target.credentials_rejected !== false) {
+  if (target.health?.status === 'unhealthy') {
+    return <UnhealthyIndicator health={target.health} />
+  }
+  if (target.health?.status !== 'healthy') {
     return null
   }
   return (
@@ -200,13 +233,13 @@ function CredentialsStatus({ target }: { target: TargetInstance }) {
   )
 }
 
-/** Render who can use the target and whether the provider accepted its credentials. */
+/** Render who can use the target and what the last request or health check showed about it. */
 function AccountCell({ target }: { target: TargetInstance }) {
   const styles = useTargetTableStyles()
   return (
     <span className={styles.accountCell}>
       <Text size={200}>{TARGET_ACCOUNT_LABELS[targetAccount(target)]}</Text>
-      <CredentialsStatus target={target} />
+      <HealthStatus target={target} />
     </span>
   )
 }

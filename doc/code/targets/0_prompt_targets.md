@@ -390,6 +390,25 @@ Strict discovery only probes features with a verified adapter contract (OpenAI C
 
 The backend snapshots capabilities when a manual chat selects a target, with or without a temperature override. Default-temperature chats use their saved flags in a task-local `PromptTarget.capabilities_scope` for normalization, validation, replay, and provider serialization. They continue using the original live target and its conversation state, without reconstruction or cleanup of caller-owned targets. Saved chats expose the same flags and effective replay support when reopened. Legacy chats without a snapshot use the source's pre-detection flags only within the detecting backend session; new chats take the current detected capabilities.
 
+## Target health checks
+
+Before a run uses its targets, PyRIT checks each one, so a target that can't be used stops the run right away instead of failing every objective. Scenarios check every target their remaining attacks use (objective targets, adversarial chats, converter targets, and scorer targets that will run) before any attack starts, and again after each failed attempt. Attacks and the attack executor check their targets before they send anything. The backend checks a target created through its API and reports the result in the target's `health`.
+
+A target's health is `target.health`. A request through the target records it **healthy** when the target answers, and **unhealthy** when the provider rejects its credentials (HTTP 401 or 403). A check reuses recent health, and otherwise sends the target one test request. A test request also finds a target **unhealthy** when the provider has no such model or deployment (HTTP 404) or the endpoint can't be reached; `health.problem` is `credentials_rejected`, `not_found`, or `unreachable`. Only an unhealthy target stops a run, with a `TargetUnhealthyError` that names each unhealthy target and why. Anything else, such as rate limiting (HTTP 429) or no answer within 30 seconds, is **inconclusive** and never stops a run.
+
+```python
+from pyrit.prompt_target import check_target_health_async
+
+health = await check_target_health_async(target=target)
+print(health.status, health.problem, health.reason)
+```
+
+Health is reused for five minutes, or for 30 seconds when unhealthy; after a failed attempt, a scenario reuses only what that attempt showed, unless a later request to the target failed. Pass `max_age_seconds=0` to always send a test request. Changing the credentials through `update_credentials` forgets the health. A test request leaves no conversation or attack result in memory, but it can incur a charge.
+
+Only target classes whose test request is a cheap reply with no side effects are sent one: the OpenAI chat, responses, and completion targets, the LiteLLM targets, `AzureMLChatTarget`, and `PromptShieldTarget`. Other targets, including your own, are checked only through what their requests showed, so their checks are otherwise inconclusive. `RoundRobinTarget` is healthy when any inner target is.
+
+To turn the checks off, for example for offline runs, mocked targets, or tests that count requests, call `configure_target_health_checks(enabled=False)`, or set `target_health_checks: false` in the [configuration file](../../getting_started/pyrit_conf.md). A direct `check_target_health_async` call still checks.
+
 ## Multi-Modal Targets
 
 Like most of PyRIT, targets can be multi-modal.

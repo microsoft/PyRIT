@@ -28,6 +28,7 @@ from pyrit.backend.services.scorer_service import ScorerService
 from pyrit.backend.services.target_service import CredentialUpdateConflictError
 from pyrit.backend.services.technique_service import TechniqueService
 from pyrit.converter import Base64Converter
+from pyrit.models import TargetHealth, TargetHealthProblem, TargetHealthStatus
 from pyrit.models.component_spec import SourceInstanceSpec
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.registry import (
@@ -84,11 +85,7 @@ async def test_a_target_is_shared_by_default_and_records_its_creator_async(
 
     created = await _create_async("alice", _request(**params))
 
-    assert (created.private, created.allow_credential_updates, created.credentials_rejected) == (
-        False,
-        False,
-        None,
-    )
+    assert (created.private, created.allow_credential_updates, created.health) == (False, False, None)
     entry = _entry("bob", "mine")
     assert (get_entry_owner(entry), is_private_entry(entry)) == ("alice", False)
 
@@ -162,8 +159,7 @@ async def test_chat_copies_build_only_from_the_callers_own_private_target_async(
 
     with caller_principal_scope("alice"):
         copy = await TargetService().build_from_source_async(spec)
-    copy._credential_status_owner()._credentials_rejected = True
-    assert source.credentials_rejected
+    assert copy._health_owner() is source
 
 
 async def test_scenario_roles_resolve_only_the_callers_private_target_async() -> None:
@@ -362,7 +358,11 @@ async def test_the_owner_updates_a_private_target_in_place_async(
     entry = _entry("alice", "mine")
     target = entry.instance
     identifier = target.get_identifier().hash
-    target._credentials_rejected = True
+    target._health = TargetHealth(
+        status=TargetHealthStatus.UNHEALTHY,
+        problem=TargetHealthProblem.CREDENTIALS_REJECTED,
+        reason="The provider rejected the target's credentials (HTTP 401).",
+    )
 
     updated = await _update_async("alice", **fields)
 
@@ -370,7 +370,7 @@ async def test_the_owner_updates_a_private_target_in_place_async(
     assert _entry("alice", "mine").instance is target
     assert target.get_identifier().hash == identifier
     assert _entry("alice", "mine").metadata == entry.metadata
-    assert (updated.private, updated.allow_credential_updates, updated.credentials_rejected) == (True, True, None)
+    assert (updated.private, updated.allow_credential_updates, updated.health) == (True, True, None)
     assert target._api_key == expected_key
     assert target._headers == expected_headers
     for name, value in expected_headers.items():

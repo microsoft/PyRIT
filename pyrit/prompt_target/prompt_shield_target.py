@@ -70,6 +70,8 @@ class PromptShieldTarget(PromptTarget):
     server_fallback_parameters: ClassVar[Mapping[str, str | None]] = MappingProxyType({"api_key": None})
     destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"endpoint": True})
     environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"endpoint"})
+    # A health check's test request is one short text analysis.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
 
     _endpoint: str
     _api_key: str | Callable[[], str] | None
@@ -197,6 +199,15 @@ class PromptShieldTarget(PromptTarget):
             dict[str, object]: Constructor parameters that enforce the mode.
         """
         return {"auth_mode": auth_mode}
+
+    def _credential_values(self) -> tuple[str, ...]:
+        """
+        Get the API key this target sends.
+
+        Returns:
+            tuple[str, ...]: The key, or none when a token provider supplies the tokens.
+        """
+        return (self._api_key,) if isinstance(self._api_key, str) and self._api_key else ()
 
     def _build_identifier(self) -> ComponentIdentifier:
         """

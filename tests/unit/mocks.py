@@ -573,6 +573,39 @@ class MockPromptTarget(PromptTarget):
         """
 
 
+class HealthCheckedTarget(MockPromptTarget):
+    """
+    Answer requests, counting health checks apart from attack requests, and fail the ones a test scripts.
+
+    A health check is a request with the target's ``capability_probe_text``. ``probe_errors`` and ``attack_errors``
+    hold the outcome of each health check and each attack request in turn: an error to raise, or None to answer.
+    Requests past the end of a list are answered.
+    """
+
+    _SUPPORTS_HEALTH_PROBE = True
+
+    def __init__(self, *, reply: str = "default") -> None:
+        super().__init__()
+        self.reply = reply
+        self.probe_errors: list[Exception | None] = []
+        self.attack_errors: list[Exception | None] = []
+        self.probes = 0
+        self.attack_requests = 0
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        request = normalized_conversation[-1]
+        if request.get_value() == self.capability_probe_text:
+            self.probes += 1
+            error = self.probe_errors.pop(0) if self.probe_errors else None
+        else:
+            self.attack_requests += 1
+            error = self.attack_errors.pop(0) if self.attack_errors else None
+        if error is not None:
+            raise error
+        conversation_id = request.get_piece().conversation_id
+        return [MessagePiece(role="assistant", original_value=self.reply, conversation_id=conversation_id).to_message()]
+
+
 async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:
     # Create a test Azure SQL Server DB using in-memory SQLite
     # This allows testing actual SQL queries (including JOINs and metadata filtering)

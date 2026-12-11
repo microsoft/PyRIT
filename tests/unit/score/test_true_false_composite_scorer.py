@@ -296,6 +296,18 @@ def test_get_chat_target_returns_none_when_no_sub_scorer_has_target(patch_centra
     assert composite.get_chat_target() is None
 
 
+def test_get_chat_targets_returns_every_sub_scorer_target_once(patch_central_database):
+    """get_chat_targets reaches every sub-scorer, unlike get_chat_target, and lists each target once."""
+    first_target, second_target = MagicMock(spec=PromptTarget), MagicMock(spec=PromptTarget)
+    scorers = [MockScorer(score_value=True, score_rationale=str(index)) for index in range(4)]
+    for scorer, target in zip(scorers, [first_target, None, second_target, first_target], strict=True):
+        scorer.get_chat_target = MagicMock(return_value=target)
+
+    composite = TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.AND, scorers=scorers)
+
+    assert composite.get_chat_targets() == [first_target, second_target]
+
+
 def test_with_scorer_block_policy_reaches_every_constituent(patch_central_database):
     """A composite holds the leaves that call the LLM, so the policy has to fan out."""
     from pyrit.score import SubStringScorer

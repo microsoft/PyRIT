@@ -366,6 +366,25 @@ class AtomicAttack:
             if (prepared := self._prepared_seed_groups[group.logical_id]).adaptation is not None
         }
 
+    def get_targets(self) -> list[PromptTarget]:
+        """
+        Get every target this atomic attack sends to.
+
+        These are its attack's targets for each remaining seed group and, when a remaining seed group has a
+        simulated conversation, the adversarial chat and scorer that generate it (see
+        ``AttackExecutor.get_seed_group_targets``).
+
+        Returns:
+            list[PromptTarget]: The distinct targets, the objective target first.
+        """
+        return AttackExecutor.get_seed_group_targets(
+            attack=self._attack_technique.attack,
+            seed_groups=[self._prepared_seed_groups[group.logical_id].seed_group for group in self._seed_groups],
+            adversarial_chat=self._adversarial_chat,
+            objective_scorer=self._objective_scorer,
+            overrides=self._attack_execute_params,
+        )
+
     def drop_seed_groups_with_hashes(self, *, hashes: set[str]) -> None:
         """
         Drop seed groups whose ``objective_sha256`` is in ``hashes``.

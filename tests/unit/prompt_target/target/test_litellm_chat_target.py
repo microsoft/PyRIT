@@ -27,6 +27,7 @@ from pyrit.exceptions import (
     RateLimitException,
     get_retry_max_num_attempts,
 )
+from pyrit.exceptions.exception_classes import retry_attempt_limit
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
@@ -947,6 +948,14 @@ def test_identifier_distinguishes_extra_body_parameters() -> None:
 # ---------------------------------------------------------------------------
 # Request body
 # ---------------------------------------------------------------------------
+
+
+def test_retry_attempt_limit_caps_litellms_retries(target):
+    messages = [{"role": "user", "content": "hi"}]
+    with retry_attempt_limit(1):
+        body = target._construct_request_body(messages=messages, json_config=_disabled_json_config())
+    assert target._num_retries > 0
+    assert body["num_retries"] == 0
 
 
 def test_construct_request_body_basics(target):

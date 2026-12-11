@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { FluentProvider, webLightTheme } from "@fluentui/react-components";
 import { UserPreferencesProvider } from "@/hooks/useUserPreferences";
 import { useTargetCapabilityDetection } from "@/hooks/useTargetCapabilityDetection";
-import { makeTarget } from "@/test-utils/targetFixtures";
+import { HEALTHY, makeTarget, NOT_FOUND } from "@/test-utils/targetFixtures";
 import TargetConfigView from "./TargetConfig";
 import { advanceAutoRefresh, installAutoRefreshTimers } from "@/test-utils/autoRefresh";
 import { targetsApi } from "../../services/api";
@@ -19,6 +19,7 @@ jest.mock("../../services/api", () => ({
 }));
 
 let mockRuntimeGeneration = "generation-1";
+let mockCreatedTarget: TargetInstance;
 
 function TargetConfig(props: Omit<React.ComponentProps<typeof TargetConfigView>, "detection">) {
   const detection = useTargetCapabilityDetection({ generation: mockRuntimeGeneration });
@@ -37,7 +38,7 @@ jest.mock("./CreateTargetDialog", () => {
   }: {
     open: boolean;
     onClose: () => void;
-    onCreated: () => void;
+    onCreated: (target: TargetInstance) => void;
   }) => {
     if (!open) return null;
     return (
@@ -45,7 +46,7 @@ jest.mock("./CreateTargetDialog", () => {
         <button onClick={onClose} data-testid="dialog-close">
           Cancel
         </button>
-        <button onClick={onCreated} data-testid="dialog-create">
+        <button onClick={() => onCreated(mockCreatedTarget)} data-testid="dialog-create">
           Create
         </button>
       </div>
@@ -101,6 +102,7 @@ describe("TargetConfig", () => {
     jest.clearAllMocks();
     window.localStorage.clear();
     mockRuntimeGeneration = "generation-1";
+    mockCreatedTarget = makeTarget({ target_registry_name: "created_target", health: HEALTHY });
   });
 
   it.each(["fails", "omits"] as const)("should retain saved capabilities when the next batch %s the target", async (outcome) => {
@@ -643,6 +645,43 @@ describe("TargetConfig", () => {
     });
     expect(onTargetsLoaded).toHaveBeenCalledTimes(2);
     expect(onTargetsLoaded).toHaveBeenLastCalledWith(sampleTargets);
+  });
+
+  it("should warn, after the dialog closes, that a created target can't be used", async () => {
+    const user = userEvent.setup();
+    mockedTargetsApi.listTargets.mockResolvedValue({ items: sampleTargets, pagination: { limit: 200, has_more: false } });
+    mockCreatedTarget = makeTarget({ target_registry_name: "openai_chat_typo", health: NOT_FOUND });
+
+    render(
+      <TestWrapper>
+        <TargetConfig {...defaultProps} />
+      </TestWrapper>
+    );
+    await user.click(await screen.findByRole("button", { name: "New Target" }));
+    await user.click(screen.getByRole("button", { name: "Create", exact: true }));
+
+    expect(screen.queryByTestId("create-dialog")).not.toBeInTheDocument();
+    expect(screen.getByText(/^Created openai_chat_typo, but a test request shows it can't be used:/)).toHaveTextContent(
+      NOT_FOUND.reason,
+    );
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(/^Created openai_chat_typo/)).not.toBeInTheDocument();
+  });
+
+  it("should show no warning for a created target that isn't unhealthy", async () => {
+    const user = userEvent.setup();
+    mockedTargetsApi.listTargets.mockResolvedValue({ items: sampleTargets, pagination: { limit: 200, has_more: false } });
+
+    render(
+      <TestWrapper>
+        <TargetConfig {...defaultProps} />
+      </TestWrapper>
+    );
+    await user.click(await screen.findByRole("button", { name: "New Target" }));
+    await user.click(screen.getByRole("button", { name: "Create", exact: true }));
+
+    expect(screen.queryByTestId("create-dialog")).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Created created_target/)).not.toBeInTheDocument();
   });
 
   it("should display target type, endpoint, and model", async () => {

@@ -5,8 +5,8 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { useTargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
 import { targetsApi } from '@/services/api'
-import { makeTarget } from '@/test-utils/targetFixtures'
-import type { TargetCapabilities, TargetInstance } from '@/types'
+import { CREDENTIALS_REJECTED, HEALTHY, makeTarget, NOT_FOUND, UNREACHABLE } from '@/test-utils/targetFixtures'
+import type { TargetCapabilities, TargetHealth, TargetInstance } from '@/types'
 import {
   DEFAULT_USER_PREFERENCES,
   readUserPreferences,
@@ -1286,16 +1286,21 @@ describe('TargetTable', () => {
   })
 
   describe('account', () => {
-    const REJECTED_MESSAGE = 'The last request was rejected. The credentials may be expired or invalid. '
+    // Labels say when the check ran, in the viewer's local time, so an old result doesn't look current.
+    const checkedAt = (health: TargetHealth) =>
+      new Date(health.observed_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    const REJECTED_REASON = `Credentials rejected (checked ${checkedAt(CREDENTIALS_REJECTED)}): `
+      + CREDENTIALS_REJECTED.reason
+    const REJECTED_MESSAGE = `${REJECTED_REASON} `
       + 'Update them through the API (PUT /api/targets/my_rejected/credentials) '
       + 'or with pyrit_scan set-target-credential my_rejected.'
     const acceptedTarget = makeTarget({
-      target_registry_name: 'my_accepted', private: true, credentials_rejected: false,
+      target_registry_name: 'my_accepted', private: true, health: HEALTHY,
     })
-    const NOT_UPDATABLE_MESSAGE = 'The last request was rejected. The credentials may be expired or invalid. '
+    const NOT_UPDATABLE_MESSAGE = `${REJECTED_REASON} `
       + "This target doesn't allow credential updates, so ask whoever set it up to update them."
     const rejectedTarget = makeTarget({
-      target_registry_name: 'my_rejected', private: true, credentials_rejected: true, allow_credential_updates: true,
+      target_registry_name: 'my_rejected', private: true, health: CREDENTIALS_REJECTED, allow_credential_updates: true,
     })
     const accountTargets = [sampleTargets[0], acceptedTarget, rejectedTarget]
     const rowFor = (name: string) => within(screen.getByTestId(`target-row-${name}`))
@@ -1307,9 +1312,9 @@ describe('TargetTable', () => {
       expect(screen.getByRole('columnheader', { name: 'Account' })).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: /Account.*information/i }))
       expect(await screen.findByRole('note')).toHaveTextContent(
-        'Shared targets are available to everyone. Yours are available only to you. '
-          + "The icon shows whether the provider accepted the target's credentials on the last request; "
-          + 'there is none until the target is used.',
+        'Shared targets are available to everyone; yours only to you. The icon shows the last check: a key if it '
+          + "worked, a lock if the credentials were rejected, an error if the target can't be used. "
+          + 'Point to it for the reason.',
       )
     })
 
@@ -1325,7 +1330,7 @@ describe('TargetTable', () => {
       const target = makeTarget({
         target_registry_name: 'my_rejected',
         private: isPrivate,
-        credentials_rejected: credentialsRejected,
+        health: credentialsRejected ? CREDENTIALS_REJECTED : HEALTHY,
         allow_credential_updates: updatable,
       })
       render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
@@ -1336,7 +1341,7 @@ describe('TargetTable', () => {
     })
     it('should show a key labeled Credentials accepted once a request succeeded', async () => {
       const user = userEvent.setup()
-      const target = makeTarget({ target_registry_name: 'my_target', private: true, credentials_rejected: false })
+      const target = makeTarget({ target_registry_name: 'my_target', private: true, health: HEALTHY })
       render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
 
       const row = rowFor('my_target')
@@ -1348,11 +1353,9 @@ describe('TargetTable', () => {
     })
 
     it.each([null, undefined])(
-      'should show no credential icon before the target is used (credentials_rejected: %s)',
-      (credentialsRejected: null | undefined) => {
-        const target = makeTarget({
-          target_registry_name: 'my_target', private: true, credentials_rejected: credentialsRejected,
-        })
+      'should show no credential icon before anything checks the target (health: %s)',
+      (health: null | undefined) => {
+        const target = makeTarget({ target_registry_name: 'my_target', private: true, health })
         render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
 
         const row = rowFor('my_target')
@@ -1362,10 +1365,93 @@ describe('TargetTable', () => {
       },
     )
 
+    const unhealthyLabel = (health: TargetHealth) => `Unhealthy (checked ${checkedAt(health)}): ${health.reason}`
+
+    const MIXED_PROBLEMS: TargetHealth = {
+      status: 'unhealthy',
+      reason: "Inner target 1: The provider rejected the target's credentials (HTTP 401). "
+        + "Inner target 2: The provider has no such model or deployment at the target's endpoint (HTTP 404).",
+      observed_at: '2026-01-01T00:00:00Z',
+    }
+
+    it.each([
+      ['a missing deployment', NOT_FOUND],
+      ['an unreachable endpoint', UNREACHABLE],
+      ['inner targets with different problems', MIXED_PROBLEMS],
+    ])('should show an unhealthy icon labeled with the reason for %s', async (_: string, health: TargetHealth) => {
+      const user = userEvent.setup()
+      const target = makeTarget({
+        target_registry_name: 'my_target', private: true, health, allow_credential_updates: true,
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const row = rowFor('my_target')
+      expect(row.getByText('Yours')).toBeInTheDocument()
+      const icon = row.getByRole('img', { name: unhealthyLabel(health) })
+      expect(row.queryByRole('img', { name: 'Credentials accepted' })).not.toBeInTheDocument()
+      expect(row.queryByRole('button', { name: /rejected/ })).not.toBeInTheDocument()
+      await user.hover(icon)
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(unhealthyLabel(health))
+    })
+
+    it('should show the unhealthy reason to a keyboard user who tabs to the icon', async () => {
+      const user = userEvent.setup()
+      const target = makeTarget({ target_registry_name: 'my_target', private: true, health: NOT_FOUND })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const icon = rowFor('my_target').getByRole('img', { name: unhealthyLabel(NOT_FOUND) })
+      // Tab through the row's earlier controls until focus reaches the icon.
+      for (let step = 0; step < 10 && document.activeElement !== icon; step++) {
+        await user.tab()
+      }
+      expect(icon).toHaveFocus()
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(unhealthyLabel(NOT_FOUND))
+    })
+
+    it('should say when the unhealthy result was observed', () => {
+      const target = makeTarget({
+        target_registry_name: 'my_target', private: true, health: { ...NOT_FOUND, observed_at: '2026-03-04T15:30:00Z' },
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const icon = rowFor('my_target').getByRole('img', { name: /^Unhealthy \(checked / })
+      expect(icon).toHaveAccessibleName(expect.stringMatching(/^Unhealthy \(checked [^)]*2026[^)]*\): The provider has no such/))
+    })
+
+    it('should say when and why the credentials were rejected on the lock', () => {
+      const health: TargetHealth = {
+        ...CREDENTIALS_REJECTED,
+        reason: "The provider rejected the target's credentials: PermissionDeniedError (HTTP 403): The principal "
+          + 'does not have access to API/Operation.',
+        status_code: 403,
+        observed_at: '2026-03-04T15:30:00Z',
+      }
+      const target = makeTarget({ target_registry_name: 'my_target', private: true, health })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const lock = rowFor('my_target').getByRole('button', { name: /^Credentials rejected \(checked / })
+      expect(lock).toHaveAccessibleName(expect.stringMatching(
+        /^Credentials rejected \(checked [^)]*2026[^)]*\): The provider rejected .*HTTP 403\): The principal does not have access/,
+      ))
+    })
+
+    it('should show no icon for an inconclusive check', () => {
+      const target = makeTarget({
+        target_registry_name: 'my_target',
+        private: true,
+        health: { status: 'inconclusive', reason: 'The provider is rate limiting requests (HTTP 429).',
+          status_code: 429, source: 'probe', observed_at: '2026-01-01T00:00:00Z' },
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      expect(rowFor('my_target').queryByRole('img', { name: /Unhealthy|Credentials accepted/ })).not.toBeInTheDocument()
+      expect(rowFor('my_target').queryByRole('button', { name: /rejected/ })).not.toBeInTheDocument()
+    })
+
     it('should explain that a target without credential updates needs its owner when the lock is clicked', async () => {
       const user = userEvent.setup()
       const target = makeTarget({
-        target_registry_name: 'team_target', credentials_rejected: true, allow_credential_updates: false,
+        target_registry_name: 'team_target', health: CREDENTIALS_REJECTED, allow_credential_updates: false,
       })
       render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
 
@@ -1421,7 +1507,7 @@ describe('TargetTable', () => {
           { target_registry_name: 'inner_shared', target_type: 'OpenAIChatTarget' },
           {
             target_registry_name: 'inner_mine', target_type: 'OpenAIChatTarget',
-            private: true, credentials_rejected: true,
+            private: true, health: CREDENTIALS_REJECTED,
           },
         ],
       })

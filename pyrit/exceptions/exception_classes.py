@@ -6,7 +6,9 @@ import logging
 import os
 import uuid
 from abc import ABC
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, ParamSpec, TypeVar
 
 from openai import RateLimitError
@@ -22,7 +24,7 @@ from tenacity.stop import stop_base
 from tenacity.wait import wait_base
 
 from pyrit.exceptions.exceptions_helpers import log_exception
-from pyrit.models import Message, MessagePiece, construct_response_from_request
+from pyrit.models import Message, MessagePiece, TargetHealth, construct_response_from_request
 
 logger = logging.getLogger(__name__)
 _RetryParams = ParamSpec("_RetryParams")
@@ -73,6 +75,51 @@ def _get_retry_wait_max_seconds() -> int:
     return int(os.getenv("RETRY_WAIT_MAX_SECONDS", 220))
 
 
+_retry_attempt_limit: ContextVar[int | None] = ContextVar("retry_attempt_limit", default=None)
+
+
+@contextmanager
+def retry_attempt_limit(max_attempts: int) -> Generator[None, None, None]:
+    """
+    Cap the attempts PyRIT's retries make in the current task, such as for a quick probe.
+
+    It caps ``pyrit_target_retry``, ``pyrit_json_retry``, ``pyrit_placeholder_retry``, ``pyrit_custom_result_retry``
+    without its own attempt count, and the retries ``LiteLLMChatTarget`` delegates to LiteLLM. Tasks started inside
+    the scope inherit the cap; other tasks keep the configured attempts. Other retries, such as an SDK's own, are not
+    affected.
+
+    Args:
+        max_attempts (int): The most attempts each decorated call makes.
+
+    Yields:
+        None: While the cap applies.
+
+    Raises:
+        ValueError: If max_attempts is less than 1.
+    """
+    if max_attempts < 1:
+        raise ValueError(f"max_attempts must be at least 1, got {max_attempts}")
+    token = _retry_attempt_limit.set(max_attempts)
+    try:
+        yield
+    finally:
+        _retry_attempt_limit.reset(token)
+
+
+def _limit_retry_attempts(max_attempts: int) -> int:
+    """
+    Lower an attempt count to the current task's ``retry_attempt_limit``, if one applies.
+
+    Args:
+        max_attempts (int): The configured attempts.
+
+    Returns:
+        int: The attempts to make.
+    """
+    limit = _retry_attempt_limit.get()
+    return max_attempts if limit is None else min(max_attempts, limit)
+
+
 class _DynamicStopAfterAttempt(stop_base):
     """
     A stop strategy that reads the max attempts from environment at runtime.
@@ -80,13 +127,14 @@ class _DynamicStopAfterAttempt(stop_base):
     Unlike stop_after_attempt which reads the value once at decoration time,
     this class reads the environment variable on each retry check, allowing
     the value to be set after module import (e.g., via initialize_pyrit_async).
+    A ``retry_attempt_limit`` scope lowers the maximum for its task.
     """
 
     def __init__(self, max_attempts_getter: Callable[[], int]) -> None:
         self._max_attempts_getter = max_attempts_getter
 
     def __call__(self, retry_state: RetryCallState) -> bool:
-        return retry_state.attempt_number >= self._max_attempts_getter()
+        return retry_state.attempt_number >= _limit_retry_attempts(self._max_attempts_getter())
 
 
 class _DynamicWaitRandomExponential(wait_base):
@@ -329,6 +377,35 @@ class ScenarioRunInProgressException(PyritException, RuntimeError):  # noqa: N81
         super().__init__(
             status_code=status_code,
             message=message or "Scenario execution is already in progress.",
+        )
+
+
+class TargetUnhealthyError(PyritException, RuntimeError):
+    """
+    Raised when a health check shows that a target can't be used.
+
+    The provider rejected the target's credentials, has no such model or deployment, or couldn't be reached. Runs
+    raise it before sending anything else, instead of failing every objective against the target.
+    """
+
+    def __init__(self, *, unhealthy_targets: Sequence[tuple[str, TargetHealth]], status_code: int = 503) -> None:
+        """
+        Initialize a target-unhealthy error.
+
+        Args:
+            unhealthy_targets (Sequence[tuple[str, TargetHealth]]): Each unhealthy target's description, with the
+                result of its health check. The descriptions name the targets the error comes from.
+            status_code (int): Status code for the error. Defaults to 503, since the targets are unavailable.
+        """
+        self.unhealthy_targets = list(unhealthy_targets)
+        problems = " ".join(f"Target {name} is unhealthy: {health.reason}" for name, health in self.unhealthy_targets)
+        super().__init__(
+            status_code=status_code,
+            message=(
+                f"{problems} Fix the target and run again. If the check is wrong, turn it off with "
+                "'target_health_checks: false' in the PyRIT configuration or "
+                "configure_target_health_checks(enabled=False)."
+            ),
         )
 
 

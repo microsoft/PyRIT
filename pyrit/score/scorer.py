@@ -558,6 +558,22 @@ class Scorer(Identifiable, abc.ABC):
         # Only scorers that hold a target define _prompt_target; absence means no target.
         return cast("PromptTarget | None", getattr(self, "_prompt_target", None))
 
+    def get_chat_targets(self) -> list[PromptTarget]:
+        """
+        Return every chat target this scorer and the scorers it wraps use.
+
+        Unlike ``get_chat_target``, which a wrapper answers with one inner target, this includes every scorer in
+        the tree, so callers such as health checks can reach each target scoring will call.
+
+        Returns:
+            list[PromptTarget]: The distinct chat targets, in the order the scorers are wrapped.
+        """
+        own_target = self.get_chat_target()
+        targets = [own_target] if own_target is not None else []
+        for child in self._get_child_scorers():
+            targets.extend(child.get_chat_targets())
+        return list({id(target): target for target in targets}.values())
+
     def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Self:
         """
         Return a scorer whose LLM-backed leaves use the given blocked-response policy.

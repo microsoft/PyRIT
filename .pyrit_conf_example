@@ -222,3 +222,12 @@ server:
 # If true, suppresses print statements during initialization.
 # Useful for non-interactive environments or when embedding PyRIT in other tools.
 silent: false
+
+# Target Health Checks
+# --------------------
+# Scenarios and attacks check each target they use first, and stop when one can't be used, such as
+# a target whose credentials are rejected. The backend API checks a target when creating it and
+# reports the result.
+# Set to false for offline runs, mocked targets, or tests that count requests. Omit it to keep the
+# default (on).
+# target_health_checks: false

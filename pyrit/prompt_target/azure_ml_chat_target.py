@@ -59,6 +59,8 @@ class AzureMLChatTarget(PromptTarget):
     # Entra ID token scope for Azure Machine Learning managed online endpoints.
     _AZURE_ML_SCOPE: ClassVar[str] = "https://ml.azure.com/.default"
 
+    # A health check's test request is one short completion.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_message_pieces=True,
@@ -402,6 +404,15 @@ class AzureMLChatTarget(PromptTarget):
                 | self._extra_parameters,
             }
         }
+
+    def _credential_values(self) -> tuple[str, ...]:
+        """
+        Get the API key this target sends.
+
+        Returns:
+            tuple[str, ...]: The key, or none when a token provider supplies the tokens.
+        """
+        return (self._api_key,) if self._api_key else ()
 
     async def _get_headers_async(self) -> dict[str, str]:
         """

@@ -4,7 +4,7 @@
 import json
 import logging
 import os
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from typing import assert_type
 from unittest.mock import patch
 
@@ -21,11 +21,14 @@ from pyrit.exceptions import (
     MissingPromptPlaceholderException,
     PyritException,
     RateLimitException,
+    TargetUnhealthyError,
     handle_bad_request_exception,
     pyrit_custom_result_retry,
     pyrit_json_retry,
+    pyrit_target_retry,
 )
-from pyrit.models import MessagePiece
+from pyrit.exceptions.exception_classes import retry_attempt_limit
+from pyrit.models import MessagePiece, TargetHealth, TargetHealthStatus
 
 
 def test_custom_result_retry_preserves_signature_and_result() -> None:
@@ -363,3 +366,51 @@ class TestRetryDecoratorsRespectRuntimeEnvVars:
             refusing_function()
 
         assert call_count == 1
+
+
+@pytest.mark.parametrize(("limit", "expected_attempts"), [(None, 3), (1, 1)], ids=["configured", "limited"])
+def test_retry_attempt_limit_caps_target_retries(limit: int | None, expected_attempts: int) -> None:
+    attempts = 0
+
+    @pyrit_target_retry
+    def send() -> None:
+        nonlocal attempts
+        attempts += 1
+        raise RateLimitException
+
+    retry_settings = {"RETRY_MAX_NUM_ATTEMPTS": "3", "RETRY_WAIT_MIN_SECONDS": "0", "RETRY_WAIT_MAX_SECONDS": "0"}
+    with (
+        patch.dict(os.environ, retry_settings),
+        retry_attempt_limit(limit) if limit is not None else nullcontext(),
+        pytest.raises(RateLimitException),
+    ):
+        send()
+
+    assert attempts == expected_attempts
+
+
+def test_retry_attempt_limit_rejects_fewer_than_one_attempt() -> None:
+    with pytest.raises(ValueError, match="max_attempts must be at least 1"), retry_attempt_limit(0):
+        pass
+
+
+def test_target_unhealthy_error_names_each_target_and_reason() -> None:
+    rejected = TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason="The provider rejected it (HTTP 401).")
+    missing = TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason="There is no such model (HTTP 404).")
+
+    error = TargetUnhealthyError(unhealthy_targets=[("ChatTarget (model 'a')", rejected), ("Judge", missing)])
+
+    assert "Target ChatTarget (model 'a') is unhealthy: The provider rejected it (HTTP 401)." in str(error)
+    assert "Target Judge is unhealthy: There is no such model (HTTP 404)." in str(error)
+    assert error.unhealthy_targets == [("ChatTarget (model 'a')", rejected), ("Judge", missing)]
+
+
+def test_target_unhealthy_error_is_a_pyrit_exception_with_a_status_code() -> None:
+    health = TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason="The endpoint couldn't be reached.")
+
+    error = TargetUnhealthyError(unhealthy_targets=[("ChatTarget", health)])
+
+    assert isinstance(error, PyritException)
+    assert isinstance(error, RuntimeError)
+    assert error.status_code == 503
+    assert error.message.startswith("Target ChatTarget is unhealthy: The endpoint couldn't be reached.")

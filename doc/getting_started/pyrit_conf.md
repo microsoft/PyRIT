@@ -374,6 +374,10 @@ The helper resolves child-secret references and writes plaintext secrets with ow
 
 If `true`, suppresses print statements during initialization. Useful for non-interactive environments or when embedding PyRIT in other tools. Defaults to `false`.
 
+### `target_health_checks`
+
+Whether scenarios and attacks check their targets before using them, and the backend API checks a target when creating it (see [target health checks](../code/targets/0_prompt_targets.md#target-health-checks)). Set `false` for offline runs, mocked targets, or tests that count requests. Checks are on by default. Omitted, a start keeps the process's current setting, and a live reinitialization turns the checks back on.
+
 ### `server`
 
 Client settings for connecting to or launching a PyRIT backend.
@@ -536,6 +540,9 @@ initializers:
 
 # Suppress initialization messages
 silent: false
+
+# Check targets before runs use them (on by default)
+# target_health_checks: false
 
 # Backend connection and local startup settings
 server:

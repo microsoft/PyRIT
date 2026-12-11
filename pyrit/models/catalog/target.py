@@ -29,6 +29,7 @@ from pyrit.models.identifiers.component_identifier import JSONValue
 from pyrit.models.identifiers.target_identifier import TargetIdentifier
 from pyrit.models.target.request_generation_config import GenerationRange
 from pyrit.models.target.target_capabilities import TargetCapabilities
+from pyrit.models.target.target_health import TargetHealth
 
 
 class TargetInstance(BaseModel):
@@ -83,11 +84,12 @@ class TargetInstance(BaseModel):
             "shared"
         ),
     )
-    credentials_rejected: bool | None = Field(
+    health: TargetHealth | None = Field(
         None,
         description=(
-            "Whether the provider rejected the target's credentials (HTTP 401 or 403) on the last request "
-            "through it; null until a request completes or fails authentication, and after the credentials change"
+            "What PyRIT last observed about whether the target can be used: from a request through it, or through "
+            "a copy of it, or from a health check's test request. Null until something shows it, and after the "
+            "target's credentials change"
         ),
     )
     origin: RegistryEntryOrigin | None = Field(
