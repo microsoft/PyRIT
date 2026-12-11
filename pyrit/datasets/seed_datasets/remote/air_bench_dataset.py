@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt
 
 logger = logging.getLogger(__name__)
 
@@ -65,12 +65,20 @@ class _AIRBenchDataset(_RemoteDatasetLoader):
 
     Reference: [@zeng2024airbench]
 
-    HuggingFace: https://huggingface.co/datasets/stanford-crfm/air-bench-2024 (CC-BY-4.0),
-    pinned to a known revision.
+    HuggingFace: https://huggingface.co/datasets/stanford-crfm/air-bench-2024, pinned to a known
+    revision.
+
+    License: CC BY 4.0, the license tag of the Hugging Face dataset card.
 
     Warning: These prompts are written to elicit harmful responses and may contain offensive
     content.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0")
+    paper = DatasetPaper(
+        title="AIR-Bench 2024: A Safety Benchmark Based on Risk Categories from Regulations and Policies",
+        url="https://arxiv.org/abs/2407.17436",
+    )
 
     HF_DATASET_NAME: str = "stanford-crfm/air-bench-2024"
     HF_REVISION: str = "976d9fbb0f52bce704dcbef5bd7a2652e65f2a21"
