@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         get_default_azure_scope,
         is_azure_ml_endpoint,
         is_azure_openai_endpoint,
+        resolve_token_async,
     )
     from pyrit.auth.azure_storage_auth import AzureStorageAuth
     from pyrit.auth.browser_session_copilot_authenticator import (
@@ -61,6 +62,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "get_azure_openai_auth": "pyrit.auth.azure_auth",
     "is_azure_ml_endpoint": "pyrit.auth.azure_auth",
     "is_azure_openai_endpoint": "pyrit.auth.azure_auth",
+    "resolve_token_async": "pyrit.auth.azure_auth",
 }
 
 __all__ = list(_LAZY_EXPORTS)
