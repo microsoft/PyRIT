@@ -676,7 +676,7 @@ def _no_op_nlp_engine() -> Any:
             self._loaded = True
 
         def is_loaded(self) -> bool:
-            return self._loaded
+            return bool(self._loaded)
 
         def process_text(self, text: str, language: str) -> Any:
             return self._empty_artifacts(language)

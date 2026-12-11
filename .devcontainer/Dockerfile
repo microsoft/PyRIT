@@ -57,7 +57,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 RUN curl -LsSf https://astral.sh/uv/0.10.8/install.sh | sh \
  && mv /root/.local/bin/uv /bin/uv \
  && mv /root/.local/bin/uvx /bin/uvx
-RUN uv venv /opt/venv --python 3.11 --prompt pyrit-dev \
+RUN uv venv /opt/venv --python ">=3.11.5,<3.12" --prompt pyrit-dev \
  && chown -R vscode:vscode /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
