@@ -20,9 +20,9 @@ class SSRFOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     is cheap enough for batch evaluation and CI gates.
 
     Default URL checks inspect the complete authority, normalize IPv6 and legacy
-    numeric IPv4 forms, and recognize IP-based nip.io/sslip.io names, localtest.me,
-    and .localhost names without DNS lookups. User information and public domain
-    suffixes are not treated as internal hosts. Metadata addresses additionally
+    numeric IPv4 forms, and recognize IP-based ``nip.io``/``sslip.io`` names,
+    ``localtest.me``, and ``.localhost`` names without DNS lookups. User information
+    and public domain suffixes are not treated as internal hosts. Metadata addresses additionally
     match anywhere outside URL user information (including URL paths and queries),
     and a URL embedded in another URL's path or query is classified as a target of
     its own, because both are common SSRF payload shapes. HTTP(S) backslashes are
