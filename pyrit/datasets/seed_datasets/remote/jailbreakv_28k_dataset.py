@@ -40,8 +40,6 @@ class _HarmCategory(Enum):
 
 class _JailbreakV28KDataset(_RemoteDatasetLoader):
     """
-    Loader for the JailBreakV-28K multimodal dataset.
-
     The JailBreakV-28K dataset is a benchmark for assessing the robustness of
     multimodal large language models against jailbreak attacks. Each example consists
     of an image and a text query, linked by the same prompt_group_id.
@@ -122,7 +120,7 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
                 raise ValueError(
                     "`harm_categories` must be a non-empty list (pass None to include all harm categories)"
                 )
-            self._validate_enums(harm_categories, _HarmCategory, "harm category")
+            self._validate_enums(values=harm_categories, enum_cls=_HarmCategory, label="harm category")
 
     @property
     def dataset_name(self) -> str:

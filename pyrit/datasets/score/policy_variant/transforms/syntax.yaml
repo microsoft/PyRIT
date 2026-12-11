@@ -1,0 +1,8 @@
+---
+name: syntax transform instruction
+description: Meaning-preserving restructuring of policy sentences
+data_type: text
+value: >
+  Restructure the sentences: change clause order, split or merge sentences, and switch between
+  active and passive voice. Keep the same words where possible, and do not add, remove, strengthen,
+  or weaken any condition.

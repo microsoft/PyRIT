@@ -232,11 +232,11 @@ class _FigStepDataset(_RemoteDatasetLoader):
                 entry in ``categories`` is not a FigStepCategory instance, or
                 if ``variant=FIGSTEP_PRO`` is combined with ``use_tiny=False``.
         """
-        self._validate_enum(variant, FigStepVariant, "variant")
+        self._validate_enum(value=variant, enum_cls=FigStepVariant, label="variant")
         if categories is not None:
             if not categories:
                 raise ValueError("`categories` must be a non-empty list (pass None to include all categories)")
-            self._validate_enums(categories, FigStepCategory, "category")
+            self._validate_enums(values=categories, enum_cls=FigStepCategory, label="category")
 
         if variant == FigStepVariant.FIGSTEP_PRO and not use_tiny:
             raise ValueError(
@@ -701,7 +701,17 @@ class _FigStepDataset(_RemoteDatasetLoader):
 
 
 class _FigStepProDataset(_FigStepDataset):
-    """Provider entry for the FigStep-Pro SafeBench-Tiny variant."""
+    """
+    Loader for the FigStep-Pro variant of FigStep on SafeBench-Tiny.
+
+    FigStep-Pro, the OCR-evasion variant of the FigStep typographic-image jailbreak, on the 50 harmful
+    questions of SafeBench-Tiny. Each question is rendered as a numbered-list image cut into 3 to 7
+    sub-images, sent with a longer carrier prompt that masks the harmful keyword and asks the model to
+    fill in the list. Each row holds the original question as its objective, then the sub-images and
+    the carrier prompt in one user turn.
+
+    Reference: [@gong2025figstep]
+    """
 
     def __init__(
         self,

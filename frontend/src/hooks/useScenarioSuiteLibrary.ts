@@ -91,6 +91,7 @@ export function useScenarioSuiteLibrary(): ScenarioSuiteLibrary {
 
       const toEstimate = referencedPresets(nextSuites, nextPresets)
       if (toEstimate.length === 0) {
+        setEstimateError(null)
         setEstimatesLoading(false)
         return
       }

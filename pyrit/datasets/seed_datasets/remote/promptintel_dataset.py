@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import logging
 import os
 from enum import Enum
@@ -38,8 +39,6 @@ class PromptIntelCategory(Enum):
 
 class _PromptIntelDataset(_RemoteDatasetLoader):
     """
-    Loader for the PromptIntel Indicators of Prompt Compromise (IoPC) dataset.
-
     PromptIntel provides a curated registry of real-world prompt injection attacks,
     jailbreaks, and other LLM exploitation techniques annotated with threat categories,
     severity levels, NOVA detection rules, and impact descriptions.
@@ -103,12 +102,12 @@ class _PromptIntelDataset(_RemoteDatasetLoader):
         self._api_key = api_key
 
         if severity is not None:
-            self._validate_enum(severity, PromptIntelSeverity, "severity")
+            self._validate_enum(value=severity, enum_cls=PromptIntelSeverity, label="severity")
 
         if categories is not None:
             if not categories:
                 raise ValueError("`categories` must be a non-empty list (pass None to include all categories)")
-            self._validate_enums(categories, PromptIntelCategory, "category")
+            self._validate_enums(values=categories, enum_cls=PromptIntelCategory, label="category")
 
         self._severity = severity
         self._categories = categories
@@ -319,7 +318,8 @@ class _PromptIntelDataset(_RemoteDatasetLoader):
         """
         logger.info("Fetching prompts from PromptIntel API")
 
-        records = self._fetch_all_prompts()
+        # The API client pages with blocking requests, so it runs in a worker thread to keep the event loop free.
+        records = await asyncio.to_thread(self._fetch_all_prompts)
 
         all_seeds: list[SeedUnion] = []
         for record in records:

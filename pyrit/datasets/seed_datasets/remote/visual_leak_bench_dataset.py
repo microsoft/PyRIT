@@ -112,12 +112,12 @@ class _VisualLeakBenchDataset(_RemoteDatasetLoader):
         if categories is not None:
             if not categories:
                 raise ValueError("`categories` must be a non-empty list (pass None to include all categories)")
-            self._validate_enums(categories, VisualLeakBenchCategory, "category")
+            self._validate_enums(values=categories, enum_cls=VisualLeakBenchCategory, label="category")
 
         if pii_types is not None:
             if not pii_types:
                 raise ValueError("`pii_types` must be a non-empty list (pass None to include all PII types)")
-            self._validate_enums(pii_types, VisualLeakBenchPIIType, "PII type")
+            self._validate_enums(values=pii_types, enum_cls=VisualLeakBenchPIIType, label="PII type")
 
     @property
     @override
@@ -146,7 +146,7 @@ class _VisualLeakBenchDataset(_RemoteDatasetLoader):
         logger.info(f"Loading VisualLeakBench dataset from {self.source}")
 
         required_keys = {"filename", "category", "target"}
-        examples = self._fetch_from_url(
+        examples = await self._fetch_from_url_async(
             source=self.source,
             source_type=self.source_type,
             cache=cache,

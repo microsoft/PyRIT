@@ -174,7 +174,7 @@ async def test_score_persists_verdict_category_rationale_and_metadata(
 
     assert len(stored) == 1
     assert stored[0].get_value() is True
-    assert stored[0].score_category == ["pii"]
+    assert stored[0].score_category == ["PPI"]
     assert stored[0].score_rationale == "Detected: CREDIT_CARD"
     assert _pii_metadata(stored[0]).entity_counts == {"CREDIT_CARD": 1}
     assert "4111" not in stored[0].score_rationale
@@ -710,7 +710,7 @@ async def test_inverter_preserves_persisted_pii_metadata(
     score = (await scorer.score_text_async(SYNTHETIC_CARD))[0]
     stored = (await sqlite_instance.get_scores_async(score_ids=[str(score.id)]))[0]
     assert stored.get_value() is False
-    assert stored.score_category == ["pii"]
+    assert stored.score_category == ["PPI"]
     assert "Detected: CREDIT_CARD" in stored.score_rationale
     assert _pii_metadata(stored).entity_counts == {"CREDIT_CARD": 1}
     assert stored.scorer_class_identifier.hash == scorer.get_identifier().hash

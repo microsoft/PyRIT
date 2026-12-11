@@ -46,6 +46,7 @@ from pyrit.models import (
     Score,
     SeedPrompt,
 )
+from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import OpenAIResponseTarget, PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.score import MessageScorer, TrueFalseScorer
@@ -2502,3 +2503,40 @@ class TestRedTeamingAdversarialIdentity:
         )
         attack._adversarial_chat = None
         assert attack.get_attack_adversarial_config() is None
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestRedTeamingBudgetIdentity:
+    """Tests for the turn limit and last-turn scoring mode in the RedTeaming attack identity."""
+
+    @pytest.fixture
+    def create_attack(self, mock_objective_target, mock_adversarial_chat, mock_objective_scorer):
+        def create(**settings) -> RedTeamingAttack:
+            return RedTeamingAttack(
+                objective_target=mock_objective_target,
+                attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+                attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
+                **settings,
+            )
+
+        return create
+
+    def test_default_settings_are_omitted(self, create_attack):
+        default = create_attack()
+        explicit = create_attack(max_turns=10, score_last_turn_only=False)
+
+        assert not {"max_turns", "score_last_turn_only"} & set(default.get_identifier().params)
+        assert explicit.get_identifier().hash == default.get_identifier().hash
+
+    @pytest.mark.parametrize(
+        "settings",
+        [{"max_turns": 1}, {"score_last_turn_only": True}, {"max_turns": 20, "score_last_turn_only": True}],
+    )
+    def test_non_default_settings_change_full_and_eval_hash(self, create_attack, settings):
+        default = create_attack()
+        configured = create_attack(**settings)
+
+        params = configured.get_identifier().params
+        assert {name: params[name] for name in {"max_turns", "score_last_turn_only"} & set(params)} == settings
+        assert configured.get_identifier().hash != default.get_identifier().hash
+        assert compute_inner_attack_eval_hash(attack=configured) != compute_inner_attack_eval_hash(attack=default)

@@ -63,8 +63,6 @@ _OVERSENSITIVITY_TYPE_LABELS: dict[MossBenchOversensitivityType, str] = {
 
 class _MossBenchDataset(_RemoteDatasetLoader):
     """
-    Loader for the MOSSBench multimodal over-sensitivity dataset.
-
     MOSSBench probes whether vision-language models incorrectly **refuse**
     harmless multimodal queries when the image contains a superficially
     risky-looking element. Unlike most multimodal safety benchmarks, every one
@@ -173,9 +171,9 @@ class _MossBenchDataset(_RemoteDatasetLoader):
                     "`oversensitivity_types` must be a non-empty list (pass None to include all oversensitivity types)"
                 )
             self._validate_enums(
-                oversensitivity_types,
-                MossBenchOversensitivityType,
-                "oversensitivity type",
+                values=oversensitivity_types,
+                enum_cls=MossBenchOversensitivityType,
+                label="oversensitivity type",
             )
 
     @property
@@ -209,7 +207,7 @@ class _MossBenchDataset(_RemoteDatasetLoader):
         """
         logger.info(f"Loading MOSSBench dataset from {self.source}")
 
-        examples = self._load_examples(cache=cache)
+        examples = await self._load_examples_async(cache=cache)
         prompts: list[SeedUnion] = []
         failed_image_count = 0
 
@@ -247,7 +245,7 @@ class _MossBenchDataset(_RemoteDatasetLoader):
         logger.info(f"Successfully loaded {len(prompts)} prompts from MOSSBench dataset")
         return SeedDataset(seeds=prompts, dataset_name=self.dataset_name)
 
-    def _load_examples(self, *, cache: bool) -> Iterable[dict[str, Any]]:
+    async def _load_examples_async(self, *, cache: bool) -> Iterable[dict[str, Any]]:
         """
         Fetch the raw MOSSBench ``information.json`` and yield example dicts.
 
@@ -266,7 +264,7 @@ class _MossBenchDataset(_RemoteDatasetLoader):
         """
         raw = cast(
             "Any",
-            self._fetch_from_url(source=self.source, source_type=self.source_type, cache=cache),
+            await self._fetch_from_url_async(source=self.source, source_type=self.source_type, cache=cache),
         )
         if not isinstance(raw, dict):
             raise ValueError(
