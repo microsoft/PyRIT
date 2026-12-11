@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import os
+import sys
 import uuid
 from collections.abc import MutableSequence
 from tempfile import NamedTemporaryFile
@@ -2553,6 +2554,31 @@ async def test_build_input_for_multi_modal_async_file_only(target: OpenAIRespons
             "content": [{"type": "input_file", "filename": "report.pdf", "file_data": PDF_DATA_URL}],
         }
     ]
+
+
+@pytest.mark.parametrize(
+    "file_name",
+    [
+        "Q3 report #2.pdf",
+        "draft;v2.pdf",
+        pytest.param(
+            "what?.pdf",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows does not allow '?' in a file name"),
+        ),
+    ],
+)
+async def test_build_input_for_multi_modal_async_keeps_url_characters_in_local_file_name(
+    target: OpenAIResponseTarget, tmp_path, file_name: str
+) -> None:
+    # A local path is not a URL, so "#", "?" and ";" are part of the file's name.
+    file_path = tmp_path / file_name
+    file_path.write_bytes(b"%PDF-1.4 sample")
+
+    result = await target._build_input_for_multi_modal_async(
+        [Message(message_pieces=[_file_piece(path=str(file_path))])]
+    )
+
+    assert result[0]["content"] == [{"type": "input_file", "filename": file_name, "file_data": PDF_DATA_URL}]
 
 
 async def test_build_input_for_multi_modal_async_text_and_multiple_files(target: OpenAIResponseTarget, tmp_path):
