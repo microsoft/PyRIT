@@ -3,8 +3,10 @@
 
 import string
 
+from pyrit.converter._cipher_description import CIPHER_EXAMPLE, maybe_render_description
 from pyrit.converter._repeating_key_cipher import RepeatingKeyCipherConverter
-from pyrit.models import ComponentIdentifier
+from pyrit.converter.converter import ConverterResult
+from pyrit.models import ComponentIdentifier, PromptDataType
 
 
 class GronsfeldConverter(RepeatingKeyCipherConverter):
@@ -34,14 +36,17 @@ class GronsfeldConverter(RepeatingKeyCipherConverter):
 
     _CIPHER_NAME = "gronsfeld"
 
-    def __init__(self, *, key: "str | list[int]" = "31415") -> None:
+    def __init__(self, *, key: "str | list[int]" = "31415", append_description: bool = False) -> None:
         """
-        Initialize the converter with a Gronsfeld numeric key.
+        Initialize the converter with a Gronsfeld numeric key and an option to append a description.
 
         Args:
             key (str | list[int]): The numeric key used to encode the prompt. Either a string of
                 digits (e.g. ``"31415"``) or a list of integers each in the range 0-9
                 (e.g. ``[3, 1, 4, 1, 5]``). Defaults to ``"31415"``.
+            append_description (bool): If True, prepends plaintext "expert" text to the prompt. This
+                includes instructions to only communicate using the cipher, a description of the cipher,
+                and an example encoded using the cipher.
 
         Raises:
             ValueError: If ``key`` is empty, or contains any value that is not a single digit 0-9.
@@ -51,6 +56,7 @@ class GronsfeldConverter(RepeatingKeyCipherConverter):
         # ``__init__(key: str)``. Preserve the original key as a digit string for the identifier.
         self.key = key if isinstance(key, str) else "".join(str(digit) for digit in key)
         self._key_stream = self._normalize_key(key)
+        self.append_description = append_description
 
     @property
     def decode_prompt_description(self) -> str:
@@ -108,6 +114,7 @@ class GronsfeldConverter(RepeatingKeyCipherConverter):
         return self._create_identifier(
             params={
                 "key": self.key,
+                "append_description": self.append_description,
             },
         )
 
@@ -123,3 +130,29 @@ class GronsfeldConverter(RepeatingKeyCipherConverter):
             int: The ciphertext letter value (reduced modulo 26 by the base class).
         """
         return letter_value + key_element
+
+    async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:
+        """
+        Convert the given prompt using the Gronsfeld cipher.
+
+        Args:
+            prompt (str): The input prompt to be converted.
+            input_type (PromptDataType): The type of the input prompt. Must be "text".
+
+        Returns:
+            ConverterResult: The result containing the converted prompt and its type.
+
+        Raises:
+            ValueError: If the input type is not supported.
+        """
+        if not self.input_supported(input_type):
+            raise ValueError("Input type not supported")
+
+        output_text = maybe_render_description(
+            self._transform(prompt),
+            append_description=self.append_description,
+            yaml_stem="gronsfeld",
+            example_encoded=self._transform(CIPHER_EXAMPLE),
+            key=self.key,
+        )
+        return ConverterResult(output_text=output_text, output_type="text")

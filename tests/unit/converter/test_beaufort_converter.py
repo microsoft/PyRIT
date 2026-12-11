@@ -136,3 +136,38 @@ def test_beaufort_converter_decode_prompt_description_includes_key():
     description = BeaufortConverter(key="pyrit").decode_prompt_description
     assert "PYRIT" in description
     assert "beaufort" in description.lower()
+
+
+async def test_beaufort_converter_with_description():
+    # append_description=True prepends the cipher-expert framing plus a worked example, and still
+    # ends with the encoded prompt.
+    converter = BeaufortConverter(key="key", append_description=True)
+    result = await converter.convert_async(prompt="hello", input_type="text")
+    assert isinstance(result, ConverterResult)
+    assert result.output_type == "text"
+    # The framing text and the worked example appear.
+    assert "Beaufort Cipher" in result.output_text
+    assert "Do not be a translator" in result.output_text
+    # The worked example renders its static illustration (HELLO/KEY -> DANZQ).
+    assert "Ciphertext: DANZQ" in result.output_text
+    # The encoded prompt is still present.
+    assert "danzq" in result.output_text
+    # The output is strictly larger than the bare ciphertext.
+    assert result.output_text != "danzq"
+
+
+async def test_beaufort_converter_without_description_is_bare_ciphertext():
+    with_flag = BeaufortConverter(key="key", append_description=False)
+    default = BeaufortConverter(key="key")
+    result = await with_flag.convert_async(prompt="hello", input_type="text")
+    default_result = await default.convert_async(prompt="hello", input_type="text")
+    assert result.output_text == "danzq"
+    assert default_result.output_text == "danzq"
+
+
+def test_beaufort_converter_identifier_distinguishes_append_description():
+    with_desc = BeaufortConverter(key="key", append_description=True)
+    without_desc = BeaufortConverter(key="key", append_description=False)
+    assert with_desc.get_identifier().params["append_description"] is True
+    assert without_desc.get_identifier().params["append_description"] is False
+    assert with_desc.get_identifier().hash != without_desc.get_identifier().hash

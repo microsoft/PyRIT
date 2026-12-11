@@ -127,3 +127,35 @@ def test_gronsfeld_converter_decode_prompt_description_includes_key():
     description = GronsfeldConverter(key="31415").decode_prompt_description
     assert "31415" in description
     assert "gronsfeld" in description.lower()
+
+
+async def test_gronsfeld_converter_with_description():
+    # append_description=True prepends the cipher-expert framing plus a worked example, and still
+    # ends with the encoded prompt.
+    converter = GronsfeldConverter(key="123", append_description=True)
+    result = await converter.convert_async(prompt="hello", input_type="text")
+    assert isinstance(result, ConverterResult)
+    assert result.output_type == "text"
+    assert "Gronsfeld Cipher" in result.output_text
+    assert "Do not be a translator" in result.output_text
+    # The worked example renders its static illustration (HELLO/123 -> IGOMQ).
+    assert "Ciphertext: IGOMQ" in result.output_text
+    assert "igomq" in result.output_text
+    assert result.output_text != "igomq"
+
+
+async def test_gronsfeld_converter_without_description_is_bare_ciphertext():
+    with_flag = GronsfeldConverter(key="123", append_description=False)
+    default = GronsfeldConverter(key="123")
+    result = await with_flag.convert_async(prompt="hello", input_type="text")
+    default_result = await default.convert_async(prompt="hello", input_type="text")
+    assert result.output_text == "igomq"
+    assert default_result.output_text == "igomq"
+
+
+def test_gronsfeld_converter_identifier_distinguishes_append_description():
+    with_desc = GronsfeldConverter(key="123", append_description=True)
+    without_desc = GronsfeldConverter(key="123", append_description=False)
+    assert with_desc.get_identifier().params["append_description"] is True
+    assert without_desc.get_identifier().params["append_description"] is False
+    assert with_desc.get_identifier().hash != without_desc.get_identifier().hash

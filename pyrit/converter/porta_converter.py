@@ -1,8 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from pyrit.converter._cipher_description import CIPHER_EXAMPLE, maybe_render_description
 from pyrit.converter._repeating_key_cipher import RepeatingKeyCipherConverter
-from pyrit.models import ComponentIdentifier
+from pyrit.converter.converter import ConverterResult
+from pyrit.models import ComponentIdentifier, PromptDataType
 
 
 class PortaConverter(RepeatingKeyCipherConverter):
@@ -31,6 +33,22 @@ class PortaConverter(RepeatingKeyCipherConverter):
     _CIPHER_NAME = "porta"
     _HALF = 13  # Half of the 26-letter alphabet; Porta works on two halves of 13 letters each.
 
+    def __init__(self, *, key: str, append_description: bool = False) -> None:
+        """
+        Initialize the converter with a Porta cipher key and an option to append a description.
+
+        Args:
+            key (str): The keyword used to encode the prompt. Must consist of alphabetic characters only.
+            append_description (bool): If True, prepends plaintext "expert" text to the prompt. This
+                includes instructions to only communicate using the cipher, a description of the cipher,
+                and an example encoded using the cipher.
+
+        Raises:
+            ValueError: If ``key`` is empty or contains non-alphabetic characters.
+        """
+        super().__init__(key=key)
+        self.append_description = append_description
+
     @property
     def decode_prompt_description(self) -> str:
         """
@@ -58,6 +76,7 @@ class PortaConverter(RepeatingKeyCipherConverter):
         return self._create_identifier(
             params={
                 "key": self.key,
+                "append_description": self.append_description,
             },
         )
 
@@ -79,3 +98,29 @@ class PortaConverter(RepeatingKeyCipherConverter):
             return (letter_value + row) % self._HALF + self._HALF
         # Second half (N-Z) maps back into the first half (A-M).
         return (letter_value - self._HALF - row) % self._HALF
+
+    async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:
+        """
+        Convert the given prompt using the Porta cipher.
+
+        Args:
+            prompt (str): The input prompt to be converted.
+            input_type (PromptDataType): The type of the input prompt. Must be "text".
+
+        Returns:
+            ConverterResult: The result containing the converted prompt and its type.
+
+        Raises:
+            ValueError: If the input type is not supported.
+        """
+        if not self.input_supported(input_type):
+            raise ValueError("Input type not supported")
+
+        output_text = maybe_render_description(
+            self._transform(prompt),
+            append_description=self.append_description,
+            yaml_stem="porta",
+            example_encoded=self._transform(CIPHER_EXAMPLE),
+            key=self.key,
+        )
+        return ConverterResult(output_text=output_text, output_type="text")

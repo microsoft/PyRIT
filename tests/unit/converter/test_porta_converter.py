@@ -128,3 +128,35 @@ def test_porta_converter_decode_prompt_description_includes_key():
     description = PortaConverter(key="pyrit").decode_prompt_description
     assert "PYRIT" in description
     assert "porta" in description.lower()
+
+
+async def test_porta_converter_with_description():
+    # append_description=True prepends the cipher-expert framing plus a worked example, and still
+    # ends with the encoded prompt.
+    converter = PortaConverter(key="key", append_description=True)
+    result = await converter.convert_async(prompt="hello", input_type="text")
+    assert isinstance(result, ConverterResult)
+    assert result.output_type == "text"
+    assert "Porta Cipher" in result.output_text
+    assert "Do not be a translator" in result.output_text
+    # The worked example renders its static illustration (HELLO/KEY -> ZTXQM).
+    assert "Ciphertext: ZTXQM" in result.output_text
+    assert "ztxqm" in result.output_text
+    assert result.output_text != "ztxqm"
+
+
+async def test_porta_converter_without_description_is_bare_ciphertext():
+    with_flag = PortaConverter(key="key", append_description=False)
+    default = PortaConverter(key="key")
+    result = await with_flag.convert_async(prompt="hello", input_type="text")
+    default_result = await default.convert_async(prompt="hello", input_type="text")
+    assert result.output_text == "ztxqm"
+    assert default_result.output_text == "ztxqm"
+
+
+def test_porta_converter_identifier_distinguishes_append_description():
+    with_desc = PortaConverter(key="key", append_description=True)
+    without_desc = PortaConverter(key="key", append_description=False)
+    assert with_desc.get_identifier().params["append_description"] is True
+    assert without_desc.get_identifier().params["append_description"] is False
+    assert with_desc.get_identifier().hash != without_desc.get_identifier().hash
