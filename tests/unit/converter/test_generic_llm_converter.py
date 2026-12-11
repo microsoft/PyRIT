@@ -343,7 +343,7 @@ def _custom_template(value: str, *parameters: str) -> SeedPrompt:
         (
             VariationConverter,
             {},
-            _custom_template("Give {{ number_iterations }} rhyming variations.", "number_iterations"),
+            _custom_template("Give a rhyming variation."),
         ),
     ],
 )

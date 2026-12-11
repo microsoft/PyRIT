@@ -27,6 +27,10 @@ const FIRST: DatasetInfo = {
   logical_examples: 2,
   seed_pieces: 2,
   objectives: 2,
+  objective_rows: 2,
+  prompt_rows: 0,
+  attached_prompts: null,
+  seed_types: ['objective'],
   modalities: ['text'],
   harm_categories: ['hate'],
   has_unlabeled_harm_categories: false,
@@ -116,6 +120,29 @@ describe('useLoadedDatasets', () => {
     await waitFor(() => expect(result.current.datasets).toEqual([]))
     expect(result.current.loading).toBe(false)
     expect(mockListDatasets).toHaveBeenCalledTimes(2)
+  })
+
+  it('requests one dataset by its selection key and starts over when the key changes', async () => {
+    mockListDatasets
+      .mockResolvedValueOnce({ items: [FIRST] })
+      .mockResolvedValueOnce({ items: [SECOND] })
+
+    const { result, rerender } = renderHook(
+      ({ selectionKey }: { selectionKey: string }) => useLoadedDatasets(true, selectionKey),
+      { initialProps: { selectionKey: FIRST.selection_key } },
+    )
+
+    await waitFor(() => expect(result.current.datasets).toEqual([FIRST]))
+    expect(mockListDatasets.mock.calls[0][0]).toStrictEqual({ loaded_only: false, selection_key: FIRST.selection_key })
+
+    rerender({ selectionKey: SECOND.selection_key })
+
+    // The previous dataset's response is not shown for the new key.
+    expect(result.current.loading).toBe(true)
+    expect(result.current.datasets).toEqual([])
+    await waitFor(() => expect(result.current.datasets).toEqual([SECOND]))
+    expect(result.current.loading).toBe(false)
+    expect(mockListDatasets.mock.calls[1][0]).toStrictEqual({ loaded_only: false, selection_key: SECOND.selection_key })
   })
 
   it('aborts the catalog request when the subscriber unmounts', async () => {

@@ -13,6 +13,7 @@ from uuid import UUID
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 import pyrit.backend.services.scenario_run_service as _svc_mod
 from pyrit import _compatibility
@@ -24,8 +25,11 @@ from pyrit.backend.services.scenario_run_service import ScenarioRunConflictError
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     SCENARIO_RUN_PLAN_METADATA_KEY,
+    AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
+    ComponentIdentifier,
+    MessagePiece,
     ScenarioProgressCounts,
     ScenarioProgressHeader,
     ScenarioProgressSummary,
@@ -36,9 +40,15 @@ from pyrit.models import (
     ScenarioRunPlan,
     ScenarioRunProgress,
     ScenarioRunState,
+    Score,
 )
 from pyrit.models.catalog import ScenarioRunSummary
-from unit.mocks import make_scenario_result
+from unit.mocks import (
+    get_mock_scorer_identifier,
+    get_mock_target_identifier,
+    make_scenario_result,
+    make_sequential_attack_results,
+)
 
 OPERATION_ID = UUID(int=7)
 
@@ -646,6 +656,157 @@ class TestCancelScenarioRunRoute:
 
         assert response.status_code == status.HTTP_409_CONFLICT
         assert response.json()["detail"] == "Cannot cancel run in 'COMPLETED' state."
+
+
+class TestGetScenarioRunArtifactsRoute:
+    @pytest.mark.usefixtures("patch_central_database")
+    @pytest.mark.parametrize(
+        "run_state", [ScenarioRunState.COMPLETED, ScenarioRunState.FAILED, ScenarioRunState.CANCELLED]
+    )
+    async def test_artifacts_round_trip_trial_evidence_for_selected_run_async(
+        self,
+        *,
+        sqlite_instance: MemoryInterface,
+        compatibility_headers: dict[str, str],
+        run_state: ScenarioRunState,
+    ) -> None:
+        selected, unrelated = [
+            make_scenario_result(
+                objective_target_identifier=get_mock_target_identifier(),
+                attack_results={},
+                scenario_run_state=run_state,
+                metadata={"fixture": name},
+            )
+            for name in ("selected", "unrelated")
+        ]
+        await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[selected, unrelated])
+        parent, children = make_sequential_attack_results(
+            atomic_attack_name="trial group",
+            envelope_outcome=AttackOutcome.SUCCESS,
+            child_outcomes=[AttackOutcome.SUCCESS, AttackOutcome.FAILURE],
+        )
+        parent.metadata["independent_trials"] = {
+            "num_trials": 2,
+            "trials": [
+                {"trial_index": index, "attack_result_id": child.attack_result_id, "outcome": child.outcome.value}
+                for index, child in enumerate(children, start=1)
+            ],
+        }
+        parent.atomic_attack_identifier = AtomicAttackIdentifier.build(
+            attack_identifier=ComponentIdentifier(
+                class_name="RepeatedAttack", class_module="pyrit.executor.attack.compound.repeated_attack"
+            )
+        )
+        response_piece = MessagePiece(
+            role="assistant", original_value="Synthetic trial response", conversation_id=children[0].conversation_id
+        )
+        await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[response_piece])
+        automated, human = [
+            Score(
+                score_value=value,
+                score_type="true_false",
+                score_rationale=f"{kind} fixture rationale",
+                scorer_class_identifier=get_mock_scorer_identifier(),
+                message_piece_id=response_piece.id,
+            )
+            for kind, value in (("automated", "true"), ("human", "false"))
+        ]
+        await sqlite_instance.add_scores_to_memory_async(scores=[automated, human])
+        children[0].last_response = response_piece
+        children[0].automated_score = automated
+        children[0].human_score = human
+        for row in [parent, *children]:
+            row.attribution_parent_id = str(selected.id)
+        other = AttackResult(
+            conversation_id="unrelated",
+            objective="Unrelated fixture",
+            attribution_parent_id=str(unrelated.id),
+            attribution_data={"parent_collection": "other"},
+        )
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[parent, *children, other])
+
+        service = _svc_mod.ScenarioRunService()
+        try:
+            node = await service.get_run_hierarchy_node_async(
+                scenario_result_id=str(selected.id),
+                attack_result_id=parent.attack_result_id,
+                max_immediate_children=1,
+            )
+            assert node is not None
+            assert node.outcome is AttackOutcome.SUCCESS
+            assert len(node.children) == 1
+            assert node.children_truncated
+            with patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=service):
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
+                ) as client:
+                    response = await client.get(f"/api/scenarios/runs/{selected.id}/artifacts")
+                    results_response = await client.get(f"/api/scenarios/runs/{selected.id}/results")
+            assert response.status_code == 200
+            data = response.json()
+            assert data["metadata"] == selected.metadata
+            assert data["scenario_run_state"] == run_state.value
+            assert set(data["attack_results"]) == {"trial group"}
+            rows = {row["attack_result_id"]: row for row in data["attack_results"]["trial group"]}
+            assert set(rows) == {row.attack_result_id for row in [parent, *children]}
+            assert rows[parent.attack_result_id]["metadata"] == parent.metadata
+            trial = rows[children[0].attack_result_id]
+            assert trial["last_response"]["original_value"] == response_piece.original_value
+            for key, score in (("automated_score", automated), ("human_score", human)):
+                assert trial[key]["id"] == str(score.id)
+                assert trial[key]["score_value"] == score.score_value
+                assert trial[key]["score_rationale"] == score.score_rationale
+            assert results_response.status_code == (200 if run_state == ScenarioRunState.COMPLETED else 409)
+            if run_state == ScenarioRunState.COMPLETED:
+                assert results_response.json() == data
+        finally:
+            await service.close_async()
+
+    @pytest.mark.parametrize(
+        "run_state", [ScenarioRunState.COMPLETED, ScenarioRunState.FAILED, ScenarioRunState.CANCELLED]
+    )
+    def test_artifacts_include_saved_metadata_and_all_result_records(self, client: TestClient, run_state) -> None:
+        trials = [
+            AttackResult(conversation_id=f"trial-{index}", objective="test objective", outcome=outcome)
+            for index, outcome in enumerate([AttackOutcome.SUCCESS, AttackOutcome.FAILURE])
+        ]
+        result = make_scenario_result(
+            scenario_run_state=run_state,
+            attack_results={"test attack": trials},
+            metadata={
+                "run_plan": {
+                    "seed_groups": [
+                        {
+                            "id": "test-group",
+                            "seed_metadata": [
+                                {"dataset_name": "test", "metadata": {"expected": "ALLOW", "custom": 42}}
+                            ],
+                        }
+                    ]
+                }
+            },
+        )
+        service = MagicMock(get_run_artifacts_async=AsyncMock(return_value=result))
+        with patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=service):
+            response = client.get("/api/scenarios/runs/test-run/artifacts")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["metadata"] == result.metadata
+        assert len(data["attack_results"]["test attack"]) == 2
+        assert data["scenario_run_state"] == run_state.value
+        service.get_run_artifacts_async.assert_awaited_once_with(scenario_result_id="test-run")
+
+    @pytest.mark.parametrize("missing", [True, False])
+    def test_artifacts_report_missing_or_active_runs(self, client: TestClient, missing: bool) -> None:
+        service = MagicMock(
+            get_run_artifacts_async=AsyncMock(
+                return_value=None,
+                side_effect=None if missing else ValueError("Artifacts are only available for terminal runs."),
+            )
+        )
+        with patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=service):
+            response = client.get("/api/scenarios/runs/test-run/artifacts")
+        assert response.status_code == (404 if missing else 409)
 
 
 class TestGetScenarioRunResultsRoute:

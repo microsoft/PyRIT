@@ -30,7 +30,10 @@ export function addBlockedReason(item: ScenarioPresetResponse, context: AddBlock
   return item.issues.some((issue) => issue.field === 'scenario_name') ? hints.unavailable : hints.issues
 }
 
-/** The dialog's choice, kept for both kinds so switching back restores the earlier pick. */
+/**
+ * The dialog's choice, kept for both kinds so switching back restores the earlier pick and
+ * the new scenario's configuration.
+ */
 export interface ScenarioSourceDraft {
   readonly kind: SuiteScenarioSource['kind']
   readonly scenarioName: string
@@ -38,9 +41,3 @@ export interface ScenarioSourceDraft {
 }
 
 export const EMPTY_SOURCE: ScenarioSourceDraft = { kind: 'new', scenarioName: '', presetName: '' }
-
-/** The source to add, or null until the operator has picked one. */
-export function sourceOf(draft: ScenarioSourceDraft): SuiteScenarioSource | null {
-  if (draft.kind === 'new') return draft.scenarioName ? { kind: 'new', scenarioName: draft.scenarioName } : null
-  return draft.presetName ? { kind: 'saved', presetName: draft.presetName } : null
-}

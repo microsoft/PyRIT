@@ -19,6 +19,7 @@ from pyrit.exceptions.analytics_exception import AnalyticsException
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.models import DatasetExampleSelectionError
 from pyrit.registry.file_document_storage import DocumentStorageUnavailableError, DocumentUnreadableError
+from pyrit.scenario.core import DatasetFetchError
 
 logger = logging.getLogger(__name__)
 
@@ -261,6 +262,31 @@ def register_error_handlers(app: FastAPI) -> None:
 
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=problem.model_dump(exclude_none=True),
+        )
+
+    @app.exception_handler(DatasetFetchError)
+    async def dataset_fetch_error_handler(  # pyrit-async-suffix-exempt
+        request: Request,
+        exc: DatasetFetchError,
+    ) -> JSONResponse:  # pyrit-keyword-only-exempt Starlette exception handler (request, exc)
+        """
+        Handle a provider's failed dataset fetch, such as an unreachable source, as 502 Bad Gateway.
+
+        Returns:
+            JSONResponse: RFC 7807 problem detail response with 502 status, naming the dataset and the cause.
+        """
+        logger.error(f"{exc} ({request.method} {request.url.path})", exc_info=exc)
+        problem = ProblemDetail(
+            type="/errors/dataset-fetch",
+            title="Bad Gateway",
+            status=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+            instance=str(request.url.path),
+        )
+
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
             content=problem.model_dump(exclude_none=True),
         )
 
