@@ -1,9 +1,10 @@
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type SubmitEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   Button,
   Field,
   MessageBar,
+  MessageBarActions,
   MessageBarBody,
   Spinner,
   Text,
@@ -12,33 +13,16 @@ import {
 import { useBeforeUnload, useBlocker, useNavigate, useParams } from 'react-router'
 
 import ConfirmDialog from '@/components/ConfirmDialog'
-import ParameterField from '@/components/Parameters/ParameterField'
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
-import DatasetActions from '@/components/Scenarios/DatasetActions'
-import ScenarioDatasetTable from '@/components/Scenarios/ScenarioDatasetTable'
-import ScenarioTechniqueSelector from '@/components/Scenarios/ScenarioTechniqueSelector'
-import { scenarioDatasetDefaults, scenarioDatasetOptions } from '@/components/Scenarios/datasetPresentation'
-import {
-  uniqueTechniqueOptions,
-  type ScenarioConfigFormState,
-} from '@/components/Scenarios/scenarioConfigForm'
-import {
-  acceptsAnyNamedDataset,
-  scenarioDynamicParameters,
-  usesCompatibleDatasetPicker,
-} from '@/components/Scenarios/scenarioLaunchRequest'
-import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
+import type { ScenarioConfigFormState } from '@/components/Scenarios/scenarioConfigForm'
 import { scenarioPresetsApi, scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
-import type {
-  RegisteredScenario,
-  ScenarioPresetResponse,
-  ScenarioRunSizeEstimateRequest,
-  ScenarioRunSizeEstimateResponse,
-} from '@/types'
+import type { RegisteredScenario, ScenarioPresetResponse, ScorerInstance } from '@/types'
 import { routerPathParamValue } from '@/utils/routeParams'
 
+import PresetObjectiveScorerPicker from './PresetObjectiveScorerPicker'
 import { useScenarioPresetEditorStyles } from './ScenarioPresetEditor.styles'
+import ScenarioPresetConfigControls from './ScenarioPresetConfigControls'
 import { presetDraftSignature, type PresetDraft } from './presetDraftSignature'
 import { PRESETS_ROUTE } from './presetRoutes'
 import {
@@ -48,33 +32,41 @@ import {
   uneditableScenarioParams,
 } from './scenarioPresetForm'
 
-const DATASET_PROJECTION_DEBOUNCE_MS = 250
-
 type LoadStatus = 'loading' | 'ready' | 'not-found' | 'error'
 
-interface DatasetProjectionResult {
-  request: ScenarioRunSizeEstimateRequest
-  scenarioName: string
-  error: string | null
+interface ScorerOptions {
+  scorers: ScorerInstance[]
+  scorersLoading?: boolean | undefined
+  scorersError?: string | null | undefined
 }
 
 /**
  * Edits one scenario of a preset: a stored scenario preset's techniques, datasets,
- * parameters, and description. Its name and scenario are fixed; presets create
- * scenarios from the Registry's Scenario presets page.
+ * parameters, objective scorer, and description. Its name and scenario are fixed;
+ * presets create scenarios from the Registry's Scenario presets page.
  */
-export default function ScenarioPresetEditor() {
+export default function ScenarioPresetEditor({ scorers = [], scorersLoading, scorersError }: Partial<ScorerOptions>) {
   const { presetName } = useParams<{ presetName: string }>()
   // Remount on navigation between two scenarios so every field resets to the
   // newly loaded document rather than retaining the previous one's edits.
-  return <ScenarioPresetEditorContent key={presetName} presetName={presetName ?? ''} />
+  return (
+    <ScenarioPresetEditorContent
+      key={presetName}
+      presetName={presetName ?? ''}
+      scorers={scorers}
+      scorersLoading={scorersLoading}
+      scorersError={scorersError}
+    />
+  )
 }
 
-interface ScenarioPresetEditorContentProps {
+interface ScenarioPresetEditorContentProps extends ScorerOptions {
   presetName: string
 }
 
-function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContentProps) {
+function ScenarioPresetEditorContent({
+  presetName, scorers, scorersLoading, scorersError,
+}: ScenarioPresetEditorContentProps) {
   const styles = useScenarioPresetEditorStyles()
   const navigate = useNavigate()
   const decodedName = routerPathParamValue(presetName)
@@ -92,13 +84,12 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
   const [loaded, setLoaded] = useState<ScenarioPresetResponse | null>(null)
 
   const [description, setDescription] = useState('')
+  const [objectiveScorer, setObjectiveScorer] = useState<string | null>(null)
   const [scenario, setScenario] = useState<RegisteredScenario | null>(null)
   const [scenarioLoading, setScenarioLoading] = useState(false)
   const [config, setConfig] = useState<ScenarioConfigFormState | null>(null)
   const [scenarioUnavailable, setScenarioUnavailable] = useState<string | null>(null)
   const [datasetError, setDatasetError] = useState<string | null>(null)
-  const [datasetProjection, setDatasetProjection] = useState<ScenarioRunSizeEstimateResponse | null>(null)
-  const [datasetProjectionResult, setDatasetProjectionResult] = useState<DatasetProjectionResult | null>(null)
 
   const [saving, setSaving] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
@@ -122,6 +113,7 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
       if (cancelled) return
       setLoaded(response)
       setDescription(response.preset.description ?? '')
+      setObjectiveScorer(response.preset.launch_defaults?.objective_scorer ?? null)
       setScenarioLoading(true)
       // The stored fields are the baseline for the leave guard as soon as
       // they are on screen. The configuration joins the baseline once it has
@@ -131,6 +123,7 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
         name: response.preset.name,
         description: response.preset.description ?? '',
         showInScanner: response.preset.show_in_scanner !== false,
+        objectiveScorer: response.preset.launch_defaults?.objective_scorer ?? null,
         scenarioName: response.preset.scenario_name,
         config: null,
       })
@@ -161,9 +154,9 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
   }, [decodedName])
 
   // The name, scenario and scanner visibility are fixed here, so only the
-  // description and configuration can differ from the saved baseline.
+  // description, objective scorer and configuration can differ from the saved baseline.
   const readOnly = loaded !== null && loaded.version === null
-  const currentDraft: PresetDraft | null = savedDraft && { ...savedDraft, description, config }
+  const currentDraft: PresetDraft | null = savedDraft && { ...savedDraft, description, objectiveScorer, config }
   const hasUnsavedChanges = status === 'ready'
     && !readOnly
     && savedDraft !== null
@@ -178,69 +171,23 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
   useBeforeUnload(useCallback((event: BeforeUnloadEvent): void => {
     if (hasUnsavedChanges && !allowNavigation.current) {
       event.preventDefault()
-      event.returnValue = ''
     }
   }, [hasUnsavedChanges]))
 
   const scenarioReady = scenario !== null && config !== null
-  const datasetMetadata = useScenarioDatasets(scenario?.scenario_name ?? '', scenarioReady)
-  const datasetBaseline = useMemo(
-    () => (scenario
-      ? {
-        defaults: datasetProjection?.dataset_defaults ?? scenarioDatasetDefaults(scenario),
-        options: datasetProjection?.dataset_options ?? scenarioDatasetOptions(scenario),
-      }
-      : null),
-    [datasetProjection, scenario],
-  )
-
-  const dynamicParameters = useMemo(
-    () => (scenario ? scenarioDynamicParameters(scenario) : []),
-    [scenario],
-  )
-  const techniqueOptions = useMemo(
-    () => (scenario ? uniqueTechniqueOptions(scenario).techniques : []),
-    [scenario],
-  )
   const carriedScenarioParams = useMemo(
     () => (scenario ? Object.keys(uneditableScenarioParams(scenario, loaded?.preset ?? null)) : []),
     [loaded, scenario],
   )
   const techniqueIssues = loaded?.issues.filter((issue) => issue.field === 'techniques') ?? []
+  const storedScorer = loaded?.preset.launch_defaults?.objective_scorer ?? null
+  // A scenario without a scorer control keeps the stored scorer until the operator removes it.
+  const unsupportedScorer = scenario && !scenario.supports_objective_scorer && objectiveScorer === storedScorer
+    ? storedScorer : null
   const builtConfig = useMemo(
     () => (scenario && config ? buildPresetScenarioConfig(scenario, config, loaded?.preset ?? null) : null),
     [config, loaded, scenario],
   )
-  const scenarioName = scenario?.scenario_name
-  const projectionRequest = builtConfig?.ok ? builtConfig.config : null
-  const projectionIsCurrent = datasetProjectionResult?.request === projectionRequest
-    && datasetProjectionResult?.scenarioName === scenarioName
-  const datasetProjectionLoading = Boolean(scenarioName && projectionRequest && !projectionIsCurrent)
-  const datasetProjectionError = projectionIsCurrent ? datasetProjectionResult?.error : null
-
-  useEffect(() => {
-    if (!scenarioName || !projectionRequest) return
-
-    const controller = new AbortController()
-    const timer = window.setTimeout(() => {
-      void scenariosApi.estimateRun(scenarioName, projectionRequest, controller.signal)
-        .then((response) => {
-          if (controller.signal.aborted) return
-          setDatasetProjection(response)
-          setDatasetProjectionResult({ request: projectionRequest, scenarioName, error: null })
-        })
-        .catch((err: unknown) => {
-          if (controller.signal.aborted) return
-          setDatasetProjectionResult({ request: projectionRequest, scenarioName, error: toApiError(err).detail })
-        })
-    }, DATASET_PROJECTION_DEBOUNCE_MS)
-
-    return () => {
-      window.clearTimeout(timer)
-      controller.abort()
-    }
-  }, [projectionRequest, scenarioName])
-
   const updateConfig = (patch: Partial<ScenarioConfigFormState>): void => {
     setConfig((current) => (current ? { ...current, ...patch } : current))
     setValidationError(null)
@@ -253,7 +200,7 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
     setValidationError(null)
   }, [])
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+  const handleSubmit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     if (saving || loaded === null) {
       return
@@ -278,7 +225,12 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
     setValidationError(null)
 
     const preset = configToPreset(
-      { name: loaded.preset.name, scenarioName: scenario.scenario_name, description },
+      {
+        name: loaded.preset.name,
+        scenarioName: scenario.scenario_name,
+        description,
+        objectiveScorer: scenario.supports_objective_scorer ? objectiveScorer : unsupportedScorer,
+      },
       builtConfig.config,
       { scenario, previous: loaded.preset },
     )
@@ -403,63 +355,39 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
         {scenarioLoading && <Spinner label="Loading scenario..." />}
 
         {scenario && config && (
-          <>
-            <ScenarioTechniqueSelector
-              techniqueOptions={techniqueOptions}
-              selectedTechniques={config.techniques}
-              includeBaseline={config.includeBaseline}
-              isBaselineForbidden={scenario.baseline_policy === 'forbidden'}
+          <ScenarioPresetConfigControls
+            scenario={scenario}
+            config={config}
+            estimateRequest={builtConfig?.ok ? builtConfig.config : null}
+            disabled={saving}
+            onChange={updateConfig}
+            onScenarioParamChange={updateScenarioParam}
+            onDatasetValidationChange={setDatasetError}
+          >
+            <PresetObjectiveScorerPicker
+              scenario={scenario}
+              value={objectiveScorer}
+              scorers={scorers}
+              scorersLoading={scorersLoading}
+              scorersError={scorersError}
               disabled={saving}
-              onTechniquesChange={(techniques) => updateConfig({ techniques })}
-              onIncludeBaselineChange={(includeBaseline) => updateConfig({ includeBaseline })}
+              onChange={(name) => {
+                setObjectiveScorer(name)
+                setValidationError(null)
+              }}
             />
-
-            <section className={styles.section} aria-labelledby="preset-parameters-title">
-              <Text id="preset-parameters-title" as="h2" size={400} weight="semibold">
-                Parameters
-              </Text>
-              <div className={styles.dynamicParameters}>
-                {dynamicParameters.map((parameter) => (
-                  <ParameterField
-                    key={parameter.name}
-                    parameter={parameter}
-                    value={config.scenarioParamValues[parameter.name] ?? ''}
-                    disabled={saving}
-                    onChange={updateScenarioParam}
-                    testIdPrefix="preset-param"
-                  />
-                ))}
-                {datasetProjectionLoading && <Spinner size="tiny" label="Updating dataset preview..." />}
-                {datasetProjectionError && (
-                  <MessageBar intent="warning">
-                    <MessageBarBody>
-                      Dataset preview could not be updated: {datasetProjectionError}
-                    </MessageBarBody>
-                  </MessageBar>
-                )}
-                {datasetBaseline && <>
-                  <ScenarioDatasetTable
-                    request={config.datasets}
-                    defaults={datasetBaseline.defaults}
-                    effective={datasetProjection?.effective_datasets ?? datasetBaseline.defaults}
-                    options={datasetBaseline.options}
-                    datasets={datasetMetadata.items}
-                    disabled={saving}
-                    loading={datasetMetadata.loading}
-                    metadataError={datasetMetadata.error}
-                    compatibleOnly={usesCompatibleDatasetPicker(scenario)}
-                    onReload={datasetMetadata.reload}
-                    onChange={(datasets) => updateConfig({ datasets })}
-                    onValidationChange={setDatasetError}
-                  />
-                  <DatasetActions
-                    scenarioName={scenario.scenario_name}
-                    canGenerate={acceptsAnyNamedDataset(scenario, datasetBaseline.options)}
-                  />
-                </>}
-              </div>
-            </section>
-          </>
+            {unsupportedScorer && (
+              <MessageBar intent="warning" data-testid="unsupported-scorer-warning">
+                <MessageBarBody>
+                  This saved scenario stores objective scorer {unsupportedScorer}, which {scenario.scenario_name}{' '}
+                  cannot use. Presets that include it refuse to launch until you remove the scorer.
+                </MessageBarBody>
+                <MessageBarActions>
+                  <Button disabled={saving} onClick={() => setObjectiveScorer(null)}>Remove scorer</Button>
+                </MessageBarActions>
+              </MessageBar>
+            )}
+          </ScenarioPresetConfigControls>
         )}
 
         <div className={styles.actions}>

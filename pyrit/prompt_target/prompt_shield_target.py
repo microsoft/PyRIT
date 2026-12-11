@@ -266,7 +266,7 @@ class PromptShieldTarget(PromptTarget):
 
         return [response_entry]
 
-    def _validate_response(self, request_body: dict[str, Any], response_body: dict[str, Any]) -> None:
+    def _validate_response(self, *, request_body: dict[str, Any], response_body: dict[str, Any]) -> None:
         """
         Ensure that every field sent to the Prompt Shield was analyzed.
 

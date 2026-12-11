@@ -96,6 +96,9 @@ class _MetadataScenario:
         """Return the datasets a default run loads."""
         return ["sample"]
 
+    def get_technique_unavailable_reason(self, technique: ScenarioTechnique) -> str | None:
+        return None
+
 
 class _MarkdownMetadataScenario(_MetadataScenario):
     """
