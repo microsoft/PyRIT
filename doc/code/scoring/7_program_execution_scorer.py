@@ -110,7 +110,9 @@ print(f"Replay: {replayed.get_value()} - {replayed.score_rationale}")
 #
 # A run that already happened can be scored from a file, with no execution backend. `SavedRecordObservationSource`
 # reads one `SavedExecutionRecord` JSON file: the scorable, acquisition state, observation time, and payload
-# of one observation, plus a `schema_version`. The record's scorable must equal the one the scorer passes,
+# of one observation, plus a `schema_version`. The payload can be any observation payload kind, so the same
+# record and source also serve other source-backed scorers; this example saves a program execution payload.
+# The record's scorable must equal the one the scorer passes,
 # and `program_sha256` must be the SHA-256 digest of the program text, so a record cannot be scored against
 # a program that did not produce it. Only loose program text is supported, not stored message references.
 #

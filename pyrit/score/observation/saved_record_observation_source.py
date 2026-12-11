@@ -29,13 +29,18 @@ class SavedRecordObservationSource:
     """
     Read one ``SavedExecutionRecord`` file and return its evidence as a new ``Observation``.
 
-    Each source reads one file; it does not search for the record that belongs to a scorable.
+    Use this source in place of a source that acquires live evidence: pass it as the ``source`` of any
+    scorer that takes an ``ObservationSource`` for the record's scorable type, such as
+    ``ProgramExecutionScorer``. The record can hold any ``ObservationPayload`` kind.
+
+    Each source reads one file; the source does not search for the record that belongs to a scorable.
     The file is read on every acquisition, so each acquisition yields a new observation ID.
     The record must name exactly the scorable the caller passes, and nothing is executed.
 
-    For program execution evidence, the program must be loose text (a ``ContentScorable``), and the
-    payload's ``program_sha256`` must be the SHA-256 digest of that text, so a record cannot be
-    scored against a program that did not produce it. Stored program references are not resolved.
+    A program execution scorable gets two more checks. The program must be loose text (a
+    ``ContentScorable``), and a program execution payload's ``program_sha256`` must be the SHA-256
+    digest of that text, so a record cannot be scored against a program that did not produce it.
+    Stored program references are not resolved. Other scorables skip both checks.
 
     The identifier holds the record format version only, not the file's location, so scores of
     different records by the same scorer share one scorer identity.
