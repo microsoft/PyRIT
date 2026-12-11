@@ -35,7 +35,7 @@ class ScorerPrinterBase(PrinterBase):
 
         Args:
             scorer_identifier (ComponentIdentifier): The scorer identifier.
-            harm_category (str): The harm category to look up.
+            harm_category (str): The harm's HarmCategory or HarmCategoryPillar name, e.g. "VIOLENT_CONTENT".
 
         Returns:
             The metrics object, or None if not found.
