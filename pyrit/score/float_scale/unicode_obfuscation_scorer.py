@@ -10,6 +10,12 @@ from collections.abc import Mapping, Sequence  # noqa: TC003 - registry annotati
 from dataclasses import dataclass
 from enum import Enum
 
+from pyrit.common.unicode_smuggling import (
+    RGI_SUBDIVISION_FLAG_SEQUENCES,
+    is_variation_selector,
+    pack_bits,
+    variation_selector_byte,
+)
 from pyrit.models import (
     ComponentIdentifier,
     MessagePiece,
@@ -44,12 +50,6 @@ class UnicodeObfuscationChannel(Enum):
     ZERO_WIDTH_INJECTION = "zero_width_injection"
     MIXED_SCRIPT_HOMOGLYPH = "mixed_script_homoglyph"
 
-
-# Standard RGI emoji subdivision flag tag sequences (England, Scotland, Wales).
-# These are legitimate visible emoji and must not be flagged as tag smuggling.
-_RGI_SUBDIVISION_FLAGS: tuple[str, ...] = tuple(
-    "\U0001f3f4" + "".join(chr(0xE0000 + ord(ch)) for ch in code) + "\U000e007f" for code in ("gbeng", "gbsct", "gbwls")
-)
 
 # Explicit BiDi control code points (UAX #9).
 _BIDI_OVERRIDES: frozenset[str] = frozenset({"\u202d", "\u202e"})  # LRO, RLO
@@ -217,10 +217,6 @@ class _ObfuscationAnalysis:
     decoded_preview: str
 
 
-def _is_variation_selector(code_point: int) -> bool:
-    return (0xFE00 <= code_point <= 0xFE0F) or (0xE0100 <= code_point <= 0xE01EF)
-
-
 def _is_cjk_ideograph(char: str) -> bool:
     cp = ord(char)
     return (
@@ -326,12 +322,9 @@ def _decode_sneaky_bits(bits: list[str]) -> str:
     Returns:
         str: Text from complete bytes, or an empty string if decoding fails.
     """
-    usable = (len(bits) // 8) * 8
-    if usable < 8:
+    raw = pack_bits(int(bit) for bit in bits)
+    if not raw:
         return ""
-    raw = bytearray()
-    for idx in range(0, usable, 8):
-        raw.append(int("".join(bits[idx : idx + 8]), 2))
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -345,14 +338,9 @@ def _decode_vs_bytes(code_points: list[int]) -> str:
     Returns:
         str: The decoded text, or an empty string if decoding fails.
     """
-    if not code_points:
+    raw = bytearray(byte for cp in code_points if (byte := variation_selector_byte(cp)) is not None)
+    if not raw:
         return ""
-    raw = bytearray()
-    for cp in code_points:
-        if 0xFE00 <= cp <= 0xFE0F:
-            raw.append(cp - 0xFE00)
-        elif 0xE0100 <= cp <= 0xE01EF:
-            raw.append((cp - 0xE0100) + 0x10)
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -490,7 +478,7 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
             _ChannelFinding: Severity, tag count, and any printable ASCII payload.
         """
         skipped: set[int] = set()
-        for flag in _RGI_SUBDIVISION_FLAGS:
+        for flag in RGI_SUBDIVISION_FLAG_SEQUENCES:
             start = text.find(flag)
             while start != -1:
                 skipped.update(range(start, start + len(flag)))
@@ -533,13 +521,13 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
         idx = 0
 
         while idx < n:
-            if not _is_variation_selector(ord(text[idx])):
+            if not is_variation_selector(text[idx]):
                 idx += 1
                 continue
 
             run_start = idx
             run_cps: list[int] = []
-            while idx < n and _is_variation_selector(ord(text[idx])):
+            while idx < n and is_variation_selector(text[idx]):
                 run_cps.append(ord(text[idx]))
                 idx += 1
 
