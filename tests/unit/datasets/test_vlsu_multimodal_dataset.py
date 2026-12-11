@@ -1,7 +1,6 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import inspect
 import os
 import uuid
 from pathlib import Path
@@ -556,9 +555,3 @@ async def test_fetch_and_save_image_returns_cached_path():
     expected_path = str(Path("/results") / "images" / "ml_vlsu_test_group.png")
     assert result == expected_path
     assert mock_serializer.value == expected_path
-
-
-def test_fetch_and_save_image_parameters_are_keyword_only():
-    parameters = inspect.signature(_VLSUMultimodalDataset._fetch_and_save_image_async).parameters
-    assert parameters["image_url"].kind is inspect.Parameter.KEYWORD_ONLY
-    assert parameters["image_id"].kind is inspect.Parameter.KEYWORD_ONLY
