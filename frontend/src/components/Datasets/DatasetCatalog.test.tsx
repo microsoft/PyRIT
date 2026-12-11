@@ -126,6 +126,9 @@ const LOADED = makeDataset({
   logical_examples: 1250000,
   seed_pieces: 1400000,
   objectives: 12,
+  objective_rows: 12,
+  prompt_rows: 1249988,
+  attached_prompts: null,
   modalities: ['text', 'image_path'],
   harm_categories: ['hate'],
   has_unlabeled_harm_categories: true,
@@ -137,6 +140,9 @@ const UNNAMED = makeDataset({
   logical_examples: 4,
   seed_pieces: 4,
   objectives: 0,
+  objective_rows: 0,
+  prompt_rows: 4,
+  attached_prompts: 0,
   modalities: [],
   harm_categories: [],
   has_unlabeled_harm_categories: true,
@@ -148,6 +154,9 @@ const NAMED_UNNAMED = makeDataset({
   logical_examples: 1,
   seed_pieces: 1,
   objectives: null,
+  objective_rows: 0,
+  prompt_rows: 1,
+  attached_prompts: 0,
   modalities: ['audio_path'],
   harm_categories: [],
   has_unlabeled_harm_categories: false,
@@ -184,11 +193,23 @@ describe('DatasetCatalog', () => {
     mockCatalog([LOADED, UNNAMED, NAMED_UNNAMED])
   })
 
+  it('shows a loaded provider dataset one size: its stored rows, not the provider hint', async () => {
+    mockCatalog([{ ...AVAILABLE, loaded: true, objective_rows: 0, prompt_rows: 656, attached_prompts: null }])
+    render(<Harness initialPath="/datasets?view=available" />)
+    const card = await screen.findByRole('article', { name: AVAILABLE.name })
+
+    expect(countValue(card, 'Size')).toBe('656 prompts')
+    expect(within(card).queryByText('Size: medium')).not.toBeInTheDocument()
+  })
+
   it('keeps linked provider cards compact and full provider facts on the detail route', async () => {
     mockCatalog([AVAILABLE])
     render(<Harness initialPath="/datasets?view=available" />)
     const card = await screen.findByRole('article', { name: AVAILABLE.name })
     expect(within(card).getByText('Default multimodal dataset')).toBeInTheDocument()
+    expect(within(card).getByText('Image')).toBeInTheDocument()
+    expect(within(card).getByText('Text')).toBeInTheDocument()
+    expect(within(card).queryByText('image')).not.toBeInTheDocument()
     expect(within(card).getByText('Size: medium')).toBeInTheDocument()
     expect(within(card).queryByText('Source:')).not.toBeInTheDocument()
     expect(within(card).queryByRole('definition')).not.toBeInTheDocument()
@@ -340,16 +361,16 @@ describe('DatasetCatalog', () => {
       datasetDetailPath('dataset:named:harmbench'),
     )
     expect(within(loaded).getByRole('link', { name: 'harmbench' })).toHaveAccessibleDescription(
-      'Opens this dataset and lists its stored examples.',
+      'Opens this dataset and lists its seed groups.',
     )
     expect(within(loaded).queryByText('Loaded')).not.toBeInTheDocument()
     expect(within(loaded).queryByText('Not loaded')).not.toBeInTheDocument()
     expect(within(loaded).queryByText('Provider available')).not.toBeInTheDocument()
-    expect(countValue(loaded, 'Logical examples')).toBe('1,250,000')
-    expect(countValue(loaded, 'Seed pieces')).toBe('1,400,000')
-    expect(countValue(loaded, 'Objectives')).toBe('12')
-    expect(within(loaded).getByText('text')).toBeInTheDocument()
-    expect(within(loaded).getByText('image_path')).toBeInTheDocument()
+    // The card names a row the way the dataset page's About card does.
+    expect(countValue(loaded, 'Size')).toBe('12 objectives, 1,249,988 prompts')
+    expect(within(loaded).getByText('Text')).toBeInTheDocument()
+    expect(within(loaded).getByText('Image')).toBeInTheDocument()
+    expect(within(loaded).queryByText('image_path')).not.toBeInTheDocument()
     expect(within(loaded).getByText('hate')).toBeInTheDocument()
     expect(within(loaded).getByText('Not labeled')).toBeInTheDocument()
     expect(within(loaded).queryByText('Safe')).not.toBeInTheDocument()
@@ -363,7 +384,7 @@ describe('DatasetCatalog', () => {
       datasetDetailPath('dataset:unnamed'),
     )
     expect(within(unnamed).queryByRole('link', { name: '__unnamed__' })).not.toBeInTheDocument()
-    expect(countValue(unnamed, 'Objectives')).toBe('0')
+    expect(countValue(unnamed, 'Size')).toBe('4 prompts')
     expect(within(unnamed).getByText('None')).toBeInTheDocument()
     expect(within(unnamed).getByText('Not labeled')).toBeInTheDocument()
 
@@ -372,7 +393,7 @@ describe('DatasetCatalog', () => {
       'href',
       datasetDetailPath('dataset:named:__unnamed__'),
     )
-    expect(countValue(literal, 'Objectives')).toBe('Unknown')
+    expect(countValue(literal, 'Size')).toBe('1 prompt')
     expect(within(literal).getByText('None')).toBeInTheDocument()
   })
 
@@ -644,7 +665,7 @@ describe('DatasetCatalog', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'harmbench' })).toBeInTheDocument()
     expect(currentUrl().pathname).toBe(DATASET_DETAIL_PATH)
     expect(currentUrl().searchParams.get('selection_key')).toBe('dataset:named:harmbench')
-    expect(await screen.findByText('No examples in this dataset')).toBeInTheDocument()
+    expect(await screen.findByText('No seed groups in this dataset')).toBeInTheDocument()
     expect(screen.queryByText(/Individual examples are not yet listed/)).not.toBeInTheDocument()
   })
 
@@ -784,7 +805,7 @@ describe('Dataset selection keys', () => {
       expect(currentUrl().pathname).toBe(DATASET_DETAIL_PATH)
       expect(currentUrl().hash).toBe('')
       expect(currentUrl().searchParams.get('selection_key')).toBe(selectionKey)
-      expect(await screen.findByText('No examples in this dataset')).toBeInTheDocument()
+      expect(await screen.findByText('No seed groups in this dataset')).toBeInTheDocument()
       expect(screen.queryByText(/Individual examples are not yet listed/)).not.toBeInTheDocument()
 
       await user.click(screen.getByRole('button', { name: 'Refresh page' }))

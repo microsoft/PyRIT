@@ -181,6 +181,19 @@ longer in the registry. This is separate from the individual attack score in
 the outcome popover and the scan's attack-success rate. Missing evaluation
 metrics have an explicit unavailable state and a link to the scorer-metrics guide.
 
+Objectives with multiple trials expand into numbered trial results, with earlier
+executions available separately. **Show trial metrics** switches group completion
+and attack success from objectives to trials; single-trial results stay flat.
+Hover over an attack-success percentage to see its fraction. Retry counts include
+resumed executions, while error notices reflect current outcomes. See the
+[scenario analytics guide](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
+for verdicts, denominators, and historical counts.
+
+Results link to their conversations and expand to show saved compound-attack
+children. **Download artifacts** exports saved evidence from completed, failed,
+or cancelled scans; see the [artifact API](../pyrit/backend/README.md#scenario-result-artifacts)
+for export contents and limitations.
+
 ## Dataset catalog
 
 Chat drafts stay in memory while you visit Datasets and return. Text, attachments,
@@ -200,8 +213,9 @@ These hints appear separately from exact stored counts and provenance. Missing f
 appear as unknown, and invalid provider metadata does not prevent browsing stored datasets.
 Local provider source links come from the bundled dataset metadata. Provider links use HTTPS
 and omit credential-bearing URLs, including query strings and fragments.
-Catalog cards show a short description preview and known modality, size and load-time hints;
-stored counts appear before those hints. Open a dataset for its complete description and metadata.
+Catalog cards show a short description preview and known modality and load-time hints. A loaded
+dataset's card shows its stored size in the dataset page's words; only a dataset not loaded yet shows
+its provider's size hint. Open a dataset for its complete description and metadata.
 Access requirements show environment-variable names only; configuring
 credentials still requires permission from the source. Opening an unloaded provider shows
 its description on the same detail route. The view, search, filters and sort stay in the URL.
@@ -216,21 +230,19 @@ stored seeds without harm categories, not missing provider metadata.
 When memory is empty, **Learn how to load datasets into memory** opens the
 [dataset-loading guide](https://microsoft.github.io/PyRIT/latest/code/datasets/loading-datasets/).
 Use the same memory as the backend. The visible catalog checks for changes each minute.
-The catalog does not download providers or prefetch individual examples.
+The catalog does not download providers or prefetch individual seed groups.
 
 Open a dataset to inspect its stored rows; the [GUI Datasets guide](../doc/gui/0_gui.md#datasets)
-describes what the page shows. `DatasetSelection` renders `DatasetAbout` above either
-`SeedExampleBrowser` or `DatasetNotLoaded`, whose **Load dataset** calls `POST /api/datasets/load`
-through `useDatasetLoad`. `SeedTable` reads a row's stored members with `useSeedExampleDetail`
-only when its full text, attached prompts, or menu need them. Nothing is executed or sent.
+describes what the page shows. Nothing is executed or sent.
 Search matches text prompts and objectives on the server, not dataset names, and it
 does not search simulated-conversation JSON. Filter by that seed type to find those
-examples. Matching and highlighting ignore case.
-Filters, page size, and the open example stay in the address bar.
+seed groups. Matching and highlighting ignore case; the highlight folds one letter at a time, so it can miss a match
+the server finds through full case folding, such as "ß" for "ss".
+Filters, page size, and the open seed group stay in the address bar.
 The visible rows and open details also check for stored changes each minute,
 using the same filters and page cursor. Transient background errors keep the
 previously loaded content visible with an error message until a check succeeds.
-Deleted examples and invalid page cursors still show their explicit recovery state.
+Deleted seed groups and invalid page cursors still show their explicit recovery state.
 From a dataset, the sidebar's **Datasets** action returns to the catalog search,
 facets, and sort you came from, or `/datasets` for a direct link. Entering Datasets from
 another workspace restores the last dataset view and its paging. When entered from Chat,

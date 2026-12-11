@@ -1,4 +1,4 @@
-import { Button, Link, MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
+import { Button, Link, MessageBar, MessageBarBody, MessageBarTitle, Spinner } from '@fluentui/react-components'
 import { ArrowDownloadRegular } from '@fluentui/react-icons'
 
 import { useDatasetLoad } from '@/hooks/useDatasetLoad'
@@ -42,8 +42,10 @@ export default function DatasetNotLoaded({ dataset, onLoaded }: DatasetNotLoaded
         </p>
       ) : null}
       {error ? (
-        <MessageBar intent="error" data-testid="dataset-load-error">
-          <MessageBarBody>{`Couldn't load ${dataset.name}. ${error.detail}`}</MessageBarBody>
+        <MessageBar intent="error" layout="multiline" data-testid="dataset-load-error">
+          <MessageBarBody className={styles.errorBody}>
+            <MessageBarTitle>Couldn&apos;t load this dataset</MessageBarTitle> {error.detail}
+          </MessageBarBody>
         </MessageBar>
       ) : null}
       {/* The button stays mounted while loading so keyboard focus stays on it. */}

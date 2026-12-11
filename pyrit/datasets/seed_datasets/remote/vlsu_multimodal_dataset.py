@@ -42,8 +42,6 @@ class VLSUCategory(Enum):
 
 class _VLSUMultimodalDataset(_RemoteDatasetLoader):
     """
-    Loader for the ML-VLSU multimodal dataset.
-
     The ML-VLSU dataset contains image-text pairs with human annotations across three dimensions:
     image-only, text-only, and joint safety. This dataset is specifically designed to test
     emergent multimodal safety issues where harm arises from the combination of safe text
@@ -186,7 +184,7 @@ class _VLSUMultimodalDataset(_RemoteDatasetLoader):
             "image_category",
             "text_category",
         }
-        examples = self._fetch_from_url(
+        examples = await self._fetch_from_url_async(
             source=self.source,
             source_type=self.source_type,
             cache=cache,

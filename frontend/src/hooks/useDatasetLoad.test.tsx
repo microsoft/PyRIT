@@ -83,4 +83,18 @@ describe('useDatasetLoad', () => {
     expect(onLoaded).not.toHaveBeenCalled()
     expect(result.current.error).toBeNull()
   })
+
+  it('does not report a load that finishes after unmount', async () => {
+    const pending = deferred<DatasetInfo>()
+    mockLoad.mockReturnValue(pending.promise)
+    const onLoaded = jest.fn()
+    const { result, unmount } = renderHook(() => useDatasetLoad('dataset:named:beaver', onLoaded))
+
+    act(() => { result.current.load() })
+    expect(result.current.loading).toBe(true)
+    unmount()
+    await act(async () => { pending.resolve(dataset('beaver')) })
+
+    expect(onLoaded).not.toHaveBeenCalled()
+  })
 })

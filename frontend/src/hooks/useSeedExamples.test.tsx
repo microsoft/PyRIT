@@ -37,6 +37,7 @@ function summary(exampleId: string, preview: string): SeedExampleSummary {
     preview,
     preview_truncated: false,
     preview_seed_id: null,
+    preview_seed_type: null,
     preview_media: [],
     modalities: ['text'],
     seed_types: ['prompt'],

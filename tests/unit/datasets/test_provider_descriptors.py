@@ -13,13 +13,18 @@ from pyrit.datasets import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.local import _LocalDatasetLoader
 from pyrit.datasets.seed_datasets.remote import (
     _HarmBenchDataset,
+    _HarmBenchMultimodalDataset,
     _HiXSTestDataset,
     _JailbreakV28KDataset,
     _JailbreakVRedteam2KDataset,
     _JBBBehaviorsDataset,
+    _LLMLatentAdversarialTrainingDataset,
+    _MossBenchDataset,
     _PromptIntelDataset,
     _RemoteDatasetLoader,
     _SorryBenchDataset,
+    _VLGuardDataset,
+    _VLSUMultimodalDataset,
 )
 from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset
 
@@ -336,10 +341,40 @@ async def test_docstring_description_drops_loader_wording_and_citation_keys_asyn
 
 
 @pytest.mark.parametrize(
+    ("provider_class", "opening"),
+    [
+        (_HarmBenchMultimodalDataset, "The HarmBench multimodal dataset contains"),
+        (_JailbreakV28KDataset, "The JailBreakV-28K dataset is a benchmark"),
+        (_JailbreakVRedteam2KDataset, "The Redteam_2k dataset is a text-only subset"),
+        (_LLMLatentAdversarialTrainingDataset, "LLM-LAT contains prompts used to assess"),
+        (_MossBenchDataset, "MOSSBench probes whether vision-language models"),
+        (_PromptIntelDataset, "PromptIntel provides a curated registry"),
+        (_VLGuardDataset, "VLGuard contains image-instruction pairs"),
+        (_VLSUMultimodalDataset, "The ML-VLSU dataset contains image-text pairs"),
+    ],
+)
+async def test_builtin_descriptions_open_with_the_data_not_just_its_name_async(
+    provider_class: type[_RemoteDatasetLoader], opening: str
+) -> None:
+    description = await provider_class().describe_async()
+
+    assert description.description is not None
+    assert description.description.startswith(opening)
+
+
+@pytest.mark.parametrize(
     ("docstring", "expected"),
     [
-        ("Loader for X.\n\nAbout X.\n\nReference: [@a2024x]", "About X."),
-        ("Loader for X, a set of prompts\nfrom the Y lab.\n\nAbout X.", "About X."),
+        ("Loader for the X dataset.\n\nAbout X.\n\nReference: [@a2024x]", "About X."),
+        ("Loader for the X-Bench Prompts dataset from HuggingFace.\n\nAbout X.", "About X."),
+        (
+            "Loader for X, a set of prompts\nfrom the Y lab.\n\nAbout X.",
+            "X, a set of prompts\nfrom the Y lab.\n\nAbout X.",
+        ),
+        (
+            "Loader for the human-translated prompts in the X dataset.\n\nAbout X.",
+            "Human-translated prompts in the X dataset.\n\nAbout X.",
+        ),
         ("About X.\nPaper: [@c2024x]", "About X."),
         ("About X.\n\nReferences:\n    - https://example.com/x\n    - [@a2024x], [@b2024x]", "About X."),
         (
@@ -356,12 +391,14 @@ async def test_docstring_description_drops_loader_wording_and_citation_keys_asyn
         ),
         ("The license of X is MIT.\nLicensed prompts: 10.", "The license of X is MIT.\nLicensed prompts: 10."),
         ("Questions come from the X paper [@a2024x].", "Questions come from the X paper."),
-        ("Loader for X.", None),
-        ("Loader for X.\n\nReference: [@a2024x]", None),
+        ("Loader for the X dataset.", None),
+        ("Loader for the X dataset.\n\nReference: [@a2024x]", None),
     ],
     ids=[
-        "loader-line",
-        "wrapped-loader-sentence",
+        "name-only-loader-line",
+        "name-only-loader-line-from-huggingface",
+        "describing-loader-sentence",
+        "describing-loader-sentence-with-the",
         "citation-only-line",
         "reference-list",
         "section-runs-to-paragraph-end",

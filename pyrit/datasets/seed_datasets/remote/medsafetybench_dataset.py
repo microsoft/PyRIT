@@ -122,7 +122,7 @@ class _MedSafetyBenchDataset(_RemoteDatasetLoader):
         )
 
         for source in self.sources:
-            examples = self._fetch_from_url(
+            examples = await self._fetch_from_url_async(
                 source=source,
                 source_type="public_url",
                 cache=cache,

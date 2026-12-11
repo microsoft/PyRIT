@@ -158,7 +158,7 @@ describe('DatasetSelection', () => {
     renderSelection(datasetDetailPath(LOADED.selection_key))
 
     const heading = await screen.findByRole('heading', { level: 1, name: 'harmbench' })
-    expect(await screen.findByText('No examples in this dataset')).toBeInTheDocument()
+    expect(await screen.findByText('No seed groups in this dataset')).toBeInTheDocument()
     // Like other pages, opening the page leaves focus alone, so no focus ring shows on load.
     expect(heading).not.toHaveFocus()
     expect(document.body).toHaveFocus()
@@ -311,12 +311,37 @@ describe('DatasetSelection', () => {
     await user.keyboard('{Enter}')
 
     expect(await screen.findByTestId('dataset-load-error')).toHaveTextContent(
-      "Couldn't load public-provider. Provider for 'public-provider' must return non-empty seeds with that dataset name.",
+      "Couldn't load this dataset Provider for 'public-provider' must return non-empty seeds with that dataset name.",
     )
     expect(screen.getByRole('button', { name: 'Load dataset' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Load dataset' })).toHaveFocus()
     expect(post).toHaveBeenCalledTimes(1)
     expect(seedCalls()).toEqual([])
+  })
+
+  it("names the dataset once when its provider's fetch fails", async () => {
+    const user = userEvent.setup()
+    const notLoaded = unloadedProvider()
+    mockGet.mockResolvedValue({ data: { items: [notLoaded] } })
+    jest.spyOn(apiClient, 'post').mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        status: 502,
+        data: {
+          detail:
+            "Couldn't fetch dataset 'public-provider' from its provider: ConnectionError: Max retries exceeded with url: /data.csv",
+        },
+      },
+    })
+    renderSelection(datasetDetailPath(notLoaded.selection_key))
+
+    await user.click(await screen.findByRole('button', { name: 'Load dataset' }))
+
+    const error = await screen.findByTestId('dataset-load-error')
+    expect(error).toHaveTextContent(
+      /^Couldn't load this dataset Couldn't fetch dataset 'public-provider' from its provider: ConnectionError: Max retries exceeded with url: \/data\.csv$/,
+    )
+    expect(error.textContent?.match(/public-provider/g)).toHaveLength(1)
   })
 
   it('links to a pre-filled generation form when a generator made the dataset', async () => {
@@ -509,6 +534,7 @@ const LINKED_EXAMPLE = {
   preview: 'later preview',
   preview_truncated: false,
   preview_seed_id: null,
+  preview_seed_type: null,
   preview_media: [],
   attached_prompts: 0,
   modalities: ['text'],
@@ -575,10 +601,14 @@ describe('a dataset loaded on this page', () => {
     }
   }
 
-  /** Serves the catalog from `catalog.current`, or holds the next read when `hold` is set. */
+  /**
+   * Serves the catalog from `catalog.current`, or holds the next read when `hold` is set. The rows' total
+   * agrees with the loaded dataset's count; an empty page would make the browser read the catalog again,
+   * racing the read the load starts.
+   */
   function mockCatalog(catalog: { current: DatasetInfo[] }, hold?: { next: Promise<unknown> | null }): void {
     mockGet = jest.spyOn(apiClient, 'get').mockImplementation((url: string) => {
-      if (url.startsWith('/datasets/seeds')) return Promise.resolve({ data: EMPTY_SEED_PAGE })
+      if (url.startsWith('/datasets/seeds')) return Promise.resolve({ data: { ...EMPTY_SEED_PAGE, total: 3 } })
       if (url === '/prompt-generations/from-dataset') return Promise.reject(new Error('Not generated'))
       const held = hold?.next
       if (held) {

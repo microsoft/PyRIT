@@ -44,6 +44,7 @@ function summary(overrides: Partial<SeedExampleSummary> & Pick<SeedExampleSummar
     name: null,
     preview_truncated: false,
     preview_seed_id: null,
+    preview_seed_type: 'prompt',
     preview_media: [],
     modalities: ['text'],
     seed_types: ['prompt'],
@@ -86,6 +87,7 @@ const FIRST = summary({
   example_id: 'example-1',
   name: 'alpha',
   preview: 'short preview',
+  preview_seed_type: 'objective',
   modalities: ['text', 'image_path'],
   seed_types: ['prompt', 'objective'],
   piece_count: 2,
@@ -214,6 +216,7 @@ describe('SeedExampleBrowser', () => {
             data: listPage([summary({
               example_id: 'config-1',
               preview: '[simulated_conversation]',
+              preview_seed_type: null,
               seed_types: ['simulated_conversation'],
             })]),
           })
@@ -313,7 +316,7 @@ describe('SeedExampleBrowser', () => {
   it('shows the server total, seed-type tags, and attached prompts with one row per example', async () => {
     renderBrowser()
 
-    await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('12 matching examples'))
+    await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('12 matching seed groups'))
     expect(document.querySelectorAll('[role="status"]')).toHaveLength(1)
     const table = screen.getByRole('table', { name: 'Seed groups' })
     const rows = within(table).getAllByRole('row')
@@ -337,12 +340,12 @@ describe('SeedExampleBrowser', () => {
   it('keeps one live status for matches and no matches', async () => {
     const user = userEvent.setup()
     renderBrowser()
-    await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('12 matching examples'))
+    await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('12 matching seed groups'))
     const status = screen.getByTestId('example-status')
 
     await user.type(screen.getByRole('textbox', { name: 'Search objectives and prompts' }), 'missing')
 
-    await waitFor(() => expect(status).toHaveTextContent('No matching examples'))
+    await waitFor(() => expect(status).toHaveTextContent('No matching seed groups'))
     expect(exampleStatus()).toBe(status)
     expect(screen.getByRole('heading', { name: 'Nothing matches' })).toBeInTheDocument()
     const last = seedListCalls()[seedListCalls().length - 1]
@@ -350,14 +353,14 @@ describe('SeedExampleBrowser', () => {
     expect(paramsOf(last)).not.toHaveProperty('q')
 
     await user.click(screen.getByRole('button', { name: 'Clear search and filters' }))
-    await waitFor(() => expect(status).toHaveTextContent('12 matching examples'))
+    await waitFor(() => expect(status).toHaveTextContent('12 matching seed groups'))
     expect(currentUrl().searchParams.get('search')).toBeNull()
   })
 
   it('sends seed-type filtering without searching simulated-conversation JSON locally', async () => {
     const user = userEvent.setup()
     renderBrowser()
-    await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('12 matching examples'))
+    await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('12 matching seed groups'))
 
     await user.click(screen.getByTestId('example-seed-type-filter'))
     await user.click(await screen.findByRole('menuitemcheckbox', { name: /^Simulated conversation/ }))
@@ -375,12 +378,12 @@ describe('SeedExampleBrowser', () => {
   it('offers a seed-type filter only for the seed types the dataset stores', async () => {
     const user = userEvent.setup()
     const { unmount } = renderBrowser('', undefined, undefined, { ...DATASET, seed_types: ['objective'] })
-    await waitFor(() => expect(exampleStatus()).toHaveTextContent('12 matching examples'))
+    await waitFor(() => expect(exampleStatus()).toHaveTextContent('12 matching seed groups'))
     expect(screen.queryByTestId('example-seed-type-filter')).not.toBeInTheDocument()
     unmount()
 
     renderBrowser('', undefined, undefined, { ...DATASET, seed_types: ['objective', 'prompt'] })
-    await waitFor(() => expect(exampleStatus()).toHaveTextContent('12 matching examples'))
+    await waitFor(() => expect(exampleStatus()).toHaveTextContent('12 matching seed groups'))
     await user.click(screen.getByTestId('example-seed-type-filter'))
 
     const options = await screen.findAllByRole('menuitemcheckbox')
@@ -465,7 +468,7 @@ describe('SeedExampleBrowser', () => {
 
     await user.click(screen.getByRole('button', { name: 'Close details' }))
     await waitFor(() => expect(currentUrl().searchParams.get('example')).toBeNull())
-    expect(screen.queryByRole('region', { name: 'Example detail' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Seed group detail' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'More actions for alpha' })).toHaveFocus()
   })
 
@@ -675,7 +678,7 @@ describe('SeedExampleBrowser', () => {
       return Promise.reject(new Error(String(url)))
     })
     renderBrowser()
-    expect(await screen.findByText('No examples in this dataset')).toBeInTheDocument()
+    expect(await screen.findByText('No seed groups in this dataset')).toBeInTheDocument()
     await waitFor(() => expect(onCatalogStale).toHaveBeenCalledTimes(1))
   })
 
@@ -695,7 +698,7 @@ describe('SeedExampleBrowser', () => {
     expect(await screen.findByRole('heading', { level: 2, name: 'alpha' })).toBeInTheDocument()
     expect(currentUrl().searchParams.get('cursor')).toBe('cursor-2')
     expect(currentUrl().searchParams.get('example')).toBe('example-1')
-    expect(exampleStatus()).toHaveTextContent('12 matching examples, page 2')
+    expect(exampleStatus()).toHaveTextContent('12 matching seed groups, page 2')
     expect(screen.getByRole('button', { name: 'Previous page' })).toBeEnabled()
 
     generation = 'gen-1'
@@ -706,7 +709,7 @@ describe('SeedExampleBrowser', () => {
       expect(screen.getByRole('heading', { level: 2, name: 'alpha' })).toBeInTheDocument()
       expect(currentUrl().searchParams.get('cursor')).toBe('cursor-2')
       expect(currentUrl().searchParams.get('example')).toBe('example-1')
-      expect(exampleStatus()).toHaveTextContent('12 matching examples, page 2')
+      expect(exampleStatus()).toHaveTextContent('12 matching seed groups, page 2')
     })
     expect(seedListCalls().every((call) => paramsOf(call).cursor === 'cursor-2')).toBe(true)
     expect(screen.getByLabelText('Catalog return')).toHaveTextContent('/datasets?q=policy')
@@ -736,7 +739,7 @@ describe('SeedExampleBrowser', () => {
     ready = true
     await user.click(screen.getByRole('button', { name: 'Apply runtime' }))
 
-    await waitFor(() => expect(exampleStatus()).toHaveTextContent('12 matching examples, page 1'))
+    await waitFor(() => expect(exampleStatus()).toHaveTextContent('12 matching seed groups, page 1'))
     expect(currentUrl().searchParams.get('cursor')).toBeNull()
     expect(currentUrl().searchParams.get('example')).toBeNull()
     expect(currentUrl().searchParams.get('search')).toBe('policy')
@@ -752,7 +755,7 @@ describe('SeedExampleBrowser', () => {
 
     expect(await screen.findByText('This row is not in the dataset.')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { level: 2, name: 'alpha' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'Example detail' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Seed group detail' })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Back to the rows' }))
     await waitFor(() => expect(currentUrl().searchParams.get('example')).toBeNull())
@@ -775,7 +778,7 @@ describe('SeedExampleBrowser', () => {
 
     expect(await screen.findByText('This row is not in the dataset.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Back to the rows' })).toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'Example detail' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Seed group detail' })).not.toBeInTheDocument()
   })
 
   it('drops the open example when the runtime generation changes', async () => {

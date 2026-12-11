@@ -5,6 +5,21 @@ export function counted(count: number, noun: string): string {
   return `${count.toLocaleString('en-US')} ${noun}${count === 1 ? '' : 's'}`
 }
 
+/**
+ * A loaded dataset's size in the words the dataset page uses: its rows as "12 objectives, 3 prompts",
+ * and its attached prompts when it has any.
+ */
+export function storedSize(dataset: DatasetInfo): { rows: string; attached: string | null } {
+  const objectives = dataset.objective_rows ?? 0
+  const prompts = dataset.prompt_rows ?? 0
+  const rows = [
+    ...(objectives > 0 ? [counted(objectives, 'objective')] : []),
+    ...(prompts > 0 || objectives === 0 ? [counted(prompts, 'prompt')] : []),
+  ]
+  const attached = dataset.attached_prompts ?? 0
+  return { rows: rows.join(', '), attached: attached > 0 ? counted(attached, 'attached prompt') : null }
+}
+
 /** Only https links open; anything else is not offered as a link. */
 export function httpsUrl(url: string | null | undefined): string | null {
   return url != null && /^https:\/\//.test(url) ? url : null

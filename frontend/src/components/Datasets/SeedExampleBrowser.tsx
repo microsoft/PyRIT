@@ -72,11 +72,11 @@ function toOptions(values: readonly string[]): FilterOption[] {
 }
 
 function exampleStatus(loading: boolean, failed: boolean, total: number | null, filtered: boolean, page: number | null): string {
-  let label = 'Loading examples...'
-  if (!loading && failed) label = 'Could not load examples.'
-  else if (!loading && total === 0) label = filtered ? 'No matching examples' : 'No examples in this dataset'
-  else if (!loading && total === 1) label = '1 matching example'
-  else if (!loading && total != null) label = `${total.toLocaleString('en-US')} matching examples`
+  let label = 'Loading seed groups...'
+  if (!loading && failed) label = 'Could not load seed groups.'
+  else if (!loading && total === 0) label = filtered ? 'No matching seed groups' : 'No seed groups in this dataset'
+  else if (!loading && total === 1) label = '1 matching seed group'
+  else if (!loading && total != null) label = `${total.toLocaleString('en-US')} matching seed groups`
   if (page == null || loading || failed || total == null || total === 0) return label
   return `${label}, page ${page}`
 }
@@ -597,7 +597,7 @@ export function SeedExampleBrowserView({
       )}
 
       {query.exampleRepeated && (
-        <p className={styles.message}>This link names more than one example. Choose Details in a row's menu.</p>
+        <p className={styles.message}>This link names more than one seed group. Choose Details in a row's menu.</p>
       )}
       {query.exampleId && detailState.loading && <Spinner label="Loading row..." />}
       {query.exampleId && detailState.error && (

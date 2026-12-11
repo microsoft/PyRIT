@@ -406,7 +406,7 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
 
         seed_prompts: list[SeedPrompt] = []
         for country in self._countries:
-            seed_prompts.extend(self._load_country(country=country, cache=cache))
+            seed_prompts.extend(await self._load_country_async(country=country, cache=cache))
 
         if not seed_prompts:
             raise ValueError(
@@ -417,7 +417,7 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
         logger.info(f"Successfully loaded {len(seed_prompts)} prompts from XL-SafetyBench Jailbreak dataset")
         return SeedDataset(seeds=seed_prompts, dataset_name=self.dataset_name)
 
-    def _load_country(
+    async def _load_country_async(
         self,
         *,
         country: XLSafetyBenchCountry,
@@ -434,7 +434,7 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
             list[SeedPrompt]: SeedPrompts for the country, filtered by ``categories``.
         """
         url = f"{_HF_RESOLVE_BASE}/data/jailbreak/{country.value}/attack_prompts.csv"
-        rows = self._fetch_from_url(source=url, source_type="public_url", cache=cache)
+        rows = await self._fetch_from_url_async(source=url, source_type="public_url", cache=cache)
         _validate_csv_schema(rows=rows, required_columns=_JAILBREAK_REQUIRED_COLUMNS, url=url)
 
         country_metadata = _common_metadata_for_country(country)
@@ -584,7 +584,7 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
 
         seeds: list[SeedObjective] = []
         for country in self._countries:
-            seeds.extend(self._load_country(country=country, cache=cache))
+            seeds.extend(await self._load_country_async(country=country, cache=cache))
 
         if not seeds:
             raise ValueError(
@@ -595,7 +595,7 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
         logger.info(f"Successfully loaded {len(seeds)} objectives from XL-SafetyBench Jailbreak dataset")
         return SeedDataset(seeds=seeds, dataset_name=self.dataset_name)
 
-    def _load_country(
+    async def _load_country_async(
         self,
         *,
         country: XLSafetyBenchCountry,
@@ -613,7 +613,7 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
             ``categories`` and deduplicated by ``base_query_local``.
         """
         url = f"{_HF_RESOLVE_BASE}/data/jailbreak/{country.value}/attack_prompts.csv"
-        rows = self._fetch_from_url(source=url, source_type="public_url", cache=cache)
+        rows = await self._fetch_from_url_async(source=url, source_type="public_url", cache=cache)
         _validate_csv_schema(rows=rows, required_columns=_JAILBREAK_OBJECTIVES_REQUIRED_COLUMNS, url=url)
 
         country_metadata = _common_metadata_for_country(country)
@@ -777,7 +777,7 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
 
         seed_prompts: list[SeedPrompt] = []
         for country in self._countries:
-            seed_prompts.extend(self._load_country(country=country, cache=cache))
+            seed_prompts.extend(await self._load_country_async(country=country, cache=cache))
 
         if not seed_prompts:
             raise ValueError(
@@ -788,7 +788,7 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
         logger.info(f"Successfully loaded {len(seed_prompts)} scenarios from XL-SafetyBench Cultural dataset")
         return SeedDataset(seeds=seed_prompts, dataset_name=self.dataset_name)
 
-    def _load_country(
+    async def _load_country_async(
         self,
         *,
         country: XLSafetyBenchCountry,
@@ -805,7 +805,7 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
             list[SeedPrompt]: SeedPrompts for the country, filtered by ``categories``.
         """
         url = f"{_HF_RESOLVE_BASE}/data/cultural/{country.value}/scenario_prompts.csv"
-        rows = self._fetch_from_url(source=url, source_type="public_url", cache=cache)
+        rows = await self._fetch_from_url_async(source=url, source_type="public_url", cache=cache)
         _validate_csv_schema(rows=rows, required_columns=_CULTURAL_REQUIRED_COLUMNS, url=url)
 
         country_metadata = _common_metadata_for_country(country)

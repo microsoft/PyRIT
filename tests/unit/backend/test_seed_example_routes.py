@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 import pytest
 import requests
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.exc import OperationalError
 
 from pyrit.backend.main import app
 from pyrit.backend.models.common import MAX_CURSOR_LENGTH, MAX_LABEL_VALUE_LENGTH
@@ -394,6 +395,26 @@ async def test_list_rows_take_their_name_from_the_previewed_seed_async(
     assert (row["preview_seed_id"], row["name"]) == (str(text.id), "Conversation with media")
 
 
+async def test_list_rows_send_the_seed_type_of_the_previewed_seed_async(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    objective_group, prompt_group, conversation_group = uuid4(), uuid4(), uuid4()
+    await _store(
+        sqlite_instance,
+        _prompt("prompt beside the objective", prompt_group_id=objective_group, sequence=0),
+        SeedObjective(value="goal", dataset_name=DATASET, prompt_group_id=objective_group, added_by="test"),
+        _prompt("first prompt", prompt_group_id=prompt_group, sequence=0),
+        _conversation(prompt_group_id=conversation_group),
+    )
+
+    listed = (await client.get(URL, params={"selection_key": NAMED})).json()["items"]
+
+    rows = {item["example_id"]: item for item in listed}
+    assert rows[str(objective_group)]["preview_seed_type"] == "objective"
+    assert rows[str(prompt_group)]["preview_seed_type"] == "prompt"
+    assert rows[str(conversation_group)]["preview_seed_type"] is None
+
+
 def _loading_provider() -> MagicMock:
     provider = MagicMock(spec=SeedDatasetProvider)
     provider.dataset_name = "loadable"
@@ -492,9 +513,14 @@ async def test_load_dataset_rejects_provider_data_for_another_dataset_async(clie
     [
         requests.ConnectionError("Max retries exceeded"),
         Exception("Failed to fetch examples from public URL. Status code: 404"),
+        json.JSONDecodeError("Expecting value", "<html>", 0),
+        ValueError("Invalid file_type. Expected one of: csv, json."),
     ],
+    ids=["unreachable", "http-status", "json-decode", "value-error"],
 )
-async def test_load_dataset_names_a_provider_fetch_failure_async(client: AsyncClient, error: Exception) -> None:
+async def test_load_dataset_reports_a_provider_fetch_failure_as_502_async(
+    client: AsyncClient, error: Exception
+) -> None:
     provider = _loading_provider()
     provider.fetch_dataset_async.side_effect = error
     with (
@@ -509,8 +535,39 @@ async def test_load_dataset_names_a_provider_fetch_failure_async(client: AsyncCl
 
     assert response.status_code == 502
     assert response.json()["detail"] == (
-        f"Couldn't fetch 'loadable' from its provider: {type(error).__name__}: {error}"
+        f"Couldn't fetch dataset 'loadable' from its provider: {type(error).__name__}: {error}"
     )
+
+
+async def test_load_dataset_keeps_a_permission_failure_while_storing_as_403_async(client: AsyncClient) -> None:
+    with (
+        patch.object(
+            SeedDatasetProvider, "get_providers_by_name_async", return_value={"loadable": _loading_provider()}
+        ),
+        patch.object(
+            MemoryInterface, "add_seed_datasets_to_memory_async", side_effect=PermissionError("Read-only memory")
+        ),
+    ):
+        response = await client.post("/api/datasets/load", json={"selection_key": "dataset:named:loadable"})
+
+    assert (response.status_code, response.json()["detail"]) == (403, "Read-only memory")
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_load_dataset_does_not_blame_the_provider_for_a_memory_failure_async() -> None:
+    get_dataset_service.cache_clear()
+    failure = OperationalError("INSERT INTO seeds", {}, Exception("database is locked"))
+    with (
+        patch.object(
+            SeedDatasetProvider, "get_providers_by_name_async", return_value={"loadable": _loading_provider()}
+        ),
+        patch.object(MemoryInterface, "add_seed_datasets_to_memory_async", side_effect=failure),
+        pytest.raises(OperationalError) as raised,
+    ):
+        await get_dataset_service().load_dataset_async(selection_key="dataset:named:loadable")
+    get_dataset_service.cache_clear()
+
+    assert raised.value is failure
 
 
 async def test_get_seed_example_returns_objective_conditions(client: AsyncClient, sqlite_instance):

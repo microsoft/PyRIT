@@ -454,13 +454,13 @@ test.describe("dataset examples against the real backend @seeded", () => {
     await expect(page.getByRole("heading", { level: 1, name: "jailbreak_templates" })).toBeVisible();
     const table = page.getByRole("table", { name: "Seed groups" });
     await expect(table).toBeVisible();
-    await expect(page.getByTestId("example-status")).toContainText("matching example");
+    await expect(page.getByTestId("example-status")).toContainText("matching seed group");
     const firstRow = table.getByRole("row").nth(1);
     await expect(firstRow).toContainText(first.preview);
     await firstRow.getByRole("button", { name: /^More actions for / }).click();
     await page.getByRole("menuitem", { name: "Details" }).click();
 
-    const region = page.getByRole("region", { name: "Example detail" });
+    const region = page.getByRole("region", { name: "Seed group detail" });
     const snippet = textMember.value.replace(/\s+/g, " ").trim().slice(0, 80);
     await expect(region.getByText(snippet, { exact: false })).toBeVisible();
     await expect(table.locator("img, audio, video")).toHaveCount(0);
@@ -469,7 +469,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     await expect(page).toHaveURL(new RegExp(`[?&]example=${first.example_id}`));
 
     await page.reload();
-    await expect(page.getByRole("region", { name: "Example detail" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Seed group detail" })).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`[?&]example=${first.example_id}`));
     await expect(page).toHaveURL(new RegExp(`selection_key=${encodeURIComponent(SELECTION_KEY)}`));
 
@@ -478,7 +478,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
       `/datasets/detail?selection_key=${encodeURIComponent(SELECTION_KEY)}&example=${mismatched}`,
     );
     await expect(page.getByText("This row is not in the dataset.")).toBeVisible();
-    await expect(page.getByRole("region", { name: "Example detail" })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Seed group detail" })).toHaveCount(0);
     await page.getByRole("button", { name: "Back to the rows" }).click();
     await expect(page).not.toHaveURL(/[?&]example=/);
     await expect(table).toBeVisible();
@@ -529,7 +529,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     await page.getByRole("button", { name: "Next page" }).click();
     await expect(page).toHaveURL((url) => url.searchParams.get("cursor") === cursor);
     await expect(table.getByRole("row").nth(1)).toContainText(second.preview);
-    await expect(page.getByTestId("example-status")).toHaveText(`${firstPage.total.toLocaleString("en-US")} matching examples, page 2`);
+    await expect(page.getByTestId("example-status")).toHaveText(`${firstPage.total.toLocaleString("en-US")} matching seed groups, page 2`);
 
     await page.getByRole("button", { name: "Previous page" }).click();
     await expect(page).toHaveURL((url) => !url.searchParams.has("cursor"));
@@ -539,7 +539,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
 
     await table.getByRole("row").nth(1).getByRole("button", { name: /^More actions for / }).click();
     await page.getByRole("menuitem", { name: "Details" }).click();
-    const region = page.getByRole("region", { name: "Example detail" });
+    const region = page.getByRole("region", { name: "Seed group detail" });
     const snippet = textMember.value.replace(/\s+/g, " ").trim().slice(0, 80);
     await expect(region.getByText(snippet, { exact: false })).toBeVisible();
     const selectedUrl = new URL(page.url());
@@ -550,7 +550,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     await expect(region.getByText(snippet, { exact: false })).toBeVisible();
     await expect(page).toHaveURL(selectedUrl.toString());
     await expect(table.getByRole("row", { selected: true })).toContainText(second.preview);
-    await expect(page.getByTestId("example-status")).toHaveText(`${firstPage.total.toLocaleString("en-US")} matching examples, page 2`);
+    await expect(page.getByTestId("example-status")).toHaveText(`${firstPage.total.toLocaleString("en-US")} matching seed groups, page 2`);
   });
 
   test("shows a conversation's first image inline and lists its attached turns @seeded", async ({ page, request }) => {
@@ -615,7 +615,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     const text = row.getByTestId("seed-row-text");
     await expect(text).toContainText(long.preview.slice(0, 40));
     await expect(text).not.toContainText(ending);
-    await row.getByRole("button", { name: /^Show full text of / }).click();
+    await row.getByRole("button", { name: /^Show more of / }).click();
     await expect(text).toContainText(ending);
     await expect(row.getByRole("button", { name: /^Show less of / })).toHaveAttribute("aria-expanded", "true");
   });

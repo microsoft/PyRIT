@@ -30,6 +30,7 @@ import {
   targetsApi,
   techniquesApi,
   convertersApi,
+  scorersApi,
   attacksApi,
   labelsApi,
   scenariosApi,
@@ -91,7 +92,7 @@ describe("api service", () => {
     });
     it("nests finding requests under an encoded operation ID", async () => {
       const request = { title: "Assessment", severity: "low", field_values: { description: "Notes" } };
-      const update = { ...request, keep_retired_keys: ["retired_owner"], remove_retired_keys: ["contoso_ticket"] };
+      const update = { ...request, expected_version: 3, keep_retired_keys: ["retired_owner"], remove_retired_keys: ["contoso_ticket"] };
       (apiClient.post as jest.Mock).mockResolvedValueOnce({ data: { name: "Case" } });
       await operationsApi.create({ name: " Case / α% " });
       expect(apiClient.post).toHaveBeenCalledWith("/operations", { name: " Case / α% " });
@@ -335,6 +336,11 @@ describe("api service", () => {
       });
       await expect(scenarioSuitesApi.launch("a/b", launch)).resolves.toEqual(execution);
       expect(apiClient.post).toHaveBeenCalledWith("/scenario-suites/a%2Fb/launch", launch);
+      const readinessRequest = { expected_version: launch.expected_version, entries: launch.entries };
+      await scenarioSuitesApi.getReadiness("a/b", readinessRequest, controller.signal);
+      expect(apiClient.post).toHaveBeenCalledWith("/scenario-suites/a%2Fb/readiness", readinessRequest, {
+        signal: controller.signal,
+      });
       await expect(scenarioSuitesApi.getExecution("execution/id", controller.signal)).resolves.toEqual(execution);
       expect(apiClient.get).toHaveBeenCalledWith("/scenario-suites/executions/execution%2Fid", {
         signal: controller.signal,
@@ -641,7 +647,7 @@ describe("api service", () => {
 
       const result = await versionApi.getVersion();
 
-      expect(apiClient.get).toHaveBeenCalledWith("/version");
+      expect(apiClient.get).toHaveBeenCalledWith("/version", { timeout: 30_000 });
       expect(result).toEqual({ version: "0.10.1" });
     });
   });
@@ -814,11 +820,13 @@ describe("api service", () => {
       (apiClient.post as jest.Mock).mockResolvedValueOnce(mockResponse);
 
       const result = await targetsApi.createTarget({
+        name: "new-target",
         type: "OpenAIChatTarget",
         params: { endpoint: "https://test.openai.azure.com/" },
       });
 
       expect(apiClient.post).toHaveBeenCalledWith("/targets", {
+        name: "new-target",
         type: "OpenAIChatTarget",
         params: { endpoint: "https://test.openai.azure.com/" },
       });
@@ -1720,5 +1728,22 @@ describe("api service", () => {
         signal: controller.signal,
       });
     });
+  });
+});
+
+describe('scorersApi creation', () => {
+  it('loads type contracts and forwards cancellation', async () => {
+    const signal = new AbortController().signal;
+    const data = { items: [] };
+    (apiClient.get as jest.Mock).mockResolvedValueOnce({ data });
+    expect(await scorersApi.listTypes(signal)).toEqual(data);
+    expect(apiClient.get).toHaveBeenCalledWith('/scorers/types', { signal });
+  });
+  it('posts a named runtime scorer', async () => {
+    const request = { name: 'local', type: 'SubStringScorer', params: { substring: 'yes' }, register: true as const, persist: false as const };
+    const data = { scorer_registry_name: 'local' };
+    (apiClient.post as jest.Mock).mockResolvedValueOnce({ data });
+    expect(await scorersApi.createScorer(request)).toEqual(data);
+    expect(apiClient.post).toHaveBeenCalledWith('/scorers', request);
   });
 });

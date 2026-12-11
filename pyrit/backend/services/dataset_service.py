@@ -218,26 +218,18 @@ class DatasetService:
             DatasetInfo: The dataset as listed after loading.
 
         Raises:
-            DatasetAPIException: If the selection is the unnamed population, the provider could not supply
-                the dataset (502, naming the provider's error), or the dataset is still missing from memory
-                after the load.
+            DatasetAPIException: If the selection is the unnamed population, or the dataset is still missing
+                from memory after the load.
+            DatasetFetchError: If the provider raises an error while fetching, including for data it rejects;
+                the shared handler answers 502 naming the dataset and the provider's error.
             ValueError: If the selection key is not valid, no registered provider supplies the dataset,
-                or the provider's data is empty or invalid.
+                or the fetched data fails PyRIT's checks after the fetch.
         """
         name = parse_dataset_selection_key(selection_key)
         if name is None:
             raise DatasetAPIException(status_code=400, message="The unnamed aggregate has no provider to load.")
         configuration = DatasetConfiguration(sources=[DatasetSource(name=name)])
-        try:
-            await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
-        except (ValueError, DatasetAPIException):
-            raise
-        except Exception as error:
-            logger.exception("Couldn't fetch dataset '%s' from its provider", name)
-            raise DatasetAPIException(
-                status_code=502,
-                message=f"Couldn't fetch '{name}' from its provider: {type(error).__name__}: {error}",
-            ) from error
+        await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
         listing = await self.list_datasets_async(loaded_only=True, selection_key=selection_key)
         loaded = next(iter(listing.items), None)
         if loaded is None:
@@ -566,6 +558,7 @@ class DatasetService:
             preview=preview,
             preview_truncated=truncated,
             preview_seed_id=main.id if main else None,
+            preview_seed_type=main.seed_type if main else None,
             preview_media=preview_media,
             modalities=sorted({seed.data_type for seed in seeds}),
             seed_types=sorted({seed.seed_type for seed in seeds}),
