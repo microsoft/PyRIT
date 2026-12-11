@@ -194,7 +194,7 @@ def test_token_provider_authentication():
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_add_auth_header_with_callable_api_key():
+async def test_add_auth_header_with_callable_api_key_async() -> None:
     """Test that _add_auth_param_to_headers_async calls the token provider and sets Bearer token."""
     token_provider = MagicMock(return_value="test_token")
     target = PromptShieldTarget(endpoint="https://test.endpoint.com", api_key=token_provider)
@@ -206,7 +206,7 @@ async def test_add_auth_header_with_callable_api_key():
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_add_auth_header_with_async_callable_api_key():
+async def test_add_auth_header_with_async_callable_api_key_async() -> None:
     """An async token provider is awaited, so its token is sent rather than a coroutine."""
     token_provider = AsyncMock(return_value="test_token")
     target = PromptShieldTarget(endpoint="https://test.endpoint.com", api_key=token_provider)
@@ -235,7 +235,7 @@ async def test_prompt_shield_sends_the_async_token_provider_token_async() -> Non
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_add_auth_header_with_string_api_key():
+async def test_add_auth_header_with_string_api_key_async() -> None:
     """Test that _add_auth_param_to_headers_async sets Ocp-Apim-Subscription-Key for string keys."""
     target = PromptShieldTarget(endpoint="https://test.endpoint.com", api_key="my_key")
 
