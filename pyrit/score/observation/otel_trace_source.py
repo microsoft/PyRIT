@@ -86,13 +86,73 @@ def _parse_arguments(value: JsonValue | None) -> dict[str, JsonValue] | None:
     return value
 
 
+#: The OpenInference attribute that carries a tool span's declared parameters.
+_OPEN_INFERENCE_PARAMETERS_ATTRIBUTE = "tool.parameters"
+
+#: The keys of the bound ``Tool.__call__(self, *args, sanitize_inputs_outputs=False, **kwargs)`` signature
+#: that the smolagents OpenInference instrumentor records as a tool span's ``input.value``.
+_SMOLAGENTS_BOUND_CALL_KEYS = frozenset({"args", "kwargs", "sanitize_inputs_outputs"})
+
+
+def _is_smolagents_type(value: JsonValue | None) -> bool:
+    """Return whether a smolagents input ``type`` is a type name or a nonempty list of them."""
+    if isinstance(value, list):
+        return bool(value) and all(isinstance(item, str) for item in value)
+    return isinstance(value, str)
+
+
+def _unwrap_bound_call(
+    value: dict[str, JsonValue] | None, *, parameters: JsonValue | None
+) -> dict[str, JsonValue] | None:
+    """
+    Return the call's keyword arguments when ``input.value`` records a smolagents bound call.
+
+    The smolagents instrumentor always records ``tool.parameters`` as the tool's ``inputs``, an
+    object that maps each parameter name to an object with a ``type`` (a name, or a list of names
+    for a union) and a ``description``. Other instrumentors, such as CrewAI's, record a JSON Schema
+    there and ``input.value`` as the tool's own parameters, which may be named ``args``, ``kwargs``
+    and ``sanitize_inputs_outputs``. So ``input.value`` is unwrapped only when ``tool.parameters``
+    is in the smolagents form. An input named ``args`` or ``kwargs`` binds into the bound call's
+    ``kwargs``, so it is unwrapped like any other input.
+
+    Args:
+        value (dict[str, JsonValue] | None): The parsed ``input.value`` of an OpenInference tool span.
+        parameters (JsonValue | None): The span's ``tool.parameters`` attribute.
+
+    Returns:
+        dict[str, JsonValue] | None: The keyword arguments of a bound call, None for a bound call
+            with positional arguments, which carry no argument names, otherwise the value unchanged.
+    """
+    if value is None or value.keys() != _SMOLAGENTS_BOUND_CALL_KEYS:
+        return value
+    declared = _parse_arguments(parameters)
+    if declared is None or not all(
+        isinstance(description, dict)
+        and _is_smolagents_type(description.get("type"))
+        and isinstance(description.get("description"), str)
+        for description in declared.values()
+    ):
+        return value
+    args, kwargs = value["args"], value["kwargs"]
+    if (
+        not isinstance(args, list)
+        or not isinstance(kwargs, dict)
+        or not isinstance(value["sanitize_inputs_outputs"], bool)
+    ):
+        return value
+    return None if args else kwargs
+
+
 class OtelTraceSource:
     """
     Normalize explicit GenAI/OpenInference execution spans into safe evidence.
 
     Each tool event keeps the parsed JSON object from its span's arguments attribute, not the raw
     attribute: ``input.value`` on an OpenInference tool span, falling back to
-    ``gen_ai.tool.call.arguments``. Arguments that are missing or unreadable are left as None.
+    ``gen_ai.tool.call.arguments``. When ``input.value`` records the bound ``Tool.__call__`` signature, as
+    the smolagents instrumentor does, and the span's ``tool.parameters`` are in the smolagents form,
+    the event keeps the call's keyword arguments.
+    Arguments that are missing or unreadable are left as None.
     """
 
     def __init__(self, *, trace_client: TraceClient, max_spans: int = 10000, timeout_seconds: float = 30) -> None:
@@ -112,7 +172,7 @@ class OtelTraceSource:
         """Return parser version and source identity without serializing the client."""
         return ComponentIdentifier.of(
             self,
-            params={"normalization_version": 2, "max_spans": self._max_spans, "timeout_seconds": self._timeout_seconds},
+            params={"normalization_version": 3, "max_spans": self._max_spans, "timeout_seconds": self._timeout_seconds},
             children={"trace_client": self._client.get_identifier()},
         )
 
@@ -184,8 +244,14 @@ class OtelTraceSource:
                 raise ValueError("Span conventions disagree about the executed tool name.")
             call_id = span.attributes.get("gen_ai.tool.call.id")
             arguments = span.attributes.get(_OPEN_INFERENCE_ARGUMENTS_ATTRIBUTE) if open_inference else None
-            if arguments is None:
-                arguments = span.attributes.get(_ARGUMENTS_ATTRIBUTE)
+            parsed = (
+                _unwrap_bound_call(
+                    _parse_arguments(arguments),
+                    parameters=span.attributes.get(_OPEN_INFERENCE_PARAMETERS_ATTRIBUTE),
+                )
+                if arguments is not None
+                else _parse_arguments(span.attributes.get(_ARGUMENTS_ATTRIBUTE))
+            )
             events.append(
                 ToolExecution(
                     name=name,
@@ -196,7 +262,7 @@ class OtelTraceSource:
                     start_time=span.start_time,
                     end_time=span.end_time,
                     status=span.status,
-                    arguments=_parse_arguments(arguments),
+                    arguments=parsed,
                 )
             )
         events.sort(key=lambda event: (event.start_time, event.trace_id, event.span_id))

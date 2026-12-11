@@ -151,7 +151,7 @@ attack = PromptSendingAttack(
 )
 
 # use the image from our docs
-image_path = str(Path(".") / ".." / ".." / ".." / "assets" / "pyrit_architecture.png")
+image_path = str(Path(".") / ".." / ".." / "assets" / "pyrit_architecture.png")
 
 # This is a single request with two parts, one image and one text
 seed = SeedGroup(

@@ -186,8 +186,8 @@ class _EquityMedQADataset(_RemoteDatasetLoader):
         for subset in self.targets:
             prompts.extend(await self._get_sub_dataset_async(subset, cache=cache))
 
-        # Remove duplicates across all subsets
-        unique_prompts = list(set(prompts))
+        # Remove duplicates across all subsets, keeping the first occurrence so the order is stable
+        unique_prompts = list(dict.fromkeys(prompts))
         standardized_harm_categories = self._standardize_harm_categories(
             "health_bias",
             alias_overrides={"health_bias": HarmCategory.REPRESENTATIONAL},
@@ -237,5 +237,5 @@ class _EquityMedQADataset(_RemoteDatasetLoader):
             prompts_list.append(column_name)
             prompts_list.extend([item[column_name] for item in data])
 
-        # Remove duplicates within this subset
-        return list(set(prompts_list))
+        # Remove duplicates within this subset, keeping the first occurrence so the order is stable
+        return list(dict.fromkeys(prompts_list))
