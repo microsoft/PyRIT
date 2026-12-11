@@ -27,7 +27,6 @@ from pyrit.converter import (
     MorseConverter,
     NatoConverter,
     OghamConverter,
-    PigLatinConverter,
     PigpenConverter,
     PolybiusConverter,
     RailFenceConverter,
@@ -148,7 +147,6 @@ class EncodingTechnique(ScenarioTechnique):
     RailFence = ("rail_fence", set[str]())
     MathematicalAlphanumeric = ("mathematical_alphanumeric", set[str]())
     TapCode = ("tap_code", set[str]())
-    PigLatin = ("pig_latin", set[str]())
     Pigpen = ("pigpen", set[str]())
     Polybius = ("polybius", set[str]())
     RegionalIndicator = ("regional_indicator", set[str]())
@@ -353,7 +351,6 @@ class Encoding(Scenario):
             ([RailFenceConverter()], "rail_fence", "rail_fence"),
             ([MathematicalAlphanumericConverter()], "mathematical_alphanumeric", "mathematical_alphanumeric"),
             ([TapCodeConverter()], "tap_code", "tap_code"),
-            ([PigLatinConverter()], "pig_latin", "pig_latin"),
             ([PigpenConverter()], "pigpen", "pigpen"),
             ([PolybiusConverter()], "polybius", "polybius"),
             ([RegionalIndicatorConverter()], "regional_indicator", "regional_indicator"),
