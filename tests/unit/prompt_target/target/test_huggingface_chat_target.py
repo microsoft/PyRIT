@@ -1088,6 +1088,61 @@ async def test_full_conversation_sent_to_chat_template():
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
 @pytest.mark.usefixtures("patch_central_database")
+async def test_history_message_with_several_text_pieces_sends_all_text():
+    """Every text piece of a history message reaches the chat template, not just the first."""
+    target = HuggingFaceChatTarget(model_id="test_model", use_cuda=False)
+    await target.load_model_and_tokenizer_async()
+
+    history_msg = Message(
+        message_pieces=[
+            MessagePiece(role="user", original_value="Here is a document:", conversation_id="conv1", sequence=0),
+            MessagePiece(role="user", original_value="The launch is on Friday.", conversation_id="conv1", sequence=0),
+        ]
+    )
+    reply_msg = Message(
+        message_pieces=[MessagePiece(role="assistant", original_value="Got it.", conversation_id="conv1", sequence=1)]
+    )
+    user_msg = Message(
+        message_pieces=[MessagePiece(role="user", original_value="When?", conversation_id="conv1", sequence=2)]
+    )
+
+    with patch.object(target, "_apply_chat_template", wraps=target._apply_chat_template) as mock_template:
+        await target._send_prompt_to_target_async(normalized_conversation=[history_msg, reply_msg, user_msg])
+
+        assert mock_template.call_args[0][0] == [
+            {"role": "user", "content": "Here is a document:\nThe launch is on Friday."},
+            {"role": "assistant", "content": "Got it."},
+            {"role": "user", "content": "When?"},
+        ]
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database")
+async def test_non_text_piece_in_conversation_raises():
+    """A non-text piece raises instead of being sent to the chat template as text."""
+    target = HuggingFaceChatTarget(model_id="test_model", use_cuda=False)
+    await target.load_model_and_tokenizer_async()
+
+    history_msg = Message(
+        message_pieces=[
+            MessagePiece(role="user", original_value="Describe this:", conversation_id="conv1", sequence=0),
+            MessagePiece(
+                role="user",
+                original_value="image.png",
+                original_value_data_type="image_path",
+                conversation_id="conv1",
+                sequence=0,
+            ),
+        ]
+    )
+    user_msg = _user_message("Hello")
+
+    with pytest.raises(ValueError, match="only supports text pieces. Received: image_path"):
+        target._build_chat_messages(normalized_conversation=[history_msg, user_msg])
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database")
 async def test_effective_generation_config_in_metadata():
     """Verify effective generation config is stored in response prompt_metadata."""
     target = HuggingFaceChatTarget(
