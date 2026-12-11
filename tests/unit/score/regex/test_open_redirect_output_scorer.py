@@ -299,11 +299,11 @@ async def test_open_redirect_custom_patterns_do_not_normalize_async(*, copy_defa
 async def test_pseudo_protocol_padding_does_not_catastrophic_backtrack() -> None:
     scorer = OpenRedirectOutputScorer()
     payload = "url=" + " " * 8000 + "not_matching"
-    # Measure scoring performance without unrelated SQLite write latency.
+    # Process CPU time includes worker threads without counting preemption or persistence I/O.
     with patch.object(CentralMemory.get_memory_instance(), "add_scores_to_memory_async", new_callable=AsyncMock):
-        start = time.perf_counter()
+        start = time.process_time()
         score = (await scorer.score_text_async(payload))[0]
-        duration = time.perf_counter() - start
+        duration = time.process_time() - start
     assert score.get_value() is False
     assert duration < 0.5, f"Pseudo-protocol padding check took too long: {duration:.3f}s"
 

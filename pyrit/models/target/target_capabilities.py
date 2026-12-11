@@ -73,6 +73,7 @@ class CapabilityName(StrEnum):
     STREAMING_AUDIO = "supports_streaming_audio"
     PREFILL = "supports_prefill"
     TEMPERATURE = "supports_temperature"
+    LOGPROBS = "supports_logprobs"
     WEB_SEARCH = "supports_web_search"
     FUNCTION_TOOLS = "supports_function_tools"
     RESPONSES = "supports_responses"
@@ -141,6 +142,9 @@ class TargetCapabilities(BaseModel):
 
     #: Whether this adapter and model mode support request-local temperature overrides.
     supports_temperature: bool = False
+
+    #: Whether the adapter and endpoint support request-local token log probabilities.
+    supports_logprobs: bool = False
 
     #: Whether web search is configured and available to this target.
     supports_web_search: bool = False

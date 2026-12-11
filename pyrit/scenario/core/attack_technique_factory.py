@@ -25,7 +25,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from enum import Enum
 from functools import wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, NotRequired, ParamSpec, Self, TypedDict, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NotRequired, ParamSpec, Self, TypedDict, TypeVar
 
 from pydantic import BaseModel
 
@@ -81,6 +81,30 @@ logger = logging.getLogger(__name__)
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+AdversarialPromptField = Literal["adversarial_system_prompt", "adversarial_seed_prompt", "adversarial_prompt_template"]
+_ADVERSARIAL_PROMPT_SLOTS = (
+    ("adversarial_system_prompt", "system_prompt"),
+    ("adversarial_seed_prompt", "first_message"),
+    ("adversarial_prompt_template", "feedback_template"),
+)
+
+
+class TechniquePromptError(ValueError):
+    """An adversarial prompt can't be admitted; ``field`` names the prompt and ``reason`` says why."""
+
+    def __init__(self, reason: str, *, field: str, factory_name: str | None = None) -> None:
+        """
+        Initialize the error with the rejected prompt field.
+
+        Args:
+            reason (str): The short, user-facing rejection reason.
+            field (str): The adversarial prompt field that was rejected.
+            factory_name (str | None): The factory being built, added with the field to the message. Defaults to
+                None, which leaves the message as the reason.
+        """
+        super().__init__(f"Factory '{factory_name}': {field}: {reason}" if factory_name else reason)
+        self.field = field
+        self.reason = reason
 
 
 @dataclass
@@ -105,8 +129,9 @@ class EditableTechniqueSettings(TypedDict):
     the factory was built without one). ``adversarial_chat`` is present only when
     the technique uses an adversarial chat, and ``None`` when no target is baked in
     (it is resolved lazily at ``create()`` time). Each adversarial prompt field is
-    present only when the attack accepts ``attack_adversarial_config``, and ``None``
-    when the prompt is unset; a non-text prompt stays opaque and the key is absent.
+    present only when the attack accepts ``attack_adversarial_config`` and consumes
+    that prompt slot, and ``None`` when the prompt is unset; a non-text prompt stays
+    opaque and the key is absent.
     Converter lists are present only when the attack accepts
     ``attack_converter_config`` and every chain item applies unconditionally; an
     empty list means no converters are configured (never ``None``). ``simulation``
@@ -284,6 +309,9 @@ class AttackTechniqueFactory(Identifiable):
                 if ``uses_adversarial=False`` while an adversarial chat or
                 prompt is wired, or if ``use_score_as_feedback`` is set for an
                 attack that does not accept ``attack_scoring_config``.
+            TechniquePromptError: If an adversarial prompt is set for a slot the
+                attack doesn't use, is blank, or uses template variables execution
+                doesn't supply.
         """
         self._name = name
         self._attack_class = attack_class
@@ -316,6 +344,7 @@ class AttackTechniqueFactory(Identifiable):
         self._validate_kwargs()
         self._validate_converter_composition()
         self._validate_adversarial_flags()
+        self._validate_adversarial_prompts()
         self._validate_score_feedback_override()
 
     @classmethod
@@ -572,6 +601,25 @@ class AttackTechniqueFactory(Identifiable):
                 f"uses_adversarial=False. A technique that doesn't use an adversarial chat "
                 f"should not have one wired."
             )
+
+    def _validate_adversarial_prompts(self) -> None:
+        """
+        Validate each configured adversarial prompt against the variables execution supplies.
+
+        An empty string keeps meaning "use the attack's fallback", so it is not checked.
+
+        Raises:
+            TechniquePromptError: If a prompt is set for a slot the attack doesn't use, is blank, has
+                invalid template syntax, or uses a variable execution doesn't supply.
+        """
+        for field, _ in _ADVERSARIAL_PROMPT_SLOTS:
+            prompt = getattr(self, f"_{field}")
+            if prompt is None or prompt == "":
+                continue
+            try:
+                self.validate_adversarial_prompt(field=field, prompt=prompt)
+            except ValueError as error:
+                raise TechniquePromptError(str(error), field=field, factory_name=self._name) from error
 
     def _validate_converter_composition(self) -> None:
         """
@@ -880,7 +928,7 @@ class AttackTechniqueFactory(Identifiable):
         if self.uses_adversarial:
             result["adversarial_chat"] = self._adversarial_chat
         if "attack_adversarial_config" in accepted:
-            for name in ("adversarial_system_prompt", "adversarial_seed_prompt", "adversarial_prompt_template"):
+            for name in self.get_adversarial_prompt_fields(self._attack_class):
                 prompt = getattr(self, f"_{name}")
                 if (
                     prompt is None
@@ -898,6 +946,75 @@ class AttackTechniqueFactory(Identifiable):
         if self._seed_technique is not None and (simulation := self._seed_technique.simulation_settings) is not None:
             result["simulation"] = simulation
         return result
+
+    @staticmethod
+    def get_adversarial_prompt_fields(attack_class: type[AttackStrategy[Any, Any]]) -> list[AdversarialPromptField]:
+        """
+        Get the adversarial prompt fields an attack class uses.
+
+        Attacks that don't declare ``ADVERSARIAL_PROMPT_REQUIREMENTS`` are assumed to use all three.
+        The caller checks that the attack accepts an adversarial configuration at all.
+
+        Args:
+            attack_class (type[AttackStrategy[Any, Any]]): The attack class.
+
+        Returns:
+            list[AdversarialPromptField]: The used fields among ``adversarial_system_prompt``,
+                ``adversarial_seed_prompt`` and ``adversarial_prompt_template``, in that order.
+        """
+        requirements = attack_class.ADVERSARIAL_PROMPT_REQUIREMENTS
+        consumed = None if requirements is None else requirements.get_template_variables().keys()
+        return [field for field, slot in _ADVERSARIAL_PROMPT_SLOTS if consumed is None or slot in consumed]
+
+    def get_adversarial_prompt_templates(self) -> dict[str, SeedPrompt]:
+        """
+        Resolve consumed prompt templates without materializing execution dependencies.
+
+        Returns:
+            dict[str, SeedPrompt]: Effective templates keyed by editable factory field.
+        """
+        requirements = self._attack_class.ADVERSARIAL_PROMPT_REQUIREMENTS
+        if requirements is None or "attack_adversarial_config" not in self._compatibility_helper.accepted_params:
+            return {}
+        templates = requirements.resolve_templates(
+            system_prompt=self._adversarial_system_prompt or None,
+            first_message=self._adversarial_seed_prompt or None,
+            feedback_template=self._adversarial_prompt_template,
+        )
+        return {field: templates[slot] for field, slot in _ADVERSARIAL_PROMPT_SLOTS if slot in templates}
+
+    def get_adversarial_prompt_variables(self) -> dict[str, frozenset[str]]:
+        """
+        Get the template variables execution supplies to each consumed prompt.
+
+        Returns:
+            dict[str, frozenset[str]]: Supplied variable names keyed by editable factory field.
+        """
+        requirements = self._attack_class.ADVERSARIAL_PROMPT_REQUIREMENTS
+        if requirements is None or "attack_adversarial_config" not in self._compatibility_helper.accepted_params:
+            return {}
+        variables = requirements.get_template_variables()
+        return {field: variables[slot] for field, slot in _ADVERSARIAL_PROMPT_SLOTS if slot in variables}
+
+    def validate_adversarial_prompt(self, *, field: str, prompt: str | SeedPrompt) -> None:
+        """
+        Check that a prompt for one adversarial prompt field has text, parses, and uses only supplied variables.
+
+        Attacks that don't declare ``ADVERSARIAL_PROMPT_REQUIREMENTS`` are not checked.
+
+        Args:
+            field (str): The prompt field: ``adversarial_system_prompt``, ``adversarial_seed_prompt``
+                or ``adversarial_prompt_template``.
+            prompt (str | SeedPrompt): The prompt text or template.
+
+        Raises:
+            ValueError: If the attack doesn't use the prompt, the text is blank, the template syntax is
+                invalid, or the template uses a variable execution doesn't supply.
+        """
+        requirements = self._attack_class.ADVERSARIAL_PROMPT_REQUIREMENTS
+        if requirements is None or "attack_adversarial_config" not in self._compatibility_helper.accepted_params:
+            return
+        requirements.validate_template(slot=dict(_ADVERSARIAL_PROMPT_SLOTS)[field], prompt=prompt)
 
     @property
     def supports_prepended_conversation(self) -> bool:
@@ -948,7 +1065,8 @@ class AttackTechniqueFactory(Identifiable):
             AttackTechniqueFactory: A private factory, never registered by this operation.
 
         Raises:
-            ValueError: If simulation settings do not apply to the source technique.
+            ValueError: If simulation settings do not apply to the source technique, or an
+                adversarial prompt doesn't fit the attack's prompt slots.
         """
         factory = self.with_attack_kwargs(attack_kwargs=settings.attack_kwargs)
         if converter_changes:
@@ -961,6 +1079,9 @@ class AttackTechniqueFactory(Identifiable):
         for name in ("adversarial_system_prompt", "adversarial_seed_prompt", "adversarial_prompt_template"):
             previous = getattr(self, f"_{name}")
             value = getattr(settings, name)
+            # An empty string keeps meaning "use the attack's fallback", so only text inherits metadata.
+            if not previous and isinstance(value, str) and value:
+                previous = self.get_adversarial_prompt_templates().get(name)
             if isinstance(previous, SeedPrompt) and isinstance(value, str):
                 value = previous.with_value(value)
             setattr(factory, f"_{name}", value)
@@ -977,6 +1098,7 @@ class AttackTechniqueFactory(Identifiable):
                 raise ValueError("This technique has no simulated conversation")
             factory._seed_technique = self._seed_technique.with_simulation_changes(simulation)
         factory._validate_adversarial_flags()
+        factory._validate_adversarial_prompts()
         return factory
 
     def get_configuration_identity(self) -> str:
