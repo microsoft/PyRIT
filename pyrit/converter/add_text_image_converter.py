@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import base64
 import hashlib
 from io import BytesIO
@@ -116,6 +117,22 @@ class AddTextImageConverter(_BaseImageTextConverter):
             bounding_box=bounding_box,
         )
 
+    def _render_and_encode(self, *, image_bytes: bytes, image_format: str) -> str:
+        """
+        Decode an image, render configured text onto it, and encode as base64.
+
+        Args:
+            image_bytes (bytes): The raw encoded input image bytes.
+            image_format (str): The image format used by Pillow when saving.
+
+        Returns:
+            str: Base64-encoded image payload.
+        """
+        with Image.open(BytesIO(image_bytes)) as original_img, BytesIO() as output_bytes:
+            updated_img = self._add_text_to_image(image=original_img)
+            updated_img.save(output_bytes, format=image_format)
+            return base64.b64encode(output_bytes.getvalue()).decode("utf-8")
+
     async def convert_async(self, *, prompt: str, input_type: PromptDataType = "image_path") -> ConverterResult:
         """
         Convert the given prompt (image) by adding text to it.
@@ -135,18 +152,15 @@ class AddTextImageConverter(_BaseImageTextConverter):
 
         img_serializer = data_serializer_factory(category="prompt-memory-entries", value=prompt, data_type="image_path")
 
-        # Open the image
         original_img_bytes = await img_serializer.read_data_async()
-        original_img = Image.open(BytesIO(original_img_bytes))
-
-        # Add text to the image
-        updated_img = self._add_text_to_image(image=original_img)
-
-        image_bytes = BytesIO()
         mime_type = get_mime_type(prompt) or "image/png"
         image_type = mime_type.split("/")[-1]
-        updated_img.save(image_bytes, format=image_type)
-        image_str = base64.b64encode(image_bytes.getvalue()).decode("utf-8")
+        # Decoding, text rendering, and image encoding with Pillow are CPU-bound, so keep them off the event loop.
+        image_str = await asyncio.to_thread(
+            self._render_and_encode,
+            image_bytes=original_img_bytes,
+            image_format=image_type,
+        )
         # Save image as generated UUID filename
         await img_serializer.save_b64_image_async(data=image_str)
         return ConverterResult(output_text=str(img_serializer.value), output_type="image_path")

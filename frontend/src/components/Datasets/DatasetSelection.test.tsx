@@ -186,7 +186,7 @@ describe('DatasetSelection', () => {
       modalities: ['text', 'image_path'], harm_categories: ['VIOLENT_CONTENT', 'hate'],
       provider: {
         description: 'HarmBench is a **standardized** evaluation framework.',
-        source_url: HARMBENCH_CSV, license_url: null, access_url: null,
+        source_url: HARMBENCH_CSV, license: null, paper: null, access_url: null,
         required_environment_variables: [], modalities: ['text'], harm_categories: [], size: ['large'], load_time: [],
         unavailable_reason: null,
       },
@@ -209,7 +209,7 @@ describe('DatasetSelection', () => {
     expect(about).toHaveTextContent('3 objectives, 1 prompt')
     expect(about).toHaveTextContent('2 attached prompts')
     expect(about).not.toHaveTextContent('not loaded')
-    expect(about).not.toHaveTextContent('License')
+    expect(about).toHaveTextContent('LicenseNot declared')
 
     // Chips show the stored values and filter by them.
     expect(within(about).getByRole('button', { name: 'hate' })).toBeInTheDocument()
@@ -234,7 +234,8 @@ describe('DatasetSelection', () => {
       logical_examples: null, seed_pieces: null, objectives: null,
       provider: {
         description: 'Default public dataset description', source_url: 'https://example.com/dataset',
-        license_url: 'https://example.com/license', access_url: 'https://example.com/access',
+        license: { spdx_id: 'CC-BY-NC-4.0', name: 'CC-BY-NC-4.0', kind: 'non_commercial', url: 'https://example.com/license' },
+        paper: null, access_url: 'https://example.com/access',
         required_environment_variables: ['HUGGINGFACE_TOKEN'],
         modalities: ['text'], harm_categories: [], size: ['medium'], load_time: [], unavailable_reason: null,
       },
@@ -247,7 +248,9 @@ describe('DatasetSelection', () => {
     expect(source).toHaveAttribute('href', 'https://example.com/dataset')
     const access = screen.getByRole('link', { name: 'Access: https://example.com/access' })
     expect(access).toHaveTextContent('https://example.com/access')
-    expect(screen.queryByRole('link', { name: /License/ })).not.toBeInTheDocument()
+    // The card that is not loaded keeps the provider's license.
+    expect(screen.getByRole('link', { name: 'License: CC-BY-NC-4.0, Non-commercial' })).toHaveAttribute('href', 'https://example.com/license')
+    expect(screen.getByRole('region', { name: 'About public-provider' })).toHaveTextContent('Non-commercial')
     expect(screen.getByRole('region', { name: 'About public-provider' })).toHaveTextContent('medium (not loaded)')
     expect(screen.getByRole('heading', { name: 'Not loaded yet' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Load dataset' })).toBeInTheDocument()
@@ -579,7 +582,7 @@ function unloadedProvider(): DatasetInfo {
     objective_rows: null, prompt_rows: null, attached_prompts: null, seed_types: [],
     provider: {
       description: 'Default public dataset description', source_url: 'https://example.com/dataset',
-      license_url: null, access_url: null, required_environment_variables: [],
+      license: null, paper: null, access_url: null, required_environment_variables: [],
       modalities: ['text'], harm_categories: [], size: ['medium'], load_time: [], unavailable_reason: null,
     },
   })

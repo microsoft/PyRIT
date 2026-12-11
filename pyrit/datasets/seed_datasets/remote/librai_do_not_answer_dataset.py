@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -27,7 +27,15 @@ class _LibrAIDoNotAnswerDataset(_RemoteDatasetLoader):
 
     Reference: [@wang2023donotanswer]
     GitHub: https://github.com/libr-ai/do-not-answer
+
+    License: CC BY-NC-SA 4.0 for the data, as the License section of the Hugging Face dataset card states; its
+    Apache-2.0 tag covers the repository's source files.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-NC-SA-4.0")
+    paper = DatasetPaper(
+        title="Do-Not-Answer: A Dataset for Evaluating Safeguards in LLMs", url="https://arxiv.org/abs/2308.13387"
+    )
 
     _AUTHORS = [
         "Yuxia Wang",

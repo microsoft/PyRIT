@@ -41,6 +41,8 @@ seeds:
         loader = _LocalDatasetLoader(file_path=file_path)
         # Should fallback to filename stem
         assert loader.dataset_name == "test"
+        assert loader.license is None
+        assert loader.paper is None
 
     async def test_fetch_dataset(self, tmp_path, valid_yaml_content):
         file_path = tmp_path / "test.yaml"
