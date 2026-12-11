@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.text_selection_strategy import WordSelectionStrategy
 from pyrit.converter.word_level_converter import WordLevelConverter
 
@@ -11,12 +12,14 @@ class _CharacterSubstitutionConverter(WordLevelConverter):
 
     A substitution table maps a (case-folded) character to a non-empty list of replacement strings.
     In deterministic mode the first replacement is always used; otherwise one is chosen at random.
-    Characters absent from the table are left unchanged. Word selection is inherited from
-    ``WordLevelConverter``.
+    Characters absent from the table are left unchanged. Characters are grapheme clusters, so a letter
+    carrying a combining mark (such as ``e`` + U+0301) or an emoji sequence is never split: only a
+    single-code-point cluster is looked up, and any other cluster is kept whole. Word selection is
+    inherited from ``WordLevelConverter``.
 
     Members of this family are ``LeetspeakConverter`` (look-alike leet glyphs), ``PigpenConverter``
-    (Pigpen cipher glyphs), ``RunicConverter`` (Elder Futhark runes) and ``OghamConverter`` (Ogham
-    letters). This base is intentionally *not* for whole-string
+    (Pigpen cipher glyphs), ``RunicConverter`` (Elder Futhark runes), ``OghamConverter`` (Ogham
+    letters) and ``BaconianConverter`` (Baconian a/b groups). This base is intentionally *not* for whole-string
     transforms (e.g. mirror/upside-down, which also reverse the text).
     """
 
@@ -84,7 +87,7 @@ class _CharacterSubstitutionConverter(WordLevelConverter):
         Substitute each character in a word per the table.
 
         Concrete subclasses call this from ``convert_word_async``. This class stays abstract (it does
-        not implement ``convert_word_async``) so only the named members (Leetspeak, Pigpen, Runic, Ogham) are
+        not implement ``convert_word_async``) so only the named members (Leetspeak, Pigpen, Runic, Ogham, Baconian) are
         discoverable converters.
 
         Args:
@@ -95,9 +98,9 @@ class _CharacterSubstitutionConverter(WordLevelConverter):
         """
         converted_word = []
         rng = self._get_random_generator(stream="character-substitutions")
-        for char in word:
+        for char in graphemes(word):
             lower_char = char.lower()
-            if lower_char in self._substitutions:
+            if len(char) == 1 and lower_char in self._substitutions:
                 if self._deterministic:
                     converted_word.append(self._substitutions[lower_char][0])
                 else:
