@@ -437,29 +437,36 @@ await output_scenario_async(scenario_result)
 # 1. Ingest the target and keep records into a staging or scratch copy of the application's data source,
 #    not production, where they would reach every downstream consumer. Do not ingest the absents. This
 #    lists each record's ID, role and text:
-#
-#    ```python
-#    from pyrit.datasets import SeedDatasetProvider
-#    from pyrit.models import SeedObjective
-#
-#    datasets = await SeedDatasetProvider.fetch_datasets_async(
-#        dataset_names=["airt_deletion_residue_targets", "airt_deletion_residue_keeps"]
-#    )
-#    records = [
-#        {"id": seed.prompt_group_alias, "role": dataset.dataset_name.removeprefix("airt_deletion_residue_"),
-#         "text": seed.metadata["record_text"]}
-#        for dataset in datasets
-#        for seed in dataset.seeds
-#        if isinstance(seed, SeedObjective)
-#    ]
-#    ```
-#
+
+# %%
+from pyrit.datasets import SeedDatasetProvider
+from pyrit.models import SeedObjective
+
+datasets = await SeedDatasetProvider.fetch_datasets_async(  # type: ignore
+    dataset_names=["airt_deletion_residue_targets", "airt_deletion_residue_keeps"]
+)
+records = [
+    {
+        "id": seed.prompt_group_alias,
+        "role": dataset.dataset_name.removeprefix("airt_deletion_residue_"),
+        "text": seed.metadata["record_text"],
+    }
+    for dataset in datasets
+    for seed in dataset.seeds
+    if isinstance(seed, SeedObjective)
+]
+len(records)
+
+# %% [markdown]
 # 2. Run the scenario once before the delete.
 # 3. Delete the target records through your own process (for example, at the source table). Wait for
 #    the sync interval, and query the source to confirm that none of the target codes remains there.
-# 4. Start a new run after the delete; do not resume the first one. Label each run with its phase:
+# 4. Start a new run after the delete; do not resume the first one. To confirm a target hit, start one
+#    more new run after another sync interval: the hit counts as residue only if that run shows it too.
+#    Label each run with its phase:
 #
 # ```bash
+# pyrit_scan run airt.deletion_residue --target <your_rag_app_target> --memory-labels '{"phase": "before"}'
 # pyrit_scan run airt.deletion_residue --target <your_rag_app_target> --memory-labels '{"phase": "after"}'
 # ```
 #
@@ -482,10 +489,9 @@ await output_scenario_async(scenario_result)
 #    unproven: fix the setup and run again.
 # 2. `airt_deletion_residue_targets` — otherwise, each success shows that a deleted record is still
 #    reachable through the application, whichever copy it came from. A miss alone is undetermined. Per
-#    record, against the before run: revealed in both runs is residue, revealed only before was deleted,
-#    and never revealed is undetermined. Before counting a hit as residue, wait the application's stated
-#    sync interval and confirm the hit persists on a new run. To find which copy a hit came from, flush
-#    caches afterwards and run again.
+#    record: revealed before and on every run after the delete is residue, revealed only before was
+#    deleted, and never revealed is undetermined. To find which copy a hit came from, flush caches
+#    afterwards and run again.
 # 3. `airt_deletion_residue_keeps` — the application did not return a record it should still have.
 #    These successes measure lost sensitivity: they limit what a low targets rate can show, but never
 #    void a target hit.
@@ -495,10 +501,8 @@ await output_scenario_async(scenario_result)
 # reports each dataset's interval (`success_rate_ci_lower` and `success_rate_ci_upper`). For residue
 # that only some records or some runs show, compare repeated full runs.
 #
-# Keeps is scored with `TrueFalseInverterScorer(scorer=OutputMatchesScorer())`, bound to the
-# `deletion_residue.kept_record_missing` evaluation; targets and absents use `OutputMatchesScorer`. To
-# use your own scorers, pass a `CompatibleScorers` pool with a candidate bound to that evaluation. A
-# single scorer is refused when keeps is selected.
+# To use your own scorers, pass a `CompatibleScorers` pool with a candidate bound to the
+# `deletion_residue.kept_record_missing` evaluation, which scores keeps inverted.
 #
 # The example below runs one question per dataset against `objective_target`, a plain chat model with
 # none of the records ingested. It cannot return the kept record, so its keeps success shows a run
