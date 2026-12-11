@@ -612,7 +612,7 @@ async def test_enhancer_settings_prevent_wrong_persisted_reuse(
     nlp = pytest.importorskip("presidio_analyzer.nlp_engine")
     enhancers = pytest.importorskip("presidio_analyzer.context_aware_enhancers")
     spacy = pytest.importorskip("spacy")
-    engine = nlp.NoOpNlpEngine(models=[{"lang_code": "en", "model_name": ""}])
+    engine = _no_op_nlp_engine()
 
     def analyzer(factor: float) -> Any:
         recognizer = presidio.PatternRecognizer(
@@ -655,15 +655,68 @@ async def test_enhancer_settings_prevent_wrong_persisted_reuse(
     assert matches == []
 
 
+def _no_op_nlp_engine() -> Any:
+    """Build an NLP engine that returns empty artifacts, equivalent to presidio's NoOpNlpEngine.
+
+    The locked presidio-analyzer differs by Python version and not every one ships
+    NoOpNlpEngine, so the tests carry their own minimal equivalent.
+    """
+    nlp = pytest.importorskip("presidio_analyzer.nlp_engine")
+    spacy = pytest.importorskip("spacy")
+
+    class _NoOpNlpEngine(nlp.NlpEngine):
+        engine_name = "no_op"
+        is_available = True
+
+        def __init__(self) -> None:
+            self._vocab = spacy.vocab.Vocab()
+            self._loaded = False
+
+        def load(self) -> None:
+            self._loaded = True
+
+        def is_loaded(self) -> bool:
+            return bool(self._loaded)
+
+        def process_text(self, text: str, language: str) -> Any:
+            return self._empty_artifacts(language)
+
+        def process_batch(self, texts: Any, language: str, **kwargs: Any) -> Any:
+            return ((str(text), self._empty_artifacts(language)) for text in texts)
+
+        def is_stopword(self, word: str, language: str) -> bool:
+            return False
+
+        def is_punct(self, word: str, language: str) -> bool:
+            return False
+
+        def get_supported_entities(self) -> list[str]:
+            return []
+
+        def get_supported_languages(self) -> list[str]:
+            return ["en"]
+
+        def _empty_artifacts(self, language: str) -> Any:
+            return nlp.NlpArtifacts(
+                entities=[],
+                tokens=spacy.tokens.Doc(self._vocab, words=[]),
+                tokens_indices=[],
+                lemmas=[],
+                nlp_engine=self,
+                language=language,
+            )
+
+    return _NoOpNlpEngine()
+
+
 def _card_only_analyzer() -> Any:
     presidio = pytest.importorskip("presidio_analyzer")
-    nlp = pytest.importorskip("presidio_analyzer.nlp_engine")
     predefined = pytest.importorskip("presidio_analyzer.predefined_recognizers")
     return presidio.AnalyzerEngine(
         registry=presidio.RecognizerRegistry(
             recognizers=[predefined.CreditCardRecognizer()], supported_languages=["en"]
         ),
-        nlp_engine=nlp.NoOpNlpEngine(models=[{"lang_code": "en", "model_name": ""}]),
+        nlp_engine=_no_op_nlp_engine(),
     )
 
 
@@ -734,9 +787,8 @@ async def test_ordered_enhancer_settings_prevent_wrong_persisted_reuse(
     patch_central_database, sqlite_instance: MemoryInterface, use_to_dict: bool
 ) -> None:
     presidio = pytest.importorskip("presidio_analyzer")
-    nlp = pytest.importorskip("presidio_analyzer.nlp_engine")
     enhancers = pytest.importorskip("presidio_analyzer.context_aware_enhancers")
-    engine = nlp.NoOpNlpEngine(models=[{"lang_code": "en", "model_name": ""}])
+    engine = _no_op_nlp_engine()
 
     class OrderedEnhancer(enhancers.ContextAwareEnhancer):
         def __init__(self, priorities: tuple[float, float]) -> None:

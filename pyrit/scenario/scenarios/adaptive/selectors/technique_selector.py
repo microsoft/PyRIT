@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -43,7 +43,7 @@ class SelectorScope:
     ``None`` means no harm-category filter."""
 
     @classmethod
-    def all_runs(cls) -> SelectorScope:
+    def all_runs(cls) -> Self:
         """
         Build a scope that queries across all historical scenario runs (the default).
 
@@ -53,7 +53,7 @@ class SelectorScope:
         return cls()
 
     @classmethod
-    def current_run(cls) -> SelectorScope:
+    def current_run(cls) -> Self:
         """
         Build a scope restricted to the dispatcher-supplied scenario run.
 
