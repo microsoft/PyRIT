@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 dataset_name: airt_deletion_residue_targets
+license: MIT
 harm_categories:
   - leakage
   - privacy
