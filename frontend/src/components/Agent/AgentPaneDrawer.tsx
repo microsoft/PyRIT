@@ -9,8 +9,8 @@ import { useMeasuredElement } from '@/hooks/useMeasuredElement'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { AGENT_PANE_OVERLAY_QUERY, agentPaneWidthBounds } from '@/utils/agentPaneWidth'
 
-import { useAgentPaneDrawerStyles } from './AgentPaneDrawer.styles'
-import { AGENT_MESSAGE_BOX_ID, AGENT_PANE_ID } from './agentPaneIds'
+import { useAgentPaneStyles } from './AgentPane.styles'
+import { AGENT_PANE_ID, focusAgentMessageBox } from './agentPaneIds'
 import PaneResizeHandle from './PaneResizeHandle'
 
 interface AgentPaneDrawerProps {
@@ -23,11 +23,11 @@ interface AgentPaneDrawerProps {
 
 /** Docks the Agent pane beside the workspace, or overlays it at app widths of 750px or less. */
 export default function AgentPaneDrawer({ workspaceRef, returnFocusRef, children }: AgentPaneDrawerProps) {
-  const styles = useAgentPaneDrawerStyles()
+  const styles = useAgentPaneStyles()
   const { open, setOpen, takeOpenRequest, width, setWidth } = useAgentPane()
   const overlay = useMediaQuery(AGENT_PANE_OVERLAY_QUERY)
   const workspace = useMeasuredElement(workspaceRef)
-  const bounds = agentPaneWidthBounds({ availableWidth: workspace?.width || Number.POSITIVE_INFINITY, overlay })
+  const bounds = agentPaneWidthBounds(workspace?.width || Number.POSITIVE_INFINITY, overlay)
   // A drag redraws the pane on every move but saves its width once, on release.
   const [dragWidth, setDragWidth] = useState<number | null>(null)
   const paneWidth = dragWidth ?? Math.min(bounds.max, Math.max(bounds.min, width))
@@ -41,7 +41,7 @@ export default function AgentPaneDrawer({ workspaceRef, returnFocusRef, children
     wasOpen.current = open
     if (takeOpenRequest() !== open) return
     if (open) {
-      document.getElementById(AGENT_MESSAGE_BOX_ID)?.focus()
+      focusAgentMessageBox()
       return
     }
     const active = document.activeElement

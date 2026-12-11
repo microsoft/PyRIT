@@ -441,7 +441,6 @@ export type OperationSelection = { readonly id: string } | { readonly name: stri
 /** Agent pane settings kept across refreshes. The draft is never saved. */
 export interface AgentPanePreferences {
   readonly open: boolean
-  /** In pixels, at least 240. */
   readonly width: number
   readonly target: TargetReference | null
   /** The open conversation, reopened after a refresh; null for a new one. */
@@ -489,7 +488,7 @@ export interface AgentConversationSummary {
 }
 
 /** A turn that's running, or how the last turn ended without a reply. */
-export type AgentLastState = 'responding' | 'stopped' | 'failed' | 'interrupted'
+export type AgentLastState = 'responding' | AgentTurnOutcome
 
 export interface AgentConversationListItem extends AgentConversationSummary {
   /** Null after a normal reply. */
@@ -514,6 +513,8 @@ export interface AgentScanProposal {
   readonly id: string
   /** The `start_scenario_run` request body the agent proposed. */
   readonly request: Record<string, unknown>
+  /** The proposal's latest start record, which says how its start went; null before any Start. */
+  readonly start: AgentProposalStart | null
 }
 
 /** A record of the operator pressing Start on a proposal; a proposal's latest record says how its start went. */
@@ -521,7 +522,6 @@ export interface AgentProposalStart {
   readonly proposal_id: string
   /** `starting` until the scan's start is confirmed; a proposal left `starting` may have started a scan. */
   readonly status: 'starting' | 'started' | 'refused'
-  /** For a started scan, its ID. */
   readonly scenario_result_id: string | null
   /** For a refused start, why the scan route refused it; null for readers other than the owner. */
   readonly detail?: string | null
@@ -533,6 +533,9 @@ export interface AgentProposalStartFailure {
   /** A scan may have started, so Start isn't offered again. */
   readonly final: boolean
 }
+
+/** Starts a scan the agent proposed, as the caller; resolves to why it failed, or null once it started. */
+export type StartAgentProposal = (proposalId: string) => Promise<AgentProposalStartFailure | null>
 
 /** How an agent turn ended without a reply. */
 export type AgentTurnOutcome = 'stopped' | 'failed' | 'interrupted'
@@ -565,7 +568,10 @@ export interface ActiveAgentTurn {
 export interface AgentConversationResponse {
   readonly conversation: AgentConversationSummary
   readonly messages: BackendMessage[]
-  /** One per message in `messages`, in order. */
+  /**
+   * One per message in `messages`, in order, after those of earlier messages that hold proposals, since a later
+   * start changes a proposal's `start`.
+   */
   readonly message_details: AgentMessageDetails[]
   readonly active_turn: ActiveAgentTurn | null
   /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
@@ -574,33 +580,25 @@ export interface AgentConversationResponse {
   readonly can_continue: boolean
 }
 
-export type AgentConversationItem =
-  | {
-      readonly kind: 'operator' | 'reply' | 'targetSwitch'
-      readonly key: string
-      readonly text: string
-    }
+export type AgentConversationItem = { readonly key: string } & (
+  | { readonly kind: 'operator' | 'reply' | 'targetSwitch'; readonly text: string }
   | {
       /** A turn that ended without a reply; the outcome is null for an error reply the backend didn't classify. */
       readonly kind: 'turnEnd'
-      readonly key: string
       readonly text: string
       readonly outcome: AgentTurnOutcome | null
     }
   | {
       /** All of one turn's tool calls, saved or still running, shown as one summary. */
       readonly kind: 'lookups'
-      readonly key: string
       readonly lookups: readonly AgentLookup[]
     }
   | {
       /** A scan the agent proposed, after its turn. */
       readonly kind: 'proposal'
-      readonly key: string
       readonly proposal: AgentScanProposal
-      /** The proposal's latest start record, or null before any Start. */
-      readonly start: AgentProposalStart | null
     }
+)
 
 export interface UserPreferences {
   readonly targets: Pick<TargetPreferences, 'adversarial'>

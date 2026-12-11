@@ -415,7 +415,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       ...(operatorAlias ? { operator: operatorAlias } : {}),
     }).filter((entry): entry is [string, string] => entry[1] !== null),
   ), [defaultLabels, preferences.labels, operatorAlias])
-  const agentConversation = useAgentConversation(globalLabels.operator ?? null)
+  const operatorLabel = globalLabels.operator ?? null
+  const agentConversation = useAgentConversation(operatorLabel)
   const agentPageReference = useAgentPageReference(location.pathname, pathView)
 
   const rerunValues = matchPath('/scanner/launch/:scenarioName', location.pathname)
@@ -1102,15 +1103,12 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
             toolbarRef={setChatToolbarContainer}
             agentPane={
               <AgentPane
-                targets={registry.targets}
-                targetsLoading={registry.loading}
-                targetsError={registry.error}
-                onRetryTargets={registry.refresh}
+                registry={registry}
                 onOpenTargetSetup={() => { handleNavigate('registry') }}
                 agent={agentStatus}
                 conversation={agentConversation}
                 page={agentPageReference}
-                operator={globalLabels.operator ?? null}
+                operator={operatorLabel}
               />
             }
             featureNavigation={(currentView === 'chat' || currentView === 'scenarios') && (

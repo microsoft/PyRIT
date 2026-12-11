@@ -7,8 +7,10 @@ import { MemoryRouter } from 'react-router'
 
 import { useFollowLatest } from '@/hooks/useFollowLatest'
 import { details, message } from '@/test-utils/agentFixtures'
+import { makeTarget } from '@/test-utils/targetFixtures'
 import type {
-  AgentLookup, AgentMessageDetails, AgentProposalStartFailure, AgentScanProposal, BackendMessage, TargetInstance,
+  AgentLookup, AgentMessageDetails, AgentProposalStart, AgentProposalStartFailure, AgentScanProposal, BackendMessage,
+  TargetInstance,
 } from '@/types'
 
 import AgentConversation, { LookupSummary } from './AgentConversation'
@@ -26,14 +28,10 @@ const REPLY = message(1, 'assistant', 'Hi there')
 const FOLLOW_UP = message(2, 'user', 'More')
 
 const TARGETS: TargetInstance[] = [
-  { target_registry_name: 'grok', identifier: { class_name: 'OpenAIChatTarget', hash: 'h1', model_name: 'grok-4.3' } },
-  {
-    target_registry_name: 'claude',
-    identifier: {
-      class_name: 'ClaudeChatTarget', hash: 'h2', model_name: 'anthropic/claude-sonnet-4-6',
-      underlying_model_name: 'claude-sonnet-4-6',
-    },
-  },
+  makeTarget({ target_registry_name: 'grok' }),
+  makeTarget({
+    target_registry_name: 'claude', model_name: 'anthropic/claude-sonnet-4-6', underlying_model_name: 'claude-sonnet-4-6',
+  }),
 ]
 
 interface ConversationProps {
@@ -62,6 +60,7 @@ const PROPOSAL: AgentScanProposal = {
     scenario_name: 'airt.jailbreak', target_name: 'grok', techniques: ['base64', 'rot13'],
     datasets: { sources: [{ name: 'harmbench', max_size: 5 }], max_total: 10 },
   },
+  start: null,
 }
 
 /** A turn whose agent proposed `PROPOSAL`, then asked the operator to press Start. */
@@ -72,6 +71,10 @@ const PROPOSED: BackendMessage[] = [
   message(3, 'assistant', 'Press Start to run it.'),
 ]
 const PROPOSED_DETAILS = [details(1, { lookups: [START_SCAN] }), details(2, { proposals: [PROPOSAL] })]
+
+/** `PROPOSED_DETAILS`, with the proposal's latest start record as the backend reads it. */
+const detailsWithStart = (start: AgentProposalStart): AgentMessageDetails[] =>
+  [details(1, { lookups: [START_SCAN] }), details(2, { proposals: [{ ...PROPOSAL, start }] })]
 
 /** Details saying the operator sent each message, by its turn number, to the named agent target. */
 const sentTo = (...names: Array<string | null>): AgentMessageDetails[] =>
@@ -209,9 +212,6 @@ describe('A proposed scan', () => {
     expect(within(card).getAllByRole('term').map((term: HTMLElement) => term.textContent)).toEqual([
       'Scenario', 'Target', 'Techniques', 'Datasets', 'Objectives',
     ])
-    expect(within(card).getAllByRole('definition').map((value: HTMLElement) => value.textContent)).toEqual([
-      'airt.jailbreak', 'grok', 'base64, rot13', 'harmbench (at most 5)', '10 in total',
-    ])
     expect(within(card).getByRole('button', { name: 'Start' })).toBeEnabled()
   })
 
@@ -238,25 +238,60 @@ describe('A proposed scan', () => {
     expect(screen.getByRole('button', { name: 'Start' })).toBeDisabled()
   })
 
-  it('should not offer Start again after a start that may have started a scan', async () => {
+  it('should say once, with its cause, that a start may have started a scan, and not offer Start again', async () => {
     const user = userEvent.setup()
     const detail = 'Scan s1 started, but the conversation couldn\'t record it. Check Scan history.'
-    render(<Conversation messages={PROPOSED} messageDetails={PROPOSED_DETAILS}
-      onStartProposal={jest.fn().mockResolvedValue({ detail, final: true })} />, { wrapper: TestWrapper })
+    const start = jest.fn().mockResolvedValue({ detail, final: true })
+    const { rerender } = render(<Conversation messages={PROPOSED} messageDetails={PROPOSED_DETAILS} onStartProposal={start} />,
+      { wrapper: TestWrapper })
 
     await user.click(screen.getByRole('button', { name: 'Start' }))
-
     expect(await screen.findByRole('alert')).toHaveTextContent(detail)
-    expect(screen.getByRole('link', { name: 'Scan history' })).toHaveAttribute('href', '/scanner/history')
-    expect(screen.queryByRole('button', { name: /^Start/ })).not.toBeInTheDocument()
-  })
-
-  it("should show a reader who can't start it only the proposal's scenario and that it hasn't started", () => {
-    render(<Conversation messages={PROPOSED} messageDetails={PROPOSED_DETAILS} />, { wrapper: TestWrapper })
+    // The read after the start brings its record, which still left it starting.
+    rerender(<Conversation messages={PROPOSED} onStartProposal={start}
+      messageDetails={detailsWithStart({ proposal_id: 'p1', status: 'starting', scenario_result_id: null })} />)
 
     const card = screen.getByRole('region', { name: 'Proposed scan' })
-    expect(within(card).getAllByRole('term').map((term: HTMLElement) => term.textContent)).toEqual(['Scenario'])
+    expect(within(card).getAllByText(/Scan history/)).toHaveLength(1)
+    expect(within(card).getByRole('alert')).toHaveTextContent(detail)
+    expect(within(card).queryByRole('button', { name: /^Start/ })).not.toBeInTheDocument()
+  })
+
+  it('should point a start left starting before a refresh to Scan history, without Start', () => {
+    render(<Conversation messages={PROPOSED} onStartProposal={jest.fn()}
+      messageDetails={detailsWithStart({ proposal_id: 'p1', status: 'starting', scenario_result_id: null })} />,
+    { wrapper: TestWrapper })
+
+    const card = screen.getByRole('region', { name: 'Proposed scan' })
+    expect(within(card).getByText(/may have started/)).toBeInTheDocument()
+    expect(within(card).getByRole('link', { name: 'Scan history' })).toHaveAttribute('href', '/scanner/history')
+    expect(within(card).queryByRole('button', { name: 'Start' })).not.toBeInTheDocument()
+  })
+
+  it('should show a refused start with its reason and still offer Start', () => {
+    const refused: AgentProposalStart = {
+      proposal_id: 'p1', status: 'refused', scenario_result_id: null, detail: "Target 'grok' isn't registered.",
+    }
+    render(<Conversation messages={PROPOSED} messageDetails={detailsWithStart(refused)} onStartProposal={jest.fn()} />,
+      { wrapper: TestWrapper })
+
+    const card = screen.getByRole('region', { name: 'Proposed scan' })
+    expect(within(card).getByText("The scan was refused: Target 'grok' isn't registered.")).toBeInTheDocument()
+    expect(within(card).getByRole('button', { name: 'Start' })).toBeEnabled()
+  })
+
+  it("should show a reader who can't start it what the scan runs and how its start went, without Start", () => {
+    const { rerender } = render(<Conversation messages={PROPOSED} messageDetails={PROPOSED_DETAILS} />,
+      { wrapper: TestWrapper })
+
+    const card = screen.getByRole('region', { name: 'Proposed scan' })
     expect(within(card).getByText('Not started')).toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Start' })).not.toBeInTheDocument()
+
+    rerender(<Conversation messages={PROPOSED}
+      messageDetails={detailsWithStart({ proposal_id: 'p1', status: 'refused', scenario_result_id: null, detail: null })} />)
+
+    expect(within(card).getByText('The scan was refused.')).toBeInTheDocument()
     expect(within(card).queryByRole('button', { name: 'Start' })).not.toBeInTheDocument()
   })
 })

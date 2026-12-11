@@ -29,8 +29,8 @@ describe('useAgentPane', () => {
     act(() => {
       first.result.current.setOpen(true)
       first.result.current.setWidth(520)
-      first.result.current.setTarget(AGENT_TARGET)
-      first.result.current.setConversationId('c1')
+      first.result.current.setPreferences({ target: AGENT_TARGET })
+      first.result.current.setPreferences({ conversationId: 'c1' })
       first.result.current.setDraft('Unsent question')
     })
     expect(readUserPreferences('tenant:alice').agentPane).toEqual({

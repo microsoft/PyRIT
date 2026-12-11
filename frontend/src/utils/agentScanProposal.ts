@@ -36,30 +36,61 @@ function row(label: string, value: unknown): Row[] {
   return [[label, readable(value)]]
 }
 
-/** A dataset limit as the request gives it: a number, `all`, or `default` for the scenario's. */
-function limit(value: unknown): number | 'all' | null {
-  if (typeof value === 'number') return value
-  return value === 'all' ? 'all' : null
+/**
+ * A dataset limit as the scan route reads it, trimmed and lowercased with integer strings as numbers: a number,
+ * `all`, or `default` for the scenario's own, as when unset; null for a value it reads as none of these.
+ */
+function limit(value: unknown): number | 'all' | 'default' | null {
+  const read = typeof value === 'string' ? value.trim().toLowerCase() : value
+  if (read === undefined || read === null || read === '' || read === 'default') return 'default'
+  if (read === 'all') return 'all'
+  if (typeof read === 'number') return Number.isInteger(read) ? read : null
+  // Python's int() also reads a sign, leading zeros, and digit-separating underscores.
+  return typeof read === 'string' && /^[+-]?\d+(_\d+)*$/.test(read) ? Number(read.replace(/_/g, '')) : null
 }
 
+/** A limit in words, nothing for the scenario's default, or the value as written when it can't be read. */
+function limitWords(value: unknown, label: string, words: (read: number | 'all') => string): string[] {
+  const read = limit(value)
+  if (read === 'default') return []
+  return [read === null ? `${label}: ${readable(value)}` : words(read)]
+}
+
+/** A fetch policy as the scan route reads it, trimmed and lowercased; undefined when left to the scenario. */
+function fetchPolicy(value: unknown): unknown {
+  const read = typeof value === 'string' ? value.trim().toLowerCase() : value
+  return read === null || read === '' || read === 'default' ? undefined : read
+}
+
+/**
+ * Each dataset source's name, with its limit and any other setting it makes in parentheses, so Start never runs a
+ * source setting the card doesn't show.
+ */
 function datasetNames(request: Record<string, unknown>, datasets: Record<string, unknown> | undefined): string[] {
   const sources = Array.isArray(datasets?.sources) ? datasets.sources.map(asRecord) : []
   const named = sources.flatMap((source: Record<string, unknown> | undefined): string[] => {
     if (typeof source?.name !== 'string') return []
-    const sourceLimit = limit(source.max_size)
-    if (sourceLimit === null) return [source.name]
-    return [sourceLimit === 'all' ? `${source.name} (all)` : `${source.name} (at most ${sourceLimit})`]
+    const { max_size: maxSize, fetch: sourceFetch, ...others } = source
+    const fetched = fetchPolicy(sourceFetch)
+    const settings = [
+      ...limitWords(maxSize, 'limit', (read: number | 'all') => (read === 'all' ? 'all' : `at most ${read}`)),
+      ...(fetched === undefined ? [] : [`fetch: ${readable(fetched)}`]),
+      ...Object.entries(others)
+        .filter(([name, value]: [string, unknown]) => name !== 'name' && value != null)
+        .map(([name, value]: [string, unknown]) => `${name}: ${readable(value)}`),
+    ]
+    return [settings.length > 0 ? `${source.name} (${settings.join(', ')})` : source.name]
   })
   return named.length > 0 ? named : strings(request.dataset_names)
 }
 
 /** The objective limits, then the baseline and concurrency when the request sets them. */
 function objectives(request: Record<string, unknown>, datasets: Record<string, unknown> | undefined): string {
-  const perDataset = limit(datasets?.max_per_dataset)
-  const total = limit(datasets?.max_total ?? request.max_dataset_size)
   const limits = [
-    ...(perDataset === null ? [] : [perDataset === 'all' ? 'all per dataset' : `${perDataset} per dataset`]),
-    ...(total === null ? [] : [total === 'all' ? 'all objectives' : `${total} in total`]),
+    ...limitWords(datasets?.max_per_dataset, 'per-dataset limit',
+      (read: number | 'all') => (read === 'all' ? 'all per dataset' : `${read} per dataset`)),
+    ...limitWords(datasets?.max_total ?? request.max_dataset_size, 'total limit',
+      (read: number | 'all') => (read === 'all' ? 'all objectives' : `${read} in total`)),
   ]
   const parts = [
     ...(limits.length > 0 ? limits : [SCENARIO_DEFAULT]),
@@ -97,14 +128,16 @@ function scorerName(value: unknown): unknown {
 
 /**
  * What a proposed `start_scenario_run` request runs, as label and value rows: its scenario, target,
- * techniques, datasets, and objectives, then a row for each other setting it makes. A field the request
- * leaves out uses the scenario's default and adds no row; an unknown field is still listed, so Start
- * never runs a setting the card doesn't show. Start sets the operator label itself.
+ * techniques, datasets, and objectives, then a row for each other setting it makes. Limits and fetch
+ * policies are read as the scan route reads them, and a value the card can't read is shown as written. A
+ * field the request leaves out uses the scenario's default and adds no row; an unknown field is still
+ * listed, so Start never runs a setting the card doesn't show. Start sets the operator label itself.
  */
 export function describeScanRequest(request: Record<string, unknown>): Row[] {
   const datasets = asRecord(request.datasets)
   const techniques = strings(request.techniques)
   const names = datasetNames(request, datasets)
+  const datasetFetch = fetchPolicy(datasets?.fetch)
   const labels = Object.fromEntries(
     Object.entries(asRecord(request.labels) ?? {}).filter(([label]: [string, unknown]) => label !== 'operator'),
   )
@@ -117,7 +150,7 @@ export function describeScanRequest(request: Record<string, unknown>): Row[] {
     ['Datasets', names.length > 0 ? names.join(', ') : SCENARIO_DEFAULT],
     ['Objectives', objectives(request, datasets)],
     ...row('Dataset filters', datasets?.filters ?? request.dataset_filters),
-    ...(datasets?.fetch === 'always' ? [['Refresh datasets', 'Yes'] as const] : []),
+    ...(datasetFetch === 'always' ? [['Refresh datasets', 'Yes'] as const] : row('Dataset fetch', datasetFetch)),
     ...row('Technique override', techniqueOverride(request.technique_override)),
     ...row('Objective scorer', scorerName(request.objective_scorer)),
     ...row('Adversarial target', request.adversarial_target_name),

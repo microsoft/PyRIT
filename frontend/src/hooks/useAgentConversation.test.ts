@@ -1,10 +1,8 @@
-import { createElement } from 'react'
-import type { ReactNode } from 'react'
-
 import { act, renderHook, waitFor } from '@testing-library/react'
 
 import { agentApi } from '@/services/api'
 import { message, read, saveAgentPane } from '@/test-utils/agentFixtures'
+import { AgentPaneProviders as wrapper } from '@/test-utils/agentPane'
 import { deferred } from '@/test-utils/deferred'
 import type { Deferred } from '@/test-utils/deferred'
 import type {
@@ -13,8 +11,6 @@ import type {
 import { readUserPreferences } from '@/utils/userPreferences'
 
 import { useAgentConversation } from './useAgentConversation'
-import { AgentPaneProvider } from './useAgentPane'
-import { UserPreferencesProvider } from './useUserPreferences'
 
 jest.mock('@/services/api', () => ({
   agentApi: { startConversation: jest.fn(), startTurn: jest.fn(), getConversation: jest.fn(), stopTurn: jest.fn() },
@@ -22,12 +18,6 @@ jest.mock('@/services/api', () => ({
 
 const api = jest.mocked(agentApi)
 const TURN: ActiveAgentTurn = { id: 't1', target_registry_name: 'agent' }
-
-function wrapper({ children }: { children: ReactNode }) {
-  return createElement(UserPreferencesProvider, {
-    accountKey: 'local', children: createElement(AgentPaneProvider, { children }),
-  })
-}
 
 const renderConversation = (operator: string | null = 'alice') =>
   renderHook(useAgentConversation, { initialProps: operator, wrapper })

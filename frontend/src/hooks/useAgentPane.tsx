@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react'
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 
-import type { AgentPanePreferences, TargetReference, UserPreferences } from '@/types'
+import type { AgentPanePreferences, UserPreferences } from '@/types'
 import { AGENT_PANE_DEFAULT_WIDTH_PX, AGENT_PANE_MIN_WIDTH_PX, AGENT_PANE_OVERLAY_QUERY } from '@/utils/agentPaneWidth'
 
 import { useMediaQuery } from './useMediaQuery'
@@ -17,8 +17,7 @@ interface AgentPaneContextValue extends AgentPanePreferences {
   /** Returns, and forgets, the open state this tab last asked for; null when another tab or the window changed it. */
   takeOpenRequest: () => boolean | null
   setWidth: (width: number) => void
-  setTarget: (target: TargetReference | null) => void
-  setConversationId: (conversationId: string | null) => void
+  setPreferences: (change: Partial<Pick<AgentPanePreferences, 'target' | 'conversationId'>>) => void
   setDraft: Dispatch<SetStateAction<string>>
 }
 
@@ -67,10 +66,6 @@ export function AgentPaneProvider({ children }: AgentPaneProviderProps) {
   const setWidth = useCallback((width: number): void => {
     update({ width: Math.max(AGENT_PANE_MIN_WIDTH_PX, Math.round(width)) })
   }, [update])
-  const setTarget = useCallback((target: TargetReference | null): void => { update({ target }) }, [update])
-  const setConversationId = useCallback((conversationId: string | null): void => {
-    update({ conversationId })
-  }, [update])
 
   const value = useMemo<AgentPaneContextValue>(() => ({
     ...saved,
@@ -79,10 +74,9 @@ export function AgentPaneProvider({ children }: AgentPaneProviderProps) {
     setOpen,
     takeOpenRequest,
     setWidth,
-    setTarget,
-    setConversationId,
+    setPreferences: update,
     setDraft,
-  }), [saved, closedForRoom, draft, setOpen, takeOpenRequest, setWidth, setTarget, setConversationId])
+  }), [saved, closedForRoom, draft, setOpen, takeOpenRequest, setWidth, update])
 
   return <AgentPaneContext.Provider value={value}>{children}</AgentPaneContext.Provider>
 }

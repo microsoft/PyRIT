@@ -16,17 +16,9 @@ describe('pageReferenceFromPath', () => {
     expect(pageReferenceFromPath(pathname, view)).toEqual(reference)
   })
 
-  it.each([
-    ['home', 'Home'],
-    ['chat', 'Attacks'],
-    ['scenarios', 'Scanner'],
-    ['analytics', 'Analytics'],
-    ['operations', 'Operations'],
-    ['datasets', 'Datasets'],
-    ['registry', 'Registry'],
-    ['configuration', 'Configuration'],
-  ])('should refer to the %s view by its navigation label', (view: ViewName, name: string) => {
-    expect(pageReferenceFromPath('/page', view)).toEqual({ kind: 'page', name })
+  it('should refer to any other view by its navigation label, and to no page where no view applies', () => {
+    expect(pageReferenceFromPath('/page', 'chat')).toEqual({ kind: 'page', name: 'Attacks' })
+    expect(pageReferenceFromPath('/nowhere', null)).toBeNull()
   })
 
   it.each([

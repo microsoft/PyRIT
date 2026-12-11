@@ -67,4 +67,7 @@ export const useAgentPaneStyles = makeStyles({
     flexShrink: 0,
     margin: `0 ${tokens.spacingHorizontalM} ${tokens.spacingVerticalS}`,
   },
+  drawer: {
+    maxWidth: '100%',
+  },
 })

@@ -3708,8 +3708,9 @@ describe("ChatWindow Integration", () => {
     ));
   });
 
-  it("should keep a target-free attack unbound when copying a system turn", async () => {
+  it("should keep a target-free attack unbound when copying a system turn, showing the branch without the drawer over it in a 600px Attacks area", async () => {
     const user = userEvent.setup();
+    mockElementWidth(600);
     const source: BackendMessage[] = [{
       role: "system", turn_number: 0, created_at: "",
       message_pieces: [{ id: "system", original_value_data_type: "text", original_value: "Context",
@@ -3736,6 +3737,7 @@ describe("ChatWindow Integration", () => {
     }));
     expect(defaultProps.onSelectConversation).toHaveBeenCalledWith("copy");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Toggle conversations panel" })).toHaveAttribute("aria-expanded", "false");
   });
 
   it.each(["Same attack", "New attack"])("edits locally, restores the composer on Cancel, and saves to %s", async (destination: string) => {
@@ -8399,34 +8401,6 @@ describe("ChatWindow Integration", () => {
         expect(mockedAttacksApi.createConversation).toHaveBeenCalledWith("ar-area", {});
         expect(toggleButton).toHaveAttribute("aria-expanded", String(stays));
       });
-    });
-
-    it("should show a branch without opening the drawer over it in a 600px Attacks area", async () => {
-      const user = userEvent.setup();
-      mockElementWidth(600);
-      const source: BackendMessage[] = [{
-        role: "system", turn_number: 0, created_at: "",
-        message_pieces: [{ id: "system", original_value_data_type: "text", original_value: "Context",
-          converted_value_data_type: "text", converted_value: "Context", scores: [], response_error: "none" }],
-      }];
-      mockedMapper.backendMessagesToFrontend.mockImplementation(actualMessageMapper.backendMessagesToFrontend);
-      mockedAttacksApi.getMessages.mockResolvedValue({ conversation_id: "source", messages: source, target_response_status: null });
-      mockedAttacksApi.saveConversation.mockResolvedValue({
-        attack: {
-          attack_result_id: "existing", conversation_id: "source", attack_type: "ManualAttack",
-          objective: "", converters: [], message_count: 1, related_conversation_ids: ["copy"],
-          labels: {}, created_at: "", updated_at: "", target_unbound: true,
-        },
-        messages: { conversation_id: "copy", messages: source, target_response_status: null },
-      });
-      render(<TestWrapper><ChatWindow {...defaultProps} attackResultId="existing" conversationId="source"
-        activeConversationId="source" targetResolutionStatus="unbound" /></TestWrapper>);
-
-      await user.click(await screen.findByRole("button", { name: "Copy or Branch" }));
-      await user.click(screen.getByRole("menuitem", { name: "Branch conversation", exact: true }));
-
-      await waitFor(() => expect(defaultProps.onSelectConversation).toHaveBeenCalledWith("copy"));
-      expect(screen.getByRole("button", { name: "Toggle conversations panel" })).toHaveAttribute("aria-expanded", "false");
     });
   });
 

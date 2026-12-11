@@ -1,6 +1,6 @@
 import type {
-  AgentConversationItem, AgentLookup, AgentMessageDetails, AgentProposalStart, AgentScanProposal, BackendMessage,
-  BackendMessagePiece, TargetInstance,
+  AgentConversationItem, AgentLookup, AgentMessageDetails, AgentScanProposal, BackendMessage, BackendMessagePiece,
+  TargetInstance,
 } from '@/types'
 import { backendMessageToFrontend } from '@/utils/messageMapper'
 
@@ -37,9 +37,8 @@ function textItem(
  * turn that ended without one, and a divider where the operator switched agent targets. The backend's
  * details for each message say its target, how its turn ended, its tool calls, and the scans it
  * proposed; a turn's tool calls become one lookups item where its first call is, and its proposals
- * follow the turn, each with its latest start record. The running turn's lookups
- * follow its operator message until the turn's own saved messages arrive; a read made while the turn
- * is being saved can return both, and the saved calls win.
+ * follow the turn. The running turn's lookups follow its operator message until the turn's own saved
+ * messages arrive; a read made while the turn is being saved can return both, and the saved calls win.
  */
 export function agentConversationItems(
   messages: readonly BackendMessage[],
@@ -48,9 +47,6 @@ export function agentConversationItems(
   activeLookups: readonly AgentLookup[],
 ): AgentConversationItem[] {
   const detailsBySequence = new Map(details.map((detail: AgentMessageDetails) => [detail.sequence, detail]))
-  // Details are in sequence order, so each proposal keeps its latest record.
-  const latestStarts = new Map(details.flatMap((detail: AgentMessageDetails): Array<[string, AgentProposalStart]> =>
-    detail.proposal_start ? [[detail.proposal_start.proposal_id, detail.proposal_start]] : []))
   const items: AgentConversationItem[] = []
   let turnKey = 'start'
   let turnLookupsAt: number | undefined
@@ -58,7 +54,7 @@ export function agentConversationItems(
   let previousTarget: string | undefined
   const endTurn = (): void => {
     for (const proposal of turnProposals) {
-      items.push({ kind: 'proposal', key: `proposal-${proposal.id}`, proposal, start: latestStarts.get(proposal.id) ?? null })
+      items.push({ kind: 'proposal', key: `proposal-${proposal.id}`, proposal })
     }
     turnProposals = []
   }

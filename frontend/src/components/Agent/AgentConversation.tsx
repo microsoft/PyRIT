@@ -6,13 +6,13 @@ import { ArrowDownRegular, ChevronDownRegular, ChevronRightRegular } from '@flue
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import type { FollowLatest } from '@/hooks/useFollowLatest'
 import type {
-  AgentConversationItem, AgentLookup, AgentMessageDetails, AgentProposalStartFailure, BackendMessage, TargetInstance,
+  AgentConversationItem, AgentLookup, AgentMessageDetails, BackendMessage, StartAgentProposal, TargetInstance,
 } from '@/types'
 import { agentAppLink } from '@/utils/agentAppLink'
 import { agentConversationItems, INTERRUPTED_TURN_TEXT } from '@/utils/agentConversationItems'
 
 import { useAgentConversationStyles } from './AgentConversation.styles'
-import { AGENT_MESSAGE_BOX_ID } from './agentPaneIds'
+import { focusAgentMessageBox } from './agentPaneIds'
 import ScanProposalCard from './ScanProposalCard'
 
 const START_SCAN_TOOL = 'start_scenario_run'
@@ -82,22 +82,19 @@ export function LookupSummary({ lookups }: LookupSummaryProps) {
 
 interface AgentConversationProps {
   readonly messages: readonly BackendMessage[]
-  /** The backend's details of `messages`, by sequence. */
   readonly messageDetails: readonly AgentMessageDetails[]
   /** The running turn's finished lookups, until its saved messages arrive. */
   readonly activeLookups: readonly AgentLookup[]
-  /** From Send until the reply ends. */
   readonly responding: boolean
   /** The last reply was cut off without a saved turn end, as after a crash. */
   readonly interrupted: boolean
-  /** Keeps the log at its newest content; owned by the pane, so Send can return to it. */
   readonly follow: FollowLatest<HTMLDivElement>
   /** Registered targets, to name the model of a target the conversation switches to. */
   readonly targets: readonly TargetInstance[]
   /** Shown while the conversation has nothing in it; null to show nothing. */
   readonly emptyText: string | null
-  /** Starts a proposed scan, resolving to why it failed or null; left out for a reader who can't start one. */
-  readonly onStartProposal?: ((proposalId: string) => Promise<AgentProposalStartFailure | null>) | undefined
+  /** Left out for a reader who can't start a proposal. */
+  readonly onStartProposal?: StartAgentProposal | undefined
 }
 
 /**
@@ -138,8 +135,7 @@ export default function AgentConversation({
         return <LookupSummary key={item.key} lookups={item.lookups} />
       case 'proposal':
         return (
-          <ScanProposalCard key={item.key} proposal={item.proposal} start={item.start} onStart={onStartProposal}
-            disabled={responding} />
+          <ScanProposalCard key={item.key} proposal={item.proposal} onStart={onStartProposal} disabled={responding} />
         )
     }
   }
@@ -162,7 +158,7 @@ export default function AgentConversation({
           onClick={() => {
             jumpToLatest()
             // The button leaves as it's used, so focus moves to where the reader goes next.
-            document.getElementById(AGENT_MESSAGE_BOX_ID)?.focus()
+            focusAgentMessageBox()
           }}>
           Jump to latest
         </Button>

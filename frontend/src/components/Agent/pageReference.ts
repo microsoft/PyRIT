@@ -8,7 +8,7 @@ import { UUID_PATTERN } from '@/utils/routeParams'
 
 interface RecordRoute {
   readonly path: string
-  readonly kind: 'attack' | 'scan'
+  readonly kind: Exclude<AgentPageReference['kind'], 'page'>
 }
 
 // A scan's attack is shared as the attack, the more specific record.

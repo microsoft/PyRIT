@@ -6,18 +6,13 @@
 import { useEffect } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FluentProvider, webLightTheme } from "@fluentui/react-components";
 import { MemoryRouter } from "react-router";
-import AgentPane from "@/components/Agent/AgentPane";
-import { useAgentConversation } from "@/hooks/useAgentConversation";
-import { useAgentPageReference } from "@/hooks/useAgentPageReference";
 import { AgentPaneProvider } from "@/hooks/useAgentPane";
-import { useAgentStatus } from "@/hooks/useAgentStatus";
 import { ThemeProvider, useTheme } from "@/hooks/useTheme";
 import { UserPreferencesProvider } from "@/hooks/useUserPreferences";
 import { saveAgentPane } from "@/test-utils/agentFixtures";
+import { AgentPaneProviders, PaneWithStatus } from "@/test-utils/agentPane";
 import { mockAppWidth, mockElementWidth } from "@/test-utils/layout";
-import type { TargetInstance } from "@/types";
 import { readUserPreferences } from "@/utils/userPreferences";
 import MainLayout from "./MainLayout";
 
@@ -46,17 +41,7 @@ import { agentApi, versionApi } from "../../services/api";
 
 const mockedVersionApi = versionApi as jest.Mocked<typeof versionApi>;
 
-const renderWithProvider = (ui: React.ReactElement) => {
-  return render(
-    <UserPreferencesProvider accountKey="local">
-      <AgentPaneProvider>
-        <FluentProvider theme={webLightTheme}>
-          <MemoryRouter>{ui}</MemoryRouter>
-        </FluentProvider>
-      </AgentPaneProvider>
-    </UserPreferencesProvider>,
-  );
-};
+const renderWithProvider = (ui: React.ReactElement) => render(<MemoryRouter>{ui}</MemoryRouter>, { wrapper: AgentPaneProviders });
 
 const defaultMatchMedia = jest.mocked(window.matchMedia).getMockImplementation();
 
@@ -358,21 +343,9 @@ describe("MainLayout", () => {
   });
 
   describe("Agent pane", () => {
-    const NO_TARGETS: TargetInstance[] = [];
+    const NO_REGISTRY = { targets: [], loading: false, error: null, refresh: jest.fn() };
 
-    /** The pane with its state read as App reads it. */
-    function AgentPaneFromHooks() {
-      const agent = useAgentStatus(NO_TARGETS);
-      const conversation = useAgentConversation("alice");
-      const page = useAgentPageReference("/", "home");
-      return (
-        <AgentPane targets={NO_TARGETS} targetsLoading={false} targetsError={null}
-          onRetryTargets={jest.fn()} onOpenTargetSetup={jest.fn()}
-          agent={agent} conversation={conversation} page={page} operator="alice" />
-      );
-    }
-
-    const renderLayout = (agentPane: React.ReactNode = <AgentPaneFromHooks />) => renderWithProvider(
+    const renderLayout = (agentPane: React.ReactNode = <PaneWithStatus registry={NO_REGISTRY} />) => renderWithProvider(
       <MainLayout {...defaultProps} onStartTour={jest.fn()} agentPane={agentPane}>
         <div>Page</div>
       </MainLayout>
@@ -485,7 +458,7 @@ describe("MainLayout", () => {
       await waitFor(() => expect(readUserPreferences("local").agentPane?.width).toBe(406));
     });
 
-    it("should close the docked pane in this tab only when the app narrows, and bring it back when it widens", async () => {
+    it("should close the docked pane in this tab only when the app narrows, bring it back when it widens, and overlay it with one press of Agent once narrowed again", async () => {
       const user = userEvent.setup();
       const setAppWidth = mockAppWidth(1280);
       renderLayout();
@@ -504,19 +477,12 @@ describe("MainLayout", () => {
       setAppWidth(1280);
 
       expect(await screen.findByRole("complementary", { name: "Agent conversation" })).toBeInTheDocument();
-    });
 
-    it("should open the overlay with one press of Agent after narrowing closed the pane", async () => {
-      const user = userEvent.setup();
-      const setAppWidth = mockAppWidth(1280);
-      renderLayout();
-      await user.click(screen.getByRole("button", { name: "Agent" }));
       setAppWidth(750);
       await waitFor(() => {
         expect(screen.queryByRole("complementary", { name: "Agent conversation" })).not.toBeInTheDocument();
       });
-
-      await user.click(screen.getByRole("button", { name: "Agent" }));
+      await user.click(agentButton);
 
       expect(await screen.findByRole("dialog", { name: "Agent conversation" })).toBeInTheDocument();
     });

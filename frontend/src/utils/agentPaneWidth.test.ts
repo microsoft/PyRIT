@@ -8,6 +8,6 @@ describe('agentPaneWidthBounds', () => {
     ['let an overlay span a narrow workspace', 296, true, { min: 296, max: 296 }],
     ['allow 300 to 600px before the workspace is measured', Number.POSITIVE_INFINITY, false, { min: 300, max: 600 }],
   ])('should %s', (_description: string, availableWidth: number, overlay: boolean, expected: { min: number; max: number }) => {
-    expect(agentPaneWidthBounds({ availableWidth, overlay })).toEqual(expected)
+    expect(agentPaneWidthBounds(availableWidth, overlay)).toEqual(expected)
   })
 })

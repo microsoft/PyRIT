@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 
 import {
   Button, MessageBar, MessageBarActions, MessageBarBody, MessageBarTitle, mergeClasses, Text, ToggleButton, Tooltip,
@@ -12,6 +13,7 @@ import type { AgentPageReferenceRead } from '@/hooks/useAgentPageReference'
 import { useAgentPane } from '@/hooks/useAgentPane'
 import type { AgentStatusRead } from '@/hooks/useAgentStatus'
 import { useFollowLatest } from '@/hooks/useFollowLatest'
+import type { useTargetRegistry } from '@/hooks/useTargetRegistry'
 import type { AgentLookup, ExcludedAgentTarget, TargetInstance } from '@/types'
 import { resolveTargetReference, targetReference } from '@/utils/targetIdentity'
 
@@ -19,16 +21,13 @@ import AgentComposer from './AgentComposer'
 import AgentConversation from './AgentConversation'
 import AgentConversationList from './AgentConversationList'
 import { useAgentPaneStyles } from './AgentPane.styles'
-import { AGENT_MESSAGE_BOX_ID } from './agentPaneIds'
+import { focusAgentMessageBox } from './agentPaneIds'
 import { fluentRef } from '@/utils/fluentRef'
 
 const NO_LOOKUPS: readonly AgentLookup[] = []
 
 interface AgentPaneProps {
-  readonly targets: TargetInstance[]
-  readonly targetsLoading: boolean
-  readonly targetsError: string | null
-  readonly onRetryTargets: () => void
+  readonly registry: Pick<ReturnType<typeof useTargetRegistry>, 'targets' | 'loading' | 'error' | 'refresh'>
   readonly onOpenTargetSetup: () => void
   /** The agent status, read outside the pane so it survives the pane collapsing or switching to an overlay. */
   readonly agent: AgentStatusRead
@@ -41,32 +40,21 @@ interface AgentPaneProps {
 }
 
 /** The Agent pane's contents: its header, then the conversation and message box, or History in their place. */
-export default function AgentPane({
-  targets, targetsLoading, targetsError, onRetryTargets, onOpenTargetSetup, agent, conversation, page, operator,
-}: AgentPaneProps) {
+export default function AgentPane({ registry, onOpenTargetSetup, agent, conversation, page, operator }: AgentPaneProps) {
   const styles = useAgentPaneStyles()
-  const { setOpen, target, setTarget, draft, setDraft } = useAgentPane()
+  const { targets, loading: targetsLoading, error: targetsError } = registry
+  const { setOpen, target, setPreferences, draft, setDraft } = useAgentPane()
   const { status } = agent
   const [showHistory, setShowHistory] = useState(false)
   const [operatorFilter, setOperatorFilter] = useState<string[] | null>(null)
   const historyOperators = useMemo(() => operatorFilter ?? (operator ? [operator] : []), [operatorFilter, operator])
   const historyButtonRef = useRef<HTMLButtonElement>(null)
-  // The chosen entry closes with History, so focus moves once the conversation shows.
-  const focusAfterHistory = useRef<'messageBox' | 'history' | null>(null)
   const responding = conversation.starting || conversation.activeTurn !== null
   const activeLookups = conversation.activeTurn?.lookups ?? NO_LOOKUPS
   const follow = useFollowLatest<HTMLDivElement>({
     // History replaces the conversation, which returns showing its newest content.
     content: `${showHistory}:${conversation.messages.length}:${activeLookups.length}:${responding}:${conversation.interrupted}`,
   })
-
-  useEffect(() => {
-    if (showHistory || focusAfterHistory.current === null) return
-    const next = focusAfterHistory.current === 'messageBox'
-      ? document.getElementById(AGENT_MESSAGE_BOX_ID) : historyButtonRef.current
-    focusAfterHistory.current = null
-    next?.focus()
-  }, [showHistory])
 
   const eligibleNames = new Set(status?.eligible_target_names)
   const excludedReasons = new Map(status?.excluded_targets.map(
@@ -113,16 +101,17 @@ export default function AgentPane({
 
   const openConversation = (conversationId: string): void => {
     if (conversationId !== conversation.conversationId) conversation.open(conversationId)
-    focusAfterHistory.current = 'history'
-    setShowHistory(false)
+    // The chosen entry closes with History, so focus moves once the conversation shows.
+    flushSync(() => { setShowHistory(false) })
+    historyButtonRef.current?.focus()
   }
 
   const startNewConversation = (): void => {
     conversation.startNew()
     // From the header with History closed, focus stays on the button.
     if (!showHistory) return
-    focusAfterHistory.current = 'messageBox'
-    setShowHistory(false)
+    flushSync(() => { setShowHistory(false) })
+    focusAgentMessageBox()
   }
 
   return (
@@ -133,10 +122,10 @@ export default function AgentPane({
         <div className={styles.chip}>
           <ChatTargetPicker target={chosenTarget} targets={pickerTargets} loading={pickerLoading} error={pickerError}
             disabled={responding} label="Agent target" help={HELP_DEFINITIONS.agentTarget}
-            emptyLabel={nothingRegistered ? 'No targets registered' : 'No agent targets'} labelHidden
-            tourAnchor={null} showRegistryName
+            emptyLabel={nothingRegistered ? 'No targets registered' : 'No agent targets'} compact
+            tourAnchor={null}
             disabledReason={(item: TargetInstance) => excludedReasons.get(item.target_registry_name)}
-            onSelect={(next: TargetInstance | null) => { setTarget(next ? targetReference(next) : null) }} />
+            onSelect={(next: TargetInstance | null) => { setPreferences({ target: next ? targetReference(next) : null }) }} />
         </div>
         <Tooltip content="New conversation" relationship="label">
           <Button
@@ -189,7 +178,7 @@ export default function AgentPane({
           {(targetsError || noAgentTargets) && (
             <div className={styles.targetBlock}>
               {targetsError ? (
-                <Button className={styles.targetAction} onClick={onRetryTargets}>Retry targets</Button>
+                <Button className={styles.targetAction} onClick={registry.refresh}>Retry targets</Button>
               ) : (
                 <>
                   {excludedCount > 0 && (

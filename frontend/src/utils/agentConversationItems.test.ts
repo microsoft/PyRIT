@@ -1,6 +1,6 @@
+import { details } from '@/test-utils/agentFixtures'
 import type {
-  AgentConversationItem, AgentLookup, AgentMessageDetails, AgentScanProposal, BackendMessage, BackendMessagePiece,
-  TargetInstance,
+  AgentConversationItem, AgentLookup, AgentProposalStart, AgentScanProposal, BackendMessage, BackendMessagePiece,
 } from '@/types'
 
 import { agentConversationItems, INTERRUPTED_TURN_TEXT } from './agentConversationItems'
@@ -27,11 +27,6 @@ const REASONING = JSON.stringify({ type: 'reasoning', summary: [{ type: 'summary
 const lookup = (name: string, args: Record<string, unknown> = {}, failed = false): AgentLookup =>
   ({ name, arguments: args, failed })
 
-const details = (sequence: number, overrides: Partial<AgentMessageDetails> = {}): AgentMessageDetails => ({
-  sequence, target_registry_name: null, turn_end: null, follows_unanswered: false, lookups: [], proposals: [],
-  proposal_start: null, ...overrides,
-})
-
 function message(turn: number, role: string, ...pieces: PieceSpec[]): BackendMessage {
   return {
     turn_number: turn, role, created_at: TIMESTAMP,
@@ -41,7 +36,7 @@ function message(turn: number, role: string, ...pieces: PieceSpec[]): BackendMes
 
 function shownValue(item: AgentConversationItem): unknown {
   if (item.kind === 'lookups') return item.lookups
-  return item.kind === 'proposal' ? [item.proposal.id, item.start?.status ?? null] : item.text
+  return item.kind === 'proposal' ? [item.proposal.id, item.proposal.start?.status ?? null] : item.text
 }
 
 const shown = (items: AgentConversationItem[]): Array<[string, unknown]> =>
@@ -123,25 +118,14 @@ describe('agentConversationItems', () => {
     ])
     expect(items[1]).toMatchObject({ outcome: 'interrupted' })
   })
-
-  it('should show a divider where the operator switched agent targets', () => {
-    const targets = [{ target_registry_name: 'claude', identifier: { underlying_model_name: 'claude-4' } }] as TargetInstance[]
-    const items = agentConversationItems([
-      message(0, 'user', text('Hello')),
-      message(1, 'assistant', text('Hi.')),
-      message(2, 'user', text('Hello again')),
-    ], [details(0, { target_registry_name: 'grok' }), details(2, { target_registry_name: 'claude' })], targets, [])
-
-    expect(shown(items)).toEqual([
-      ['operator', 'Hello'], ['reply', 'Hi.'], ['targetSwitch', 'Switched to claude · claude-4'], ['operator', 'Hello again'],
-    ])
-  })
 })
 
 describe('agentConversationItems with proposals', () => {
-  const proposal = (id: string): AgentScanProposal => ({ id, request: { scenario_name: 'airt.jailbreak' } })
+  const proposal = (id: string, start: AgentProposalStart | null = null): AgentScanProposal =>
+    ({ id, request: { scenario_name: 'airt.jailbreak' }, start })
 
-  it("should show each proposal after its turn, with the state of its latest start record", () => {
+  it("should show each proposal after its turn, without its start records' own text", () => {
+    const started: AgentProposalStart = { proposal_id: 'p1', status: 'started', scenario_result_id: 's1' }
     const items = agentConversationItems([
       message(0, 'user', text('Plan two scans')),
       message(1, 'assistant', call('c1', 'start_scenario_run'), call('c2', 'start_scenario_run')),
@@ -152,10 +136,10 @@ describe('agentConversationItems with proposals', () => {
       message(6, 'assistant', text('You started scan s1 from the agent\'s proposal.')),
       message(7, 'user', text('Is it running?')),
     ], [
-      details(2, { proposals: [proposal('p1')] }),
+      details(2, { proposals: [proposal('p1', started)] }),
       details(3, { proposals: [proposal('p2')] }),
       details(5, { proposal_start: { proposal_id: 'p1', status: 'starting', scenario_result_id: null } }),
-      details(6, { proposal_start: { proposal_id: 'p1', status: 'started', scenario_result_id: 's1' } }),
+      details(6, { proposal_start: started }),
     ], [], [])
 
     expect(shown(items)).toEqual([

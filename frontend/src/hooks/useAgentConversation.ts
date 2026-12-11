@@ -12,6 +12,7 @@ import type {
   AgentTurnRequest,
   AgentTurnStarted,
   BackendMessage,
+  StartAgentProposal,
 } from '@/types'
 import { mergeBackendMessages } from '@/utils/messageMapper'
 
@@ -32,9 +33,7 @@ export interface AgentConversationRead {
   readonly conversationId: string | null
   /** Null until the first read of a new conversation returns. */
   readonly conversation: AgentConversationSummary | null
-  /** The saved messages, oldest first. */
   readonly messages: BackendMessage[]
-  /** The backend's details of the saved messages, by sequence. */
   readonly messageDetails: AgentMessageDetails[]
   readonly activeTurn: ActiveAgentTurn | null
   readonly interrupted: boolean
@@ -48,11 +47,9 @@ export interface AgentConversationRead {
   /** Starts a turn, sharing the page reference when one is given; resolves whether the backend accepted it. */
   readonly send: (text: string, targetRegistryName: string, pageReference?: AgentPageReference | null) => Promise<boolean>
   readonly stop: () => Promise<void>
-  /** Starts a scan the agent proposed, as the caller; resolves to why it failed, or null once it started. */
-  readonly startProposal: (proposalId: string) => Promise<AgentProposalStartFailure | null>
+  readonly startProposal: StartAgentProposal
   /** Shows a saved conversation, reading it until any running turn ends. */
   readonly open: (conversationId: string) => void
-  /** Leaves the open conversation, so the next Send starts a new one. */
   readonly startNew: () => void
 }
 
@@ -95,7 +92,7 @@ function waitAsync(milliseconds: number, signal: AbortSignal): Promise<void> {
  * reads, Send, or Stop return later. After a refresh, the saved one is read the same way.
  */
 export function useAgentConversation(operator: string | null): AgentConversationRead {
-  const { conversationId: savedConversationId, setConversationId: saveConversationId } = useAgentPane()
+  const { conversationId: savedConversationId, setPreferences } = useAgentPane()
   // Kept from the first render, so another tab opening a conversation doesn't switch this one's.
   const [restoredId] = useState(savedConversationId)
   const [view, setView] = useState<AgentConversationView>(
@@ -120,8 +117,8 @@ export function useAgentConversation(operator: string | null): AgentConversation
     setStarting(false)
     setReadError(null)
     setActionError(null)
-    saveConversationId(next.conversationId)
-  }, [saveConversationId])
+    setPreferences({ conversationId: next.conversationId })
+  }, [setPreferences])
 
   const readUntilEndAsync = useCallback(async (
     conversationId: string, known: BackendMessage[], knownDetails: AgentMessageDetails[], signal: AbortSignal,
@@ -224,7 +221,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
     // The turn runs on in the conversation the operator left, and shows when they open it again.
     if (visit.current !== sentDuring) return true
     setActionError(null)
-    if (started.conversation_id !== view.conversationId) saveConversationId(started.conversation_id)
+    if (started.conversation_id !== view.conversationId) setPreferences({ conversationId: started.conversation_id })
     setView((current: AgentConversationView) => ({
       ...current,
       conversationId: started.conversation_id,
@@ -233,7 +230,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
     }))
     startReading(started.conversation_id, view.messages, view.messageDetails)
     return true
-  }, [operator, saveConversationId, startReading, view.conversationId, view.messages, view.messageDetails])
+  }, [operator, setPreferences, startReading, view.conversationId, view.messages, view.messageDetails])
 
   const stop = useCallback(async (): Promise<void> => {
     if (view.conversationId === null || view.activeTurn === null) return

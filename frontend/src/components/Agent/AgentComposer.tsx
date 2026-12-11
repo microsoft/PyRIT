@@ -15,7 +15,7 @@ import { useAgentComposerStyles } from './AgentComposer.styles'
 import { AGENT_MESSAGE_BOX_ID } from './agentPaneIds'
 import { pageReferenceNavigationItem } from './pageReference'
 
-type RecordKind = 'attack' | 'scan'
+type RecordKind = Exclude<AgentPageReference['kind'], 'page'>
 
 const RESPONDING_HINT = 'Stop ends only this reply.'
 const SHARED_HINT = 'Shared with the agent in your next message'
@@ -24,7 +24,6 @@ const RECORD_KIND_LABELS: Readonly<Record<RecordKind, string>> = { attack: 'Atta
 
 interface PageReferenceChipProps {
   readonly reference: AgentPageReference
-  /** Whether the next message shares the reference; when it doesn't, the chip offers to share the page again. */
   readonly shared: boolean
   readonly onSharedChange: (shared: boolean) => void
 }
@@ -113,7 +112,6 @@ interface AgentComposerProps {
   /** While the agent replies, Stop replaces Send. */
   readonly responding?: boolean
   readonly onStop?: (() => void) | undefined
-  /** The page reference shown above the message box, when the page has one. */
   readonly page?: AgentPageReferenceRead
 }
 

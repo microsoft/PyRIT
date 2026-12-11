@@ -3,7 +3,7 @@ import { useId, useState, type ReactNode } from 'react'
 import { Button, Text } from '@fluentui/react-components'
 import { Link } from 'react-router'
 
-import type { AgentProposalStart, AgentProposalStartFailure, AgentScanProposal } from '@/types'
+import type { AgentProposalStartFailure, AgentScanProposal, StartAgentProposal } from '@/types'
 import { describeScanRequest } from '@/utils/agentScanProposal'
 import { scenarioRunRoutePath } from '@/utils/routeParams'
 
@@ -13,24 +13,22 @@ const SCAN_HISTORY_PATH = '/scanner/history'
 
 interface ScanProposalCardProps {
   readonly proposal: AgentScanProposal
-  /** The proposal's latest start record, or null before any Start. */
-  readonly start: AgentProposalStart | null
-  /**
-   * Starts the proposal, resolving to why the start failed or null; left out for a reader who can't start it,
-   * who sees only the proposal's scenario.
-   */
-  readonly onStart?: ((proposalId: string) => Promise<AgentProposalStartFailure | null>) | undefined
+  /** Left out for a reader who can't start the proposal. */
+  readonly onStart?: StartAgentProposal | undefined
   /** Start waits while a reply runs. */
   readonly disabled: boolean
 }
 
-/** A scan the agent proposed: what it runs, and Start, or how its start went. */
-export default function ScanProposalCard({ proposal, start, onStart, disabled }: ScanProposalCardProps) {
+/** A scan the agent proposed: what it runs, Start, and how its start went, as the backend reads it. */
+export default function ScanProposalCard({ proposal, onStart, disabled }: ScanProposalCardProps) {
   const styles = useScanProposalCardStyles()
   const titleId = useId()
   const [starting, setStarting] = useState(false)
   const [failure, setFailure] = useState<AgentProposalStartFailure | null>(null)
-  const rows = onStart ? describeScanRequest(proposal.request) : describeScanRequest(proposal.request).slice(0, 1)
+  const { start } = proposal
+  const startedScan = start?.status === 'started' ? start.scenario_result_id : null
+  // A start left unfinished may have started a scan, so Start isn't offered again.
+  const canStart = onStart !== undefined && startedScan === null && start?.status !== 'starting' && !failure?.final
 
   const startScan = async (): Promise<void> => {
     if (!onStart) return
@@ -43,35 +41,50 @@ export default function ScanProposalCard({ proposal, start, onStart, disabled }:
     setFailure(result)
   }
 
-  let state: ReactNode
-  if (start?.status === 'started' && start.scenario_result_id !== null) {
-    state = <>Started · <Link to={scenarioRunRoutePath(start.scenario_result_id)}>View scan</Link></>
-  } else if (start?.status === 'starting' || failure?.final) {
-    state = <>The scan may have started, but its ID wasn't recorded. Check <Link to={SCAN_HISTORY_PATH}>Scan history</Link>.</>
+  // One line says how the start went; a failed Start's own detail gives the cause, so it replaces the saved state.
+  let state: ReactNode = null
+  if (startedScan !== null) {
+    state = (
+      <Text size={200} className={styles.started}>
+        Started · <Link to={scenarioRunRoutePath(startedScan)}>View scan</Link>
+      </Text>
+    )
+  } else if (failure !== null) {
+    state = <Text as="p" size={200} role="alert" className={styles.error}>{failure.detail}</Text>
+  } else if (start?.status === 'starting') {
+    state = (
+      <Text size={200} className={styles.started}>
+        The scan may have started, but its ID wasn't recorded. Check <Link to={SCAN_HISTORY_PATH}>Scan history</Link>.
+      </Text>
+    )
+  } else if (start?.status === 'refused' && !starting) {
+    state = (
+      <Text as="p" size={200} className={styles.error}>
+        {start.detail ? `The scan was refused: ${start.detail}` : 'The scan was refused.'}
+      </Text>
+    )
   } else if (!onStart) {
-    state = 'Not started'
+    state = <Text size={200} className={styles.started}>Not started</Text>
   }
 
   return (
     <section className={styles.card} aria-labelledby={titleId}>
       <h3 id={titleId} className={styles.title}>Proposed scan</h3>
       <dl className={styles.details}>
-        {rows.map(([label, value]: readonly [string, string]) => (
+        {describeScanRequest(proposal.request).map(([label, value]: readonly [string, string]) => (
           <div key={label} className={styles.row}>
             <dt className={styles.label}>{label}</dt>
             <dd className={styles.value}>{value}</dd>
           </div>
         ))}
       </dl>
-      {state !== undefined ? <Text size={200} className={styles.started}>{state}</Text> : (
+      {canStart && (
         <Button appearance="primary" size="small" className={styles.start} disabled={disabled || starting}
           onClick={() => { void startScan() }}>
           {starting ? 'Starting…' : 'Start'}
         </Button>
       )}
-      {failure !== null && start?.status !== 'started' && (
-        <Text as="p" size={200} role="alert" className={styles.error}>{failure.detail}</Text>
-      )}
+      {state}
     </section>
   )
 }

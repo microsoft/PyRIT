@@ -54,13 +54,10 @@ describe('PaneResizeHandle', () => {
   it('should describe the width and how to change it', () => {
     render(<Harness />)
 
-    expect(handle()).toHaveAttribute('aria-orientation', 'vertical')
-    expect(handle()).toHaveAttribute('aria-controls', 'agent-pane')
-    expect(handle()).toHaveAttribute('aria-valuemin', '300')
-    expect(handle()).toHaveAttribute('aria-valuemax', '600')
-    expect(handle()).toHaveAttribute('aria-valuenow', '390')
-    expect(handle()).toHaveAttribute('aria-valuetext', '390 pixels')
-    expect(handle()).toHaveAttribute('tabindex', '0')
+    for (const [name, value] of Object.entries({
+      'aria-orientation': 'vertical', 'aria-controls': 'agent-pane', 'aria-valuemin': '300', 'aria-valuemax': '600',
+      'aria-valuenow': '390', 'aria-valuetext': '390 pixels', tabindex: '0',
+    })) expect(handle()).toHaveAttribute(name, value)
     expect(handle()).toHaveAccessibleDescription(HINT)
   })
 

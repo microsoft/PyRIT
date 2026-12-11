@@ -19,7 +19,6 @@ export const useAgentConversationStyles = makeStyles({
     gap: tokens.spacingVerticalM,
     padding: `${tokens.spacingVerticalM} ${tokens.spacingHorizontalM}`,
   },
-  // Floats over the conversation's bottom edge, just above the message box.
   jump: {
     position: 'absolute',
     bottom: tokens.spacingVerticalS,
@@ -42,7 +41,6 @@ export const useAgentConversationStyles = makeStyles({
   reply: {
     overflowWrap: 'anywhere',
   },
-  // A turn that ended without a reply: stopped, failed, or interrupted.
   turnEnd: {
     margin: 0,
     color: tokens.colorNeutralForeground3,
@@ -51,13 +49,11 @@ export const useAgentConversationStyles = makeStyles({
   turnEndFailed: {
     color: tokens.colorPaletteRedForeground1,
   },
-  // What the operator can ask, before the conversation's first message.
   empty: {
     margin: 'auto 0',
     textAlign: 'center',
     color: tokens.colorNeutralForeground3,
   },
-  // Where the operator switched agent targets.
   targetSwitch: {
     flexGrow: 0,
     fontSize: tokens.fontSizeBase200,

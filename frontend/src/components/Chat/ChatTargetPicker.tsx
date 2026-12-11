@@ -24,18 +24,16 @@ interface ChatTargetPickerProps {
   help?: string
   /** Shown when there are no targets to choose. */
   emptyLabel?: string
-  /** Keeps the label for screen readers only, where a chip has little room. */
-  labelHidden?: boolean
+  /** For a chip with little room: a screen-reader-only label, and the chosen target's registry name. */
+  compact?: boolean
   /** The guided tour's anchor; null for pickers the tour doesn't point at. */
   tourAnchor?: string | null
-  /** Shows the chosen target's registry name, for lists where every choice shares a type. */
-  showRegistryName?: boolean
 }
 
 export default function ChatTargetPicker({
   target, targets, loading, error, disabled, onSelect, disabledReason,
   label = 'Objective target', help = HELP_DEFINITIONS.objectiveTarget, emptyLabel = 'No targets registered',
-  labelHidden = false, tourAnchor = 'chat-prerequisite', showRegistryName = false,
+  compact = false, tourAnchor = 'chat-prerequisite',
 }: ChatTargetPickerProps) {
   const styles = useChatTargetPickerStyles()
   const selectId = useId()
@@ -67,11 +65,11 @@ export default function ChatTargetPicker({
   )
 
   return (
-    <span className={mergeClasses(styles.root, labelHidden && styles.labelHidden)} data-tour={tourAnchor ?? undefined}>
-      <ContextualHelpLabel term={label} labelProps={{ size: 'small', htmlFor: selectId }} termHidden={labelHidden}>
+    <span className={mergeClasses(styles.root, compact && styles.compact)} data-tour={tourAnchor ?? undefined}>
+      <ContextualHelpLabel term={label} labelProps={{ size: 'small', htmlFor: selectId }} termHidden={compact}>
         {help}
       </ContextualHelpLabel>
-      <TargetBadge target={target} picker={picker} emptyLabel={placeholder} showRegistryName={showRegistryName} />
+      <TargetBadge target={target} picker={picker} emptyLabel={placeholder} showRegistryName={compact} />
     </span>
   )
 }

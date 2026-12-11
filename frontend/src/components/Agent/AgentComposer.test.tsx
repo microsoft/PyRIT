@@ -1,12 +1,8 @@
-import type { ReactNode } from 'react'
-
-import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import { AgentPaneProvider } from '@/hooks/useAgentPane'
-import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { attacksApi, scenariosApi } from '@/services/api'
+import { AgentPaneProviders as wrapper } from '@/test-utils/agentPane'
 import { deferred } from '@/test-utils/deferred'
 import type { AgentPageReference, AttackMetadata, ScenarioRunSummary } from '@/types'
 
@@ -23,16 +19,6 @@ const ATTACK: AgentPageReference = { kind: 'attack', id: '0b6a1f9e-2c3d-4e5f-8a9
 const OTHER_ATTACK: AgentPageReference = { kind: 'attack', id: '1c7b2a0f-3d4e-4f60-9bac-1d2e3f4a5b6c' }
 const SCAN: AgentPageReference = { kind: 'scan', id: '2d8c3b1a-4e5f-4a71-8cbd-2e3f4a5b6c7d' }
 const SHARED_HINT = 'Shared with the agent in your next message'
-
-function wrapper({ children }: { children: ReactNode }) {
-  return (
-    <UserPreferencesProvider accountKey="local">
-      <AgentPaneProvider>
-        <FluentProvider theme={webLightTheme}>{children}</FluentProvider>
-      </AgentPaneProvider>
-    </UserPreferencesProvider>
-  )
-}
 
 function attack(objective: string): AttackMetadata {
   return { objective } as AttackMetadata

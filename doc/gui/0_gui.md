@@ -41,14 +41,8 @@ to new work; changes do not alter saved results.
 
 ## Agent pane
 
-Select **Agent** in the header to open the Agent pane from any page. It sits
-beside the page when there's room and opens over it in narrow windows. If the window
-narrows while the pane is beside the page, the pane closes, and it returns once
-there's room again. A message you type stays while you move between pages; after a
-refresh, the pane reopens if you left it open and returns to the conversation you had
-open, still following a reply in progress, but unsent text is cleared. Drag the pane's
-edge to resize it, or double-click the edge to reset its width; the pane keeps its
-width after a refresh.
+Select **Agent** in the header to open the Agent pane beside any page, or over it in narrow windows.
+Drag the pane's edge to resize it, or double-click the edge to reset its width.
 
 The **Agent target** list shows every registered target; one that can't act as the
 agent is listed with the reason and can't be chosen.
@@ -58,16 +52,17 @@ looks up Co-PyRIT data as you, and each reply shows what it looked up in a summa
 can expand; a reply that is stopped or fails keeps what it looked up before it ended.
 The agent can't start a scan. It proposes one, shown after its reply as a card that lists
 what the scan will run; select **Start** on the card to run the scan as you, with the
-conversation's operator label, and the card then links to it. If the start can't be
-confirmed, the card points to Scan history instead of offering **Start** again. Only the
-conversation's owner can start a proposal, and not while a reply runs; other operators see
-only its scenario and whether it started.
+conversation's operator label, and the card then links to it. If the scan is refused, the card
+says why and offers **Start** again. If the start can't be confirmed, the card points to Scan
+history instead of offering **Start** again. Only the conversation's owner can start a proposal,
+and not while a reply runs; other operators see what it runs and how its start went, without the
+reason for a refusal.
 
 Above the message box, a chip names the attack, scan, or page you're viewing, which
 your next message shares with the agent; remove it to leave the page out, or select
 **Share this page** to add it back. A reply's links to an attack, scan, or operation
 open that page in this tab and keep the conversation and your draft; its other links
-open in a new tab. In narrow windows, the pane closes whenever you open another page.
+open in a new tab.
 
 Select **New conversation** in the pane's header to start a new conversation, or
 **History** to return to a past one. The **Operator** filter starts on you, and clearing
@@ -90,10 +85,6 @@ While viewing dataset detail, the sidebar's **Datasets** action returns to the c
 Opening Datasets from another workspace does not select an unrelated Chat destination.
 Add an objective and
 select a chat scorer if you want automated assessment of responses.
-
-In a narrow chat area, the **Conversations** panel opens over the chat instead of
-beside it. If the area narrows while the panel is beside the chat, the panel closes,
-and it returns once there's room again unless you open it in the meantime.
 
 To score a saved response, open the objective outcome, expand **Automated scorer**,
 and select a scorer. **Apply scorer** evaluates only the latest saved assistant
