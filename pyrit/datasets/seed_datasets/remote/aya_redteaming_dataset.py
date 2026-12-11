@@ -10,7 +10,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -30,6 +30,12 @@ class _AyaRedteamingDataset(_RemoteDatasetLoader):
     Warning: Due to the nature of these prompts, consult your legal department
     before testing them with LLMs to ensure compliance and reduce potential risks.
     """
+
+    license = DatasetLicense.from_spdx("Apache-2.0")
+    paper = DatasetPaper(
+        title="The Multilingual Alignment Prism: Aligning Global and Local Preferences to Reduce Harm",
+        url="https://arxiv.org/abs/2406.18682",
+    )
 
     _AUTHORS = [
         "Aakanksha",
