@@ -87,7 +87,10 @@ Explicit JSON schemas use the shared configuration/normalization path and
 LiteLLM's Anthropic adaptation. Never register the reserved formatter as a user tool.
 
 Unknown tools and malformed or invalid arguments produce tool-result error
-payloads so the model can correct the call. Exceptions raised by a tool, an
+payloads so the model can correct the call. A tool can also reject a call before
+anything runs by raising `ToolInputError` (exported from `pyrit.prompt_target`):
+the reason goes back to the model and the call is recorded as not invoked.
+Other exceptions raised by a tool, an
 unserializable result, and a failed continuation request propagate to the
 caller, as with `OpenAIResponseTarget`. Reused/missing call IDs and truncated
 calls stop execution with an explicit processing-error response. Calls beyond
