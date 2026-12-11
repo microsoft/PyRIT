@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.datasets.seed_datasets.local import _LocalDatasetLoader
 from pyrit.datasets.seed_datasets.remote import (
     _HarmBenchDataset,
@@ -27,7 +27,6 @@ from pyrit.datasets.seed_datasets.remote import (
     _VLSUMultimodalDataset,
 )
 from pyrit.datasets.seed_datasets.seed_dataset_provider import DatasetDeclarationError
-from pyrit.datasets.seed_datasets.seed_metadata import SeedDatasetDescriptor
 from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset
 
 
