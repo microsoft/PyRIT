@@ -1519,12 +1519,12 @@ async def test_file_evaluation_uses_explicit_metrics_type_for_dataset_and_cache_
     await asyncio.to_thread(
         (tmp_path / "labels.csv").write_text,
         "# dataset_version=1.0, harm_definition=violence.yaml, harm_definition_version=1.0\n"
-        "assistant_response,harm_category,human_score\nblue,violence,1\nred,violence,0\n",
+        "assistant_response,harm_category,human_score\nblue,VIOLENT_CONTENT,1\nred,VIOLENT_CONTENT,0\n",
         encoding="utf-8",
     )
     evaluator = ScorerEvaluator.from_scorer(SubStringScorer(substring="blue"), metrics_type=MetricsType.HARM)
     files = ScorerEvalDatasetFiles(
-        human_labeled_datasets_files=["labels.csv"], result_file="metrics.jsonl", harm_category="violence"
+        human_labeled_datasets_files=["labels.csv"], result_file="metrics.jsonl", harm_category="VIOLENT_CONTENT"
     )
     with patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path):
         metrics = await evaluator.run_evaluation_async(dataset_files=files, num_scorer_trials=1)
