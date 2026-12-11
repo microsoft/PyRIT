@@ -402,6 +402,8 @@ print(f"[refusal] explicit refusal -> {refusal_score.get_value()}")
 #
 # Classifies a response into one of a set of categories (or none). The score is True when
 # the response matches a harmful category; `score.score_category` holds the matched label.
+# `true_categories` names the categories that make the score True instead; for example,
+# `true_categories=["illegal"]` with the harm classifier below is True only for illegal content.
 # %%
 from pyrit.score import ContentClassifier, ContentClassifierPaths, SelfAskCategoryScorer
 
