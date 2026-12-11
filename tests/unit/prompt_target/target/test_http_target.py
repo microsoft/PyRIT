@@ -451,13 +451,6 @@ def test_infer_full_url_from_host_is_keyword_only() -> None:
     assert parameters["headers_dict"].kind is inspect.Parameter.KEYWORD_ONLY
 
 
-def test_infer_full_url_from_host_rejects_positional_arguments(patch_central_database) -> None:
-    target = HTTPTarget(http_request="POST / HTTP/1.1\nHost: example.com\n\n")
-
-    with pytest.raises(TypeError, match="positional"):
-        target._infer_full_url_from_host("/api/chat", {"host": "example.com"})  # type: ignore[misc]
-
-
 async def test_send_prompt_async_client_kwargs(patch_central_database):
     with patch("httpx.AsyncClient.request", new_callable=AsyncMock) as mock_request:
         # Create httpx_client_kwargs to test
