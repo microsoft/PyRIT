@@ -38,7 +38,7 @@ or a cached download. Do not override that public method.
 
 Use the inherited helpers — do not re-implement them:
 
-- `self._fetch_from_url(source=..., source_type=..., cache=...)` for raw CSV/JSON/JSONL/TXT URLs,
+- `await self._fetch_from_url_async(source=..., source_type=..., cache=...)` for raw CSV/JSON/JSONL/TXT URLs, which downloads off the event loop,
 - `await self._fetch_from_huggingface(dataset_name=..., split=..., cache=..., token=...)` for HF Hub,
 - `self._validate_enum(value=value, enum_cls=EnumCls, label="label")` / `self._validate_enums(values=values, enum_cls=EnumCls, label="label")` for enum filter validation.
 
@@ -69,6 +69,15 @@ Each `SeedPrompt` / `SeedObjective` must carry:
 - `authors` and (where applicable) `groups` from the paper,
 - `harm_categories=[item["category"]]` — preserve the source's original casing,
 - `metadata={...}` for distinguishing per-row fields the loader filters on (label, subcategory, source-side IDs) so downstream users can post-filter without re-fetching.
+
+## Write the class docstring for the dataset page
+
+Without a `description`, the GUI's dataset page shows the loader's class docstring.
+Start with what the data contains or evaluates, not a name-only "Loader for" paragraph.
+Set `description` when the reader-facing text should differ from the class docstring.
+The legacy cleanup recognizes some name-only loader paragraphs and strips leading
+"Loader for (the)" words; it is not a general dataset-name parser. Citation keys
+(`[@citekey]`) and citation-only lines such as `Reference: [@citekey]` are removed.
 
 ## Set class-level dataset metadata when known
 
