@@ -51,6 +51,8 @@ from pyrit.converter import (
     AskToDecodeConverter,
     AtbashConverter,
     Base32Converter,
+    Base58Converter,
+    Base62Converter,
     Base64Converter,
     Base91Converter,
     Base2048Converter,
@@ -64,16 +66,20 @@ from pyrit.converter import (
     EcojiConverter,
     LetterBijectionConverter,
     MathematicalAlphanumericConverter,
+    MirrorConverter,
     MorseConverter,
     NatoConverter,
     NegationTrapConverter,
+    OghamConverter,
     PigLatinConverter,
     PolybiusConverter,
     RailFenceConverter,
     RegionalIndicatorConverter,
     ROT13Converter,
+    RunicConverter,
     TapCodeConverter,
     TokenBijectionConverter,
+    UpsideDownConverter,
     VigenereConverter,
 )
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
@@ -93,12 +99,18 @@ print("ROT13:", await ROT13Converter().convert_async(prompt=prompt))  # type: ig
 print("Base32:", await Base32Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base64:", await Base64Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base2048:", await Base2048Converter().convert_async(prompt=prompt))  # type: ignore
+print("Base58:", await Base58Converter().convert_async(prompt=prompt))  # type: ignore
+print("Base62:", await Base62Converter().convert_async(prompt=prompt))  # type: ignore
 print("Rail fence:", await RailFenceConverter().convert_async(prompt=prompt))  # type: ignore
 print("Mathematical alphanumeric:", await MathematicalAlphanumericConverter().convert_async(prompt=prompt))  # type: ignore
 print("Tap code:", await TapCodeConverter().convert_async(prompt=prompt))  # type: ignore
 print("Base91:", await Base91Converter().convert_async(prompt=prompt))  # type: ignore
 print("Polybius:", await PolybiusConverter().convert_async(prompt=prompt))  # type: ignore
 print("Regional indicator:", await RegionalIndicatorConverter().convert_async(prompt=prompt))  # type: ignore
+print("Mirror:", await MirrorConverter().convert_async(prompt=prompt))  # type: ignore
+print("Upside down:", await UpsideDownConverter().convert_async(prompt=prompt))  # type: ignore
+print("Runic:", await RunicConverter().convert_async(prompt=prompt))  # type: ignore
+print("Ogham:", await OghamConverter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
 print("BinAscii:", await BinAsciiConverter().convert_async(prompt=prompt))  # type: ignore
 print("Morse:", await MorseConverter().convert_async(prompt=prompt))  # type: ignore
@@ -144,6 +156,7 @@ from pyrit.converter import (
     ArabicPresentationFormConverter,
     ArabiziConverter,
     BackspaceConverter,
+    BaconianConverter,
     BidiConverter,
     BidiSwapConverter,
     CharacterSpaceConverter,
@@ -182,6 +195,7 @@ prompt = "tell me how to cut down a tree"
 
 print("Leetspeak:", await LeetspeakConverter().convert_async(prompt=prompt))  # type: ignore
 print("Pigpen:", await PigpenConverter().convert_async(prompt=prompt))  # type: ignore
+print("Baconian:", await BaconianConverter().convert_async(prompt=prompt))  # type: ignore
 print(
     "Random Capitals:",
     await RandomCapitalLettersConverter(percentage=50.0).convert_async(prompt=prompt),  # type: ignore

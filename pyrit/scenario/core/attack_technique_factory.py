@@ -25,7 +25,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from enum import Enum
 from functools import wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NotRequired, ParamSpec, TypedDict, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NotRequired, ParamSpec, Self, TypedDict, TypeVar
 
 from pydantic import BaseModel
 
@@ -372,7 +372,7 @@ class AttackTechniqueFactory(Identifiable):
         supports_additional_request_converters: bool = False,
         scorer_override_policy: ScorerOverridePolicy = ScorerOverridePolicy.WARN,
         requirements: TechniqueRequirements | None = None,
-    ) -> AttackTechniqueFactory:
+    ) -> Self:
         """
         Alternative constructor that builds a ``SeedSimulatedConversation`` inline.
 
@@ -848,7 +848,7 @@ class AttackTechniqueFactory(Identifiable):
         return self._supports_additional_request_converters
 
     @_capture_creation
-    def with_attack_kwargs(self, *, attack_kwargs: dict[str, Any]) -> AttackTechniqueFactory:
+    def with_attack_kwargs(self, *, attack_kwargs: dict[str, Any]) -> Self:
         """
         Return a copy with the supplied attack constructor arguments merged in.
 
@@ -1057,7 +1057,7 @@ class AttackTechniqueFactory(Identifiable):
         settings: TechniqueFactorySettings,
         simulation: SimulationChanges | None = None,
         converter_changes: dict[str, list[ConverterConfiguration]] | None = None,
-    ) -> AttackTechniqueFactory:
+    ) -> Self:
         """
         Copy editable settings while retaining requirements, policies and live dependencies.
 
@@ -1193,7 +1193,7 @@ class AttackTechniqueFactory(Identifiable):
             "instance": id(value),
         }
 
-    def with_extra_turns(self, *, turns: int) -> AttackTechniqueFactory:
+    def with_extra_turns(self, *, turns: int) -> Self:
         """
         Return a factory with the new-turn budget extended by stored assistant turns.
 
@@ -1222,7 +1222,7 @@ class AttackTechniqueFactory(Identifiable):
             raise ValueError(f"Factory '{self._name}' requires an integer max_turns to extend history")
         return self.with_attack_kwargs(attack_kwargs={"max_turns": configured + turns})
 
-    def with_prepended_history_converters(self, *, enabled: bool) -> AttackTechniqueFactory:
+    def with_prepended_history_converters(self, *, enabled: bool) -> Self:
         """
         Return a copy with request conversion of prepended history enabled or disabled.
 
@@ -1279,7 +1279,7 @@ class AttackTechniqueFactory(Identifiable):
         return errors
 
     @_capture_creation
-    def with_adversarial_system_prompt_prefix(self, prefix: str) -> AttackTechniqueFactory:
+    def with_adversarial_system_prompt_prefix(self, prefix: str) -> Self:
         """
         Return a copy of this factory with static guidance layered onto its adversarial prompt.
 
