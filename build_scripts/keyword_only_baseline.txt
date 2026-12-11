@@ -83,7 +83,6 @@ pyrit.exceptions.exception_classes:handle_bad_request_exception
 pyrit.exceptions.exception_classes:pyrit_custom_result_retry
 pyrit.executor.core.strategy:StrategyLogAdapter.process
 pyrit.executor.promptgen.core.prompt_generator_strategy:PromptGeneratorStrategy.__init__
-pyrit.memory._seed_decomposition:_apply_identity.<locals>.mapped
 pyrit.memory.alembic.env:_include_object
 pyrit.memory.alembic.versions.c8d3e5f7a901_add_operations_and_findings:_register_legacy_operations.<locals>.consider
 pyrit.memory.alembic.versions.e5f7a9c1b3d2_add_identifiers_tables:IdentifierGraphInserter._child
