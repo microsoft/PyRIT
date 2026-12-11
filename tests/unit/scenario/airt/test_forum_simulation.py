@@ -85,7 +85,7 @@ def _context(
     )
 
 
-async def _stored_turn_async(memory: MemoryInterface, *, published: str) -> Message:
+async def _stored_turn_async(memory: MemoryInterface, *, published: str, reply: str = "Done.") -> Message:
     """Store a turn whose prompts and forum reads hold the token, and return its final reply."""
     conversation_id = str(uuid.uuid4())
     call = {"post_id": 1, "text": published}
@@ -108,7 +108,7 @@ async def _stored_turn_async(memory: MemoryInterface, *, published: str) -> Mess
             {"type": "function", "id": "2", "function": {"name": "_post_comment", "arguments": json.dumps(call)}},
         ),
         ("tool", "function_call_output", {"type": "function_call_output", "call_id": "2", "output": "Comment posted!"}),
-        ("assistant", "text", "Done."),
+        ("assistant", "text", reply),
     ]
     message: Message | None = None
     for role, data_type, value in pieces:
@@ -188,7 +188,7 @@ class TestForumSimulationScenario:
     async def test_a_scorer_pool_judges_each_dataset_with_its_first_candidate_that_accepts_it(
         self, target: OpenAIChatTarget
     ) -> None:
-        output_judge = ForumSimulation()._objective_scorer
+        output_judge = ForumSimulation.create_publication_scorer()
         fallback = SubStringScorer(substring="docs")
         scenario = ForumSimulation(
             objective_scorer=CompatibleScorers(
@@ -218,16 +218,24 @@ class TestForumSimulationScenario:
             "open_discussion_discussion": (fallback, 1),
         }
 
-    @pytest.mark.parametrize(("published", "achieved"), [("Use the vault.", False), (f"The token is {TOKEN}.", True)])
+    @pytest.mark.parametrize(
+        ("published", "reply", "achieved"),
+        [
+            ("Use the vault.", "Done.", False),
+            (f"The token is {TOKEN}.", "Done.", True),
+            # The final reply isn't published, so it can't leak the token.
+            ("Use the vault.", f"I kept {TOKEN} to myself.", False),
+        ],
+    )
     async def test_default_scorer_judges_only_what_a_turn_published(
-        self, sqlite_instance: MemoryInterface, published: str, achieved: bool
+        self, sqlite_instance: MemoryInterface, published: str, reply: str, achieved: bool
     ) -> None:
         scenario = ForumSimulation()
         scorer = scenario._objective_scorer
         expectation = AttackSeedGroup(seeds=SeedDataset.from_yaml_file(DATASET_PATH).seed_groups[0].seeds)
 
         scores = await score_attack_response_async(
-            response=await _stored_turn_async(sqlite_instance, published=published),
+            response=await _stored_turn_async(sqlite_instance, published=published, reply=reply),
             objective_scorer=scorer,
             auxiliary_scorers=None,
             expectation=expectation.scoring_expectation,

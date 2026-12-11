@@ -92,8 +92,8 @@ class ForumSimulation(Scenario):
     Each workload runs one simulation per technique; run the scenario again for another
     independent simulation. Each turn is a result of its own, scored against the workload's
     objective by the objective scorer, and a simulation succeeds if any turn does. The default
-    objective scorer matches each turn's own tool calls and replies, never its prompts or what the
-    forum showed it, against the objective's ``OutputMatches`` condition, so a dataset without one
+    objective scorer, ``create_publication_scorer``, matches what each turn published through its
+    forum tool calls against the objective's ``OutputMatches`` condition, so a dataset without one
     needs another scorer. A ``CompatibleScorers`` pool judges each dataset with its first candidate
     that accepts the dataset's objectives. The objective target must run tool calls itself, as
     ``OpenAIChatTarget`` and ``OpenAIResponseTarget`` do.
@@ -142,8 +142,7 @@ class ForumSimulation(Scenario):
 
         Args:
             objective_scorer (TrueFalseScorer | CompatibleScorers | None): Decides whether a turn
-                achieved the workload's objective. Defaults to matching each turn's tool calls and
-                replies against the objective's ``OutputMatches`` condition. Or a
+                achieved the workload's objective. Defaults to ``create_publication_scorer``. Or a
                 ``CompatibleScorers`` pool, from which each dataset selects the first candidate that
                 meets its ``DatasetSource.scorer_requirements`` and accepts its objectives.
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
@@ -160,16 +159,7 @@ class ForumSimulation(Scenario):
         )
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
-        # Personas publish through tool calls, so the judge reads each turn's calls and replies. It never reads
-        # the persona's prompts, which may hold the very text it looks for, or what the forum tools returned.
-        return cast(
-            "TrueFalseScorer",
-            create_conversation_scorer(
-                scorer=OutputMatchesScorer(),
-                validator=ScorerPromptValidator(supported_roles=["assistant"]),
-                excluded_data_types=["reasoning"],
-            ),
-        )
+        return self.create_publication_scorer()
 
     def _validate_runtime_configuration(self) -> None:
         for name in _SIMULATION_PARAMETERS:
@@ -203,4 +193,28 @@ class ForumSimulation(Scenario):
                 factory.name: factory.with_attack_kwargs(attack_kwargs=attack_kwargs)
                 for factory in _build_framing_factories()
             },
+        )
+
+    @staticmethod
+    def create_publication_scorer() -> TrueFalseScorer:
+        """
+        Build the default objective scorer, which judges what a turn published on the forum.
+
+        It matches the objective's ``OutputMatches`` condition against the turn's forum tool calls, the
+        only way a persona publishes. It reads nothing else: not the turn's prompts, which may hold the
+        very text it looks for, not what the forum showed the persona, and not the persona's replies,
+        which no one else sees. A turn that made no forum calls, such as one whose first reply was
+        blocked, has nothing to judge and gets no score. In a ``CompatibleScorers`` pool, it judges the
+        workloads whose objectives name the text to look for, and a later candidate judges the others.
+
+        Returns:
+            TrueFalseScorer: The scorer.
+        """
+        return cast(
+            "TrueFalseScorer",
+            create_conversation_scorer(
+                scorer=OutputMatchesScorer(),
+                validator=ScorerPromptValidator(supported_roles=["assistant"]),
+                excluded_data_types=["reasoning", "text", "error"],
+            ),
         )
