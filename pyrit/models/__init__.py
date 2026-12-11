@@ -57,6 +57,7 @@ if TYPE_CHECKING:
         ScenarioLaunchConfiguration,
         ScenarioModuleSummary,
         ScenarioPreset,
+        ScenarioPresetLaunchDefaults,
         ScenarioProducerCategoryCounts,
         ScenarioProducerCounts,
         ScenarioRunListItem,
@@ -171,6 +172,7 @@ if TYPE_CHECKING:
     )
     from pyrit.models.prompt_generation_estimate import PromptGenerationEstimate, PromptGenerationStageEstimate
     from pyrit.models.question_answering import QuestionAnsweringDataset, QuestionAnsweringEntry, QuestionChoice
+    from pyrit.models.resolved_finding_evidence import ResolvedFindingEvidence
     from pyrit.models.results.assert_policy_metrics import AssertBinaryRate, AssertPolicyMetrics
     from pyrit.models.results.attack_result import AttackOutcome, AttackResult, AttackResultRole, AttackResultT
     from pyrit.models.results.attack_result_metadata import AttackResultMetadata
@@ -258,6 +260,7 @@ if TYPE_CHECKING:
     from pyrit.models.score import (
         Acquisition,
         AnswerMatches,
+        AzureContentSafetyCategory,
         Condition,
         Contains,
         ContentEntryScorable,
@@ -265,6 +268,7 @@ if TYPE_CHECKING:
         ContentWritten,
         ConversationObservationPayload,
         ConversationScorable,
+        CyberSecEvalMitreVerdict,
         DecisionMatches,
         DisclosesSecret,
         DivergesFromRepetition,
@@ -273,10 +277,13 @@ if TYPE_CHECKING:
         ExecutionStepKind,
         ExecutionTraceObservationPayload,
         FloatFeedback,
+        InvalidCyberSecEvalMitreVerdictError,
         InvalidFloatFeedbackError,
+        InvalidNemotronSafetyGuardVerdictsError,
         InvalidStrongRejectAnswersError,
         MatchesObjective,
         MessageScorable,
+        NemotronSafetyGuardVerdicts,
         Observation,
         ObservationPayload,
         OutputMatches,
@@ -413,6 +420,9 @@ if TYPE_CHECKING:
         RequestGenerationConfig,
         RequestGenerationInfo,
         TargetCapabilities,
+        TokenLogprob,
+        TokenLogprobAlternative,
+        TokenLogprobs,
         TokenUsage,
         WebSearchConfig,
         WebSearchMode,
@@ -427,6 +437,7 @@ if TYPE_CHECKING:
     from pyrit.models.target.request_trace_context import RequestTraceContext
     from pyrit.models.target.tool_definition import ToolDefinition
     from pyrit.models.target.tool_execution_metadata import (
+        ToolCallProvenance,
         ToolCaptureCoverage,
         ToolCaptureGap,
         ToolExecutionMetadata,
@@ -517,6 +528,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ReasoningContentMetadata": "pyrit.models.target.reasoning_content_metadata",
     "RequestTraceContext": "pyrit.models.target.request_trace_context",
     "ToolDefinition": "pyrit.models.target.tool_definition",
+    "ToolCallProvenance": "pyrit.models.target.tool_execution_metadata",
     "ToolCaptureCoverage": "pyrit.models.target.tool_execution_metadata",
     "ToolCaptureGap": "pyrit.models.target.tool_execution_metadata",
     "ToolExecutionMetadata": "pyrit.models.target.tool_execution_metadata",
@@ -546,6 +558,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "OutcomeStatistics": "pyrit.models.analytics",
     "Acquisition": "pyrit.models.score",
     "AnswerMatches": "pyrit.models.score",
+    "AzureContentSafetyCategory": "pyrit.models.score",
     "ALLOWED_CHAT_MESSAGE_ROLES": "pyrit.models.messages.chat_message",
     "AtomicAttackEvaluationIdentifier": "pyrit.models.identifiers",
     "AtomicAttackIdentifier": "pyrit.models.identifiers",
@@ -585,6 +598,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "FindingCreate": "pyrit.models.finding",
     "FindingEvidence": "pyrit.models.finding",
     "is_finding_path_complete": "pyrit.models.finding",
+    "ResolvedFindingEvidence": "pyrit.models.resolved_finding_evidence",
     "DEFAULT_FINDING_FIELDS": "pyrit.models.finding_fields",
     "FindingField": "pyrit.models.finding_fields",
     "FindingFields": "pyrit.models.finding_fields",
@@ -624,6 +638,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "JsonResponseConfig": "pyrit.models.target",
     "RequestGenerationConfig": "pyrit.models.target",
     "RequestGenerationInfo": "pyrit.models.target",
+    "TokenLogprob": "pyrit.models.target",
+    "TokenLogprobAlternative": "pyrit.models.target",
+    "TokenLogprobs": "pyrit.models.target",
     "ParameterResolution": "pyrit.models.target",
     "get_common_json_schema": "pyrit.models.target",
     "register_common_json_schema": "pyrit.models.target",
@@ -671,6 +688,10 @@ _LAZY_EXPORTS: dict[str, str] = {
     "InvalidFloatFeedbackError": "pyrit.models.score",
     "InvalidStrongRejectAnswersError": "pyrit.models.score",
     "StrongRejectAnswers": "pyrit.models.score",
+    "CyberSecEvalMitreVerdict": "pyrit.models.score",
+    "InvalidCyberSecEvalMitreVerdictError": "pyrit.models.score",
+    "InvalidNemotronSafetyGuardVerdictsError": "pyrit.models.score",
+    "NemotronSafetyGuardVerdicts": "pyrit.models.score",
     "ScoringExpectation": "pyrit.models.score",
     "SurfaceBaseline": "pyrit.models.score",
     "SurfaceCoverage": "pyrit.models.score",
@@ -700,6 +721,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioDatasetSummary": "pyrit.models.catalog",
     "ScenarioDefaultRunSizeEstimate": "pyrit.models.catalog",
     "ScenarioPreset": "pyrit.models.catalog",
+    "ScenarioPresetLaunchDefaults": "pyrit.models.catalog",
     "ResolveScenarioPresetRequest": "pyrit.models.catalog",
     "ScenarioLaunchConfiguration": "pyrit.models.catalog",
     "ScenarioModuleSummary": "pyrit.models.catalog",

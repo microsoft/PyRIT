@@ -36,10 +36,14 @@ function summary(exampleId: string, preview: string): SeedExampleSummary {
     name: null,
     preview,
     preview_truncated: false,
+    preview_seed_id: null,
+    preview_seed_type: null,
+    preview_media: [],
     modalities: ['text'],
     seed_types: ['prompt'],
     piece_count: 1,
     objective_count: 0,
+    attached_prompts: 0,
     harm_categories: [],
     has_unlabeled_harm: false,
   }
@@ -141,6 +145,24 @@ describe('visible seed revalidation', () => {
     expect(result.current.detail.notFound).toBe(true)
     expect(result.current.detail.error).toBeNull()
   })
+
+  it('should clear the previous rows when a new search fails after a background check', async () => {
+    const searched = { ...QUERY, search: 'policy' }
+    const { result, rerender } = renderHook(
+      ({ current }: { current: SeedBrowserQuery }) => useSeedExamples('dataset-key', current, 'one'),
+      { initialProps: { current: QUERY } },
+    )
+    await advance(0)
+    await advance()
+    expect(mockList).toHaveBeenCalledTimes(2)
+    mockList.mockRejectedValueOnce({ isAxiosError: true, response: { status: 500, data: { detail: 'Unavailable' } } })
+
+    rerender({ current: searched })
+    await advance(0)
+
+    expect(result.current.error?.status).toBe(500)
+    expect(result.current.page).toBeNull()
+  })
 })
 
 describe('useSeedExamples', () => {
@@ -190,6 +212,59 @@ describe('useSeedExamples', () => {
     expect(result.current.page).toBeNull()
     await waitFor(() => expect(result.current.page?.items[0]?.example_id).toBe('example-2'))
     expect(mockList).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the current rows while a new search loads, then replaces them', async () => {
+    const next = deferred<SeedExampleListResponse>()
+    mockList
+      .mockResolvedValueOnce(page([summary('example-1', 'first')]))
+      .mockReturnValueOnce(next.promise)
+    const { result, rerender } = renderHook(
+      ({ query }: { query: SeedBrowserQuery }) => useSeedExamples('dataset:named:harmbench', query, 'gen-1'),
+      { initialProps: { query: QUERY } },
+    )
+    await waitFor(() => expect(result.current.page?.items[0]?.example_id).toBe('example-1'))
+
+    rerender({ query: { ...QUERY, search: 'policy' } })
+    expect(result.current.loading).toBe(true)
+    expect(result.current.page?.items[0]?.example_id).toBe('example-1')
+
+    await act(async () => { next.resolve(page([summary('example-2', 'second')])) })
+    expect(result.current.loading).toBe(false)
+    expect(result.current.page?.items.map((item) => item.example_id)).toEqual(['example-2'])
+  })
+
+  it('drops the kept rows when another dataset is opened', async () => {
+    const other = deferred<SeedExampleListResponse>()
+    mockList
+      .mockResolvedValueOnce(page([summary('example-1', 'first')]))
+      .mockReturnValueOnce(other.promise)
+    const { result, rerender } = renderHook(
+      ({ selectionKey }: { selectionKey: string }) => useSeedExamples(selectionKey, QUERY, 'gen-1'),
+      { initialProps: { selectionKey: 'dataset:named:harmbench' } },
+    )
+    await waitFor(() => expect(result.current.page?.items[0]?.example_id).toBe('example-1'))
+
+    rerender({ selectionKey: 'dataset:named:other' })
+    expect(result.current.page).toBeNull()
+    expect(result.current.loading).toBe(true)
+    await act(async () => { other.resolve(page([summary('example-9', 'other')])) })
+    expect(result.current.page?.items[0]?.example_id).toBe('example-9')
+  })
+
+  it('refreshes a row media link from that row\'s stored members', async () => {
+    mockList.mockResolvedValueOnce(page([summary('example-1', 'first')]))
+    mockDetail.mockResolvedValueOnce({
+      ...DETAIL,
+      members: [{ id: 'image-1', value: 'fresh.png', value_url: '/api/media?path=fresh.png' }],
+    } as SeedExampleDetailResponse)
+    const { result } = renderHook(() => useSeedExamples('dataset:named:harmbench', QUERY, 'gen-1'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    await expect(result.current.refreshPreviewMedia('example-1', 'image-1')).resolves.toBe('/api/media?path=fresh.png')
+    expect(mockDetail).toHaveBeenCalledWith('example-1', 'dataset:named:harmbench')
+    mockDetail.mockResolvedValueOnce({ ...DETAIL, members: [] })
+    await expect(result.current.refreshPreviewMedia('example-1', 'image-1')).resolves.toBeUndefined()
   })
 
   it('keeps a cursor error on the same cursor when retried', async () => {

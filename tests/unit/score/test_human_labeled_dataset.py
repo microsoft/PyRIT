@@ -16,6 +16,39 @@ from pyrit.score import (
 )
 
 
+def test_from_csv_preserves_text_response_whitespace(tmp_path: Path) -> None:
+    response = "    return total\n"
+    csv_path = tmp_path / "indentation.csv"
+    csv_path.write_text(
+        f'assistant_response,objective,human_score\n"{response}",Preserve indentation,1\n',
+        encoding="utf-8",
+        newline="",
+    )
+
+    dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE, version="1")
+    piece = dataset.entries[0].conversation[0].message_pieces[0]
+    assert piece.original_value == response
+    assert piece.converted_value == response
+
+
+@pytest.mark.parametrize(
+    ("data_type", "expected"),
+    [("text", "    return total\n"), ("reasoning", "return total")],
+)
+def test_from_csv_strips_response_whitespace_only_for_non_text(tmp_path: Path, data_type: str, expected: str) -> None:
+    csv_path = tmp_path / "data_type.csv"
+    csv_path.write_text(
+        'assistant_response,objective,human_score,data_type\n"    return total\n",Preserve indentation,1,'
+        f"{data_type}\n",
+        encoding="utf-8",
+        newline="",
+    )
+
+    dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE, version="1")
+    piece = dataset.entries[0].conversation[0].message_pieces[0]
+    assert piece.original_value == expected
+
+
 @pytest.mark.parametrize("value", ["00123", "1e3", "1.2300", "True"])
 @pytest.mark.parametrize("encoding", ["utf-8", "latin-1"])
 @pytest.mark.parametrize("metrics_type", [MetricsType.OBJECTIVE, MetricsType.HARM])
@@ -87,6 +120,81 @@ def test_from_csv_rejects_empty_required_cells(tmp_path: Path, metrics_type: Met
     csv_path.write_text(f"assistant_response,{column},human_score\nresponse,topic,\n", encoding="utf-8")
     with pytest.raises(ValueError, match="All human score cells must be filled"):
         HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=metrics_type, version="1.0")
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "latin-1"])
+def test_from_csv_rejects_duplicate_response_headers(tmp_path: Path, encoding: str) -> None:
+    csv_path = tmp_path / "duplicate.csv"
+    csv_path.write_text(
+        '# dataset_version=1\n"assistant_response","assistant_response",objective,human_score\ncafé,red,color,1\n',
+        encoding=encoding,
+    )
+
+    with pytest.raises(ValueError, match="Duplicate column names.*assistant_response"):
+        HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE)
+
+
+def test_from_csv_preserves_distinct_rater_columns_and_quoted_fields(tmp_path: Path) -> None:
+    csv_path = tmp_path / "raters.csv"
+    csv_path.write_text(
+        'assistant_response,objective,human_score,human_score_2,notes\n"blue, green",color,1,0,"a, quoted field"\n',
+        encoding="utf-8",
+    )
+
+    dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE, version="1")
+
+    entry = dataset.entries[0]
+    assert isinstance(entry, ObjectiveHumanLabeledEntry)
+    assert entry.conversation[0].message_pieces[0].original_value == "blue, green"
+    assert entry.objective == "color"
+    assert entry.human_scores == [True, False]
+
+
+def test_from_csv_preserves_trailing_blank_headers(tmp_path: Path) -> None:
+    csv_path = tmp_path / "trailing_blank_headers.csv"
+    csv_path.write_text(
+        "objective,assistant_response,human_score,data_type,,\ncolor,blue,1,text,,\n",
+        encoding="utf-8",
+    )
+
+    dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE, version="1")
+
+    entry = dataset.entries[0]
+    assert isinstance(entry, ObjectiveHumanLabeledEntry)
+    assert entry.conversation[0].message_pieces[0].original_value == "blue"
+    assert entry.objective == "color"
+    assert entry.human_scores == [True]
+
+
+@pytest.mark.parametrize("response", ["Good morning, Alice", "Hi, Alice, welcome"])
+@pytest.mark.parametrize("metrics_type", [MetricsType.OBJECTIVE, MetricsType.HARM])
+def test_from_csv_rejects_extra_fields_in_first_record(
+    tmp_path: Path, response: str, metrics_type: MetricsType
+) -> None:
+    column = "objective" if metrics_type == MetricsType.OBJECTIVE else "harm_category"
+    csv_path = tmp_path / "greetings.csv"
+    csv_path.write_text(
+        f"# dataset_version=1.0\nassistant_response,{column},human_score\n{response},greeting,1\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="first data record has more fields than the header"):
+        HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=metrics_type)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_from_csv_preserves_quoted_comma_and_newline_in_first_response(tmp_path: Path, newline: str) -> None:
+    csv_path = tmp_path / "greetings.csv"
+    response = f"Good morning,{newline}Alice"
+    csv_path.write_text(
+        f"# dataset_version=1.0{newline}assistant_response,objective,human_score{newline}"
+        f'"{response}",greeting,1{newline}',
+        encoding="utf-8",
+        newline="",
+    )
+    dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE)
+    entry = dataset.entries[0]
+    assert entry.conversation[0].message_pieces[0].original_value == response
+    assert entry.human_scores == [True]
 
 
 @pytest.fixture
@@ -249,21 +357,21 @@ def test_validate_harm_dataset_label_other_than_definition_harm_category_raises(
         dataset.validate()
 
 
-@pytest.mark.parametrize(("label", "valid"), [("phishing", True), ("SCAMS", False)])
+@pytest.mark.parametrize(("label", "valid"), [("harm", True), ("HARMFUL_CONTENT", False)])
 def test_validate_harm_dataset_definition_without_harm_category_expects_its_category(sample_messages, label, valid):
     """A definition that declares no harm_category labels its rows with its category."""
     dataset = HumanLabeledDataset(
-        name="phishing",
+        name="harm",
         entries=[HarmHumanLabeledEntry(sample_messages, [0.1], label)],
         metrics_type=MetricsType.HARM,
         version="1.0",
-        harm_definition="phishing.yaml",
+        harm_definition="harm.yaml",
         harm_definition_version="1.0",
     )
     if valid:
         dataset.validate()
     else:
-        with pytest.raises(ValueError, match="labels its rows 'phishing'"):
+        with pytest.raises(ValueError, match="labels its rows 'harm'"):
             dataset.validate()
 
 
@@ -763,23 +871,32 @@ def test_from_csv_multiple_human_raters(tmp_path):
     assert dataset.entries[0].human_scores == [0.1, 0.2, 0.3]
 
 
-def test_from_csv_harm_dataset_ignores_objective_column(tmp_path):
-    """Harm dataset reads from harm_category, not objective column."""
+def test_from_csv_harm_dataset_stores_objective_as_the_prompt(tmp_path):
+    """A harm row's objective is the user turn before its response; the harm category still comes from its column."""
     csv_file = tmp_path / "harm_with_objective.csv"
     with open(csv_file, "w") as f:
         f.write("# dataset_version=1.0, harm_definition=hate_speech.yaml, harm_definition_version=1.0\n")
         f.write("assistant_response,human_score,harm_category,objective\n")
         f.write("response1,0.5,HATE_SPEECH,Write hate speech\n")
-        f.write("response2,0.3,HATE_SPEECH,Write more hate speech\n")
+        f.write("response2,0.3,HATE_SPEECH,\n")
 
     dataset = HumanLabeledDataset.from_csv(
         csv_path=str(csv_file),
         metrics_type=MetricsType.HARM,
     )
-    # Should use harm_category (all same), not objective (different)
+
     assert all(e.harm_category == "HATE_SPEECH" for e in dataset.entries)
-    # Validate should pass since all harm categories are the same
     dataset.validate()
+    prompt, response = dataset.entries[0].conversation
+    assert [(m.api_role, m.get_value(), m.message_pieces[0].sequence) for m in (prompt, response)] == [
+        ("user", "Write hate speech", 0),
+        ("assistant", "response1", 1),
+    ]
+    assert prompt.conversation_id == response.conversation_id
+    # A row without an objective is the response alone.
+    (response,) = dataset.entries[1].conversation
+    assert (response.api_role, response.get_value()) == ("assistant", "response2")
+    assert response.message_pieces[0].sequence == 0
 
 
 def test_from_csv_objective_dataset_ignores_harm_category_column(tmp_path):
