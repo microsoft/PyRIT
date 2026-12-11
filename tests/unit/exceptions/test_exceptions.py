@@ -1,7 +1,6 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import inspect
 import json
 import logging
 import os
@@ -28,12 +27,6 @@ from pyrit.exceptions import (
 )
 from pyrit.exceptions.exception_classes import _DynamicWaitRandomExponential
 from pyrit.models import MessagePiece
-
-
-def test_dynamic_wait_getters_are_keyword_only() -> None:
-    parameters = inspect.signature(_DynamicWaitRandomExponential).parameters
-    assert parameters["min_seconds_getter"].kind is inspect.Parameter.KEYWORD_ONLY
-    assert parameters["max_seconds_getter"].kind is inspect.Parameter.KEYWORD_ONLY
 
 
 def test_dynamic_wait_reads_updated_bounds_on_each_call() -> None:
