@@ -8,7 +8,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from pyrit.backend.models.techniques import TechniqueConfiguration, TechniqueInstance
+from pyrit.backend.models.techniques import TechniqueConfiguration, TechniqueInstance, TechniquePromptTemplate
 from pyrit.models import Identifiable, SeedPrompt
 from pyrit.models.catalog import RegistryEntryOrigin
 from pyrit.models.technique_edit import TechniqueSettings
@@ -128,6 +128,13 @@ def technique_to_configuration(
     # Copy into a plain dict: the projected settings are a TypedDict, and the
     # editor response adds the "params" key on top of them.
     values: dict[str, Any] = dict(registry.get_editable_settings(factory))
+    templates = factory.get_adversarial_prompt_templates()
+    variables = factory.get_adversarial_prompt_variables()
+    prompt_templates = {
+        field: TechniquePromptTemplate(value=prompt.value, parameters=sorted(variables[field]))
+        for field, prompt in templates.items()
+        if field in values
+    }
     effective = factory.get_effective_attack_kwargs()
     values["params"] = {
         parameter.name: project_parameter_value(
@@ -145,9 +152,10 @@ def technique_to_configuration(
     if factory.uses_adversarial and "adversarial_chat" not in values:
         readonly["adversarial_chat"] = "Unregistered live target; retained unchanged."
     if "attack_adversarial_config" in accepted:
+        used = AttackTechniqueFactory.get_adversarial_prompt_fields(factory.attack_class)
         for key in ("adversarial_system_prompt", "adversarial_seed_prompt", "adversarial_prompt_template"):
             if key not in values:
-                readonly[key] = "Opaque prompt; retained unchanged."
+                readonly[key] = "Opaque prompt; retained unchanged." if key in used else "Not consumed by this attack."
     if "attack_converter_config" in accepted:
         for key in ("request_converters", "response_converters"):
             if key not in values:
@@ -165,4 +173,5 @@ def technique_to_configuration(
         read_only=readonly,
         supports_prepended_conversation=factory.supports_prepended_conversation,
         supports_prompt=factory.supports_prompt,
+        prompt_templates=prompt_templates,
     )

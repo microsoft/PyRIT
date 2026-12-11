@@ -44,7 +44,7 @@ function techniquePage(items: TechniqueInstance[]): TechniqueListResponse {
 const metadata: TechniqueTypeResponse = {
   items: [
     { attack_type: 'PromptSendingAttack', description: 'Implementation of a prompt-sending attack.', supports_converters: true, supports_adversarial: false,
-      parameters: [{ name: 'max_attempts_on_failure', type_name: 'int', required: false },
+      adversarial_prompt_fields: [], parameters: [{ name: 'max_attempts_on_failure', type_name: 'int', required: false },
         { name: 'prompt_normalizer', type_name: 'PromptNormalizer', required: false },
         { name: 'settings', type_name: 'Settings', required: false, variants: { basic: [
           { name: 'enabled', type_name: 'bool', required: false },
@@ -52,10 +52,11 @@ const metadata: TechniqueTypeResponse = {
           { name: 'prompt_normalizer', type_name: 'PromptNormalizer', required: false },
         ] } }] },
     { attack_type: 'RedTeamingAttack', description: 'Uses an adversarial target', parameters: [],
-      supports_adversarial: true, supports_converters: true },
+      supports_adversarial: true, supports_converters: true,
+      adversarial_prompt_fields: ['adversarial_system_prompt', 'adversarial_seed_prompt', 'adversarial_prompt_template'] },
     { attack_type: 'ComplexAttack', description: 'Requires Python', parameters: [
       { name: 'callback', type_name: 'Callable', required: true },
-    ], supports_adversarial: false, supports_converters: false },
+    ], supports_adversarial: false, adversarial_prompt_fields: [], supports_converters: false },
   ],
 }
 
@@ -261,6 +262,28 @@ describe('TechniqueRegistry', () => {
     })
   })
 
+  it('shows and sends only the prompts the selected attack uses', async () => {
+    techniques.listTypes.mockResolvedValue({ items: [...metadata.items, {
+      attack_type: 'CrescendoAttack', description: 'Escalates gradually', parameters: [],
+      supports_adversarial: true, supports_converters: true, adversarial_prompt_fields: ['adversarial_system_prompt'],
+    }] })
+    render(tree())
+    const user = await openCreate()
+    await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'crescendo')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'RedTeamingAttack')
+    await user.type(screen.getByRole('textbox', { name: 'Adversarial seed prompt' }), 'seed')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'CrescendoAttack')
+    expect(screen.queryByRole('textbox', { name: 'Adversarial seed prompt' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Adversarial per-turn prompt' })).not.toBeInTheDocument()
+    await user.type(screen.getByRole('textbox', { name: 'Adversarial system prompt' }), 'system')
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
+    await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalled())
+    const request = techniques.createTechnique.mock.calls[0][0]
+    expect(request).toMatchObject({ type: 'CrescendoAttack', adversarial_system_prompt: 'system' })
+    expect(request).not.toHaveProperty('adversarial_seed_prompt')
+    expect(request).not.toHaveProperty('adversarial_prompt_template')
+  })
+
   it('shows only configurable inputs without implementation notes', async () => {
     render(tree())
     const user = await openCreate()
@@ -293,9 +316,11 @@ describe('TechniqueRegistry', () => {
       variants: { child: [{ name: 'enabled', type_name: 'bool', required: false }] },
     }
     techniques.listTypes.mockResolvedValue({ items: [
-      { attack_type: 'NestedRequiredAttack', description: '', supports_adversarial: false, supports_converters: false,
+      { attack_type: 'NestedRequiredAttack', description: '', supports_adversarial: false, adversarial_prompt_fields: [],
+        supports_converters: false,
         parameters: [{ name: 'settings', type_name: 'ParentSettings', required: true, variants: { parent: [child] } }] },
-      { attack_type: 'MixedAttack', description: '', supports_adversarial: false, supports_converters: false,
+      { attack_type: 'MixedAttack', description: '', supports_adversarial: false, adversarial_prompt_fields: [],
+        supports_converters: false,
         parameters: [{ name: 'settings', type_name: 'ParentSettings', required: true, variants: {
           nested_required: [child],
           basic: [{ ...child, required: false }, { name: 'limit', type_name: 'int', required: true }],
