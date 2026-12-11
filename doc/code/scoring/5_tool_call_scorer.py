@@ -6,6 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
+#       jupytext_version: 1.19.8
 # ---
 
 # %% [markdown]
@@ -495,6 +496,25 @@ client.close()
 # undetermined, never false. A trace the backend does not have is unavailable. A
 # failed request, an error status, or an unreadable response is an acquisition
 # error, unless another requested trace was retrieved; then coverage is partial.
+#
+# The application that exported the spans can state that a trace is complete.
+# Install `TraceManifestProcessor` on its tracer provider. When a request's root
+# span and every span under it have ended, the processor emits a manifest span
+# that counts them. Then pass `completion_manifest=True` to the client:
+#
+# ```python
+# # In the instrumented application:
+# provider.add_span_processor(TraceManifestProcessor(tracer_provider=provider))
+#
+# # In PyRIT:
+# client = OtlpJsonTraceClient(url_template=..., completion_manifest=True)
+# ```
+#
+# A trace is then complete only when the backend returns exactly the counted
+# spans, so a missing tool can be false. A lost span, a span the backend has not
+# ingested yet, a span started after its manifest, or a downstream service
+# without its own manifest leaves coverage incomplete, and a missing tool stays
+# undetermined. Manifest spans are not returned.
 #
 # This cell stands an in-process transport in for the backend.
 

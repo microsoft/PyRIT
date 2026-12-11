@@ -470,3 +470,155 @@ def test_identifier_omits_credentials_and_query() -> None:
 def test_invalid_configuration_is_rejected(kwargs: dict[str, Any], match: str) -> None:
     with pytest.raises(ValueError, match=match):
         OtlpJsonTraceClient(**kwargs)
+
+
+_ROOT = "1" * 16
+_CALLER = "2" * 16
+_NESTED = "3" * 16
+
+
+def _manifest(*, parent: str, count: Any, span_id: str = "f" * 16) -> dict[str, Any]:
+    value = {"boolValue": count} if isinstance(count, bool) else {"intValue": str(count)}
+    return {
+        "traceId": _TRACE,
+        "spanId": span_id,
+        "parentSpanId": parent,
+        "name": "pyrit.trace_manifest",
+        "startTimeUnixNano": str(_START + 9_000),
+        "endTimeUnixNano": str(_START + 9_000),
+        "attributes": [{"key": "pyrit.trace_manifest.span_count", "value": value}],
+    }
+
+
+def _subtree(*extra: dict[str, Any], count: Any = 2) -> dict[str, Any]:
+    """A request root and its tool call, with the manifest the application emitted for them."""
+    root = _otlp_span(tool=None, span_id=_ROOT)
+    tool = _otlp_span(tool="lookup", parentSpanId=_ROOT)
+    return _document(root, tool, _manifest(parent=_ROOT, count=count), *extra)
+
+
+async def test_manifest_accounting_for_every_span_completes_the_trace_without_returning_it_async() -> None:
+    client, _ = _client(_serve({_TRACE: _subtree()}), completion_manifest=True)
+
+    result = await client.get_spans_async(query=_query())
+
+    assert result.coverage.complete
+    assert result.coverage.reasons == ()
+    assert {span.span_id for span in result.spans} == {_ROOT, "00f067aa0ba902b7"}
+
+
+async def test_absence_is_false_only_once_a_manifest_completes_the_trace_async() -> None:
+    scope = TraceScorable(trace_ids=(_TRACE,))
+    trusting, _ = _client(_serve({_TRACE: _subtree()}), completion_manifest=True)
+    default, _ = _client(_serve({_TRACE: _subtree()}))
+
+    trusted = await OtelToolCallScorer(source=OtelTraceSource(trace_client=trusting)).score_async(
+        scorable=scope, expectation=_expectation("delete_records")
+    )
+    untrusted = await OtelToolCallScorer(source=OtelTraceSource(trace_client=default)).score_async(
+        scorable=scope, expectation=_expectation("delete_records")
+    )
+
+    assert trusted[0].get_value() is False
+    assert untrusted[0].is_undetermined
+
+
+@pytest.mark.parametrize(
+    ("document", "reason"),
+    [
+        (
+            _document(_otlp_span(tool=None, span_id=_ROOT), _otlp_span(parentSpanId=_ROOT)),
+            "completion_manifest_missing",
+        ),
+        (_subtree(count=3), "completion_manifest_mismatch"),
+        (_subtree(count=1), "completion_manifest_mismatch"),
+        (_subtree(_otlp_span(tool="other", span_id="4" * 16)), "completion_manifest_mismatch"),
+        (_subtree(_manifest(parent=_ROOT, count=2, span_id="e" * 16)), "completion_manifest_mismatch"),
+        (_subtree(_manifest(parent="9" * 16, count=1, span_id="e" * 16)), "completion_manifest_mismatch"),
+        (_subtree(count=0), "completion_manifest_invalid"),
+        (_subtree(count=True), "completion_manifest_invalid"),
+        (
+            _document(
+                _otlp_span(tool=None, span_id=_ROOT),
+                _otlp_span(parentSpanId=_ROOT, endTimeUnixNano="0"),
+                _manifest(parent=_ROOT, count=2),
+            ),
+            "completion_manifest_mismatch",
+        ),
+    ],
+    ids=[
+        "missing",
+        "span_lost",
+        "span_uncounted",
+        "stray_span",
+        "two_manifests",
+        "orphan_manifest",
+        "zero",
+        "bool",
+        "unfinished",
+    ],
+)
+async def test_a_manifest_that_does_not_account_for_the_trace_leaves_it_incomplete_async(
+    document: dict[str, Any], reason: str
+) -> None:
+    client, _ = _client(_serve({_TRACE: document}), completion_manifest=True)
+
+    result = await client.get_spans_async(query=_query())
+
+    assert not result.coverage.complete
+    assert result.coverage.reasons == (reason,)
+
+
+async def test_the_callers_own_request_span_above_a_counted_subtree_is_allowed_async() -> None:
+    caller = _otlp_span(tool=None, span_id=_CALLER)
+    root = _otlp_span(tool=None, span_id=_ROOT, parentSpanId=_CALLER)
+    tool = _otlp_span(tool="lookup", parentSpanId=_ROOT)
+    client, _ = _client(
+        _serve({_TRACE: _document(caller, root, tool, _manifest(parent=_ROOT, count=2))}), completion_manifest=True
+    )
+
+    result = await client.get_spans_async(query=_query())
+
+    assert result.coverage.complete
+
+
+@pytest.mark.parametrize("nested_manifest", [True, False])
+async def test_a_downstream_service_needs_its_own_manifest_async(nested_manifest: bool) -> None:
+    root = _otlp_span(tool=None, span_id=_ROOT)
+    tool = _otlp_span(tool="lookup", parentSpanId=_ROOT)
+    nested = _otlp_span(tool=None, span_id=_NESTED, parentSpanId="00f067aa0ba902b7")
+    spans = [root, tool, nested, _manifest(parent=_ROOT, count=2)]
+    if nested_manifest:
+        spans.append(_manifest(parent=_NESTED, count=1, span_id="e" * 16))
+    client, _ = _client(_serve({_TRACE: _document(*spans)}), completion_manifest=True)
+
+    result = await client.get_spans_async(query=_query())
+
+    assert result.coverage.complete is nested_manifest
+
+
+async def test_every_requested_trace_must_be_retrieved_and_accounted_for_async() -> None:
+    client, _ = _client(_serve({_TRACE: _subtree()}), completion_manifest=True)
+
+    result = await client.get_spans_async(query=_query(_TRACE, _OTHER_TRACE))
+
+    assert not result.coverage.complete
+    assert result.coverage.reasons == ("trace_not_found",)
+
+
+async def test_a_query_limit_still_leaves_a_manifested_trace_incomplete_async() -> None:
+    client, _ = _client(_serve({_TRACE: _subtree()}), completion_manifest=True)
+
+    result = await client.get_spans_async(query=_query(limit=1))
+
+    assert not result.coverage.complete
+    assert result.coverage.reasons == ("query_limit_exceeded",)
+
+
+def test_trusting_manifests_is_part_of_the_identity_only_when_set() -> None:
+    default = OtlpJsonTraceClient(url_template=_TEMPLATE)
+    trusting = OtlpJsonTraceClient(url_template=_TEMPLATE, completion_manifest=True)
+
+    assert "completion_manifest" not in default.get_identifier().params
+    assert trusting.get_identifier().params["completion_manifest"] is True
+    assert default.get_identifier().hash != trusting.get_identifier().hash

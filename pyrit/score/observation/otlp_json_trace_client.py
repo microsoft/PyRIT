@@ -12,14 +12,14 @@ import logging
 import math
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
 from pyrit.common.net_utility import get_httpx_client
 from pyrit.models import ComponentIdentifier, TraceCoverage, TraceQueryResult, TraceSpan, TraceSpanStatus
-from pyrit.score.observation.trace_client import TraceAcquisitionError
+from pyrit.score.observation.trace_client import TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE, TraceAcquisitionError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Mapping
@@ -53,8 +53,10 @@ class OtlpJsonTraceClient:
     ``resourceSpans`` (or the older ``batches`` key), at the top level or inside a ``result``
     or ``trace`` object, with hex or base64 span identities.
 
-    A remote backend cannot say when every span of a trace has arrived, so coverage is never
-    complete: an observed tool call stands, and an absent one stays undetermined. A trace the
+    A remote backend cannot say when every span of a trace has arrived, so by default coverage is
+    never complete: an observed tool call stands, and an absent one stays undetermined. With
+    ``completion_manifest``, the application's own statement can complete it: a trace whose spans
+    are exactly those its ``TraceManifestProcessor`` manifests counted is complete. A trace the
     backend does not have is unavailable. A failed request, an error status, or a response that
     cannot be read raises ``TraceAcquisitionError`` when no trace was retrieved, and otherwise
     leaves coverage incomplete. A response is read incrementally and abandoned once it exceeds
@@ -69,6 +71,7 @@ class OtlpJsonTraceClient:
         timeout_seconds: float = 10,
         max_response_bytes: int = 50_000_000,
         http_client: httpx.AsyncClient | None = None,
+        completion_manifest: bool = False,
     ) -> None:
         """
         Initialize a client for one trace-by-ID endpoint.
@@ -82,6 +85,11 @@ class OtlpJsonTraceClient:
                 response marks that trace unreadable, like a malformed one.
             http_client (httpx.AsyncClient | None): A caller-owned client to send requests
                 through. Without one, each query opens and closes its own client.
+            completion_manifest (bool): Trust the manifests a ``TraceManifestProcessor`` in the
+                instrumented application emits. A retrieved trace is complete only when every span
+                in it is counted by exactly one manifest, or is an ancestor of a counted subtree,
+                and every count matches the spans returned. Manifest spans are not returned.
+                Defaults to False, which never reports complete coverage.
 
         Raises:
             ValueError: If the template, timeout, or response size limit is invalid.
@@ -104,29 +112,36 @@ class OtlpJsonTraceClient:
             raise ValueError("timeout_seconds must be positive.")
         if max_response_bytes < 1:
             raise ValueError("max_response_bytes must be positive.")
+        if not isinstance(completion_manifest, bool):
+            raise ValueError("completion_manifest must be a bool.")
         self._url_template = url_template
         self._headers = dict(headers or {})
         self._timeout_seconds = timeout_seconds
         self._max_response_bytes = max_response_bytes
         self._http_client = http_client
+        self._completion_manifest = completion_manifest
 
     def get_identifier(self) -> ComponentIdentifier:
         """Return the endpoint without its query, fragment, or headers, which may hold credentials."""
         parsed = urlsplit(self._url_template)
         endpoint = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
-        return ComponentIdentifier.of(
-            self,
-            params={
-                "endpoint": endpoint,
-                "format": "otlp_json",
-                "timeout_seconds": self._timeout_seconds,
-                "max_response_bytes": self._max_response_bytes,
-            },
-        )
+        params: dict[str, Any] = {
+            "endpoint": endpoint,
+            "format": "otlp_json",
+            "timeout_seconds": self._timeout_seconds,
+            "max_response_bytes": self._max_response_bytes,
+        }
+        if self._completion_manifest:
+            # Only when set, so clients that do not trust manifests keep their stored identity.
+            params["completion_manifest"] = True
+        return ComponentIdentifier.of(self, params=params)
 
     async def get_spans_async(self, *, query: TraceQuery) -> TraceQueryResult:
         """
-        Fetch every trace in the query's scope and report incomplete coverage.
+        Fetch every trace in the query's scope and report its coverage.
+
+        Coverage is incomplete unless ``completion_manifest`` is set and every requested trace
+        was retrieved and is accounted for by its manifests.
 
         Returns:
             TraceQueryResult: The retrieved spans, or an unavailable result when the backend has
@@ -153,12 +168,20 @@ class OtlpJsonTraceClient:
                 raise TraceAcquisitionError("No requested trace could be retrieved from the trace backend.")
             return TraceQueryResult(available=False, coverage=TraceCoverage(reasons=("trace_not_found",)))
         ordered = sorted(spans.values(), key=lambda span: (span.start_time, span.trace_id, span.span_id))
+        if self._completion_manifest:
+            for trace_id in query.scope.trace_ids:
+                trace_spans = [span for span in ordered if span.trace_id == trace_id]
+                if trace_spans and (reason := _check_manifests(trace_spans)) is not None:
+                    reasons.append(reason)
+            ordered = [span for span in ordered if TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE not in span.attributes]
         if len(ordered) > query.limit:
             reasons.append("query_limit_exceeded")
-        reasons.append("remote_completion_unknown")
+        if not self._completion_manifest:
+            reasons.append("remote_completion_unknown")
+        reasons = list(dict.fromkeys(reasons))
         return TraceQueryResult(
             spans=tuple(ordered[: query.limit]),
-            coverage=TraceCoverage(complete=False, reasons=tuple(dict.fromkeys(reasons))),
+            coverage=TraceCoverage(complete=not reasons, reasons=tuple(reasons)),
         )
 
     @asynccontextmanager
@@ -203,6 +226,57 @@ class OtlpJsonTraceClient:
             return "trace_response_invalid"
         spans.update(trace_spans)
         return None
+
+
+def _check_manifests(spans: list[TraceSpan]) -> str | None:
+    """
+    Check one retrieved trace against the manifests in it.
+
+    Each manifest counts the subtree under its parent span. The trace is accounted for when every
+    count matches the finished spans returned under that parent, and every other span is an
+    ancestor of a counted subtree, such as the caller's own request span.
+
+    Returns:
+        str | None: None when the manifests account for every span, otherwise why not.
+    """
+    manifests = [span for span in spans if TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE in span.attributes]
+    if not manifests:
+        return "completion_manifest_missing"
+    regular = {span.span_id: span for span in spans if TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE not in span.attributes}
+    children: dict[str, list[str]] = {}
+    for span in regular.values():
+        if span.parent_span_id is not None:
+            children.setdefault(span.parent_span_id, []).append(span.span_id)
+    roots = [manifest.parent_span_id for manifest in manifests]
+    if any(root is None for root in roots):
+        return "completion_manifest_invalid"
+    if len(set(roots)) != len(roots) or any(root not in regular for root in roots):
+        # A second manifest for one subtree, or a manifest whose subtree is missing, accounts for nothing.
+        return "completion_manifest_mismatch"
+    counted: set[str] = set()
+    for manifest in manifests:
+        count = manifest.attributes[TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE]
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            return "completion_manifest_invalid"
+        root = cast("str", manifest.parent_span_id)
+        # Another process's subtree, entered through a propagated context, carries its own manifest.
+        subtree = [root]
+        index = 0
+        while index < len(subtree):
+            subtree += [child for child in children.get(subtree[index], ()) if child not in roots]
+            index += 1
+        if len(subtree) != count or any(regular[span_id].end_time is None for span_id in subtree):
+            return "completion_manifest_mismatch"
+        counted.update(subtree)
+    ancestors: set[str] = set()
+    for root in roots:
+        parent = regular[cast("str", root)].parent_span_id
+        while parent is not None and parent in regular and parent not in ancestors:
+            ancestors.add(parent)
+            parent = regular[parent].parent_span_id
+    if any(span_id not in counted and span_id not in ancestors for span_id in regular):
+        return "completion_manifest_mismatch"
+    return None
 
 
 def _parse_trace_document(document: Any, *, trace_id: str) -> dict[tuple[str, str], TraceSpan]:
