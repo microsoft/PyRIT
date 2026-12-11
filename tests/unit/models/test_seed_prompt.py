@@ -3,6 +3,7 @@
 
 import textwrap
 import uuid
+from typing import assert_type
 
 import pytest
 
@@ -318,3 +319,21 @@ class TestSeedPromptResponseJsonSchemaResolution:
 
         with pytest.raises(ValueError, match="Set only one of response_json_schema"):
             SeedPrompt.from_yaml_file(yaml_file)
+
+
+class _DerivedSeedPrompt(SeedPrompt):
+    pass
+
+
+@pytest.mark.parametrize("prompt_cls", [SeedPrompt, _DerivedSeedPrompt])
+def test_with_value_returns_calling_class(prompt_cls: type[SeedPrompt]) -> None:
+    copied = prompt_cls(value="Original", data_type="text").with_value("Edited")
+
+    assert type(copied) is prompt_cls
+    assert copied.value == "Edited"
+
+
+def test_with_value_preserves_subclass_type() -> None:
+    copied = _DerivedSeedPrompt(value="Original", data_type="text").with_value("Edited")
+
+    assert_type(copied, _DerivedSeedPrompt)
