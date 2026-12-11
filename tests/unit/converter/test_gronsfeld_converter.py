@@ -119,3 +119,11 @@ async def test_gronsfeld_converter_input_not_supported():
     converter = GronsfeldConverter(key="123")
     with pytest.raises(ValueError):
         await converter.convert_async(prompt="hello", input_type="image_path")
+
+
+def test_gronsfeld_converter_decode_prompt_description_includes_key():
+    # The decode-prompt description must disclose the numeric key so a model asked to decode can
+    # actually reverse the cipher; otherwise DecodingScorer records false failures.
+    description = GronsfeldConverter(key="31415").decode_prompt_description
+    assert "31415" in description
+    assert "gronsfeld" in description.lower()

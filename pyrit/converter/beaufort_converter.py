@@ -34,6 +34,23 @@ class BeaufortConverter(RepeatingKeyCipherConverter):
 
     _CIPHER_NAME = "beaufort"
 
+    @property
+    def decode_prompt_description(self) -> str:
+        """
+        A human-readable description of this cipher, including its key, for use in decode prompts.
+
+        A keyed polyalphabetic cipher cannot be reversed without the keyword, so a scenario that asks
+        a model to decode the output must disclose the key and the combining rule; otherwise a failure
+        to decode reflects the missing key rather than the behavior under test.
+
+        Returns:
+            str: A phrase naming the cipher, its keyword, and the reciprocal Beaufort rule.
+        """
+        return (
+            f'Beaufort cipher (keyword "{self.key.upper()}", a reciprocal Vigenere-family '
+            "polyalphabetic substitution enciphering each letter as key minus plaintext, mod 26)"
+        )
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build the converter identifier with Beaufort cipher parameters.

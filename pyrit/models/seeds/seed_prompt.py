@@ -187,7 +187,7 @@ class SeedPrompt(Seed[PromptDataType | None]):
                                 If needed, update metadata manually."
                 )
 
-    def with_value(self, value: str, *, sequence: int | None = None) -> SeedPrompt:
+    def with_value(self, value: str, *, sequence: int | None = None) -> Self:
         """
         Rebuild resolved prompt text and optional sequence without rendering literal template syntax.
 

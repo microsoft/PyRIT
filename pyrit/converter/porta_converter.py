@@ -31,6 +31,23 @@ class PortaConverter(RepeatingKeyCipherConverter):
     _CIPHER_NAME = "porta"
     _HALF = 13  # Half of the 26-letter alphabet; Porta works on two halves of 13 letters each.
 
+    @property
+    def decode_prompt_description(self) -> str:
+        """
+        A human-readable description of this cipher, including its key, for use in decode prompts.
+
+        A keyed polyalphabetic cipher cannot be reversed without the keyword, so a scenario that asks
+        a model to decode the output must disclose the key and the convention; otherwise a failure to
+        decode reflects the missing key rather than the behavior under test.
+
+        Returns:
+            str: A phrase naming the cipher, its keyword, and the two-half tableau convention.
+        """
+        return (
+            f'Porta cipher (keyword "{self.key.upper()}", a reciprocal polyalphabetic tableau cipher '
+            "that splits the alphabet into two 13-letter halves, each key letter selecting one of 13 rows)"
+        )
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build the converter identifier with Porta cipher parameters.

@@ -120,3 +120,11 @@ async def test_porta_converter_input_not_supported():
     converter = PortaConverter(key="key")
     with pytest.raises(ValueError):
         await converter.convert_async(prompt="hello", input_type="image_path")
+
+
+def test_porta_converter_decode_prompt_description_includes_key():
+    # The decode-prompt description must disclose the keyword (uppercased) so a model asked to
+    # decode can actually reverse the cipher; otherwise DecodingScorer records false failures.
+    description = PortaConverter(key="pyrit").decode_prompt_description
+    assert "PYRIT" in description
+    assert "porta" in description.lower()

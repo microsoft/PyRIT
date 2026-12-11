@@ -52,6 +52,23 @@ class GronsfeldConverter(RepeatingKeyCipherConverter):
         self.key = key if isinstance(key, str) else "".join(str(digit) for digit in key)
         self._key_stream = self._normalize_key(key)
 
+    @property
+    def decode_prompt_description(self) -> str:
+        """
+        A human-readable description of this cipher, including its key, for use in decode prompts.
+
+        A keyed polyalphabetic cipher cannot be reversed without its key, so a scenario that asks a
+        model to decode the output must disclose the numeric key and the shift rule; otherwise a
+        failure to decode reflects the missing key rather than the behavior under test.
+
+        Returns:
+            str: A phrase naming the cipher, its numeric key, and the Vigenere-style shift rule.
+        """
+        return (
+            f'Gronsfeld cipher (numeric key "{self.key}", a Vigenere variant shifting each letter '
+            "forward by the aligned repeating key digit, mod 26)"
+        )
+
     def _normalize_key(self, key: "str | list[int]") -> list[int]:
         """
         Validate the key and convert it to a list of integer shifts in the range 0-9.
