@@ -100,3 +100,20 @@ async def test_affine_converter_input_not_supported():
     converter = AffineConverter(a=5, b=8)
     with pytest.raises(ValueError):
         await converter.convert_async(prompt="hello", input_type="image_path")
+
+
+def test_affine_converter_decode_prompt_description_discloses_keys():
+    # The Affine cipher cannot be reversed without a and b, so the decode-prompt description must
+    # disclose both keys (otherwise DecodingScorer logs false failures for the affine technique).
+    converter = AffineConverter(a=7, b=3)
+    description = converter.decode_prompt_description
+    assert "affine cipher" in description.lower()
+    assert "7" in description
+    assert "3" in description
+
+
+def test_affine_converter_decode_prompt_description_reflects_normalized_b():
+    # b is stored modulo 26, so the disclosed shift matches the key actually used to encipher.
+    converter = AffineConverter(a=5, b=34)
+    assert converter.b == 8
+    assert "8" in converter.decode_prompt_description

@@ -58,6 +58,23 @@ class AffineConverter(Converter):
         self.b = b % 26
         self.append_description = append_description
 
+    @property
+    def decode_prompt_description(self) -> str:
+        """
+        A human-readable description of this cipher, including its keys, for use in decode prompts.
+
+        The Affine cipher is keyed by the multiplier ``a`` and the shift ``b``, so a scenario that
+        asks a model to decode the output must disclose them and the enciphering convention;
+        otherwise a failure to decode reflects the missing keys rather than the behavior under test.
+
+        Returns:
+            str: A phrase naming the cipher, its keys ``a`` and ``b``, and the enciphering formula.
+        """
+        return (
+            f"affine cipher (each letter mapped to 0-25 with A/a=0..Z/z=25 and enciphered as "
+            f"E(x) = ({self.a} * x + {self.b}) mod 26; case preserved, non-letters unchanged)"
+        )
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build the converter identifier with Affine cipher parameters.
