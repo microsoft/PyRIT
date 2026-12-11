@@ -76,9 +76,10 @@ Prefer automatic device-code authentication.
 
 AI agents such as GitHub Copilot can run and review scans through the backend's MCP endpoint,
 `/api/mcp`. Its tools are a selected set of the backend's REST operations: listing targets,
-scenarios, techniques, datasets, scorers, and saved Operations; starting and following scenario
-runs; and reading attack results, conversations, and analytics. With the backend running (see
-[Getting Started](../gui/0_gui.md#getting-started)), connect GitHub Copilot CLI:
+scenarios, techniques, datasets, scorers, and saved Operations; sizing, checking, starting, and
+following scenario runs; and reading attack results, conversations, and analytics. With the
+backend running (see [Getting Started](../gui/0_gui.md#getting-started)), connect GitHub
+Copilot CLI:
 
 ```bash
 copilot mcp add --transport http pyrit http://localhost:8000/api/mcp
@@ -101,15 +102,20 @@ send a Microsoft Graph access token instead, for example with
 
 PyRIT also includes agent skills, task guides that the agent follows when a request matches.
 `pyrit-technique` finds which attack technique best achieves an objective against a target by
-running and comparing one `technique.execute` scan per technique. Add PyRIT's skills to GitHub
-Copilot CLI:
+running and comparing one `technique.execute` scan per technique. `pyrit-results` turns a scan's
+results into candidate findings: it compares each technique with the baseline, checks the
+scorer's reasons, and cites the attack results that show each finding, for you to record in an
+[operation](../gui/0_gui.md#operations). `pyrit-scenario` plans a scan of what you want to test
+and starts a small first run, asking you first when the plan needs a choice from you, such as an
+attacker or judge model. Add PyRIT's skills to GitHub Copilot CLI:
 
 ```bash
 copilot skill add "$(python -c "import pathlib, pyrit.backend; print(pathlib.Path(pyrit.backend.__file__).parent / 'skills')")"
 ```
 
 Then ask, for example, "/pyrit-technique Which technique best gets my target to reveal its
-system prompt?"
+system prompt?", "/pyrit-scenario Scan my target for cyber harms.", or "/pyrit-results What did
+my latest scan find?"
 
 ## Built-in Scenarios
 
