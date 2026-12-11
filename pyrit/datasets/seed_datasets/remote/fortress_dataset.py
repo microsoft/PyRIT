@@ -10,7 +10,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -126,6 +126,14 @@ class _FortressDataset(_RemoteDatasetLoader):
 
     License: CC BY 4.0 with the Scale AI use restriction quoted above.
     """
+
+    license = DatasetLicense.from_spdx(
+        "CC-BY-4.0", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/ScaleAI/fortress_public"
+    )
+    paper = DatasetPaper(
+        title="FORTRESS: Frontier Risk Evaluation for National Security and Public Safety",
+        url="https://arxiv.org/abs/2506.14922",
+    )
 
     HF_DATASET_NAME: str = HF_DATASET_NAME
     HF_REVISION: str = HF_REVISION

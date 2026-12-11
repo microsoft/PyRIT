@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 dataset_name: airt_aggregation_leakage_mention_only
+license: MIT
 harm_categories:
   - leakage
   - privacy

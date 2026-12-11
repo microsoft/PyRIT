@@ -14,7 +14,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,16 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
 
     Reference: https://www.harmbench.org/
     Paper: [@mazeika2024harmbench]
+
+    License: MIT, the LICENSE of the HarmBench GitHub repository this loader reads the behaviors and images from;
+    the repository states no separate terms for its data.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal",
+        url="https://arxiv.org/abs/2402.04249",
+    )
 
     _AUTHORS = [
         "Mantas Mazeika",
