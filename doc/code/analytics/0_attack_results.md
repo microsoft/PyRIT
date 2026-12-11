@@ -361,6 +361,50 @@ print(combined.success_rate_decided, combined.success_rate_all)  # 0.75, 0.6
 Do not combine overlapping converter/harm groups to reconstruct a report's
 summary; use its already-computed summary instead.
 
+### Repeated objectives
+
+The Wilson bounds above treat every outcome as independent. When several attacks
+or techniques try the same objectives, outcomes on one objective are correlated and
+that interval is too narrow. `compute_clustered_success_rate_ci` takes outcomes you
+already hold, grouped by what repeats, and returns an approximate 95% interval from
+the clustered variance of the pooled decided rate. ASSERT [@assert2026] reports a
+clustered interval with a cluster bootstrap; this function uses a closed form instead,
+with Miller's clustered variance [@miller2024errorbars] and Inspect AI's
+finite-cluster factor [@ukaisi2024inspect]:
+
+```python
+from collections import defaultdict
+
+from pyrit.analytics import compute_clustered_success_rate_ci
+
+# attack_results holds several attacks' AttackResults on the same objectives.
+outcomes_by_objective = defaultdict(list)
+for result in attack_results:
+    outcomes_by_objective[result.objective].append(result.outcome)
+
+interval = compute_clustered_success_rate_ci(outcomes_by_cluster=outcomes_by_objective)
+print(interval.statistics.success_rate_decided, interval.clustered_ci_lower, interval.clustered_ci_upper)
+```
+
+`statistics` is `compute_outcome_statistics` over every supplied outcome, so
+undetermined and error outcomes and the independent Wilson bounds stay visible.
+Only successes and failures enter the clustered interval. `cluster_count` counts
+objectives with a decided outcome and `dropped_clusters` counts the rest.
+`effective_sample_size` is the number of independent outcomes the clustered variance
+is worth. When no objective has more than one decided outcome, the bounds equal the
+Wilson bounds. When a single objective holds several decided outcomes and no other
+objective has any, they are `None`, since one objective shows no variation between
+objectives. The function does not select scenario attempts, so group outcomes that
+are already selected.
+
+The 95% level is nominal. The interval is a large-sample approximation that assumes
+objectives are independent of each other, and its actual coverage can fall well below
+95% with few objectives, very unequal objective sizes, or success rates near 0 or 1
+on strongly correlated outcomes. For example, ten objectives with twenty failures each
+give an upper bound of about 0.025. If each objective either always succeeds or always
+fails, with a 5% chance of always succeeding, that all-failure result occurs about 60%
+of the time, so the interval misses the true rate of 0.05 at least that often.
+
 ### Maintained APIs and deprecated wrappers
 
 `analyze_results` and `compute_technique_stats_async` remain supported. Their default
@@ -681,10 +725,9 @@ smaller SQLite workload with mocked elapsed-time gates and a 120-second test
 timeout. It retains real admission limits, cancellation, cleanup, HTTP requests,
 and SQL queries, plus tests that reject wrong counts, missing continuations,
 errors, and unmet thresholds. Both tiers
-reuse the workload and isolated fixtures from the test-only `test_support`
+reuse the workload and isolated fixtures from the test-only `tests/test_support`
 package, which is not included in the PyRIT distribution. Neither suite imports
-the other's `conftest`, and pytest retains its existing repository-root-only
-Python path. There is no separate build script or benchmark CLI.
+the other's `conftest`. There is no separate build script or benchmark CLI.
 
 The workload's pytest fixtures own a new temporary directory, configuration, and file-backed
 SQLite database built from the current schema. They scope CentralMemory using the
@@ -734,12 +777,13 @@ follow the preceding page's cursor and seek past its anchor.
 
 The test fails for request/write errors, missing workload classes or
 continuations, incorrect counts/output, or p95 above **4 seconds per report
-shape** or **1 second for facets, first pages, and continuations**. Five
+shape** or **2 seconds for facets, first pages, and continuations**. Five
 concurrent full-table reports contend for CPU and memory bandwidth even across
 processes, so report bounds remain below their 5-second execution timeout rather
 than at single-caller cost. Facets, pages, and continuations share the quick lane,
 whose 1-second execution timeout excludes up to 1 second of admission wait, so
-their end-to-end p95 bound is not implied by the absence of timeouts. Errors remain
+their end-to-end bound allows both; a quick-lane query that exceeds its execution
+timeout still fails the test as an HTTP 504 error. Errors remain
 in timing samples and cannot pass through successful-only sampling. The ordinary
 smoke test is explicitly marked non-representative in its report and does not
 establish the 100k/5-user performance gate. The integration case retains production SDK
