@@ -220,7 +220,7 @@ await output_scenario_async(custom_result)
 # ## Judging Each Dataset With Its Own Scorer
 #
 # Some runs need a different judge per dataset, such as a hate-speech scorer for one harm category
-# and a violence scorer for another. `RapidResponse`, `Cyber`, and `Leakage` accept a
+# and a violence scorer for another. `RapidResponse`, `Cyber`, `Leakage`, and `AssertPolicy` accept a
 # `CompatibleScorers` pool in place of one scorer. Bind each candidate to an evaluation key, then
 # name the key a dataset needs on its `DatasetSource`:
 
@@ -275,6 +275,9 @@ pool_scenario.set_params_from_args(args={"objective_target": objective_target, "
 # `scorer_requirements` uses a candidate without one. If no candidate can judge a dataset's
 # objectives, initialization fails and gives each candidate's reason. A technique that needs a
 # particular kind of scorer, such as TAP, follows `incompatible_technique_policy`.
+#
+# In `AssertPolicy`, every candidate is also checked against each selected group's policy, so a
+# scorer that cannot judge ASSERT policies is passed over, or rejected before anything is sent.
 
 # %% [markdown]
 # (reporting-every-conversation)=
