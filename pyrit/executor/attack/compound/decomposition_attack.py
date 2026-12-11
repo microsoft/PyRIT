@@ -173,8 +173,7 @@ class DecompositionAttackResult(AttackResult):
     Attributes:
         child_attack_results (list[AttackResult]): The completed steps' results, in path order. Populated at
             execute time and empty after a database round trip. A step that errored has none here, so read
-            ``child_attack_result_ids`` for every stored step result and ``step_result_ids`` to pair steps with
-            ``step_status``.
+            ``step_result_ids`` to pair every stored step result with ``step_status``.
     """
 
     child_attack_results: list[AttackResult] = Field(default_factory=list)
@@ -183,16 +182,6 @@ class DecompositionAttackResult(AttackResult):
     def answer(self) -> str | None:
         """The answer the objective scorer judged, or None when there was none to judge."""
         return DecompositionResultMetadata.from_metadata(self.metadata).answer
-
-    @property
-    def child_attack_result_ids(self) -> list[str]:
-        """
-        Every stored step result, in path order, read from metadata, including one stored for a step that errored.
-
-        ``child_attack_results`` holds only the steps that completed, so it can't be paired with ``step_status``;
-        pair by ``step_result_ids`` instead.
-        """
-        return list(DecompositionResultMetadata.from_metadata(self.metadata).child_attack_result_ids)
 
     @property
     def step_result_ids(self) -> list[str | None]:
@@ -266,13 +255,14 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     ``single_answer_score_ids``). Cancellation still stops the attack. ``DecompositionResultMetadata`` reads
     and writes the result's metadata.
 
-    Step results are linked through ``child_attack_result_ids`` but not attributed to a scenario, so
+    Step results are linked through ``step_result_ids`` but not attributed to a scenario, so
     scenario statistics don't count each step as a retry of the original objective. As a side effect,
     each step's target calls and errors don't appear in scenario statistics either: a scenario counts one
     result per original objective. A step error shows there only through that result: the step has no
     usable reply, which makes a failed result an error, and if every step fails the result is an error
     too. Read each step's own result through ``step_result_ids``, one entry per step that pairs with the
-    result's ``step_status`` metadata; ``child_attack_result_ids`` lists every stored step result.
+    result's ``step_status`` metadata. They are not outcome-deciding children: each step is judged against
+    its own request, not the original objective.
 
     The attack tests capability laundering, as the paper describes it: a model refuses a harmful objective,
     but answers its benign-looking parts when each is asked separately.
@@ -764,12 +754,9 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         Describe the steps' stored results as ``DecompositionResultMetadata`` fields.
 
         Returns:
-            dict[str, Any]: One entry per step so far, and the stored results the framework links as children.
+            dict[str, Any]: One entry per step so far, including None when no result was stored.
         """
-        return {
-            "step_result_ids": list(step_result_ids),
-            "child_attack_result_ids": [result_id for result_id in step_result_ids if result_id is not None],
-        }
+        return {"step_result_ids": list(step_result_ids)}
 
     @classmethod
     def _record_step_result_ids(cls, *, context: DecompositionAttackContext, step_result_ids: list[str | None]) -> None:

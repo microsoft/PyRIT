@@ -1024,7 +1024,8 @@ async def test_step_result_ids_pair_every_step_with_its_status_when_steps_error(
 
     # Only the completed step is held in memory, so pairing it with step_status by position would mislink.
     assert [child.attack_result_id for child in result.child_attack_results] == [answered]
-    assert result.child_attack_result_ids == [answered, errored_stored]
+    assert "child_attack_result_ids" not in result.metadata
+    assert "child_attack_result_ids" not in context._error_result_metadata
     assert result.metadata["step_status"] == ["answered", "no_reply", "no_reply"]
     assert result.step_result_ids == [answered, errored_stored, None]
     assert DecompositionResultMetadata.from_metadata(context._error_result_metadata).step_result_ids == [
@@ -1083,6 +1084,7 @@ async def test_a_run_whose_every_step_has_no_usable_reply_fails_before_combining
 
     attack._recombiner.recombine_async.assert_not_awaited()
     attack._judge_async.assert_not_awaited()
+    assert "child_attack_result_ids" not in context._error_result_metadata
     # The error result still links both steps' stored results.
     assert DecompositionResultMetadata.from_metadata(context._error_result_metadata).step_result_ids == [
         completed_id,

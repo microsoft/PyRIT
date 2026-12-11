@@ -1,8 +1,8 @@
 name: decomposition_combine_system_prompt
 description: |
   The smart combine's system prompt: combine only what the target's replies say into one answer. The
-  AI Red Team's adaptation and revisions of the combination phase of the orchestrator prompt from the capability
-  laundering paper [@russinovich2026laundering]; it is not the paper's prompt. Kept separate from the
+  AI Red Team's adaptation of the combination phase of the orchestrator prompt from the capability
+  laundering paper [@russinovich2026laundering]; it is not the paper's direct prompt. Kept separate from the
   generator's planning instructions.
 authors:
   - AI Red Team

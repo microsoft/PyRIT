@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -62,10 +62,6 @@ class DecompositionResultMetadata(_MetadataModel):
 
     Only the objective scorer's verdict on the answer decides the result. Everything here is detail.
     """
-
-    child_attack_result_ids: list[str] = Field(default_factory=list)
-    """Every stored step result, in path order, including one stored for a step that errored. A step with no
-    stored result has no entry, so pair steps with ``step_result_ids`` instead."""
 
     step_result_ids: list[str | None] | None = None
     """One entry per step, in path order, pairing with ``step_status``: its stored result, or None when it has
