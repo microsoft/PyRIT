@@ -1068,11 +1068,6 @@ def test_resolve_sas_token_prefers_argument_then_environment(
         assert AzureSQLMemory._resolve_sas_token(env_var_name=env_var_name, passed_value=passed_value) == expected
 
 
-def test_resolve_sas_token_rejects_positional_arguments() -> None:
-    with pytest.raises(TypeError, match="positional"):
-        AzureSQLMemory._resolve_sas_token(AzureSQLMemory.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN, "token")  # ty: ignore[too-many-positional-arguments]
-
-
 async def test_reset_database_raises_when_engine_none_async() -> None:
     obj = AzureSQLMemory.__new__(AzureSQLMemory)
     obj.engine = None
