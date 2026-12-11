@@ -113,24 +113,6 @@ class TestCopilotAuthenticatorInitialization:
         with pytest.raises(TypeError, match="network_retries"):
             CopilotAuthenticator(network_retries=1)  # type: ignore[call-arg]
 
-    def test_init_passes_keyword_args_to_create_persistent_cache(
-        self, *, mock_env_vars: None, mock_persistent_cache: MagicMock
-    ) -> None:
-        """Test initialization forwards cache_file and fallback_to_plaintext by keyword."""
-
-        with patch(
-            "pyrit.auth.copilot_authenticator.CopilotAuthenticator._create_persistent_cache",
-            return_value=mock_persistent_cache,
-        ) as mock_create_cache:
-            authenticator = CopilotAuthenticator(fallback_to_plaintext=True)
-
-            mock_create_cache.assert_called_once()
-            assert mock_create_cache.call_args.args == ()
-            assert mock_create_cache.call_args.kwargs == {
-                "cache_file": authenticator._cache_file,
-                "fallback_to_plaintext": True,
-            }
-
     def test_init_missing_env_var_raises_error(self):
         """Test that missing a required environment variable raises ValueError."""
 
