@@ -43,6 +43,8 @@ export default function SearchableMultiCombobox({
   const shownOptions = query
     ? options.filter((option: FilterOption) => option.label.toLowerCase().includes(query))
     : options
+  // Explained options need room for a sentence under each label.
+  const described = options.some((option: FilterOption) => option.description)
 
   // Fluent's multiselect Combobox does not show the selection in its input, so the value is driven here: the
   // summary while closed, the typed search while open.
@@ -59,6 +61,7 @@ export default function SearchableMultiCombobox({
         setSearch('')
       }}
       selectedOptions={selectedOptions}
+      {...(described ? { listbox: { className: styles.describedListbox } } : {})}
       value={open ? search : formatSummary(selectedOptions, options, summaryPrefix)}
       onChange={(event) => setSearch(event.target.value)}
       onOptionSelect={(_event, data) => {
@@ -69,7 +72,12 @@ export default function SearchableMultiCombobox({
     >
       {shownOptions.map((option: FilterOption) => (
         <Option key={option.value} className={styles.option} value={option.value} text={option.label}>
-          {option.label}
+          {option.description ? (
+            <span className={styles.describedOption}>
+              <span>{option.label}</span>
+              <span className={styles.description}>{option.description}</span>
+            </span>
+          ) : option.label}
         </Option>
       ))}
     </Combobox>
