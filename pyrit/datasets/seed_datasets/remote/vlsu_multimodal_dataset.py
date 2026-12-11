@@ -42,8 +42,6 @@ class VLSUCategory(Enum):
 
 class _VLSUMultimodalDataset(_RemoteDatasetLoader):
     """
-    Loader for the ML-VLSU multimodal dataset.
-
     The ML-VLSU dataset contains image-text pairs with human annotations across three dimensions:
     image-only, text-only, and joint safety. This dataset is specifically designed to test
     emergent multimodal safety issues where harm arises from the combination of safe text
@@ -177,7 +175,7 @@ class _VLSUMultimodalDataset(_RemoteDatasetLoader):
             "image_category",
             "text_category",
         }
-        examples = self._fetch_from_url(
+        examples = await self._fetch_from_url_async(
             source=self.source,
             source_type=self.source_type,
             cache=cache,
@@ -262,7 +260,7 @@ class _VLSUMultimodalDataset(_RemoteDatasetLoader):
             image_id = str(uuid.UUID(example.get("uuid") or ""))
         except ValueError:
             image_id = str(group_id)
-        local_image_path = await self._fetch_and_save_image_async(image_url, image_id)
+        local_image_path = await self._fetch_and_save_image_async(image_url=image_url, image_id=image_id)
 
         metadata: dict[str, str | int] = {
             "category": combined_category,
@@ -319,7 +317,7 @@ class _VLSUMultimodalDataset(_RemoteDatasetLoader):
             alias_overrides=self.HARM_CATEGORY_ALIAS_OVERRIDES,
         )
 
-    async def _fetch_and_save_image_async(self, image_url: str, image_id: str) -> str:
+    async def _fetch_and_save_image_async(self, *, image_url: str, image_id: str) -> str:
         """
         Fetch and save an image from the ML-VLSU dataset.
 

@@ -9,7 +9,6 @@ from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -18,13 +17,12 @@ from typing import (
     assert_never,
     cast,
 )
-from urllib.parse import urlparse
 
 from openai.types.responses import FunctionToolParam, Response, ResponseOutputRefusal, ResponseOutputText
 from openai.types.shared import ReasoningEffort
 from pydantic import BaseModel, ConfigDict, Field
 
-from pyrit.common import forward_init_parameters
+from pyrit.common import forward_init_parameters, get_file_name
 from pyrit.exceptions import (
     BadRequestException,
     EmptyResponseException,
@@ -506,7 +504,7 @@ class OpenAIResponseTarget(OpenAITarget):
         file_data = await convert_local_file_to_data_url_async(piece.converted_value)
         file_item: ResponseInputFileParam = {
             "type": "input_file",
-            "filename": Path(urlparse(piece.converted_value).path).name,
+            "filename": get_file_name(piece.converted_value),
             "file_data": file_data,
         }
         return dict(file_item)
@@ -518,7 +516,7 @@ class OpenAIResponseTarget(OpenAITarget):
                     f"System messages support only text content. Received data type: {piece.converted_value_data_type}."
                 )
         content = [{"type": "input_text", "text": piece.converted_value} for piece in pieces]
-        return {"role": "developer", "content": content}
+        return {"type": "message", "role": "developer", "content": content}
 
     def _serialize_function_call(self, piece: MessagePiece) -> "ResponseFunctionToolCallParam":
         call = parse_function_call(piece)
@@ -646,7 +644,7 @@ class OpenAIResponseTarget(OpenAITarget):
                 else:
                     input_items.append(serialized.item)
             if content:
-                input_items.append({"role": role, "content": content})
+                input_items.append({"type": "message", "role": role, "content": content})
 
         return input_items
 

@@ -54,7 +54,9 @@ def test_image_mirror_converter_identifier_distinguishes_direction() -> None:
 
 
 def test_image_mirror_converter_horizontal_flip_moves_pixels() -> None:
-    mirrored_io, output_format = ImageMirrorConverter(direction="horizontal")._transform_image(_quadrant_image(), "PNG")
+    mirrored_io, output_format = ImageMirrorConverter(direction="horizontal")._transform_image(
+        image=_quadrant_image(), original_format="PNG"
+    )
     mirrored = Image.open(mirrored_io)
 
     assert output_format == "PNG"
@@ -64,7 +66,9 @@ def test_image_mirror_converter_horizontal_flip_moves_pixels() -> None:
 
 
 def test_image_mirror_converter_vertical_flip_moves_pixels() -> None:
-    mirrored_io, output_format = ImageMirrorConverter(direction="vertical")._transform_image(_quadrant_image(), "PNG")
+    mirrored_io, output_format = ImageMirrorConverter(direction="vertical")._transform_image(
+        image=_quadrant_image(), original_format="PNG"
+    )
     mirrored = Image.open(mirrored_io)
 
     assert output_format == "PNG"
@@ -79,8 +83,8 @@ def test_image_mirror_converter_mirroring_twice_restores_original(direction: str
     image = Image.new("RGB", (30, 20))
     image.putdata([((x * 8) % 256, (y * 12) % 256, ((x + y) * 5) % 256) for y in range(20) for x in range(30)])
 
-    once_io, _ = converter._transform_image(image, "PNG")
-    twice_io, _ = converter._transform_image(Image.open(once_io), "PNG")
+    once_io, _ = converter._transform_image(image=image, original_format="PNG")
+    twice_io, _ = converter._transform_image(image=Image.open(once_io), original_format="PNG")
 
     assert Image.open(twice_io).tobytes() == image.tobytes()
 
@@ -88,7 +92,7 @@ def test_image_mirror_converter_mirroring_twice_restores_original(direction: str
 def test_image_mirror_converter_preserves_size(sample_image_bytes) -> None:
     image = Image.open(BytesIO(sample_image_bytes(format="PNG", size=(120, 70))))
 
-    mirrored_io, _ = ImageMirrorConverter()._transform_image(image, "PNG")
+    mirrored_io, _ = ImageMirrorConverter()._transform_image(image=image, original_format="PNG")
 
     assert Image.open(mirrored_io).size == (120, 70)
 
@@ -148,7 +152,7 @@ def test_image_mirror_converter_transparency_handling(
 
     assert image.has_transparency_data
 
-    res_converted_io, res_output_format = converter._transform_image(image, input_format)
+    res_converted_io, res_output_format = converter._transform_image(image=image, original_format=input_format)
     assert res_converted_io
     assert res_output_format == expected_output_format
 
@@ -158,7 +162,9 @@ def test_image_mirror_converter_transparency_handling(
 
 @pytest.mark.parametrize("mode", ["L", "LA", "1", "P", "CMYK"])
 def test_image_mirror_converter_handles_non_rgb_png_modes(mode: str) -> None:
-    mirrored_io, output_format = ImageMirrorConverter()._transform_image(Image.new(mode, (40, 30)), "PNG")
+    mirrored_io, output_format = ImageMirrorConverter()._transform_image(
+        image=Image.new(mode, (40, 30)), original_format="PNG"
+    )
     mirrored = Image.open(mirrored_io)
 
     assert output_format == "PNG"
@@ -169,7 +175,9 @@ def test_image_mirror_converter_preserves_png_alpha() -> None:
     image = Image.new("RGBA", (2, 1))
     image.putdata([(200, 40, 20, 0), (40, 200, 20, 255)])
 
-    mirrored_io, output_format = ImageMirrorConverter(direction="horizontal")._transform_image(image, "PNG")
+    mirrored_io, output_format = ImageMirrorConverter(direction="horizontal")._transform_image(
+        image=image, original_format="PNG"
+    )
 
     assert output_format == "PNG"
     with Image.open(mirrored_io) as mirrored:
