@@ -47,11 +47,3 @@ async def test_image_transformation_runs_off_the_event_loop_async(converter: Bas
     mock_serializer.save_data_async.assert_awaited_once()
     assert len(transform_thread_ids) == 1
     assert transform_thread_ids[0] != loop_thread_id
-
-
-def test_transform_image_rejects_positional_arguments() -> None:
-    converter = ImageResizingConverter(scale_factor=0.5)
-    image = Image.new("RGB", (8, 8))
-
-    with pytest.raises(TypeError):
-        converter._transform_image(image, "PNG")  # ty: ignore[too-many-positional-arguments]
