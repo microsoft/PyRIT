@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import uuid
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -20,6 +21,7 @@ from pyrit.models import (
     ComponentIdentifier,
     SeedPrompt,
 )
+from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
 from pyrit.prompt_target import PromptTarget
 from pyrit.score import TrueFalseScorer
@@ -439,3 +441,30 @@ class TestManyShotJailbreakAttackWithConverters:
             # Verify parent method was called
             mock_perform.assert_called_once_with(context=basic_context)
             assert result == mock_result
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "many_shot_kwargs",
+    [
+        {"example_count": 5},
+        {"many_shot_examples": [{"user": "question1", "assistant": "answer1"}]},
+    ],
+)
+def test_custom_example_selection_changes_full_and_eval_hash(
+    mock_objective_target: MagicMock, many_shot_kwargs: dict[str, Any]
+) -> None:
+    default = ManyShotJailbreakAttack(objective_target=mock_objective_target)
+    custom = ManyShotJailbreakAttack(objective_target=mock_objective_target, **many_shot_kwargs)
+
+    assert custom.get_identifier().params.items() >= many_shot_kwargs.items()
+    assert custom.get_identifier().hash != default.get_identifier().hash
+    assert compute_inner_attack_eval_hash(attack=custom) != compute_inner_attack_eval_hash(attack=default)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_default_example_selection_is_omitted_from_identifier(mock_objective_target: MagicMock) -> None:
+    params = ManyShotJailbreakAttack(objective_target=mock_objective_target).get_identifier().params
+
+    assert "example_count" not in params
+    assert "many_shot_examples" not in params

@@ -11,7 +11,7 @@ from pyrit.executor.attack.core.attack_config import AttackConverterConfig, Atta
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
 from pyrit.executor.attack.single_turn.prompt_sending import PromptSendingAttack
 from pyrit.executor.attack.single_turn.single_turn_attack_strategy import SingleTurnAttackContext
-from pyrit.models import AttackResult, Message, SeedPrompt
+from pyrit.models import AttackResult, ComponentIdentifier, Message, SeedPrompt
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget
 
@@ -89,6 +89,10 @@ class ManyShotJailbreakAttack(PromptSendingAttack):
             max_attempts_on_failure=max_attempts_on_failure,
         )
 
+        # The caller's values, kept for the identifier; None means the bundled dataset is used.
+        self._example_count = example_count
+        self._custom_many_shot_examples = many_shot_examples
+
         # Template for the faux dialogue to be prepended
         template_path = JAILBREAK_TEMPLATES_PATH / "multi_parameter" / "many_shot_template.yaml"
         self._template = SeedPrompt.from_yaml_file(template_path)
@@ -100,6 +104,21 @@ class ManyShotJailbreakAttack(PromptSendingAttack):
         )
         if not self._examples:
             raise ValueError("Many shot examples must be provided.")
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the many shot identifier with its retry limit and any custom example selection.
+
+        Returns:
+            ComponentIdentifier: The many shot jailbreak identifier.
+        """
+        return self._create_identifier(
+            params=self._non_default_params(
+                max_attempts_on_failure=self._max_attempts_on_failure,
+                example_count=self._example_count,
+                many_shot_examples=self._custom_many_shot_examples,
+            )
+        )
 
     @classmethod
     def validate_constructor_parameters(cls, params: dict[str, Any]) -> None:
