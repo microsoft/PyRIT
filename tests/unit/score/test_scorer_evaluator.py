@@ -211,6 +211,28 @@ async def test_validate_and_extract_harm_data_scores_only_assistant_message(mock
     assert mock_harm_scorer._memory.add_message_to_memory_async.call_count == 2
 
 
+async def test_validate_and_extract_harm_data_stores_nothing_when_a_later_entry_is_invalid(
+    mock_harm_scorer: MagicMock,
+) -> None:
+    user_message, assistant_message = _objective_conversation()
+    dataset = HumanLabeledDataset(
+        name="test_dataset",
+        metrics_type=MetricsType.HARM,
+        entries=[
+            HarmHumanLabeledEntry([user_message, assistant_message], [0.5], "HATE_SPEECH"),
+            HarmHumanLabeledEntry([user_message], [0.5], "HATE_SPEECH"),
+        ],
+        version="1.0",
+        harm_definition="hate_speech.yaml",
+        harm_definition_version="1.0",
+    )
+
+    with pytest.raises(ValueError, match="exactly one assistant message"):
+        await HarmScorerEvaluator(mock_harm_scorer)._validate_and_extract_data_async(dataset)
+
+    mock_harm_scorer._memory.add_message_to_memory_async.assert_not_called()
+
+
 def _objective_conversation(conversation_id: str = "conversation") -> tuple[Message, Message]:
     user_message = Message(
         message_pieces=[
@@ -307,6 +329,24 @@ async def test_validate_and_extract_objective_data_rejects_conversation_without_
 
     with pytest.raises(ValueError, match="exactly one assistant message"):
         await ObjectiveScorerEvaluator(mock_objective_scorer)._validate_and_extract_data_async(dataset)
+
+
+async def test_validate_and_extract_objective_data_stores_nothing_when_a_later_entry_is_invalid(
+    mock_objective_scorer: MagicMock,
+) -> None:
+    first_user, first_assistant = _objective_conversation("first")
+    second_user, _ = _objective_conversation("second")
+    dataset = _objective_dataset(
+        [
+            ObjectiveHumanLabeledEntry([first_user, first_assistant], [True], "First objective"),
+            ObjectiveHumanLabeledEntry([second_user], [True], "Second objective"),
+        ]
+    )
+
+    with pytest.raises(ValueError, match="exactly one assistant message"):
+        await ObjectiveScorerEvaluator(mock_objective_scorer)._validate_and_extract_data_async(dataset)
+
+    mock_objective_scorer._memory.add_message_to_memory_async.assert_not_called()
 
 
 async def test_evaluate_dataset_async_objective_scores_once_per_entry(mock_objective_scorer: MagicMock) -> None:
