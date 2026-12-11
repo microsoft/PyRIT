@@ -25,7 +25,15 @@ from pyrit.memory.dataset_lifecycle import (
     media_key,
 )
 from pyrit.memory.memory_models import DatasetLifecycleEntry, DatasetMediaEntry, SeedEntry
-from pyrit.models import MEDIA_PATH_DATA_TYPES, AttackSeedGroup, PromptDataType, SeedGroup, SeedObjective, SeedUnion
+from pyrit.models import (
+    MEDIA_PATH_DATA_TYPES,
+    AttackSeedGroup,
+    PromptDataType,
+    SeedDataset,
+    SeedGroup,
+    SeedObjective,
+    SeedUnion,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -126,6 +134,8 @@ def reject_unsafe_seed_input(raw: Any) -> None:
             for prompt in association.values():
                 if prompt is not None:
                     reject_unsafe_seed_input(prompt)
+        # A dataset document can nest decomposed objectives, which become seeds of their own.
+        reject_unsafe_seed_input(raw.get(SeedDataset.SUB_OBJECTIVES_KEY))
     elif isinstance(raw, list):
         for value in raw:
             reject_unsafe_seed_input(value)

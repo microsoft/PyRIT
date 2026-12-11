@@ -66,6 +66,8 @@ A `SeedDataset` is a collection of related `SeedGroups` that you want to test to
 
 Datasets can be loaded from local YAML files or fetched remotely from sources like HuggingFace, making it easy to share and version test cases across teams.
 
+To use your own YAML datasets without adding them to PyRIT, point [`seed_datasets_source`](../../getting_started/pyrit_conf.md#seed-datasets-source) in `.pyrit_conf` at a local directory or Azure Blob container. PyRIT registers each `.yaml` file in it under its `dataset_name` when it applies the configuration, so scenarios, `pyrit_scan --datasets`, and the GUI select it by name like a bundled dataset.
+
 ## Scanner dataset loading
 
 A scan loads its datasets with one of two policies, set for the whole scan. `if_missing` fetches datasets that aren't

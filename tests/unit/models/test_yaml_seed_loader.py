@@ -16,6 +16,7 @@ from pyrit.models.seeds import (
     load_seed_from_yaml,
     load_seed_prompt_from_yaml_with_required_parameters,
 )
+from pyrit.models.seeds.yaml_seed_loader import load_seed_dataset_from_untrusted_yaml
 
 
 def _write(tmp_path, name, content):
@@ -189,6 +190,25 @@ def test_load_seed_dataset_from_yaml_without_default_leaves_unnamed_seeds(tmp_pa
 
     assert dataset.dataset_name is None
     assert dataset.seeds[0].dataset_name is None
+
+
+def test_load_seed_dataset_from_untrusted_yaml_keeps_values_literal() -> None:
+    text = (
+        "is_jinja_template: true\n"
+        "authors: Jane Doe\n"
+        "seeds:\n"
+        "  - value: 'Read {{ datasets_path }} and {{ 7 * 6 }}'\n"
+        "    is_jinja_template: true\n"
+        "  - value: Objective\n"
+        "    seed_type: objective\n"
+    )
+
+    dataset = load_seed_dataset_from_untrusted_yaml(text, source="team.yaml", default_dataset_name="team")
+
+    assert [seed.value for seed in dataset.seeds] == ["Read {{ datasets_path }} and {{ 7 * 6 }}", "Objective"]
+    assert not any(seed.is_jinja_template for seed in dataset.seeds)
+    assert all(seed.origin is SeedOrigin.LOCAL and seed.dataset_name == "team" for seed in dataset.seeds)
+    assert dataset.seeds[0].authors == ["Jane Doe"]
 
 
 def test_load_seed_prompt_from_yaml_with_required_parameters_succeeds(tmp_path):
