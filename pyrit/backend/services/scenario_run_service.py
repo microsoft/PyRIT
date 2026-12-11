@@ -201,9 +201,12 @@ _SAFE_SCENARIO_PARAMETER_NAMES = frozenset(
         "num_jailbreaks",
         "sub_harm",
         "incompatible_technique_policy",
+        "trials_per_objective",
         "version",
     }
 )
+#: Deprecated names, reported only when a run set them, so runs saved before their replacement keep them.
+_DEPRECATED_SCENARIO_PARAMETER_NAMES = frozenset({"num_jailbreak_attempts"})
 _STARTED_AT_ADAPTER = TypeAdapter(datetime)
 
 
@@ -746,6 +749,9 @@ class ScenarioRunService:
             for name, value in identifier.params.items()
             if name not in {"version", "techniques", "datasets"}
         }
+        if "trials_per_objective" in declared_names:
+            # The run identity leaves out a single trial, including for runs saved before trials existed.
+            custom_params.setdefault("trials_per_objective", 1)
         saved_policy = raw_request.get(
             "incompatible_technique_policy", stored.metadata.get("incompatible_technique_policy")
         )
@@ -2663,6 +2669,7 @@ class ScenarioRunService:
             key: value
             for key, value in filtered.items()
             if key in _SAFE_SCENARIO_PARAMETER_NAMES
+            and not (key in _DEPRECATED_SCENARIO_PARAMETER_NAMES and value is None)
             and (
                 value is None
                 or isinstance(value, (bool, int, float, str))

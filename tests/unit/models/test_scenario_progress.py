@@ -6,7 +6,15 @@
 import pytest
 from pydantic import ValidationError
 
-from pyrit.models import ScenarioRunPlan, ScenarioRunPlanAtomicGroup, ScenarioRunPlanGroupKind, ScenarioRunPlanSeedGroup
+from pyrit.models import (
+    Refuses,
+    ScenarioRunPlan,
+    ScenarioRunPlanAtomicGroup,
+    ScenarioRunPlanGroupKind,
+    ScenarioRunPlanSeedGroup,
+    ScenarioRunPlanSeedSnapshot,
+    SeedObjective,
+)
 
 
 def _seed(*, seed_id: str = "seed-1") -> ScenarioRunPlanSeedGroup:
@@ -87,6 +95,20 @@ def test_technique_label_counts_baselines_as_baseline(
 ) -> None:
     group = _group().model_copy(update={"kind": kind, "technique_name": technique_name, "display_group": "category"})
     assert group.technique_label == expected
+
+
+def test_seed_snapshot_keeps_conditions_without_the_seed_value() -> None:
+    objective = SeedObjective(value="objective", dataset_name="test", metadata={"tier": "RB"}, conditions=[Refuses()])
+    snapshot = ScenarioRunPlanSeedSnapshot.model_validate(objective.model_dump(mode="json"))
+    assert snapshot.conditions == (Refuses(),)
+    assert snapshot.metadata == {"tier": "RB"}
+    assert "value" not in snapshot.model_dump(exclude_none=True)
+
+
+@pytest.mark.parametrize("trial_index", [0, -1])
+def test_trial_index_counts_from_one(trial_index: int) -> None:
+    with pytest.raises(ValidationError, match="trial_index"):
+        ScenarioRunPlanAtomicGroup.model_validate({**_group().model_dump(), "trial_index": trial_index})
 
 
 def test_run_plan_rejects_empty_adaptive_choices() -> None:

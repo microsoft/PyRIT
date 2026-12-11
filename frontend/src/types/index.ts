@@ -2495,7 +2495,28 @@ export interface ScenarioRunPlanSeedGroup {
   objective_sha256: string
   objective: string
   prompts: ScenarioRunPlanSeedPrompt[]
-  seed_metadata?: Array<Record<string, unknown>> | null
+  /** One snapshot per distinct planned seed of the group, objective first. Absent for plans saved before snapshots. */
+  seed_metadata?: ScenarioRunPlanSeedSnapshot[] | null
+}
+
+/** Where one planned seed came from and how it was labeled when the run was planned. */
+export interface ScenarioRunPlanSeedSnapshot {
+  id?: string | null
+  seed_type?: SeedType | null
+  name?: string | null
+  dataset_name?: string | null
+  source?: string | null
+  origin?: SeedOrigin | null
+  description?: string | null
+  harm_categories?: string[] | null
+  authors?: string[] | null
+  groups?: string[] | null
+  date_added?: string | null
+  added_by?: string | null
+  metadata?: Record<string, unknown> | null
+  prompt_group_id?: string | null
+  /** The objective's expected result, which its scorer judged against. Absent for prompts. */
+  conditions?: SeedCondition[] | null
 }
 
 export interface ScenarioRunPlanSeedPrompt {
@@ -2580,6 +2601,8 @@ export interface ScenarioRunPlanAtomicGroup {
   seed_group_ids: string[]
   description?: string | null
   tags: string[]
+  /** Which trial this group is, from 1. Absent for single-trial runs. */
+  trial_index?: number | null
 }
 
 export interface ScenarioRunPlan {

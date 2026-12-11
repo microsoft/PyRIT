@@ -940,18 +940,59 @@ class TestDeriveEvalConfig:
         # The wrapper passthrough slot is also surfaced as a child rule.
         assert child_rules["targets"].inner_child_name == "targets"
 
-    def test_scorer_root_has_no_own_rule(self):
-        """ScorerIdentifier has no excluded params, so its root needs no own_rule."""
+    def test_scorer_root_drops_only_its_excluded_params(self):
+        """ScorerIdentifier keeps undeclared params, so its root and nested scorers only drop excluded fields."""
         from pyrit.models import ScorerIdentifier
         from pyrit.models.identifiers import derive_eval_config
 
         child_rules, own_rule, root_unwrap = derive_eval_config(ScorerIdentifier)
 
-        assert own_rule is None
+        assert own_rule == ChildEvalRule(excluded_params=frozenset({"require_refuses_condition"}))
         assert root_unwrap is None
+        assert child_rules["sub_scorers"].included_params is None
+        assert child_rules["sub_scorers"].excluded_params == frozenset({"require_refuses_condition"})
         assert child_rules["prompt_target"].included_params == frozenset(
             {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
         )
+        assert child_rules["prompt_target"].excluded_params is None
+
+    def test_type_keeping_undeclared_params_drops_only_excluded_fields(self):
+        """A type that keeps undeclared params turns Exclude into a deny-list instead of an allow-list."""
+        from typing import Annotated
+
+        from pyrit.models import Evaluate, project_behavioral_identity
+        from pyrit.models.identifiers import derive_eval_config
+
+        class _AllowListIdentifier(ComponentIdentifier):
+            kept: Annotated[str | None, Evaluate.Include()] = None
+            routing: Annotated[str | None, Evaluate.Exclude()] = None
+
+        class _DenyListIdentifier(_AllowListIdentifier):
+            eval_keeps_undeclared_params: ClassVar[bool] = True
+
+        params = {"kept": "a", "routing": "b", "prompt": "c"}
+        allow = _AllowListIdentifier(class_name="X", class_module="m", params=params)
+        deny = _DenyListIdentifier(class_name="X", class_module="m", params=params)
+
+        _, allow_rule, _ = derive_eval_config(_AllowListIdentifier)
+        _, deny_rule, _ = derive_eval_config(_DenyListIdentifier)
+        assert allow_rule == ChildEvalRule(included_params=frozenset({"kept"}))
+        assert deny_rule == ChildEvalRule(excluded_params=frozenset({"routing"}))
+        assert _build_eval_dict(allow, child_eval_rules={}, _included_params=allow_rule.included_params) == {
+            "class_name": "X",
+            "class_module": "m",
+            "kept": "a",
+        }
+        assert _build_eval_dict(deny, child_eval_rules={}, _excluded_params=deny_rule.excluded_params) == {
+            "class_name": "X",
+            "class_module": "m",
+            "kept": "a",
+            "prompt": "c",
+        }
+        assert project_behavioral_identity(deny, identifier_type=_DenyListIdentifier).params == {
+            "kept": "a",
+            "prompt": "c",
+        }
 
     def test_objective_target_slot_restricted_to_temperature(self):
         """AttackIdentifier.objective_target restricts the target subtree to temperature."""

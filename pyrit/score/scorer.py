@@ -310,6 +310,9 @@ class Scorer(Identifiable, abc.ABC):
     #: The single required criterion for a leaf, or None for constructor-configured scoring.
     #: Wrappers expose their children instead of declaring their own criterion.
     CONDITION_TYPE: ClassVar[type[Condition] | None] = None
+    #: The criterion an instance requires when configured to, for a leaf without ``CONDITION_TYPE``
+    #: whose ``_get_condition_type`` decides per instance. It describes the class without building it.
+    CONFIGURABLE_CONDITION_TYPE: ClassVar[type[Condition] | None] = None
     SUPPORTED_SCORABLE_TYPES: ClassVar[tuple[type[Scorable], ...]] = ()
     #: The result family every instance of the class returns: ``TRUE_FALSE`` or ``FLOAT_SCALE``.
     #: Float feedback is promised only through ``_preserves_float_scale_value``, which scoring enforces.
@@ -674,6 +677,7 @@ class Scorer(Identifiable, abc.ABC):
         prompt_target: ComponentIdentifier | None = None,
         sub_scorers: list[ComponentIdentifier] | None = None,
         children: dict[str, ComponentIdentifier] | None = None,
+        require_refuses_condition: bool | None = None,
     ) -> ComponentIdentifier:
         """
         Construct the scorer identifier.
@@ -698,6 +702,8 @@ class Scorer(Identifiable, abc.ABC):
                 composite wraps, promoted to ``ScorerIdentifier.sub_scorers``.
             children (dict[str, ComponentIdentifier] | None): Additional component
                 dependencies not covered by the promoted child slots.
+            require_refuses_condition (bool | None): Whether a refusal scorer judges only objectives
+                that declare ``Refuses``, promoted to ``ScorerIdentifier.require_refuses_condition``.
 
         Returns:
             ComponentIdentifier: The identifier for this scorer.
@@ -710,6 +716,7 @@ class Scorer(Identifiable, abc.ABC):
             prompt_target=prompt_target,
             sub_scorers=sub_scorers,
             children=children,
+            require_refuses_condition=require_refuses_condition,
         )
 
     async def score_async(
