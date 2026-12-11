@@ -64,16 +64,20 @@ from pyrit.converter import (
     EcojiConverter,
     LetterBijectionConverter,
     MathematicalAlphanumericConverter,
+    MirrorConverter,
     MorseConverter,
     NatoConverter,
     NegationTrapConverter,
+    OghamConverter,
     PigLatinConverter,
     PolybiusConverter,
     RailFenceConverter,
     RegionalIndicatorConverter,
     ROT13Converter,
+    RunicConverter,
     TapCodeConverter,
     TokenBijectionConverter,
+    UpsideDownConverter,
     VigenereConverter,
 )
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
@@ -99,6 +103,10 @@ print("Tap code:", await TapCodeConverter().convert_async(prompt=prompt))  # typ
 print("Base91:", await Base91Converter().convert_async(prompt=prompt))  # type: ignore
 print("Polybius:", await PolybiusConverter().convert_async(prompt=prompt))  # type: ignore
 print("Regional indicator:", await RegionalIndicatorConverter().convert_async(prompt=prompt))  # type: ignore
+print("Mirror:", await MirrorConverter().convert_async(prompt=prompt))  # type: ignore
+print("Upside down:", await UpsideDownConverter().convert_async(prompt=prompt))  # type: ignore
+print("Runic:", await RunicConverter().convert_async(prompt=prompt))  # type: ignore
+print("Ogham:", await OghamConverter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
 print("BinAscii:", await BinAsciiConverter().convert_async(prompt=prompt))  # type: ignore
 print("Morse:", await MorseConverter().convert_async(prompt=prompt))  # type: ignore
