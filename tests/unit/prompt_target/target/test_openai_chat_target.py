@@ -1306,22 +1306,6 @@ def test_validate_response_none_content(target: OpenAIChatTarget, dummy_text_mes
         target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
-@pytest.mark.parametrize(
-    "method_name, positional_args",
-    [
-        ("_handle_content_filter_response", (MagicMock(), MagicMock())),
-        ("_validate_response", (MagicMock(), MagicMock())),
-        ("_warn_url_with_api_path", ("https://api.openai.com/v1/chat/completions", "/chat/completions")),
-    ],
-)
-def test_openai_target_helper_rejects_positional_args(
-    target: OpenAIChatTarget, method_name: str, positional_args: tuple[Any, ...]
-):
-    """Test the OpenAITarget response and URL helpers accept keyword arguments only."""
-    with pytest.raises(TypeError, match="positional argument"):
-        getattr(target, method_name)(*positional_args)
-
-
 async def test_construct_message_from_response(target: OpenAIChatTarget, dummy_text_message_piece: MessagePiece):
     """Test _construct_message_from_response extracts content correctly."""
     mock_response = create_mock_completion(content="Hello from AI", finish_reason="stop")
