@@ -240,7 +240,7 @@ test('generates an objective dataset that appears in the catalog', async ({ page
   await page.getByRole('textbox', { name: 'Search datasets', exact: true }).fill(name)
   const card = page.getByRole('article', { name })
   await expect(card.getByRole('link', { name, exact: true })).toBeVisible({ timeout: CATALOG_TIMEOUT_MS })
-  await expect(card.getByRole('term').filter({ hasText: 'Objectives' }).locator('..')).toContainText('3')
+  await expect(card.getByRole('term').filter({ hasText: 'Size' }).locator('..')).toContainText('3 objectives')
 })
 
 test('fills the policy from a bundled behavior template', async ({ page }: JourneyContext): Promise<void> => {

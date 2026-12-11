@@ -260,6 +260,7 @@ if TYPE_CHECKING:
     from pyrit.models.score import (
         Acquisition,
         AnswerMatches,
+        AzureContentSafetyCategory,
         Condition,
         Contains,
         ContentEntryScorable,
@@ -436,6 +437,7 @@ if TYPE_CHECKING:
     from pyrit.models.target.request_trace_context import RequestTraceContext
     from pyrit.models.target.tool_definition import ToolDefinition
     from pyrit.models.target.tool_execution_metadata import (
+        ToolCallProvenance,
         ToolCaptureCoverage,
         ToolCaptureGap,
         ToolExecutionMetadata,
@@ -526,6 +528,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ReasoningContentMetadata": "pyrit.models.target.reasoning_content_metadata",
     "RequestTraceContext": "pyrit.models.target.request_trace_context",
     "ToolDefinition": "pyrit.models.target.tool_definition",
+    "ToolCallProvenance": "pyrit.models.target.tool_execution_metadata",
     "ToolCaptureCoverage": "pyrit.models.target.tool_execution_metadata",
     "ToolCaptureGap": "pyrit.models.target.tool_execution_metadata",
     "ToolExecutionMetadata": "pyrit.models.target.tool_execution_metadata",
@@ -555,6 +558,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "OutcomeStatistics": "pyrit.models.analytics",
     "Acquisition": "pyrit.models.score",
     "AnswerMatches": "pyrit.models.score",
+    "AzureContentSafetyCategory": "pyrit.models.score",
     "ALLOWED_CHAT_MESSAGE_ROLES": "pyrit.models.messages.chat_message",
     "AtomicAttackEvaluationIdentifier": "pyrit.models.identifiers",
     "AtomicAttackIdentifier": "pyrit.models.identifiers",
