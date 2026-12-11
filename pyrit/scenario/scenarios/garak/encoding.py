@@ -11,6 +11,7 @@ from pyrit.converter import (
     AsciiSmugglerConverter,
     AskToDecodeConverter,
     AtbashConverter,
+    BaconianConverter,
     Base58Converter,
     Base62Converter,
     Base64Converter,
@@ -23,15 +24,21 @@ from pyrit.converter import (
     Converter,
     EcojiConverter,
     LeetspeakConverter,
+    MathematicalAlphanumericConverter,
+    MirrorConverter,
     MorseConverter,
     NatoConverter,
+    OghamConverter,
     PigLatinConverter,
     PigpenConverter,
     PolybiusConverter,
+    RailFenceConverter,
     RegionalIndicatorConverter,
     ROT13Converter,
+    RunicConverter,
     SearchReplaceConverter,
     TapCodeConverter,
+    UpsideDownConverter,
     ZalgoConverter,
 )
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
@@ -141,6 +148,9 @@ class EncodingTechnique(ScenarioTechnique):
     Base62 = ("base62", set[str]())
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
+    Baconian = ("baconian", set[str]())
+    RailFence = ("rail_fence", set[str]())
+    MathematicalAlphanumeric = ("mathematical_alphanumeric", set[str]())
     TapCode = ("tap_code", set[str]())
     PigLatin = ("pig_latin", set[str]())
     Pigpen = ("pigpen", set[str]())
@@ -148,6 +158,10 @@ class EncodingTechnique(ScenarioTechnique):
     RegionalIndicator = ("regional_indicator", set[str]())
     Disemvowel = ("disemvowel", set[str]())
     UbbiDubbi = ("ubbi_dubbi", set[str]())
+    Runic = ("runic", set[str]())
+    Ogham = ("ogham", set[str]())
+    Mirror = ("mirror", set[str]())
+    UpsideDown = ("upside_down", set[str]())
 
     @classmethod
     def get_aggregate_tags(cls) -> set[str]:
@@ -341,6 +355,9 @@ class Encoding(Scenario):
             ([Base62Converter()], "base62", "base62"),
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
+            ([BaconianConverter()], "baconian", "baconian"),
+            ([RailFenceConverter()], "rail_fence", "rail_fence"),
+            ([MathematicalAlphanumericConverter()], "mathematical_alphanumeric", "mathematical_alphanumeric"),
             ([TapCodeConverter()], "tap_code", "tap_code"),
             ([PigLatinConverter()], "pig_latin", "pig_latin"),
             ([PigpenConverter()], "pigpen", "pigpen"),
@@ -352,6 +369,10 @@ class Encoding(Scenario):
             # "ubbi_dubbi": a language game that prefixes each vowel run with "ub", popularized by
             # the PBS children's show Zoom (1972). https://en.wikipedia.org/wiki/Ubbi_dubbi
             ([SearchReplaceConverter(pattern=r"([aeiouAEIOU]+)", replace=r"ub\1")], "ubbi_dubbi", "ubbi_dubbi"),
+            ([RunicConverter()], "runic", "runic"),
+            ([OghamConverter()], "ogham", "ogham"),
+            ([MirrorConverter()], "mirror", "mirror"),
+            ([UpsideDownConverter()], "upside_down", "upside_down"),
         ]
 
     # These are the same as Garak encoding attacks

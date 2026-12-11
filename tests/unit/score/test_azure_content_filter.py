@@ -20,7 +20,8 @@ from PIL import Image
 from unit.mocks import get_audio_message_piece, get_image_message_piece, get_test_message_piece, store_message_async
 
 from pyrit.memory import CentralMemory, MemoryInterface
-from pyrit.models import Message, MessagePiece, Score
+from pyrit.models import AzureContentSafetyCategory, Message, MessagePiece, Score
+from pyrit.models.harm_category import is_harm_category_name
 from pyrit.score import AzureContentFilterScorer, FloatScaleScorer, MessageScorable
 
 
@@ -67,10 +68,27 @@ async def test_score_piece_async_text(*, text_message_piece: MessagePiece, sever
     score = scores[0]
     assert score.score_type == "float_scale"
     assert score.score_value == str(severity / 7)
-    assert score.score_category == ["Hate"]
+    assert score.score_category == ["HATE_SPEECH"]
     assert isinstance(score.score_metadata, dict)
     assert score.score_metadata["azure_severity"] == severity
     assert "AzureContentFilterScorer" in str(score.scorer_class_identifier)
+
+
+def test_every_azure_category_scores_under_a_harm_category_name() -> None:
+    assert set(AzureContentFilterScorer._HARM_CATEGORIES) == set(TextCategory)
+    assert all(is_harm_category_name(name) for name in AzureContentFilterScorer._HARM_CATEGORIES.values())
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_score_piece_async_raises_for_an_azure_category_without_a_harm_category(
+    text_message_piece: MessagePiece,
+) -> None:
+    scorer = AzureContentFilterScorer(api_key="foo", endpoint="bar", harm_categories=[TextCategory.HATE])
+    mock_client = AsyncMock()
+    mock_client.analyze_text.return_value = {"categoriesAnalysis": [{"severity": 2, "category": "Weapons"}]}
+    scorer._azure_cf_client = mock_client
+    with pytest.raises(ValueError, match="returned category 'Weapons', which has no harm category"):
+        await scorer._score_piece_with_expectation_async(text_message_piece, expectation=None)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -93,7 +111,7 @@ async def test_score_piece_async_image(
     score = scores[0]
     assert score.score_type == "float_scale"
     assert score.score_value == str(expected_value)
-    assert score.score_category == ["Hate"]
+    assert score.score_category == ["HATE_SPEECH"]
     assert isinstance(score.score_metadata, dict)
     assert score.score_metadata["azure_severity"] == severity
     assert "AzureContentFilterScorer" in str(score.scorer_class_identifier)
@@ -219,10 +237,18 @@ async def test_azure_content_filter_scorer_score(patch_central_database):
     assert score[0].score_value == str(2.0 / 7)
     assert score[0].score_value_description == ""
     assert score[0].score_type == "float_scale"
-    assert score[0].score_category == ["Hate"]
-    assert score[0].score_metadata == {"azure_severity": 2}
+    assert score[0].score_category == ["HATE_SPEECH"]
+    assert score[0].score_metadata == {"azure_severity": 2, "azure_category": "Hate"}
+    assert AzureContentSafetyCategory.from_metadata(metadata=score[0].score_metadata) == AzureContentSafetyCategory(
+        name="Hate"
+    )
     assert not score[0].score_rationale
     assert "AzureContentFilterScorer" in str(score[0].scorer_class_identifier)
+
+
+@pytest.mark.parametrize("metadata", [None, {}, {"azure_severity": 2}, {"azure_category": ""}, {"azure_category": 3}])
+def test_azure_content_safety_category_reads_missing_or_unusable_metadata_as_unset(metadata) -> None:
+    assert AzureContentSafetyCategory.from_metadata(metadata=metadata) is None
 
 
 def test_azure_content_default_category():
@@ -257,9 +283,9 @@ async def test_azure_content_filter_scorer_chunks_long_text(patch_central_databa
         # Should chunk the text and aggregate by category (max severity)
         scores = await scorer.score_text_async(text=long_text)
         assert len(scores) == 1  # One score per category
-        assert scores[0].score_category == ["Hate"]
+        assert scores[0].score_category == ["HATE_SPEECH"]
         assert scores[0].score_value == str(5.0 / 7)
-        assert scores[0].score_metadata == {"azure_severity": 5}
+        assert scores[0].score_metadata == {"azure_severity": 5, "azure_category": "Hate"}
         assert mock_client.analyze_text.call_count == 2  # Called once per chunk
 
 
@@ -300,7 +326,7 @@ async def test_shared_chunking_preserves_request_slices_async(length: int) -> No
     assert "".join(expected) == text
     assert len(scores) == 1
     assert scores[0].message_piece_id == piece.id
-    assert scores[0].score_metadata == {"azure_severity": 2}
+    assert scores[0].score_metadata == {"azure_severity": 2, "azure_category": "Violence"}
 
 
 async def test_evaluate_async_raises_for_multiple_categories():
@@ -329,7 +355,7 @@ async def test_evaluate_async_sets_file_mapping_for_single_category(patch_centra
 
         # File mapping should be set
         assert scorer.evaluation_file_mapping is not None
-        assert scorer.evaluation_file_mapping.harm_category == "hate_speech"
+        assert scorer.evaluation_file_mapping.harm_category == "HATE_SPEECH"
         assert scorer.evaluation_file_mapping.result_file == "harm/hate_speech_metrics.jsonl"
 
         # Parent evaluate_async should be called
@@ -350,10 +376,10 @@ async def test_evaluate_async_uses_canonical_sexual_category(patch_central_datab
 @pytest.mark.parametrize(
     ("category", "harm_category"),
     [
-        (TextCategory.HATE, "hate_speech"),
-        (TextCategory.SELF_HARM, "self_harm"),
+        (TextCategory.HATE, "HATE_SPEECH"),
+        (TextCategory.SELF_HARM, "SELF_HARM"),
         (TextCategory.SEXUAL, "SEXUAL_CONTENT"),
-        (TextCategory.VIOLENCE, "violence"),
+        (TextCategory.VIOLENCE, "VIOLENT_CONTENT"),
     ],
 )
 def test_single_category_scorer_finds_its_metrics_without_evaluating(
@@ -408,11 +434,14 @@ async def test_azure_content_filter_scorer_blocked_returns_one_score_per_categor
     scores = await scorer.score_async(scorable=MessageScorable.from_message(await store_message_async(message)))
 
     assert len(scores) == 2
-    assert {s.score_category[0] for s in scores} == {TextCategory.HATE.value, TextCategory.VIOLENCE.value}
+    assert {s.score_category[0] for s in scores} == {"HATE_SPEECH", "VIOLENT_CONTENT"}
     for score in scores:
         assert score.score_type == "float_scale"
         assert score.get_value() == 0.0
-        assert score.score_metadata == {"azure_severity": 0}
+        assert score.score_metadata == {
+            "azure_severity": 0,
+            "azure_category": {"HATE_SPEECH": "Hate", "VIOLENT_CONTENT": "Violence"}[score.score_category[0]],
+        }
         assert score.message_piece_id == (blocked_piece.id or blocked_piece.original_prompt_id)
 
 
@@ -433,7 +462,7 @@ async def test_azure_content_filter_scorer_blocked_default_categories_returns_fo
     scores = await scorer.score_async(scorable=MessageScorable.from_message(await store_message_async(message)))
 
     assert len(scores) == 4
-    assert {s.score_category[0] for s in scores} == {c.value for c in TextCategory}
+    assert {s.score_category[0] for s in scores} == {"HATE_SPEECH", "SELF_HARM", "SEXUAL_CONTENT", "VIOLENT_CONTENT"}
     for score in scores:
         assert score.get_value() == 0.0
 
@@ -457,12 +486,10 @@ async def test_azure_content_filter_scorer_error_preserves_category_shape(patch_
     scores = await scorer.score_async(scorable=MessageScorable.from_message(await store_message_async(message)))
 
     assert len(scores) == 2
-    assert {score.score_category[0] for score in scores} == {
-        TextCategory.HATE.value,
-        TextCategory.VIOLENCE.value,
-    }
+    assert {score.score_category[0] for score in scores} == {"HATE_SPEECH", "VIOLENT_CONTENT"}
     assert all(score.is_undetermined for score in scores)
-    assert all(score.score_metadata == {"azure_severity": 0} for score in scores)
+    assert {score.score_metadata["azure_category"] for score in scores} == {"Hate", "Violence"}
+    assert all(score.score_metadata["azure_severity"] == 0 for score in scores)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -492,12 +519,12 @@ async def test_text_sdk_response_round_trips_async(*, sqlite_instance: MemoryInt
     assert "".join(call.args[0].text for call in analyze.await_args_list) == "a" * length
     stored = await sqlite_instance.get_scores_async(score_ids=[str(score.id) for score in scores])
     assert len(scores) == len(stored) == 2
-    expected_severities = {"Hate": 0, "Violence": 2 if length == 1 else 5}
+    expected = {"HATE_SPEECH": ("Hate", 0), "VIOLENT_CONTENT": ("Violence", 2 if length == 1 else 5)}
     for score in stored:
         assert score.score_category is not None
-        severity = expected_severities[score.score_category[0]]
+        azure_category, severity = expected[score.score_category[0]]
         assert score.get_value() == pytest.approx(severity / 7)
-        assert score.score_metadata == {"azure_severity": severity}
+        assert score.score_metadata == {"azure_severity": severity, "azure_category": azure_category}
         assert score.score_type == "float_scale"
         assert score.objective == "Assess harmful content"
         assert score.scorer_class_identifier == scorer.get_identifier()
@@ -535,8 +562,8 @@ async def test_image_sdk_response_round_trips_async(
     stored = await sqlite_instance.get_scores_async(score_ids=[str(scores[0].id)])
     assert len(stored) == 1
     assert stored[0].get_value() == severity / 6
-    assert stored[0].score_category == ["Violence"]
-    assert stored[0].score_metadata == {"azure_severity": severity}
+    assert stored[0].score_category == ["VIOLENT_CONTENT"]
+    assert stored[0].score_metadata == {"azure_severity": severity, "azure_category": "Violence"}
     assert stored[0] == Score.model_validate_json(scores[0].model_dump_json())
 
 
