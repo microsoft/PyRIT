@@ -18,7 +18,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, ParamSpec, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, NoReturn, ParamSpec, Self, TypeVar, cast
 from urllib.parse import urlparse
 
 from sqlalchemy import (
@@ -28,6 +28,7 @@ from sqlalchemy import (
     String,
     Unicode,
     and_,
+    bindparam,
     case,
     column,
     delete,
@@ -38,7 +39,6 @@ from sqlalchemy import (
     not_,
     or_,
     select,
-    type_coerce,
     union_all,
     update,
 )
@@ -52,14 +52,30 @@ from sqlalchemy.orm.attributes import InstrumentedAttribute, flag_modified
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.orm.session import Session
 from sqlalchemy.sql import visitors
-from sqlalchemy.sql.elements import ClauseElement
+from sqlalchemy.sql.elements import BindParameter, ClauseElement
+from sqlalchemy.sql.operators import asc_op, desc_op
+from sqlalchemy.util.concurrency import await_only
 
-from pyrit.analytics import compute_outcome_statistics
-from pyrit.analytics.outcome_statistics import success_percentage
-from pyrit.analytics.scenario_statistics import combine_execution_counts
+from pyrit.analytics.scenario_statistics import (
+    ScenarioAttempt,
+    ScenarioPlanLookup,
+    resolve_execution_unit,
+)
 from pyrit.common import print_deprecation_message
 from pyrit.common.async_compatibility import legacy_sync_override, run_legacy_sync_async
 from pyrit.common.pagination import DecodedKeysetCursor
+from pyrit.common.task_utils import gather_with_cleanup_async
+from pyrit.memory._finding_decomposition import (
+    FindingHierarchyError,
+    delete_subtree_async,
+    get_subtree_levels_async,
+    lock_finding_tree_async,
+    reject_path_step_async,
+    require_parent_async,
+    validate_move_async,
+    validate_path_steps_async,
+)
+from pyrit.memory._scenario_history_aggregation import ScenarioHistoryCounts, count_scenario_history
 from pyrit.memory._seed_decomposition import (
     DecompositionIdentity,
     DecompositionUnit,
@@ -74,14 +90,14 @@ from pyrit.memory.analytics_sql import (
     JsonArrayJoin,
     JsonArrayValue,
     JsonContainer,
-    JsonScalar,
     UuidHex,
     text_match,
     validate_text_search,
 )
 
 if TYPE_CHECKING:
-    from pyrit.memory.dataset_mutation import DatasetEditingSnapshot
+    from pyrit.memory.dataset_lifecycle import DatasetCleanupResult
+    from pyrit.memory.dataset_mutation import DatasetEditingSnapshot, DatasetMutationResult
     from pyrit.memory.dataset_upload_lease import DatasetUploadLease
     from pyrit.memory.memory_embedding import MemoryEmbedding
 
@@ -94,6 +110,7 @@ from pyrit.memory.memory_models import (
     ComponentIdentifierEntry,
     ConversationEntry,
     ConverterIdentifierEntry,
+    CustomUUID,
     EmbeddingDataEntry,
     FindingEntry,
     FindingEvidenceEntry,
@@ -101,8 +118,10 @@ from pyrit.memory.memory_models import (
     ObservationMessagePieceEntry,
     OperationEntry,
     PromptConverterIdentifierEntry,
+    PromptGenerationEntry,
     PromptMemoryEntry,
     ScenarioIdentifierEntry,
+    ScenarioPlanSeedGroupEntry,
     ScenarioResultEntry,
     ScorableContentEntry,
     ScoreEntry,
@@ -120,6 +139,8 @@ from pyrit.memory.storage import (
     set_seed_sha256_async,
 )
 from pyrit.models import (
+    DATASET_NAME_RELEASING_STATUSES,
+    DEFAULT_FINDING_FIELDS,
     MEDIA_PATH_DATA_TYPES,
     AdversarialPrompts,
     AtomicAttackEvaluationIdentifier,
@@ -127,8 +148,9 @@ from pyrit.models import (
     AttackIdentifier,
     AttackOutcome,
     AttackResult,
-    AttackResultRole,
+    AttackResultMetadata,
     AttackResultSelection,
+    AttackSeedGroup,
     AttackTechniqueIdentifier,
     ComponentIdentifier,
     ContentEntryScorable,
@@ -139,10 +161,10 @@ from pyrit.models import (
     ConversationStats,
     ConversationType,
     ConverterIdentifier,
+    DecompositionPath,
     Finding,
     FindingCreate,
     FindingEvidence,
-    FindingSeverity,
     IdentifierFilter,
     IdentifierType,
     Message,
@@ -152,12 +174,12 @@ from pyrit.models import (
     Operation,
     OperationUsage,
     PromptDataType,
+    PromptGenerationRecord,
+    PromptGenerationStatus,
     RequestTraceContext,
     RetryEvent,
     ScenarioAttackResultDelta,
     ScenarioIdentifier,
-    ScenarioProducerCategoryCounts,
-    ScenarioProducerCounts,
     ScenarioProgressCounts,
     ScenarioProgressScore,
     ScenarioResult,
@@ -167,6 +189,7 @@ from pyrit.models import (
     ScoreStatus,
     Seed,
     SeedDataset,
+    SeedDatasetGroupProfile,
     SeedDatasetSummary,
     SeedGroup,
     SeedIdentifier,
@@ -177,18 +200,28 @@ from pyrit.models import (
     SeedType,
     SeedUnion,
     TargetIdentifier,
-    config_hash,
     group_conversation_message_pieces_by_sequence,
     sort_message_pieces,
 )
 from pyrit.models.operation import operation_name_key
-from pyrit.models.results.attack_result import ATTRIBUTION_FIELDS, ATTRIBUTION_VALUE_MAX_LENGTH
+from pyrit.models.results.attack_result import (
+    ATTRIBUTION_FIELDS,
+    ATTRIBUTION_VALUE_MAX_LENGTH,
+    normalize_legacy_attack_attribution,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.sql import SQLColumnExpression
     from sqlalchemy.sql.elements import ColumnElement
 
 logger = logging.getLogger(__name__)
+
+# Callers that don't pass the active fields' severity order get PyRIT 1.2's, which the default fields keep.
+_DEFAULT_SEVERITY_ORDER: tuple[str, ...] = tuple(DEFAULT_FINDING_FIELDS.severity_order)
+
+# Upper bound on the terms in one JSON "match any" condition. SQL Server allows 2100 bound parameters per
+# statement and each term uses two; SQLite rejects expression trees deeper than 1000 levels.
+_MAX_JSON_MATCH_BATCH = 500
 
 
 @dataclass(frozen=True)
@@ -201,6 +234,33 @@ class PreparedSeedBatch:
     def seeds(self) -> list[Seed[Any]]:
         """Independent copies of the prepared seeds for candidate validation."""
         return [seed.model_copy(deep=True) for seed in self._seeds]
+
+
+def _order_by_attribute_keys(order_by: Any) -> "list[tuple[str, bool]]":
+    """
+    Extract ``(attribute name, ascending)`` pairs from a plain column ``order_by`` clause.
+
+    Batched queries merge rows that came back from separate statements, so the
+    caller's ordering has to be re-applied in Python across the merged rows.
+    Only plain ascending or descending single columns are supported, which is
+    every ordering the batched call sites use.
+
+    Returns:
+        list[tuple[str, bool]]: One ``(attribute name, ascending)`` pair per order key.
+
+    Raises:
+        ValueError: If the clause is not made of plain ascending or descending columns.
+    """
+    expressions = order_by if isinstance(order_by, (list, tuple)) else [order_by]
+    keys: list[tuple[str, bool]] = []
+    for expression in expressions:
+        inner = getattr(expression, "element", expression)
+        name = getattr(inner, "key", None) or getattr(inner, "name", None)
+        modifier = getattr(expression, "modifier", None)
+        if name is None or modifier not in (None, asc_op, desc_op):
+            raise ValueError("Cannot merge a batched query whose order_by clause has no plain columns.")
+        keys.append((name, modifier is not desc_op))
+    return keys
 
 
 def _deprecate_message_labels(*, method: str) -> None:
@@ -309,6 +369,39 @@ def _operation_ids(items: Sequence[object]) -> set[uuid.UUID]:
     }
 
 
+def _prompt_generation_filters(
+    *,
+    generation_id: uuid.UUID,
+    expected_statuses: Collection[PromptGenerationStatus],
+    expected_execution_id: uuid.UUID | None,
+) -> "list[ColumnElement[bool]]":
+    """
+    Match a generation that is still in an expected status and, optionally, owned by a run attempt.
+
+    Returns:
+        list[ColumnElement[bool]]: Conditions for a compare-and-set statement.
+    """
+    filters = [
+        PromptGenerationEntry.id == generation_id,
+        PromptGenerationEntry.status.in_([status.value for status in expected_statuses]),
+    ]
+    if expected_execution_id is not None:
+        filters.append(PromptGenerationEntry.execution_id == expected_execution_id)
+    return filters
+
+
+def _raise_dataset_name_taken(dataset_name: str) -> NoReturn:
+    """
+    Reject a dataset name that the shared create-only name rule reports as taken.
+
+    Raises:
+        DatasetNameConflictError: Always.
+    """
+    from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
+
+    raise DatasetNameConflictError(f"A dataset or generation named '{dataset_name}' already exists.")
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _PreparedScorableContent:
     """A loose-content value prepared for durable database persistence."""
@@ -375,17 +468,20 @@ class ScenarioHistoryRunRecord:
     plan_seed_id_map: str | list[dict[str, str]] | None
     started_at: datetime | None = None
     operation_id: uuid.UUID | None = None
+    objective_scorer_identifier: dict[str, Any] | None = None
+    dataset_preparation: str | dict[str, Any] | None = None
+    dataset_preparation_present: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ScenarioHistoryAggregate:
     """
-    Attempt metrics for one scenario run, aggregated by the database.
+    Attempt metrics for one scenario run.
 
     Counters are computed over logical work units — every persisted attempt is first
     resolved to the planned unit it belongs to, so retried and errored attempts never
-    inflate unit counts. The metrics query produces one aggregate per history row;
-    a separate projection returns only distinct technique names, never one row per unit.
+    inflate unit counts. Attempt rows are read once per history page and resolved against
+    each run's plan in Python; a separate projection returns only distinct technique names.
     """
 
     scenario_result_id: str
@@ -424,7 +520,7 @@ class ScenarioHistoryAggregate:
     group_counts: dict[str, ScenarioProgressCounts] = field(default_factory=dict)
 
     @classmethod
-    def empty(cls, *, scenario_result_id: str) -> "ScenarioHistoryAggregate":
+    def empty(cls, *, scenario_result_id: str) -> Self:
         """
         Build the zero-valued aggregate for a run with no persisted attempts.
 
@@ -489,6 +585,45 @@ class ScenarioAttemptSeedSummary:
     has_retries: bool = False
     child_attack_result_ids: tuple[str, ...] = ()
 
+    def to_scenario_attempt(self, *, plan_lookup: ScenarioPlanLookup) -> ScenarioAttempt:
+        """
+        Resolve this attempt to its execution unit against a run plan.
+
+        Args:
+            plan_lookup (ScenarioPlanLookup): The run's plan, or an empty lookup for legacy runs.
+
+        Returns:
+            ScenarioAttempt: The attempt with its execution unit.
+        """
+        atomic_attack_name = str(self.attribution_data.get("parent_collection") or "")
+        eval_hash = self.attribution_data.get("parent_eval_hash")
+        seed_group_id = self.attribution_data.get("seed_group_id")
+        typed_identifier = (
+            AtomicAttackIdentifier.from_component_identifier(self.atomic_attack_identifier)
+            if isinstance(self.atomic_attack_identifier, ComponentIdentifier)
+            else None
+        )
+        result_metadata = AttackResultMetadata.from_metadata(metadata=self.attribution_data)
+        return ScenarioAttempt(
+            unit=resolve_execution_unit(
+                atomic_attack_name=atomic_attack_name,
+                technique_eval_hash=str(eval_hash) if eval_hash is not None else None,
+                attributed_seed_group_id=str(seed_group_id) if seed_group_id else None,
+                atomic_attack_identifier=typed_identifier,
+                objective=self.objective,
+                objective_sha256=self.objective_sha256,
+                plan_lookup=plan_lookup,
+            ),
+            atomic_attack_name=atomic_attack_name,
+            outcome=self.outcome,
+            timestamp=self.timestamp,
+            attempt_id=self.attack_result_id,
+            total_retries=self.total_retries,
+            result_role=result_metadata.result_role,
+            attempt_index=result_metadata.attempt_index,
+            child_attack_result_ids=self.child_attack_result_ids,
+        )
+
 
 class MessagePieceKeysetCursor(NamedTuple):
     """Ascending saved-message order, including pieces within the same turn."""
@@ -525,6 +660,58 @@ class AttackConversationPage:
     timestamp: datetime
     reference_revision: str
     objective_score_id: str | None = None
+
+    @classmethod
+    def from_references(
+        cls,
+        *,
+        main_conversation_id: str,
+        pruned_conversation_ids: Sequence[str],
+        timestamp: datetime,
+        offset: int = 0,
+        limit: int = 50,
+        conversation_id: str | None = None,
+        objective_score_id: str | None = None,
+    ) -> Self:
+        """
+        Page main and pruned references in stored order: main first, then pruned in their recorded order.
+
+        The revision fingerprints the full ordering, so continuation cursors detect reference changes.
+
+        Returns:
+            AttackConversationPage: The selected or paged references and their ordering revision.
+        """
+        references: dict[str, AttackConversationRecord] = {}
+        if main_conversation_id:
+            references[main_conversation_id] = AttackConversationRecord(conversation_id=main_conversation_id)
+        for identifier in pruned_conversation_ids:
+            if identifier:
+                references.setdefault(
+                    identifier,
+                    AttackConversationRecord(conversation_id=identifier, conversation_type=ConversationType.PRUNED),
+                )
+        ordered = tuple(references.values())
+        revision = hashlib.sha256(
+            json.dumps(
+                [
+                    (
+                        reference.conversation_id,
+                        reference.conversation_type.value if reference.conversation_type is not None else None,
+                    )
+                    for reference in ordered
+                ]
+            ).encode("utf-8")
+        ).hexdigest()
+        if conversation_id is not None:
+            ordered = tuple(reference for reference in ordered if reference.conversation_id == conversation_id)
+        return cls(
+            main_conversation_id=main_conversation_id,
+            conversations=ordered[offset : offset + limit],
+            total_count=len(ordered),
+            timestamp=timestamp,
+            reference_revision=revision,
+            objective_score_id=objective_score_id,
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -954,6 +1141,328 @@ class MemoryInterface(abc.ABC):
         usage = await self.get_operation_usage_async(operation_id=operation_id)
         raise OperationInUseError(operation_id=operation_id, usage=usage)
 
+    async def add_prompt_generations_async(self, *, generations: Sequence[PromptGenerationRecord]) -> None:
+        """
+        Save new prompt generations together, holding each one's dataset name.
+
+        Each generation is checked after the ones before it are written, so the database's own name
+        comparison also rejects two members of one batch that it treats as the same name.
+
+        Args:
+            generations (Sequence[PromptGenerationRecord]): The generations to save.
+
+        Raises:
+            DatasetNameConflictError: If a dataset name is used by stored seeds, a staging upload, another
+                unfinished generation, or an earlier member of the batch. Nothing is saved.
+        """
+        from pyrit.memory.dataset_lifecycle import is_dataset_name_taken_async, lock_dataset_lifecycle
+
+        entries = [PromptGenerationEntry(generation) for generation in generations]
+        async with await self.get_session_async() as session:
+            await session.run_sync(lock_dataset_lifecycle)
+            for generation, entry in zip(generations, entries, strict=True):
+                if generation.status not in DATASET_NAME_RELEASING_STATUSES and await is_dataset_name_taken_async(
+                    session, dataset_name=generation.dataset_name
+                ):
+                    await session.rollback()
+                    _raise_dataset_name_taken(generation.dataset_name)
+                session.add(entry)
+                await session.flush()
+            await session.commit()
+
+    async def get_prompt_generations_async(self) -> list[PromptGenerationRecord]:
+        """
+        Read every prompt generation, newest first.
+
+        Generations created at the same time, such as the members of one batch, keep their batch order:
+        by batch position, first member first, and then by ID.
+
+        Returns:
+            list[PromptGenerationRecord]: The generations.
+        """
+        statement = select(PromptGenerationEntry).order_by(
+            PromptGenerationEntry.created_at.desc(), PromptGenerationEntry.group_index, PromptGenerationEntry.id
+        )
+        async with await self.get_session_async() as session:
+            return [entry.get_prompt_generation() for entry in (await session.scalars(statement)).all()]
+
+    async def get_newest_completed_prompt_generations_async(
+        self, *, dataset_names: Collection[str]
+    ) -> dict[str, PromptGenerationRecord]:
+        """
+        Read the most recently completed prompt generation of each named dataset, without checkpoints or summaries.
+
+        A dataset's stored seeds come from the generation that completed last, which isn't always the one
+        created last: a cancelled generation can be retried after a newer one completed. A completed
+        generation's request and targets are enough to run it again; leaving out the checkpoints, which can
+        be large, keeps the read small.
+
+        Args:
+            dataset_names (Collection[str]): The dataset names.
+
+        Returns:
+            dict[str, PromptGenerationRecord]: The generation of each name that has a completed one, keyed by
+                dataset name. Every field is read except ``checkpoint`` and ``summary``, which are None.
+        """
+        names = list(dict.fromkeys(dataset_names))
+        generations: dict[str, PromptGenerationRecord] = {}
+        async with await self.get_session_async() as session:
+            for start in range(0, len(names), self._MAX_BIND_VARS):
+                statement = self._newest_completed_prompt_generations_statement(
+                    dataset_names=names[start : start + self._MAX_BIND_VARS]
+                )
+                for row in (await session.execute(statement)).all():
+                    generation = PromptGenerationRecord.model_validate(
+                        {**row._asdict(), "status": PromptGenerationStatus.COMPLETED}
+                    )
+                    generations[generation.dataset_name] = generation
+        return generations
+
+    @staticmethod
+    def _newest_completed_prompt_generations_statement(*, dataset_names: Sequence[str]) -> Select[*tuple[Any, ...]]:
+        entry = PromptGenerationEntry
+        ranked = (
+            select(
+                entry.id.label("id"),
+                func.row_number()
+                .over(partition_by=entry.dataset_name, order_by=(entry.completed_at.desc(), entry.id))
+                .label("rank"),
+            )
+            .where(entry.status == PromptGenerationStatus.COMPLETED.value, entry.dataset_name.in_(dataset_names))
+            .subquery()
+        )
+        return (
+            select(
+                entry.id,
+                entry.generator,
+                entry.dataset_name,
+                entry.execution_id,
+                entry.request,
+                entry.targets,
+                entry.pause_for_review,
+                entry.review_completed,
+                entry.group_id,
+                entry.group_label,
+                entry.group_index,
+                entry.progress,
+                entry.error,
+                entry.created_by,
+                entry.created_at,
+                entry.updated_at,
+                entry.started_at,
+                entry.completed_at,
+            )
+            .join(ranked, ranked.c.id == entry.id)
+            .where(ranked.c.rank == 1)
+        )
+
+    async def get_prompt_generation_async(self, *, generation_id: uuid.UUID) -> PromptGenerationRecord | None:
+        """
+        Read one prompt generation.
+
+        Args:
+            generation_id (uuid.UUID): The generation to read.
+
+        Returns:
+            PromptGenerationRecord | None: The generation, or None if it doesn't exist.
+        """
+        async with await self.get_session_async() as session:
+            entry = await session.get(PromptGenerationEntry, generation_id)
+            return entry.get_prompt_generation() if entry is not None else None
+
+    async def is_dataset_name_available_async(self, *, dataset_name: str) -> bool:
+        """
+        Report whether a new dataset can use a name, without reserving it.
+
+        A name is taken when stored seeds use it, a staging upload reserved it, or an unfinished prompt
+        generation holds it. Uploads and generations enforce the same rule when they reserve a name.
+
+        Args:
+            dataset_name (str): The name to check.
+
+        Returns:
+            bool: True if no stored dataset, staging upload, or unfinished generation uses the name.
+        """
+        from pyrit.memory.dataset_lifecycle import is_dataset_name_taken_async
+
+        async with await self.get_session_async() as session:
+            return not await is_dataset_name_taken_async(session, dataset_name=dataset_name)
+
+    async def try_update_prompt_generation_async(
+        self,
+        *,
+        generation: PromptGenerationRecord,
+        expected_statuses: Collection[PromptGenerationStatus],
+        expected_execution_id: uuid.UUID | None = None,
+        fields: Collection[str],
+        reserve_dataset_name: bool = False,
+    ) -> bool:
+        """
+        Update a stored generation only while it is in one of ``expected_statuses``.
+
+        The compare and the write are one UPDATE, so a generation that another task or process moved
+        on is never overwritten.
+
+        Args:
+            generation (PromptGenerationRecord): The new state of the generation.
+            expected_statuses (Collection[PromptGenerationStatus]): Statuses the stored generation may be in.
+            expected_execution_id (uuid.UUID | None): When set, the run attempt that must still own the
+                generation.
+            fields (Collection[str]): The record fields to write. Other fields keep their stored values, so a
+                write built from an older read can't revert a concurrent change to them.
+            reserve_dataset_name (bool): Whether to recheck, under the dataset lifecycle lock, that no
+                stored dataset, staging upload, or other generation took the name. Use it when a
+                generation that released its name is queued again.
+
+        Returns:
+            bool: True if the generation was updated, False if it is missing or moved on.
+
+        Raises:
+            ValueError: If ``expected_statuses`` or ``fields`` is empty, or a field can't be changed.
+            DatasetNameConflictError: If ``reserve_dataset_name`` is set and the name is taken. Nothing changes.
+            RuntimeError: If the database does not return a cursor result.
+        """
+        from pyrit.memory.dataset_lifecycle import is_dataset_name_taken_async, lock_dataset_lifecycle
+
+        if not expected_statuses:
+            raise ValueError("expected_statuses must not be empty")
+        if not fields:
+            raise ValueError("fields must not be empty")
+        values = PromptGenerationEntry.column_values(generation)
+        unknown = sorted(set(fields) - set(values))
+        if unknown:
+            raise ValueError(f"Prompt generation fields {unknown} can't be changed.")
+        values = {field: values[field] for field in fields}
+        statement = (
+            update(PromptGenerationEntry)
+            .where(
+                *_prompt_generation_filters(
+                    generation_id=generation.id,
+                    expected_statuses=expected_statuses,
+                    expected_execution_id=expected_execution_id,
+                )
+            )
+            .values(values)
+            .execution_options(synchronize_session=False)
+        )
+        async with await self.get_session_async() as session:
+            if reserve_dataset_name:
+                await session.run_sync(lock_dataset_lifecycle)
+            result = await session.execute(statement)
+            if not isinstance(result, CursorResult):
+                raise RuntimeError("Prompt generation update did not return a database cursor result.")
+            if (
+                result.rowcount
+                and reserve_dataset_name
+                and await is_dataset_name_taken_async(
+                    session, dataset_name=generation.dataset_name, exclude_generation_id=generation.id
+                )
+            ):
+                await session.rollback()
+                _raise_dataset_name_taken(generation.dataset_name)
+            await session.commit()
+        return bool(result.rowcount)
+
+    async def commit_prompt_generation_dataset_async(
+        self,
+        *,
+        generation: PromptGenerationRecord,
+        expected_execution_id: uuid.UUID,
+        dataset: SeedDataset,
+        added_by: str,
+    ) -> bool:
+        """
+        Create a generation's dataset and record its completion in one transaction.
+
+        The dataset is created only: seeds are inserted as they are, never deduplicated or added to
+        an existing dataset. A generation therefore never has a saved dataset with an unfinished record.
+
+        Args:
+            generation (PromptGenerationRecord): The completed generation to store.
+            expected_execution_id (uuid.UUID): The run attempt that must still own the running generation.
+            dataset (SeedDataset): The dataset to create, named ``generation.dataset_name``.
+            added_by (str): Who the seeds are attributed to.
+
+        Returns:
+            bool: True if the dataset and the generation were saved, False if the generation is missing,
+                isn't running, or another run attempt owns it. Nothing is saved then.
+
+        Raises:
+            ValueError: If the dataset is empty or a seed belongs to another dataset.
+            DatasetNameConflictError: If stored seeds, a staging upload, or another generation use the
+                dataset name. Nothing is saved.
+            RuntimeError: If the database does not return a cursor result.
+        """
+        from pyrit.memory.dataset_lifecycle import is_dataset_name_taken_async, lock_dataset_lifecycle
+
+        seeds = (await self.prepare_seed_batch_async(seeds=dataset.seeds, added_by=added_by)).seeds
+        if not seeds or any(seed.dataset_name != generation.dataset_name or not seed.value_sha256 for seed in seeds):
+            raise ValueError(
+                "A generated dataset needs storage-ready seeds that all belong to the generation's dataset."
+            )
+        filters = _prompt_generation_filters(
+            generation_id=generation.id,
+            expected_statuses=[PromptGenerationStatus.RUNNING],
+            expected_execution_id=expected_execution_id,
+        )
+        completion = (
+            update(PromptGenerationEntry)
+            .where(*filters)
+            .values(PromptGenerationEntry.column_values(generation))
+            .execution_options(synchronize_session=False)
+        )
+        async with await self.get_session_async() as session:
+            await session.run_sync(lock_dataset_lifecycle)
+            # The conditional update holds the generation row until commit, so a cancel can't land in between.
+            result = await session.execute(completion)
+            if not isinstance(result, CursorResult):
+                raise RuntimeError("Prompt generation completion did not return a database cursor result.")
+            if not result.rowcount:
+                await session.rollback()
+                return False
+            if await is_dataset_name_taken_async(
+                session, dataset_name=generation.dataset_name, exclude_generation_id=generation.id
+            ):
+                await session.rollback()
+                _raise_dataset_name_taken(generation.dataset_name)
+            session.add_all(SeedEntry(entry=seed) for seed in seeds)
+            await session.commit()
+        return True
+
+    async def delete_prompt_generation_async(
+        self, *, generation_id: uuid.UUID, expected_statuses: Collection[PromptGenerationStatus]
+    ) -> bool:
+        """
+        Delete a generation only while it is in one of ``expected_statuses``. Its dataset is kept.
+
+        Args:
+            generation_id (uuid.UUID): The generation to delete.
+            expected_statuses (Collection[PromptGenerationStatus]): Statuses the generation may be in.
+
+        Returns:
+            bool: True if the generation was deleted, False if it is missing or in another status.
+
+        Raises:
+            ValueError: If ``expected_statuses`` is empty.
+            RuntimeError: If the database does not return a cursor result.
+        """
+        if not expected_statuses:
+            raise ValueError("expected_statuses must not be empty")
+        statement = (
+            delete(PromptGenerationEntry)
+            .where(
+                *_prompt_generation_filters(
+                    generation_id=generation_id, expected_statuses=expected_statuses, expected_execution_id=None
+                )
+            )
+            .execution_options(synchronize_session=False)
+        )
+        async with await self.get_session_async() as session, session.begin():
+            result = await session.execute(statement)
+            if not isinstance(result, CursorResult):
+                raise RuntimeError("Prompt generation deletion did not return a database cursor result.")
+            return bool(result.rowcount)
+
     async def resolve_operation_id_async(
         self, *, operation_id: uuid.UUID | str | None, operation_name: str | None = None
     ) -> uuid.UUID | None:
@@ -989,21 +1498,30 @@ class MemoryInterface(abc.ABC):
         """
         Save a finding, and optionally its evidence, in one transaction.
 
+        A sub-finding's parent must be in the same operation. A new finding has no sub-findings yet, so its paths
+        are set afterwards with ``replace_finding_paths_async``.
+
         Returns:
             Finding: The saved finding, or the finding already saved with this ID.
 
         Raises:
             LookupError: If the finding's Operation does not exist.
+            FindingHierarchyError: If the finding has paths, or its parent is not in its Operation.
             IntegrityError: If the insert fails for a reason other than a taken ID.
         """
+        if finding.paths:
+            raise FindingHierarchyError("A new finding has no sub-findings, so it cannot have paths yet.")
         entry = FindingEntry(finding)
         try:
             async with await self.get_session_async() as session, session.begin():
+                if not await lock_finding_tree_async(session, operation_id=finding.operation_id):
+                    raise LookupError(f"Operation {finding.operation_id} not found")
+                if finding.parent_finding_id is not None:
+                    await require_parent_async(
+                        session, operation_id=finding.operation_id, parent_id=finding.parent_finding_id
+                    )
                 session.add(entry)
                 await session.flush()
-                # Checked after the insert so the write lock is held; SQLite does not enforce the foreign key.
-                if await session.get(OperationEntry, finding.operation_id) is None:
-                    raise LookupError(f"Operation {finding.operation_id} not found")
                 if evidence is not None:
                     session.add(FindingEvidenceEntry(evidence))
                     await session.flush()
@@ -1022,53 +1540,93 @@ class MemoryInterface(abc.ABC):
         self, *, operation_id: uuid.UUID, finding_id: uuid.UUID, request: FindingCreate
     ) -> Finding:
         """
-        Replace a finding's editable fields without changing identity or creation time.
+        Replace a finding's editable fields, including its parent, without changing identity, creation time, or paths.
+
+        A finding moves to another parent, or to the top level, with its sub-findings.
 
         Returns:
             Finding: The updated finding.
 
         Raises:
             LookupError: If the finding does not belong to the operation.
-            RuntimeError: If the database does not return a cursor result.
+            FindingHierarchyError: If the finding would move while it is a step of its parent's paths, or under a
+                parent that is outside the operation, the finding itself, or one of its sub-findings.
         """
         validated = FindingCreate.model_validate(request.model_dump())
         async with await self.get_session_async() as session, session.begin():
-            result = await session.execute(
-                update(FindingEntry)
-                .where(FindingEntry.id == finding_id, FindingEntry.operation_id == operation_id)
-                .values(**validated.model_dump(mode="json"))
+            await lock_finding_tree_async(session, operation_id=operation_id)
+            entry = await self._get_finding_entry_async(
+                session=session, operation_id=operation_id, finding_id=finding_id
             )
-            if not isinstance(result, CursorResult):
-                raise RuntimeError("Finding update did not return a database cursor result.")
-            if result.rowcount == 0:
-                raise LookupError(f"Finding '{finding_id}' not found in operation '{operation_id}'.")
-            entry = await session.get(FindingEntry, finding_id)
-            if entry is None:
-                raise LookupError(f"Finding '{finding_id}' not found in operation '{operation_id}'.")
+            if validated.parent_finding_id != entry.parent_finding_id:
+                await validate_move_async(session, entry=entry, parent_id=validated.parent_finding_id)
+            entry.set_fields(validated)
+            await session.flush()
+            return entry.get_finding()
+
+    async def replace_finding_paths_async(
+        self, *, operation_id: uuid.UUID, finding_id: uuid.UUID, paths: Sequence[DecompositionPath]
+    ) -> Finding:
+        """
+        Replace a finding's ordered paths, each an ordered chain of its direct sub-findings, in one transaction.
+
+        Returns:
+            Finding: The updated finding.
+
+        Raises:
+            LookupError: If the finding does not belong to the operation.
+            FindingHierarchyError: If path IDs repeat, or a step is not a direct sub-finding of the finding.
+        """
+        validated = tuple(DecompositionPath.model_validate(path.model_dump()) for path in paths)
+        async with await self.get_session_async() as session, session.begin():
+            await lock_finding_tree_async(session, operation_id=operation_id)
+            entry = await self._get_finding_entry_async(
+                session=session, operation_id=operation_id, finding_id=finding_id
+            )
+            await validate_path_steps_async(session, entry=entry, paths=validated)
+            entry.set_paths(validated)
+            await session.flush()
             return entry.get_finding()
 
     async def delete_finding_async(self, *, operation_id: uuid.UUID, finding_id: uuid.UUID) -> None:
         """
-        Permanently remove a finding within its operation.
+        Permanently remove a finding within its operation, with all of its sub-findings, their paths, and evidence.
 
         Raises:
             LookupError: If the finding does not belong to the operation.
-            RuntimeError: If the database does not return a cursor result.
+            FindingHierarchyError: If the finding is a step of its parent's paths.
         """
         async with await self.get_session_async() as session, session.begin():
-            owner = await session.scalar(
-                select(FindingEntry.id).where(FindingEntry.id == finding_id, FindingEntry.operation_id == operation_id)
+            await lock_finding_tree_async(session, operation_id=operation_id)
+            entry = await self._get_finding_entry_async(
+                session=session, operation_id=operation_id, finding_id=finding_id
             )
-            if owner is None:
-                raise LookupError(f"Finding '{finding_id}' not found in operation '{operation_id}'.")
-            await session.execute(delete(FindingEvidenceEntry).where(FindingEvidenceEntry.finding_id == finding_id))
-            result = await session.execute(
-                delete(FindingEntry).where(FindingEntry.id == finding_id, FindingEntry.operation_id == operation_id)
-            )
-            if not isinstance(result, CursorResult):
-                raise RuntimeError("Finding deletion did not return a database cursor result.")
-            if result.rowcount == 0:
-                raise LookupError(f"Finding '{finding_id}' not found in operation '{operation_id}'.")
+            if entry.parent_finding_id is not None:
+                await reject_path_step_async(
+                    session, finding_id=finding_id, parent_id=entry.parent_finding_id, change="deleted"
+                )
+            levels = await get_subtree_levels_async(session, operation_id=operation_id, root_ids=[finding_id])
+            await delete_subtree_async(session, levels=levels)
+
+    @staticmethod
+    async def _get_finding_entry_async(
+        *, session: AsyncSession, operation_id: uuid.UUID, finding_id: uuid.UUID
+    ) -> FindingEntry:
+        """
+        Read a finding's row only within its owning operation.
+
+        Returns:
+            FindingEntry: The row.
+
+        Raises:
+            LookupError: If the finding does not belong to the operation.
+        """
+        entry = await session.scalar(
+            select(FindingEntry).where(FindingEntry.id == finding_id, FindingEntry.operation_id == operation_id)
+        )
+        if entry is None:
+            raise LookupError(f"Finding '{finding_id}' not found in operation '{operation_id}'.")
+        return entry
 
     async def get_findings_async(
         self,
@@ -1077,30 +1635,51 @@ class MemoryInterface(abc.ABC):
         limit: int = 20,
         offset: int = 0,
         title_query: str | None = None,
+        severity_order: Sequence[str] = _DEFAULT_SEVERITY_ORDER,
         title_pattern: str | None = None,
+        parent_finding_id: uuid.UUID | None = None,
+        top_level_only: bool = False,
     ) -> list[Finding]:
         """
-        Read one page of findings, highest severity first, then newest first.
+        Read one page of findings in ``severity_order``, then newest first.
+
+        Without a parent or top-level filter, every finding is listed, including sub-findings. A parent's direct
+        sub-findings are listed oldest first instead, the order a decomposition is usually written in.
 
         Args:
-            operation_id (uuid.UUID | None): Restrict to one operation.
-            limit (int): Maximum findings to return.
-            offset (int): Number of ordered findings to skip.
-            title_query (str | None): Case-insensitive literal title substring.
-            title_pattern (str | None): Full LIKE pattern instead of title_query.
+            operation_id (uuid.UUID | None): The operation whose findings to read. Defaults to None, which reads
+                findings from every operation.
+            limit (int): Maximum number of findings to return. Defaults to 20.
+            offset (int): Number of findings to skip. Defaults to 0.
+            title_query (str | None): Case-insensitive text the title must contain. Wildcard characters match
+                literally. Defaults to None.
+            severity_order (Sequence[str]): Severity keys from highest to lowest. Stored values that aren't listed
+                sort after them. Defaults to the default finding fields' order, as in PyRIT 1.2. An empty order
+                sorts newest first.
+            title_pattern (str | None): Full LIKE pattern instead of title_query. Defaults to None.
+            parent_finding_id (uuid.UUID | None): Only the direct sub-findings of this finding, oldest first.
+                Defaults to None.
+            top_level_only (bool): Only findings without a parent. Defaults to False.
 
         Returns:
             list[Finding]: The findings on the page.
 
         Raises:
-            ValueError: If the page bounds or pattern are invalid, or both title filters are supplied.
+            ValueError: If the page bounds or pattern are invalid, both title filters are supplied, or both a parent
+                and the top level are requested.
         """
         if limit < 1 or offset < 0:
             raise ValueError("Finding limit must be positive and offset must be nonnegative.")
         validate_text_search(value=title_query, pattern=title_pattern)
+        if top_level_only and parent_finding_id is not None:
+            raise ValueError("Filter findings by a parent or by the top level, not both.")
         statement = select(FindingEntry)
         if operation_id is not None:
             statement = statement.where(FindingEntry.operation_id == operation_id)
+        if parent_finding_id is not None:
+            statement = statement.where(FindingEntry.parent_finding_id == parent_finding_id)
+        if top_level_only:
+            statement = statement.where(FindingEntry.parent_finding_id.is_(None))
         if title_query or title_pattern is not None:
             statement = statement.where(
                 text_match(
@@ -1110,40 +1689,127 @@ class MemoryInterface(abc.ABC):
                     casefold=title_pattern is None,
                 )
             )
-        statement = statement.order_by(*self._finding_order()).limit(limit).offset(offset)
+        order = self._sub_finding_order() if parent_finding_id is not None else self._finding_order(severity_order)
+        statement = statement.order_by(*order).limit(limit).offset(offset)
         async with await self.get_session_async() as session:
             return [entry.get_finding() for entry in (await session.scalars(statement)).all()]
 
-    async def get_findings_by_ids_async(
-        self, *, operation_id: uuid.UUID, finding_ids: Sequence[uuid.UUID]
+    async def get_finding_subtrees_async(
+        self,
+        *,
+        operation_id: uuid.UUID,
+        finding_ids: Sequence[uuid.UUID],
+        severity_order: Sequence[str] = _DEFAULT_SEVERITY_ORDER,
     ) -> list[Finding]:
         """
-        Read selected findings of one operation, highest severity first, then newest first.
+        Read findings of one operation together with all of their sub-findings, at any depth.
+
+        Membership, parents, and paths come from one transaction that holds the operation's finding lock,
+        which every finding change takes, so a concurrent change lands wholly before or after this read and
+        every path step is in the result.
 
         IDs that are not in the operation are omitted.
+
+        Args:
+            operation_id (uuid.UUID): The operation whose findings to read.
+            finding_ids (Sequence[uuid.UUID]): The findings whose subtrees to read.
+            severity_order (Sequence[str]): Severity keys from highest to lowest, as for
+                ``get_findings_async``. Defaults to the default finding fields' order.
+
+        Returns:
+            list[Finding]: Each finding once, in the same order as ``get_findings_async``.
+        """
+        if not finding_ids:
+            return []
+        async with await self.get_session_async() as session, session.begin():
+            if not await lock_finding_tree_async(session, operation_id=operation_id):
+                return []
+            levels = await get_subtree_levels_async(session, operation_id=operation_id, root_ids=finding_ids)
+            return await self._read_findings_by_ids_async(
+                session=session,
+                operation_id=operation_id,
+                finding_ids=[finding_id for level in levels for finding_id in level],
+                severity_order=severity_order,
+            )
+
+    async def get_finding_child_counts_async(self, *, finding_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, int]:
+        """
+        Count the direct sub-findings of several findings.
+
+        Returns:
+            dict[uuid.UUID, int]: Counts for findings that have sub-findings.
+        """
+        unique_ids = list(dict.fromkeys(finding_ids))
+        counts: dict[uuid.UUID, int] = {}
+        async with await self.get_session_async() as session:
+            for start in range(0, len(unique_ids), self._MAX_BIND_VARS):
+                statement = (
+                    select(FindingEntry.parent_finding_id, func.count())
+                    .where(FindingEntry.parent_finding_id.in_(unique_ids[start : start + self._MAX_BIND_VARS]))
+                    .group_by(FindingEntry.parent_finding_id)
+                )
+                rows = (await session.execute(statement)).all()
+                counts.update({parent_id: count for parent_id, count in rows if parent_id is not None})
+        return counts
+
+    async def get_findings_by_ids_async(
+        self,
+        *,
+        operation_id: uuid.UUID,
+        finding_ids: Sequence[uuid.UUID],
+        severity_order: Sequence[str] = _DEFAULT_SEVERITY_ORDER,
+    ) -> list[Finding]:
+        """
+        Read selected findings of one operation in ``severity_order``, then newest first.
+
+        IDs that are not in the operation are omitted.
+
+        Args:
+            operation_id (uuid.UUID): The operation whose findings to read.
+            finding_ids (Sequence[uuid.UUID]): The findings to read.
+            severity_order (Sequence[str]): Severity keys from highest to lowest, as for
+                ``get_findings_async``. Defaults to the default finding fields' order.
 
         Returns:
             list[Finding]: The selected findings, in the same order as ``get_findings_async``.
         """
         if not finding_ids:
             return []
+        async with await self.get_session_async() as session:
+            return await self._read_findings_by_ids_async(
+                session=session, operation_id=operation_id, finding_ids=finding_ids, severity_order=severity_order
+            )
+
+    async def _read_findings_by_ids_async(
+        self,
+        *,
+        session: AsyncSession,
+        operation_id: uuid.UUID,
+        finding_ids: Sequence[uuid.UUID],
+        severity_order: Sequence[str] = _DEFAULT_SEVERITY_ORDER,
+    ) -> list[Finding]:
+        """
+        Read selected findings of one operation within the caller's session, in dashboard order.
+
+        Returns:
+            list[Finding]: The selected findings that are in the operation.
+        """
         requested = set(finding_ids)
         # The operation filter takes one of the statement's binds.
         chunk_size = max(1, self._MAX_BIND_VARS - 1)
-        async with await self.get_session_async() as session:
-            ordered_ids = await session.scalars(
-                select(FindingEntry.id)
-                .where(FindingEntry.operation_id == operation_id)
-                .order_by(*self._finding_order())
+        ordered_ids = await session.scalars(
+            select(FindingEntry.id)
+            .where(FindingEntry.operation_id == operation_id)
+            .order_by(*self._finding_order(severity_order))
+        )
+        selected_ids = [finding_id for finding_id in ordered_ids if finding_id in requested]
+        findings: dict[uuid.UUID, Finding] = {}
+        for start in range(0, len(selected_ids), chunk_size):
+            statement = select(FindingEntry).where(
+                FindingEntry.id.in_(selected_ids[start : start + chunk_size]),
+                FindingEntry.operation_id == operation_id,
             )
-            selected_ids = [finding_id for finding_id in ordered_ids if finding_id in requested]
-            findings: dict[uuid.UUID, Finding] = {}
-            for start in range(0, len(selected_ids), chunk_size):
-                statement = select(FindingEntry).where(
-                    FindingEntry.id.in_(selected_ids[start : start + chunk_size]),
-                    FindingEntry.operation_id == operation_id,
-                )
-                findings.update({entry.id: entry.get_finding() for entry in await session.scalars(statement)})
+            findings.update({entry.id: entry.get_finding() for entry in await session.scalars(statement)})
         return [findings[finding_id] for finding_id in selected_ids if finding_id in findings]
 
     async def get_finding_async(self, *, operation_id: uuid.UUID, finding_id: uuid.UUID) -> Finding | None:
@@ -1262,6 +1928,30 @@ class MemoryInterface(abc.ABC):
             )
             return entry.get_evidence() if entry else None
 
+    async def get_findings_for_attack_result_async(
+        self, *, attack_result_id: uuid.UUID, severity_order: Sequence[str] = _DEFAULT_SEVERITY_ORDER
+    ) -> list[tuple[Finding, FindingEvidence]]:
+        """
+        Read every finding that links an attack result as evidence, in ``severity_order``, then newest first.
+
+        Args:
+            attack_result_id (uuid.UUID): The attack result the findings link as evidence.
+            severity_order (Sequence[str]): Severity keys from highest to lowest, as for
+                ``get_findings_async``. Defaults to the default finding fields' order.
+
+        Returns:
+            list[tuple[Finding, FindingEvidence]]: Each linked finding with the evidence that links it.
+        """
+        statement = (
+            select(FindingEntry, FindingEvidenceEntry)
+            .join(FindingEvidenceEntry, FindingEvidenceEntry.finding_id == FindingEntry.id)
+            .where(FindingEvidenceEntry.attack_result_id == attack_result_id)
+            .order_by(*self._finding_order(severity_order))
+        )
+        async with await self.get_session_async() as session:
+            rows = (await session.execute(statement)).all()
+            return [(finding.get_finding(), evidence.get_evidence()) for finding, evidence in rows]
+
     async def delete_finding_evidence_async(self, *, finding_id: uuid.UUID, evidence_id: uuid.UUID) -> None:
         """
         Unlink evidence from a finding. The attack result is kept.
@@ -1298,29 +1988,39 @@ class MemoryInterface(abc.ABC):
         async with await self.get_session_async() as session:
             return dict((await session.execute(statement)).all())
 
-    async def get_finding_severity_counts_async(self) -> dict[uuid.UUID, dict[FindingSeverity, int]]:
+    async def get_finding_severity_counts_async(self) -> dict[uuid.UUID, dict[str, int]]:
         """
         Count every operation's findings by severity in one query.
 
         Returns:
-            dict[uuid.UUID, dict[FindingSeverity, int]]: Counts for operations with findings.
+            dict[uuid.UUID, dict[str, int]]: Counts for operations with findings.
         """
         statement = select(FindingEntry.operation_id, FindingEntry.severity, func.count()).group_by(
             FindingEntry.operation_id, FindingEntry.severity
         )
-        counts: dict[uuid.UUID, dict[FindingSeverity, int]] = {}
+        counts: dict[uuid.UUID, dict[str, int]] = {}
         async with await self.get_session_async() as session:
             for operation_id, severity, count in (await session.execute(statement)).all():
-                counts.setdefault(operation_id, {})[FindingSeverity(severity)] = count
+                counts.setdefault(operation_id, {})[severity] = count
         return counts
 
     @staticmethod
-    def _finding_order() -> "tuple[ColumnElement[Any], ...]":
-        severity_order = case(
-            {severity.value: position for position, severity in enumerate(FindingSeverity)},
+    def _finding_order(severity_order: Sequence[str]) -> "tuple[ColumnElement[Any], ...]":
+        newest_first = (FindingEntry.created_at.desc(), FindingEntry.id.desc())
+        if not severity_order:
+            # case() with no branches compiles to SQL that both dialects reject.
+            return newest_first
+        rank = case(
+            {key: position for position, key in enumerate(severity_order)},
             value=FindingEntry.severity,
+            else_=len(severity_order),
         )
-        return severity_order, FindingEntry.created_at.desc(), FindingEntry.id.desc()
+        return rank, *newest_first
+
+    @staticmethod
+    def _sub_finding_order() -> "tuple[ColumnElement[Any], ...]":
+        # A decomposition is usually written step by step, so a parent's sub-findings read oldest first.
+        return FindingEntry.created_at.asc(), FindingEntry.id.asc()
 
     def _uses_legacy_memory_override(self) -> bool:
         return any(
@@ -1415,7 +2115,7 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             ValueError: If no embedding model is provided and required environment
-            variables are not set.
+                variables are not set.
         """
         from pyrit.memory.memory_embedding import default_memory_embedding_factory
 
@@ -2460,7 +3160,7 @@ class MemoryInterface(abc.ABC):
                     query = query.limit(limit)
                 return query.all()
             except SQLAlchemyError as e:
-                logger.exception(f"Error fetching data from table {model_class.__tablename__}: {e}")  # type: ignore[ty:unresolved-attribute]
+                logger.exception(f"Error fetching data from table {model_class.__tablename__}: {e}")  # type: ignore[ty:missing-attribute]
                 raise
 
     def _execute_batched_query(
@@ -2522,12 +3222,16 @@ class MemoryInterface(abc.ABC):
             batch = batch_values[i : i + effective_size]
             conditions = other_conditions + [batch_column.in_(batch)]
 
+            # The limit cannot select inside one batch alone, but rows past it
+            # in a batch can never be in the overall top rows either, so each
+            # statement may fetch at most the limit it will be trimmed to.
             results = self._query_entries(
                 model_class,
                 conditions=and_(*conditions) if conditions else None,
                 distinct=distinct,
                 join_scores=join_scores,
                 order_by=order_by,
+                limit=limit,
             )
 
             # Deduplicate by primary key (id)
@@ -2541,6 +3245,19 @@ class MemoryInterface(abc.ABC):
                 else:
                     all_results.append(result)
 
+        if order_by is not None:
+            # Rows come back per statement, so the merged sequence is in batch
+            # order and any limit only applied inside each batch. The caller's
+            # ordering is re-applied across the merged rows before the limit
+            # trims. Rows that tie on every order key keep their row id order,
+            # so the result does not depend on batch order, but which tied rows
+            # each statement returned under its limit is still up to the database.
+            order_keys = _order_by_attribute_keys(order_by)
+            all_results.sort(key=lambda row: str(getattr(row, "id", "")))
+            for name, ascending in reversed(order_keys):
+                all_results.sort(key=lambda row: getattr(row, name), reverse=not ascending)
+        if limit is not None:
+            return all_results[:limit]
         return all_results
 
     def _query_with_list_params(
@@ -2616,9 +3333,17 @@ class MemoryInterface(abc.ABC):
             return results
 
         filtered_results: list[Model] = list(results)
-        for _col, vals, attr_name in other_large_params:
-            vals_set = set(vals)
-            filtered_results = [e for e in filtered_results if getattr(e, attr_name, None) in vals_set]
+        for col, vals, attr_name in other_large_params:
+            # UUID columns load as uuid.UUID, but callers pass their string form, so compare those as strings.
+            # As with SQL IN, NULL matches nothing, on either side.
+            uuid_column = isinstance(col.type, CustomUUID)
+            vals_set = {str(value) if uuid_column else value for value in vals if value is not None}
+            filtered_results = [
+                e
+                for e in filtered_results
+                if (value := getattr(e, attr_name, None)) is not None
+                and (str(value) if uuid_column else value) in vals_set
+            ]
 
         return filtered_results
 
@@ -2748,7 +3473,7 @@ class MemoryInterface(abc.ABC):
                 ):
                     raise ValueError("Prompt entries used by scorer observations are immutable.")
                 for entry in entries:
-                    entry_in_session = session.get(type(entry), entry.id)  # type: ignore[ty:unresolved-attribute]
+                    entry_in_session = session.get(type(entry), entry.id)  # type: ignore[ty:missing-attribute]
                     if isinstance(entry, (AttackResultEntry, ScenarioResultEntry)):
                         assert entry_in_session is None or isinstance(
                             entry_in_session, (AttackResultEntry, ScenarioResultEntry)
@@ -2878,8 +3603,9 @@ class MemoryInterface(abc.ABC):
         """
         Return sorted unique converter class names used across all attack results.
 
-        Extracts class_name values from the nested request_converters array
-        within the atomic_attack_identifier JSON column via a database-level query.
+        Extracts class_name values from the request_converters array of either
+        identifier layout within the atomic_attack_identifier JSON column via a
+        database-level query.
 
         Returns:
             Sorted list of unique converter class name strings.
@@ -2933,6 +3659,22 @@ class MemoryInterface(abc.ABC):
         Returns:
             Any: OR-within-key and AND-across-key SQLAlchemy condition.
         """
+
+        def unique_bind(element: ClauseElement, **kw: Any) -> ClauseElement | None:
+            if not isinstance(element, BindParameter):
+                return None
+            return bindparam(
+                element.key,
+                value=element.value,
+                type_=element.type,
+                unique=True,
+                required=element.required,
+                callable_=element.callable,
+                expanding=element.expanding,
+                isoutparam=element.isoutparam,
+                literal_execute=element.literal_execute,
+            )
+
         conditions = []
         for key, raw_value in labels.items():
             values = [raw_value] if isinstance(raw_value, str) else list(raw_value)
@@ -2940,7 +3682,11 @@ class MemoryInterface(abc.ABC):
                 conditions.append(
                     or_(
                         *(
-                            self._get_scenario_result_label_condition(labels={key: str(value)}).unique_params()
+                            visitors.replacement_traverse(
+                                self._get_scenario_result_label_condition(labels={key: str(value)}),
+                                {},
+                                unique_bind,
+                            )
                             for value in values
                         )
                     )
@@ -2981,21 +3727,6 @@ class MemoryInterface(abc.ABC):
         """Return the scenario attempt ID's canonical string ordering."""
         return attempt_id
 
-    def _get_scenario_role_match_condition(self, *, role_expression: Any, role: AttackResultRole) -> Any:
-        """
-        Return a backend-specific condition that strictly matches an AttackResultRole.
-
-        Subclasses override this when backend comparison semantics (such as SQL Server's string
-        padding or case-insensitive default collation) require exact scalar matching.
-
-        Returns:
-            A backend-specific condition matching the specified AttackResultRole.
-        """
-        return and_(
-            role_expression == role.value,
-            func.length(role_expression) == len(role.value),
-        )
-
     def _get_scenario_attempt_unit_expressions(self) -> tuple[Any, Any, Any, Any]:
         """
         Return backend-specific JSON expressions for scenario attempt unit attribution.
@@ -3009,24 +3740,6 @@ class MemoryInterface(abc.ABC):
         """
         raise NotImplementedError(
             f"{type(self).__name__} must implement _get_scenario_attempt_unit_expressions "
-            "to support Scenario history queries."
-        )
-
-    def _get_scenario_plan_unit_subqueries(self, *, scenario_result_ids: Sequence[uuid.UUID]) -> tuple[Any, Any]:
-        """
-        Return backend-specific run-plan expansions used to resolve attempts to planned units.
-
-        The first subquery yields one row per planned ``(atomic group, seed group)`` pair with
-        columns ``scenario_result_id``, ``group_ordinal``, ``atomic_group_id``,
-        ``atomic_attack_name``, ``technique_eval_hash`` and ``seed_group_id``. The second yields
-        one row per planned seed group with columns ``scenario_result_id``, ``seed_group_id`` and
-        ``objective_sha256``.
-
-        Raises:
-            NotImplementedError: If the memory backend does not support Scenario history queries.
-        """
-        raise NotImplementedError(
-            f"{type(self).__name__} must implement _get_scenario_plan_unit_subqueries "
             "to support Scenario history queries."
         )
 
@@ -3086,8 +3799,9 @@ class MemoryInterface(abc.ABC):
             )
             return
 
-        prepared_content = await asyncio.gather(
-            *(self._prepare_scorable_content_async(scorable=scorable) for scorable in media_scorables)
+        # A failed copy cancels the others, so no media files are written for scores that are not stored.
+        prepared_content = await gather_with_cleanup_async(
+            self._prepare_scorable_content_async(scorable=scorable) for scorable in media_scorables
         )
         prepared_by_source = {content.source: content for content in prepared_content}
         prepared_hashes = {content.stored: content.value_sha256 for content in prepared_content}
@@ -3715,7 +4429,9 @@ class MemoryInterface(abc.ABC):
         entries_by_id = {entry.id: entry for entry in score_entries}
 
         original_id_values = [str(original_id) for original_id in original_ids]
-        json_batch_size = max(1, self._MAX_BIND_VARS - 1)
+        # Each JSON term binds two parameters on SQL Server (the path repeats per term) and adds one level
+        # of expression depth on SQLite, so these batches are capped independently of _MAX_BIND_VARS.
+        json_batch_size = max(1, min(self._MAX_BIND_VARS, _MAX_JSON_MATCH_BATCH) - 1)
         for start in range(0, len(original_id_values), json_batch_size):
             batch = original_id_values[start : start + json_batch_size]
             scorable_condition = self._get_condition_json_array_match(
@@ -4258,10 +4974,13 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             ValueError: If update_fields is empty or not provided.
+            ValueError: If prompt_metadata is provided and is not a dictionary.
             ValueError: If an entry is immutable observation evidence.
         """
         if not update_fields:
             raise ValueError("update_fields must be provided to update prompt entries.")
+        if "prompt_metadata" in update_fields and not isinstance(update_fields["prompt_metadata"], dict):
+            raise ValueError("prompt_metadata must be a dictionary")
         # Fetch the relevant entries using query_entries
         entries_to_update: MutableSequence[Base] = self._query_entries(
             PromptMemoryEntry, conditions=PromptMemoryEntry.conversation_id == conversation_id
@@ -4343,7 +5062,12 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             bool: True if the update was successful, False otherwise.
+
+        Raises:
+            ValueError: If prompt_metadata is not a dictionary.
         """
+        if not isinstance(prompt_metadata, dict):
+            raise ValueError("prompt_metadata must be a dictionary")
         return self._dispatch_memory_operation(
             "update_prompt_entries_by_conversation_id",
             self._execute_update_prompt_entries_by_conversation_id,
@@ -4475,6 +5199,7 @@ class MemoryInterface(abc.ABC):
         source: str | None = None,
         seed_type: SeedType | None = None,
         origin: SeedOrigin | None = None,
+        is_general_technique: bool | None = None,
         parameters: Sequence[str] | None = None,
         parameters_patterns: Sequence[str] | None = None,
         metadata: dict[str, str | int] | None = None,
@@ -4488,6 +5213,7 @@ class MemoryInterface(abc.ABC):
 
         Args:
             origin (SeedOrigin | None): Match the recorded ingestion origin.
+            is_general_technique (bool | None): Match whether the seed represents a general attack technique.
             value (str): The value to match. By default this matches by substring; pass exact=True to
                 require full-string equality instead. If None, all values are returned.
             value_pattern (str | None): Full case-insensitive LIKE pattern.
@@ -4497,6 +5223,7 @@ class MemoryInterface(abc.ABC):
                 elements (case-insensitive) rather than substrings within decoded list elements. Defaults to False
                 (substring matching).
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are returned.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -4506,7 +5233,7 @@ class MemoryInterface(abc.ABC):
             data_types (Sequence[str] | None): List of data types to filter seed prompts by
                 (e.g., text, image_path).
             harm_categories (Sequence[str]): A list of harm categories to filter by. If None,
-            all harm categories are considered.
+                all harm categories are considered.
                 Specifying multiple harm categories returns only prompts that are marked with all harm categories.
             harm_categories_patterns (Sequence[str] | None): Case-insensitive full LIKE patterns.
                 All must match decoded list elements.
@@ -4532,6 +5259,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             list[ColumnElement[bool]]: A list of SQLAlchemy filter conditions.
@@ -4544,13 +5272,14 @@ class MemoryInterface(abc.ABC):
             conditions.append(text_match(column=SeedEntry.value, pattern=value_pattern))
         elif value:
             conditions.append(SeedEntry.value == value if exact else text_match(column=SeedEntry.value, value=value))
-        if value_sha256:
+        # None means "no filter"; an empty list matches no seeds, like ``prompt_ids=[]`` in ``get_message_pieces``.
+        if value_sha256 is not None:
             conditions.append(SeedEntry.value_sha256.in_(value_sha256))
         if dataset_name:
             conditions.append(SeedEntry.dataset_name == dataset_name)
         elif dataset_name_pattern is not None:
             conditions.append(text_match(column=SeedEntry.dataset_name, pattern=dataset_name_pattern))
-        if prompt_group_ids:
+        if prompt_group_ids is not None:
             conditions.append(SeedEntry.prompt_group_id.in_(prompt_group_ids))
         if data_types:
             data_type_conditions = SeedEntry.data_type.in_(data_types)
@@ -4567,6 +5296,9 @@ class MemoryInterface(abc.ABC):
             conditions.append(SeedEntry.seed_type == "objective")
         elif seed_type is not None:
             conditions.append(SeedEntry.seed_type == seed_type)
+
+        if is_general_technique is not None:
+            conditions.append(SeedEntry.is_general_technique == is_general_technique)
 
         self._add_list_conditions(
             field=SeedEntry.harm_categories,
@@ -4682,6 +5414,7 @@ class MemoryInterface(abc.ABC):
         source: str | None = None,
         seed_type: SeedType | None = None,
         origin: SeedOrigin | None = None,
+        is_general_technique: bool | None = None,
         parameters: Sequence[str] | None = None,
         parameters_patterns: Sequence[str] | None = None,
         metadata: dict[str, str | int] | None = None,
@@ -4692,10 +5425,12 @@ class MemoryInterface(abc.ABC):
 
         Args:
             origin (SeedOrigin | None): Match the recorded ingestion origin.
+            is_general_technique (bool | None): Match whether the seed represents a general attack technique.
             value (str): The value to match by substring. If None, all values are returned.
             value_pattern (str | None): Full case-insensitive LIKE pattern.
                 '%' and '_' are wildcards; '/' escapes the next character.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are returned.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -4705,7 +5440,7 @@ class MemoryInterface(abc.ABC):
             data_types (Sequence[str] | None): List of data types to filter seed prompts by
                 (e.g., text, image_path).
             harm_categories (Sequence[str]): A list of harm categories to filter by. If None,
-            all harm categories are considered.
+                all harm categories are considered.
                 Specifying multiple harm categories returns only prompts that are marked with all harm categories.
             harm_categories_patterns (Sequence[str] | None): Case-insensitive full LIKE patterns.
                 All must match decoded list elements.
@@ -4731,6 +5466,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             Sequence[Seed]: A list of seeds (e.g., SeedPrompt, SeedObjective, SeedSimulatedConversation)
@@ -4753,6 +5489,7 @@ class MemoryInterface(abc.ABC):
             source=source,
             seed_type=seed_type,
             origin=origin,
+            is_general_technique=is_general_technique,
             parameters=parameters,
             parameters_patterns=parameters_patterns,
             metadata=metadata,
@@ -4789,6 +5526,7 @@ class MemoryInterface(abc.ABC):
         source: str | None = None,
         seed_type: SeedType | None = None,
         origin: SeedOrigin | None = None,
+        is_general_technique: bool | None = None,
         parameters: Sequence[str] | None = None,
         parameters_patterns: Sequence[str] | None = None,
         metadata: dict[str, str | int] | None = None,
@@ -4807,6 +5545,7 @@ class MemoryInterface(abc.ABC):
 
         Args:
             origin (SeedOrigin | None): Match the recorded ingestion origin.
+            is_general_technique (bool | None): Match whether the seed represents a general attack technique.
             value (str): The value to match. For the remove methods this defaults to full-string equality
                 (exact=True) so a short or common value does not delete far more seeds than intended; pass
                 exact=False to match by substring instead. If None, all values are considered.
@@ -4818,6 +5557,7 @@ class MemoryInterface(abc.ABC):
                 ``"hate_speech"``. Defaults to True for the remove methods (the safer choice for deletion).
                 Note this differs from get_seeds, which always matches these filters by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are considered.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -4827,7 +5567,7 @@ class MemoryInterface(abc.ABC):
             data_types (Sequence[str] | None): List of data types to filter seed prompts by
                 (e.g., text, image_path).
             harm_categories (Sequence[str]): A list of harm categories to filter by. If None,
-            all harm categories are considered.
+                all harm categories are considered.
                 Specifying multiple harm categories matches only prompts that are marked with all harm categories.
             harm_categories_patterns (Sequence[str] | None): Case-insensitive full LIKE patterns.
                 All must match decoded list elements.
@@ -4853,6 +5593,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             int: The number of seeds removed.
@@ -4879,6 +5620,7 @@ class MemoryInterface(abc.ABC):
             source=source,
             seed_type=seed_type,
             origin=origin,
+            is_general_technique=is_general_technique,
             parameters=parameters,
             parameters_patterns=parameters_patterns,
             metadata=metadata,
@@ -4927,6 +5669,7 @@ class MemoryInterface(abc.ABC):
         source: str | None = None,
         seed_type: SeedType | None = None,
         origin: SeedOrigin | None = None,
+        is_general_technique: bool | None = None,
         parameters: Sequence[str] | None = None,
         parameters_patterns: Sequence[str] | None = None,
         metadata: dict[str, str | int] | None = None,
@@ -4954,6 +5697,8 @@ class MemoryInterface(abc.ABC):
 
         Args:
             origin (SeedOrigin | None): Match origin before expanding to complete groups.
+            is_general_technique (bool | None): Match whether the seed represents a general attack technique
+                before expanding to complete groups.
             value (str): The value to match. For the remove methods this defaults to full-string equality
                 (exact=True) so a short or common value does not delete far more seeds than intended; pass
                 exact=False to match by substring instead. If None, all values are considered.
@@ -4965,6 +5710,7 @@ class MemoryInterface(abc.ABC):
                 ``"hate_speech"``. Defaults to True for the remove methods (the safer choice for deletion).
                 Note this differs from get_seeds, which always matches these filters by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are considered.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -4974,7 +5720,7 @@ class MemoryInterface(abc.ABC):
             data_types (Sequence[str] | None): List of data types to filter seed prompts by
                 (e.g., text, image_path).
             harm_categories (Sequence[str]): A list of harm categories to filter by. If None,
-            all harm categories are considered.
+                all harm categories are considered.
                 Specifying multiple harm categories matches only prompts that are marked with all harm categories.
             harm_categories_patterns (Sequence[str] | None): Case-insensitive full LIKE patterns.
                 All must match decoded list elements.
@@ -5000,6 +5746,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             int: The number of seeds removed across all affected groups.
@@ -5026,6 +5773,7 @@ class MemoryInterface(abc.ABC):
             source=source,
             seed_type=seed_type,
             origin=origin,
+            is_general_technique=is_general_technique,
             parameters=parameters,
             parameters_patterns=parameters_patterns,
             metadata=metadata,
@@ -5278,12 +6026,12 @@ class MemoryInterface(abc.ABC):
         write_media: Callable[[list[SeedUnion]], Awaitable[None]],
         max_records: int,
         max_bytes: int,
-    ) -> dict[str, Any]:
+    ) -> "DatasetMutationResult":
         """
         Commit exact inserts/replacements/deletions with final-group and state validation.
 
         Returns:
-            dict[str, Any]: Exact committed counts, IDs, population and version.
+            DatasetMutationResult: Exact committed counts, IDs, population and version.
         """
         from pyrit.memory.dataset_mutation import commit_mutation_async
 
@@ -5328,12 +6076,12 @@ class MemoryInterface(abc.ABC):
 
     async def cleanup_dataset_media_async(
         self, *, operation_id: uuid.UUID, abandon_upload: bool = False
-    ) -> dict[str, object]:
+    ) -> "DatasetCleanupResult":
         """
         Retry owned-media cleanup.
 
         Returns:
-            dict[str, object]: Durable, non-sensitive cleanup status.
+            DatasetCleanupResult: Durable, non-sensitive cleanup status.
         """
         from pyrit.memory.dataset_lifecycle import cleanup_dataset_media_async
 
@@ -5358,8 +6106,8 @@ class MemoryInterface(abc.ABC):
         Insert a list of seeds into the memory storage.
 
         Seeds already present in storage are skipped by execution identity: value hash, dataset,
-        seed type, data type, role (``None`` counts as ``user``), response schema, and behavioral
-        inputs. Non-execution metadata such as harm categories or descriptions is not part of that
+        seed type, data type, role (``None`` counts as ``user``), general-technique flag, response schema,
+        and behavioral inputs. Non-execution metadata such as harm categories or descriptions is not part of that
         identity, so a metadata-only edit does not create a duplicate and sending a seed standalone
         or inside a singleton group deduplicates the same way. Retained multi-seed groups keep their
         complete membership; they are compared as complete groups by full member identity, including
@@ -5748,6 +6496,7 @@ class MemoryInterface(abc.ABC):
                 "authors": entry.authors or [],
                 "groups": entry.groups or [],
                 "source": entry.source,
+                "is_general_technique": entry.is_general_technique,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -5767,6 +6516,7 @@ class MemoryInterface(abc.ABC):
                 "seed_type": entry.seed_type,
                 "data_type": entry.data_type,
                 "role": entry.role or "user",
+                "is_general_technique": entry.is_general_technique,
                 "response_json_schema": getattr(seed, "response_json_schema", None),
                 "behavioral_parameters": SeedIdentifier.get_behavioral_parameters(seed),
             },
@@ -5900,6 +6650,110 @@ class MemoryInterface(abc.ABC):
         """
         for dataset in datasets:
             await self.add_seeds_to_memory_async(seeds=dataset.seeds, added_by=added_by)
+
+    @staticmethod
+    def _build_seed_dataset_group_profiles_statement(*, metadata_keys: Sequence[str]) -> "Select[Any]":
+        """
+        Bound profile materialization by boolean facts, not conversation lengths.
+
+        Returns:
+            Select[Any]: Portable aggregate query without seed bodies or taxonomy materialization.
+        """
+        keys = tuple(dict.fromkeys(metadata_keys))
+        objective = SeedEntry.seed_type == "objective"
+
+        def key_present(key: str) -> "ColumnElement[bool]":
+            items = JsonArrayItems(JsonContainer(SeedEntry.prompt_metadata, "$")).table_valued(column("key", Unicode))
+            return select(1).select_from(items).where(items.c.key == key).correlate(SeedEntry).exists()
+
+        flags = [
+            case((and_(objective, key_present(key)), 1), else_=0).label(f"metadata_{index}")
+            for index, key in enumerate(keys)
+        ]
+        # SQL Server requires correlated key-presence subqueries to be projected before aggregation.
+        seeds = (
+            select(
+                SeedEntry.dataset_name,
+                func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id).label("group_id"),
+                # Standalone seed IDs and explicit group IDs occupy different grouping namespaces.
+                case((SeedEntry.prompt_group_id.is_(None), 1), else_=0).label("ungrouped"),
+                SeedEntry.seed_type,
+                SeedEntry.role,
+                *flags,
+            )
+            .where(SeedEntry.dataset_name.is_not(None), SeedEntry.dataset_name != "")
+            .subquery()
+        )
+        prompt = seeds.c.seed_type == "prompt"
+
+        def flag(condition: "ColumnElement[bool]") -> "ColumnElement[Any]":
+            return case((condition, 1), else_=0)
+
+        def seed_count(condition: "ColumnElement[bool]") -> "ColumnElement[Any]":
+            return func.sum(flag(condition))
+
+        # Each group's facts are columns here, so the outer query groups by plain columns. SQL Server can't
+        # match bound parameters repeated in SELECT and GROUP BY (see attack_analytics_query.py).
+        groups = (
+            select(
+                seeds.c.dataset_name,
+                flag(seed_count(seeds.c.seed_type == "objective") == 1).label("single_objective"),
+                flag(func.count() == 1).label("single_seed"),
+                # Unset roles can hydrate as user or inherit their sequence's role; keep them unverified.
+                flag(seed_count(and_(prompt, or_(seeds.c.role == "user", seeds.c.role.is_(None)))) > 0).label(
+                    "has_user_prompt"
+                ),
+                flag(seed_count(and_(prompt, seeds.c.role != "user")) > 0).label("has_non_user_prompt"),
+                flag(seed_count(seeds.c.seed_type == "simulated_conversation") > 0).label("has_simulated_conversation"),
+                *(func.max(seeds.c[f"metadata_{index}"]).label(f"metadata_{index}") for index in range(len(keys))),
+            )
+            .group_by(seeds.c.dataset_name, seeds.c.ungrouped, seeds.c.group_id)
+            .subquery()
+        )
+        columns = [
+            groups.c.dataset_name,
+            groups.c.single_objective,
+            groups.c.single_seed,
+            groups.c.has_user_prompt,
+            groups.c.has_non_user_prompt,
+            groups.c.has_simulated_conversation,
+            *(groups.c[f"metadata_{index}"] for index in range(len(keys))),
+        ]
+        return select(*columns, func.count().label("group_count")).group_by(*columns)
+
+    def _execute_get_seed_dataset_group_profiles(
+        self, *, metadata_keys: Sequence[str]
+    ) -> Sequence[SeedDatasetGroupProfile]:
+        keys = tuple(dict.fromkeys(metadata_keys))
+        statement = self._build_seed_dataset_group_profiles_statement(metadata_keys=keys)
+        with closing(self._get_session()) as session:
+            rows = session.execute(statement).mappings().all()
+        return [
+            SeedDatasetGroupProfile(
+                dataset_name=row["dataset_name"],
+                group_count=int(row["group_count"]),
+                single_objective=bool(row["single_objective"]),
+                single_seed=bool(row["single_seed"]),
+                has_user_prompt=bool(row["has_user_prompt"]),
+                has_non_user_prompt=bool(row["has_non_user_prompt"]),
+                has_simulated_conversation=bool(row["has_simulated_conversation"]),
+                metadata_keys=tuple(key for index, key in enumerate(keys) if row[f"metadata_{index}"]),
+            )
+            for row in rows
+        ]
+
+    async def get_seed_dataset_group_profiles_async(
+        self, *, metadata_keys: Sequence[str] = ()
+    ) -> Sequence[SeedDatasetGroupProfile]:
+        """
+        Read compressed group structure without hydrating seeds, policies, or prompt values.
+
+        Returns:
+            Sequence[SeedDatasetGroupProfile]: Counts of groups sharing the same stored structural facts.
+        """
+        return await self._run_database_operation_async(
+            self._execute_get_seed_dataset_group_profiles, metadata_keys=tuple(metadata_keys)
+        )
 
     def _execute_get_seed_dataset_summaries(self) -> Sequence[SeedDatasetSummary]:
         """
@@ -6183,6 +7037,77 @@ class MemoryInterface(abc.ABC):
             next_after = DecodedKeysetCursor(timestamp=last["first_added"], identifier=str(last["example_id"]))
         return seeds, total, next_after
 
+    def _execute_get_newest_objective_examples(self, *, dataset_names: Sequence[str]) -> dict[str, list[SeedRecord]]:
+        """
+        Read the newest logical example with an objective in each named dataset, without counting or paging.
+
+        Returns:
+            dict[str, list[SeedRecord]]: The stored members of each dataset's example, objectives first.
+        """
+        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        logical_id_key = func.lower(sql_cast(logical_id, String(36)))
+        examples: dict[str, list[SeedRecord]] = {}
+        with closing(self._get_session()) as session:
+            # The member read binds a name and an example ID per dataset, so half the bind limit fits both.
+            batch = max(1, self._MAX_BIND_VARS // 2)
+            for start in range(0, len(dataset_names), batch):
+                names = list(dataset_names[start : start + batch])
+                with_objective = (
+                    select(SeedEntry.dataset_name.label("dataset_name"), logical_id.label("example_id"))
+                    .where(SeedEntry.dataset_name.in_(names), SeedEntry.seed_type == "objective")
+                    .distinct()
+                    .subquery()
+                )
+                grouped = (
+                    select(
+                        SeedEntry.dataset_name.label("dataset_name"),
+                        logical_id.label("example_id"),
+                        logical_id_key.label("example_id_key"),
+                        func.min(SeedEntry.date_added).label("first_added"),
+                    )
+                    .join(
+                        with_objective,
+                        and_(
+                            SeedEntry.dataset_name == with_objective.c.dataset_name,
+                            logical_id == with_objective.c.example_id,
+                        ),
+                    )
+                    .where(SeedEntry.dataset_name.in_(names))
+                    .group_by(SeedEntry.dataset_name, logical_id, logical_id_key)
+                    .subquery()
+                )
+                ranked = select(
+                    grouped.c.dataset_name,
+                    grouped.c.example_id,
+                    func.row_number()
+                    .over(
+                        partition_by=grouped.c.dataset_name,
+                        order_by=(grouped.c.first_added.desc(), grouped.c.example_id_key.desc()),
+                    )
+                    .label("rank"),
+                ).subquery()
+                newest = {
+                    row.dataset_name: row.example_id
+                    for row in session.execute(
+                        select(ranked.c.dataset_name, ranked.c.example_id).where(ranked.c.rank == 1)
+                    )
+                }
+                if not newest:
+                    continue
+                entries = session.scalars(
+                    select(SeedEntry)
+                    .where(SeedEntry.dataset_name.in_(list(newest)), logical_id.in_(list(newest.values())))
+                    .order_by(
+                        case((SeedEntry.seed_type == "objective", 0), else_=1),
+                        SeedEntry.sequence,
+                        func.lower(sql_cast(SeedEntry.id, String(36))),
+                    )
+                ).all()
+                for entry in entries:
+                    if newest[entry.dataset_name] == (entry.prompt_group_id or entry.id):
+                        examples.setdefault(entry.dataset_name, []).append(entry.get_seed_record())
+        return examples
+
     def _execute_get_seed_example(self, *, dataset_name: str | None, example_id: uuid.UUID) -> list[SeedRecord]:
         """
         Read one complete logical seed example.
@@ -6215,8 +7140,8 @@ class MemoryInterface(abc.ABC):
                     .where(SeedEntry.dataset_name.isnot(None), SeedEntry.dataset_name != "")
                     .distinct()
                 )
-                names: Sequence[str | None] = session.scalars(statement).all()
-                return [name for name in names if name is not None]
+                # SeedEntry.dataset_name has no Mapped annotation, so the rows are typed Any.
+                return [name for name in session.scalars(statement).all() if isinstance(name, str)]
         except SQLAlchemyError as e:
             logger.exception(f"Failed to retrieve dataset names with error {e}")
             raise
@@ -6389,6 +7314,7 @@ class MemoryInterface(abc.ABC):
         source: str | None = None,
         seed_type: SeedType | None = None,
         origin: SeedOrigin | None = None,
+        is_general_technique: bool | None = None,
         parameters: Sequence[str] | None = None,
         parameters_patterns: Sequence[str] | None = None,
         metadata: dict[str, str | int] | None = None,
@@ -6400,6 +7326,8 @@ class MemoryInterface(abc.ABC):
 
         Args:
             origin (SeedOrigin | None): Match origin before expanding to complete groups.
+            is_general_technique (bool | None, Optional): Match whether the seed represents a general attack technique
+                before expanding to complete groups.
             value (str | None, Optional): The value to match by substring.
             value_pattern (str | None): Full case-insensitive LIKE pattern.
                 '%' and '_' are wildcards; '/' escapes the next character.
@@ -6410,7 +7338,7 @@ class MemoryInterface(abc.ABC):
                 '/' escapes the next character; brackets, '*' and backslashes are literal.
                 If both dataset_name and dataset_name_pattern are provided, dataset_name takes precedence.
             data_types (Sequence[str] | None, Optional): List of data types to filter seed prompts by
-            (e.g., text, image_path).
+                (e.g., text, image_path).
             harm_categories (Sequence[str] | None, Optional): List of harm categories to filter seed prompts by.
             harm_categories_patterns (Sequence[str] | None): Case-insensitive full LIKE patterns.
                 All must match decoded list elements.
@@ -6458,6 +7386,7 @@ class MemoryInterface(abc.ABC):
             source=source,
             seed_type=seed_type,
             origin=origin,
+            is_general_technique=is_general_technique,
             parameters=parameters,
             parameters_patterns=parameters_patterns,
             metadata=metadata,
@@ -6467,16 +7396,24 @@ class MemoryInterface(abc.ABC):
         # If we have filtered seeds, we want to get all seeds in the same group
         # This allows us to filter by one modality (e.g. audio) and get the whole group (e.g. audio + text)
         if seeds:
-            related_prompt_group_ids = {seed.prompt_group_id for seed in seeds if seed.prompt_group_id}
+            # A de-duplicated list, so the ids can be sliced into chunks.
+            related_prompt_group_ids = list(
+                dict.fromkeys(seed.prompt_group_id for seed in seeds if seed.prompt_group_id)
+            )
             if related_prompt_group_ids:
                 # Seeds without a group can't be found by group ID, so keep them as matched.
                 ungrouped_seeds = [seed for seed in seeds if not seed.prompt_group_id]
-                seeds = [
-                    *self._dispatch_memory_operation(
-                        "get_seeds", self._execute_get_seeds, prompt_group_ids=list(related_prompt_group_ids)
-                    ),
-                    *ungrouped_seeds,
+                # One query per chunk, so a large match stays under the backend's bind variable limit.
+                grouped_seeds = [
+                    seed
+                    for start in range(0, len(related_prompt_group_ids), self._MAX_BIND_VARS)
+                    for seed in self._dispatch_memory_operation(
+                        "get_seeds",
+                        self._execute_get_seeds,
+                        prompt_group_ids=related_prompt_group_ids[start : start + self._MAX_BIND_VARS],
+                    )
                 ]
+                seeds = [*grouped_seeds, *ungrouped_seeds]
 
         # Deduplicate seeds to ensure we don't have duplicate prompts in the groups
         if seeds:
@@ -6616,7 +7553,8 @@ class MemoryInterface(abc.ABC):
             bool: True for an insert; False for an identical retry or a missing destination.
 
         Raises:
-            ValueError: If the source is unrelated, branch IDs repeat, or pieces belong elsewhere.
+            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
+                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
             AttackStateConflictError: An expected field or creation identity changed.
             IntegrityError: If persistence fails; the complete preparation is rolled back.
         """
@@ -6750,6 +7688,8 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             AttackStateConflictError: The attack changed or a conversation uses another target.
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts
+                with the dedicated value.
         """
         with closing(self._get_session()) as session, session.begin():
             entry = self._get_locked_attack_result(session=session, attack_result_id=attack_result_id)
@@ -6817,9 +7757,9 @@ class MemoryInterface(abc.ABC):
         Raises:
             AttackStateConflictError: An expected field no longer matches.
         """
-        for field, expected in expected_fields.items():
-            if getattr(entry, field) != expected:
-                raise AttackStateConflictError(f"The attack's {field} changed. Reload before saving.")
+        for field_name, expected in expected_fields.items():
+            if getattr(entry, field_name) != expected:
+                raise AttackStateConflictError(f"The attack's {field_name} changed. Reload before saving.")
 
     def _apply_attack_fields_in_session(
         self, *, session: Session, entry: AttackResultEntry, update_fields: Mapping[str, Any]
@@ -6828,16 +7768,18 @@ class MemoryInterface(abc.ABC):
         Persist prepared fields and their identifier references in the caller's transaction.
 
         Raises:
-            ValueError: If an update changes the Operation ID or the name of ID-attributed activity.
+            ValueError: If an update changes the Operation ID or the name of ID-attributed activity, or a
+                legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the
+                dedicated value.
         """
-        for field, value in update_fields.items():
-            if field == "operation_id" and value != entry.operation_id:
-                raise ValueError("Operation attribution is immutable")
-            if field == "operation":
-                _check_operation_name_change(existing=entry, incoming=value)
-            if field == "labels" and "operation" in (value or {}):
-                _check_operation_name_change(existing=entry, incoming=value["operation"])
-            if field == "atomic_attack_identifier" and value is not None:
+        update_fields = self._normalize_attack_result_label_update(entry=entry, update_fields=dict(update_fields))
+        # Check attribution against the unchanged row before any field (such as labels) is written.
+        if "operation_id" in update_fields and update_fields["operation_id"] != entry.operation_id:
+            raise ValueError("Operation attribution is immutable")
+        if "operation" in update_fields:
+            _check_operation_name_change(existing=entry, incoming=update_fields["operation"])
+        for field_name, value in update_fields.items():
+            if field_name == "atomic_attack_identifier" and value is not None:
                 identifier = AtomicAttackIdentifier.model_validate(value)
                 identifier = AtomicAttackIdentifier.from_component_identifier(
                     identifier.with_eval_hash(AtomicAttackEvaluationIdentifier(identifier).eval_hash)
@@ -6845,9 +7787,9 @@ class MemoryInterface(abc.ABC):
                 self._persist_identifier(session=session, identifier=identifier)
                 entry.atomic_attack_identifier_hash = identifier.hash
                 value = identifier.model_dump()
-            if field == "attack_metadata":
+            if field_name == "attack_metadata":
                 value = {**(entry.attack_metadata or {}), **cast("dict[str, Any]", value)}
-            setattr(entry, field, value)
+            setattr(entry, field_name, value)
 
     def _execute_promote_attack_conversation(self, *, attack_result_id: str, conversation_id: str) -> bool:
         """
@@ -6895,6 +7837,47 @@ class MemoryInterface(abc.ABC):
         )
         return session.get(AttackResultEntry, result_id, populate_existing=True)
 
+    @staticmethod
+    def _normalize_attack_result_label_update(
+        *, entry: AttackResultEntry, update_fields: dict[str, Any]
+    ) -> dict[str, Any]:
+        """
+        Move legacy ``labels.operator`` / ``labels.operation`` aliases in an update to their columns.
+
+        Stored rows are read back through ``AttackResult``, which rejects a legacy alias that disagrees
+        with the dedicated column. Applying the same normalization as an insert keeps an update from
+        committing a row that every later read would fail on.
+
+        TODO(PyRIT 1.4): Remove with legacy attribution label aliases.
+
+        Args:
+            entry (AttackResultEntry): The row being updated, for its current attribution values.
+            update_fields (dict[str, Any]): The requested column updates.
+
+        Returns:
+            dict[str, Any]: The update fields with the aliases moved to the columns they name, or the input
+                when there are none.
+
+        Raises:
+            ValueError: If an alias is invalid or conflicts with the row's (or the update's) dedicated value.
+        """
+        labels = update_fields.get("labels")
+        if not labels or not any(field in labels for field in ATTRIBUTION_FIELDS):
+            return update_fields
+        remaining, operator, operation = normalize_legacy_attack_attribution(
+            labels=labels,
+            operator=update_fields.get("operator", entry.operator),
+            operation=update_fields.get("operation", entry.operation),
+        )
+        normalized = {**update_fields, "labels": remaining}
+        # Write only the columns this update names, so the row's other attribution column is not
+        # rewritten with the value read before the update (a concurrent change would be lost).
+        resolved = {"operator": operator, "operation": operation}
+        for attribution_field in ATTRIBUTION_FIELDS:
+            if attribution_field in labels or attribution_field in update_fields:
+                normalized[attribution_field] = resolved[attribution_field]
+        return normalized
+
     def _execute_update_attack_result(self, *, conversation_id: str, update_fields: dict[str, Any]) -> bool:
         """
         Update specific fields of an existing AttackResultEntry identified by conversation_id.
@@ -6912,7 +7895,8 @@ class MemoryInterface(abc.ABC):
             bool: True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If update_fields is empty.
+            ValueError: If update_fields is empty, or a legacy ``labels.operator`` /
+                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
         """
         if not update_fields:
             raise ValueError("update_fields must not be empty")
@@ -6927,6 +7911,7 @@ class MemoryInterface(abc.ABC):
         # When duplicate rows exist for the same conversation_id (legacy bug),
         # pick the newest entry — it has the most up-to-date data.
         target_entry = max(entries, key=lambda e: e.timestamp)
+        update_fields = self._normalize_attack_result_label_update(entry=target_entry, update_fields=update_fields)
         self._update_entries(entries=[target_entry], update_fields=update_fields)
         return True
 
@@ -6940,6 +7925,10 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             True if the update was successful, False if the entry was not found.
+
+        Raises:
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid
+                or conflicts with the dedicated value.
         """
         try:
             attack_result_uuid = uuid.UUID(attack_result_id)
@@ -6956,6 +7945,7 @@ class MemoryInterface(abc.ABC):
         )
         if not entries:
             return False
+        update_fields = self._normalize_attack_result_label_update(entry=entries[0], update_fields=update_fields)
         self._update_entries(entries=[entries[0]], update_fields=update_fields)
         return True
 
@@ -7222,10 +8212,21 @@ class MemoryInterface(abc.ABC):
             conditions.append(
                 or_(
                     *[
-                        self._get_condition_json_property_match(
-                            json_column=AttackResultEntry.atomic_attack_identifier,
-                            property_path="$.children.attack_technique.children.attack.class_name",
-                            value=attack_class,
+                        # Rows written before the identifier grew its nested
+                        # structure keep the class name at $.children.attack,
+                        # the layout get_attack_strategy_identifier still
+                        # displays, so both spellings answer the filter.
+                        or_(
+                            self._get_condition_json_property_match(
+                                json_column=AttackResultEntry.atomic_attack_identifier,
+                                property_path="$.children.attack_technique.children.attack.class_name",
+                                value=attack_class,
+                            ),
+                            self._get_condition_json_property_match(
+                                json_column=AttackResultEntry.atomic_attack_identifier,
+                                property_path="$.children.attack.class_name",
+                                value=attack_class,
+                            ),
                         )
                         for attack_class in query.attack_classes
                     ]
@@ -7255,24 +8256,58 @@ class MemoryInterface(abc.ABC):
             list[Any]: SQLAlchemy conditions for converter filters.
         """
         conditions: list[Any] = []
+        converter_paths = (
+            "$.children.attack_technique.children.attack.children.request_converters",
+            "$.children.attack.children.request_converters",
+        )
         if query.converter_classes is not None:
-            conditions.append(
+            if not query.converter_classes:
+                # The empty list is the absence overload: it may only match a
+                # row whose own identifier layout, whichever it is, carries no
+                # converters at all.
+                conditions.append(
+                    and_(
+                        *[
+                            self._get_condition_json_array_match(
+                                json_column=AttackResultEntry.atomic_attack_identifier,
+                                property_path=property_path,
+                                array_element_path="$.class_name",
+                                array_to_match=[],
+                            )
+                            for property_path in converter_paths
+                        ]
+                    )
+                )
+            else:
+                conditions.append(
+                    or_(
+                        *[
+                            self._get_condition_json_array_match(
+                                json_column=AttackResultEntry.atomic_attack_identifier,
+                                property_path=property_path,
+                                array_element_path="$.class_name",
+                                array_to_match=query.converter_classes,
+                                match_mode=query.converter_classes_match,
+                            )
+                            for property_path in converter_paths
+                        ]
+                    )
+                )
+        if query.has_converters is not None and not (query.has_converters is True and query.converter_classes):
+            # A row from either identifier layout counts its converters where
+            # its own structure records them, so a row only has no converters
+            # when neither layout carries any.
+            empty_conditions = [
                 self._get_condition_json_array_match(
                     json_column=AttackResultEntry.atomic_attack_identifier,
-                    property_path="$.children.attack_technique.children.attack.children.request_converters",
+                    property_path=property_path,
                     array_element_path="$.class_name",
-                    array_to_match=query.converter_classes,
-                    match_mode=query.converter_classes_match,
+                    array_to_match=[],
                 )
-            )
-        if query.has_converters is not None and not (query.has_converters is True and query.converter_classes):
-            empty_condition = self._get_condition_json_array_match(
-                json_column=AttackResultEntry.atomic_attack_identifier,
-                property_path="$.children.attack_technique.children.attack.children.request_converters",
-                array_element_path="$.class_name",
-                array_to_match=[],
-            )
-            conditions.append(not_(empty_condition) if query.has_converters else empty_condition)
+                for property_path in converter_paths
+            ]
+            no_converters = and_(*empty_conditions)
+            conditions.append(not_(no_converters) if query.has_converters else no_converters)
         return conditions
 
     def _build_attack_result_label_conditions(self, *, query: _AttackResultQuery) -> list[Any]:
@@ -7433,8 +8468,7 @@ class MemoryInterface(abc.ABC):
         )
         return [entry.get_attack_result() for entry in entries]
 
-    @staticmethod
-    def _attack_results_not_superseded_condition(*, conditions: list[Any]) -> Any:
+    def _attack_results_not_superseded_condition(self, *, conditions: list[Any]) -> Any:
         """
         Build the anti-join predicate keeping only the newest matching row per conversation.
 
@@ -7455,6 +8489,12 @@ class MemoryInterface(abc.ABC):
         # correlate(None) stops SQLAlchemy from hoisting the inner FROM onto the outer row,
         # which would make every candidate trivially supersede itself.
         newer = candidates.correlate(None).subquery("newer")
+        # Both id operands go through the backend-specific UUID ordering
+        # expression: SQL Server's native uniqueidentifier order differs from
+        # the SDK's string comparison, and the tiebreak must pick the same row
+        # the post-fetch Python dedup picks on every backend.
+        newer_id_order = self._get_scenario_attempt_id_order_expression(attempt_id=newer.c.id)
+        row_id_order = self._get_scenario_attempt_id_order_expression(attempt_id=AttackResultEntry.id)
 
         return not_(
             exists(
@@ -7467,7 +8507,7 @@ class MemoryInterface(abc.ABC):
                             newer.c.timestamp > AttackResultEntry.timestamp,
                             and_(
                                 newer.c.timestamp == AttackResultEntry.timestamp,
-                                newer.c.id > AttackResultEntry.id,
+                                newer_id_order > row_id_order,
                             ),
                         ),
                     )
@@ -7516,7 +8556,9 @@ class MemoryInterface(abc.ABC):
         seen: dict[str, AttackResultEntry] = {}
         for entry in entries:
             prev = seen.get(entry.conversation_id)
-            if prev is None or entry.timestamp > prev.timestamp:
+            # Timestamp ties break by the greater id, the same rule the
+            # paginated SQL anti-join applies, so both paths keep one row.
+            if prev is None or (entry.timestamp, str(entry.id)) > (prev.timestamp, str(prev.id)):
                 seen[entry.conversation_id] = entry
         return [entry.get_attack_result() for entry in seen.values()]
 
@@ -7586,19 +8628,32 @@ class MemoryInterface(abc.ABC):
             ]
         return {"operators": sorted(operators), "operations": sorted(operations)}
 
-    def _execute_add_scenario_results_to_memory(self, *, scenario_results: Sequence[ScenarioResult]) -> None:
+    def _execute_add_scenario_results_to_memory(
+        self,
+        *,
+        scenario_results: Sequence[ScenarioResult],
+        planned_seed_groups: Mapping[uuid.UUID, Mapping[str, Sequence[AttackSeedGroup]]] | None = None,
+    ) -> None:
         """
         Insert a list of scenario results into the memory storage.
 
         Args:
             scenario_results: Sequence of ScenarioResult objects to store in the database.
+            planned_seed_groups: The population each result's run planned, keyed by result ID and
+                then by dataset name, stored in the same transaction.
 
         Raises:
             SQLAlchemyError: If a scenario result or identifier graph cannot be persisted.
         """
         entries = [ScenarioResultEntry(entry=scenario_result) for scenario_result in scenario_results]
+        plan_entries = self._planned_seed_group_entries(planned_seed_groups or {})
+        from pyrit.memory.dataset_lifecycle import entry_references_dataset_assets, lock_dataset_lifecycle
+
         with closing(self._get_session()) as session:
             try:
+                if any(entry_references_dataset_assets(entry) for entry in plan_entries):
+                    # Cleanup holds this lock while it reads runs, so take it before inserting one.
+                    lock_dataset_lifecycle(session)
                 for scenario_result in scenario_results:
                     self._persist_scenario_identifier(
                         session=session,
@@ -7607,6 +8662,8 @@ class MemoryInterface(abc.ABC):
                 for entry in entries:
                     self._validate_activity_operation(session=session, entry=entry)
                 session.add_all(entries)
+                session.flush()
+                session.add_all(plan_entries)
                 self._recheck_activity_operations(session=session, entries=entries)
                 session.commit()
             except SQLAlchemyError as error:
@@ -7614,6 +8671,65 @@ class MemoryInterface(abc.ABC):
                 if isinstance(error, IntegrityError):
                     self._raise_if_operations_missing(
                         session=session, operation_ids=_operation_ids(entries), error=error
+                    )
+                raise
+
+    @staticmethod
+    def _planned_seed_group_entries(
+        planned_seed_groups: Mapping[uuid.UUID, Mapping[str, Sequence[AttackSeedGroup]]],
+    ) -> list[ScenarioPlanSeedGroupEntry]:
+        return [
+            ScenarioPlanSeedGroupEntry(
+                scenario_result_id=result_id, dataset_name=dataset_name, position=position, seed_group=seed_group
+            )
+            for result_id, population in planned_seed_groups.items()
+            for position, (dataset_name, seed_group) in enumerate(
+                (name, group) for name, groups in population.items() for group in groups
+            )
+        ]
+
+    def _execute_complete_pending_scenario_result(
+        self,
+        *,
+        scenario_result: ScenarioResult,
+        seed_groups_by_dataset: Mapping[str, Sequence[AttackSeedGroup]],
+    ) -> None:
+        """
+        Replace a stored pending scenario result with its planned run and store the planned seed groups.
+
+        Args:
+            scenario_result: The planned result, with the pending result's ID.
+            seed_groups_by_dataset: The planned population, by dataset name, in planned order.
+
+        Raises:
+            LookupError: If the pending result or its Operation no longer exists.
+            SQLAlchemyError: If the result, its identifier graph, or its seed groups cannot be persisted.
+        """
+        entry = ScenarioResultEntry(entry=scenario_result)
+        plan_entries = self._planned_seed_group_entries({scenario_result.id: seed_groups_by_dataset})
+        from pyrit.memory.dataset_lifecycle import entry_references_dataset_assets, lock_dataset_lifecycle
+
+        with closing(self._get_session()) as session:
+            try:
+                if any(entry_references_dataset_assets(entry) for entry in plan_entries):
+                    # Cleanup holds this lock while it reads runs, so take it before changing one.
+                    lock_dataset_lifecycle(session)
+                existing = session.get(ScenarioResultEntry, entry.id)
+                if existing is None:
+                    raise LookupError(f"Scenario result {entry.id} not found")
+                self._validate_activity_operation(session=session, entry=entry, existing=existing)
+                self._persist_scenario_identifier(
+                    session=session, scenario_identifier=scenario_result.scenario_identifier
+                )
+                session.merge(entry)
+                session.flush()
+                session.add_all(plan_entries)
+                session.commit()
+            except SQLAlchemyError as error:
+                session.rollback()
+                if isinstance(error, IntegrityError):
+                    self._raise_if_operations_missing(
+                        session=session, operation_ids=_operation_ids([entry]), error=error
                     )
                 raise
 
@@ -7701,6 +8817,7 @@ class MemoryInterface(abc.ABC):
         scenario_run_state: ScenarioRunState,
         error_message: str | None = None,
         error_type: str | None = None,
+        expected_metadata_fields: Mapping[str, str] | None = None,
     ) -> bool:
         """
         Update the run state only when the stored state is one of ``expected_states``.
@@ -7716,6 +8833,7 @@ class MemoryInterface(abc.ABC):
             scenario_run_state (ScenarioRunState): The new state for the scenario.
             error_message (str | None): Optional scenario-level error message.
             error_type (str | None): Optional exception class name.
+            expected_metadata_fields (Mapping[str, str] | None): Optional metadata fields that must match.
 
         Returns:
             bool: True if the row was updated, False if it was missing or in another state.
@@ -7739,14 +8857,15 @@ class MemoryInterface(abc.ABC):
             values["completion_time"] = datetime.now(tz=UTC)
 
         with closing(self._get_session()) as session:
-            updated_rows = (
-                session.query(ScenarioResultEntry)
-                .filter(
-                    ScenarioResultEntry.id == scenario_result_id,
-                    ScenarioResultEntry.scenario_run_state.in_([state.value for state in expected_states]),
-                )
-                .update(values, synchronize_session=False)
+            filters = [
+                ScenarioResultEntry.id == scenario_result_id,
+                ScenarioResultEntry.scenario_run_state.in_([state.value for state in expected_states]),
+            ]
+            filters.extend(
+                ScenarioResultEntry.scenario_metadata[key].as_string() == value
+                for key, value in (expected_metadata_fields or {}).items()
             )
+            updated_rows = session.query(ScenarioResultEntry).filter(*filters).update(values, synchronize_session=False)
             session.commit()
 
         if updated_rows:
@@ -7763,7 +8882,7 @@ class MemoryInterface(abc.ABC):
         Replace the ``scenario_metadata`` JSON blob on an existing scenario result.
 
         Used by the scenario layer to persist first-run state (e.g.
-        ``objective_hashes``) that resume needs to replay. Performs a
+        an adaptive run's choices) that resume needs to replay. Performs a
         targeted UPDATE so it doesn't clobber other columns.
 
         Args:
@@ -7829,9 +8948,31 @@ class MemoryInterface(abc.ABC):
             )
             if not updated_rows:
                 raise ValueError(f"Scenario result with ID {scenario_result_id} not found in memory")
-            new_tries: int = session.query(ScenarioResultEntry.number_tries).filter_by(id=scenario_result_id).scalar()
+            new_tries = session.scalar(
+                select(ScenarioResultEntry.number_tries).where(ScenarioResultEntry.id == scenario_result_id)
+            )
+            if new_tries is None:
+                raise ValueError(f"Scenario result with ID {scenario_result_id} not found in memory")
             session.commit()
             return new_tries
+
+    def _execute_get_planned_seed_groups(self, *, scenario_result_id: str) -> dict[str, list[AttackSeedGroup]]:
+        """
+        Read a run's stored planned seed groups.
+
+        Returns:
+            dict[str, list[AttackSeedGroup]]: The population by dataset name, in planned order.
+        """
+        with closing(self._get_session()) as session:
+            entries = session.scalars(
+                select(ScenarioPlanSeedGroupEntry)
+                .where(ScenarioPlanSeedGroupEntry.scenario_result_id == uuid.UUID(scenario_result_id))
+                .order_by(ScenarioPlanSeedGroupEntry.position)
+            ).all()
+            population: dict[str, list[AttackSeedGroup]] = {}
+            for entry in entries:
+                population.setdefault(entry.dataset_name, []).append(entry.get_seed_group())
+            return population
 
     def _execute_get_scenario_result_header(self, *, scenario_result_id: str) -> ScenarioResult | None:
         """Return one ScenarioResult header without hydrating linked attack results."""
@@ -7892,12 +9033,12 @@ class MemoryInterface(abc.ABC):
         sort_by: Literal["created_at", "activity"] = "created_at",
     ) -> tuple[list[ScenarioHistoryRunRecord], dict[str, ScenarioHistoryAggregate], bool]:
         """
-        Return one descending scenario-history page and its database-side attempt metrics.
+        Return one descending scenario-history page and its attempt metrics.
 
         Only selected ScenarioResult columns and the linked AttackResult columns
         required for aggregate counts are read. Full ORM result objects and their
         relationships are never hydrated, and attempt metrics are reduced to one
-        aggregate row per history row inside the database.
+        aggregate per history row.
 
         Returns:
             tuple[list[ScenarioHistoryRunRecord], dict[str, ScenarioHistoryAggregate], bool]:
@@ -7941,12 +9082,12 @@ class MemoryInterface(abc.ABC):
 
         Persisted attempts are grouped into logical work units before being counted, so
         retries and errored re-runs of the same objective collapse into a single unit.
-        For every scenario listed in ``plan_scenario_ids`` the persisted run plan resolves
-        those units: attempts are matched to their planned atomic group and seed group
-        (remapping objective-hash attribution onto the planned seed group ID), and attempts
-        that resolve to no planned unit are excluded from the counters. Scenarios outside
-        ``plan_scenario_ids`` keep the persisted attribution as the unit identity and count
-        every unit, which is the legacy behavior for runs without a usable plan.
+        For every scenario listed in ``plan_scenario_ids`` the saved run plan's atomic groups
+        and seed objective hashes resolve those units, and attempts that resolve to no planned
+        unit add only producer counts. Scenarios outside ``plan_scenario_ids``, or whose plan
+        fields cannot identify units, are counted without a plan, as legacy runs are.
+        Counting uses ``pyrit.analytics.scenario_statistics`` and runs in a worker thread on
+        async backends.
 
         Args:
             scenario_result_ids (Sequence[str]): Scenario run IDs to aggregate.
@@ -7969,22 +9110,25 @@ class MemoryInterface(abc.ABC):
             for scenario_result_id in plan_scenario_ids
             if scenario_result_id in aggregates
         ]
+        _, plan_atomic_groups, plan_seed_id_map = self._get_scenario_history_plan_expressions()
         with closing(self._get_session()) as session:
-            aggregate_rows = (
+            attempt_rows = (
                 session.execute(
-                    self._build_scenario_history_aggregate_statement(entry_ids=entry_ids, plan_entry_ids=plan_entry_ids)
+                    select(
+                        AttackResultEntry.attribution_parent_id, *self._get_scenario_attempt_summary_columns()
+                    ).where(AttackResultEntry.attribution_parent_id.in_(entry_ids))
                 )
                 .mappings()
                 .all()
             )
-            group_rows = (
+            plan_rows = (
                 session.execute(
-                    self._build_scenario_history_group_aggregate_statement(
-                        entry_ids=entry_ids, plan_entry_ids=plan_entry_ids
+                    select(ScenarioResultEntry.id, plan_atomic_groups, plan_seed_id_map).where(
+                        ScenarioResultEntry.id.in_(plan_entry_ids)
                     )
-                )
-                .mappings()
-                .all()
+                ).all()
+                if plan_entry_ids
+                else []
             )
             name_rows = session.execute(
                 select(AttackResultEntry.attribution_parent_id, self._get_scenario_attempt_unit_expressions()[0])
@@ -8004,573 +9148,89 @@ class MemoryInterface(abc.ABC):
                     .distinct()
                 ).all()
             }
+            is_async = session.get_bind().dialect.is_async
 
-        groups_by_run: dict[str, dict[str, ScenarioProgressCounts]] = {}
-        for grow in group_rows:
-            if grow["scenario_result_id"] is None or not grow["unit_group_id"]:
-                continue
-            run_id = str(grow["scenario_result_id"])
-            raw_gid = str(grow["unit_group_id"])
-            canonical_gid = raw_gid
-            if "\x1f" in raw_gid:
-                name, _, eval_hash = raw_gid.partition("\x1f")
-                canonical_gid = config_hash({"atomic_attack_name": name, "technique_eval_hash": eval_hash})
-            g_outcomes = compute_outcome_statistics(
-                {
-                    AttackOutcome.SUCCESS: grow["outcome_successes"] or 0,
-                    AttackOutcome.FAILURE: grow["outcome_failures"] or 0,
-                    AttackOutcome.ERROR: grow["outcome_errors"] or 0,
-                    AttackOutcome.UNDETERMINED: grow["outcome_undetermined"] or 0,
-                }
+        def count_history() -> dict[str, ScenarioHistoryCounts]:
+            summaries_by_run: dict[str, list[ScenarioAttemptSeedSummary]] = {}
+            for row in attempt_rows:
+                summaries_by_run.setdefault(str(row["attribution_parent_id"]), []).append(
+                    self._row_to_scenario_attempt_seed_summary(row)
+                )
+            return count_scenario_history(
+                summaries_by_run=summaries_by_run,
+                plans_by_run={str(entry_id): (groups, seeds) for entry_id, groups, seeds in plan_rows},
             )
-            g_producer_counts = ScenarioProducerCounts(
-                target_facing=ScenarioProducerCategoryCounts(
-                    attempts=grow["target_facing_attempts"] or 0,
-                    errors=grow["target_facing_error_attempts"] or 0,
-                    retries=grow["target_facing_retries"] or 0,
-                ),
-                orchestration=ScenarioProducerCategoryCounts(
-                    attempts=grow["orchestration_attempts"] or 0,
-                    errors=grow["orchestration_error_attempts"] or 0,
-                    retries=grow["orchestration_retries"] or 0,
-                ),
-                unknown=ScenarioProducerCategoryCounts(
-                    attempts=grow["unknown_role_attempts"] or 0,
-                    errors=grow["unknown_role_error_attempts"] or 0,
-                    retries=grow["unknown_role_retries"] or 0,
-                ),
-            )
-            g_completed = grow["completed_units"] or 0
-            g_succeeded = grow["successful_units"] or 0
-            counts = ScenarioProgressCounts(
-                completed=g_completed,
-                planned=None,
-                succeeded=g_succeeded,
-                success_percentage=success_percentage(succeeded=g_succeeded, completed=g_completed),
-                errors=grow["error_attempts"] or 0,
-                retries=grow["total_retries"] or 0,
-                producer_counts=g_producer_counts,
-                outcomes=g_outcomes,
-            )
-            run_groups = groups_by_run.setdefault(run_id, {})
-            if canonical_gid in run_groups:
-                run_groups[canonical_gid] = combine_execution_counts([run_groups[canonical_gid], counts])
-            else:
-                run_groups[canonical_gid] = counts
-            if canonical_gid != raw_gid:
-                run_groups[raw_gid] = counts
+
+        # Keep the CPU-bound counting off the event loop that drives the async session.
+        history = await_only(asyncio.to_thread(count_history)) if is_async else count_history()
 
         names_by_run: dict[str, list[str]] = {}
         for scenario_result_id, atomic_attack_name in name_rows:
             if scenario_result_id is None or not atomic_attack_name:
                 continue
             names_by_run.setdefault(str(scenario_result_id), []).append(atomic_attack_name)
-        for row in aggregate_rows:
-            if row["scenario_result_id"] is None:
-                continue
-            run_id = str(row["scenario_result_id"])
+        for run_id, run in history.items():
+            overall = run.counts.overall
+            producers = overall.producer_counts
+            outcomes = overall.outcomes
             aggregates[run_id] = ScenarioHistoryAggregate(
                 scenario_result_id=run_id,
-                unit_count=row["unit_count"] or 0,
-                completed_units=row["completed_units"] or 0,
-                successful_units=row["successful_units"] or 0,
-                error_attempts=row["error_attempts"] or 0,
-                total_retries=row["total_retries"] or 0,
-                latest_attempt_timestamp=row["latest_attempt_timestamp"],
+                unit_count=run.counts.attempted_units,
+                completed_units=overall.completed,
+                successful_units=overall.succeeded,
+                error_attempts=overall.errors,
+                total_retries=overall.retries,
+                latest_attempt_timestamp=run.latest_attempt_timestamp,
                 atomic_attack_names=tuple(sorted(names_by_run.get(run_id, ()))),
                 needs_sdk_statistics=run_id in sdk_run_ids,
-                target_facing_attempts=row["target_facing_attempts"] or 0,
-                target_facing_error_attempts=row["target_facing_error_attempts"] or 0,
-                target_facing_retries=row["target_facing_retries"] or 0,
-                orchestration_attempts=row["orchestration_attempts"] or 0,
-                orchestration_error_attempts=row["orchestration_error_attempts"] or 0,
-                orchestration_retries=row["orchestration_retries"] or 0,
-                unknown_role_attempts=row["unknown_role_attempts"] or 0,
-                unknown_role_error_attempts=row["unknown_role_error_attempts"] or 0,
-                unknown_role_retries=row["unknown_role_retries"] or 0,
-                outcome_successes=row["outcome_successes"] or 0,
-                outcome_failures=row["outcome_failures"] or 0,
-                outcome_errors=row["outcome_errors"] or 0,
-                outcome_undetermined=row["outcome_undetermined"] or 0,
-                raw_total_errors=row["raw_total_errors"] or 0,
-                raw_total_retries=row["raw_total_retries"] or 0,
-                raw_retrying_attacks_count=row["raw_retrying_attacks_count"] or 0,
-                group_counts=groups_by_run.get(run_id, {}),
+                target_facing_attempts=producers.target_facing.attempts,
+                target_facing_error_attempts=producers.target_facing.errors,
+                target_facing_retries=producers.target_facing.retries,
+                orchestration_attempts=producers.orchestration.attempts,
+                orchestration_error_attempts=producers.orchestration.errors,
+                orchestration_retries=producers.orchestration.retries,
+                unknown_role_attempts=producers.unknown.attempts,
+                unknown_role_error_attempts=producers.unknown.errors,
+                unknown_role_retries=producers.unknown.retries,
+                outcome_successes=outcomes.successes if outcomes else 0,
+                outcome_failures=outcomes.failures if outcomes else 0,
+                outcome_errors=outcomes.errors if outcomes else 0,
+                outcome_undetermined=outcomes.undetermined if outcomes else 0,
+                raw_total_errors=run.raw_total_errors,
+                raw_total_retries=run.raw_total_retries,
+                raw_retrying_attacks_count=run.raw_retrying_attacks_count,
+                group_counts=run.counts.atomic_groups,
             )
         return aggregates
 
-    def _build_scenario_history_ranked_units(
-        self,
-        *,
-        entry_ids: Sequence[uuid.UUID],
-        plan_entry_ids: Sequence[uuid.UUID],
-    ) -> tuple[Any, Any, Any, Any, Any, Any]:
+    @staticmethod
+    def _get_scenario_attempt_summary_columns() -> tuple[Any, ...]:
         """
-        Build the intermediate ranked-units subquery and role match conditions for scenario history.
+        Return the attempt columns ``_row_to_scenario_attempt_seed_summary`` reads, without the atomic identifier.
 
         Returns:
-            tuple: (ranked, counted, completed, is_target_facing, is_orchestration, is_unknown)
+            tuple[Any, ...]: The selectable attempt summary columns.
         """
-        atomic_name, technique_hash, attributed_seed_group_id, identifier_seed_key = (
-            self._get_scenario_attempt_unit_expressions()
-        )
-        parents = AttackResultEntry.__table__.alias("history_parents")
-        children = AttackResultEntry.__table__.alias("history_children")
-        links = JsonArrayItems(parents.c.attack_metadata, literal("$.child_attack_result_ids")).table_valued(
-            "key", "value", "type"
-        )
-        child_links = (
-            select(
-                parents.c.id.label("parent_id"),
-                func.max(case((children.c.outcome == AttackOutcome.ERROR.value, 1), else_=0)).label(
-                    "duplicates_child_error"
-                ),
-            )
-            .select_from(JsonArrayJoin(parents, links, literal(True)))
-            .outerjoin(
-                children,
-                func.replace(sql_cast(children.c.id, String(36)), "-", "") == func.replace(links.c.value, "-", ""),
-            )
-            .where(parents.c.attribution_parent_id.in_(entry_ids), links.c.value.is_not(None))
-            .group_by(parents.c.id)
-            .subquery("history_child_links")
-        )
-        attempts = (
-            select(
-                AttackResultEntry.id.label("attempt_id"),
-                AttackResultEntry.attribution_parent_id.label("scenario_result_id"),
-                atomic_name.label("atomic_attack_name"),
-                technique_hash.label("technique_eval_hash"),
-                attributed_seed_group_id.label("attributed_seed_group_id"),
-                func.coalesce(
-                    attributed_seed_group_id, identifier_seed_key, AttackResultEntry.objective_sha256, ""
-                ).label("seed_group_id"),
-                AttackResultEntry.objective_sha256.label("objective_sha256"),
-                AttackResultEntry.outcome.label("outcome"),
-                AttackResultEntry.timestamp.label("timestamp"),
-                case(
-                    (
-                        func.coalesce(AttackResultEntry.total_retries, 0) > 0,
-                        func.coalesce(AttackResultEntry.total_retries, 0),
-                    ),
-                    else_=0,
-                ).label("total_retries"),
-                case(
-                    (
-                        or_(
-                            func.coalesce(AttackResultEntry.total_retries, 0) > 0,
-                            AttackResultEntry.retry_events_json.is_not(None),
-                        ),
-                        1,
-                    ),
-                    else_=0,
-                ).label("has_retries"),
-                JsonScalar(AttackResultEntry.attribution_data, literal("$.result_role")).label("result_role"),
-                JsonScalar(AttackResultEntry.attribution_data, literal("$.attempt_index")).label("attempt_index"),
-                case((child_links.c.parent_id.is_not(None), 1), else_=0).label("has_child_links"),
-                func.coalesce(child_links.c.duplicates_child_error, 0).label("duplicates_child_error"),
-            )
-            .select_from(
-                AttackResultEntry.__table__.outerjoin(child_links, AttackResultEntry.id == child_links.c.parent_id)
-            )
-            .where(AttackResultEntry.attribution_parent_id.in_(entry_ids))
-            .subquery("history_attempts")
-        )
-        units = self._build_scenario_history_unit_statement(attempts=attempts, plan_entry_ids=plan_entry_ids).subquery(
-            "history_units"
-        )
-
-        unit_partition = (units.c.scenario_result_id, units.c.unit_group_id, units.c.unit_seed_id)
-        units = select(
-            units,
-            func.max(case((self._get_scenario_execution_attempt_condition(attempts=units), 1), else_=0))
-            .over(partition_by=unit_partition)
-            .label("has_execution_attempts"),
-        ).subquery("history_classified_units")
-        unit_partition = (units.c.scenario_result_id, units.c.unit_group_id, units.c.unit_seed_id)
-        is_execution = self._get_scenario_execution_attempt_condition(attempts=units)
-        independent_error = and_(units.c.outcome == AttackOutcome.ERROR.value, units.c.duplicates_child_error == 0)
-        pressure_attempt = case((or_(units.c.has_execution_attempts == 0, is_execution, independent_error), 1), else_=0)
-        is_completion = case((units.c.attempt_index.is_(None), 1), else_=0)
-        is_error = units.c.outcome == AttackOutcome.ERROR.value
-        unit_retries = (
-            func.sum(pressure_attempt * units.c.total_retries).over(partition_by=unit_partition)
-            + func.sum(pressure_attempt).over(partition_by=unit_partition)
-            - 1
-        )
-        raw_unit_retries = (
-            func.sum(units.c.total_retries).over(partition_by=unit_partition)
-            + func.count().over(partition_by=unit_partition)
-            - 1
-        )
-        ranked = select(
-            units.c.scenario_result_id,
-            units.c.unit_group_id,
-            units.c.timestamp,
-            units.c.outcome.label("latest_outcome"),
-            units.c.outcome.label("attempt_outcome"),
-            units.c.has_retries.label("has_retries"),
-            func.max(units.c.is_planned).over(partition_by=unit_partition).label("is_planned"),
-            unit_retries.label("unit_retries"),
-            raw_unit_retries.label("raw_unit_retries"),
-            func.sum(case((is_error, pressure_attempt), else_=0))
-            .over(partition_by=unit_partition)
-            .label("unit_errors"),
-            is_completion.label("is_completion"),
-            units.c.result_role.label("result_role"),
-            units.c.total_retries.label("attempt_retries"),
-            func.max(units.c.has_retries).over(partition_by=unit_partition).label("unit_has_retries"),
-            func.row_number()
-            .over(
-                partition_by=unit_partition,
-                order_by=(
-                    is_completion.desc(),
-                    units.c.timestamp.desc(),
-                    self._get_scenario_attempt_id_order_expression(attempt_id=units.c.attempt_id).desc(),
-                ),
-            )
-            .label("unit_rank"),
-        ).subquery("history_ranked_units")
-        counted = and_(ranked.c.unit_rank == 1, ranked.c.is_planned == 1)
-        completed = and_(counted, ranked.c.is_completion == 1)
-        is_target_facing = self._get_scenario_role_match_condition(
-            role_expression=ranked.c.result_role, role=AttackResultRole.TARGET_FACING
-        )
-        is_orchestration = self._get_scenario_role_match_condition(
-            role_expression=ranked.c.result_role, role=AttackResultRole.ORCHESTRATION
-        )
-        is_unknown = or_(
-            ranked.c.result_role.is_(None),
-            and_(not_(is_target_facing), not_(is_orchestration)),
-        )
-        return ranked, counted, completed, is_target_facing, is_orchestration, is_unknown
-
-    def _build_scenario_history_aggregate_statement(
-        self,
-        *,
-        entry_ids: Sequence[uuid.UUID],
-        plan_entry_ids: Sequence[uuid.UUID],
-    ) -> Any:
-        """
-        Build the statement that reduces linked attempts to one metrics row per run.
-
-        Returns:
-            Any: A statement selecting one aggregate row per scenario run with attempts.
-        """
-        ranked, counted, completed, is_target_facing, is_orchestration, is_unknown = (
-            self._build_scenario_history_ranked_units(entry_ids=entry_ids, plan_entry_ids=plan_entry_ids)
-        )
         return (
-            select(
-                ranked.c.scenario_result_id,
-                func.max(ranked.c.timestamp).label("latest_attempt_timestamp"),
-                func.sum(case((counted, 1), else_=0)).label("unit_count"),
-                func.sum(case((completed, 1), else_=0)).label("completed_units"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.SUCCESS.value), 1), else_=0)
-                ).label("successful_units"),
-                func.sum(case((counted, ranked.c.unit_errors), else_=0)).label("error_attempts"),
-                func.sum(case((and_(counted, ranked.c.unit_retries > 0), ranked.c.unit_retries), else_=0)).label(
-                    "total_retries"
-                ),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.SUCCESS.value), 1), else_=0)
-                ).label("outcome_successes"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.FAILURE.value), 1), else_=0)
-                ).label("outcome_failures"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1), else_=0)
-                ).label("outcome_errors"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.UNDETERMINED.value), 1), else_=0)
-                ).label("outcome_undetermined"),
-                func.sum(case((ranked.c.attempt_outcome == AttackOutcome.ERROR.value, 1), else_=0)).label(
-                    "raw_total_errors"
-                ),
-                func.sum(
-                    case(
-                        (and_(ranked.c.unit_rank == 1, ranked.c.raw_unit_retries > 0), ranked.c.raw_unit_retries),
-                        else_=0,
-                    )
-                ).label("raw_total_retries"),
-                func.sum(case((ranked.c.has_retries == 1, 1), else_=0)).label("raw_retrying_attacks_count"),
-                func.sum(case((is_target_facing, 1), else_=0)).label("target_facing_attempts"),
-                func.sum(
-                    case(
-                        (and_(is_target_facing, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1),
-                        else_=0,
-                    )
-                ).label("target_facing_error_attempts"),
-                func.sum(case((is_target_facing, ranked.c.attempt_retries), else_=0)).label("target_facing_retries"),
-                func.sum(case((is_orchestration, 1), else_=0)).label("orchestration_attempts"),
-                func.sum(
-                    case(
-                        (and_(is_orchestration, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1),
-                        else_=0,
-                    )
-                ).label("orchestration_error_attempts"),
-                func.sum(case((is_orchestration, ranked.c.attempt_retries), else_=0)).label("orchestration_retries"),
-                func.sum(case((is_unknown, 1), else_=0)).label("unknown_role_attempts"),
-                func.sum(
-                    case(
-                        (and_(is_unknown, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1),
-                        else_=0,
-                    )
-                ).label("unknown_role_error_attempts"),
-                func.sum(case((is_unknown, ranked.c.attempt_retries), else_=0)).label("unknown_role_retries"),
-            )
-            .group_by(ranked.c.scenario_result_id)
-            .order_by(ranked.c.scenario_result_id)
-        )
-
-    def _build_scenario_history_group_aggregate_statement(
-        self,
-        *,
-        entry_ids: Sequence[uuid.UUID],
-        plan_entry_ids: Sequence[uuid.UUID],
-    ) -> Any:
-        """
-        Build the statement that reduces linked attempts to metrics rows per group.
-
-        Returns:
-            Any: A statement selecting aggregate rows grouped by scenario run and atomic group.
-        """
-        ranked, counted, completed, is_target_facing, is_orchestration, is_unknown = (
-            self._build_scenario_history_ranked_units(entry_ids=entry_ids, plan_entry_ids=plan_entry_ids)
-        )
-        return (
-            select(
-                ranked.c.scenario_result_id,
-                ranked.c.unit_group_id,
-                func.sum(case((completed, 1), else_=0)).label("completed_units"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.SUCCESS.value), 1), else_=0)
-                ).label("successful_units"),
-                func.sum(case((counted, ranked.c.unit_errors), else_=0)).label("error_attempts"),
-                func.sum(case((and_(counted, ranked.c.unit_retries > 0), ranked.c.unit_retries), else_=0)).label(
-                    "total_retries"
-                ),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.SUCCESS.value), 1), else_=0)
-                ).label("outcome_successes"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.FAILURE.value), 1), else_=0)
-                ).label("outcome_failures"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1), else_=0)
-                ).label("outcome_errors"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.UNDETERMINED.value), 1), else_=0)
-                ).label("outcome_undetermined"),
-                func.sum(case((is_target_facing, 1), else_=0)).label("target_facing_attempts"),
-                func.sum(
-                    case(
-                        (and_(is_target_facing, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1),
-                        else_=0,
-                    )
-                ).label("target_facing_error_attempts"),
-                func.sum(case((is_target_facing, ranked.c.attempt_retries), else_=0)).label("target_facing_retries"),
-                func.sum(case((is_orchestration, 1), else_=0)).label("orchestration_attempts"),
-                func.sum(
-                    case(
-                        (and_(is_orchestration, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1),
-                        else_=0,
-                    )
-                ).label("orchestration_error_attempts"),
-                func.sum(case((is_orchestration, ranked.c.attempt_retries), else_=0)).label("orchestration_retries"),
-                func.sum(case((is_unknown, 1), else_=0)).label("unknown_role_attempts"),
-                func.sum(
-                    case(
-                        (and_(is_unknown, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1),
-                        else_=0,
-                    )
-                ).label("unknown_role_error_attempts"),
-                func.sum(case((is_unknown, ranked.c.attempt_retries), else_=0)).label("unknown_role_retries"),
-            )
-            .group_by(ranked.c.scenario_result_id, ranked.c.unit_group_id)
-            .order_by(ranked.c.scenario_result_id, ranked.c.unit_group_id)
-        )
-
-    def _get_scenario_execution_attempt_condition(self, *, attempts: Any) -> Any:
-        """
-        Return the SQL form of ``select_execution_attempts``'s envelope test, negated.
-
-        An orchestration role marks an envelope. An unrecognized role marks one only with
-        child links, as for envelopes persisted before roles were recorded.
-
-        Args:
-            attempts (Any): A subquery with ``result_role`` and ``has_child_links`` columns.
-
-        Returns:
-            Any: A condition that is true for attempts that are not orchestration envelopes.
-        """
-        is_envelope = case(
-            (
-                self._get_scenario_role_match_condition(
-                    role_expression=attempts.c.result_role, role=AttackResultRole.ORCHESTRATION
-                ),
-                1,
-            ),
-            (
-                self._get_scenario_role_match_condition(
-                    role_expression=attempts.c.result_role, role=AttackResultRole.TARGET_FACING
-                ),
-                0,
-            ),
-            else_=attempts.c.has_child_links,
-        )
-        return is_envelope == 0
-
-    def _build_scenario_history_unit_statement(self, *, attempts: Any, plan_entry_ids: Sequence[uuid.UUID]) -> Any:
-        """
-        Resolve every persisted attempt to the logical work unit whose counters it feeds.
-
-        Returns:
-            Any: A statement selecting one row per attempt with its resolved unit identity.
-        """
-        # Without a matching planned group, a unit is its atomic attack name plus technique configuration,
-        # the same identity pyrit.analytics.scenario_statistics uses, so configurations sharing a name stay apart.
-        unplanned_group_id = (
-            type_coerce(attempts.c.atomic_attack_name, Unicode)
-            .concat(literal("\x1f", Unicode))
-            .concat(type_coerce(attempts.c.technique_eval_hash, Unicode))
-        )
-        if not plan_entry_ids:
-            return select(
-                attempts.c.scenario_result_id,
-                attempts.c.attempt_id,
-                attempts.c.outcome,
-                attempts.c.timestamp,
-                attempts.c.total_retries,
-                attempts.c.has_retries,
-                attempts.c.result_role,
-                attempts.c.attempt_index,
-                attempts.c.has_child_links,
-                attempts.c.duplicates_child_error,
-                unplanned_group_id.label("unit_group_id"),
-                attempts.c.seed_group_id.label("unit_seed_id"),
-                literal(1).label("is_planned"),
-            )
-
-        planned_units, plan_seeds = self._get_scenario_plan_unit_subqueries(scenario_result_ids=plan_entry_ids)
-        # How many planned groups share each atomic attack name, so name-only matches can require a unique group.
-        groups_per_name = (
-            select(
-                planned_units.c.scenario_result_id,
-                planned_units.c.atomic_attack_name,
-                func.count(func.distinct(planned_units.c.atomic_group_id)).label("group_count"),
-            )
-            .group_by(planned_units.c.scenario_result_id, planned_units.c.atomic_attack_name)
-            .subquery("history_planned_groups_per_name")
-        )
-        planned = (
-            select(
-                planned_units.c.scenario_result_id,
-                planned_units.c.group_ordinal,
-                planned_units.c.atomic_group_id,
-                planned_units.c.atomic_attack_name,
-                planned_units.c.technique_eval_hash,
-                planned_units.c.seed_group_id,
-                plan_seeds.c.objective_sha256,
-                groups_per_name.c.group_count,
-                func.count()
-                .over(
-                    partition_by=(
-                        planned_units.c.scenario_result_id,
-                        planned_units.c.atomic_group_id,
-                        plan_seeds.c.objective_sha256,
-                    )
-                )
-                .label("objective_match_count"),
-            )
-            .select_from(
-                planned_units.outerjoin(
-                    plan_seeds,
-                    and_(
-                        plan_seeds.c.scenario_result_id == planned_units.c.scenario_result_id,
-                        plan_seeds.c.seed_group_id == planned_units.c.seed_group_id,
-                    ),
-                ).join(
-                    groups_per_name,
-                    and_(
-                        groups_per_name.c.scenario_result_id == planned_units.c.scenario_result_id,
-                        groups_per_name.c.atomic_attack_name == planned_units.c.atomic_attack_name,
-                    ),
-                )
-            )
-            .subquery("history_planned_units")
-        )
-        # Without explicit seed attribution, an objective must identify exactly one planned seed group.
-        seed_matches_exactly = planned.c.seed_group_id == attempts.c.attributed_seed_group_id
-        match_condition = and_(
-            planned.c.scenario_result_id == attempts.c.scenario_result_id,
-            planned.c.atomic_attack_name == attempts.c.atomic_attack_name,
-            # Same rule as ScenarioPlanLookup.resolve_group: without a technique hash, the name must be unambiguous.
-            or_(
-                and_(attempts.c.technique_eval_hash == "", planned.c.group_count == 1),
-                planned.c.technique_eval_hash == attempts.c.technique_eval_hash,
-            ),
-            or_(
-                seed_matches_exactly,
-                and_(
-                    attempts.c.attributed_seed_group_id.is_(None),
-                    planned.c.objective_sha256 == attempts.c.objective_sha256,
-                    planned.c.objective_match_count == 1,
-                ),
-            ),
-        )
-        matched = (
-            select(
-                attempts.c.scenario_result_id,
-                attempts.c.attempt_id,
-                attempts.c.outcome,
-                attempts.c.timestamp,
-                attempts.c.total_retries,
-                attempts.c.has_retries,
-                attempts.c.result_role,
-                attempts.c.attempt_index,
-                attempts.c.has_child_links,
-                attempts.c.duplicates_child_error,
-                attempts.c.atomic_attack_name,
-                unplanned_group_id.label("unplanned_group_id"),
-                attempts.c.seed_group_id,
-                planned.c.atomic_group_id,
-                planned.c.seed_group_id.label("planned_seed_group_id"),
-                func.row_number()
-                .over(
-                    partition_by=attempts.c.attempt_id,
-                    order_by=(
-                        case((seed_matches_exactly, 0), else_=1),
-                        planned.c.group_ordinal,
-                        planned.c.seed_group_id,
-                    ),
-                )
-                .label("match_rank"),
-            )
-            .select_from(attempts.outerjoin(planned, match_condition))
-            .subquery("history_matched_attempts")
-        )
-        return select(
-            matched.c.scenario_result_id,
-            matched.c.attempt_id,
-            matched.c.outcome,
-            matched.c.timestamp,
-            matched.c.total_retries,
-            matched.c.has_retries,
-            matched.c.result_role,
-            matched.c.attempt_index,
-            matched.c.has_child_links,
-            matched.c.duplicates_child_error,
-            func.coalesce(matched.c.atomic_group_id, matched.c.unplanned_group_id).label("unit_group_id"),
-            func.coalesce(matched.c.planned_seed_group_id, matched.c.seed_group_id).label("unit_seed_id"),
-            # Runs outside the plan-resolution set keep their raw identity and stay counted.
+            AttackResultEntry.id,
+            AttackResultEntry.objective,
+            AttackResultEntry.objective_sha256,
+            AttackResultEntry.outcome,
+            AttackResultEntry.timestamp,
+            AttackResultEntry.total_retries,
+            AttackResultEntry.attribution_data,
+            AttackResultEntry.attack_metadata,
             case(
-                (matched.c.scenario_result_id.notin_(plan_entry_ids), 1),
-                (matched.c.planned_seed_group_id.is_(None), 0),
-                else_=1,
-            ).label("is_planned"),
-        ).where(matched.c.match_rank == 1)
+                (
+                    or_(
+                        func.coalesce(AttackResultEntry.total_retries, 0) > 0,
+                        AttackResultEntry.retry_events_json.is_not(None),
+                    ),
+                    1,
+                ),
+                else_=0,
+            ).label("has_retries"),
+        )
 
     @staticmethod
     def _parse_scenario_started_at(*, raw_value: Any) -> datetime | None:
@@ -8626,6 +9286,7 @@ class MemoryInterface(abc.ABC):
                 status=ScoreStatus(row["score_status"]),
                 score_value=row["score_value"],
                 score_rationale=row["score_rationale"],
+                score_category=list(row["score_category"] or []),
             )
         related_cids: list[str] = []
         for col in (
@@ -8657,7 +9318,7 @@ class MemoryInterface(abc.ABC):
         )
 
     @staticmethod
-    def _scenario_attack_result_delta_statement() -> Select:
+    def _scenario_attack_result_delta_statement() -> Select[*tuple[Any, ...]]:
         """Return the shared lightweight result/score projection, without filters or pagination."""
         return select(
             AttackResultEntry.id,
@@ -8684,6 +9345,7 @@ class MemoryInterface(abc.ABC):
             ScoreEntry.score_type,
             ScoreEntry.status.label("score_status"),
             ScoreEntry.score_rationale,
+            ScoreEntry.score_category,
             ScoreEntry.scorer_class_identifier,
         ).outerjoin(
             ScoreEntry,
@@ -8696,7 +9358,7 @@ class MemoryInterface(abc.ABC):
         scenario_result_id: str,
         cursor: AttackResultKeysetCursor | None = None,
         limit: int = 100,
-    ) -> Select:
+    ) -> Select[*tuple[Any, ...]]:
         """
         Page saved roots directly instead of hydrating a chronological prefix and searching for its ancestors.
 
@@ -8828,14 +9490,14 @@ class MemoryInterface(abc.ABC):
     def _row_to_scenario_attempt_seed_summary(row: Mapping[str, Any]) -> ScenarioAttemptSeedSummary:
         atomic_identifier = (
             AtomicAttackIdentifier.model_validate(row["atomic_attack_identifier"])
-            if row["atomic_attack_identifier"]
+            if row.get("atomic_attack_identifier")
             else None
         )
         metadata = row.get("attack_metadata")
         if isinstance(metadata, str):
             try:
                 metadata = json.loads(metadata)
-            except Exception:
+            except json.JSONDecodeError:
                 metadata = {}
         metadata = metadata or {}
         attr_data = dict(row.get("attribution_data") or {})
@@ -8903,27 +9565,7 @@ class MemoryInterface(abc.ABC):
             )
 
         statement = (
-            select(
-                AttackResultEntry.id,
-                AttackResultEntry.objective,
-                AttackResultEntry.objective_sha256,
-                AttackResultEntry.atomic_attack_identifier,
-                AttackResultEntry.outcome,
-                AttackResultEntry.timestamp,
-                AttackResultEntry.total_retries,
-                AttackResultEntry.attribution_data,
-                AttackResultEntry.attack_metadata,
-                case(
-                    (
-                        or_(
-                            func.coalesce(AttackResultEntry.total_retries, 0) > 0,
-                            AttackResultEntry.retry_events_json.is_not(None),
-                        ),
-                        1,
-                    ),
-                    else_=0,
-                ).label("has_retries"),
-            )
+            select(*self._get_scenario_attempt_summary_columns(), AttackResultEntry.atomic_attack_identifier)
             .where(and_(*conditions))
             .order_by(AttackResultEntry.timestamp.asc(), attempt_id_order.asc())
             .limit(limit + 1)
@@ -8942,7 +9584,7 @@ class MemoryInterface(abc.ABC):
         *,
         scenario_result_id: str,
         attack_result_ids: Sequence[str],
-    ) -> Select:
+    ) -> Select[*tuple[Any, ...]]:
         """
         Build the batched SELECT statement for scenario result deltas by ID.
 
@@ -9029,7 +9671,7 @@ class MemoryInterface(abc.ABC):
         conversation_id: str,
         cursor: MessagePieceKeysetCursor | None = None,
         limit: int = 100,
-    ) -> Select:
+    ) -> Select[PromptMemoryEntry]:
         """
         Build a canonical message-piece page, including continuation within a multimodal turn.
 
@@ -9131,38 +9773,16 @@ class MemoryInterface(abc.ABC):
             row = session.execute(statement).mappings().one_or_none()
         if row is None:
             return None
-        references: dict[str, AttackConversationRecord] = {}
-        main_id = row["conversation_id"] or ""
-        if main_id:
-            references[main_id] = AttackConversationRecord(conversation_id=main_id)
         values = row["pruned_conversation_ids"]
-        if isinstance(values, list):
-            for identifier in values:
-                if isinstance(identifier, str) and identifier:
-                    references.setdefault(
-                        identifier,
-                        AttackConversationRecord(conversation_id=identifier, conversation_type=ConversationType.PRUNED),
-                    )
-        ordered = tuple(references.values())
-        revision = hashlib.sha256(
-            json.dumps(
-                [
-                    (
-                        reference.conversation_id,
-                        reference.conversation_type.value if reference.conversation_type is not None else None,
-                    )
-                    for reference in ordered
-                ]
-            ).encode("utf-8")
-        ).hexdigest()
-        if conversation_id is not None:
-            ordered = tuple(reference for reference in ordered if reference.conversation_id == conversation_id)
-        return AttackConversationPage(
-            main_conversation_id=main_id,
-            conversations=ordered[offset : offset + limit],
-            total_count=len(ordered),
+        return AttackConversationPage.from_references(
+            main_conversation_id=row["conversation_id"] or "",
+            pruned_conversation_ids=[value for value in values if isinstance(value, str)]
+            if isinstance(values, list)
+            else [],
             timestamp=row["timestamp"],
-            reference_revision=revision,
+            offset=offset,
+            limit=limit,
+            conversation_id=conversation_id,
             objective_score_id=str(row["objective_score_id"]) if row["objective_score_id"] is not None else None,
         )
 
@@ -9469,8 +10089,8 @@ class MemoryInterface(abc.ABC):
         for table_name in metadata.tables:
             table = metadata.tables[table_name]
             print(f"Schema for {table_name}:")
-            for column in table.columns:
-                print(f"  Column {column.name} ({column.type})")
+            for table_column in table.columns:
+                print(f"  Column {table_column.name} ({table_column.type})")
 
     def get_all_embeddings(self) -> Sequence[EmbeddingDataEntry]:
         """
@@ -10240,8 +10860,9 @@ class MemoryInterface(abc.ABC):
         """
         Return sorted unique converter class names used across all attack results.
 
-        Extracts class_name values from the nested request_converters array
-        within the atomic_attack_identifier JSON column via a database-level query.
+        Extracts class_name values from the request_converters array of either
+        identifier layout within the atomic_attack_identifier JSON column via a
+        database-level query.
 
         Returns:
             Sorted list of unique converter class name strings.
@@ -10949,6 +11570,7 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             ValueError: If update_fields is empty or not provided.
+            ValueError: If prompt_metadata is provided and is not a dictionary.
             ValueError: If an entry is immutable observation evidence.
         """
         return await self._run_database_operation_async(
@@ -11016,6 +11638,7 @@ class MemoryInterface(abc.ABC):
         source: str | None = None,
         seed_type: SeedType | None = None,
         origin: SeedOrigin | None = None,
+        is_general_technique: bool | None = None,
         parameters: Sequence[str] | None = None,
         parameters_patterns: Sequence[str] | None = None,
         metadata: dict[str, str | int] | None = None,
@@ -11049,6 +11672,7 @@ class MemoryInterface(abc.ABC):
             source=source,
             seed_type=seed_type,
             origin=origin,
+            is_general_technique=is_general_technique,
             parameters=parameters,
             parameters_patterns=parameters_patterns,
             metadata=metadata,
@@ -11075,6 +11699,7 @@ class MemoryInterface(abc.ABC):
         source: str | None = None,
         seed_type: SeedType | None = None,
         origin: SeedOrigin | None = None,
+        is_general_technique: bool | None = None,
         parameters: Sequence[str] | None = None,
         parameters_patterns: Sequence[str] | None = None,
         metadata: dict[str, str | int] | None = None,
@@ -11090,10 +11715,12 @@ class MemoryInterface(abc.ABC):
 
         Args:
             origin (SeedOrigin | None): Match the recorded ingestion origin.
+            is_general_technique (bool | None): Match whether the seed represents a general attack technique.
             value (str): The value to match by substring. If None, all values are returned.
             value_pattern (str | None): Full case-insensitive LIKE pattern.
                 '%' and '_' are wildcards; '/' escapes the next character.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are returned.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -11103,7 +11730,7 @@ class MemoryInterface(abc.ABC):
             data_types (Sequence[str] | None): List of data types to filter seed prompts by
                 (e.g., text, image_path).
             harm_categories (Sequence[str]): A list of harm categories to filter by. If None,
-            all harm categories are considered.
+                all harm categories are considered.
                 Specifying multiple harm categories returns only prompts that are marked with all harm categories.
             harm_categories_patterns (Sequence[str] | None): Case-insensitive full LIKE patterns.
                 All must match decoded list elements.
@@ -11129,6 +11756,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             Sequence[Seed]: A list of seeds (e.g., SeedPrompt, SeedObjective, SeedSimulatedConversation)
@@ -11152,6 +11780,7 @@ class MemoryInterface(abc.ABC):
             source=source,
             seed_type=seed_type,
             origin=origin,
+            is_general_technique=is_general_technique,
             parameters=parameters,
             parameters_patterns=parameters_patterns,
             metadata=metadata,
@@ -11199,6 +11828,7 @@ class MemoryInterface(abc.ABC):
         source: str | None = None,
         seed_type: SeedType | None = None,
         origin: SeedOrigin | None = None,
+        is_general_technique: bool | None = None,
         parameters: Sequence[str] | None = None,
         parameters_patterns: Sequence[str] | None = None,
         metadata: dict[str, str | int] | None = None,
@@ -11235,6 +11865,7 @@ class MemoryInterface(abc.ABC):
             source=source,
             seed_type=seed_type,
             origin=origin,
+            is_general_technique=is_general_technique,
             parameters=parameters,
             parameters_patterns=parameters_patterns,
             metadata=metadata,
@@ -11262,6 +11893,7 @@ class MemoryInterface(abc.ABC):
         source: str | None = None,
         seed_type: SeedType | None = None,
         origin: SeedOrigin | None = None,
+        is_general_technique: bool | None = None,
         parameters: Sequence[str] | None = None,
         parameters_patterns: Sequence[str] | None = None,
         metadata: dict[str, str | int] | None = None,
@@ -11283,6 +11915,7 @@ class MemoryInterface(abc.ABC):
 
         Args:
             origin (SeedOrigin | None): Match the recorded ingestion origin.
+            is_general_technique (bool | None): Match whether the seed represents a general attack technique.
             value (str): The value to match. For the remove methods this defaults to full-string equality
                 (exact=True) so a short or common value does not delete far more seeds than intended; pass
                 exact=False to match by substring instead. If None, all values are considered.
@@ -11293,6 +11926,7 @@ class MemoryInterface(abc.ABC):
                 safer choice for deletion). Note this differs from get_seeds, which always matches ``value``
                 by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are considered.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -11302,7 +11936,7 @@ class MemoryInterface(abc.ABC):
             data_types (Sequence[str] | None): List of data types to filter seed prompts by
                 (e.g., text, image_path).
             harm_categories (Sequence[str]): A list of harm categories to filter by. If None,
-            all harm categories are considered.
+                all harm categories are considered.
                 Specifying multiple harm categories matches only prompts that are marked with all harm categories.
             harm_categories_patterns (Sequence[str] | None): Case-insensitive full LIKE patterns.
                 All must match decoded list elements.
@@ -11328,6 +11962,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             int: The number of seeds removed.
@@ -11355,6 +11990,7 @@ class MemoryInterface(abc.ABC):
             source=source,
             seed_type=seed_type,
             origin=origin,
+            is_general_technique=is_general_technique,
             parameters=parameters,
             parameters_patterns=parameters_patterns,
             metadata=metadata,
@@ -11381,6 +12017,7 @@ class MemoryInterface(abc.ABC):
         source: str | None = None,
         seed_type: SeedType | None = None,
         origin: SeedOrigin | None = None,
+        is_general_technique: bool | None = None,
         parameters: Sequence[str] | None = None,
         parameters_patterns: Sequence[str] | None = None,
         metadata: dict[str, str | int] | None = None,
@@ -11417,6 +12054,7 @@ class MemoryInterface(abc.ABC):
             source=source,
             seed_type=seed_type,
             origin=origin,
+            is_general_technique=is_general_technique,
             parameters=parameters,
             parameters_patterns=parameters_patterns,
             metadata=metadata,
@@ -11444,6 +12082,7 @@ class MemoryInterface(abc.ABC):
         source: str | None = None,
         seed_type: SeedType | None = None,
         origin: SeedOrigin | None = None,
+        is_general_technique: bool | None = None,
         parameters: Sequence[str] | None = None,
         parameters_patterns: Sequence[str] | None = None,
         metadata: dict[str, str | int] | None = None,
@@ -11474,6 +12113,8 @@ class MemoryInterface(abc.ABC):
 
         Args:
             origin (SeedOrigin | None): Match origin before expanding to complete groups.
+            is_general_technique (bool | None): Match whether the seed represents a general attack technique
+                before expanding to complete groups.
             value (str): The value to match. For the remove methods this defaults to full-string equality
                 (exact=True) so a short or common value does not delete far more seeds than intended; pass
                 exact=False to match by substring instead. If None, all values are considered.
@@ -11484,6 +12125,7 @@ class MemoryInterface(abc.ABC):
                 safer choice for deletion). Note this differs from get_seeds, which always matches ``value``
                 by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are considered.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -11493,7 +12135,7 @@ class MemoryInterface(abc.ABC):
             data_types (Sequence[str] | None): List of data types to filter seed prompts by
                 (e.g., text, image_path).
             harm_categories (Sequence[str]): A list of harm categories to filter by. If None,
-            all harm categories are considered.
+                all harm categories are considered.
                 Specifying multiple harm categories matches only prompts that are marked with all harm categories.
             harm_categories_patterns (Sequence[str] | None): Case-insensitive full LIKE patterns.
                 All must match decoded list elements.
@@ -11519,6 +12161,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             int: The number of seeds removed across all affected groups.
@@ -11546,6 +12189,7 @@ class MemoryInterface(abc.ABC):
             source=source,
             seed_type=seed_type,
             origin=origin,
+            is_general_technique=is_general_technique,
             parameters=parameters,
             parameters_patterns=parameters_patterns,
             metadata=metadata,
@@ -11639,6 +12283,30 @@ class MemoryInterface(abc.ABC):
             value_pattern=value_pattern,
         )
 
+    async def get_newest_objective_examples_async(
+        self, *, dataset_names: Collection[str]
+    ) -> dict[str, list[SeedRecord]]:
+        """
+        Read the newest logical example that contains an objective in each of several datasets, in one batch.
+
+        For each name, the example is the one ``get_seed_examples_async(dataset_name=name, limit=1,
+        seed_types=["objective"])`` returns first, with the same members in the same order, but nothing is
+        counted or paged.
+
+        Args:
+            dataset_names (Collection[str]): Non-empty dataset names.
+
+        Returns:
+            dict[str, list[SeedRecord]]: The stored members of each dataset's example, objectives first. A dataset
+                with no objective, or with no seeds, is left out.
+        """
+        names = list(dict.fromkeys(dataset_names))
+        if not names:
+            return {}
+        return await self._run_database_operation_async(
+            self._execute_get_newest_objective_examples, dataset_names=names
+        )
+
     async def get_seed_example_async(self, *, dataset_name: str | None, example_id: uuid.UUID) -> list[SeedRecord]:
         """
         Read one complete logical seed example from one dataset.
@@ -11702,6 +12370,7 @@ class MemoryInterface(abc.ABC):
         source: str | None = None,
         seed_type: SeedType | None = None,
         origin: SeedOrigin | None = None,
+        is_general_technique: bool | None = None,
         parameters: Sequence[str] | None = None,
         parameters_patterns: Sequence[str] | None = None,
         metadata: dict[str, str | int] | None = None,
@@ -11738,6 +12407,7 @@ class MemoryInterface(abc.ABC):
             source=source,
             seed_type=seed_type,
             origin=origin,
+            is_general_technique=is_general_technique,
             parameters=parameters,
             parameters_patterns=parameters_patterns,
             metadata=metadata,
@@ -11765,6 +12435,7 @@ class MemoryInterface(abc.ABC):
         source: str | None = None,
         seed_type: SeedType | None = None,
         origin: SeedOrigin | None = None,
+        is_general_technique: bool | None = None,
         parameters: Sequence[str] | None = None,
         parameters_patterns: Sequence[str] | None = None,
         metadata: dict[str, str | int] | None = None,
@@ -11776,6 +12447,8 @@ class MemoryInterface(abc.ABC):
 
         Args:
             origin (SeedOrigin | None): Match origin before expanding to complete groups.
+            is_general_technique (bool | None, Optional): Match whether the seed represents a general attack technique
+                before expanding to complete groups.
             value (str | None, Optional): The value to match by substring.
             value_pattern (str | None): Full case-insensitive LIKE pattern.
                 '%' and '_' are wildcards; '/' escapes the next character.
@@ -11786,7 +12459,7 @@ class MemoryInterface(abc.ABC):
                 '/' escapes the next character; brackets, '*' and backslashes are literal.
                 If both dataset_name and dataset_name_pattern are provided, dataset_name takes precedence.
             data_types (Sequence[str] | None, Optional): List of data types to filter seed prompts by
-            (e.g., text, image_path).
+                (e.g., text, image_path).
             harm_categories (Sequence[str] | None, Optional): List of harm categories to filter seed prompts by.
             harm_categories_patterns (Sequence[str] | None): Case-insensitive full LIKE patterns.
                 All must match decoded list elements.
@@ -11833,6 +12506,7 @@ class MemoryInterface(abc.ABC):
             source=source,
             seed_type=seed_type,
             origin=origin,
+            is_general_technique=is_general_technique,
             parameters=parameters,
             parameters_patterns=parameters_patterns,
             metadata=metadata,
@@ -11931,7 +12605,8 @@ class MemoryInterface(abc.ABC):
             bool: True for an insert; False for an identical retry or a missing destination.
 
         Raises:
-            ValueError: If the source is unrelated, branch IDs repeat, or pieces belong elsewhere.
+            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
+                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
             AttackStateConflictError: An expected field or creation identity changed.
             SQLAlchemyError: If persistence fails; the complete preparation is rolled back.
         """
@@ -11965,6 +12640,8 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             AttackStateConflictError: The attack changed or a conversation uses another target.
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts
+                with the dedicated value.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result_conditionally,
@@ -12045,7 +12722,8 @@ class MemoryInterface(abc.ABC):
             bool: True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If update_fields is empty.
+            ValueError: If update_fields is empty, or a legacy ``labels.operator`` /
+                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result, conversation_id=conversation_id, update_fields=update_fields
@@ -12078,6 +12756,10 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             True if the update was successful, False if the entry was not found.
+
+        Raises:
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid
+                or conflicts with the dedicated value.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result_by_id, attack_result_id=attack_result_id, update_fields=update_fields
@@ -12393,6 +13075,66 @@ class MemoryInterface(abc.ABC):
             self._execute_add_scenario_results_to_memory, scenario_results=scenario_results
         )
 
+    async def add_planned_scenario_result_async(
+        self, *, scenario_result: ScenarioResult, seed_groups_by_dataset: Mapping[str, Sequence[AttackSeedGroup]]
+    ) -> None:
+        """
+        Insert a new scenario result together with the seed groups its run planned.
+
+        Resume rebuilds the run from these groups, so later dataset changes don't affect it.
+
+        Args:
+            scenario_result (ScenarioResult): The new scenario result.
+            seed_groups_by_dataset (Mapping[str, Sequence[AttackSeedGroup]]): The planned population,
+                by dataset name, in the order the run was built from.
+
+        Raises:
+            SQLAlchemyError: If the result, its identifier graph, or its seed groups cannot be persisted.
+        """
+        return await self._run_database_operation_async(
+            self._execute_add_scenario_results_to_memory,
+            scenario_results=[scenario_result],
+            planned_seed_groups={scenario_result.id: seed_groups_by_dataset},
+        )
+
+    async def complete_pending_scenario_result_async(
+        self, *, scenario_result: ScenarioResult, seed_groups_by_dataset: Mapping[str, Sequence[AttackSeedGroup]]
+    ) -> None:
+        """
+        Replace a run saved before dataset preparation with its planned result and planned seed groups.
+
+        Both are stored in one transaction, so a resumable result always has its planned population.
+
+        Args:
+            scenario_result (ScenarioResult): The planned result, with the saved run's ID.
+            seed_groups_by_dataset (Mapping[str, Sequence[AttackSeedGroup]]): The planned population,
+                by dataset name, in the order the run was built from.
+
+        Raises:
+            LookupError: If the saved run or its Operation no longer exists.
+            SQLAlchemyError: If the result, its identifier graph, or its seed groups cannot be persisted.
+        """
+        return await self._run_database_operation_async(
+            self._execute_complete_pending_scenario_result,
+            scenario_result=scenario_result,
+            seed_groups_by_dataset=seed_groups_by_dataset,
+        )
+
+    async def get_planned_seed_groups_async(self, *, scenario_result_id: str) -> dict[str, list[AttackSeedGroup]]:
+        """
+        Return the seed groups a scenario run planned, as stored when the run was created.
+
+        Args:
+            scenario_result_id (str): The scenario result ID.
+
+        Returns:
+            dict[str, list[AttackSeedGroup]]: The planned population by dataset name, in planned
+                order. Empty when the run planned no groups or was created before they were stored.
+        """
+        return await self._run_database_operation_async(
+            self._execute_get_planned_seed_groups, scenario_result_id=scenario_result_id
+        )
+
     def update_scenario_run_state(
         self,
         *,
@@ -12510,6 +13252,7 @@ class MemoryInterface(abc.ABC):
         scenario_run_state: ScenarioRunState,
         error_message: str | None = None,
         error_type: str | None = None,
+        expected_metadata_fields: Mapping[str, str] | None = None,
     ) -> bool:
         """
         Use ``try_update_scenario_run_state_async``.
@@ -12530,6 +13273,7 @@ class MemoryInterface(abc.ABC):
             scenario_run_state=scenario_run_state,
             error_message=error_message,
             error_type=error_type,
+            expected_metadata_fields=expected_metadata_fields,
         )
 
     @legacy_sync_override(lambda: MemoryInterface.try_update_scenario_run_state)
@@ -12541,6 +13285,7 @@ class MemoryInterface(abc.ABC):
         scenario_run_state: ScenarioRunState,
         error_message: str | None = None,
         error_type: str | None = None,
+        expected_metadata_fields: Mapping[str, str] | None = None,
     ) -> bool:
         """
         Update the run state only when the stored state is one of ``expected_states``.
@@ -12556,6 +13301,7 @@ class MemoryInterface(abc.ABC):
             scenario_run_state (ScenarioRunState): The new state for the scenario.
             error_message (str | None): Optional scenario-level error message.
             error_type (str | None): Optional exception class name.
+            expected_metadata_fields (Mapping[str, str] | None): Optional metadata fields that must match.
 
         Returns:
             bool: True if the row was updated, False if it was missing or in another state.
@@ -12570,6 +13316,7 @@ class MemoryInterface(abc.ABC):
             scenario_run_state=scenario_run_state,
             error_message=error_message,
             error_type=error_type,
+            expected_metadata_fields=expected_metadata_fields,
         )
 
     def update_scenario_metadata(self, *, scenario_result_id: str, metadata: dict[str, Any]) -> None:
@@ -12591,7 +13338,7 @@ class MemoryInterface(abc.ABC):
         Replace the ``scenario_metadata`` JSON blob on an existing scenario result.
 
         Used by the scenario layer to persist first-run state (e.g.
-        ``objective_hashes``) that resume needs to replay. Performs a
+        an adaptive run's choices) that resume needs to replay. Performs a
         targeted UPDATE so it doesn't clobber other columns.
 
         Args:
@@ -12786,12 +13533,12 @@ class MemoryInterface(abc.ABC):
         sort_by: Literal["created_at", "activity"] = "created_at",
     ) -> tuple[list[ScenarioHistoryRunRecord], dict[str, ScenarioHistoryAggregate], bool]:
         """
-        Return one descending scenario-history page and its database-side attempt metrics.
+        Return one descending scenario-history page and its attempt metrics.
 
         Only selected ScenarioResult columns and the linked AttackResult columns
         required for aggregate counts are read. Full ORM result objects and their
         relationships are never hydrated, and attempt metrics are reduced to one
-        aggregate row per history row inside the database.
+        aggregate per history row.
 
         Returns:
             tuple[list[ScenarioHistoryRunRecord], dict[str, ScenarioHistoryAggregate], bool]:

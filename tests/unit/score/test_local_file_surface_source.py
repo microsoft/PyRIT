@@ -14,7 +14,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -240,7 +240,7 @@ async def test_unlistable_directory_leaves_coverage_incomplete_async(tmp_path: P
     denied = (tmp_path / "data" / "nested").resolve()
     real_scandir = source_module._scandir
 
-    def scandir(path: Path) -> os._ScandirIterator[str]:  # noqa: SLF001
+    def scandir(path: Path) -> os._ScandirIterator[str]:
         if path == denied:
             raise PermissionError("denied")
         return real_scandir(path)
@@ -332,8 +332,8 @@ async def test_cancellation_stops_worker_async(*, tmp_path: Path, in_flight_read
     chunk_size = source._READ_CHUNK_BYTES
     _write(root=tmp_path, relative="data/big.txt", data="x" * (3 * chunk_size))
     loop = asyncio.get_running_loop()
-    read_started: asyncio.Future[None] = loop.create_future()
-    worker_finished: asyncio.Future[None] = loop.create_future()
+    read_started = cast("asyncio.Future[None]", loop.create_future())
+    worker_finished = cast("asyncio.Future[None]", loop.create_future())
     release_read = threading.Event()
     completed_reads: list[int] = []
     real_read = source_module._read_chunk

@@ -11,27 +11,34 @@ import json
 import logging
 import os
 import uuid
+from collections import Counter
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, TypedDict
 from urllib.parse import parse_qs, unquote, urlparse
 
-from sqlalchemy import select
+from sqlalchemy import literal, or_, select
 from sqlalchemy.util.concurrency import await_only
 
 from pyrit.memory.dataset_upload_lease import try_upload_lease_async
 from pyrit.memory.memory_models import (
+    SIMULATED_CONVERSATION_PROMPT_FIELDS,
     DatasetLifecycleEntry,
     DatasetLifecycleLock,
     DatasetMediaEntry,
+    PromptGenerationEntry,
     PromptMemoryEntry,
+    ScenarioPlanSeedGroupEntry,
+    ScenarioResultEntry,
     ScorableContentEntry,
     SeedEntry,
+    planned_media_values,
 )
-from pyrit.models import MEDIA_PATH_DATA_TYPES
+from pyrit.models import DATASET_NAME_RELEASING_STATUSES, MEDIA_PATH_DATA_TYPES, ScenarioRunState
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
+    from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm import Session
 
     from pyrit.memory.memory_interface import MemoryInterface
@@ -41,8 +48,56 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class DatasetCleanupResult(TypedDict):
+    """Persisted cleanup status and the remaining owned-media count."""
+
+    deletion_id: str
+    status: Literal["pending", "completed"]
+    deleted_seeds: int
+    pending_media: int
+    error: str | None
+
+
 class DatasetNameConflictError(ValueError):
-    """A stored dataset or another import already uses this exact name."""
+    """A stored dataset, another import, or an unfinished prompt generation already uses this exact name."""
+
+
+async def is_dataset_name_taken_async(
+    session: AsyncSession, *, dataset_name: str, exclude_generation_id: uuid.UUID | None = None
+) -> bool:
+    """
+    Apply the create-only dataset name rule shared by uploads and prompt generations.
+
+    A name is taken when stored seeds use it, a staging upload reserved it, or a prompt generation
+    whose status doesn't release names holds it. The database decides the match with its own ``=``
+    comparison, so under a case- or width-insensitive collation, such as SQL Server's default, every
+    variant it treats as equal is taken too. Hold ``lock_dataset_lifecycle`` in the same transaction
+    to act on the answer.
+
+    Args:
+        session (AsyncSession): The session to read with.
+        dataset_name (str): The name to check.
+        exclude_generation_id (uuid.UUID | None): A generation whose own hold doesn't count.
+
+    Returns:
+        bool: True if the name is taken.
+    """
+    held = [
+        PromptGenerationEntry.dataset_name == dataset_name,
+        PromptGenerationEntry.status.not_in([status.value for status in DATASET_NAME_RELEASING_STATUSES]),
+    ]
+    if exclude_generation_id is not None:
+        held.append(PromptGenerationEntry.id != exclude_generation_id)
+    taken = select(literal(1)).where(
+        or_(
+            select(SeedEntry.id).where(SeedEntry.dataset_name == dataset_name).exists(),
+            select(DatasetLifecycleEntry.id)
+            .where(DatasetLifecycleEntry.status == "staging", DatasetLifecycleEntry.dataset_name == dataset_name)
+            .exists(),
+            select(PromptGenerationEntry.id).where(*held).exists(),
+        )
+    )
+    return await session.scalar(taken) is not None
 
 
 def media_key(value: str, *, storage: StorageIO | None = None) -> str:
@@ -70,13 +125,17 @@ def media_key(value: str, *, storage: StorageIO | None = None) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _media_keys(session: Session, values: Sequence[str]) -> set[str]:
-    def canonicalize() -> set[str]:
-        return {media_key(value, storage=session.info.get("dataset_storage_io")) for value in values}
+def _media_key_map(session: Session, *, values: Sequence[str]) -> dict[str, str]:
+    def canonicalize() -> dict[str, str]:
+        return {value: media_key(value, storage=session.info.get("dataset_storage_io")) for value in values}
 
     if session.get_bind().dialect.is_async:
         return await_only(asyncio.to_thread(canonicalize))
     return canonicalize()
+
+
+def _media_keys(session: Session, *, values: Sequence[str]) -> set[str]:
+    return set(_media_key_map(session, values=values).values())
 
 
 def lock_dataset_lifecycle(session: Session) -> None:
@@ -129,6 +188,8 @@ def _entry_media_values(entry: object) -> list[str]:
             return []
     if isinstance(entry, ScorableContentEntry):
         return [entry.value] if entry.data_type in MEDIA_PATH_DATA_TYPES else []
+    if isinstance(entry, ScenarioPlanSeedGroupEntry):
+        return planned_media_values(entry.seed_group)
     if isinstance(entry, PromptMemoryEntry):
         return [
             value
@@ -150,7 +211,7 @@ def _seed_media_values(*, seed_type: str, value: str, data_type: str) -> list[st
     if not isinstance(config, dict):
         raise ValueError("A simulated conversation requires a stored configuration object.")
     values = []
-    for field in ("adversarial_chat_system_prompt", "simulated_target_system_prompt", "next_message_system_prompt"):
+    for field in SIMULATED_CONVERSATION_PROMPT_FIELDS:
         prompt = config.get(field)
         if isinstance(prompt, dict) and prompt.get("data_type") in MEDIA_PATH_DATA_TYPES:
             path = prompt.get("value")
@@ -172,7 +233,7 @@ def validate_dataset_reference_writes(*, session: Session, entries: Sequence[obj
     _validate_dataset_references(
         session=session,
         dataset_names={entry.dataset_name for entry in entries if isinstance(entry, SeedEntry)},
-        keys=_media_keys(session, values) if values else set(),
+        keys=_media_keys(session, values=values) if values else set(),
     )
 
 
@@ -202,9 +263,16 @@ def _validate_dataset_references(*, session: Session, dataset_names: set[str | N
                     raise ValueError("Media has been removed or is reserved for dataset cleanup.")
 
 
-def stored_media_keys(session: Session) -> set[str]:
+def stored_media_keys(session: Session, *, include_planned: bool = True) -> set[str]:
     """
     Read all live seed, original/converted message, and loose scorer-media references.
+
+    Media planned by a scenario run that hasn't completed counts too, so deleting a dataset
+    doesn't remove files a paused run still needs to resume.
+
+    Args:
+        session (Session): The session to read in.
+        include_planned (bool): Whether to include media planned by runs that haven't completed.
 
     Returns:
         set[str]: Canonical identities of the referenced media.
@@ -226,7 +294,32 @@ def stored_media_keys(session: Session) -> set[str]:
         (PromptMemoryEntry.converted_value, PromptMemoryEntry.converted_value_data_type),
     ):
         values.extend(session.scalars(select(value_column).where(type_column.in_(MEDIA_PATH_DATA_TYPES))).all())
-    return _media_keys(session, [value for value in values if value])
+    keys = _media_keys(session, values=[value for value in values if value])
+    return keys | set(planned_media_key_counts(session)) if include_planned else keys
+
+
+def planned_media_key_counts(session: Session) -> Counter[str]:
+    """
+    Count the planned seed groups of runs that haven't completed that reference each media key.
+
+    Args:
+        session (Session): The session to read in.
+
+    Returns:
+        Counter[str]: The number of planned groups referencing each canonical media identity.
+    """
+    planned = (
+        select(ScenarioPlanSeedGroupEntry.seed_group)
+        .join(ScenarioResultEntry, ScenarioResultEntry.id == ScenarioPlanSeedGroupEntry.scenario_result_id)
+        .where(
+            ScenarioPlanSeedGroupEntry.has_media,
+            ScenarioResultEntry.scenario_run_state != ScenarioRunState.COMPLETED.value,
+        )
+    )
+    with session.no_autoflush:
+        groups = [{value for value in planned_media_values(group) if value} for group in session.scalars(planned)]
+    keys = _media_key_map(session, values=sorted(set().union(*groups)))
+    return Counter(key for values in groups for key in {keys[value] for value in values})
 
 
 def reserved_seed_state(session: Session) -> dict[uuid.UUID, tuple[object, ...]]:
@@ -248,10 +341,20 @@ def reserved_seed_state(session: Session) -> dict[uuid.UUID, tuple[object, ...]]
 
 
 def validate_stored_dataset_references(
-    session: Session, *, reserved_seeds: dict[uuid.UUID, tuple[object, ...]] | None = None
+    session: Session,
+    *,
+    reserved_seeds: dict[uuid.UUID, tuple[object, ...]] | None = None,
+    planned_before: Counter[str] | None = None,
 ) -> None:
     """
     Validate bulk writes without refreshing or discarding pending ORM changes.
+
+    Args:
+        session (Session): The session that ran the bulk write.
+        reserved_seeds (dict[uuid.UUID, tuple[object, ...]] | None): Protected seed rows read before the write.
+        planned_before (Counter[str] | None): Planned media references read before a planned seed group
+            write. Only references the write added are checked; a run's older plan can name media
+            deleted while it was completed, and that must not block other writes.
 
     Raises:
         DatasetNameConflictError: If bulk DML changed a protected seed population.
@@ -259,11 +362,10 @@ def validate_stored_dataset_references(
     with session.no_autoflush:
         if reserved_seeds is not None and reserved_seed_state(session) != reserved_seeds:
             raise DatasetNameConflictError("The dataset name is reserved by an upload.")
-        _validate_dataset_references(
-            session=session,
-            dataset_names=set(),
-            keys=stored_media_keys(session),
-        )
+        keys = stored_media_keys(session, include_planned=False)
+        if planned_before is not None:
+            keys |= {key for key, count in planned_media_key_counts(session).items() if count > planned_before[key]}
+        _validate_dataset_references(session=session, dataset_names=set(), keys=keys)
 
 
 async def _finish_storage_write_async(write: Awaitable[None]) -> None:
@@ -313,15 +415,17 @@ async def _reserve_upload_async(
     keys = await asyncio.to_thread(lambda: [media_key(path, storage=memory.results_storage_io) for path in paths])
     async with await memory.get_session_async() as session:
         await session.run_sync(lock_dataset_lifecycle)
-        stored = await session.scalar(select(SeedEntry.id).where(SeedEntry.dataset_name == dataset_name).limit(1))
-        staging = await session.scalar(
-            select(DatasetLifecycleEntry.id)
-            .where(DatasetLifecycleEntry.status == "staging", DatasetLifecycleEntry.dataset_name == dataset_name)
-            .limit(1)
-        )
-        if staging is not None or (stored is not None and not mutation):
-            raise DatasetNameConflictError("A stored dataset or upload already uses this name.")
+        if not mutation and await is_dataset_name_taken_async(session, dataset_name=dataset_name):
+            raise DatasetNameConflictError("A stored dataset, upload, or prompt generation already uses this name.")
         if mutation:
+            # Editing changes an existing dataset, so only another upload's reservation conflicts.
+            staging = await session.scalar(
+                select(DatasetLifecycleEntry.id)
+                .where(DatasetLifecycleEntry.status == "staging", DatasetLifecycleEntry.dataset_name == dataset_name)
+                .limit(1)
+            )
+            if staging is not None:
+                raise DatasetNameConflictError("A stored dataset or upload already uses this name.")
             names = (
                 await session.scalars(select(SeedEntry.dataset_name).where(SeedEntry.dataset_name == dataset_name))
             ).all()
@@ -438,12 +542,12 @@ async def delete_dataset_async(*, memory: MemoryInterface, dataset_name: str) ->
 
 async def cleanup_dataset_media_async(
     *, memory: MemoryInterface, operation_id: uuid.UUID, abandon_upload: bool = False
-) -> dict[str, object]:
+) -> DatasetCleanupResult:
     """
     Retry cleanup inline; a committed tombstone blocks all new memory references.
 
     Returns:
-        dict[str, object]: Durable counts, completion state, and a sanitized cleanup error.
+        DatasetCleanupResult: Durable counts, completion state, and a sanitized cleanup error.
 
     Raises:
         DatasetNameConflictError: If a live upload still owns the reservation.
@@ -461,7 +565,7 @@ async def cleanup_dataset_media_async(
         await _finish_storage_write_async(lease.close_async())
 
 
-async def _cleanup_dataset_media_async(*, memory: MemoryInterface, operation_id: uuid.UUID) -> dict[str, object]:
+async def _cleanup_dataset_media_async(*, memory: MemoryInterface, operation_id: uuid.UUID) -> DatasetCleanupResult:
     async with await memory.get_session_async() as session:
         await session.run_sync(lock_dataset_lifecycle)
         operation = await session.get(DatasetLifecycleEntry, operation_id)
@@ -518,12 +622,14 @@ async def _cleanup_dataset_media_async(*, memory: MemoryInterface, operation_id:
                 )
             )
         ).all()
+        status: Literal["pending", "completed"] = "completed"
         if operation.status != "completed":
-            operation.status = "pending" if remaining else "completed"
+            status = "pending" if remaining else "completed"
+            operation.status = status
         operation.error = "Media cleanup failed; retry this status resource." if failed or remaining else None
-        result: dict[str, object] = {
+        result: DatasetCleanupResult = {
             "deletion_id": str(operation_id),
-            "status": operation.status,
+            "status": status,
             "deleted_seeds": operation.deleted_seeds,
             "pending_media": len(remaining),
             "error": operation.error,

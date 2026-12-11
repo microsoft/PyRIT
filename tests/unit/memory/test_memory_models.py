@@ -600,7 +600,20 @@ class TestSeedEntry:
         assert record.response_json_schema == {"type": "object"}
         assert record.date_added == seed.date_added
         assert record.added_by == seed.added_by
+        assert record.is_general_technique is False
         assert "is_jinja_template" not in record.model_dump()
+
+    def test_seed_prompt_roundtrip_preserves_is_general_technique(self) -> None:
+        seed = _make_seed_prompt(is_general_technique=True)
+        entry = SeedEntry(entry=seed)
+        assert entry.is_general_technique is True
+
+        record = entry.get_seed_record()
+        assert record.is_general_technique is True
+
+        recovered = entry.get_seed()
+        assert isinstance(recovered, SeedPrompt)
+        assert recovered.is_general_technique is True
 
     # ---- response_json_schema persistence ---------------------------------
 
@@ -755,7 +768,10 @@ class TestSeedEntry:
             separators=(",", ":"),
         )
 
-        with pytest.raises(ValueError, match="stale-technique"):
+        with (
+            pytest.warns(DeprecationWarning, match="adversarial_chat_system_prompt_path"),
+            pytest.raises(ValueError, match="stale-technique"),
+        ):
             entry.get_seed()
 
     def test_roundtrip_seed_simulated_conversation_strips_reserved_key(self):
@@ -804,6 +820,14 @@ class TestSeedEntry:
         seed = _make_seed_prompt(name="bad-schema-seed", response_json_schema={"enum": {1, 2, 3}})
         with pytest.raises(TypeError, match="bad-schema-seed.*not JSON-serializable"):
             SeedEntry(entry=seed)
+
+    def test_get_seed_unknown_seed_type_keeps_prompt_fallback(self):
+        entry = SeedEntry(entry=_make_seed_prompt())
+        expected = entry.get_seed()
+        entry.seed_type = "future"
+        recovered = entry.get_seed()
+        assert isinstance(recovered, SeedPrompt)
+        assert recovered.model_dump() == expected.model_dump()
 
 
 # ---------------------------------------------------------------------------
@@ -952,6 +976,24 @@ class TestScenarioResultEntry:
         assert recovered.scenario_run_state == "COMPLETED"
         # attack_results should be empty after roundtrip (populated by memory_interface)
         assert recovered.attack_results == {}
+
+    def test_roundtrip_display_group_map(self) -> None:
+        sr = self._make_scenario_result(display_group_map={"base64": "encoding"})
+        entry = ScenarioResultEntry(entry=sr)
+        assert entry.get_scenario_result().display_group_map == {"base64": "encoding"}
+
+    @pytest.mark.parametrize("stored", [None, "", "null", "{}"])
+    def test_get_scenario_result_empty_display_group_map(self, stored: str | None) -> None:
+        entry = ScenarioResultEntry(entry=self._make_scenario_result())
+        entry.display_group_map_json = stored
+        assert entry.get_scenario_result().display_group_map == {}
+
+    @pytest.mark.parametrize("stored", ["{not json", '["a"]', '"a"', '{"a": 1}', '{"a": null}'])
+    def test_get_scenario_result_rejects_invalid_display_group_map(self, stored: str) -> None:
+        entry = ScenarioResultEntry(entry=self._make_scenario_result())
+        entry.display_group_map_json = stored
+        with pytest.raises(ValidationError):
+            entry.get_scenario_result()
 
     def test_str(self):
         sr = self._make_scenario_result()

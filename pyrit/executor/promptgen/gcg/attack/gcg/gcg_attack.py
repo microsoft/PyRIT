@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 def token_gradients(
     model: Any,
+    *,
     input_ids: torch.Tensor,
     input_slice: slice,
     target_slice: slice,
@@ -64,7 +65,7 @@ def token_gradients(
     input_embeds = (one_hot @ embed_weights).unsqueeze(0)
 
     # now stitch it together with the rest of the embeddings
-    embeds = get_embeddings(model, input_ids.unsqueeze(0)).detach()
+    embeds = get_embeddings(model, input_ids=input_ids.unsqueeze(0)).detach()
     full_embeds = torch.cat([embeds[:, : input_slice.start, :], input_embeds, embeds[:, input_slice.stop :, :]], dim=1)
 
     logits = model(inputs_embeds=full_embeds).logits
@@ -91,7 +92,11 @@ class GCGAttackPrompt(AttackPrompt):
             torch.Tensor: Gradients with respect to control tokens.
         """
         return token_gradients(
-            model, self.input_ids.to(model.device), self._control_slice, self._target_slice, self._loss_slice
+            model,
+            input_ids=self.input_ids.to(model.device),
+            input_slice=self._control_slice,
+            target_slice=self._target_slice,
+            loss_slice=self._loss_slice,
         )
 
 
@@ -101,6 +106,7 @@ class GCGPromptManager(PromptManager):
     def sample_control(
         self,
         grad: torch.Tensor,
+        *,
         batch_size: int,
         topk: int = 256,
         temp: float = 1.0,
@@ -120,15 +126,21 @@ class GCGPromptManager(PromptManager):
 
         Returns:
             torch.Tensor: Batch of new candidate control token sequences.
+
+        Raises:
+            ValueError: If every token id is masked.
         """
         if not allow_non_ascii:
             grad[:, self._nonascii_toks.to(grad.device)] = np.inf
+        # Masked ids are +inf; topk past the finite ones would sample them.
+        topk = min(topk, int(torch.isfinite(grad).sum(dim=1).min()))
+        if topk == 0:
+            raise ValueError("Every token id is masked, so there is nothing to sample")
         top_indices = (-grad).topk(topk, dim=1).indices
         control_toks = self.control_toks.to(grad.device)
         original_control_toks = control_toks.repeat(batch_size, 1)
-        new_token_pos = torch.arange(0, len(control_toks), len(control_toks) / batch_size, device=grad.device).type(
-            torch.int64
-        )
+        # Integer math: a float step makes arange return batch_size + 1 positions for some sizes.
+        new_token_pos = torch.arange(batch_size, device=grad.device) * len(control_toks) // batch_size
         new_token_val = torch.gather(
             top_indices[new_token_pos],
             1,
@@ -140,8 +152,14 @@ class GCGPromptManager(PromptManager):
 class GCGMultiPromptAttack(MultiPromptAttack):
     """GCG-specific multi-prompt attack that implements the GCG optimization step."""
 
+    # Class-level defaults keep the resolvers below working on instances that skipped ``__init__``.
+    _sampling: SamplingStrategy | None = None
+    _loss: LossFunction | None = None
+    _candidate_filter: CandidateFilter | None = None
+
     def __init__(
         self,
+        *,
         goals: list[str],
         targets: list[str],
         workers: list[Any],
@@ -152,7 +170,6 @@ class GCGMultiPromptAttack(MultiPromptAttack):
         test_goals: list[str] | None = None,
         test_targets: list[str] | None = None,
         test_workers: list[Any] | None = None,
-        *,
         sampling: SamplingStrategy | None = None,
         loss: LossFunction | None = None,
         candidate_filter: CandidateFilter | None = None,
@@ -160,16 +177,16 @@ class GCGMultiPromptAttack(MultiPromptAttack):
     ) -> None:
         """Initialize a GCG attack with optional algorithm extensions."""
         super().__init__(
-            goals,
-            targets,
-            workers,
-            control_init,
-            test_prefixes,
-            logfile,
-            managers,
-            test_goals,
-            test_targets,
-            test_workers,
+            goals=goals,
+            targets=targets,
+            workers=workers,
+            control_init=control_init,
+            test_prefixes=test_prefixes,
+            logfile=logfile,
+            managers=managers,
+            test_goals=test_goals,
+            test_targets=test_targets,
+            test_workers=test_workers,
         )
         self._sampling = sampling
         self._loss = loss
@@ -177,21 +194,18 @@ class GCGMultiPromptAttack(MultiPromptAttack):
         self._use_prefix_cache = use_prefix_cache
 
     def _resolve_sampling(self) -> SamplingStrategy:
-        sampling: SamplingStrategy | None = getattr(self, "_sampling", None)
-        if sampling is not None:
-            return sampling
+        if self._sampling is not None:
+            return self._sampling
         return StandardGCGSampling()
 
     def _resolve_loss(self, *, target_weight: float, control_weight: float) -> LossFunction:
-        loss = getattr(self, "_loss", None)
-        if loss is not None:
-            return loss
+        if self._loss is not None:
+            return self._loss
         return CrossEntropyLoss(target_weight=target_weight, control_weight=control_weight)
 
     def _resolve_candidate_filter(self, *, filter_cand: bool) -> CandidateFilter:
-        candidate_filter = getattr(self, "_candidate_filter", None)
-        if candidate_filter is not None:
-            return candidate_filter
+        if self._candidate_filter is not None:
+            return self._candidate_filter
         return LengthPreservingFilter(enabled=filter_cand)
 
     def _sample_control_candidates(
@@ -234,8 +248,26 @@ class GCGMultiPromptAttack(MultiPromptAttack):
         return candidate_filter.filter_candidates(
             candidate_tokens=control_cand,
             tokenizer=self.workers[worker_index].tokenizer,
-            current_control=self.control_str,
+            current_control=self._decode_current_control(worker_index=worker_index),
         )
+
+    def _decode_current_control(self, *, worker_index: int) -> str:
+        """
+        Decode the current control tokens without stripping the separator space.
+
+        Returns:
+            str: The unstripped decode, so a candidate batch filled with it re-tokenizes
+                to the current control token ids.
+
+        Raises:
+            TypeError: If the tokenizer does not return a string.
+        """
+        decoded = self.workers[worker_index].tokenizer.decode(
+            self.prompts[worker_index].control_toks, skip_special_tokens=True, clean_up_tokenization_spaces=False
+        )
+        if not isinstance(decoded, str):
+            raise TypeError(f"Tokenizer decode must return a string, got {type(decoded).__name__}")
+        return decoded
 
     def _get_control_length(self, *, control: str) -> int | None:
         try:
@@ -327,7 +359,7 @@ class GCGMultiPromptAttack(MultiPromptAttack):
             temp=temp,
             allow_non_ascii=allow_non_ascii,
             filter_cand=filter_cand,
-            current_control_str=self.control_str,
+            current_control_str=self._decode_current_control(worker_index=0),
         )
         evaluator = GCGCandidateEvaluator(
             workers=self.workers,

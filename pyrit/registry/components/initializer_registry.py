@@ -20,7 +20,9 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import logging
+import sys
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -34,6 +36,10 @@ from pyrit.registry.registry_metadata import RegistryMetadata
 # Compute PYRIT_PATH directly to avoid importing pyrit package
 # (which triggers heavy imports from __init__.py)
 PYRIT_PATH = Path(__file__).parent.parent.parent.resolve()
+
+# Serializes the temporary sys.modules binding in _load_module_from_path across registry
+# instances and threads. Reentrant so a script may itself load another script.
+_MODULE_LOAD_LOCK = threading.RLock()
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -265,6 +271,11 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
         """
         Import a Python file as an anonymous module.
 
+        The source is compiled without inheriting this module's ``__future__`` flags, and the
+        module is visible in ``sys.modules`` only while it executes so class decorators such as
+        ``dataclass`` can resolve its namespace. Any prior ``sys.modules`` entry is restored.
+        Loads are serialized so overlapping loads cannot replace each other's binding.
+
         Args:
             file_path: Path to the ``.py`` file to import.
             module_name: The synthetic module name to load it under.
@@ -279,7 +290,17 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
         if not spec or not spec.loader:
             raise ValueError(f"Could not load initializer script: {file_path}")
         module = importlib.util.module_from_spec(spec)
-        exec(compile(file_path.read_text(encoding="utf-8"), str(file_path), "exec"), module.__dict__)
+        code = compile(file_path.read_text(encoding="utf-8"), str(file_path), "exec", dont_inherit=True)
+        with _MODULE_LOAD_LOCK:
+            previous_module = sys.modules.get(module_name)
+            sys.modules[module_name] = module
+            try:
+                exec(code, module.__dict__)
+            finally:
+                if previous_module is None:
+                    sys.modules.pop(module_name, None)
+                else:
+                    sys.modules[module_name] = previous_module
         return module
 
     @staticmethod
@@ -420,6 +441,7 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
             ValueError: If the source cannot be compiled, does not
                 define a concrete ``PyRITInitializer`` subclass, or
                 *name* collides with an existing entry.
+            DocumentStorageUnavailableError: If the script storage can't be written.
         """
         self._ensure_discovered()
 
@@ -429,11 +451,7 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
             raise ValueError(f"Initializer '{name}' is already registered. Unregister it first to replace it.")
 
         discovered = self._load_custom_initializer_class(name=name, script_content=script_content)
-        storage = self._get_custom_storage()
-        try:
-            storage.save_script(name=name, content=script_content)
-        except OSError as error:
-            raise ValueError(f"Failed to write initializer script: {error}") from error
+        self._get_custom_storage().save_script(name=name, content=script_content)
 
         self.register_class(discovered, name=name)
         logger.info(f"Registered custom initializer: {name} ({discovered.__name__})")
@@ -484,10 +502,12 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
         Raises:
             KeyError: If no stored custom initializer has the requested name.
             ValueError: If the name refers to a built-in initializer.
+            DocumentStorageUnavailableError: If the script storage can't be used.
         """
         self._ensure_discovered()
         storage = self._get_custom_storage()
-        stored_names = storage.list_scripts().keys()
+        # A script that can't be read or decoded is still deleted, so the API can clean it up.
+        stored_names = sorted(storage.list_script_names())
         if name not in stored_names:
             if name in self._builtin_names:
                 raise ValueError(f"Cannot remove built-in initializer '{name}'.")

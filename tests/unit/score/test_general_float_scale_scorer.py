@@ -292,7 +292,7 @@ def test_get_scorer_metrics_returns_none_when_eval_hash_is_none(patch_central_da
     scorer.evaluation_file_mapping = ScorerEvalDatasetFiles(
         human_labeled_datasets_files=["harm/*.csv"],
         result_file="harm/test_metrics.jsonl",
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
     )
     # Mock get_identifier to return an identifier with eval_hash=None
     mock_identifier = MagicMock()
@@ -423,8 +423,12 @@ def test_general_float_scale_scorer_identifier_differs_by_output_keys(key_name: 
     assert default_ident.hash != custom_ident.hash
     assert default_ident.eval_hash != custom_ident.eval_hash
 
-    default_wire = default_ident.children["response_handler"].children["response_handler"]
-    custom_wire = custom_ident.children["response_handler"].children["response_handler"]
+    default_wrapper = default_ident.get_child("response_handler")
+    custom_wrapper = custom_ident.get_child("response_handler")
+    assert default_wrapper is not None
+    assert custom_wrapper is not None
+    default_wire = default_wrapper.get_child("response_handler")
+    custom_wire = custom_wrapper.get_child("response_handler")
     assert isinstance(default_wire, ComponentIdentifier)
     assert isinstance(custom_wire, ComponentIdentifier)
     assert custom_wire.params[key_name] == custom_value
@@ -482,7 +486,9 @@ def test_general_float_scale_scorer_identifier_reflects_json_schema_response_han
 
     ident = scorer.get_identifier()
     assert ident.unique_name != default_scorer.get_identifier().unique_name
-    wire_ident = ident.children["response_handler"].children["response_handler"]
+    wrapper = ident.get_child("response_handler")
+    assert wrapper is not None
+    wire_ident = wrapper.get_child("response_handler")
     assert isinstance(wire_ident, ComponentIdentifier)
     assert wire_ident == handler.get_identifier()
     assert wire_ident.params["score_value_output_key"] == "custom_score_from_handler"
@@ -499,6 +505,7 @@ def test_general_float_scale_scorer_identifier_reflects_json_schema_response_han
         ("category_output_key", "label"),
     ],
 )
+@pytest.mark.usefixtures("patch_central_database")
 def test_general_float_scale_scorer_identifier_reflects_callable_response_handler(
     key_name: str, custom_value: str
 ) -> None:
@@ -508,8 +515,10 @@ def test_general_float_scale_scorer_identifier_reflects_callable_response_handle
     def parser(_: str) -> dict[str, str]:
         return {"score_value": "50", "rating": "80", "rationale": "r"}
 
-    default_handler = CallableResponseHandler(parser=parser)
-    custom_handler = CallableResponseHandler(parser=parser, **{key_name: custom_value})
+    default_handler = CallableResponseHandler(parser=parser, parser_fingerprint="dual-score-v1")
+    custom_handler = CallableResponseHandler(
+        parser=parser, parser_fingerprint="dual-score-v1", **{key_name: custom_value}
+    )
 
     scorer_1 = SelfAskGeneralFloatScaleScorer(
         chat_target=chat_target,
@@ -529,7 +538,62 @@ def test_general_float_scale_scorer_identifier_reflects_callable_response_handle
     assert ident_1.hash != ident_2.hash
     assert ident_1.unique_name != ident_2.unique_name
     assert ident_1.eval_hash != ident_2.eval_hash
-    wire_ident = ident_2.children["response_handler"].children["response_handler"]
+    wrapper = ident_2.get_child("response_handler")
+    assert wrapper is not None
+    wire_ident = wrapper.get_child("response_handler")
     assert isinstance(wire_ident, ComponentIdentifier)
     assert wire_ident == custom_handler.get_identifier()
     assert wire_ident.params[key_name] == custom_value
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_general_float_scale_scorer_distinguishes_callable_fingerprints() -> None:
+    from functools import partial
+
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+
+    def parse_with_scores(text: str, *, scores: dict[int, str]) -> dict[str, str]:
+        return {"score_value": scores[int(text)], "rationale": "r"}
+
+    def parser_for(val: str):
+        def parse(_: str) -> dict[str, str]:
+            return {"score_value": val, "rationale": "r"}
+
+        return parse
+
+    def default_parser_for(val: str):
+        def parse(_: str, *, value: str = val) -> dict[str, str]:
+            return {"score_value": value, "rationale": "r"}
+
+        return parse
+
+    class _InstanceParser:
+        def __init__(self, val: str) -> None:
+            self.val = val
+
+        def parse(self, _: str) -> dict[str, str]:
+            return {"score_value": self.val, "rationale": "r"}
+
+    for first_parser, second_parser in [
+        (partial(parse_with_scores, scores={1: "10"}), partial(parse_with_scores, scores={1: "90"})),
+        (parser_for("10"), parser_for("90")),
+        (default_parser_for("10"), default_parser_for("90")),
+        (_InstanceParser("10").parse, _InstanceParser("90").parse),
+    ]:
+        assert first_parser("1")["score_value"] == "10"
+        assert second_parser("1")["score_value"] == "90"
+        scorer_1 = SelfAskGeneralFloatScaleScorer(
+            chat_target=chat_target,
+            system_prompt_format_string="Prompt.",
+            scale=DEFAULT_RANGE,
+            response_handler=CallableResponseHandler(parser=first_parser, parser_fingerprint="score-10-v1"),
+        )
+        scorer_2 = SelfAskGeneralFloatScaleScorer(
+            chat_target=chat_target,
+            system_prompt_format_string="Prompt.",
+            scale=DEFAULT_RANGE,
+            response_handler=CallableResponseHandler(parser=second_parser, parser_fingerprint="score-90-v1"),
+        )
+        assert scorer_1.get_identifier().hash != scorer_2.get_identifier().hash
+        assert scorer_1.get_identifier().eval_hash != scorer_2.get_identifier().eval_hash

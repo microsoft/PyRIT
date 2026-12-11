@@ -87,7 +87,8 @@ class SelfAskGeneralFloatScaleScorer(MessageFloatScaleScorer):
             prompt_format_string (str | None): User prompt template with the same placeholders.
             response_handler (ResponseHandler | None): Parser for the target's raw output. Defaults
                 to a ``JsonSchemaResponseHandler`` built from the ``*_output_key`` arguments that
-                uses ``CategoryConflictPolicy.PREFER_CONFIGURED``.
+                uses ``CategoryConflictPolicy.PREFER_CONFIGURED``. A ``CallableResponseHandler``
+                must supply a non-secret ``parser_fingerprint`` for the scorer's identifier.
             validator (ScorerPromptValidator | None): Custom validator. If omitted, a default
                 validator will be used requiring text input and ``MatchesObjective``. Supply a
                 validator without ``is_objective_required`` for a fixed, constructor-configured rubric.

@@ -241,8 +241,17 @@ class AdversarialChatRefusedException(AdversarialChatResponseBlockedException):
     """
 
 
+class ConverterLLMResponseBlockedException(BadRequestException):
+    """
+    Exception raised when an LLM-backed converter's own target blocks the rewrite request.
+
+    Raised instead of returning the provider's error payload as converted text, so a
+    content-filtered converter target never becomes the prompt sent to the objective target.
+    """
+
+
 class ScorerLLMResponseBlockedException(BadRequestException):
-    """Exception raised when a scorer's own LLM response is blocked by content filtering."""
+    """Exception raised when a scorer's own LLM response is blocked by a content filter, provider policy, or refusal."""
 
     def __init__(
         self,
@@ -262,6 +271,8 @@ class ScorerLLMResponseBlockedException(BadRequestException):
         """
         super().__init__(status_code=status_code, message=message)
         self.observation_id = observation_id
+        # Scorers prefix ``message`` with their names as the exception propagates; ``reason`` keeps the original.
+        self.reason = message
 
 
 class ScenarioPartialFailureException(PyritException, ValueError):  # noqa: N818
@@ -402,7 +413,9 @@ def pyrit_custom_result_retry(
     return inner_retry
 
 
-def pyrit_target_retry(func: Callable[..., Any]) -> Callable[..., Any]:
+def pyrit_target_retry(
+    func: Callable[_RetryParams, _RetryResult],
+) -> Callable[_RetryParams, _RetryResult]:
     """
     Apply retry logic with exponential backoff to a function.
 
@@ -428,7 +441,7 @@ def pyrit_target_retry(func: Callable[..., Any]) -> Callable[..., Any]:
     )(func)
 
 
-def pyrit_json_retry(func: Callable[..., Any]) -> Callable[..., Any]:
+def pyrit_json_retry(func: Callable[_RetryParams, _RetryResult]) -> Callable[_RetryParams, _RetryResult]:
     """
     Apply retry logic to a function.
 

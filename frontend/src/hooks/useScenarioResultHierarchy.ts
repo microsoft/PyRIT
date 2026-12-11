@@ -16,8 +16,8 @@ import type {
   ScenarioRunState,
 } from '@/types'
 
-export const HIERARCHY_MAX_NODES = 1000
-export const HIERARCHY_CHILD_PAGE_SIZE = 200
+const HIERARCHY_MAX_NODES = 1000
+const HIERARCHY_CHILD_PAGE_SIZE = 200
 
 export interface HierarchyRootState {
   readonly status: 'loading' | 'ready' | 'error'
@@ -85,7 +85,10 @@ export interface UseScenarioResultHierarchyResult {
 export function useScenarioResultHierarchy(
   scenarioResultId: string,
   enabled: boolean = true,
+  revision?: string | null,
 ): UseScenarioResultHierarchyResult {
+  const cacheKey = JSON.stringify([scenarioResultId, enabled, revision])
+  const [previousCacheKey, setPreviousCacheKey] = useState(cacheKey)
   const [roots, setRoots] = useState<HierarchyRootState>(INITIAL_ROOTS)
   const [children, setChildren] = useState<ReadonlyMap<string, HierarchyChildrenState>>(new Map())
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
@@ -104,14 +107,25 @@ export function useScenarioResultHierarchy(
     controllers.current.delete(controller)
   }, [])
 
-  const resetHierarchy = useCallback((): void => {
+  const abortRequests = useCallback((): void => {
     for (const controller of controllers.current) controller.abort()
     controllers.current.clear()
     childControllers.current.clear()
+  }, [])
+
+  const resetHierarchy = useCallback((): void => {
+    abortRequests()
     setRoots(INITIAL_ROOTS)
     setChildren(new Map())
     setExpanded(new Set())
-  }, [])
+  }, [abortRequests])
+
+  if (cacheKey !== previousCacheKey) {
+    setPreviousCacheKey(cacheKey)
+    setRoots(INITIAL_ROOTS)
+    setChildren(new Map())
+    setExpanded(new Set())
+  }
 
   useEffect(() => {
     const active = controllers.current
@@ -124,6 +138,7 @@ export function useScenarioResultHierarchy(
   }, [])
 
   useEffect(() => {
+    abortRequests()
     if (!enabled) return
     const controller = track()
     scenariosApi
@@ -151,7 +166,7 @@ export function useScenarioResultHierarchy(
       })
       .finally(() => release(controller))
     return () => controller.abort()
-  }, [scenarioResultId, enabled, rootEpoch, track, release])
+  }, [scenarioResultId, enabled, revision, rootEpoch, track, release, abortRequests])
 
   const reloadRoots = useCallback(() => {
     resetHierarchy()

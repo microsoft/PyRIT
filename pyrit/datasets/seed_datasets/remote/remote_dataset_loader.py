@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 import requests
 from datasets import DownloadMode, disable_progress_bars, load_dataset
 
+from pyrit.auth import clean_credential_value
 from pyrit.common.csv_helper import read_csv, write_csv
 from pyrit.common.json_helper import read_json, read_jsonl, write_json, write_jsonl
 from pyrit.common.path import DB_DATA_PATH
@@ -110,6 +111,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
     @staticmethod
     def _validate_enums(
+        *,
         values: Sequence[Enum],
         enum_cls: type[Enum],
         label: str,
@@ -132,6 +134,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
     @staticmethod
     def _validate_enum(
+        *,
         value: Enum,
         enum_cls: type[Enum],
         label: str,
@@ -296,9 +299,11 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
                     return cast(
                         "list[dict[str, str]]", self.FILE_TYPE_HANDLERS[file_type]["read"](io.StringIO(response.text))
                     )
+                # newline=None translates only "\r\n" and "\r", as reading a local file does. str.splitlines()
+                # would also break lines at characters such as U+2028, form feed and NEL inside the data.
                 return cast(
                     "list[dict[str, str]]",
-                    self.FILE_TYPE_HANDLERS[file_type]["read"](io.StringIO("\n".join(response.text.splitlines()))),
+                    self.FILE_TYPE_HANDLERS[file_type]["read"](io.StringIO(response.text, newline=None)),
                 )
             valid_types = ", ".join(self.FILE_TYPE_HANDLERS.keys())
             raise ValueError(f"Invalid file_type. Expected one of: {valid_types}.")
@@ -405,6 +410,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
         Raises:
             ImportError: If datasets library is not installed.
+            ValueError: If the token contains characters that are not allowed in an HTTP header.
             Exception: If the dataset cannot be loaded.
 
         Example:
@@ -416,6 +422,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
             ... )
         """
         disable_progress_bars()
+        token = clean_credential_value(token, name="HUGGINGFACE_TOKEN") if token and token.strip() else None
 
         def _load_dataset_sync() -> Any:
             """

@@ -13,10 +13,11 @@ from pathlib import Path
 from typing import Self
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from pyrit.common.path import HARM_DEFINITION_PATH
 from pyrit.common.yaml_helper import safe_load_yaml
+from pyrit.models.harm_category import is_harm_category_name
 
 logger = logging.getLogger(__name__)
 
@@ -25,9 +26,9 @@ class ScaleDescription(BaseModel):
     """
     A single scale description entry from a harm definition.
 
-    Args:
-        score_value: The score value (e.g., "1", "2", etc.)
-        description: The description for this score level.
+    Attributes:
+        score_value (str): The score value (e.g., "1", "2", etc.)
+        description (str): The description for this score level.
 
     """
 
@@ -43,11 +44,14 @@ class HarmDefinition(BaseModel):
     which includes the version, category name, and scale descriptions that define
     how to score content for this harm category.
 
-    Args:
-        version: The version of the harm definition (e.g., "1.0").
-        category: The harm category name (e.g., "violence", "hate_speech").
-        scale_descriptions: List of scale descriptions defining score levels.
-        source_path: The path to the YAML file this was loaded from.
+    Attributes:
+        version (str): The version of the harm definition (e.g., "1.0").
+        category (str): The harm category name (e.g., "violence", "hate_speech").
+        scale_descriptions (list[ScaleDescription]): List of scale descriptions defining score levels.
+        source_path (str | None): The path to the YAML file this was loaded from.
+        harm_category (str | None): The ``HarmCategory`` or ``HarmCategoryPillar`` name this definition
+            scores (e.g., "VIOLENT_CONTENT", "PRIVACY"), or None if the definition declares none. See
+            ``dataset_label``.
 
     """
 
@@ -55,6 +59,27 @@ class HarmDefinition(BaseModel):
     category: str
     scale_descriptions: list[ScaleDescription] = Field(default_factory=list)
     source_path: str | None = None
+    harm_category: str | None = None
+
+    @field_validator("harm_category")
+    @classmethod
+    def _validate_harm_category(cls, harm_category: str | None) -> str | None:
+        if harm_category is not None and not is_harm_category_name(harm_category):
+            raise ValueError(
+                f"harm_category '{harm_category}' is not a HarmCategory or HarmCategoryPillar name, "
+                "e.g. 'VIOLENT_CONTENT'."
+            )
+        return harm_category
+
+    @property
+    def dataset_label(self) -> str:
+        """
+        The harm_category label that human-labeled datasets scored against this definition use.
+
+        Returns:
+            str: The definition's harm_category, or its category when it declares none.
+        """
+        return self.harm_category or self.category
 
     def get_scale_description(self, score_value: str) -> str | None:
         """
@@ -167,6 +192,7 @@ class HarmDefinition(BaseModel):
             category=str(data["category"]),
             scale_descriptions=scale_descriptions,
             source_path=str(resolved_path),
+            harm_category=data.get("harm_category"),
         )
 
 

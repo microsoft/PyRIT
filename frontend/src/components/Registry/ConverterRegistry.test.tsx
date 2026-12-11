@@ -133,6 +133,52 @@ describe('ConverterRegistry', () => {
     expect(screen.queryByRole('button', { name: /set active/i })).not.toBeInTheDocument()
   })
 
+  it('says in each identity where the converter comes from', async () => {
+    const user = userEvent.setup()
+    mockedConvertersApi.listConverters.mockResolvedValue({
+      items: [
+        { ...converter, converter_id: 'saved_base64', origin: 'saved' },
+        { ...converter, converter_id: 'startup_base64', origin: 'configuration' },
+        { ...converter, converter_id: 'launch_base64', origin: 'temporary' },
+        { ...converter, converter_id: 'unlabeled_base64' },
+      ],
+    })
+    renderRegistry()
+
+    const table = await screen.findByRole('table', { name: 'Converter instances' })
+    expect(within(table).queryByText(/^(Saved|From configuration|Temporary)$/)).not.toBeInTheDocument()
+    const identityOf = async (name: string): Promise<string> => {
+      await user.click(within(table).getByRole('button', { name: `Identity for ${name}` }))
+      return within(table).getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
+    }
+    expect(await identityOf('saved_base64')).toMatch(/^saved_converter\n\{/)
+    expect(await identityOf('startup_base64')).toMatch(/^from_configuration\n\{/)
+    expect(await identityOf('launch_base64')).toMatch(/^temporary_converter\n\{/)
+    expect(await identityOf('unlabeled_base64')).toMatch(/^\{/)
+  })
+
+  it('keeps a saved converter from being removed and says why', async () => {
+    const user = userEvent.setup()
+    mockedConvertersApi.listConverters.mockResolvedValue({
+      items: [
+        { ...converter, converter_id: 'saved_base64', origin: 'saved' },
+        { ...converter, converter_id: 'launch_base64', origin: 'temporary' },
+      ],
+    })
+    renderRegistry()
+
+    const savedRemove = await screen.findByRole('button', { name: 'Remove saved_base64' })
+    expect(savedRemove).toHaveAttribute('aria-disabled', 'true')
+    expect(savedRemove).toHaveAccessibleDescription(
+      "Saved converters can't be removed here yet. Delete the converter's saved file and restart the backend.",
+    )
+    await user.click(savedRemove)
+    expect(screen.queryByRole('dialog', { name: 'Remove converter?' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Remove launch_base64' }))
+    expect(await screen.findByRole('dialog', { name: 'Remove converter?' })).toBeInTheDocument()
+  })
+
   it('filters by name, type, and output without changing the registered instances', async () => {
     const audio = {
       ...converter, converter_id: 'speech',
@@ -378,9 +424,12 @@ describe('ConverterRegistry', () => {
     expect(await screen.findByText('No Converters Registered')).toBeInTheDocument()
   })
 
-  it('shows a failed removal inside the open dialog and allows retry', async () => {
+  it('shows an HTTP 404 removal error inside the open dialog and allows retry', async () => {
     mockedConvertersApi.deleteConverter
-      .mockRejectedValueOnce(new Error('Converter not found'))
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 404, data: { detail: 'Converter was already deleted' } },
+      })
       .mockResolvedValueOnce()
     mockedConvertersApi.listConverters
       .mockResolvedValueOnce({ items: [converter] })
@@ -394,10 +443,10 @@ describe('ConverterRegistry', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Remove' }))
 
     const alert = await within(dialog).findByRole('alert')
-    expect(alert).toHaveTextContent('Converter not found')
+    expect(alert).toHaveTextContent('Converter was already deleted')
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeEnabled()
     expect(within(dialog).getByRole('button', { name: 'Remove' })).toBeEnabled()
-    expect(screen.getAllByText(/Converter not found/)).toHaveLength(1)
+    expect(screen.getAllByText('Converter was already deleted')).toHaveLength(1)
 
     await user.click(within(dialog).getByRole('button', { name: 'Remove' }))
 
@@ -412,14 +461,16 @@ describe('ConverterRegistry', () => {
     renderRegistry()
     await screen.findByText('base64-default')
 
-    await user.click(screen.getByRole('button', { name: 'Remove base64-default' }))
+    const trigger = screen.getByRole('button', { name: 'Remove base64-default' })
+    await user.click(trigger)
     let dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: 'Remove' }))
     await within(dialog).findByRole('alert')
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(trigger).toHaveFocus())
 
-    await user.click(screen.getByRole('button', { name: 'Remove base64-default' }))
+    await user.click(trigger)
     dialog = await screen.findByRole('dialog')
     expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument()
   })

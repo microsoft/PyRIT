@@ -4,9 +4,10 @@
 import asyncio
 import base64
 import gc
+import logging
 import wave
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -27,7 +28,12 @@ from pyrit.prompt_target.openai._openai_realtime_event_router import (
     _OpenAIRealtimeEventRouter,
 )
 from pyrit.prompt_target.openai.openai_realtime_target import _RealtimeReceiveState
-from tests.unit.async_utils import settle_tasks_async, wait_for_completion_async, wait_for_event_async
+from tests.unit.async_utils import (
+    TEST_WATCHDOG_SECONDS,
+    settle_tasks_async,
+    wait_for_completion_async,
+    wait_for_event_async,
+)
 
 # Env vars that may leak from .env files loaded by other tests in parallel workers.
 _CLEAN_UNDERLYING_MODEL_ENV = {
@@ -50,7 +56,25 @@ async def test_connect_success(target):
     with patch.object(target, "_get_openai_client", return_value=mock_client):
         connection = await target._connect_async(conversation_id="test_conv")
         assert connection == mock_connection
-        mock_client.realtime.connect.assert_called_once_with(model="test")
+        mock_client.realtime.connect.assert_called_once_with(model="test", extra_headers=target._headers)
+    await target.cleanup_target_async()
+
+
+@patch.dict("os.environ", _CLEAN_UNDERLYING_MODEL_ENV)
+async def test_connect_sends_configured_headers(sqlite_instance):
+    target = RealtimeTarget(
+        api_key="test_key",
+        endpoint="wss://test_url",
+        model_name="test",
+        headers='{"X-Gateway-Key": "gateway-key"}',
+    )
+    mock_client = MagicMock()
+    mock_client.realtime.connect.return_value.__aenter__ = AsyncMock(return_value=AsyncMock())
+
+    with patch.object(target, "_get_openai_client", return_value=mock_client):
+        await target._connect_async(conversation_id="test_conv")
+
+    mock_client.realtime.connect.assert_called_once_with(model="test", extra_headers={"X-Gateway-Key": "gateway-key"})
     await target.cleanup_target_async()
 
 
@@ -944,7 +968,7 @@ async def test_receive_events_soft_finishes_when_grace_expires(target):
     mock_connection.__aiter__.side_effect = _events
 
     with patch.object(_RealtimeReceiveState, "GRACE_PERIOD_SEC", 0.05):
-        result = await asyncio.wait_for(target.receive_events_async(conversation_id), timeout=5)
+        result = await asyncio.wait_for(target.receive_events_async(conversation_id), timeout=TEST_WATCHDOG_SECONDS)
 
     assert result.audio_bytes == b"audio"
     assert result.transcripts == ["late"]
@@ -1475,7 +1499,7 @@ async def test_route_event_committed_event_fires_user_audio_callback_async() -> 
     """input_audio_buffer.committed must fire the registered on_user_audio_committed callback."""
     connection = AsyncMock()
     received: list[CommittedEvent] = []
-    delivered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    delivered = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
 
     async def on_committed_async(event: CommittedEvent) -> None:
         received.append(event)
@@ -1534,7 +1558,7 @@ async def test_route_event_speech_started_audio_start_propagates_to_commit_async
     receive the value reliably.
     """
     received: list[CommittedEvent] = []
-    delivered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    delivered = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
 
     async def on_committed_async(event: CommittedEvent) -> None:
         received.append(event)
@@ -1565,7 +1589,7 @@ async def test_route_event_pending_speech_start_resets_after_commit_async() -> N
     """After commit fires, the dispatcher clears its captured speech_start so a later
     commit (e.g. for a turn whose speech_started never fired) doesn't see stale data."""
     received: list[CommittedEvent] = []
-    delivered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    delivered = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
 
     async def on_committed_async(event: CommittedEvent) -> None:
         received.append(event)
@@ -1745,17 +1769,6 @@ async def test_reset_conversation_async_propagates_cancellation(target):
     assert "conv" not in target._existing_conversation
 
 
-async def test_cleanup_conversation_async_warns_and_delegates(target):
-    mock_connection = AsyncMock()
-    target._existing_conversation["conv"] = mock_connection
-
-    with pytest.warns(DeprecationWarning, match="reset_conversation_async"):
-        await target.cleanup_conversation_async(conversation_id="conv")
-
-    mock_connection.close.assert_awaited_once()
-    assert "conv" not in target._existing_conversation
-
-
 async def test_reset_conversation_async_unknown_id_is_noop(target):
     target._existing_conversation["conv"] = AsyncMock()
 
@@ -1780,3 +1793,36 @@ async def test_cleanup_target_async_swallows_connection_and_client_errors(target
     mock_client.close.assert_awaited_once()
     assert target._existing_conversation == {}
     assert target._realtime_client is None
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected_websocket_url"),
+    [
+        ("https://res.openai.azure.com/openai/v1", "wss://res.openai.azure.com/openai/v1"),
+        ("HTTPS://res.openai.azure.com/openai/v1", "wss://res.openai.azure.com/openai/v1"),
+        ("Https://api.openai.com/v1", "wss://api.openai.com/v1"),
+        ("WSS://res.openai.azure.com/openai/v1", "wss://res.openai.azure.com/openai/v1"),
+    ],
+)
+@patch.dict("os.environ", _CLEAN_UNDERLYING_MODEL_ENV)
+def test_https_endpoint_scheme_is_converted_to_wss_in_any_case(
+    sqlite_instance, caplog: pytest.LogCaptureFixture, *, endpoint: str, expected_websocket_url: str
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="pyrit.prompt_target.openai.openai_realtime_target"):
+        target = RealtimeTarget(api_key="test_key", endpoint=endpoint, model_name="test")
+
+    assert str(target._get_openai_client().websocket_base_url) == expected_websocket_url
+    assert not [r for r in caplog.records if "scheme" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["HTTPS://res.openai.azure.com/openai/v1", "WSS://api.openai.com/v1"],
+)
+def test_irregular_endpoint_warning_ignores_scheme_case(
+    target, caplog: pytest.LogCaptureFixture, *, endpoint: str
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="pyrit.prompt_target.openai.openai_realtime_target"):
+        target._warn_if_irregular_realtime_endpoint(endpoint)
+
+    assert not caplog.records

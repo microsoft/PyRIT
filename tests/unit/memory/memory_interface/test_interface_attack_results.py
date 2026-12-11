@@ -6,7 +6,7 @@ import uuid
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy import delete, select
@@ -31,6 +31,7 @@ from pyrit.models import (
     IdentifierFilter,
     IdentifierType,
     MessagePiece,
+    Operation,
     ScenarioRunState,
     Score,
     TargetIdentifier,
@@ -355,6 +356,84 @@ async def test_get_attack_results_by_conversation_id(sqlite_instance: MemoryInte
 
     assert len(retrieved_results) == 1
     assert retrieved_results[0].conversation_id == "conv_1"
+
+
+async def test_get_attack_results_breaks_timestamp_ties_by_the_greater_id(sqlite_instance: MemoryInterface):
+    """Legacy duplicate rows sharing a timestamp keep one deterministic winner.
+
+    The paginated SQL anti-join keeps the greater id on equal timestamps, so
+    the post-fetch Python dedup must apply the same rule or the unpaginated
+    detail view and the paginated list disagree on which attack owns the
+    conversation.
+    """
+    from datetime import UTC, datetime
+    from uuid import UUID
+
+    tied = datetime(2026, 1, 1, tzinfo=UTC)
+    low = str(UUID(int=1))
+    high = str(UUID(int=2))
+    conversation_id = "conv_tie"
+
+    await sqlite_instance.add_attack_results_to_memory_async(
+        attack_results=[
+            AttackResult(
+                attack_result_id=low,
+                conversation_id=conversation_id,
+                objective="older id",
+                outcome=AttackOutcome.FAILURE,
+                timestamp=tied,
+            ),
+            AttackResult(
+                attack_result_id=high,
+                conversation_id=conversation_id,
+                objective="newer id",
+                outcome=AttackOutcome.SUCCESS,
+                timestamp=tied,
+            ),
+        ]
+    )
+
+    retrieved_results = await sqlite_instance.get_attack_results_async(conversation_id=conversation_id)
+
+    assert len(retrieved_results) == 1
+    assert retrieved_results[0].attack_result_id == high
+    assert retrieved_results[0].outcome == AttackOutcome.SUCCESS
+
+
+async def test_get_attack_results_tiebreak_agrees_across_paths_for_native_order_flipped_ids(
+    sqlite_instance: MemoryInterface,
+):
+    """IDs whose native and string order disagree keep one winner on both paths.
+
+    SQL Server orders uniqueidentifier columns by byte groups, which flips this
+    exact pair relative to str(UUID); the anti-join therefore normalizes both
+    id operands through the backend ordering expression. On SQLite both the
+    paginated anti-join and the post-fetch dedup must keep the row whose
+    string id is greater.
+    """
+    from datetime import UTC, datetime
+
+    tied = datetime(2026, 1, 1, tzinfo=UTC)
+    string_greater = "00000001-0000-4000-8000-000000000000"
+    string_lesser = "00000000-0000-4000-8000-000000000001"
+    for attack_result_id in (string_lesser, string_greater):
+        await sqlite_instance.add_attack_results_to_memory_async(
+            attack_results=[
+                AttackResult(
+                    attack_result_id=attack_result_id,
+                    conversation_id="conv_native_vs_string",
+                    objective=attack_result_id,
+                    outcome=AttackOutcome.SUCCESS,
+                    timestamp=tied,
+                )
+            ]
+        )
+
+    paginated = await sqlite_instance.get_attack_results_async(limit=10)
+    unpaginated = await sqlite_instance.get_attack_results_async(conversation_id="conv_native_vs_string")
+
+    assert [result.attack_result_id for result in paginated] == [string_greater]
+    assert [result.attack_result_id for result in unpaginated] == [string_greater]
 
 
 async def test_get_attack_results_by_objective(sqlite_instance: MemoryInterface):
@@ -1067,6 +1146,177 @@ def test_sync_update_attack_result_identifier_refreshes_normalized_reference(
     assert cleared_entry.atomic_attack_identifier is None
     assert cleared_entry.atomic_attack_identifier_hash is None
     assert cleared_entry.objective_target_eval_hash_v1 is None
+
+
+_ATTACK_RESULT_UPDATE_PATHS = ["conversation_id", "attack_result_id", "conditional", "branches"]
+
+
+async def _update_attack_result_via_async(
+    *, memory: MemoryInterface, result: AttackResult, path: str, update_fields: dict[str, object]
+) -> bool:
+    if path == "attack_result_id":
+        return await memory.update_attack_result_by_id_async(
+            attack_result_id=result.attack_result_id, update_fields=update_fields
+        )
+    if path == "conditional":
+        return await memory.update_attack_result_conditionally_async(
+            attack_result_id=result.attack_result_id, expected_fields={}, update_fields=update_fields
+        )
+    if path == "branches":
+        return await memory.add_conversation_branches_to_attack_async(
+            attack_result_id=result.attack_result_id, conversations=[], message_pieces=[], update_fields=update_fields
+        )
+    return await memory.update_attack_result_async(conversation_id=result.conversation_id, update_fields=update_fields)
+
+
+@pytest.mark.parametrize("path", _ATTACK_RESULT_UPDATE_PATHS)
+@pytest.mark.parametrize(
+    ("attribution", "label_field", "label_value"),
+    [({"operator": "alice"}, "operator", "bob"), ({"operator": "alice", "operation": "op1"}, "operation", "op2")],
+)
+async def test_update_attack_result_rejects_conflicting_legacy_attribution_label_async(
+    *,
+    sqlite_instance: MemoryInterface,
+    path: str,
+    attribution: dict[str, str],
+    label_field: str,
+    label_value: str,
+) -> None:
+    target = AttackResult(conversation_id="label-target", objective="o", labels={"team": "a"}, **attribution)
+    other = AttackResult(conversation_id="label-other", objective="o", operator="carol")
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[target, other])
+
+    with pytest.raises(ValueError, match=f"{label_field} conflicts with legacy labels.{label_field}"):
+        await _update_attack_result_via_async(
+            memory=sqlite_instance,
+            result=target,
+            path=path,
+            update_fields={"labels": {"team": "b", label_field: label_value}},
+        )
+
+    # Nothing was committed, so the row and its neighbours still load.
+    results = {r.conversation_id: r for r in await sqlite_instance.get_attack_results_async(objective="o")}
+    assert set(results) == {"label-target", "label-other"}
+    assert results["label-target"].labels == {"team": "a"}
+    assert getattr(results["label-target"], label_field) == attribution[label_field]
+
+
+@pytest.mark.parametrize("path", _ATTACK_RESULT_UPDATE_PATHS)
+async def test_update_attack_result_moves_legacy_attribution_labels_to_columns_async(
+    *, sqlite_instance: MemoryInterface, path: str
+) -> None:
+    result = AttackResult(conversation_id="label-move", objective="o", labels={"team": "a"}, operator="alice")
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
+
+    assert await _update_attack_result_via_async(
+        memory=sqlite_instance,
+        result=result,
+        path=path,
+        update_fields={"labels": {"team": "b", "operator": "alice", "operation": "op1"}},
+    )
+
+    async with await sqlite_instance.get_session_async() as session:
+        entry = await session.get(AttackResultEntry, uuid.UUID(result.attack_result_id))
+        assert entry is not None
+        assert entry.labels == {"team": "b"}
+        assert (entry.operator, entry.operation) == ("alice", "op1")
+    (loaded,) = await sqlite_instance.get_attack_results_async(conversation_id="label-move")
+    assert loaded.labels == {"team": "b"}
+    assert (loaded.operator, loaded.operation) == ("alice", "op1")
+
+
+@pytest.mark.parametrize("path", _ATTACK_RESULT_UPDATE_PATHS)
+async def test_update_attack_result_stores_alias_only_labels_like_insert_async(
+    *, sqlite_instance: MemoryInterface, path: str
+) -> None:
+    result = AttackResult(conversation_id="label-alias-only", objective="o", labels={"team": "a"})
+    inserted = AttackResult(conversation_id="label-inserted", objective="o", labels={"operator": "alice"})
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result, inserted])
+
+    assert await _update_attack_result_via_async(
+        memory=sqlite_instance, result=result, path=path, update_fields={"labels": {"operator": "alice"}}
+    )
+
+    async with await sqlite_instance.get_session_async() as session:
+        updated_entry = await session.get(AttackResultEntry, uuid.UUID(result.attack_result_id))
+        inserted_entry = await session.get(AttackResultEntry, uuid.UUID(inserted.attack_result_id))
+        assert updated_entry is not None
+        assert inserted_entry is not None
+        assert inserted_entry.labels == {}
+        assert updated_entry.labels == inserted_entry.labels
+        assert updated_entry.operator == "alice"
+
+
+@pytest.mark.parametrize("path", _ATTACK_RESULT_UPDATE_PATHS)
+async def test_update_attack_result_keeps_legacy_operation_label_name_on_id_attributed_row_async(
+    *, sqlite_instance: MemoryInterface, path: str
+) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Engagement"))
+    result = AttackResult(
+        conversation_id="label-legacy-name", objective="o", operation_id=operation.id, labels={"team": "a"}
+    )
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
+    # Legacy state: an older update stored the Operation name only in labels.operation.
+    async with await sqlite_instance.get_session_async() as session:
+        entry = await session.get(AttackResultEntry, uuid.UUID(result.attack_result_id))
+        assert entry is not None
+        entry.labels = {"team": "a", "operation": "op1"}
+        await session.commit()
+
+    # Repeating the same name is not a change, so every path accepts it.
+    assert await _update_attack_result_via_async(
+        memory=sqlite_instance, result=result, path=path, update_fields={"labels": {"team": "b", "operation": "op1"}}
+    )
+
+    (loaded,) = await sqlite_instance.get_attack_results_async(attack_result_ids=[result.attack_result_id])
+    assert loaded.labels == {"team": "b"}
+    assert (loaded.operation_id, loaded.operation) == (operation.id, "op1")
+
+
+_OTHER_OPERATION_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
+
+
+@pytest.mark.parametrize("path", _ATTACK_RESULT_UPDATE_PATHS)
+@pytest.mark.parametrize(
+    "update_fields",
+    [
+        {"labels": {"team": "b", "operation": "Renamed"}},
+        {"operation": "Renamed"},
+        {"operation_id": None},
+        {"operation_id": _OTHER_OPERATION_ID},
+    ],
+    ids=["label-rename", "rename", "clear-id", "change-id"],
+)
+async def test_update_attack_result_rejects_operation_change_on_id_attributed_row_async(
+    *, sqlite_instance: MemoryInterface, path: str, update_fields: dict[str, object]
+) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Engagement"))
+    await sqlite_instance.add_operation_async(Operation(id=_OTHER_OPERATION_ID, name="Other"))
+    result = AttackResult(
+        conversation_id="operation-immutable", objective="o", operation_id=operation.id, labels={"team": "a"}
+    )
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
+
+    with pytest.raises(ValueError, match="immutable"):
+        await _update_attack_result_via_async(
+            memory=sqlite_instance, result=result, path=path, update_fields=update_fields
+        )
+
+    (loaded,) = await sqlite_instance.get_attack_results_async(attack_result_ids=[result.attack_result_id])
+    assert loaded.labels == {"team": "a"}
+    assert (loaded.operation_id, loaded.operation) == (operation.id, None)
+
+
+@pytest.mark.parametrize(("alias", "other"), [("operator", "operation"), ("operation", "operator")])
+def test_normalize_attack_result_label_update_only_writes_named_attribution_column(*, alias: str, other: str) -> None:
+    entry = MagicMock(spec=AttackResultEntry, operator="alice", operation="op1")
+
+    normalized = MemoryInterface._normalize_attack_result_label_update(
+        entry=entry, update_fields={"labels": {"team": "b", alias: getattr(entry, alias)}}
+    )
+
+    assert normalized == {"labels": {"team": "b"}, alias: getattr(entry, alias)}
+    assert other not in normalized
 
 
 @pytest.mark.parametrize("derived_field", ["atomic_attack_identifier_hash", "objective_target_eval_hash_v1"])
@@ -1929,6 +2179,102 @@ async def test_get_attack_results_converter_classes_none_returns_all(sqlite_inst
     assert len(results) == 3
 
 
+async def test_legacy_identifier_layout_answers_class_and_converter_filters(
+    sqlite_instance: MemoryInterface,
+):
+    """Rows written before the nested identifier layout stay filterable.
+
+    get_attack_strategy_identifier falls back to children["attack"] for these
+    rows and analytics resolves the same fallback, so the History filters and
+    the options endpoints have to agree with the type they display.
+    """
+    legacy_identifier = {
+        "class_name": "AtomicAttack",
+        "children": {
+            "attack": {
+                "class_name": "LegacyAttack",
+                "children": {"request_converters": [{"class_name": "LegacyRequest"}]},
+            }
+        },
+    }
+    async with sqlite_instance._get_async_engine().begin() as connection:
+        await connection.execute(
+            AttackResultEntry.__table__.insert().values(
+                id=uuid.UUID(int=1),
+                conversation_id="legacy_layout",
+                objective="legacy objective",
+                outcome="success",
+                timestamp=datetime(2026, 1, 1, tzinfo=UTC),
+                atomic_attack_identifier=legacy_identifier,
+                atomic_attack_identifier_hash=None,
+            )
+        )
+
+    stored = await sqlite_instance.get_attack_results_async()
+    assert stored[0].get_attack_strategy_identifier().class_name == "LegacyAttack"
+
+    by_class = await sqlite_instance.get_attack_results_async(attack_classes=["LegacyAttack"])
+    assert [row.conversation_id for row in by_class] == ["legacy_layout"]
+
+    by_converter = await sqlite_instance.get_attack_results_async(converter_classes=["LegacyRequest"])
+    assert [row.conversation_id for row in by_converter] == ["legacy_layout"]
+
+    with_converters = await sqlite_instance.get_attack_results_async(has_converters=True)
+    assert [row.conversation_id for row in with_converters] == ["legacy_layout"]
+
+    without_converters = await sqlite_instance.get_attack_results_async(has_converters=False)
+    assert without_converters == []
+
+    assert await sqlite_instance.get_unique_attack_class_names_async() == ["LegacyAttack"]
+    assert await sqlite_instance.get_unique_converter_class_names_async() == ["LegacyRequest"]
+
+
+async def test_converter_classes_empty_excludes_a_legacy_row_that_records_converters(
+    sqlite_instance: MemoryInterface,
+):
+    """The converter-free filter reads the legacy identifier layout too.
+
+    The empty list is the absence overload, so a row may only match when
+    neither identifier layout records a converter. A legacy row that keeps its
+    request converters under children.attack must not pass as converter free
+    just because the nested path is empty, while rows with no converters in
+    either layout still do.
+    """
+    legacy_with_converter = {
+        "class_name": "AtomicAttack",
+        "children": {
+            "attack": {
+                "class_name": "LegacyAttack",
+                "children": {"request_converters": [{"class_name": "LegacyRequest"}]},
+            }
+        },
+    }
+    legacy_without_converters = {
+        "class_name": "AtomicAttack",
+        "children": {"attack": {"class_name": "BareAttack"}},
+    }
+    rows = [("legacy_with", legacy_with_converter), ("legacy_without", legacy_without_converters)]
+    async with sqlite_instance._get_async_engine().begin() as connection:
+        for row_number, (conversation_id, identifier) in enumerate(rows, start=1):
+            await connection.execute(
+                AttackResultEntry.__table__.insert().values(
+                    id=uuid.UUID(int=row_number),
+                    conversation_id=conversation_id,
+                    objective=conversation_id,
+                    outcome="success",
+                    timestamp=datetime(2026, 1, 1, tzinfo=UTC),
+                    atomic_attack_identifier=identifier,
+                    atomic_attack_identifier_hash=None,
+                )
+            )
+    identifier_free = create_attack_result("identifier_free", 3)  # No identifier, stored as {}
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[identifier_free])
+
+    converter_free = await sqlite_instance.get_attack_results_async(converter_classes=[])
+
+    assert {row.conversation_id for row in converter_free} == {"legacy_without", "identifier_free"}
+
+
 async def test_get_attack_results_converter_classes_empty_matches_no_converters(sqlite_instance: MemoryInterface):
     """Test that converter_classes=[] returns only attacks with no converters (back-compat)."""
     ar_with_conv = _make_attack_result_with_identifier("conv_1", "Attack", ["Base64Converter"])
@@ -2292,7 +2638,8 @@ async def test_get_attack_results_pagination_returns_recency_ordered_page(sqlite
 
 def test_get_attack_results_pagination_uses_not_exists_anti_join() -> None:
     """Pagination probes for a newer duplicate instead of ranking the full result set."""
-    condition = MemoryInterface._attack_results_not_superseded_condition(conditions=[])
+    instance = object.__new__(SQLiteMemory)
+    condition = instance._attack_results_not_superseded_condition(conditions=[])
     statement = select(AttackResultEntry.id).where(condition)
     sql = str(statement.compile(dialect=mssql.dialect(), compile_kwargs={"literal_binds": True})).upper()
 

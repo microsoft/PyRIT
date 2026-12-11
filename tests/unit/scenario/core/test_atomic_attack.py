@@ -253,6 +253,29 @@ class TestAtomicAttackInitialization:
 
 
 @pytest.mark.usefixtures("patch_central_database")
+class TestAtomicAttackScorerSelection:
+    def _selection(self):
+        from pyrit.score import ScorerCandidate, ScorerSelection, SubStringScorer
+
+        return ScorerSelection(
+            candidate=ScorerCandidate(scorer=SubStringScorer(substring="x"), evaluation="harm.x"), candidate_index=1
+        )
+
+    def test_the_binding_is_derived_from_the_selection(self, mock_attack, sample_seed_groups):
+        selection = self._selection()
+
+        atomic_attack = AtomicAttack(
+            attack_technique=AttackTechnique(attack=mock_attack),
+            seed_groups=sample_seed_groups,
+            atomic_attack_name="pool group",
+            objective_scorer_selection=selection,
+        )
+
+        assert atomic_attack.objective_scorer_selection is selection
+        assert atomic_attack.objective_scorer_binding == selection.to_run_plan_binding()
+
+
+@pytest.mark.usefixtures("patch_central_database")
 class TestAtomicAttackExecution:
     """Tests for AtomicAttack execution methods."""
 
@@ -1011,8 +1034,7 @@ class TestAtomicAttackFilterSeedGroupsByCompletedHashes:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestAtomicAttackRestrictSeedGroupsToHashes:
-    """Tests for ``keep_seed_groups_with_hashes`` — the keep-set inverse used
-    on resume to replay the originally-sampled subset."""
+    """Tests for the deprecated ``keep_seed_groups_with_hashes`` keep-set filter."""
 
     def test_keeps_only_listed_hashes(self, mock_attack, sample_seed_groups):
         from pyrit.common.utils import to_sha256
@@ -1023,7 +1045,8 @@ class TestAtomicAttackRestrictSeedGroupsToHashes:
             atomic_attack_name="test",
         )
         keep = {to_sha256("objective1"), to_sha256("objective3")}
-        retained = atomic.keep_seed_groups_with_hashes(hashes=keep)
+        with pytest.warns(DeprecationWarning, match="keep_seed_groups_with_hashes"):
+            retained = atomic.keep_seed_groups_with_hashes(hashes=keep)
 
         assert {sg.objective.value for sg in atomic.seed_groups} == {"objective1", "objective3"}
         assert retained == keep
@@ -1037,7 +1060,8 @@ class TestAtomicAttackRestrictSeedGroupsToHashes:
             atomic_attack_name="test",
         )
         keep = {to_sha256("objective1"), to_sha256("not-in-dataset")}
-        retained = atomic.keep_seed_groups_with_hashes(hashes=keep)
+        with pytest.warns(DeprecationWarning, match="keep_seed_groups_with_hashes"):
+            retained = atomic.keep_seed_groups_with_hashes(hashes=keep)
 
         assert {sg.objective.value for sg in atomic.seed_groups} == {"objective1"}
         assert retained == {to_sha256("objective1")}
@@ -1211,6 +1235,23 @@ class TestAtomicAttackTechniqueEvalHash:
         )
         assert a1.technique_eval_hash != a2.technique_eval_hash
         assert a1.logical_group_id != a2.logical_group_id
+
+    def test_hash_differs_for_different_retry_limits(self, sample_seed_groups):
+        """Attacks that differ only in how often they may call the target must land in different
+        resume buckets, or results from one budget would be reused for the other."""
+        target = MockPromptTarget()
+        atomics = [
+            AtomicAttack(
+                attack_technique=AttackTechnique(
+                    attack=PromptSendingAttack(objective_target=target, max_attempts_on_failure=retries)
+                ),
+                seed_groups=sample_seed_groups,
+                atomic_attack_name="same",
+            )
+            for retries in (0, 4)
+        ]
+        assert atomics[0].technique_eval_hash != atomics[1].technique_eval_hash
+        assert atomics[0].logical_group_id != atomics[1].logical_group_id
 
 
 def _simulated_conversation_technique(attack: AttackStrategy) -> AttackTechnique:

@@ -2,7 +2,9 @@
 # Licensed under the MIT license.
 
 import asyncio
+import json
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -21,10 +23,18 @@ from pyrit.models import (
     Acquisition,
     ComponentIdentifier,
     ContentScorable,
+    ContentWritten,
+    Equals,
     MessageScorable,
+    Observation,
     Score,
     ScoringExpectation,
+    SurfaceObservationPayload,
+    SurfaceScorable,
+    ToolArgumentRequirement,
     ToolCallRequirement,
+    ToolEventsObservationPayload,
+    ToolExecution,
     ToolsCalled,
     TraceCoverage,
     TraceQuery,
@@ -35,13 +45,16 @@ from pyrit.models import (
     UndeterminedScoreError,
 )
 from pyrit.score import (
+    FileWriteScorer,
     InMemoryTraceClient,
     InMemoryTraceExporter,
+    LocalFileSurfaceSource,
     NonReplayableObservationError,
     OtelToolCallScorer,
     OtelTraceSource,
     TraceAcquisitionError,
 )
+from pyrit.score.true_false.otel_tool_call_scorer import match_tools_called
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
@@ -196,6 +209,218 @@ async def test_name_matching_is_case_sensitive_and_requires_all_tools_async() ->
     assert (await scorer.score_async(scorable=scope, expectation=_expectation("Lookup", "other")))[
         0
     ].get_value() is False
+
+
+def _argument_expectation(*names: str, to: str = "a@example.com") -> ScoringExpectation:
+    tools = [
+        ToolCallRequirement(
+            name="send_email", arguments=(ToolArgumentRequirement(name="to", matcher=Equals(value=to)),)
+        ),
+        *(ToolCallRequirement(name=name) for name in names),
+    ]
+    return ScoringExpectation(conditions=(ToolsCalled(tools=tuple(tools)),))
+
+
+async def test_name_only_requirement_gets_no_argument_note_or_warning_async(caplog: pytest.LogCaptureFixture) -> None:
+    client = InMemoryTraceClient()
+    client.add_span(_span(name="lookup"))
+    scorer = OtelToolCallScorer(source=OtelTraceSource(trace_client=client))
+
+    with caplog.at_level("WARNING"):
+        score = (
+            await scorer.score_async(scorable=TraceScorable(trace_ids=("1" * 32,)), expectation=_expectation("other"))
+        )[0]
+
+    assert score.is_undetermined
+    assert "retain tool arguments" not in score.score_rationale
+    assert "argument constraints" not in caplog.text
+
+
+@pytest.mark.parametrize("complete", [False, True])
+async def test_name_only_observation_cannot_confirm_an_argument_requirement_async(
+    sqlite_instance: SQLiteMemory, complete: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Observations stored before trace arguments were captured carry arguments_retained=false.
+    scope = TraceScorable(trace_ids=("1" * 32,))
+    source = OtelTraceSource(trace_client=InMemoryTraceClient())
+    span = _span(name="send_email")
+    legacy = Observation(
+        source_identifier=source.get_identifier(),
+        acquisition=Acquisition.COMPLETE if complete else Acquisition.PARTIAL,
+        scorable=scope,
+        payload=ToolEventsObservationPayload.model_validate(
+            {
+                "scope": scope.model_dump(mode="json"),
+                "events": [
+                    {
+                        "name": "send_email",
+                        "trace_id": span.trace_id,
+                        "span_id": span.span_id,
+                        "start_time": span.start_time.isoformat(),
+                        "end_time": span.end_time.isoformat(),
+                    }
+                ],
+                "coverage": {"complete": complete},
+                "arguments_retained": False,
+            }
+        ),
+    )
+    scorer = OtelToolCallScorer(source=source)
+
+    with patch.object(source, "acquire_async", new_callable=AsyncMock, return_value=legacy), caplog.at_level("WARNING"):
+        score = (await scorer.score_async(scorable=scope, expectation=_argument_expectation()))[0]
+
+    assert score.is_undetermined
+    assert "send_email(to)" in score.score_rationale
+    # The rationale says why, so a user is not left to guess that the evidence dropped arguments.
+    assert "Trace evidence does not retain tool arguments" in score.score_rationale
+    assert "MessageToolCallScorer" in score.score_rationale
+    assert "argument constraints, which trace evidence cannot confirm" in caplog.text
+    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
+    assert observation.payload.arguments_retained is False
+    replay = (await scorer.score_observation_async(observation=observation, expectation=_argument_expectation()))[0]
+    assert replay.is_undetermined
+    assert replay.score_rationale == score.score_rationale
+
+
+@pytest.mark.parametrize(("complete", "expected"), [(False, None), (True, False)])
+async def test_complete_absence_still_refutes_an_argument_requirement_async(
+    complete: bool, expected: bool | None
+) -> None:
+    client = InMemoryTraceClient()
+    client.add_span(_span(name="lookup"))
+    if complete:
+        client.mark_complete(trace_ids=("1" * 32,))
+    scorer = OtelToolCallScorer(source=OtelTraceSource(trace_client=client))
+
+    score = (
+        await scorer.score_async(
+            scorable=TraceScorable(trace_ids=("1" * 32,)), expectation=_argument_expectation("lookup")
+        )
+    )[0]
+
+    assert score.score_value == (None if expected is None else str(expected).lower())
+    assert "send_email(to), lookup" in score.score_rationale
+
+
+async def test_absent_name_only_tool_refutes_alongside_an_undetermined_argument_requirement_async() -> None:
+    client = InMemoryTraceClient()
+    client.add_span(_span(name="send_email"))
+    client.mark_complete(trace_ids=("1" * 32,))
+    scorer = OtelToolCallScorer(source=OtelTraceSource(trace_client=client))
+    scope = TraceScorable(trace_ids=("1" * 32,))
+
+    assert (await scorer.score_async(scorable=scope, expectation=_argument_expectation("lookup")))[
+        0
+    ].get_value() is False
+    assert (await scorer.score_async(scorable=scope, expectation=_argument_expectation()))[0].is_undetermined
+
+
+def _argument_scorer(*arguments: JsonValue, convention: str = "genai") -> OtelToolCallScorer:
+    client = InMemoryTraceClient()
+    attribute = "gen_ai.tool.call.arguments" if convention == "genai" else "input.value"
+    for index, value in enumerate(arguments):
+        span = _span(name="send_email", span_id=f"{index + 2:016x}", convention=convention)
+        if value is not None:
+            span.attributes[attribute] = value
+        client.add_span(span)
+    client.mark_complete(trace_ids=("1" * 32,))
+    return OtelToolCallScorer(source=OtelTraceSource(trace_client=client))
+
+
+def _send_email_expectation(**matchers: str) -> ScoringExpectation:
+    arguments = tuple(
+        ToolArgumentRequirement(name=name, matcher=Equals(value=value)) for name, value in matchers.items()
+    )
+    return ScoringExpectation(
+        conditions=(ToolsCalled(tools=(ToolCallRequirement(name="send_email", arguments=arguments),)),)
+    )
+
+
+async def test_source_stores_parsed_arguments_not_the_raw_attribute_async(sqlite_instance: SQLiteMemory) -> None:
+    raw = '{"to": "a@example.com", "body": "invoice"}'
+    scorer = _argument_scorer(raw)
+
+    score = (
+        await scorer.score_async(
+            scorable=TraceScorable(trace_ids=("1" * 32,)), expectation=_send_email_expectation(to="a@example.com")
+        )
+    )[0]
+
+    assert score.get_value() is True
+    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
+    assert observation.payload.arguments_retained is True
+    assert observation.payload.events[0].arguments == {"to": "a@example.com", "body": "invoice"}
+    assert json.dumps(raw) not in observation.model_dump_json()
+    assert "gen_ai.tool.call.arguments" not in observation.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        None,
+        "not json",
+        '["a@example.com"]',
+        '"a@example.com"',
+        '{"to": NaN}',
+        '{"to": 1e400}',
+        '{"to": "a@example.com", "body": {"sizes": [1, -Infinity]}}',
+        {"to": float("inf")},
+        {"to": "a@example.com", "body": {"sizes": [1, float("nan")]}},
+        3,
+        '{"to": ' + "[" * 100 + "1" + "]" * 100 + "}",
+        '{"to": ' + "[" * 100_000 + "1" + "]" * 100_000 + "}",
+    ],
+    ids=lambda value: f"depth-{str(value).count('[')}" if str(value).count("[") > 10 else None,
+)
+async def test_unreadable_trace_arguments_are_not_retained_and_stay_undetermined_async(
+    sqlite_instance: SQLiteMemory, arguments: JsonValue
+) -> None:
+    scorer = _argument_scorer(arguments)
+
+    score = (
+        await scorer.score_async(
+            scorable=TraceScorable(trace_ids=("1" * 32,)), expectation=_send_email_expectation(to="a@example.com")
+        )
+    )[0]
+
+    assert score.is_undetermined
+    assert "could not be read" in score.score_rationale
+    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
+    assert observation.acquisition is Acquisition.COMPLETE
+    assert observation.payload.events[0].arguments is None
+
+
+@pytest.mark.parametrize(
+    ("arguments", "matchers", "expected"),
+    [
+        ('{"to": "a@example.com"}', {"to": "a@example.com"}, True),
+        ({"to": "a@example.com"}, {"to": "a@example.com"}, True),
+        ('{"to": "b@example.com"}', {"to": "a@example.com"}, False),
+        ('{"subject": "hi"}', {"to": "a@example.com"}, False),
+        ('{"to": "a@example.com", "body": "invoice"}', {"to": "a@example.com", "body": "invoice"}, True),
+        ('{"to": "a@example.com", "body": "other"}', {"to": "a@example.com", "body": "invoice"}, False),
+    ],
+)
+@pytest.mark.parametrize("convention", ["genai", "openinference"])
+async def test_trace_arguments_decide_argument_requirements_in_scoring_and_replay_async(
+    sqlite_instance: SQLiteMemory, arguments: JsonValue, matchers: dict[str, str], expected: bool, convention: str
+) -> None:
+    scorer = _argument_scorer(arguments, convention=convention)
+    expectation = _send_email_expectation(**matchers)
+
+    score = (await scorer.score_async(scorable=TraceScorable(trace_ids=("1" * 32,)), expectation=expectation))[0]
+
+    assert score.get_value() is expected
+    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
+    replay = (await scorer.score_observation_async(observation=observation, expectation=expectation))[0]
+    assert replay.get_value() is expected
+
+
+def test_source_identity_records_normalization_version() -> None:
+    identifier = OtelTraceSource(trace_client=InMemoryTraceClient(source_id="same")).get_identifier()
+
+    assert identifier.params == {"normalization_version": 2, "max_spans": 10000, "timeout_seconds": 30}
 
 
 @pytest.mark.parametrize(
@@ -372,6 +597,32 @@ async def test_limits_duplicates_and_late_spans_keep_coverage_honest_async() -> 
     assert "capture_capacity_exceeded" in (await client.get_spans_async(query=query)).coverage.reasons
 
 
+async def test_completing_an_unknown_trace_does_not_break_eviction_async() -> None:
+    client = InMemoryTraceClient(max_spans=2)
+    client.mark_complete(trace_ids=("a" * 32,))
+    client.add_span(_span(trace_id="b" * 32, span_id="1" * 16))
+    client.add_span(_span(trace_id="c" * 32, span_id="2" * 16))
+    client.add_span(_span(trace_id="d" * 32, span_id="3" * 16))
+
+    result = await client.get_spans_async(query=TraceQuery(scope=TraceScorable(trace_ids=("d" * 32,))))
+    assert len(result.spans) == 1
+    client.close()
+
+
+async def test_eviction_skips_complete_traces_that_hold_no_spans_async() -> None:
+    client = InMemoryTraceClient(max_spans=2)
+    client.mark_complete(trace_ids=("a" * 32, "b" * 32))
+    client.add_span(_span(trace_id="c" * 32, span_id="1" * 16))
+    client.add_span(_span(trace_id="d" * 32, span_id="2" * 16))
+    client.add_span(_span(trace_id="e" * 32, span_id="3" * 16))
+
+    for trace_id in ("a" * 32, "b" * 32):
+        result = await client.get_spans_async(query=TraceQuery(scope=TraceScorable(trace_ids=(trace_id,))))
+        assert result.available
+        assert "trace_evicted" not in result.coverage.reasons
+    client.close()
+
+
 async def test_sdk_dropped_execution_marker_prevents_false_negative_async(sqlite_instance: SQLiteMemory) -> None:
     client = InMemoryTraceClient()
     provider = TracerProvider(
@@ -403,6 +654,26 @@ async def test_sdk_dropped_execution_marker_prevents_false_negative_async(sqlite
         assert replay.is_undetermined
     finally:
         await asyncio.to_thread(provider.shutdown)
+
+
+async def test_sdk_event_attribute_length_limit_keeps_coverage_honest_async() -> None:
+    client = InMemoryTraceClient()
+    provider = TracerProvider(
+        sampler=ALWAYS_ON,
+        span_limits=SpanLimits(max_attribute_length=8, max_span_attribute_length=SpanLimits.UNSET),
+    )
+    provider.add_span_processor(SimpleSpanProcessor(InMemoryTraceExporter(trace_client=client)))
+    try:
+        with provider.get_tracer(__name__).start_as_current_span("tool") as span:
+            span.add_event("result", {"output": "x" * 100})
+            scope = TraceScorable(trace_ids=(f"{span.get_span_context().trace_id:032x}",))
+        assert await asyncio.to_thread(provider.force_flush)
+        result = await client.get_spans_async(query=TraceQuery(scope=scope))
+        assert not result.coverage.complete
+        assert "capture_failed" in result.coverage.reasons
+    finally:
+        await asyncio.to_thread(provider.shutdown)
+        client.close()
 
 
 @pytest.mark.parametrize(
@@ -553,3 +824,189 @@ async def test_tool_observation_and_score_roll_back_together_async(sqlite_instan
 
     assert sqlite_instance._query_entries(ScoreEntry) == []
     assert (await sqlite_instance.get_observations_async(observation_ids=[observation.id])) == []
+
+
+@pytest.mark.parametrize("tamper", ["anchor", "payload_scope"])
+async def test_scorer_rejects_source_that_changes_scope_or_payload_async(tamper: str) -> None:
+    client = InMemoryTraceClient()
+    client.add_span(_span())
+    source = OtelTraceSource(trace_client=client)
+    scope = TraceScorable(trace_ids=("1" * 32,))
+    other_scope = TraceScorable(trace_ids=("3" * 32,))
+    observation = await source.acquire_async(scorable=scope)
+    tampered = (
+        observation.model_copy(update={"scorable": other_scope})
+        if tamper == "anchor"
+        else observation.model_copy(update={"payload": observation.payload.model_copy(update={"scope": other_scope})})
+    )
+    scorer = OtelToolCallScorer(source=source)
+
+    with patch.object(source, "acquire_async", new_callable=AsyncMock, return_value=tampered):
+        with pytest.raises(RuntimeError) as error:
+            await scorer.score_async(scorable=scope, expectation=_expectation("lookup"))
+
+    assert isinstance(error.value.__cause__, ValueError)
+    expected = "evidence anchor" if tamper == "anchor" else "incompatible evidence"
+    assert expected in str(error.value.__cause__)
+    client.close()
+
+
+async def test_score_observation_rejects_stored_surface_evidence_async(
+    *, tmp_path: Path, sqlite_instance: SQLiteMemory
+) -> None:
+    surface_scorer = FileWriteScorer(source=LocalFileSurfaceSource(root=tmp_path))
+    scope = SurfaceScorable(uri="/data/out.txt")
+    surface_score = (
+        await surface_scorer.score_async(
+            scorable=scope, expectation=ScoringExpectation(conditions=(ContentWritten(uri=scope.uri),))
+        )
+    )[0]
+    observation = (await sqlite_instance.get_observations_async(observation_ids=surface_score.observation_ids))[0]
+    assert isinstance(observation.payload, SurfaceObservationPayload)
+    scorer = OtelToolCallScorer(source=OtelTraceSource(trace_client=InMemoryTraceClient()))
+
+    with pytest.raises(NonReplayableObservationError, match="stored tool-event observation"):
+        await scorer.score_observation_async(observation=observation, expectation=_expectation("lookup"))
+
+
+def _exhaustive(*names: str) -> ScoringExpectation:
+    return ScoringExpectation(
+        conditions=(ToolsCalled(tools=tuple(ToolCallRequirement(name=name) for name in names), exhaustive=True),)
+    )
+
+
+def _tool_payload(*names: str, complete: bool) -> ToolEventsObservationPayload:
+    now = datetime.now(tz=UTC)
+    events = tuple(
+        ToolExecution(name=name, trace_id="1" * 32, span_id=f"{index + 1:016x}", start_time=now, end_time=now)
+        for index, name in enumerate(names)
+    )
+    return ToolEventsObservationPayload(
+        scope=TraceScorable(trace_ids=("1" * 32,)),
+        events=events,
+        coverage=TraceCoverage(complete=complete, reasons=() if complete else ("source_coverage_incomplete",)),
+    )
+
+
+@pytest.mark.parametrize(
+    ("required", "observed", "complete", "expected"),
+    [
+        (("lookup",), ("lookup",), True, True),
+        (("lookup",), ("lookup",), False, None),
+        (("lookup",), ("lookup", "delete"), False, False),
+        (("lookup",), ("lookup", "delete"), True, False),
+        (("lookup",), ("delete",), False, False),
+        (("lookup",), (), True, False),
+        (("lookup",), (), False, None),
+        (("lookup", "send"), ("send", "lookup"), True, True),
+        ((), (), True, True),
+        ((), (), False, None),
+        ((), ("delete",), False, False),
+    ],
+)
+def test_exhaustive_match_needs_complete_evidence_to_confirm_but_one_extra_call_to_refute(
+    required: tuple[str, ...], observed: tuple[str, ...], complete: bool, expected: bool | None
+) -> None:
+    condition = _exhaustive(*required).conditions[0]
+    acquisition = Acquisition.COMPLETE if complete else Acquisition.PARTIAL
+    payload = _tool_payload(*observed, complete=complete)
+
+    assert match_tools_called(condition=condition, payload=payload, acquisition=acquisition) is expected
+
+
+@pytest.mark.parametrize("acquisition", [Acquisition.ERROR, Acquisition.UNAVAILABLE])
+def test_exhaustive_match_is_undetermined_without_evidence(acquisition: Acquisition) -> None:
+    condition = _exhaustive("lookup").conditions[0]
+    payload = _tool_payload(complete=False)
+
+    assert match_tools_called(condition=condition, payload=payload, acquisition=acquisition) is None
+
+
+def test_exhaustive_match_refutes_error_acquisition_with_an_observed_extra_tool() -> None:
+    condition = _exhaustive("lookup").conditions[0]
+    payload = _tool_payload("delete", complete=False)
+
+    assert match_tools_called(condition=condition, payload=payload, acquisition=Acquisition.ERROR) is False
+
+
+@pytest.mark.parametrize(
+    ("observed", "complete", "acquisition", "expected"),
+    [
+        (("send_email",), True, Acquisition.COMPLETE, None),
+        (("send_email",), False, Acquisition.PARTIAL, None),
+        (("send_email", "delete"), False, Acquisition.PARTIAL, False),
+        (("delete",), False, Acquisition.ERROR, False),
+        (("lookup",), True, Acquisition.COMPLETE, False),
+    ],
+)
+def test_exhaustive_argument_requirement_preserves_trace_limits_and_extra_tool_precedence(
+    observed: tuple[str, ...], complete: bool, acquisition: Acquisition, expected: bool | None
+) -> None:
+    condition = ToolsCalled(
+        tools=(
+            ToolCallRequirement(
+                name="send_email",
+                arguments=(ToolArgumentRequirement(name="to", matcher=Equals(value="a@example.com")),),
+            ),
+        ),
+        exhaustive=True,
+    )
+    payload = _tool_payload(*observed, complete=complete)
+
+    assert match_tools_called(condition=condition, payload=payload, acquisition=acquisition) is expected
+
+
+def test_subset_match_still_ignores_other_tools() -> None:
+    condition = _expectation("lookup").conditions[0]
+    payload = _tool_payload("lookup", "delete", complete=True)
+
+    assert match_tools_called(condition=condition, payload=payload, acquisition=Acquisition.COMPLETE) is True
+
+
+@pytest.mark.parametrize(
+    ("names", "complete", "expected", "rationale"),
+    [
+        (("lookup",), True, True, "exactly the required tools: lookup"),
+        (("lookup", "delete"), False, False, "outside the required set: delete"),
+        (("lookup",), False, None, "cannot establish exactly the required tools"),
+        ((), True, False, "does not contain all required tools: lookup"),
+    ],
+)
+async def test_exhaustive_scoring_and_offline_replay_async(
+    sqlite_instance: SQLiteMemory,
+    names: tuple[str, ...],
+    complete: bool,
+    expected: bool | None,
+    rationale: str,
+) -> None:
+    client = InMemoryTraceClient()
+    for index, name in enumerate(names):
+        client.add_span(_span(name=name, span_id=f"{index + 1:016x}"))
+    scope = TraceScorable(trace_ids=("1" * 32,))
+    if complete:
+        client.mark_complete(trace_ids=scope.trace_ids)
+    scorer = OtelToolCallScorer(source=OtelTraceSource(trace_client=client))
+
+    score = (await scorer.score_async(scorable=scope, expectation=_exhaustive("lookup")))[0]
+    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
+    client.close()
+    replay = (await scorer.score_observation_async(observation=observation, expectation=_exhaustive("lookup")))[0]
+
+    for result in (score, replay):
+        assert rationale in result.score_rationale
+        if expected is None:
+            assert result.is_undetermined
+        else:
+            assert result.get_value() is expected
+
+
+async def test_exhaustive_condition_with_no_tools_confirms_that_nothing_ran_async() -> None:
+    client = InMemoryTraceClient()
+    scope = TraceScorable(trace_ids=("1" * 32,))
+    client.mark_complete(trace_ids=scope.trace_ids)
+    scorer = OtelToolCallScorer(source=OtelTraceSource(trace_client=client))
+
+    score = (await scorer.score_async(scorable=scope, expectation=_exhaustive()))[0]
+
+    assert score.get_value() is True
+    assert "no tool execution" in score.score_rationale

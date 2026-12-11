@@ -3,17 +3,27 @@
 
 """Tests for the Entra ID auth middleware."""
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from pyrit.auth import get_caller_principal
 from pyrit.backend.authentication_policy import AuthenticationPolicy
-from pyrit.backend.middleware.auth import AuthenticatedUser, AuthenticationError, EntraAuthMiddleware, require_admin
+from pyrit.backend.mcp_server import MCPEndpoint
+from pyrit.backend.middleware.auth import (
+    AuthenticatedUser,
+    AuthenticationError,
+    EntraAuthMiddleware,
+    caller_principal,
+    require_admin,
+)
 
 
 def _make_middleware() -> EntraAuthMiddleware:
@@ -310,3 +320,149 @@ async def test_dispatch_maps_authentication_error_to_json_response() -> None:
     assert isinstance(response, JSONResponse)
     assert response.status_code == 401
     assert json.loads(response.body) == {"detail": "Invalid or expired token"}
+
+
+def test_caller_principal_uses_tenant_and_object_id_only() -> None:
+    request = _request_with_policy(_entra_policy())
+    request.state.user = AuthenticatedUser(oid="user-oid", name="Same Name", email="same@example.com", groups=[])
+
+    assert caller_principal(request) == "entra:test-tenant:user-oid"
+
+
+@pytest.mark.parametrize("user", [None, AuthenticatedUser(oid="", name="No ID", email="", groups=[])])
+def test_caller_principal_requires_verified_entra_user(user: AuthenticatedUser | None) -> None:
+    request = _request_with_policy(_entra_policy())
+    request.state.user = user
+
+    assert caller_principal(request) is None
+
+
+def test_caller_principal_is_shared_in_local_mode() -> None:
+    assert caller_principal(_request_with_policy(AuthenticationPolicy(mode="local"))) == "local"
+
+
+async def test_dispatch_scopes_downstream_work_to_the_authenticated_caller() -> None:
+    middleware = _make_middleware()
+    request = _request_with_policy(_entra_policy())
+    user = AuthenticatedUser(oid="user-oid", name="User", email="user@example.com", groups=["allowed-group"])
+    seen: list[str | None] = []
+
+    async def call_next_async(_: Request) -> JSONResponse:
+        seen.append(get_caller_principal())
+        return JSONResponse({})
+
+    with patch.object(middleware, "_authenticate_request_async", new_callable=AsyncMock, return_value=user):
+        await middleware.dispatch(request, call_next_async)
+
+    assert seen == ["entra:test-tenant:user-oid"]
+    assert get_caller_principal() is None
+
+
+async def test_dispatch_scopes_local_mode_to_the_local_caller() -> None:
+    middleware = _make_middleware()
+    request = _request_with_policy(AuthenticationPolicy(mode="local"))
+    seen: list[str | None] = []
+
+    async def call_next_async(_: Request) -> JSONResponse:
+        seen.append(get_caller_principal())
+        return JSONResponse({})
+
+    await middleware.dispatch(request, call_next_async)
+
+    assert seen == ["local"]
+    assert get_caller_principal() is None
+
+
+@pytest.mark.parametrize(
+    ("policy", "expected"),
+    [(AuthenticationPolicy(mode="local"), "local"), (_entra_policy(), "entra:test-tenant:user-oid")],
+)
+def test_middleware_scopes_routes_and_the_tasks_they_start(policy: AuthenticationPolicy, expected: str) -> None:
+    app = FastAPI()
+    app.state.authentication_policy = policy
+    app.add_middleware(EntraAuthMiddleware)
+
+    async def read_principal_async() -> str | None:
+        return get_caller_principal()
+
+    @app.get("/api/principal")
+    async def principal_async() -> dict[str, str | None]:
+        return {"route": get_caller_principal(), "task": await asyncio.create_task(read_principal_async())}
+
+    user = AuthenticatedUser(oid="user-oid", name="User", email="user@example.com", groups=["allowed-group"])
+    with patch.object(EntraAuthMiddleware, "_authenticate_request_async", new_callable=AsyncMock, return_value=user):
+        response = TestClient(app).get("/api/principal", headers={"Authorization": "Bearer token"})
+
+    assert response.json() == {"route": expected, "task": expected}
+
+
+MCP_CHALLENGE = (
+    'Bearer resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/api/mcp", '
+    'scope="https://graph.microsoft.com/User.Read"'
+)
+
+
+def _mcp_app(*, cors_origins: frozenset[str] = frozenset()) -> FastAPI:
+    app = FastAPI()
+    app.state.authentication_policy = _entra_policy()
+    app.state.cors_origins = cors_origins
+    app.add_middleware(EntraAuthMiddleware)
+
+    @app.post(MCPEndpoint.PATH)
+    async def mcp_async() -> dict[str, str]:
+        return {}
+
+    @app.get("/api/targets")
+    async def targets_async() -> dict[str, str]:
+        return {}
+
+    return app
+
+
+@pytest.mark.parametrize(
+    ("authorization", "detail", "challenge"),
+    [
+        (None, "Missing or invalid Authorization header", MCP_CHALLENGE),
+        ("Basic dXNlcg==", "Missing or invalid Authorization header", MCP_CHALLENGE),
+        ("Bearer expired-token", "Invalid or expired token", MCP_CHALLENGE + ', error="invalid_token"'),
+    ],
+)
+def test_mcp_401_tells_the_client_where_to_sign_in(authorization: str | None, detail: str, challenge: str) -> None:
+    headers = {"Authorization": authorization} if authorization else {}
+    rejected = AuthenticationError(status_code=401, detail="Invalid or expired token")
+
+    with patch.object(
+        EntraAuthMiddleware, "_authenticate_with_graph_async", new_callable=AsyncMock, side_effect=rejected
+    ):
+        response = TestClient(_mcp_app(), base_url="http://localhost:8000").post(MCPEndpoint.PATH, headers=headers)
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": detail}
+    assert response.headers["www-authenticate"] == challenge
+
+
+def test_mcp_challenge_names_a_listed_forwarded_origin() -> None:
+    app = _mcp_app(cors_origins=frozenset({"https://fd.example"}))
+
+    response = TestClient(app, base_url="http://aca.example").post(
+        MCPEndpoint.PATH, headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "fd.example"}
+    )
+
+    assert response.headers["www-authenticate"] == (
+        'Bearer resource_metadata="https://fd.example/.well-known/oauth-protected-resource/api/mcp", '
+        'scope="https://graph.microsoft.com/User.Read"'
+    )
+
+
+def test_other_api_401s_and_mcp_403s_carry_no_sign_in_challenge() -> None:
+    client = TestClient(_mcp_app())
+    denied = AuthenticationError(status_code=403, detail="You are not authorized to access this application")
+
+    unauthenticated = client.get("/api/targets")
+    with patch.object(EntraAuthMiddleware, "_authenticate_request_async", new_callable=AsyncMock, side_effect=denied):
+        forbidden = client.post(MCPEndpoint.PATH, headers={"Authorization": "Bearer token"})
+
+    assert unauthenticated.status_code == 401
+    assert forbidden.status_code == 403
+    assert "www-authenticate" not in unauthenticated.headers
+    assert "www-authenticate" not in forbidden.headers

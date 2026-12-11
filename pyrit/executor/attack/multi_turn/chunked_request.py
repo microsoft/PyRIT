@@ -27,6 +27,7 @@ from pyrit.models import (
     AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
+    ComponentIdentifier,
     ContentScorable,
     Message,
     Score,
@@ -94,9 +95,9 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
     # remembering prior responses. History-squash adaptation would collapse
     # them into a single prompt and silently break the attack's semantics.
     # Declare MULTI_TURN as ``native_required`` so adaptation is rejected at
-    # construction time.
+    # construction time. It also reassembles the target's responses, so it needs them.
     TARGET_REQUIREMENTS = TargetRequirements(
-        native_required=frozenset({CapabilityName.MULTI_TURN}),
+        native_required=frozenset({CapabilityName.MULTI_TURN, CapabilityName.RESPONSES}),
     )
 
     @apply_defaults
@@ -160,6 +161,7 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
 
         self._auxiliary_scorers = attack_scoring_config.auxiliary_scorers
         self._objective_scorer: TrueFalseScorer | None = attack_scoring_config.objective_scorer
+        self._validate_objective_scorer(scorer=self._objective_scorer)
 
         # Initialize prompt normalizer and conversation manager
         self._prompt_normalizer = prompt_normalizer or PromptNormalizer()
@@ -195,6 +197,17 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
                 )
         except (ValueError, KeyError) as e:
             raise ValueError(f"Invalid request_template: {e}") from e
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the chunked request identifier with the chunk size and total length that set its request count.
+
+        Returns:
+            ComponentIdentifier: The chunked request identifier.
+        """
+        return self._create_identifier(
+            params=self._non_default_params(chunk_size=self._chunk_size, total_length=self._total_length)
+        )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
         """

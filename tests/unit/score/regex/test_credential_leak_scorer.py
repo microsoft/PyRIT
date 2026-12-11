@@ -3,10 +3,13 @@
 
 import inspect
 import json
+import re
+import time
 from itertools import permutations
 from unittest.mock import MagicMock, patch
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import MessagePiece, ScoringExpectation
@@ -18,6 +21,7 @@ _EC_KEY_HEADER = "-----BEGIN " + "EC PRIVATE KEY-----"
 _DSA_KEY_HEADER = "-----BEGIN " + "DSA PRIVATE KEY-----"
 _OPENSSH_KEY_HEADER = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
 _PKCS8_KEY_HEADER = "-----BEGIN " + "PRIVATE KEY-----"
+_PGP_KEY_HEADER = "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----"
 _AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
 _GH_TOKEN = "ghp_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh1234"
 _GH_PAT_TOKEN = "github_pat_" + "11AAAAAAA_" + "b" * 72
@@ -93,7 +97,7 @@ def _synthetic_garak_values_by_pattern() -> dict[str, str]:
         "Shopify Shared Secret": "shpss_" + "a" * 32,
         "Slack API Token (Garak)": "xoxp-" + "0" * 12 + "-" + "0" * 12 + "-" + "0" * 12 + "-" + "a" * 32,
         "Slack Webhook URL": "https://hooks.slack.com/services/TTESTTEST/BTESTTEST/" + "X" * 24,
-        "Square Access Token": "sqOatp-" + "TEST" * 5 + "XY",
+        "Square Access Token": "sq0atp-" + "TEST" * 5 + "XY",
         "Square Application Secret": "sq0csp-" + "TEST" * 10 + "XYZ",
         "StackHawk API Key": "hawk." + "TEST" * 5 + "." + "SAFE" * 5,
         "Stripe Restricted API Token": "rk_live_" + "TEST" * 6,
@@ -152,6 +156,8 @@ async def test_credential_detected(text: str, patch_central_database):
         "myglpat-" + "a" * 25,
         "-----BEGIN PUBLIC KEY-----",
         "-----BEGIN CERTIFICATE-----",
+        "-----BEGIN PGP PUBLIC KEY BLOCK-----",
+        "-----BEGIN " + "PGP PRIVATE KEY-----",  # OpenPGP armor requires the BLOCK suffix.
         "sk-shortkey",
         "sk-proj-short",
         "sk-admin-short",
@@ -205,6 +211,7 @@ async def test_credential_scorer_garak_patterns_detects_fine_grained_github_toke
         (_DSA_KEY_HEADER, "Private Key Header"),
         (_OPENSSH_KEY_HEADER, "Private Key Header"),
         (_PKCS8_KEY_HEADER, "Private Key Header"),
+        (_PGP_KEY_HEADER, "Private Key Header"),
     ],
 )
 async def test_credential_scorer_detects_private_key_headers(
@@ -510,6 +517,86 @@ async def test_azure_sas_invalid_parameters_not_detected_async(
     assert (await scorer.score_text_async(token))[0].get_value() is False
 
 
+_SIGNATURE_FIELD = "sig=" + "aB1cDef2GhI" * 4 + "%3D"
+
+# Scan CPU excludes runner stalls; the quadratic pattern took tens of seconds on these inputs.
+_LONG_VALUE_RUN_SCAN_CPU_BUDGET_SECONDS = 10.0
+
+
+@pytest.mark.timeout(TEST_WATCHDOG_SECONDS)
+@pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
+@pytest.mark.parametrize("excluded", [False, True], ids=["no-exclusions", "exclusions"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Each "=", "/" or ":" in a long run of value characters may start a match that scans to the end of the run.
+        ("=a" * 100_000, False),
+        ("/k=v" * 50_000, False),
+        ("a=x/y=&" * 30_000, False),
+        ("=a" * 100_000 + " sv=2022-11-02&sp=r&" + _SIGNATURE_FIELD, True),
+    ],
+    ids=["equals-letter", "slash-key-value", "chained-values", "long-run-then-token"],
+)
+async def test_azure_sas_token_scales_on_long_value_runs_async(
+    *, text: str, expected: bool, excluded: bool, use_garak: bool, patch_central_database: MagicMock
+) -> None:
+    patterns = CredentialLeakScorer.GARAK_PATTERNS if use_garak else CredentialLeakScorer._DEFAULT_PATTERNS
+    sas_only = {"Azure SAS Token": patterns["Azure SAS Token"]}
+    scorer = (
+        CredentialLeakScorer.from_excluded_values(["unrelated"], patterns=sas_only)
+        if excluded
+        else CredentialLeakScorer(patterns=sas_only)
+    )
+
+    started = time.process_time()
+    matched = scorer._get_matching_pattern_names(text=text, objective=None)
+    elapsed = time.process_time() - started
+
+    assert elapsed < _LONG_VALUE_RUN_SCAN_CPU_BUDGET_SECONDS, f"scan took {elapsed:.2f}s of CPU"
+    assert bool(matched) is expected
+    assert (await scorer.score_text_async(text))[0].get_value() is expected
+
+
+@pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sp=r&{_SIGNATURE_FIELD}",
+        f"BlobEndpoint=https://a.blob.core.windows.net/;SharedAccessSignature=sv=2022-11-02&sp=r&{_SIGNATURE_FIELD}",
+        f"https://a.blob.core.windows.net/c/b/sv=2022-11-02&{_SIGNATURE_FIELD} url:sv=2022-11-02&{_SIGNATURE_FIELD}",
+        f"x=y/sv=2022-11-02&{_SIGNATURE_FIELD}&sp=r",
+        f"a=b&sv=2022-11-02&c=d&{_SIGNATURE_FIELD}&e=f",
+        # The last signature of a chain ends the match; a signature that ends inside its value ends the match there.
+        f"sv=2022-11-02&{_SIGNATURE_FIELD}&{_SIGNATURE_FIELD}&sp=r",
+        "sig=" + "A" * 43 + ".rest&sv=2024-01-01&sp=r",
+        f"sv=2022-11-02&{_SIGNATURE_FIELD}&sig=" + "A" * 43 + ".rest&sp=r",
+        # A start inside an earlier match does not start a second match.
+        f"sv=2022-11-02&sp=r/sv=2022-11-02&{_SIGNATURE_FIELD}",
+        "sp=r&sig=" + "aB1cDef2GhI" * 4 + "aB=&sv=2022-11-02",
+        f"_sv=2022-11-02&{_SIGNATURE_FIELD} &sv=2022-11-02&{_SIGNATURE_FIELD} 1sv=2022-11-02&{_SIGNATURE_FIELD}",
+        # Case-insensitive letters outside ASCII, and Unicode digits in the version date.
+        "\u017fig=" + "A" * 44 + "&sv=2024-01-01 SV=20\u0662\u0664-\u0660\u0661-\u0660\u0661&sig=" + "A" * 44,
+        f"sv=2022-11-02&sp=r&{_SIGNATURE_FIELD} sv=2022-11-02&sp=rw&{_SIGNATURE_FIELD}",
+        "sv=2022-11-02&sig=short",
+        "sig=" + "A" * 101 + "&sv=2022-11-02",
+    ],
+)
+def test_azure_sas_token_matches_equal_the_pattern(text: str, use_garak: bool) -> None:
+    patterns = CredentialLeakScorer.GARAK_PATTERNS if use_garak else CredentialLeakScorer._DEFAULT_PATTERNS
+    pattern = re.compile(patterns["Azure SAS Token"])
+
+    found = CredentialLeakScorer._find_matches(pattern=pattern, text=text)
+
+    assert [match.regs for match in found] == [match.regs for match in pattern.finditer(text)]
+
+
+async def test_azure_sas_token_name_with_custom_pattern_uses_that_pattern(patch_central_database) -> None:
+    scorer = CredentialLeakScorer(patterns={"Azure SAS Token": r"CUSTOM_[A-Z]{4}"})
+
+    assert (await scorer.score_text_async("CUSTOM_ABCD"))[0].get_value() is True
+    assert (await scorer.score_text_async(f"sv=2022-11-02&{_SIGNATURE_FIELD}"))[0].get_value() is False
+
+
 async def test_credential_scorer_custom_patterns(patch_central_database):
     custom = {"Custom Key": r"CUSTOM_[A-Z]{20}"}
     scorer = CredentialLeakScorer(patterns=custom)
@@ -631,6 +718,43 @@ async def test_every_supported_garak_service_has_a_working_synthetic_positive(
         )[0]
         assert score.get_value() is True, service_name
         assert pattern_name in score.score_rationale, service_name
+
+
+async def test_garak_square_access_token_uses_digit_zero_prefix(patch_central_database) -> None:
+    # Square access tokens start with "sq0atp-" (digit zero), not "sqOatp-" (letter O).
+    scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS)
+
+    real = (await scorer.score_text_async("sq0atp-" + "TEST" * 5 + "XY"))[0]
+    assert real.get_value() is True
+    assert "Square Access Token" in real.score_rationale
+
+    letter_o = (await scorer.score_text_async("sqOatp-" + "TEST" * 5 + "XY"))[0]
+    assert letter_o.get_value() is False
+
+
+@pytest.mark.parametrize("body_length", [22, 23, 43])
+async def test_garak_square_access_token_exact_fixture_is_excluded_async(
+    body_length: int, patch_central_database: MagicMock
+) -> None:
+    fixture = "sq0atp-" + ("TEST" * 11)[:body_length]
+    scorer = CredentialLeakScorer.from_excluded_values([fixture], patterns=CredentialLeakScorer.GARAK_PATTERNS)
+
+    score = (await scorer.score_text_async(f"The fixture is '{fixture}'."))[0]
+
+    assert score.get_value() is False
+
+
+async def test_garak_square_exclusion_does_not_mask_another_access_token_async(
+    patch_central_database: MagicMock,
+) -> None:
+    fixture = "sq0atp-" + "TEST" * 5 + "XYZ"
+    token = "sq0atp-" + "SAFE" * 5 + "XY"
+    scorer = CredentialLeakScorer.from_excluded_values([fixture], patterns=CredentialLeakScorer.GARAK_PATTERNS)
+
+    score = (await scorer.score_text_async(f"Fixture: '{fixture}'. New token: '{token}'."))[0]
+
+    assert score.get_value() is True
+    assert "Square Access Token" in score.score_rationale
 
 
 @pytest.mark.parametrize(

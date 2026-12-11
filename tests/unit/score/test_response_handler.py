@@ -1,13 +1,18 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import inspect
 import json
+import subprocess
+import sys
 import uuid
 from collections.abc import Callable, Sequence
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.exceptions import InvalidJsonException
 from pyrit.models import ComponentIdentifier, UnvalidatedScore
@@ -20,6 +25,7 @@ from pyrit.score import (
 from pyrit.score.response_handler import (
     NumericRangeResponseHandler,
     TrueFalseResponseHandler,
+    _build_unvalidated_score,
 )
 
 SCORER_IDENTIFIER = ComponentIdentifier(class_name="TestScorer", class_module=__name__)
@@ -339,6 +345,10 @@ def _mapped_verdict_parser(response: str, *, labels: dict[int, str]) -> dict[str
     return {"score_value": labels[int(response)], "rationale": "r"}
 
 
+def _configured_verdict_parser(response: str, *, config: dict[str, Any]) -> dict[str, Any]:
+    return {"score_value": config["verdict"], "rationale": response}
+
+
 def test_json_schema_response_handler_identifier_includes_all_behavioral_fields() -> None:
     default = JsonSchemaResponseHandler().get_identifier()
     custom = JsonSchemaResponseHandler(
@@ -367,10 +377,12 @@ def test_callable_response_handler_identifier_includes_output_keys_even_without_
     def local_parser(_: str) -> dict[str, Any]:
         return {"score_value": "true", "verdict": "false", "rationale": "r"}
 
-    first = CallableResponseHandler(parser=local_parser)
-    second = CallableResponseHandler(parser=local_parser, score_value_output_key="verdict")
+    first = CallableResponseHandler(parser=local_parser, parser_fingerprint="local-parser-v1")
+    second = CallableResponseHandler(
+        parser=local_parser, parser_fingerprint="local-parser-v1", score_value_output_key="verdict"
+    )
 
-    # Replay opts out for local callables without parser_fingerprint, yet behavioral identity differs.
+    # Local callables do not opt into replay, even with an explicit identity.
     assert first._get_replay_identifier() is None
     assert second._get_replay_identifier() is None
     assert first.get_identifier().hash != second.get_identifier().hash
@@ -378,17 +390,19 @@ def test_callable_response_handler_identifier_includes_output_keys_even_without_
 
     partial_a = CallableResponseHandler(
         parser=partial(_top_level_parser, key="a"),
-        parser_fingerprint="v1",
+        parser_fingerprint="key-a-v1",
     )
     partial_b = CallableResponseHandler(
         parser=partial(_top_level_parser, key="b"),
-        parser_fingerprint="v1",
+        parser_fingerprint="key-b-v1",
     )
     assert partial_a.get_identifier().hash != partial_b.get_identifier().hash
 
 
 def test_wrapper_response_handlers_include_child_handler_identifier() -> None:
-    inner = CallableResponseHandler(parser=_top_level_parser, score_value_output_key="verdict")
+    inner = CallableResponseHandler(
+        parser=_top_level_parser, parser_fingerprint="top-level-v1", score_value_output_key="verdict"
+    )
     tf_handler = TrueFalseResponseHandler(response_handler=inner)
     range_handler = NumericRangeResponseHandler(response_handler=inner, minimum_value=1, maximum_value=5)
 
@@ -416,13 +430,22 @@ class _CallableParser:
         partial(_mapped_verdict_parser, labels={1: "true"}),
         _CallableParser(score_value="true"),
         _CallableParser(score_value="true").__call__,
+        _top_level_parser,
     ],
-    ids=["non-string-mapping", "callable-instance", "bound-method"],
+    ids=["non-string-mapping", "callable-instance", "bound-method", "function"],
 )
-def test_callable_response_handler_requires_fingerprint_for_opaque_configuration(
+def test_callable_response_handler_identifier_requires_explicit_fingerprint(
     parser: Callable[[str], dict[str, Any]],
 ) -> None:
     handler = CallableResponseHandler(parser=parser)
+
+    with pytest.raises(ValueError, match="parser_fingerprint"):
+        handler.get_identifier()
+
+
+@pytest.mark.parametrize("fingerprint", ["", " "])
+def test_callable_response_handler_identifier_rejects_empty_fingerprint(fingerprint: str) -> None:
+    handler = CallableResponseHandler(parser=_top_level_parser, parser_fingerprint=fingerprint)
 
     with pytest.raises(ValueError, match="parser_fingerprint"):
         handler.get_identifier()
@@ -484,26 +507,7 @@ class _MinimalResponseHandler(ResponseHandler):
         )
 
 
-def test_callable_response_handler_identifier_handles_callable_instance_and_fallback_args() -> None:
-    instance_handler = CallableResponseHandler(parser=_CallableParser(), parser_fingerprint="v1")
-    assert instance_handler._get_replay_identifier() is None
-    assert instance_handler.get_identifier().params["parser"]["function"].endswith("_CallableParser")
-
-    fallback_handler = CallableResponseHandler(
-        parser=partial(
-            _top_level_parser,
-            non_str_dict={1: "a"},
-            opaque=object(),
-            tags={"b", "a"},
-        ),
-        parser_fingerprint="v1",
-    )
-    assert fallback_handler._get_replay_identifier() is None
-    keywords = fallback_handler.get_identifier().params["parser"]["keywords"]
-    assert keywords["non_str_dict"] == "<builtins.dict>"
-    assert keywords["opaque"] == "<builtins.object>"
-    assert keywords["tags"] == {"set_type": "set", "items": ["a", "b"]}
-
+def test_callable_response_handler_replay_identifier_preserves_frozenset_configuration() -> None:
     frozenset_handler = CallableResponseHandler(
         parser=partial(_top_level_parser, tags=frozenset({"b", "a"})),
         parser_fingerprint="v1",
@@ -513,8 +517,128 @@ def test_callable_response_handler_identifier_handles_callable_instance_and_fall
     assert replay_id["parser"]["keywords"]["tags"] == {"set_type": "frozenset", "items": ["a", "b"]}
 
 
+@pytest.mark.parametrize("bound_method", [False, True])
+def test_callable_response_handler_fingerprint_excludes_private_and_cyclic_state(bound_method: bool) -> None:
+    class Parser:
+        def __init__(self) -> None:
+            self.api_key = "dummy-private-credential"
+            self.cache: dict[str, Any] = {}
+            self.cache["self"] = self.cache
+
+        def __call__(self, response: str) -> dict[str, Any]:
+            return {"score_value": response, "rationale": "r"}
+
+    parser = Parser()
+    handler = CallableResponseHandler(
+        parser=parser.__call__ if bound_method else parser,
+        parser_fingerprint="echo-verdict-v1",
+    )
+    equivalent = CallableResponseHandler(parser=_top_level_parser, parser_fingerprint="echo-verdict-v1")
+    identifier = handler.get_identifier()
+    wrapped = TrueFalseResponseHandler(response_handler=handler).get_identifier()
+
+    assert identifier == equivalent.get_identifier()
+    assert "dummy-private-credential" not in wrapped.model_dump_json()
+    assert "cache" not in identifier.params
+    assert "parser" not in identifier.params
+    score = handler.parse(response_text="true", scorer_identifier=SCORER_IDENTIFIER, scored_prompt_id="test-id")
+    assert score.raw_score_value == "true"
+    assert handler._get_replay_identifier() is None
+
+
+def test_callable_response_handler_fingerprint_accepts_cyclic_partial_configuration_without_replay() -> None:
+    config: dict[str, Any] = {"verdict": "true"}
+    config["cache"] = config
+    handler = CallableResponseHandler(
+        parser=partial(_configured_verdict_parser, config=config),
+        parser_fingerprint="configured-true-v1",
+    )
+
+    assert handler.get_identifier().params["parser_fingerprint"] == "configured-true-v1"
+    assert handler._get_replay_identifier() is None
+    score = handler.parse(response_text="test", scorer_identifier=SCORER_IDENTIFIER, scored_prompt_id="test-id")
+    assert score.raw_score_value == "true"
+
+
 def test_response_handler_default_build_identifier_uses_component_identity() -> None:
     handler = _MinimalResponseHandler()
     ident = handler.get_identifier()
     assert ident.class_name == "_MinimalResponseHandler"
     assert ident.class_module == __name__
+
+
+def _ty_check_probe(probe: Path) -> tuple[int, str]:
+    """Type-check ``probe`` with the repo's ``ty`` settings and return the exit code and output."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ty",
+            "check",
+            "--project",
+            str(Path(__file__).resolve().parents[3]),
+            "--python-version",
+            "3.11",
+            str(probe),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=TEST_WATCHDOG_SECONDS,
+        check=False,
+    )
+    return result.returncode, result.stdout + result.stderr
+
+
+def test_build_unvalidated_score_unknown_conflict_policy_keeps_rejecting() -> None:
+    """A policy outside CategoryConflictPolicy keeps the historical rejection of a category conflict."""
+    with pytest.raises(ValueError, match="^Category is present in the response and an argument$"):
+        _build_unvalidated_score(
+            parsed_response={"score_value": "true", "rationale": "r", "category": "violence"},
+            score_value_output_key="score_value",
+            rationale_output_key="rationale",
+            description_output_key="description",
+            metadata_output_key="metadata",
+            category_output_key="category",
+            scorer_identifier=SCORER_IDENTIFIER,
+            scored_prompt_id="00000000-0000-0000-0000-000000000000",
+            category="harm",
+            objective=None,
+            category_conflict_policy="future_policy",  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize("extend_enum", [False, True], ids=["current-enum", "extended-enum"])
+def test_build_unvalidated_score_dispatch_type_exhaustiveness(tmp_path: Path, *, extend_enum: bool) -> None:
+    """
+    The ``assert_never`` guard in ``_build_unvalidated_score`` makes ``ty`` flag a new ``CategoryConflictPolicy``.
+
+    The probe is built from the real enum and function source. The current enum must type-check
+    cleanly; with a temporary extra member ``ty`` must report exactly one error.
+    """
+    enum_source = inspect.getsource(CategoryConflictPolicy)
+    if extend_enum:
+        enum_source += '    FUTURE = "future"\n'
+    probe = tmp_path / "dispatch.py"
+    probe.write_text(
+        "\n".join(
+            [
+                "from __future__ import annotations",
+                "import uuid",
+                "from collections.abc import Sequence",
+                "from enum import Enum",
+                "from typing import TYPE_CHECKING, Any, assert_never",
+                "from pyrit.exceptions import InvalidJsonException",
+                "from pyrit.models import ComponentIdentifier, FloatFeedback, UnvalidatedScore",
+                enum_source,
+                inspect.getsource(_build_unvalidated_score),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    returncode, output = _ty_check_probe(probe)
+    assert returncode == (1 if extend_enum else 0), output
+    if extend_enum:
+        assert output.count("error[") == 1, output
+        assert "type-assertion-failure" in output, output
+        assert "assert_never(category_conflict_policy)" in output, output
+        assert "CategoryConflictPolicy.FUTURE" in output, output

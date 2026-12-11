@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import inspect
 import logging  # noqa: TC003
 import time
 import traceback
@@ -14,7 +15,7 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar, assert_never, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Self, TypeVar, assert_never, overload
 
 from pyrit.common.attack_result_scope import attack_result_id_scope
 from pyrit.common.logger import logger
@@ -46,14 +47,15 @@ from pyrit.models import (
     Identifiable,
     Message,
     Score,
+    ScorerCapabilityName,
     ScorerIdentifier,
     ScoringExpectation,
     SeedPrompt,
     TargetIdentifier,
     UndeterminedScoreError,
 )
-from pyrit.prompt_target import TargetRequirements
-from pyrit.score import AttemptObserver
+from pyrit.prompt_target import CapabilityName, TargetRequirements
+from pyrit.score import AttemptObserver, ScorerRequirements
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Collection, Generator
@@ -73,7 +75,7 @@ if TYPE_CHECKING:
     from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
     from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
     from pyrit.message_normalizer import MessageListNormalizer
-    from pyrit.prompt_target import CapabilityName, PromptTarget
+    from pyrit.prompt_target import PromptTarget
     from pyrit.score import Scorer
 
 AttackStrategyContextT = TypeVar("AttackStrategyContextT", bound="AttackContext[Any]")
@@ -147,7 +149,7 @@ class _ObjectiveTargetConversationLifecycle:
         self._logger = logger
         self._conversation_ids: set[str] = set()
 
-    async def __aenter__(self) -> _ObjectiveTargetConversationLifecycle:
+    async def __aenter__(self) -> Self:
         """
         Start tracking target invocations.
 
@@ -170,7 +172,7 @@ class _ObjectiveTargetConversationLifecycle:
             except asyncio.CancelledError as cancellation:
                 # Attempt every reset, then honor the first cancellation after the loop.
                 pending_cancellation = pending_cancellation or cancellation
-            except Exception as error:  # noqa: BLE001 - cleanup must not replace the attack outcome
+            except Exception as error:  # cleanup must not replace the attack outcome
                 self._logger.warning(
                     "Failed to reset objective-target conversation %s: %s",
                     conversation_id,
@@ -202,6 +204,9 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
     technique generates next_message and prepended_conversation) can set the mutable
     override fields (_next_message_override, _prepended_conversation_override) during
     _setup_async.
+
+    A context holds the state of one execution. Executing it again raises ValueError;
+    create a new context, or call execute_async, for each run.
     """
 
     # Immutable parameters from the caller
@@ -734,8 +739,21 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
 
     #: Capability requirements placed on ``objective_target``. Subclasses
     #: override to declare what the attack needs. Validated in ``__init__``.
-    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements()
+    #: Attacks need the target's responses by default. An override keeps
+    #: ``CapabilityName.RESPONSES`` unless the attack supports write-only targets.
+    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
+        native_required=frozenset({CapabilityName.RESPONSES})
+    )
     ADVERSARIAL_TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements()
+    #: What the attack's algorithm needs from its objective scorer. Attacks decide success from a
+    #: true/false verdict by default; one that also ranks by float feedback adds
+    #: ``PRESERVES_FLOAT_SCALE_VALUE``. Validated in ``__init__`` through
+    #: ``_validate_objective_scorer``, and combined by scenarios with technique and dataset
+    #: requirements before selecting a scorer. Never an evaluation, which belongs to the
+    #: scenario or the dataset.
+    OBJECTIVE_SCORER_REQUIREMENTS: ClassVar[ScorerRequirements] = ScorerRequirements(
+        required=frozenset({ScorerCapabilityName.TRUE_FALSE})
+    )
     #: A fixed execution-input contract for attacks that do not expose ``params_type``.
     FIXED_PARAMS_TYPE: ClassVar[type[AttackParameters] | None] = None
 
@@ -745,6 +763,9 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
     #: Compound attacks set this when children own outcome scoring and expectation validation.
     #: No scoring configuration alone does not imply delegation.
     DELEGATES_SCORING: ClassVar[bool] = False
+
+    #: Whether this strategy executes child attacks, independent of result attribution.
+    IS_COMPOUND: ClassVar[bool] = False
 
     #: What this strategy's persisted results represent. Compound attacks that only coordinate
     #: child attacks, and never call the objective target themselves, set ``ORCHESTRATION``.
@@ -833,6 +854,23 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
             self._request_converters: list[Any] = []
         if not hasattr(self, "_response_converters"):
             self._response_converters: list[Any] = []
+
+    def _validate_objective_scorer(self, *, scorer: Scorer | None) -> None:
+        """
+        Require the objective scorer to meet ``OBJECTIVE_SCORER_REQUIREMENTS``.
+
+        Args:
+            scorer (Scorer | None): The resolved objective scorer; ``None`` is not checked.
+
+        Raises:
+            ValueError: Naming every capability the scorer lacks.
+        """
+        if scorer is None:
+            return
+        try:
+            type(self).OBJECTIVE_SCORER_REQUIREMENTS.validate(scorer=scorer)
+        except ValueError as exc:
+            raise ValueError(f"{type(self).__name__} objective scorer: {exc}") from exc
 
     def _get_prepended_normalizer_overrides(
         self,
@@ -982,6 +1020,39 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         """
         return self._create_identifier()
 
+    def _non_default_params(self, **values: Any) -> dict[str, Any] | None:
+        """
+        Select the constructor arguments whose values differ from the constructor defaults.
+
+        Omitting default values keeps the identifiers of default configurations unchanged.
+
+        Args:
+            **values: Constructor parameter names mapped to the values this instance uses.
+
+        Returns:
+            dict[str, Any] | None: The arguments that differ from their defaults, or None if none do.
+        """
+        changed = {name: value for name, value in values.items() if self._constructor_default(name) != value}
+        return changed or None
+
+    @classmethod
+    def _constructor_default(cls, name: str) -> Any:
+        """
+        Find the default of a constructor parameter in the nearest class that declares it.
+
+        Args:
+            name (str): The constructor parameter name.
+
+        Returns:
+            Any: The default value, or ``inspect.Parameter.empty`` if no class declares a default.
+        """
+        for klass in cls.__mro__:
+            if "__init__" in vars(klass):
+                parameter = inspect.signature(klass.__init__).parameters.get(name)
+                if parameter is not None:
+                    return parameter.default
+        return inspect.Parameter.empty
+
     @property
     def params_type(self) -> type[AttackParameters]:
         """
@@ -1054,13 +1125,11 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
             AttackStrategyResultT: The completed and persisted attack result.
 
         Raises:
+            ValueError: If the context was already executed. Contexts are single-use.
             ExceptionGroup: If attack execution and recording its error result both fail.
         """
-        context._error_result_persistence_error = None
-        context._error_result_metadata.clear()
-        context._persisted_attack_result_id = None
-        context._objective_conversation_ids.clear()
-        context._current_objective_conversation_id = None
+        if context.attack_result_id is not None:
+            raise ValueError(f"{type(context).__name__} is single-use; create a new context for each execution.")
         await self._resolve_operation_async(context=context)
         self._validate_scoring_expectation(context=context)
         context._error_result_identifier_builder = lambda: AtomicAttackIdentifier.build(
@@ -1220,7 +1289,7 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
             stopped.add(id(observer))
             try:
                 observer.stop_observing(attempt_id=attempt_id)
-            except Exception as error:  # noqa: BLE001 - cleanup must not replace the attack outcome
+            except Exception as error:  # cleanup must not replace the attack outcome
                 self._logger.warning(
                     "Failed to stop %s observing attempt %s: %s",
                     type(observer).__name__,

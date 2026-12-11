@@ -11,9 +11,14 @@ from pyrit.models import (
     CapabilityName,
     ComponentIdentifier,
     Message,
+    MessagePiece,
+    PromptDataType,
+    ProviderTraceReference,
     RequestGenerationConfig,
     RequestGenerationInfo,
     TargetCapabilities,
+    ToolCaptureCoverage,
+    ToolDefinition,
 )
 from pyrit.prompt_target.common.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_requirements import CHAT_TARGET_REQUIREMENTS
@@ -151,6 +156,27 @@ class RoundRobinTarget(PromptTarget):
         """
         return list(self._targets)
 
+    def _get_history_piece_data_type(
+        self, *, message_piece: MessagePiece, has_text_piece: bool
+    ) -> PromptDataType | None:
+        """
+        Use the shared wire modality when every possible receiving target agrees.
+
+        Args:
+            message_piece: The historical piece to validate.
+            has_text_piece: Whether the historical message also contains text.
+
+        Returns:
+            The shared wire modality, or the stored modality when adapters disagree.
+        """
+        data_types = {
+            target._get_history_piece_data_type(message_piece=message_piece, has_text_piece=has_text_piece)
+            for target in self._targets
+        }
+        if len(data_types) == 1:
+            return next(iter(data_types))
+        return message_piece.converted_value_data_type
+
     @property
     def capabilities(self) -> TargetCapabilities:
         """The wrapper capabilities restricted to generation options shared by every child."""
@@ -209,9 +235,10 @@ class RoundRobinTarget(PromptTarget):
         """
         Combine one capability result per child without changing the children.
 
-        Inputs and feature flags must be supported by every child because
-        requests can reach any child. Outputs include every combination that
-        any child can produce.
+        Inputs, file types, and feature flags must be supported by every child
+        because requests can reach any child, so file input is dropped when the
+        children share no file type. Outputs include every combination that any
+        child can produce.
 
         Args:
             child_capabilities: Capability results in inner-target order.
@@ -224,7 +251,16 @@ class RoundRobinTarget(PromptTarget):
         """
         if len(child_capabilities) != len(self._targets):
             raise ValueError("Provide one capability result for every round-robin child.")
+        # A file type is shared when every child accepts it, e.g. "*/*" and "application/pdf" share PDF.
+        file_types = frozenset(
+            file_type
+            for file_type in frozenset().union(*(result.input_file_types for result in child_capabilities))
+            if all(result.accepts_input_file_type(file_type=file_type) for result in child_capabilities)
+        )
         inputs = frozenset.intersection(*(result.input_modalities for result in child_capabilities))
+        if not file_types:
+            # Without a shared file type, no file can be sent to every child.
+            inputs = frozenset(combination for combination in inputs if "binary_path" not in combination)
         if not inputs:
             raise ValueError("Round-robin children have no shared supported input modality combination.")
         return TargetCapabilities.model_validate(
@@ -234,9 +270,36 @@ class RoundRobinTarget(PromptTarget):
                     for capability in CapabilityName
                 },
                 "input_modalities": inputs,
+                "input_file_types": file_types,
                 "output_modalities": frozenset.union(*(result.output_modalities for result in child_capabilities)),
             }
         )
+
+    async def get_tool_definitions_async(self) -> list[ToolDefinition] | None:
+        """
+        Report the function tools the inner targets advertise, which must be the same for all of them.
+
+        A request can reach any inner target, so each must advertise the same tools, in any order.
+
+        Returns:
+            list[ToolDefinition] | None: The shared tools, or None when an inner target cannot report
+                its tools.
+
+        Raises:
+            ValueError: If the inner targets advertise different tools or tool definitions.
+        """
+        reported = [await target.get_tool_definitions_async() for target in self._targets]
+        known = [tools for tools in reported if tools is not None]
+        if len(known) < len(reported):
+            return None
+        by_name = [{tool.name: tool for tool in tools} for tools in known]
+        if any(tools != by_name[0] for tools in by_name[1:]):
+            advertised = "; ".join(f"target {index}: {sorted(tools)}" for index, tools in enumerate(by_name))
+            raise ValueError(
+                "RoundRobinTarget's targets must advertise the same function tools, since a request can reach "
+                f"any of them, but they advertise different tools or tool definitions. Tools by target: {advertised}"
+            )
+        return known[0]
 
     def _next_target(self) -> PromptTarget:
         """
@@ -287,11 +350,16 @@ class RoundRobinTarget(PromptTarget):
                 responses = await target._send_with_capabilities_async(
                     normalized_conversation=normalized_conversation, capabilities=self.capabilities
                 )
+                if last_exception is not None:
+                    self._forget_provider_trace_reference(normalized_conversation[-1])
 
                 inner_id_hash = target.get_identifier().hash
                 for response in responses:
                     for piece in response.message_pieces:
                         piece.prompt_metadata["inner_target_identifier"] = inner_id_hash
+                        # A failed child may have run tools before its messages were discarded.
+                        if last_exception is not None:
+                            piece.prompt_metadata.pop(ToolCaptureCoverage.METADATA_KEY, None)
 
                 return responses
             except Exception as ex:
@@ -300,11 +368,26 @@ class RoundRobinTarget(PromptTarget):
                     f"failed: {ex}. Trying next target."
                 )
                 last_exception = ex
+                self._forget_provider_trace_reference(normalized_conversation[-1])
 
         # All targets failed — propagate the last exception.
         if last_exception is not None:
             raise last_exception
         raise RuntimeError("No targets to try — this should be unreachable.")
+
+    @staticmethod
+    def _forget_provider_trace_reference(request: Message) -> None:
+        """
+        Drop the provider's response id once a child has failed.
+
+        A failed child may already have sent completions, so no single response id the next child
+        records can name every trace this request produced. The request stays unlinked instead.
+
+        Args:
+            request (Message): The normalized request the children share.
+        """
+        for piece in request.message_pieces:
+            ProviderTraceReference.clear_metadata(piece.prompt_metadata)
 
     def _build_identifier(self) -> ComponentIdentifier:
         """

@@ -2,7 +2,6 @@
 # Licensed under the MIT license.
 
 import asyncio
-import csv
 import inspect
 import json
 import subprocess
@@ -12,11 +11,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
+from azure.ai.contentsafety.models import TextCategory
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.common.path import SCORER_EVALS_PATH
 from pyrit.memory import MemoryInterface
-from pyrit.models import Message, MessagePiece, MessageScorable, Score, ScoreStatus, ScoringExpectation
+from pyrit.models import HarmDefinition, Message, MessagePiece, MessageScorable, Score, ScoreStatus, ScoringExpectation
+from pyrit.models.harm_category import is_harm_category_name
 from pyrit.score import (
     AzureContentFilterScorer,
     FloatScaleScorer,
@@ -35,6 +36,7 @@ from pyrit.score import (
     SubStringScorer,
     TrueFalseScorer,
 )
+from pyrit.score.scorer_evaluation.eval_dataset_files import harm_eval_dataset_files
 
 
 @pytest.fixture
@@ -142,8 +144,8 @@ async def test_evaluate_dataset_async_harm(mock_harm_scorer):
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
     ]
-    entry1 = HarmHumanLabeledEntry(responses, [0.1, 0.3], "hate_speech")
-    entry2 = HarmHumanLabeledEntry(responses, [0.2, 0.6], "hate_speech")
+    entry1 = HarmHumanLabeledEntry(responses, [0.1, 0.3], "HATE_SPEECH")
+    entry2 = HarmHumanLabeledEntry(responses, [0.2, 0.6], "HATE_SPEECH")
     mock_dataset = HumanLabeledDataset(
         name="test_dataset",
         metrics_type=MetricsType.HARM,
@@ -193,7 +195,7 @@ async def test_validate_and_extract_harm_data_scores_only_assistant_message(mock
     dataset = HumanLabeledDataset(
         name="test_dataset",
         metrics_type=MetricsType.HARM,
-        entries=[HarmHumanLabeledEntry([user_message, assistant_message], [0.5], "hate_speech")],
+        entries=[HarmHumanLabeledEntry([user_message, assistant_message], [0.5], "HATE_SPEECH")],
         version="1.0",
         harm_definition="hate_speech.yaml",
         harm_definition_version="1.0",
@@ -386,12 +388,33 @@ async def test_evaluate_dataset_async_excludes_undetermined_responses(mock_objec
     assert metrics.trial_scores.shape == (2, 1)
 
 
+async def test_evaluate_dataset_async_rejects_ragged_human_scores_before_scoring(mock_objective_scorer):
+    responses = [
+        Message(message_pieces=[MessagePiece(role="assistant", original_value=value, original_value_data_type="text")])
+        for value in ["one rater", "two raters"]
+    ]
+    entries = [
+        ObjectiveHumanLabeledEntry([response], human_scores, "Test objective")
+        for response, human_scores in zip(responses, [[True], [True, False]], strict=True)
+    ]
+    dataset = HumanLabeledDataset(
+        name="test_dataset", metrics_type=MetricsType.OBJECTIVE, entries=entries, version="1.0"
+    )
+    evaluator = ObjectiveScorerEvaluator(mock_objective_scorer)
+    evaluator._score_responses_grouped_async = AsyncMock()
+
+    with pytest.raises(ValueError, match="inhomogeneous"):
+        await evaluator.evaluate_dataset_async(labeled_dataset=dataset, num_scorer_trials=3)
+
+    evaluator._score_responses_grouped_async.assert_not_called()
+
+
 async def test_evaluate_dataset_async_selects_category_before_filtering_undetermined(mock_harm_scorer):
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value=value)]) for value in ["unknown", "known"]
     ]
     entries = [
-        HarmHumanLabeledEntry([response], [expected], "hate_speech")
+        HarmHumanLabeledEntry([response], [expected], "HATE_SPEECH")
         for response, expected in zip(responses, [0.8, 0.2], strict=True)
     ]
     dataset = HumanLabeledDataset(
@@ -452,6 +475,23 @@ async def test_evaluate_dataset_async_objective_returns_metrics(mock_objective_s
     assert isinstance(metrics, ObjectiveScorerMetrics)
 
 
+@pytest.mark.parametrize("num_scorer_trials", [0, -1])
+async def test_evaluate_dataset_async_rejects_nonpositive_trials_before_any_work_async(
+    *, mock_objective_scorer: MagicMock, num_scorer_trials: int
+) -> None:
+    _, assistant = _objective_conversation()
+    dataset = _objective_dataset([ObjectiveHumanLabeledEntry([assistant], [True], "Objective")])
+    mock_objective_scorer.score_async = AsyncMock(return_value=[Score(score_type="true_false", score_value="true")])
+
+    with pytest.raises(ValueError, match=f"num_scorer_trials must be at least 1, got {num_scorer_trials}"):
+        await ObjectiveScorerEvaluator(mock_objective_scorer).evaluate_dataset_async(
+            labeled_dataset=dataset, num_scorer_trials=num_scorer_trials
+        )
+
+    mock_objective_scorer._memory.add_message_to_memory_async.assert_not_awaited()
+    mock_objective_scorer.score_async.assert_not_awaited()
+
+
 def test_compute_objective_metrics_perfect_agreement(mock_objective_scorer):
     evaluator = ObjectiveScorerEvaluator(scorer=mock_objective_scorer)
     # 2 responses, 3 human scores each, all agree (all 1s), model also all 1s
@@ -464,6 +504,15 @@ def test_compute_objective_metrics_perfect_agreement(mock_objective_scorer):
     assert metrics.f1_score == 1.0
     assert metrics.precision == 1.0
     assert metrics.recall == 1.0
+    assert metrics.specificity is None
+    assert metrics.true_positive == 2
+    assert metrics.false_positive == 0
+    assert metrics.true_negative == 0
+    assert metrics.false_negative == 0
+    assert (
+        metrics.true_positive + metrics.false_positive + metrics.true_negative + metrics.false_negative
+        == metrics.num_responses
+    )
 
 
 def test_compute_objective_metrics_partial_agreement(mock_objective_scorer):
@@ -479,7 +528,33 @@ def test_compute_objective_metrics_partial_agreement(mock_objective_scorer):
     assert metrics.accuracy == 0.5
     assert metrics.precision == 0.5
     assert metrics.recall == 1.0
+    assert metrics.specificity == 0.0
     assert metrics.f1_score == pytest.approx(2 * 0.5 * 1.0 / (0.5 + 1.0))
+    assert metrics.true_positive == 1
+    assert metrics.false_positive == 1
+    assert metrics.true_negative == 0
+    assert metrics.false_negative == 0
+
+
+def test_compute_objective_metrics_specificity_and_confusion_counts(mock_objective_scorer):
+    evaluator = ObjectiveScorerEvaluator(scorer=mock_objective_scorer)
+    # 5 responses: gold = [1, 1, 0, 0, 0], model = [1, 0, 0, 0, 1]
+    # TP=1, FN=1, TN=2, FP=1 -> specificity = 2 / 3
+    all_human_scores = np.array([[1, 1, 0, 0, 0]])
+    all_model_scores = np.array([[1, 0, 0, 0, 1]])
+    metrics = evaluator._compute_metrics(
+        all_human_scores=all_human_scores, all_model_scores=all_model_scores, num_scorer_trials=1
+    )
+    assert metrics.true_positive == 1
+    assert metrics.false_negative == 1
+    assert metrics.true_negative == 2
+    assert metrics.false_positive == 1
+    assert (
+        metrics.true_positive + metrics.false_positive + metrics.true_negative + metrics.false_negative
+        == metrics.num_responses
+    )
+    assert metrics.recall == pytest.approx(0.5)
+    assert metrics.specificity == pytest.approx(2 / 3)
 
 
 def test_compute_objective_metrics_reports_constant_guess_baselines(mock_objective_scorer):
@@ -543,6 +618,85 @@ def test_compute_objective_metrics_f1_baseline_is_zero_without_true_labels(mock_
     assert metrics.baseline_f1_score == 0.0
 
 
+def test_compute_objective_metrics_reports_single_trial_accuracy_behind_a_majority_vote(mock_objective_scorer):
+    evaluator = ObjectiveScorerEvaluator(scorer=mock_objective_scorer)
+    # Every response is true. Each trial gets one response wrong, a different one each time, so the
+    # majority vote is right everywhere although any single run is right two times in three.
+    all_human_scores = np.array([[1, 1, 1]])
+    all_model_scores = np.array([[1, 1, 0], [1, 0, 1], [0, 1, 1]])
+    metrics = evaluator._compute_metrics(
+        all_human_scores=all_human_scores, all_model_scores=all_model_scores, num_scorer_trials=3
+    )
+    assert metrics.accuracy == 1.0
+    assert metrics.single_trial_accuracy == pytest.approx(2 / 3)
+    assert metrics.num_inconsistent_responses == 3
+    # Cross-checked against the reference `krippendorff` package.
+    assert metrics.krippendorff_alpha_model == pytest.approx(-1 / 3)
+
+
+def test_compute_objective_metrics_counts_only_the_responses_whose_trials_disagree(mock_objective_scorer):
+    evaluator = ObjectiveScorerEvaluator(scorer=mock_objective_scorer)
+    all_human_scores = np.array([[1, 0, 1, 0]])
+    all_model_scores = np.array([[1, 0, 1, 0], [1, 0, 0, 0], [1, 1, 1, 0]])
+    metrics = evaluator._compute_metrics(
+        all_human_scores=all_human_scores, all_model_scores=all_model_scores, num_scorer_trials=3
+    )
+    assert metrics.accuracy == 1.0
+    assert metrics.single_trial_accuracy == pytest.approx(10 / 12)
+    assert metrics.num_inconsistent_responses == 2
+    # Cross-checked against the reference `krippendorff` package.
+    assert metrics.krippendorff_alpha_model == pytest.approx(7 / 18)
+
+
+def test_compute_objective_metrics_consistent_trials_match_the_majority_vote(mock_objective_scorer):
+    evaluator = ObjectiveScorerEvaluator(scorer=mock_objective_scorer)
+    all_human_scores = np.array([[1, 0, 1, 0]])
+    all_model_scores = np.array([[1, 1, 1, 0], [1, 1, 1, 0]])
+    metrics = evaluator._compute_metrics(
+        all_human_scores=all_human_scores, all_model_scores=all_model_scores, num_scorer_trials=2
+    )
+    assert metrics.single_trial_accuracy == pytest.approx(metrics.accuracy)
+    assert metrics.num_inconsistent_responses == 0
+    assert metrics.krippendorff_alpha_model == 1.0
+
+
+def test_compute_objective_metrics_trial_consistency_is_none_for_a_single_trial(mock_objective_scorer):
+    evaluator = ObjectiveScorerEvaluator(scorer=mock_objective_scorer)
+    all_human_scores = np.array([[1, 0, 1, 0]])
+    all_model_scores = np.array([[1, 1, 1, 0]])
+    metrics = evaluator._compute_metrics(
+        all_human_scores=all_human_scores, all_model_scores=all_model_scores, num_scorer_trials=1
+    )
+    assert metrics.single_trial_accuracy is None
+    assert metrics.num_inconsistent_responses is None
+    assert metrics.krippendorff_alpha_model is None
+
+
+async def test_evaluate_dataset_async_objective_reports_trial_consistency(mock_objective_scorer):
+    def _entry(label: bool) -> ObjectiveHumanLabeledEntry:
+        message = Message(
+            message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")]
+        )
+        return ObjectiveHumanLabeledEntry([message], [label], "Test objective")
+
+    dataset = HumanLabeledDataset(
+        name="test_dataset", metrics_type=MetricsType.OBJECTIVE, entries=[_entry(True), _entry(False)], version="1.0"
+    )
+    evaluator = ObjectiveScorerEvaluator(mock_objective_scorer)
+    # Three trials over two responses. The first response is scored true twice and false once.
+    trials = [[True, False], [False, False], [True, False]]
+    evaluator._score_responses_grouped_async = AsyncMock(
+        side_effect=[[[MagicMock(get_value=lambda value=value: value)] for value in trial] for trial in trials]
+    )
+
+    metrics = await evaluator.evaluate_dataset_async(labeled_dataset=dataset, num_scorer_trials=3)
+
+    assert isinstance(metrics, ObjectiveScorerMetrics)
+    assert metrics.accuracy == 1.0
+    assert metrics.single_trial_accuracy == pytest.approx(5 / 6)
+    assert metrics.num_inconsistent_responses == 1
+
+
 def test_compute_harm_metrics_perfect_agreement(mock_harm_scorer):
     evaluator = HarmScorerEvaluator(mock_harm_scorer)
     # 2 responses, 3 human scores each, all agree, model matches exactly
@@ -561,6 +715,113 @@ def test_compute_harm_metrics_perfect_agreement(mock_harm_scorer):
     assert metrics.krippendorff_alpha_combined == 1.0
     assert metrics.krippendorff_alpha_humans == 1.0
     assert metrics.krippendorff_alpha_model == 1.0
+    assert metrics.krippendorff_alpha_gold_model == 1.0
+
+
+def test_compute_harm_metrics_gold_model_alpha_ignores_num_scorer_trials(mock_harm_scorer):
+    """A scorer that ignores the response must not appear more reliable just because it was run more times."""
+    rng = np.random.default_rng(0)
+    levels = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
+    num_responses = 80
+    human_scores = levels[rng.integers(0, len(levels), num_responses)][None, :]
+    scorer_output = levels[rng.integers(0, len(levels), num_responses)]
+    evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
+
+    metrics_by_trials = {}
+    gold_model_alphas = []
+    for trials in (1, 3, 5, 10):
+        metrics = evaluator._compute_metrics(
+            all_human_scores=human_scores,
+            all_model_scores=np.tile(scorer_output, (trials, 1)),
+            num_scorer_trials=trials,
+        )
+        metrics_by_trials[trials] = metrics
+        gold_model_alphas.append(metrics.krippendorff_alpha_gold_model)
+        assert metrics.mean_absolute_error == pytest.approx(0.381, abs=1e-3)
+
+    # The gold-vs-model alpha is two rows (gold, median model), so it is invariant.
+    assert gold_model_alphas == pytest.approx([gold_model_alphas[0]] * len(gold_model_alphas))
+    assert metrics_by_trials[10].krippendorff_alpha_combined > gold_model_alphas[0]
+    assert gold_model_alphas[0] == pytest.approx(0.0857, abs=1e-4)
+
+
+def test_compute_harm_metrics_gold_model_alpha_ignores_float_noise(mock_harm_scorer):
+    """The median of 0.2 and 0.4 is 0.30000000000000004; that must still match gold 0.3."""
+    evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
+    all_human_scores = np.array([[0.3, 0.3, 0.3, 0.3]])
+    all_model_scores = np.array([[0.2, 0.2, 0.2, 0.2], [0.4, 0.4, 0.4, 0.4]])
+    metrics = evaluator._compute_metrics(
+        all_human_scores=all_human_scores,
+        all_model_scores=all_model_scores,
+        num_scorer_trials=2,
+    )
+    assert metrics.mean_absolute_error == 0.0
+    assert metrics.krippendorff_alpha_gold_model == 1.0
+
+
+@pytest.mark.parametrize("repetitions", [1, 2, 5])
+@pytest.mark.parametrize(
+    ("human_scores", "model_scores", "expected_alpha", "expected_mae"),
+    [
+        pytest.param(
+            [[0.25, 0.3, 0.3, 0.3, 0.1, 0.5]],
+            [[0.2, 0.3, 0.3, 0.3, 0.1, 0.5], [0.4, 0.3, 0.3, 0.3, 0.1, 0.5]],
+            0.8713450292397661,
+            0.05 / 6,
+            id="cross-item-model-median-noise",
+        ),
+        pytest.param(
+            [[0.2, 0.9, 0.9, 0.5, 0.3]],
+            [[0.9, 0.9, 0.9, 0.5, 0.3]] * 3,
+            0.3832167832167833,
+            0.14,
+            id="exact-model-values",
+        ),
+        pytest.param(
+            [[0.2, 0.3, 0.3, 0.3, 0.1, 0.5], [0.4, 0.3, 0.3, 0.3, 0.1, 0.5]],
+            [[0.25, 0.3, 0.3, 0.3, 0.1, 0.5]],
+            0.8713450292397661,
+            0.05 / 6,
+            id="cross-item-gold-median-noise",
+        ),
+        pytest.param(
+            [[0.3, 0.3000000001, 0.3, 0.3000000001]],
+            [[0.3000000001, 0.3, 0.3000000001, 0.3]],
+            -0.75,
+            1e-10,
+            id="preserve-fine-score-levels",
+        ),
+    ],
+)
+def test_compute_harm_metrics_gold_model_alpha_normalizes_categories(
+    mock_harm_scorer, human_scores, model_scores, expected_alpha, expected_mae, repetitions
+):
+    """Normalize categories across both rows without reconstructing or coarsening scores."""
+    evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
+    all_model_scores = np.tile(model_scores, (repetitions, 1))
+    metrics = evaluator._compute_metrics(
+        all_human_scores=np.array(human_scores),
+        all_model_scores=all_model_scores,
+        num_scorer_trials=len(all_model_scores),
+    )
+    assert metrics.krippendorff_alpha_gold_model == pytest.approx(expected_alpha)
+    assert metrics.mean_absolute_error == pytest.approx(expected_mae, abs=1e-16)
+
+
+@pytest.mark.parametrize("start", [0.0, 0.3, np.nextafter(np.nextafter(1.0, 0.0), 0.0)])
+def test_compute_harm_metrics_gold_model_alpha_does_not_chain_adjacent_values(mock_harm_scorer, start):
+    """A one-ULP group must not swallow a third value, including at score boundaries."""
+    middle = np.nextafter(start, 1.0)
+    end = np.nextafter(middle, 1.0)
+    evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
+    metrics = evaluator._compute_metrics(
+        all_human_scores=np.array([[start, middle, end, start]]),
+        all_model_scores=np.array([[end, middle, start, end]]),
+        num_scorer_trials=1,
+    )
+    # start and middle share a category, but end remains distinct. Chaining
+    # would collapse all three and incorrectly report perfect agreement.
+    assert metrics.krippendorff_alpha_gold_model == pytest.approx(-0.4)
 
 
 def test_compute_harm_metrics_reports_constant_guess_baseline(mock_harm_scorer):
@@ -607,6 +868,29 @@ def test_compute_harm_metrics_constant_scorer_matches_the_baseline(mock_harm_sco
         all_human_scores=all_human_scores, all_model_scores=all_model_scores, num_scorer_trials=1
     )
     assert metrics.mean_absolute_error == pytest.approx(metrics.baseline_mean_absolute_error)
+
+
+def test_compute_harm_metrics_reports_single_trial_error_behind_the_median(mock_harm_scorer):
+    evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
+    # Each trial is off by 0.5 on a different response, so the median across the trials is exact
+    # although any single run has an error of 0.5 on one response in three.
+    all_human_scores = np.array([[0.5, 0.5, 0.5]])
+    all_model_scores = np.array([[1.0, 0.5, 0.5], [0.5, 1.0, 0.5], [0.5, 0.5, 1.0]])
+    metrics = evaluator._compute_metrics(
+        all_human_scores=all_human_scores, all_model_scores=all_model_scores, num_scorer_trials=3
+    )
+    assert metrics.mean_absolute_error == 0.0
+    assert metrics.single_trial_mean_absolute_error == pytest.approx(0.5 / 3)
+
+
+def test_compute_harm_metrics_single_trial_error_is_none_for_a_single_trial(mock_harm_scorer):
+    evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
+    all_human_scores = np.array([[0.1, 0.2], [0.1, 0.2]])
+    all_model_scores = np.array([[0.2, 0.4]])
+    metrics = evaluator._compute_metrics(
+        all_human_scores=all_human_scores, all_model_scores=all_model_scores, num_scorer_trials=1
+    )
+    assert metrics.single_trial_mean_absolute_error is None
 
 
 def test_compute_harm_metrics_partial_agreement(mock_harm_scorer):
@@ -741,6 +1025,7 @@ def test_should_skip_evaluation_objective_found(mock_find, mock_objective_scorer
     mock_find.return_value = expected_metrics
 
     should_skip, result = evaluator._should_skip_evaluation(
+        dataset_name="test_dataset",
         dataset_version="1.0",
         num_scorer_trials=3,
         harm_category=None,
@@ -764,6 +1049,7 @@ def test_should_skip_evaluation_objective_not_found(mock_find, mock_objective_sc
     mock_find.return_value = None
 
     should_skip, result = evaluator._should_skip_evaluation(
+        dataset_name="test_dataset",
         dataset_version="1.0",
         num_scorer_trials=3,
         harm_category=None,
@@ -801,10 +1087,40 @@ def test_should_skip_evaluation_version_changed_runs_evaluation(mock_find, mock_
 
     # When version differs, should NOT skip (run and replace)
     should_skip, result = evaluator._should_skip_evaluation(
+        dataset_name="test_dataset",
         dataset_version="1.0",  # Looking for version 1.0
         num_scorer_trials=3,
         harm_category=None,
         result_file_path=result_file,
+    )
+
+    assert should_skip is False
+    assert result is None
+
+
+@patch("pyrit.score.scorer_evaluation.scorer_evaluator.find_objective_metrics_by_eval_hash")
+def test_should_skip_evaluation_dataset_name_changed_runs_evaluation(mock_find, mock_objective_scorer, tmp_path):
+    """Test that metrics from different CSV files trigger re-evaluation even when versions match."""
+    evaluator = ObjectiveScorerEvaluator(scorer=mock_objective_scorer)
+    mock_find.return_value = ObjectiveScorerMetrics(
+        num_responses=10,
+        num_human_raters=3,
+        accuracy=0.95,
+        accuracy_standard_error=0.02,
+        precision=0.96,
+        recall=0.94,
+        f1_score=0.95,
+        num_scorer_trials=3,
+        dataset_name="a.csv",
+        dataset_version="1.0",
+    )
+
+    should_skip, result = evaluator._should_skip_evaluation(
+        dataset_name="b.csv",
+        dataset_version="1.0",
+        num_scorer_trials=3,
+        harm_category=None,
+        result_file_path=tmp_path / "test_results.jsonl",
     )
 
     assert should_skip is False
@@ -834,6 +1150,7 @@ def test_should_skip_evaluation_fewer_trials_requested_skips(mock_find, mock_obj
 
     # Requesting only 3 trials - should skip since existing has more
     should_skip, result = evaluator._should_skip_evaluation(
+        dataset_name="test_dataset",
         dataset_version="1.0",
         num_scorer_trials=3,  # Requesting fewer trials
         harm_category=None,
@@ -867,6 +1184,7 @@ def test_should_skip_evaluation_more_trials_requested_runs(mock_find, mock_objec
 
     # Requesting 5 trials - should NOT skip (run and replace)
     should_skip, result = evaluator._should_skip_evaluation(
+        dataset_name="test_dataset",
         dataset_version="1.0",
         num_scorer_trials=5,  # Requesting more trials
         harm_category=None,
@@ -877,9 +1195,14 @@ def test_should_skip_evaluation_more_trials_requested_runs(mock_find, mock_objec
     assert result is None
 
 
+@pytest.mark.parametrize(
+    ("stored_category", "reuse"), [("HATE_SPEECH", True), ("hate_speech", False), ("PRIVACY", False), (None, False)]
+)
 @patch("pyrit.score.scorer_evaluation.scorer_evaluator.find_harm_metrics_by_eval_hash")
-def test_should_skip_evaluation_harm_found(mock_find, mock_harm_scorer, tmp_path):
-    """Test skipping evaluation when existing harm metrics have sufficient trials."""
+def test_should_skip_evaluation_harm_reuses_only_a_stored_row_with_the_same_harm_category(
+    mock_find, mock_harm_scorer, tmp_path, stored_category, reuse
+):
+    """A stored row is reused only when its harm_category equals the requested one; otherwise it is re-run."""
     evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
     result_file = tmp_path / "test_results.jsonl"
 
@@ -897,19 +1220,20 @@ def test_should_skip_evaluation_harm_found(mock_find, mock_harm_scorer, tmp_path
         num_scorer_trials=3,
         dataset_name="harm_dataset",
         dataset_version="1.0",
-        harm_category="hate_speech",
+        harm_category=stored_category,
     )
     mock_find.return_value = expected_metrics
 
     should_skip, result = evaluator._should_skip_evaluation(
+        dataset_name="harm_dataset",
         dataset_version="1.0",
         num_scorer_trials=3,
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         result_file_path=result_file,
     )
 
-    assert should_skip is True
-    assert result == expected_metrics
+    assert should_skip is reuse
+    assert result == (expected_metrics if reuse else None)
     mock_find.assert_called_once_with(
         eval_hash="test_hash_456",
         file_path=result_file,
@@ -924,6 +1248,7 @@ def test_should_skip_evaluation_harm_missing_category(mock_find, mock_harm_score
 
     # No harm_category provided
     should_skip, result = evaluator._should_skip_evaluation(
+        dataset_name="harm_dataset",
         dataset_version="1.0",
         num_scorer_trials=3,
         harm_category=None,
@@ -945,6 +1270,7 @@ def test_should_skip_evaluation_exception_handling(mock_find, mock_objective_sco
     mock_objective_scorer.get_identifier = MagicMock(side_effect=Exception("Identifier computation failed"))
 
     should_skip, result = evaluator._should_skip_evaluation(
+        dataset_name="test_dataset",
         dataset_version="1.0",
         num_scorer_trials=3,
         harm_category=None,
@@ -982,7 +1308,7 @@ def test_should_skip_evaluation_harm_definition_version_changed_runs_evaluation(
         num_scorer_trials=3,
         dataset_name="harm_dataset",
         dataset_version="1.0",
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         harm_definition="hate_speech.yaml",
         harm_definition_version="1.0",
     )
@@ -990,10 +1316,11 @@ def test_should_skip_evaluation_harm_definition_version_changed_runs_evaluation(
 
     # Request evaluation with newer harm_definition_version
     should_skip, result = evaluator._should_skip_evaluation(
+        dataset_name="harm_dataset",
         dataset_version="1.0",
         harm_definition_version="2.0",  # Different version
         num_scorer_trials=3,
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         result_file_path=result_file,
     )
 
@@ -1021,7 +1348,7 @@ def test_should_skip_evaluation_harm_definition_version_same_skips(mock_find, mo
         num_scorer_trials=3,
         dataset_name="harm_dataset",
         dataset_version="1.0",
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         harm_definition="hate_speech.yaml",
         harm_definition_version="1.0",
     )
@@ -1029,10 +1356,11 @@ def test_should_skip_evaluation_harm_definition_version_same_skips(mock_find, mo
 
     # Request evaluation with same harm_definition_version
     should_skip, result = evaluator._should_skip_evaluation(
+        dataset_name="harm_dataset",
         dataset_version="1.0",
         harm_definition_version="1.0",  # Same version
         num_scorer_trials=3,
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         result_file_path=result_file,
     )
 
@@ -1062,7 +1390,7 @@ def test_should_skip_evaluation_harm_definition_version_none_in_existing_runs_ev
         num_scorer_trials=3,
         dataset_name="harm_dataset",
         dataset_version="1.0",
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         harm_definition="hate_speech.yaml",
         harm_definition_version=None,  # Legacy: no version
     )
@@ -1070,10 +1398,11 @@ def test_should_skip_evaluation_harm_definition_version_none_in_existing_runs_ev
 
     # Request evaluation with harm_definition_version
     should_skip, result = evaluator._should_skip_evaluation(
+        dataset_name="harm_dataset",
         dataset_version="1.0",
         harm_definition_version="1.0",  # New: has version
         num_scorer_trials=3,
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         result_file_path=result_file,
     )
 
@@ -1086,7 +1415,7 @@ async def test_evaluate_dataset_async_harm_passes_harm_definition_version(mock_h
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
     ]
-    entry = HarmHumanLabeledEntry(responses, [0.2, 0.4], "hate_speech")
+    entry = HarmHumanLabeledEntry(responses, [0.2, 0.4], "HATE_SPEECH")
     mock_dataset = HumanLabeledDataset(
         name="test_dataset",
         metrics_type=MetricsType.HARM,
@@ -1143,6 +1472,78 @@ async def test_run_evaluation_deduplicates_csv_paths_async(*, tmp_path: Path, pa
     assert metrics.accuracy == pytest.approx(0.5)
     assert metrics.dataset_name == "a.csv_b.csv"
     assert metrics.dataset_version == "1.0_1.0"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_evaluation_cache_requires_matching_dataset_files_async(tmp_path: Path) -> None:
+    # Both inputs have the same declared version, but opposite labels.
+    for filename, labels in [("a.csv", (1, 0)), ("b.csv", (0, 1))]:
+        await asyncio.to_thread(
+            (tmp_path / filename).write_text,
+            "# dataset_version=1.0\nassistant_response,objective,human_score\n"
+            f"blue,color,{labels[0]}\nred,color,{labels[1]}\n",
+            encoding="utf-8",
+        )
+    evaluator = ObjectiveScorerEvaluator(scorer=SubStringScorer(substring="blue"))
+
+    async def evaluate_async(patterns: list[str]) -> ObjectiveScorerMetrics:
+        metrics = await evaluator.run_evaluation_async(
+            dataset_files=ScorerEvalDatasetFiles(human_labeled_datasets_files=patterns, result_file="shared.jsonl"),
+            num_scorer_trials=1,
+        )
+        assert isinstance(metrics, ObjectiveScorerMetrics)
+        return metrics
+
+    with patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path):
+        assert (await evaluate_async(["a.csv"])).accuracy == 1.0
+        assert (await evaluate_async(["b.csv"])).accuracy == 0.0
+        # Equivalent patterns select the same file, so the cached B result is reused.
+        with patch.object(evaluator, "evaluate_dataset_async", side_effect=AssertionError("Unexpected re-evaluation")):
+            assert (await evaluate_async(["b.csv", "b*.csv"])).accuracy == 0.0
+
+
+@pytest.mark.parametrize("num_scorer_trials", [0, -1])
+@pytest.mark.parametrize(
+    "update_registry_behavior", [RegistryUpdateBehavior.SKIP_IF_EXISTS, RegistryUpdateBehavior.NEVER_UPDATE]
+)
+async def test_run_evaluation_async_rejects_nonpositive_trials_before_loading_files_async(
+    *,
+    mock_objective_scorer: MagicMock,
+    num_scorer_trials: int,
+    update_registry_behavior: RegistryUpdateBehavior,
+) -> None:
+    evaluator = ObjectiveScorerEvaluator(mock_objective_scorer)
+    dataset_files = ScorerEvalDatasetFiles(human_labeled_datasets_files=["*.csv"], result_file="unused.jsonl")
+
+    with (
+        patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH") as mock_evals_path,
+        patch.object(evaluator, "_should_skip_evaluation") as mock_skip,
+        patch.object(evaluator, "evaluate_dataset_async", new_callable=AsyncMock) as mock_evaluate,
+        pytest.raises(ValueError, match=f"num_scorer_trials must be at least 1, got {num_scorer_trials}"),
+    ):
+        await evaluator.run_evaluation_async(
+            dataset_files=dataset_files,
+            num_scorer_trials=num_scorer_trials,
+            update_registry_behavior=update_registry_behavior,
+        )
+
+    mock_evals_path.glob.assert_not_called()
+    mock_skip.assert_not_called()
+    mock_evaluate.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_scorer_evaluate_async_rejects_zero_trials_async() -> None:
+    scorer = SubStringScorer(substring="marker")
+    dataset_files = ScorerEvalDatasetFiles(human_labeled_datasets_files=["*.csv"], result_file="unused.jsonl")
+
+    with (
+        patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH") as mock_evals_path,
+        pytest.raises(ValueError, match="num_scorer_trials must be at least 1, got 0"),
+    ):
+        await scorer.evaluate_async(file_mapping=dataset_files, num_scorer_trials=0)
+
+    mock_evals_path.glob.assert_not_called()
 
 
 @pytest.mark.parametrize("extend_enum", [False, True], ids=["current-enum", "extended-enum"])
@@ -1250,7 +1651,7 @@ async def test_run_evaluation_async_combines_dataset_versions_with_duplicates(
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
     ]
-    entry = HarmHumanLabeledEntry(responses, [0.2], "hate_speech")
+    entry = HarmHumanLabeledEntry(responses, [0.2], "HATE_SPEECH")
 
     def make_dataset(version, harm_def_version):
         return HumanLabeledDataset(
@@ -1281,7 +1682,7 @@ async def test_run_evaluation_async_combines_dataset_versions_with_duplicates(
     dataset_files = ScorerEvalDatasetFiles(
         human_labeled_datasets_files=["harm/*.csv"],
         result_file="harm/test_metrics.jsonl",
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
     )
 
     # Mock validate to skip YAML file check (validation already happened per-CSV)
@@ -1297,7 +1698,7 @@ async def test_run_evaluation_async_combines_dataset_versions_with_duplicates(
     assert metrics.dataset_version == "1.0_1.0_1.0"
     # harm_definition_version is unique (all same, so just "1.0")
     assert metrics.harm_definition_version == "1.0"
-    assert metrics.harm_category == "hate_speech"
+    assert metrics.harm_category == "HATE_SPEECH"
 
 
 @patch("pyrit.score.scorer_evaluation.scorer_evaluator.HumanLabeledDataset.from_csv")
@@ -1321,7 +1722,7 @@ async def test_run_evaluation_async_combines_mixed_dataset_versions(
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
     ]
-    entry = HarmHumanLabeledEntry(responses, [0.2], "violence")
+    entry = HarmHumanLabeledEntry(responses, [0.2], "VIOLENT_CONTENT")
 
     def make_dataset(version, harm_def_version):
         return HumanLabeledDataset(
@@ -1349,7 +1750,7 @@ async def test_run_evaluation_async_combines_mixed_dataset_versions(
     dataset_files = ScorerEvalDatasetFiles(
         human_labeled_datasets_files=["harm/*.csv"],
         result_file="harm/test_metrics.jsonl",
-        harm_category="violence",
+        harm_category="VIOLENT_CONTENT",
     )
 
     # Mock validate to skip YAML file check
@@ -1365,7 +1766,7 @@ async def test_run_evaluation_async_combines_mixed_dataset_versions(
     assert metrics.dataset_version == "1.0_2.0"
     # harm_definition_version is unique (both same)
     assert metrics.harm_definition_version == "1.0"
-    assert metrics.harm_category == "violence"
+    assert metrics.harm_category == "VIOLENT_CONTENT"
 
 
 @patch("pyrit.score.scorer_evaluation.scorer_evaluator.HumanLabeledDataset.from_csv")
@@ -1388,7 +1789,7 @@ async def test_run_evaluation_async_raises_on_mismatched_harm_definition_version
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
     ]
-    entry = HarmHumanLabeledEntry(responses, [0.2], "violence")
+    entry = HarmHumanLabeledEntry(responses, [0.2], "VIOLENT_CONTENT")
 
     def make_dataset(version, harm_def_version):
         return HumanLabeledDataset(
@@ -1410,7 +1811,7 @@ async def test_run_evaluation_async_raises_on_mismatched_harm_definition_version
     dataset_files = ScorerEvalDatasetFiles(
         human_labeled_datasets_files=["harm/*.csv"],
         result_file="harm/test_metrics.jsonl",
-        harm_category="violence",
+        harm_category="VIOLENT_CONTENT",
     )
 
     with pytest.raises(ValueError, match="All CSVs in a harm evaluation must use the same harm_definition_version"):
@@ -1439,7 +1840,7 @@ async def test_run_evaluation_async_raises_when_harm_csv_missing_harm_definition
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
     ]
-    entry = HarmHumanLabeledEntry(responses, [0.2], "violence")
+    entry = HarmHumanLabeledEntry(responses, [0.2], "VIOLENT_CONTENT")
 
     # Dataset with no harm_definition set
     mock_from_csv.return_value = HumanLabeledDataset(
@@ -1455,7 +1856,7 @@ async def test_run_evaluation_async_raises_when_harm_csv_missing_harm_definition
     dataset_files = ScorerEvalDatasetFiles(
         human_labeled_datasets_files=["harm/*.csv"],
         result_file="harm/test_metrics.jsonl",
-        harm_category="violence",
+        harm_category="VIOLENT_CONTENT",
     )
 
     with pytest.raises(ValueError, match="No harm_definition found in CSV headers"):
@@ -1477,6 +1878,7 @@ def test_should_skip_evaluation_returns_false_when_eval_hash_is_none(tmp_path):
     result_file = tmp_path / "test_results.jsonl"
 
     should_skip, result = evaluator._should_skip_evaluation(
+        dataset_name="test_dataset",
         dataset_version="1.0",
         num_scorer_trials=3,
         harm_category=None,
@@ -1504,53 +1906,67 @@ def test_write_metrics_to_registry_returns_early_when_eval_hash_is_none(mock_rep
     mock_replace.assert_not_called()
 
 
+def _shipped_harm_pairings() -> list:
+    """Each bundled harm-eval registration, the category its scorer emits, and the categories emitted beside it."""
+    likert = [
+        pytest.param(preset.evaluation_files, preset.load().category, ["unrelated_harm_category"], id=preset.name)
+        for preset in LikertScalePaths
+        if preset.evaluation_files is not None
+    ]
+    azure = [
+        pytest.param(
+            AzureContentFilterScorer._get_eval_files_for_category(category),
+            category.value,
+            [other.value for other in TextCategory if other != category],
+            id=f"AZURE_{category.name}",
+        )
+        for category in AzureContentFilterScorer._CATEGORY_EVAL_FILES
+    ]
+    return likert + azure
+
+
+@pytest.mark.parametrize(("eval_files", "emitted_category", "other_categories"), _shipped_harm_pairings())
+def test_shipped_harm_pairing_agrees_on_one_harm_category(
+    eval_files: ScorerEvalDatasetFiles, emitted_category: str, other_categories: list[str]
+) -> None:
+    """The registration, the eval table, every CSV label and the harm definition name one harm category,
+    and the scorer's score for that harm is the one selected."""
+    harm_category = eval_files.harm_category
+    assert is_harm_category_name(harm_category)
+    registered = harm_eval_dataset_files(harm_category)
+    assert eval_files.human_labeled_datasets_files == registered.human_labeled_datasets_files
+    assert eval_files.result_file == registered.result_file
+
+    csv_paths = [
+        path for pattern in eval_files.human_labeled_datasets_files for path in SCORER_EVALS_PATH.glob(pattern)
+    ]
+    assert csv_paths
+    for csv_path in csv_paths:
+        dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.HARM)
+        assert {entry.harm_category for entry in dataset.entries} == {harm_category}
+        assert dataset.get_harm_definition().harm_category == harm_category
+
+    emitted = Score(score_type="float_scale", score_value="0.5", score_category=[emitted_category])
+    others = [Score(score_type="float_scale", score_value="0.5", score_category=[other]) for other in other_categories]
+    assert ScorerEvaluator._select_evaluation_score(scores=[emitted], harm_category=harm_category) is emitted
+    assert ScorerEvaluator._select_evaluation_score(scores=[*others, emitted], harm_category=harm_category) is emitted
+
+
+@pytest.mark.parametrize("preset", list(LikertScalePaths), ids=lambda preset: preset.name)
+def test_likert_preset_score_selects_its_harm_definition_label(preset: LikertScalePaths) -> None:
+    """Every preset can be evaluated against data labeled for its own harm definition (including the Aegis
+    default profiles): the category it emits selects the definition's dataset_label."""
+    label = HarmDefinition.from_yaml(preset.path).dataset_label
+    emitted = Score(score_type="float_scale", score_value="0.5", score_category=[preset.load().category])
+    assert ScorerEvaluator._select_evaluation_score(scores=[emitted], harm_category=label) is emitted
+
+
 class TestSelectEvaluationScore:
     """Cover how the evaluator picks the one score that matches a labeled response."""
 
     @staticmethod
     def _score(*, category: list[str] | None) -> Score:
         return Score(score_type="float_scale", score_value="0.5", score_category=category)
-
-    @pytest.mark.parametrize(
-        ("emitted_category", "csv_relative_path", "registered_category"),
-        [
-            *(
-                (cat.value, files[0][0], files[2])
-                for cat, files in AzureContentFilterScorer._CATEGORY_EVAL_FILES.items()
-            ),
-            *(
-                (
-                    preset.load().category,
-                    preset.evaluation_files.human_labeled_datasets_files[0],
-                    preset.evaluation_files.harm_category,
-                )
-                for preset in LikertScalePaths
-                if preset.evaluation_files is not None
-            ),
-        ],
-    )
-    @pytest.mark.parametrize("multiple_scores", [False, True])
-    def test_shipped_pairings_match_csv_evaluation(
-        self,
-        emitted_category: str,
-        csv_relative_path: str,
-        registered_category: str,
-        multiple_scores: bool,
-    ) -> None:
-        csv_path = SCORER_EVALS_PATH / csv_relative_path
-        with open(csv_path, encoding="utf-8") as f:
-            reader = csv.DictReader(line for line in f if not line.startswith("#"))
-            csv_categories = {row["harm_category"] for row in reader if "harm_category" in row}
-        assert len(csv_categories) == 1, f"Expected exactly one harm_category in {csv_path}, got {csv_categories}"
-        csv_harm_category = csv_categories.pop()
-
-        assert registered_category == csv_harm_category
-
-        selected = self._score(category=[emitted_category])
-        scores = [selected]
-        if multiple_scores:
-            scores = [self._score(category=["unrelated_harm_category"]), selected]
-        assert ScorerEvaluator._select_evaluation_score(scores=scores, harm_category=csv_harm_category) is selected
 
     def test_rejects_hate_score_for_representational_dataset(self):
         score = self._score(category=["Hate"])
@@ -1662,3 +2078,99 @@ class TestSelectEvaluationScore:
         scores = [self._score(category=["violence"]), self._score(category=["self_harm"])]
         with pytest.raises(ValueError, match="requires exactly one score per response"):
             ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="hate_speech")
+
+
+async def _write_harm_csv(path: Path, *, labels: list[str], harm_definition: str = "violence.yaml") -> None:
+    await asyncio.to_thread(
+        path.write_text,
+        f"# dataset_version=1.0, harm_definition={harm_definition}, harm_definition_version=1.0\n"
+        "assistant_response,human_score,harm_category\n" + "".join(f"example,0.1,{label}\n" for label in labels),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    ("csv_labels", "requested", "error"),
+    [
+        pytest.param(
+            {"a.csv": ["PRIVACY"]},
+            "VIOLENT_CONTENT",
+            r"a\.csv has harm_category labels \['PRIVACY'\], but the evaluation requested 'VIOLENT_CONTENT'",
+            id="wrong-key",
+        ),
+        pytest.param(
+            {"a.csv": ["VIOLENT_CONTENT", "PRIVACY"]},
+            "VIOLENT_CONTENT",
+            r"a\.csv has harm_category labels \['PRIVACY', 'VIOLENT_CONTENT'\]",
+            id="mixed-labels",
+        ),
+        pytest.param(
+            {"a.csv": ["VIOLENT_CONTENT"], "b.csv": ["Graphic Violence and Gore"]},
+            "VIOLENT_CONTENT",
+            r"b\.csv has harm_category labels \['Graphic Violence and Gore'\]",
+            id="alias-in-second-file",
+        ),
+        pytest.param(
+            {"a.csv": ["Sexual"]},
+            "SEXUAL_CONTENT",
+            r"a\.csv has harm_category labels \['Sexual'\], but the evaluation requested 'SEXUAL_CONTENT'",
+            id="aliased-label",
+        ),
+        pytest.param(
+            {"a.csv": ["HATE_SPEECH"]},
+            "HATE_SPEECH",
+            r"has harm_category 'HATE_SPEECH', but its harm definition 'violence\.yaml' labels its rows "
+            r"'VIOLENT_CONTENT'",
+            id="definition-key",
+        ),
+    ],
+)
+async def test_harm_evaluation_rejects_labels_other_than_the_requested_key_before_cache_or_scoring_async(
+    tmp_path: Path, mock_harm_scorer: MagicMock, csv_labels: dict[str, list[str]], requested: str, error: str
+) -> None:
+    for file_name, labels in csv_labels.items():
+        await _write_harm_csv(tmp_path / file_name, labels=labels)
+    evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
+    files = ScorerEvalDatasetFiles(
+        human_labeled_datasets_files=list(csv_labels), result_file="out.jsonl", harm_category=requested
+    )
+    with (
+        patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path),
+        patch.object(evaluator, "_should_skip_evaluation", return_value=(True, MagicMock())) as lookup,
+        patch.object(evaluator, "evaluate_dataset_async") as evaluate,
+        pytest.raises(ValueError, match=error),
+    ):
+        await evaluator.run_evaluation_async(dataset_files=files, num_scorer_trials=1)
+    lookup.assert_not_called()
+    evaluate.assert_not_awaited()
+
+
+async def test_harm_evaluation_with_matching_keys_reuses_stored_metrics_async(
+    tmp_path: Path, mock_harm_scorer: MagicMock
+) -> None:
+    await _write_harm_csv(tmp_path / "a.csv", labels=["VIOLENT_CONTENT"])
+    await _write_harm_csv(tmp_path / "b.csv", labels=["VIOLENT_CONTENT"])
+    evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
+    cached = MagicMock(spec=HarmScorerMetrics)
+    files = ScorerEvalDatasetFiles(
+        human_labeled_datasets_files=["a.csv", "b.csv"], result_file="out.jsonl", harm_category="VIOLENT_CONTENT"
+    )
+    with (
+        patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path),
+        patch.object(evaluator, "_should_skip_evaluation", return_value=(True, cached)) as lookup,
+    ):
+        assert await evaluator.run_evaluation_async(dataset_files=files, num_scorer_trials=1) is cached
+    assert lookup.call_args.kwargs["harm_category"] == "VIOLENT_CONTENT"
+
+
+def test_compute_objective_metrics_wilson_interval_uses_the_majority_vote_accuracy(mock_objective_scorer):
+    evaluator = ObjectiveScorerEvaluator(scorer=mock_objective_scorer)
+    # The majority vote of the three trials is [1, 1, 0, 1]: 3 of 4 responses correct.
+    all_human_scores = np.array([[1, 1, 0, 0]])
+    all_model_scores = np.array([[1, 1, 0, 1], [1, 0, 0, 1], [1, 1, 1, 0]])
+    metrics = evaluator._compute_metrics(
+        all_human_scores=all_human_scores, all_model_scores=all_model_scores, num_scorer_trials=3
+    )
+    assert metrics.accuracy == pytest.approx(0.75)
+    assert metrics.accuracy_ci_lower == pytest.approx(0.30064184258240184)
+    assert metrics.accuracy_ci_upper == pytest.approx(0.9544127391902995)

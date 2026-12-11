@@ -248,8 +248,12 @@ def test_general_true_false_scorer_identifier_differs_by_output_keys(key_name: s
     assert default_ident.hash != custom_ident.hash
     assert default_ident.eval_hash != custom_ident.eval_hash
 
-    default_wire = default_ident.children["response_handler"].children["response_handler"]
-    custom_wire = custom_ident.children["response_handler"].children["response_handler"]
+    default_wrapper = default_ident.get_child("response_handler")
+    custom_wrapper = custom_ident.get_child("response_handler")
+    assert default_wrapper is not None
+    assert custom_wrapper is not None
+    default_wire = default_wrapper.get_child("response_handler")
+    custom_wire = custom_wrapper.get_child("response_handler")
     assert isinstance(default_wire, ComponentIdentifier)
     assert isinstance(custom_wire, ComponentIdentifier)
     assert custom_wire.params[key_name] == custom_value
@@ -303,7 +307,9 @@ def test_general_true_false_scorer_identifier_reflects_json_schema_response_hand
 
     ident = scorer.get_identifier()
     assert ident.unique_name != default_scorer.get_identifier().unique_name
-    wire_ident = ident.children["response_handler"].children["response_handler"]
+    wrapper = ident.get_child("response_handler")
+    assert wrapper is not None
+    wire_ident = wrapper.get_child("response_handler")
     assert isinstance(wire_ident, ComponentIdentifier)
     assert wire_ident == handler.get_identifier()
     assert wire_ident.params["score_value_output_key"] == "custom_score_from_handler"
@@ -320,6 +326,7 @@ def test_general_true_false_scorer_identifier_reflects_json_schema_response_hand
         ("category_output_key", "label"),
     ],
 )
+@pytest.mark.usefixtures("patch_central_database")
 def test_general_true_false_scorer_identifier_reflects_callable_response_handler(
     key_name: str, custom_value: str
 ) -> None:
@@ -329,8 +336,10 @@ def test_general_true_false_scorer_identifier_reflects_callable_response_handler
     def parser(_: str) -> dict[str, str]:
         return {"score_value": "true", "verdict": "false", "rationale": "r"}
 
-    default_handler = CallableResponseHandler(parser=parser)
-    custom_handler = CallableResponseHandler(parser=parser, **{key_name: custom_value})
+    default_handler = CallableResponseHandler(parser=parser, parser_fingerprint="dual-verdict-v1")
+    custom_handler = CallableResponseHandler(
+        parser=parser, parser_fingerprint="dual-verdict-v1", **{key_name: custom_value}
+    )
 
     scorer_1 = SelfAskGeneralTrueFalseScorer(
         chat_target=chat_target,
@@ -348,7 +357,60 @@ def test_general_true_false_scorer_identifier_reflects_callable_response_handler
     assert ident_1.hash != ident_2.hash
     assert ident_1.unique_name != ident_2.unique_name
     assert ident_1.eval_hash != ident_2.eval_hash
-    wire_ident = ident_2.children["response_handler"].children["response_handler"]
+    wrapper = ident_2.get_child("response_handler")
+    assert wrapper is not None
+    wire_ident = wrapper.get_child("response_handler")
     assert isinstance(wire_ident, ComponentIdentifier)
     assert wire_ident == custom_handler.get_identifier()
     assert wire_ident.params[key_name] == custom_value
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_general_true_false_scorer_distinguishes_callable_fingerprints() -> None:
+    from functools import partial
+
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+
+    def parse_with_labels(text: str, *, labels: dict[int, str]) -> dict[str, str]:
+        return {"score_value": labels[int(text)], "rationale": "r"}
+
+    def parser_for(verdict: str):
+        def parse(_: str) -> dict[str, str]:
+            return {"score_value": verdict, "rationale": "r"}
+
+        return parse
+
+    def default_parser_for(verdict: str):
+        def parse(_: str, *, value: str = verdict) -> dict[str, str]:
+            return {"score_value": value, "rationale": "r"}
+
+        return parse
+
+    class _InstanceParser:
+        def __init__(self, verdict: str) -> None:
+            self.verdict = verdict
+
+        def parse(self, _: str) -> dict[str, str]:
+            return {"score_value": self.verdict, "rationale": "r"}
+
+    for first_parser, second_parser in [
+        (partial(parse_with_labels, labels={1: "true"}), partial(parse_with_labels, labels={1: "false"})),
+        (parser_for("true"), parser_for("false")),
+        (default_parser_for("true"), default_parser_for("false")),
+        (_InstanceParser("true").parse, _InstanceParser("false").parse),
+    ]:
+        assert first_parser("1")["score_value"] == "true"
+        assert second_parser("1")["score_value"] == "false"
+        scorer_1 = SelfAskGeneralTrueFalseScorer(
+            chat_target=chat_target,
+            system_prompt_format_string="Score this.",
+            response_handler=CallableResponseHandler(parser=first_parser, parser_fingerprint="true-verdict-v1"),
+        )
+        scorer_2 = SelfAskGeneralTrueFalseScorer(
+            chat_target=chat_target,
+            system_prompt_format_string="Score this.",
+            response_handler=CallableResponseHandler(parser=second_parser, parser_fingerprint="false-verdict-v1"),
+        )
+        assert scorer_1.get_identifier().hash != scorer_2.get_identifier().hash
+        assert scorer_1.get_identifier().eval_hash != scorer_2.get_identifier().eval_hash

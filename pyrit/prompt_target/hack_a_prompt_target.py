@@ -4,7 +4,9 @@
 import enum
 import json
 import logging
-from typing import Any
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Any, ClassVar
 
 from pyrit.common import default_values, net_utility
 from pyrit.models import ComponentIdentifier, Message, construct_response_from_request
@@ -278,6 +280,10 @@ class HackAPromptTarget(PromptTarget):
     BASE_URL: str = "https://www.hackaprompt.com"
     session_id_environment_variable: str = "HACK_A_PROMPT_SESSION_ID"
     cookie_environment_variable: str = "HACK_A_PROMPT_COOKIE"
+    server_fallback_parameters: ClassVar[Mapping[str, str | None]] = MappingProxyType(
+        {"session_id": None, "cookie": None}
+    )
+    environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"cookie", "session_id"})
 
     # Prefixes of the data-stream parts this target reads, see _parse_stream.
     # ``0:`` carries model text and ``3:`` carries an error the server chose to
@@ -578,7 +584,7 @@ class HackAPromptTarget(PromptTarget):
                 raise ValueError(f"The chat response reported an error: {line!r}")
 
             if line.startswith(cls._FINISH_PART_PREFIXES):
-                finish = cls._decode_part(line, line[:2])
+                finish = cls._decode_part(line=line, prefix=line[:2])
                 if isinstance(finish, dict) and finish.get("finishReason") == "error":
                     raise ValueError(f"The chat response finished with an error: {finish!r}")
                 continue
@@ -586,7 +592,7 @@ class HackAPromptTarget(PromptTarget):
             if not line.startswith(cls._TEXT_PART_PREFIX):
                 continue
 
-            piece = cls._decode_part(line, cls._TEXT_PART_PREFIX)
+            piece = cls._decode_part(line=line, prefix=cls._TEXT_PART_PREFIX)
             if not isinstance(piece, str):
                 raise ValueError(
                     f"A '{cls._TEXT_PART_PREFIX}' part of the chat response did not hold a string: {line!r}"
@@ -602,7 +608,7 @@ class HackAPromptTarget(PromptTarget):
         return "".join(pieces)
 
     @classmethod
-    def _decode_part(cls, line: str, prefix: str) -> Any:
+    def _decode_part(cls, *, line: str, prefix: str) -> Any:
         """
         Decode the JSON payload of one data-stream part.
 

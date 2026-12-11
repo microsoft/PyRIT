@@ -4,7 +4,7 @@ import { Select, type SelectOnChangeData } from '@fluentui/react-components'
 
 import HelpField from '@/components/HelpField'
 import type { TargetInstance } from '@/types'
-import { targetModelName } from '@/utils/targetIdentity'
+import { targetOptionLabel } from '@/utils/targetIdentity'
 
 import { useTargetSelectStyles } from './TargetSelect.styles'
 
@@ -17,6 +17,8 @@ interface TargetSelectProps {
   readonly help?: string
   placeholder?: string
   disabled?: boolean
+  required?: boolean
+  validationMessage?: string | undefined
 }
 
 /** A controlled registry selector; the caller owns selection and persistence. */
@@ -29,10 +31,12 @@ export default function TargetSelect({
   help,
   placeholder = 'Select a target',
   disabled = false,
+  required = false,
+  validationMessage,
 }: TargetSelectProps) {
   const styles = useTargetSelectStyles()
   return (
-    <HelpField label={label} hint={hint} help={help}>
+    <HelpField label={label} hint={hint} help={help} required={required} validationMessage={validationMessage}>
       <Select
         className={styles.select}
         value={value}
@@ -42,14 +46,11 @@ export default function TargetSelect({
         }}
       >
         <option value="">{placeholder}</option>
-        {targets.map((target: TargetInstance) => {
-          const model = targetModelName(target)
-          return (
-            <option key={target.target_registry_name} value={target.target_registry_name}>
-              {model ? `${target.target_registry_name} (${model})` : target.target_registry_name}
-            </option>
-          )
-        })}
+        {targets.map((target: TargetInstance) => (
+          <option key={target.target_registry_name} value={target.target_registry_name}>
+            {targetOptionLabel(target)}
+          </option>
+        ))}
       </Select>
     </HelpField>
   )

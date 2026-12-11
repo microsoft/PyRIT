@@ -8,19 +8,32 @@ from __future__ import annotations
 import asyncio
 import os
 import stat
+import subprocess
 import threading
 import time
 from contextlib import nullcontext
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, TypeVar, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unit.async_utils import TEST_WATCHDOG_SECONDS, wait_for_event_async
+from unit.async_utils import (
+    TEST_WATCHDOG_SECONDS,
+    drain_tasks_async,
+    wait_for_completion_async,
+    wait_for_event_async,
+)
 
-from pyrit._code_execution import DockerRuntimeProfile, DockerSandboxClient, SandboxExecutionError, docker_client
+from pyrit._code_execution import (
+    DockerExecutionClient,
+    DockerRuntimeProfile,
+    ExecutionClient,
+    ExecutionInfrastructureError,
+    ExecutionInputError,
+    docker_client,
+)
 from pyrit._code_execution.docker_client import _ClientOutput, _ContainerState, _InvocationResult
-from pyrit.models.code_execution import _ProgramInvocation, _SandboxRun
+from pyrit.models.code_execution import _ExecutionRun, _ProgramInvocation
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -33,8 +46,8 @@ _STARTED = "2026-10-21T00:00:00Z"
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> DockerSandboxClient:
-    instance = DockerSandboxClient(
+def client(tmp_path: Path) -> DockerExecutionClient:
+    instance = DockerExecutionClient(
         profiles={"python": DockerRuntimeProfile(image=_IMAGE, command=("python3", "-I"))},
         docker_executable=str(tmp_path / "no-docker"),
     )
@@ -79,6 +92,7 @@ def _control(
     code: int = 0,
     oom: bool = False,
     removal_fails: bool = False,
+    inspect_fails: bool = False,
     capabilities: str = "cgroupfs true true true true true",
     volumes: str = "null",
 ) -> AsyncMock:
@@ -89,6 +103,8 @@ def _control(
         if arguments[:2] == ("image", "inspect"):
             return 0, volumes
         if arguments[0] == "inspect":
+            if inspect_fails:
+                return -1, "docker inspect timed out"
             started = "0001-01-01T00:00:00Z" if state == "created" else _STARTED
             return 0, f"{state} {code} {str(oom).lower()} {started}"
         if arguments[0] == "kill":
@@ -102,7 +118,32 @@ def _control(
     return AsyncMock(side_effect=command_async)
 
 
-async def _run_async(client: DockerSandboxClient) -> _SandboxRun:
+async def test_a_failed_inspection_after_a_run_is_not_reported_as_never_started_async(
+    client: DockerExecutionClient,
+) -> None:
+    with (
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=_process(output=b"ran")),
+        patch.object(client, "_control_async", _control(inspect_fails=True)),
+        pytest.raises(ExecutionInfrastructureError, match="could not inspect the container") as raised,
+    ):
+        await _run_async(client)
+    # The program may have run, so the outcome stays unknown rather than "never started".
+    assert raised.value.invoked is True
+
+
+async def test_a_docker_client_that_cannot_start_reports_the_program_as_not_run_async(
+    client: DockerExecutionClient,
+) -> None:
+    with (
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, side_effect=OSError("not found")),
+        patch.object(client, "_control_async", _control()),
+        pytest.raises(ExecutionInfrastructureError, match="could not start") as raised,
+    ):
+        await _run_async(client)
+    assert raised.value.invoked is False
+
+
+async def _run_async(client: DockerExecutionClient) -> _ExecutionRun:
     return await client.execute_async(
         program="print('ok')", runtime_profile_name="python", invocations=(_ProgramInvocation(),)
     )
@@ -122,31 +163,35 @@ async def _run_async(client: DockerSandboxClient) -> _SandboxRun:
     ],
 )
 async def test_unsupported_resource_controls_prevent_execution_async(
-    client: DockerSandboxClient, tmp_path: Path, capabilities: str
+    client: DockerExecutionClient, tmp_path: Path, capabilities: str
 ) -> None:
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
         patch.object(client, "_control_async", _control(capabilities=capabilities)),
-        pytest.raises(SandboxExecutionError, match="must support cgroup"),
+        pytest.raises(ExecutionInfrastructureError, match="must support cgroup") as raised,
     ):
         await _run_async(client)
+    assert raised.value.invoked is False
     launch.assert_not_awaited()
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
 
 
 @pytest.mark.parametrize("volumes", ['{"/data":{}}', '{"/tmp":{}}', "invalid metadata"])
-async def test_image_volumes_prevent_execution_async(client: DockerSandboxClient, tmp_path: Path, volumes: str) -> None:
+async def test_image_volumes_prevent_execution_async(
+    client: DockerExecutionClient, tmp_path: Path, volumes: str
+) -> None:
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
         patch.object(client, "_control_async", _control(volumes=volumes)),
-        pytest.raises(SandboxExecutionError, match="must not declare volumes"),
+        pytest.raises(ExecutionInfrastructureError, match="must not declare volumes") as raised,
     ):
         await _run_async(client)
+    assert raised.value.invoked is False
     launch.assert_not_awaited()
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
 
 
-async def test_systemd_controls_and_empty_volume_map_allow_execution_async(client: DockerSandboxClient) -> None:
+async def test_systemd_controls_and_empty_volume_map_allow_execution_async(client: DockerExecutionClient) -> None:
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=_process()),
         patch.object(client, "_control_async", _control(capabilities="systemd true true true true true", volumes="{}")),
@@ -156,26 +201,27 @@ async def test_systemd_controls_and_empty_volume_map_allow_execution_async(clien
 
 @pytest.mark.parametrize(("command", "message"), [("info", "resource support"), ("image", "runtime image")])
 async def test_preflight_failures_prevent_execution_async(
-    client: DockerSandboxClient, command: str, message: str
+    client: DockerExecutionClient, command: str, message: str
 ) -> None:
     healthy = _control()
 
     async def control_async(*arguments: str) -> tuple[int, str]:
         if arguments[0] == command:
             return 1, "unavailable"
-        response: tuple[int, str] = await healthy(*arguments)
-        return response
+        # healthy wraps command_async, which returns tuple[int, str].
+        return cast("tuple[int, str]", await healthy(*arguments))
 
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
         patch.object(client, "_control_async", side_effect=control_async),
-        pytest.raises(SandboxExecutionError, match=f"could not inspect.*{message}"),
+        pytest.raises(ExecutionInfrastructureError, match=f"could not inspect.*{message}") as raised,
     ):
         await _run_async(client)
+    assert raised.value.invoked is False
     launch.assert_not_awaited()
 
 
-def test_run_arguments_enforce_runtime_and_isolation(client: DockerSandboxClient, tmp_path: Path) -> None:
+def test_run_arguments_enforce_runtime_and_isolation(client: DockerExecutionClient, tmp_path: Path) -> None:
     command = ("python3", "-I", "/program/main.py", "argument")
     argv = client._run_arguments(
         name="test-container", profile=client._profiles["python"], program_dir=tmp_path, resolved_command=command
@@ -212,7 +258,7 @@ def test_run_arguments_enforce_runtime_and_isolation(client: DockerSandboxClient
     ],
 )
 async def test_container_and_client_outcomes_async(
-    client: DockerSandboxClient,
+    client: DockerExecutionClient,
     tmp_path: Path,
     state: str,
     code: int,
@@ -228,8 +274,10 @@ async def test_container_and_client_outcomes_async(
         patch.object(client, "_run_arguments", wraps=client._run_arguments) as arguments,
     ):
         if error is not None:
-            with pytest.raises(SandboxExecutionError, match=error):
+            with pytest.raises(ExecutionInfrastructureError, match=error) as raised:
                 await _run_async(client)
+            # Only a container that never started is known not to have run the program.
+            assert raised.value.invoked is (state != "created")
         else:
             event = (await _run_async(client)).events[0]
             assert event.exit_code == (None if oom else code)
@@ -243,7 +291,7 @@ async def test_container_and_client_outcomes_async(
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
 
 
-async def test_startup_consumes_shared_deadline_before_capture_async(client: DockerSandboxClient) -> None:
+async def test_startup_consumes_shared_deadline_before_capture_async(client: DockerExecutionClient) -> None:
     process = _process()
     scope_entered = asyncio.Event()
 
@@ -276,7 +324,7 @@ async def test_startup_consumes_shared_deadline_before_capture_async(client: Doc
 
 
 async def test_deadline_expiry_during_startup_prevents_capture_async(
-    client: DockerSandboxClient, tmp_path: Path
+    client: DockerExecutionClient, tmp_path: Path
 ) -> None:
     process, control = _process(returncode=None), _control()
 
@@ -294,7 +342,7 @@ async def test_deadline_expiry_during_startup_prevents_capture_async(
         patch.object(client, "_start_client_async", side_effect=start_async),
         patch.object(client, "_wait_for_invocation_async", new_callable=AsyncMock) as wait,
         patch.object(client, "_control_async", control),
-        pytest.raises(SandboxExecutionError, match="did not finish starting before its deadline"),
+        pytest.raises(ExecutionInfrastructureError, match="did not finish starting before its deadline"),
     ):
         await _run_async(client)
     wait.assert_not_awaited()
@@ -304,7 +352,7 @@ async def test_deadline_expiry_during_startup_prevents_capture_async(
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
 
 
-async def test_capture_and_client_wait_use_remaining_shared_deadline_async(client: DockerSandboxClient) -> None:
+async def test_capture_and_client_wait_use_remaining_shared_deadline_async(client: DockerExecutionClient) -> None:
     process = _process(returncode=None)
     budgets: list[float | None] = []
 
@@ -343,7 +391,7 @@ async def test_capture_and_client_wait_use_remaining_shared_deadline_async(clien
     ],
 )
 async def test_deadline_distinguishes_stalled_capture_client_and_program_async(
-    client: DockerSandboxClient,
+    client: DockerExecutionClient,
     tmp_path: Path,
     eof: bool,
     state: str,
@@ -400,7 +448,7 @@ async def test_deadline_distinguishes_stalled_capture_client_and_program_async(
         patch.object(client, "_control_async", control),
     ):
         if error is not None:
-            with pytest.raises(SandboxExecutionError, match=error):
+            with pytest.raises(ExecutionInfrastructureError, match=error):
                 await _run_async(client)
         else:
             event = (await _run_async(client)).events[0]
@@ -425,7 +473,7 @@ async def test_deadline_distinguishes_stalled_capture_client_and_program_async(
 
 @pytest.mark.parametrize("count", [1, 2])
 async def test_cleanup_failure_keeps_evidence_and_stops_further_invocations_async(
-    client: DockerSandboxClient, count: int
+    client: DockerExecutionClient, count: int
 ) -> None:
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=_process()) as launch,
@@ -440,7 +488,9 @@ async def test_cleanup_failure_keeps_evidence_and_stops_further_invocations_asyn
     launch.assert_awaited_once()
 
 
-async def test_failure_after_a_completed_invocation_returns_partial_results_async(client: DockerSandboxClient) -> None:
+async def test_failure_after_a_completed_invocation_returns_partial_results_async(
+    client: DockerExecutionClient,
+) -> None:
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, side_effect=[_process(), OSError("offline")]),
         patch.object(client, "_control_async", _control()),
@@ -449,11 +499,13 @@ async def test_failure_after_a_completed_invocation_returns_partial_results_asyn
             program="print('ok')", runtime_profile_name="python", invocations=(_ProgramInvocation(),) * 2
         )
     assert [event.invocation_index for event in run.events] == [0]
-    assert "invocation 1" in run.reasons[0] and "offline" in run.reasons[0]
+    assert run.reasons[0].startswith("execution backend error at invocation 1: ") and "offline" in run.reasons[0]
 
 
 @pytest.mark.parametrize("failed", [False, True])
-async def test_startup_is_owned_until_cleanup_async(client: DockerSandboxClient, tmp_path: Path, failed: bool) -> None:
+async def test_startup_is_owned_until_cleanup_async(
+    client: DockerExecutionClient, tmp_path: Path, failed: bool
+) -> None:
     process, entered, release = _process(returncode=None), asyncio.Event(), asyncio.Event()
     created: list[str] = []
     healthy = _control()
@@ -468,8 +520,8 @@ async def test_startup_is_owned_until_cleanup_async(client: DockerSandboxClient,
 
     async def control_async(*arguments: str) -> tuple[int, str]:
         if arguments[0] in ("info", "image"):
-            response: tuple[int, str] = await healthy(*arguments)
-            return response
+            # healthy wraps command_async, which returns tuple[int, str].
+            return cast("tuple[int, str]", await healthy(*arguments))
         if arguments[:2] == ("container", "ls"):
             assert f"name=^/{created[0]}$" in arguments
             return 0, created[0]
@@ -482,7 +534,7 @@ async def test_startup_is_owned_until_cleanup_async(client: DockerSandboxClient,
     ):
         task = asyncio.create_task(_run_async(client))
         try:
-            await asyncio.wait_for(entered.wait(), timeout=5)
+            await wait_for_event_async(event=entered, tasks=[task])
             if not failed:
                 for _ in range(2):
                     task.cancel()
@@ -490,11 +542,11 @@ async def test_startup_is_owned_until_cleanup_async(client: DockerSandboxClient,
                 assert not task.done()
                 assert all(call.args[0] in ("info", "image") for call in control.call_args_list)
             release.set()
-            with pytest.raises(SandboxExecutionError if failed else asyncio.CancelledError):
-                await asyncio.wait_for(task, timeout=5)
+            with pytest.raises(ExecutionInfrastructureError if failed else asyncio.CancelledError):
+                await wait_for_completion_async(future=task)
         finally:
             release.set()
-            await asyncio.gather(task, return_exceptions=True)
+            await drain_tasks_async(task)
     assert control.call_args.args == ("rm", "--force", "--volumes", created[0])
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
     if not failed:
@@ -503,7 +555,7 @@ async def test_startup_is_owned_until_cleanup_async(client: DockerSandboxClient,
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
-def test_program_bytes_and_readonly_file_cleanup(client: DockerSandboxClient, tmp_path: Path, newline: str) -> None:
+def test_program_bytes_and_readonly_file_cleanup(client: DockerExecutionClient, tmp_path: Path, newline: str) -> None:
     workspace = tmp_path / "workspace"
     path = workspace / "program" / "main.py"
     program = "print('\u00e9')\nprint(42)\n".replace("\n", newline)
@@ -520,7 +572,7 @@ def test_program_bytes_and_readonly_file_cleanup(client: DockerSandboxClient, tm
 
 
 async def test_partial_workspace_is_removed_after_write_failure_async(
-    client: DockerSandboxClient, tmp_path: Path
+    client: DockerExecutionClient, tmp_path: Path
 ) -> None:
     with (
         patch.object(client, "_control_async", _control()),
@@ -551,8 +603,8 @@ async def test_input_cancellation_aborts_buffered_writes_async(stage: str) -> No
 
     stream.transport.abort.side_effect = released.set
     stream.drain, stream.wait_closed = AsyncMock(side_effect=drain_async), AsyncMock(side_effect=close_async)
-    task = asyncio.create_task(DockerSandboxClient._feed_stdin_async(stream=stream, data="input"))
-    await asyncio.wait_for(blocked.wait(), timeout=5)
+    task = asyncio.create_task(DockerExecutionClient._feed_stdin_async(stream=stream, data="input"))
+    await wait_for_event_async(event=blocked, tasks=[task])
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -563,7 +615,7 @@ async def test_input_cancellation_aborts_buffered_writes_async(stage: str) -> No
 @pytest.mark.parametrize("phase", ["write", "remove"])
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_file_work_does_not_block_or_outlive_the_call_async(
-    client: DockerSandboxClient, tmp_path: Path, phase: str, cancel: bool
+    client: DockerExecutionClient, tmp_path: Path, phase: str, cancel: bool
 ) -> None:
     entered, release = threading.Event(), threading.Event()
     operation = "_write_program" if phase == "write" else "_remove_workspace"
@@ -573,7 +625,7 @@ async def test_file_work_does_not_block_or_outlive_the_call_async(
     def gated(**kwargs: object) -> None:
         assert threading.get_ident() != loop_thread
         entered.set()
-        assert release.wait(5), "file work blocked the event loop"
+        assert release.wait(TEST_WATCHDOG_SECONDS), "file work blocked the event loop"
         original(**kwargs)
 
     with (
@@ -596,17 +648,17 @@ async def test_file_work_does_not_block_or_outlive_the_call_async(
             release.set()
             if cancel:
                 with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(task, timeout=5)
+                    await wait_for_completion_async(future=task)
             else:
-                assert (await asyncio.wait_for(task, timeout=5)).events[0].exit_code == 0
+                assert (await wait_for_completion_async(future=task)).events[0].exit_code == 0
         finally:
             release.set()
-            await asyncio.gather(task, return_exceptions=True)
+            await drain_tasks_async(task)
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
 
 
 @pytest.mark.parametrize("phase", ["container", "management"])
-async def test_repeated_cancellation_drains_process_cleanup_async(client: DockerSandboxClient, phase: str) -> None:
+async def test_repeated_cancellation_drains_process_cleanup_async(client: DockerExecutionClient, phase: str) -> None:
     process = _process(returncode=None, eof=False)
     running, cleaning, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     calls = 0
@@ -636,18 +688,18 @@ async def test_repeated_cancellation_drains_process_cleanup_async(client: Docker
             _run_async(client) if phase == "container" else client._control_async("inspect", "test")
         )
         try:
-            await asyncio.wait_for(running.wait(), timeout=5)
+            await wait_for_event_async(event=running, tasks=[task])
             task.cancel()
-            await asyncio.wait_for(cleaning.wait(), timeout=5)
+            await wait_for_event_async(event=cleaning, tasks=[task])
             task.cancel()
             await asyncio.sleep(0.01)
             assert not task.done()
             release.set()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, timeout=5)
+                await wait_for_completion_async(future=task)
         finally:
             release.set()
-            await asyncio.gather(task, return_exceptions=True)
+            await drain_tasks_async(task)
     process.kill.assert_called_once()
     assert process.communicate.await_count == (2 if phase == "management" else 1)
     if phase == "container":
@@ -657,13 +709,15 @@ async def test_repeated_cancellation_drains_process_cleanup_async(client: Docker
 
 
 @pytest.mark.parametrize("case", ["empty", "unknown", "missing-client"])
-async def test_invalid_requests_fail_before_execution_async(client: DockerSandboxClient, case: str) -> None:
-    with pytest.raises(SandboxExecutionError if case == "missing-client" else ValueError):
+async def test_invalid_requests_fail_before_execution_async(client: DockerExecutionClient, case: str) -> None:
+    with pytest.raises(ExecutionInfrastructureError if case == "missing-client" else ExecutionInputError) as raised:
         await client.execute_async(
             program="print(1)",
             runtime_profile_name="unknown" if case == "unknown" else "python",
             invocations=() if case == "empty" else (_ProgramInvocation(),),
         )
+    if case == "missing-client":
+        assert raised.value.invoked is False
 
 
 @pytest.mark.parametrize(
@@ -671,7 +725,7 @@ async def test_invalid_requests_fail_before_execution_async(client: DockerSandbo
 )
 def test_invalid_limits(settings: dict[str, object]) -> None:
     with pytest.raises(ValueError):
-        DockerSandboxClient(profiles={"python": DockerRuntimeProfile(image=_IMAGE, command=("python3",))}, **settings)  # type: ignore[arg-type]
+        DockerExecutionClient(profiles={"python": DockerRuntimeProfile(image=_IMAGE, command=("python3",))}, **settings)  # type: ignore[arg-type]
 
 
 def test_profiles_are_explicit_trusted_configuration() -> None:
@@ -683,6 +737,160 @@ def test_profiles_are_explicit_trusted_configuration() -> None:
         with pytest.raises(ValueError):
             DockerRuntimeProfile(**settings)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
-        DockerSandboxClient(profiles={})
+        DockerExecutionClient(profiles={})
     with pytest.raises(ValueError):
-        DockerSandboxClient(profiles={"bad name": DockerRuntimeProfile(image=_IMAGE, command=("python3",))})
+        DockerExecutionClient(profiles={"bad name": DockerRuntimeProfile(image=_IMAGE, command=("python3",))})
+
+
+async def test_cleanup_after_a_failed_start_warns_when_the_container_cannot_be_checked_async(
+    client: DockerExecutionClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def failed_start_async() -> asyncio.subprocess.Process:
+        raise ExecutionInfrastructureError("could not start the client")
+
+    startup = asyncio.ensure_future(failed_start_async())
+    with (
+        patch.object(client, "_control_async", AsyncMock(return_value=(1, "daemon unavailable"))),
+        caplog.at_level("WARNING", logger=docker_client.__name__),
+    ):
+        warning = await client._cleanup_invocation_async(startup=startup, name="pyrit-sandbox-1")
+
+    assert warning == "could not verify cleanup of container pyrit-sandbox-1: daemon unavailable"
+    assert "Docker cleanup failed" in caplog.text
+
+
+async def test_a_capture_that_outlives_the_stopped_client_is_an_infrastructure_failure_async(
+    client: DockerExecutionClient,
+) -> None:
+    process = _process(returncode=None)
+    capture = asyncio.ensure_future(asyncio.Event().wait())
+    try:
+        with (
+            patch.object(client, "_control_async", _control(state="running")),
+            patch.object(client, "_CONTROL_TIMEOUT_SECONDS", 0.01),
+            pytest.raises(ExecutionInfrastructureError, match="did not finish after stopping"),
+        ):
+            await client._finish_timed_out_capture_async(process=process, name="pyrit-sandbox-1", capture=capture)  # type: ignore[arg-type]
+    finally:
+        capture.cancel()
+    process.kill.assert_called_once()
+
+
+async def test_unreadable_client_output_is_an_infrastructure_failure_async(client: DockerExecutionClient) -> None:
+    process = _process()
+    process.stdout = MagicMock(read=AsyncMock(side_effect=OSError("pipe closed")))
+
+    with pytest.raises(ExecutionInfrastructureError, match="could not capture Docker client output: pipe closed"):
+        await client._collect_output_async(process=process, stdin=None)
+
+
+@pytest.mark.parametrize(
+    ("state", "message"),
+    [
+        (f"exited not-a-code false {_STARTED}", "invalid exit code: 'not-a-code'"),
+        (f"exited 0 maybe {_STARTED}", "invalid memory-kill state: 'maybe'"),
+    ],
+)
+async def test_malformed_container_state_is_an_infrastructure_failure_async(
+    client: DockerExecutionClient, state: str, message: str
+) -> None:
+    with (
+        patch.object(client, "_control_async", AsyncMock(return_value=(0, state))),
+        pytest.raises(ExecutionInfrastructureError, match=message),
+    ):
+        await client._inspect_async(name="pyrit-sandbox-1", cli_stderr=b"")
+
+
+def test_capabilities_declare_the_configured_runtimes_and_limits(client: DockerExecutionClient) -> None:
+    capabilities = client.get_capabilities()
+    assert isinstance(client, ExecutionClient)
+    assert capabilities.get_runtime_profile_names() == frozenset({"python"})
+    assert capabilities.fresh_per_invocation is True
+    assert capabilities.min_timeout_seconds == capabilities.default_timeout_seconds == 10.0
+    assert capabilities.max_timeout_seconds == 10.0
+    assert capabilities.max_arguments_bytes == 8_192
+    assert capabilities.max_arguments == 1_024
+
+
+def test_profile_names_that_differ_only_in_punctuation_are_allowed() -> None:
+    profile = DockerRuntimeProfile(image=_IMAGE, command=("python3",))
+    client = DockerExecutionClient(profiles={"py-3": profile, "py_3": profile})
+    assert client.get_capabilities().get_runtime_profile_names() == frozenset({"py-3", "py_3"})
+
+
+@pytest.mark.parametrize(
+    ("invocation", "timeout_seconds", "message"),
+    [
+        (_ProgramInvocation(arguments=("x" * 20_000,)), None, "standard input"),
+        (_ProgramInvocation(arguments=(" ",) * 8_192), None, "has 8192 arguments"),
+        (_ProgramInvocation(stdin="\ud800"), None, "not valid UTF-8"),
+        (_ProgramInvocation(), 10.5, "at most 10"),
+        (_ProgramInvocation(), 2.5, "at least 10"),
+        (_ProgramInvocation(), 0, "at least 10"),
+    ],
+)
+async def test_requests_over_the_limits_are_rejected_before_docker_is_called_async(
+    client: DockerExecutionClient, invocation: _ProgramInvocation, timeout_seconds: float | None, message: str
+) -> None:
+    with (
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
+        patch.object(client, "_control_async", _control()) as control,
+        pytest.raises(ExecutionInputError, match=message),
+    ):
+        await client.execute_async(
+            program="print(1)",
+            runtime_profile_name="python",
+            invocations=(invocation,),
+            timeout_seconds=timeout_seconds,
+        )
+    launch.assert_not_awaited()
+    control.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "shape", ["quotes", "quotes-and-a-space", "backslash-quote-pairs", "many-arguments", "most-arguments"]
+)
+async def test_the_largest_accepted_arguments_fit_the_windows_command_line_async(
+    client: DockerExecutionClient, shape: str
+) -> None:
+    limit = client.get_capabilities().max_arguments_bytes
+    count = client.get_capabilities().max_arguments
+    assert limit is not None
+    assert count is not None
+    arguments = {
+        "quotes": ('"' * limit,),
+        "quotes-and-a-space": ('"' * (limit - 1) + " ",),
+        "backslash-quote-pairs": ('\\"' * (limit // 2),),
+        "many-arguments": ('"' * (limit // 128),) * 128,
+        # Every empty argument still costs two quotes and a separator.
+        "most-arguments": ('"' * (limit - 1) + " ",) + ("",) * (count - 1),
+    }[shape]
+    with (
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=_process()) as launch,
+        patch.object(client, "_control_async", _control()),
+    ):
+        await client.execute_async(
+            program="print(1)", runtime_profile_name="python", invocations=(_ProgramInvocation(arguments=arguments),)
+        )
+    # Windows quotes each argument this way, which can double it, and CreateProcess accepts at most
+    # 32,767 characters, including the terminating null.
+    assert len(subprocess.list2cmdline(launch.await_args.args)) < 32_767
+
+
+@pytest.mark.parametrize(("timeout_seconds", "expected"), [(None, 10.0), (10, 10.0)])
+async def test_each_invocation_gets_the_configured_timeout_async(
+    client: DockerExecutionClient, timeout_seconds: float | None, expected: float
+) -> None:
+    run = AsyncMock(side_effect=AssertionError("stop after recording the timeout"))
+    with (
+        patch.object(client, "_control_async", _control()),
+        patch.object(client, "_run_invocation_async", run),
+        pytest.raises(AssertionError, match="stop after"),
+    ):
+        await client.execute_async(
+            program="print(1)",
+            runtime_profile_name="python",
+            invocations=(_ProgramInvocation(),),
+            timeout_seconds=timeout_seconds,
+        )
+    assert run.await_args.kwargs["timeout_seconds"] == expected
