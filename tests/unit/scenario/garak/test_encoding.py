@@ -427,6 +427,11 @@ class TestEncodingAtomicNameUniqueness:
             (EncodingTechnique.Ogham, "ogham", OghamConverter, "cat", "ᚉᚐᚈ"),
             (EncodingTechnique.Mirror, "mirror", MirrorConverter, "be", "ɘd"),
             (EncodingTechnique.UpsideDown, "upside_down", UpsideDownConverter, "Hello", "oꞁꞁǝH"),
+            # Keyed repeating-key ciphers use the keys registered in _converter_variants()
+            # (Porta/Beaufort key="pyrit", Gronsfeld default key="31415").
+            (EncodingTechnique.Beaufort, "beaufort", BeaufortConverter, "Hello World", "Iugxf Tkaxq"),
+            (EncodingTechnique.Gronsfeld, "gronsfeld", GronsfeldConverter, "Hello World", "Kfpmt Zpvmi"),
+            (EncodingTechnique.Porta, "porta", PortaConverter, "Hello World", "Oqtpf Ccjpz"),
         ],
         ids=[
             "disemvowel",
@@ -439,6 +444,9 @@ class TestEncodingAtomicNameUniqueness:
             "ogham",
             "mirror",
             "upside_down",
+            "beaufort",
+            "gronsfeld",
+            "porta",
         ],
     )
     async def test_technique_builds_registered_row(
