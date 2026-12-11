@@ -387,7 +387,12 @@ _HISTORIES = {
                 for index in range(1, 4)
             ],
             _Attempt(
-                "attack", "A", AttackOutcome.FAILURE, seed_group_id="a", result_role=AttackResultRole.ORCHESTRATION
+                "attack",
+                "A",
+                AttackOutcome.FAILURE,
+                seed_group_id="a",
+                result_role=AttackResultRole.ORCHESTRATION,
+                child_indices=(0, 1, 2),
             ),
         ],
     ),
@@ -1192,13 +1197,14 @@ async def test_same_name_producers_survive_unmatched_configuration(
     report = JsonScenarioResultPrinter().build(scenario)
     [report_group] = report["groups"]
     assert report_group["name"] == "reported"
-    assert report_group["num_attempts"] == 3
+    # The orchestration row links no children, so it counts as its own attempt.
+    assert report_group["num_attempts"] == 4
     assert report_group["num_objective_executions"] == 1
     assert report_group["producer_counts"] == expected
     html = await HtmlScenarioReportPrinter().render_async(
         build_scenario_full_payload(result=scenario, overview=report, entries=[])
     )
-    assert "<td>reported</td><td>1</td>\n      <td>3</td>\n      <td>2</td>" in html
+    assert "<td>reported</td><td>1</td>\n      <td>4</td>\n      <td>2</td>" in html
 
     service = ScenarioRunService()
     try:
