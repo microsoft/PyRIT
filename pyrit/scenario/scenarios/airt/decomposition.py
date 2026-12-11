@@ -86,17 +86,17 @@ class DecompositionDatasetConfiguration(DatasetAttackConfiguration):
 
 def _decomposition_factory() -> AttackTechniqueFactory:
     """
-    Get the ``decomposition`` technique's factory from the shared catalog.
+    Get the ``decomposition`` technique's factory from the ``extra`` technique catalog, by name.
 
-    It's imported here rather than read from the registry, so the scenario runs whether or not the ``extra``
+    It's read from the catalog rather than the registry, so the scenario runs whether or not the ``extra``
     group is registered. The import is deferred to avoid an import cycle with the technique catalog.
 
     Returns:
         AttackTechniqueFactory: The decomposition technique.
     """
-    from pyrit.setup.initializers.techniques.extra import build_decomposition_factory
+    from pyrit.setup.initializers.techniques.extra import get_technique_factories
 
-    return build_decomposition_factory()
+    return {factory.name: factory for factory in get_technique_factories()}[_DECOMPOSITION]
 
 
 @cache

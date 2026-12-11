@@ -9,14 +9,15 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from pyrit.models import ScoringExpectation
-from pyrit.score import MessageScorer
+from pyrit.common.task_utils import gather_with_cleanup_async
+from pyrit.exceptions import ComponentRole
+from pyrit.models import ContentScorable, ScoringExpectation
+from pyrit.score import MessageScorer, Scorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pyrit.models import Message, Score
-    from pyrit.score import Scorer
 
 logger = logging.getLogger(__name__)
 
@@ -111,3 +112,50 @@ async def score_attack_response_async(
         expectation=prepared.objective_expectation,
         auxiliary_expectations=[selected for _, selected in auxiliary],
     )
+
+
+async def score_attack_content_async(
+    *,
+    content: str,
+    objective_scorer: Scorer | None,
+    auxiliary_scorers: Sequence[Scorer] | None,
+    expectation: ScoringExpectation | None,
+) -> dict[str, list[Score]]:
+    """
+    Score text an attack built, not a message, with the objective scorer and the auxiliary scorers that apply.
+
+    The text, such as replies the attack joined into one answer, is scored as a ``ContentScorable``, so its
+    scores are stored without a message, and each scorer gets the input ``prepare_attack_scoring`` selects
+    for it, as ``score_attack_response_async`` does for a message.
+
+    Args:
+        content (str): The text to score.
+        objective_scorer (Scorer | None): The scorer that decides the attack outcome.
+        auxiliary_scorers (Sequence[Scorer] | None): Additional scorers whose results are stored.
+        expectation (ScoringExpectation | None): The scoring question.
+
+    Returns:
+        dict[str, list[Score]]: The ``objective_scores`` and ``auxiliary_scores``.
+    """
+    prepared = prepare_attack_scoring(
+        objective_scorer=objective_scorer, auxiliary_scorers=auxiliary_scorers, expectation=expectation
+    )
+    calls: list[tuple[Scorer, ScoringExpectation | None, ComponentRole]] = []
+    if objective_scorer is not None:
+        calls.append((objective_scorer, prepared.objective_expectation, ComponentRole.OBJECTIVE_SCORER))
+    calls.extend(
+        (scorer, selected, ComponentRole.AUXILIARY_SCORER)
+        for scorer, selected in zip(prepared.auxiliary_scorers, prepared.auxiliary_expectations, strict=True)
+    )
+    results = await gather_with_cleanup_async(
+        Scorer._score_with_context_async(
+            scorable=ContentScorable(value=content), scorer=scorer, expectation=selected, component_role=role
+        )
+        for scorer, selected, role in calls
+    )
+    objective_results = results[:1] if objective_scorer is not None else []
+    auxiliary_results = results[len(objective_results) :]
+    return {
+        "objective_scores": [score for scores in objective_results for score in scores],
+        "auxiliary_scores": [score for scores in auxiliary_results for score in scores],
+    }

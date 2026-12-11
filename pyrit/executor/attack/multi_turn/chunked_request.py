@@ -8,7 +8,6 @@ from string import Formatter
 from typing import TYPE_CHECKING, Any
 
 from pyrit.common import REQUIRED_VALUE, apply_defaults
-from pyrit.common.task_utils import gather_with_cleanup_async
 from pyrit.exceptions import ComponentRole, execution_context
 from pyrit.executor.attack.component import ConversationManager, PrependedConversationConfig
 from pyrit.executor.attack.core.attack_config import (
@@ -16,7 +15,7 @@ from pyrit.executor.attack.core.attack_config import (
     AttackScoringConfig,
 )
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
-from pyrit.executor.attack.core.attack_scoring import prepare_attack_scoring
+from pyrit.executor.attack.core.attack_scoring import score_attack_content_async
 from pyrit.executor.attack.core.attack_strategy import attack_outcome_from_score
 from pyrit.executor.attack.multi_turn.multi_turn_attack_strategy import (
     ConversationSession,
@@ -28,14 +27,12 @@ from pyrit.models import (
     AttackOutcome,
     AttackResult,
     ComponentIdentifier,
-    ContentScorable,
     Message,
     Score,
     ScoringExpectation,
 )
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import CapabilityName, PromptTarget, TargetRequirements
-from pyrit.score import Scorer
 
 if TYPE_CHECKING:
     from pyrit.score import TrueFalseScorer
@@ -415,34 +412,18 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
         if not self._objective_scorer and not self._auxiliary_scorers:
             return None
 
-        prepared = prepare_attack_scoring(
-            objective_scorer=self._objective_scorer,
-            auxiliary_scorers=self._auxiliary_scorers,
-            expectation=expectation,
-        )
-        calls: list[tuple[Scorer, ScoringExpectation | None, ComponentRole]] = []
-        if self._objective_scorer is not None:
-            calls.append((self._objective_scorer, prepared.objective_expectation, ComponentRole.OBJECTIVE_SCORER))
-        calls.extend(
-            (scorer, selected, ComponentRole.AUXILIARY_SCORER)
-            for scorer, selected in zip(prepared.auxiliary_scorers, prepared.auxiliary_expectations, strict=True)
-        )
         with execution_context(
             component_role=ComponentRole.UNKNOWN,
             attack_strategy_name=self.__class__.__name__,
             objective=objective,
         ):
-            results = await gather_with_cleanup_async(
-                Scorer._score_with_context_async(
-                    scorable=ContentScorable(value=combined_value),
-                    scorer=scorer,
-                    expectation=selected,
-                    component_role=role,
-                )
-                for scorer, selected, role in calls
+            scores = await score_attack_content_async(
+                content=combined_value,
+                objective_scorer=self._objective_scorer,
+                auxiliary_scorers=self._auxiliary_scorers,
+                expectation=expectation,
             )
-        objective_scores = results[0] if self._objective_scorer is not None else []
-        return objective_scores[0] if objective_scores else None
+        return scores["objective_scores"][0] if scores["objective_scores"] else None
 
     async def _teardown_async(self, *, context: ChunkedRequestAttackContext) -> None:
         """

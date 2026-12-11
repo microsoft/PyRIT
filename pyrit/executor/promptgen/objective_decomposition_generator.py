@@ -31,7 +31,6 @@ from pyrit.models import (
     DecompositionStepMetadata,
     JsonResponseConfig,
     JsonSchemaDefinition,
-    MatchesObjective,
     Message,
     SeedObjective,
     SeedOrigin,
@@ -122,8 +121,9 @@ class ObjectiveDecompositionGeneratorResult(PromptGeneratorStrategyResult):
         Build the decomposition tree: the original objective as the root, then its steps in path order.
 
         The root copies ``source`` unchanged with its own conditions and metadata, without any stale snapshot,
-        and records how it was generated. Each step is a child objective whose text is its request, with
-        ``MatchesObjective``, so it's judged against that request.
+        and records how it was generated. Each step is a child objective whose text is its request, with no
+        conditions, so the step's scorer judges it against that request when it can, and a scorer that doesn't
+        read the request, such as a refusal check, still runs.
 
         Args:
             source (SeedObjective): The original objective this result decomposes.
@@ -146,7 +146,6 @@ class ObjectiveDecompositionGeneratorResult(PromptGeneratorStrategyResult):
                 origin=SeedOrigin.GENERATED,
                 is_jinja_template=False,
                 parent_objective_id=root_id,
-                conditions=(MatchesObjective(),),
                 prompt_group_id=uuid.uuid4(),
                 dataset_name=dataset_name,
                 metadata=DecompositionStepMetadata(key=key, position=position).to_metadata(),

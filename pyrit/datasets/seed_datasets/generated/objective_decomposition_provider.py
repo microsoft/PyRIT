@@ -32,7 +32,8 @@ class ObjectiveDecompositionProvider(SeedDatasetProvider):
     Shaped like ``AssertProvider``: the generator owns model calls and validation, and the provider turns
     each result into a tree with ``ObjectiveDecompositionGeneratorResult.build_tree``. The root is the original
     objective, copied unchanged with its own conditions and metadata, and holds the one path. Each step is a
-    child objective whose text is its request, with ``MatchesObjective``, so it's judged against that request.
+    child objective whose text is its request, with no conditions, so the step's scorer judges it against that
+    request when it can.
 
     ``fetch_dataset_async`` generates and returns the dataset without storing anything, so it can be
     inspected first. Store it with ``add_seed_datasets_to_memory_async`` under a new name for every

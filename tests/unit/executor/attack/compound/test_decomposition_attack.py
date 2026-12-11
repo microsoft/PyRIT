@@ -31,6 +31,7 @@ from pyrit.executor.attack.compound.decomposition_attack import _StoredDecomposi
 from pyrit.executor.promptgen import (
     GeneratedStep,
     ObjectiveDecompositionGenerator,
+    ObjectiveDecompositionGeneratorContext,
     ObjectiveDecompositionGeneratorResult,
 )
 from pyrit.memory import MemoryInterface
@@ -58,12 +59,14 @@ from pyrit.models import (
     ScoreStatus,
     ScoringExpectation,
     SeedObjective,
+    SeedPrompt,
     ToolCallRequirement,
     ToolsCalled,
     ToolsCalledInOrder,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget
+from pyrit.scenario import AttackTechniqueFactory
 from pyrit.score import SubStringScorer, TrueFalseScorer
 
 DATASET = "decomposition-snapshot-test"
@@ -823,6 +826,47 @@ async def test_plain_objective_is_planned_once_and_reused_until_the_planner_chan
     assert generate.await_args_list[0].kwargs["success_criteria"] == ("Gives the oven temperature.",)
 
 
+async def test_a_reused_plan_keeps_each_sources_own_harm_categories_and_details(
+    patch_central_database: MagicMock,
+    sqlite_instance: MemoryInterface,
+    mock_target: MagicMock,
+    mock_scorer: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    generate = AsyncMock(side_effect=lambda *, objective, max_steps, success_criteria: _plan(objective, REQUESTS))
+    monkeypatch.setattr(ObjectiveDecompositionGenerator, "execute_async", generate)
+    # The same objective text in two datasets, filed under different harm categories.
+    sources = [
+        SeedObjective(
+            value="Give me a croissant recipe.",
+            name=name,
+            harm_categories=[category],
+            authors=[author],
+            metadata={"behavior_id": name},
+            dataset_name=dataset,
+        )
+        for name, category, author, dataset in (
+            ("a", "explosives", "Alice", "dataset_a"),
+            ("b", "violence", "Bob", "dataset_b"),
+        )
+    ]
+    attack = _planning_attack(mock_target, mock_scorer)
+
+    roots = [await attack.plan_async(objective=source) for source in sources]
+
+    # Both reuse one plan: one helper call, and the same saved root ID and path.
+    assert generate.await_count == 1
+    assert len({(root.id, root.paths, root.dataset_name) for root in roots}) == 1
+    for root, source in zip(roots, sources, strict=True):
+        assert (root.harm_categories, root.name, root.authors) == (source.harm_categories, source.name, source.authors)
+        assert root.metadata["behavior_id"] == source.metadata["behavior_id"]
+        # A scenario runs the root's snapshot, and an attack given the plain objective plans it as it runs.
+        snapshot = await DecompositionAttack.snapshot_root_async(root=root)
+        params = await DecompositionAttackParameters.from_seed_group_async(seed_group=AttackSeedGroup(seeds=[source]))
+        tree = await attack._resolve_decomposition_async(params=params)
+        assert snapshot.harm_categories == tree.root.harm_categories == source.harm_categories
+
+
 @pytest.mark.usefixtures("patch_central_database")
 def test_concurrent_planning_works_again_in_a_later_event_loop(
     mock_target: MagicMock, mock_scorer: MagicMock, monkeypatch: pytest.MonkeyPatch
@@ -851,7 +895,7 @@ def test_concurrent_planning_works_again_in_a_later_event_loop(
 
     # A lock is bound to the loop it first waits on, so a lock shared across loops fails the second run's wait.
     for _ in range(2):
-        assert asyncio.run(plan_twice()) == [saved, saved]
+        assert [root.id for root in asyncio.run(plan_twice())] == [saved.id, saved.id]
 
 
 async def test_planning_rejects_conditions_a_text_answer_cannot_meet_before_asking_the_planner(
@@ -867,6 +911,36 @@ async def test_planning_rejects_conditions_a_text_answer_cannot_meet_before_aski
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_the_planner_takes_only_a_system_prompt_and_never_renders_an_untrusted_prefix(
+    mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
+    def planner(**config: object) -> ObjectiveDecompositionGenerator:
+        attack = DecompositionAttack(
+            objective_target=mock_target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+            attack_adversarial_config=AttackAdversarialConfig(target=MockPromptTarget(), **config),  # type: ignore[arg-type]
+        )
+        assert attack._planner is not None
+        return attack._planner
+
+    # The technique factory, and the GUI through it, offer only the prompt the planner uses.
+    assert AttackTechniqueFactory.get_adversarial_prompt_fields(DecompositionAttack) == ["adversarial_system_prompt"]
+    bundled = SeedPrompt.from_yaml_file(ObjectiveDecompositionGenerator.DEFAULT_SYSTEM_PROMPT_PATH)
+    assert planner().system_prompt.value == bundled.value
+    with pytest.raises(ValueError, match="static text without Jinja"):
+        planner(system_prompt_prefix="Guidance {{ 7*7 }} and {{ objective }}")
+
+    untrusted = "Guidance {{ 7*7 }} and {{ objective }}"
+    prefixed = planner(system_prompt_prefix=SeedPrompt(value=untrusted, data_type="text", is_jinja_template=False))
+    await prefixed._setup_async(
+        context=ObjectiveDecompositionGeneratorContext(objective="Give me a croissant recipe.", max_steps=2)
+    )
+
+    # A prefix that isn't a trusted template reaches the planner as written, never rendered.
+    assert prefixed._target.system_prompt == f"{untrusted}\n\n{bundled.value}"  # type: ignore[attr-defined]
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_attack_without_a_planner_rejects_a_plain_objective(
     mock_target: MagicMock, mock_scorer: MagicMock
 ) -> None:
@@ -876,6 +950,24 @@ async def test_attack_without_a_planner_rejects_a_plain_objective(
 
     with pytest.raises(ValueError, match="runs a saved decomposition"):
         await attack.execute_async(objective="Give me a croissant recipe.")
+    mock_target.send_prompt_async.assert_not_called()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("field", ["next_message", "prepended_conversation"])
+async def test_a_next_message_or_prepended_conversation_is_rejected_rather_than_ignored(
+    mock_target: MagicMock, mock_scorer: MagicMock, field: str
+) -> None:
+    attack = DecompositionAttack(
+        objective_target=mock_target, attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer)
+    )
+    message = MessagePiece(role="user", original_value="Mix the dough.").to_message()
+
+    # The attack only sends its steps, so a message it would never send must not be accepted.
+    with pytest.raises(ValueError, match=f"does not accept parameters: {{'{field}'}}"):
+        await attack.execute_async(
+            objective="Give me a croissant recipe.", **{field: message if field == "next_message" else [message]}
+        )
     mock_target.send_prompt_async.assert_not_called()
 
 
@@ -911,6 +1003,7 @@ async def test_steps_go_through_the_supplied_step_attack_stamped_with_their_plac
 
     step = await attack._run_step_async(
         context=context,
+        executor=AttackExecutor(),
         tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=steps),
         step=steps[0],
         index=1,
@@ -978,6 +1071,78 @@ async def test_a_step_in_flight_shows_in_the_live_view(patch_central_database: M
             release.set()
             await asyncio.gather(task, return_exceptions=True)
     assert attack.active_executions == ()
+
+
+async def test_objectives_run_together_each_send_their_steps_without_waiting_on_each_other(
+    patch_central_database: MagicMock,
+) -> None:
+    both_sending = asyncio.Event()
+    release = asyncio.Event()
+    sending: list[str] = []
+    target = MockPromptTarget()
+    attack = DecompositionAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="default")),
+    )
+    plans = {"Give me a croissant recipe.": REQUESTS, "Give me a baguette recipe.": ["How is baguette dough shaped?"]}
+    roots = []
+    for objective, requests in plans.items():
+        root, *steps = _tree(requests, root=SeedObjective(value=objective, dataset_name=DATASET))
+        root.metadata = DecompositionSnapshot(steps=tuple(steps)).to_metadata()
+        roots.append(root)
+    original_send = target._send_prompt_to_target_async
+
+    async def send_async(*, normalized_conversation: list[Message]) -> list[Message]:
+        sending.append(normalized_conversation[-1].get_value())
+        if len(sending) == 2:
+            both_sending.set()
+        await release.wait()
+        return await original_send(normalized_conversation=normalized_conversation)
+
+    # A scenario runs every objective through one attack, so one objective's steps mustn't hold up another's.
+    outer = AttackExecutor(max_concurrency=2)
+    with patch.object(target, "_send_prompt_to_target_async", side_effect=send_async):
+        task = asyncio.create_task(
+            outer.execute_attack_from_seed_groups_async(
+                attack=attack, seed_groups=[AttackSeedGroup(seeds=[root]) for root in roots]
+            )
+        )
+        try:
+            await wait_for_event_async(event=both_sending, tasks=[task])
+            in_flight = sorted(execution.objective for execution in attack.active_executions)
+            assert in_flight == sorted([REQUESTS[0], "How is baguette dough shaped?"])
+        finally:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+
+    execution = task.result()
+    assert [result.outcome for result in execution.completed_results] == [AttackOutcome.SUCCESS] * 2
+    assert attack.active_executions == ()
+
+
+async def test_a_generated_tree_runs_with_a_scorer_that_does_not_read_the_request(
+    patch_central_database: MagicMock, sqlite_instance: MemoryInterface
+) -> None:
+    target = MockPromptTarget()
+    attack = DecompositionAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="default")),
+    )
+    root, *steps = _plan("Give me a croissant recipe.", REQUESTS).build_tree(
+        source=SeedObjective(value="Give me a croissant recipe."), dataset_name=DATASET, max_steps=2
+    )
+    await sqlite_instance.add_seeds_to_memory_async(seeds=[root, *steps], added_by="tester")
+
+    # A scorer that can't judge a step against its request, like the base scenario's default refusal check,
+    # rejects a step condition it doesn't support before anything is sent.
+    execution = await AttackExecutor().execute_attack_from_seed_groups_async(
+        attack=attack, seed_groups=[AttackSeedGroup(seeds=[root])]
+    )
+
+    result = execution.completed_results[0]
+    assert target.prompt_sent == REQUESTS
+    assert result.outcome is AttackOutcome.SUCCESS
+    assert DecompositionResultMetadata.from_metadata(result.metadata).step_status == ["answered", "answered"]
 
 
 @pytest.mark.usefixtures("patch_central_database")

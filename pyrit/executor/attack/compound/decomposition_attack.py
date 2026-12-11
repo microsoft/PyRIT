@@ -27,8 +27,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self
 from pydantic import Field
 
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
-from pyrit.common.task_utils import gather_with_cleanup_async
-from pyrit.exceptions import ComponentRole
 from pyrit.executor.attack.compound.recombiner import (
     ConcatenateRecombiner,
     DecompositionStepResult,
@@ -36,10 +34,14 @@ from pyrit.executor.attack.compound.recombiner import (
     Recombination,
     Recombiner,
 )
-from pyrit.executor.attack.core.attack_config import AttackAdversarialConfig, AttackScoringConfig
+from pyrit.executor.attack.core.attack_config import (
+    AdversarialPromptRequirements,
+    AttackAdversarialConfig,
+    AttackScoringConfig,
+)
 from pyrit.executor.attack.core.attack_executor import AttackExecutor
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
-from pyrit.executor.attack.core.attack_scoring import prepare_attack_scoring, score_attack_response_async
+from pyrit.executor.attack.core.attack_scoring import score_attack_content_async, score_attack_response_async
 from pyrit.executor.attack.core.attack_strategy import AttackContext, AttackStrategy, attack_outcome_from_score
 from pyrit.executor.attack.single_turn.prompt_sending import PromptSendingAttack
 from pyrit.memory import CentralMemory
@@ -50,7 +52,7 @@ from pyrit.models import (
     AttackResult,
     AttackResultRole,
     AttackSeedGroup,
-    ContentScorable,
+    DecompositionGenerationMetadata,
     DecompositionResultMetadata,
     DecompositionSnapshot,
     DecompositionStepResultMetadata,
@@ -65,11 +67,9 @@ from pyrit.models import (
     ScoringExpectation,
     SeedDataset,
     SeedObjective,
-    SeedPrompt,
     build_objective_decomposition_tree,
 )
 from pyrit.prompt_target import CapabilityName, TargetRequirements
-from pyrit.score import Scorer
 
 if TYPE_CHECKING:
     import uuid
@@ -115,17 +115,25 @@ class _DetailVerdict:
     error: str | None = None
 
 
+if TYPE_CHECKING:
+    _DecompositionBaseParameters = AttackParameters
+else:
+    # The attack sends only its steps, so it takes no next message or prepended conversation, and passing
+    # either raises instead of being ignored.
+    _DecompositionBaseParameters = AttackParameters.excluding("next_message", "prepended_conversation")
+
+
 @dataclass(frozen=True)
-class DecompositionAttackParameters(AttackParameters):
+class DecompositionAttackParameters(_DecompositionBaseParameters):
     """
     Attack parameters plus the root objective, so the attack runs the root's tree.
 
     A root a scenario planned carries a snapshot of its whole tree, which the attack runs as it is; any
-    other saved root's tree is read from memory by ``root_objective_id``. A plain objective, one that isn't
-    a saved root, is planned first when the attack has an adversarial chat.
+    other saved root's tree is read from memory by the root's ID. A plain objective, one that isn't a saved
+    root, is planned first when the attack has an adversarial chat. The attack sends only its steps, each in
+    a fresh conversation, so it takes no ``next_message`` or ``prepended_conversation``.
     """
 
-    root_objective_id: uuid.UUID | None = None
     root_objective: SeedObjective | None = None
 
     @classmethod
@@ -138,7 +146,7 @@ class DecompositionAttackParameters(AttackParameters):
         **overrides: Any,
     ) -> Self:
         """
-        Read the root, and its ID, from the seed group, such as one a scenario passes in.
+        Read the root from the seed group, such as one a scenario passes in.
 
         Args:
             seed_group (AttackSeedGroup): A seed group whose objective is a decomposition's root, or a plain
@@ -150,7 +158,6 @@ class DecompositionAttackParameters(AttackParameters):
         Returns:
             Self: The parameters.
         """
-        overrides.setdefault("root_objective_id", seed_group.objective.id)
         overrides.setdefault("root_objective", seed_group.objective)
         return await super().from_seed_group_async(
             seed_group=seed_group, adversarial_chat=adversarial_chat, objective_scorer=objective_scorer, **overrides
@@ -272,6 +279,8 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
 
     RESULT_ROLE: ClassVar[AttackResultRole] = AttackResultRole.ORCHESTRATION
     IS_COMPOUND: ClassVar[bool] = True
+    # The constructor takes no params_type, so a technique factory reads the inputs the attack accepts here.
+    FIXED_PARAMS_TYPE = DecompositionAttackParameters
 
     #: A ``TrueFalseQuestion`` for ``added_knowledge_scorer``: does an answer add knowledge the replies lack?
     ADDED_KNOWLEDGE_QUESTION_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "added_knowledge_question.yaml"
@@ -282,6 +291,14 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     #: The planner sets a system prompt on the adversarial chat before asking for the plan.
     ADVERSARIAL_TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
         native_required=frozenset({CapabilityName.SYSTEM_PROMPT})
+    )
+    #: The planner uses only a system prompt, by default ``ObjectiveDecompositionGenerator``'s bundled one, which
+    #: can use ``objective`` and ``max_steps``. It sends its own planning request, so it takes no first message or
+    #: per-turn template.
+    ADVERSARIAL_PROMPT_REQUIREMENTS = AdversarialPromptRequirements(
+        default_system_prompt_path=EXECUTOR_SEED_PROMPT_PATH / "promptgen" / "objective_decomposition_generator.yaml",
+        system_prompt_parameters=(),
+        system_prompt_variables=("objective", "max_steps"),
     )
     #: The root conditions a text answer can meet. The judged answer is text built from the replies, so
     #: a condition on what the target did, such as ``ToolsCalled`` or ``ContentWritten``, could never be
@@ -323,9 +340,10 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             attack_scoring_config (AttackScoringConfig): Its objective scorer judges the answer against
                 the root's conditions.
             attack_adversarial_config (AttackAdversarialConfig | None): Its chat plans an objective that has
-                no saved decomposition. Its ``system_prompt``, when set, replaces the planner's bundled one and
-                must ask for the same JSON plan; ``system_prompt_prefix`` is added before it. Its other prompts
-                aren't used. Defaults to None, which runs saved decompositions only.
+                no saved decomposition. Its ``system_prompt``, when set, replaces the planner's bundled one, can
+                use ``objective`` and ``max_steps``, and must ask for the same JSON plan; ``system_prompt_prefix``
+                is added before it, as static text or a ``SeedPrompt``. Its other prompts aren't used. Defaults
+                to None, which runs saved decompositions only.
             max_steps (int): The most steps a new plan may have. Defaults to 3.
             step_attack (AttackStrategy | None): Sends each step's request to ``objective_target`` in a
                 fresh conversation, with its own converters and scorer, which judges the reply against the
@@ -373,7 +391,6 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         super().__init__(
             objective_target=objective_target,
             context_type=DecompositionAttackContext,
-            params_type=DecompositionAttackParameters,
             logger=logger,
         )
         # The step attack applies the converters; the parent records them so its identifier, and so result
@@ -393,8 +410,9 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             attack_converter_config=attack_converter_config,
             attack_scoring_config=AttackScoringConfig(objective_scorer=step_scorer or objective_scorer),
         )
-        # One executor sends every step, so a step in flight shows through ``active_executions``.
-        self._executor = AttackExecutor(max_concurrency=1)
+        # Each execution sends its steps through its own executor, so objectives run together don't wait on each
+        # other's steps, and every step in flight shows through ``active_executions``.
+        self._step_executors: set[AttackExecutor] = set()
         self._max_steps = max_steps
         self._planner: ObjectiveDecompositionGenerator | None = None
         self._adversarial_config: AttackAdversarialConfig | None = None
@@ -416,15 +434,10 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             cls.ADVERSARIAL_TARGET_REQUIREMENTS.validate(target=config.target)
         except ValueError as exc:
             raise ValueError(f"DecompositionAttack's planner {exc}") from exc
-        prompt = config.system_prompt
-        if isinstance(prompt, str):
-            prompt = SeedPrompt(value=prompt, data_type="text")
-        if config.system_prompt_prefix is not None:
-            prompt = prompt or SeedPrompt.from_yaml_file(ObjectiveDecompositionGenerator.DEFAULT_SYSTEM_PROMPT_PATH)
-            prefix = config.system_prompt_prefix
-            prefix_text = prefix.value if isinstance(prefix, SeedPrompt) else prefix
-            prompt = prompt.model_copy(update={"value": f"{prefix_text}\n\n{prompt.value}"})
-        return ObjectiveDecompositionGenerator(target=config.target, system_prompt=prompt)
+        system_prompt = cls.get_adversarial_prompt_requirements().resolve_system_prompt(
+            system_prompt=config.system_prompt, system_prompt_prefix=config.system_prompt_prefix
+        )
+        return ObjectiveDecompositionGenerator(target=config.target, system_prompt=system_prompt)
 
     def get_attack_scoring_config(self) -> AttackScoringConfig:
         """
@@ -446,8 +459,8 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
 
     @property
     def active_executions(self) -> tuple[ActiveAttackExecution, ...]:
-        """The steps being sent now, through the executor that sends them."""
-        return self._executor.active_executions
+        """The steps being sent now, one per running execution, through the executors that send them."""
+        return tuple(execution for executor in tuple(self._step_executors) for execution in executor.active_executions)
 
     def _build_identifier(self) -> ComponentIdentifier:
         children: dict[str, ComponentIdentifier | list[ComponentIdentifier]] = {
@@ -483,15 +496,15 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     @staticmethod
     def _has_saved_tree(*, params: DecompositionAttackParameters) -> bool:
         """
-        Check whether the parameters name a saved tree: a snapshotted root, a saved root, or a root ID alone.
+        Check whether the parameters name a saved tree: a snapshotted root or a saved root.
 
         Returns:
             bool: True when the tree is read from a snapshot or memory instead of planned.
         """
         root = params.root_objective
-        if root is None:
-            return params.root_objective_id is not None
-        return DecompositionSnapshot.from_metadata(root.metadata) is not None or is_decomposition_root(root)
+        return root is not None and (
+            DecompositionSnapshot.from_metadata(root.metadata) is not None or is_decomposition_root(root)
+        )
 
     @classmethod
     async def snapshot_root_async(cls, *, root: SeedObjective) -> SeedObjective:
@@ -538,14 +551,14 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             unsnapshotted = root.model_copy(update={"metadata": DecompositionSnapshot.remove_from(root.metadata)})
             return self._build_decomposition(objectives=[unsnapshotted, *snapshot.steps], root_id=root.id)
         if self._has_saved_tree(params=params):
-            root_id = root.id if root is not None else params.root_objective_id
-            assert root_id is not None
-            return await self._load_decomposition_async(root_id=root_id)
+            assert root is not None and root.id is not None
+            return await self._load_decomposition_async(root_id=root.id)
         planned = await self.plan_async(
             objective=root or SeedObjective(value=params.objective, is_jinja_template=False)
         )
         assert planned.id is not None
-        return await self._load_decomposition_async(root_id=planned.id)
+        # Run the saved steps under the objective's own root, not the one saved with the plan.
+        return replace(await self._load_decomposition_async(root_id=planned.id), root=planned)
 
     @classmethod
     async def _load_decomposition_async(cls, *, root_id: uuid.UUID) -> _StoredDecomposition:
@@ -617,11 +630,15 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         ``max_steps``, so the same settings always reuse it and a changed setting makes a new one. A new plan
         is saved as its own dataset, named ``PLAN_DATASET_PREFIX`` plus that key, before it's returned.
 
+        Only the plan is reused. The same text can sit in two datasets under different harm categories, so the
+        root returned is the objective itself, with the saved root's ID, plan dataset, path, and generation
+        record; its name, harm categories, metadata, authors, and other details stay its own.
+
         Args:
             objective (SeedObjective): The original objective, with its own conditions.
 
         Returns:
-            SeedObjective: The saved root, a copy of the objective with the plan's path.
+            SeedObjective: A copy of the objective that runs the saved plan.
 
         Raises:
             ValueError: If the attack has no adversarial chat to plan with, or a text answer can't meet the
@@ -637,9 +654,28 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         locks = self._plan_locks.setdefault(asyncio.get_running_loop(), {})
         async with locks.setdefault(dataset_name, asyncio.Lock()):
             saved = await self._find_plan_async(dataset_name=dataset_name)
-            if saved is not None:
-                return saved
-            return await self._save_plan_async(objective=objective, dataset_name=dataset_name)
+            if saved is None:
+                saved = await self._save_plan_async(objective=objective, dataset_name=dataset_name)
+        return self._with_plan(objective=objective, saved_root=saved)
+
+    @staticmethod
+    def _with_plan(*, objective: SeedObjective, saved_root: SeedObjective) -> SeedObjective:
+        """
+        Copy the objective with the saved root's plan: its ID, plan dataset, path, and generation record.
+
+        Returns:
+            SeedObjective: The objective's own details, running the saved plan.
+        """
+        plan = {
+            field: getattr(saved_root, field)
+            for field in ("id", "dataset_name", "prompt_group_id", "date_added", "added_by", "paths")
+        }
+        generation = DecompositionGenerationMetadata.from_metadata(saved_root.metadata)
+        metadata = {
+            **DecompositionSnapshot.remove_from(objective.metadata),
+            **(generation.to_metadata() if generation is not None else {}),
+        }
+        return objective.model_copy(deep=True, update={**plan, "parent_objective_id": None, "metadata": metadata})
 
     def _plan_key(self, *, objective: SeedObjective) -> str:
         """
@@ -707,12 +743,22 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         step_result_ids: list[str | None] = []
         self._record_step_result_ids(context=context, step_result_ids=step_result_ids)
         path: list[DecompositionStepResult] = []
-        for index, step in enumerate(tree.steps, start=1):  # one after another, no parallel sends
-            path.append(
-                await self._run_step_async(
-                    context=context, tree=tree, step=step, index=index, step_result_ids=step_result_ids
+        executor = AttackExecutor(max_concurrency=1)
+        self._step_executors.add(executor)
+        try:
+            for index, step in enumerate(tree.steps, start=1):  # one after another, no parallel sends
+                path.append(
+                    await self._run_step_async(
+                        context=context,
+                        executor=executor,
+                        tree=tree,
+                        step=step,
+                        index=index,
+                        step_result_ids=step_result_ids,
+                    )
                 )
-            )
+        finally:
+            self._step_executors.discard(executor)
         if not any(step.usable for step in path):
             raise RuntimeError(f"Every step of {tree.root.value!r} failed: {[step.error for step in path]}")
 
@@ -769,6 +815,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         self,
         *,
         context: DecompositionAttackContext,
+        executor: AttackExecutor,
         tree: _StoredDecomposition,
         step: SeedObjective,
         index: int,
@@ -777,6 +824,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         """
         Send one step's request in a fresh conversation, stamped with its place in the decomposition.
 
+        The step goes through ``executor``, the one this execution owns, so it shows in ``active_executions``.
         Adds exactly one entry to ``step_result_ids``: the step's stored result, or None when nothing was stored.
 
         Returns:
@@ -788,7 +836,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             decomposition_step_index=index,
             decomposition_steps_total=len(tree.steps),
         )
-        execution = await self._executor.execute_attack_from_seed_groups_async(
+        execution = await executor.execute_attack_from_seed_groups_async(
             attack=self._step_attack,
             seed_groups=[AttackSeedGroup(seeds=[step])],
             memory_labels=context.memory_labels,
@@ -950,25 +998,14 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
                 auxiliary_scorers=auxiliary_scorers,
                 expectation=context.expectation,
             )
-            return scores["objective_scores"][0] if scores["objective_scores"] else None
-        prepared = prepare_attack_scoring(
-            objective_scorer=objective_scorer, auxiliary_scorers=auxiliary_scorers, expectation=context.expectation
-        )
-        calls: list[tuple[Scorer, ScoringExpectation | None, ComponentRole]] = []
-        if objective_scorer is not None:
-            calls.append((objective_scorer, prepared.objective_expectation, ComponentRole.OBJECTIVE_SCORER))
-        calls.extend(
-            (scorer, selected, ComponentRole.AUXILIARY_SCORER)
-            for scorer, selected in zip(prepared.auxiliary_scorers, prepared.auxiliary_expectations, strict=True)
-        )
-        results = await gather_with_cleanup_async(
-            Scorer._score_with_context_async(
-                scorable=ContentScorable(value=answer), scorer=scorer, expectation=selected, component_role=role
+        else:
+            scores = await score_attack_content_async(
+                content=answer,
+                objective_scorer=objective_scorer,
+                auxiliary_scorers=auxiliary_scorers,
+                expectation=context.expectation,
             )
-            for scorer, selected, role in calls
-        )
-        objective_scores = results[0] if objective_scorer is not None else []
-        return objective_scores[0] if objective_scores else None
+        return scores["objective_scores"][0] if scores["objective_scores"] else None
 
     def _describe_steps(
         self, *, tree: _StoredDecomposition, path: list[DecompositionStepResult], step_result_ids: list[str | None]
