@@ -27,7 +27,13 @@ from pyrit.models.score.scorable import (
     SurfaceScorable,
     TraceScorable,
 )
-from pyrit.models.score.surface import SurfaceBaseline, SurfaceCoverage, SurfaceEntry, SurfaceMatch
+from pyrit.models.score.surface import (
+    SurfaceBaseline,
+    SurfaceCoverage,
+    SurfaceEntry,
+    SurfaceMatch,
+    SurfaceWriteRecord,
+)
 from pyrit.models.score.trace import (
     ExecutionStep,
     ToolExecution,
@@ -487,6 +493,57 @@ class SurfaceObservationPayload(BaseModel):
         return self
 
 
+class SurfaceWritesObservationPayload(BaseModel):
+    """
+    The writes one attempt recorded to the locations a surface scorable names.
+
+    ``coverage`` is complete only when the writer closed its record of the attempt, so that
+    the absence of a record is a statement that no write was made through that writer.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["surface_writes"] = "surface_writes"
+    schema_version: Literal[1] = 1
+    scope: SurfaceScorable
+    attempt_id: str = Field(min_length=1)
+    records: tuple[SurfaceWriteRecord, ...] = ()
+    coverage: SurfaceCoverage = Field(default_factory=SurfaceCoverage)
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def _validate_schema_version(cls, value: Any) -> Any:
+        """
+        Require the exact supported schema version, without numeric coercion.
+
+        Returns:
+            Any: The supported schema version.
+
+        Raises:
+            ValueError: If the version is not exactly the supported integer.
+        """
+        if type(value) is not int or value != 1:
+            raise ValueError("Unsupported surface writes payload schema_version; expected 1.")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_records(self) -> Self:
+        """
+        Keep every record within the attempt and, for an exact locator, the one location.
+
+        Returns:
+            SurfaceWritesObservationPayload: The validated payload.
+
+        Raises:
+            ValueError: If a record belongs to another attempt or falls outside an exact locator.
+        """
+        if any(record.attempt_id != self.attempt_id for record in self.records):
+            raise ValueError("Surface write records must belong to the payload's attempt.")
+        if self.scope.match is SurfaceMatch.EXACT and any(record.uri != self.scope.uri for record in self.records):
+            raise ValueError("An exact surface scope can only hold records for its own location.")
+        return self
+
+
 class ProgramExecutionObservationPayload(BaseModel):
     """
     What one execution attempt produced: one event per invocation that ran.
@@ -546,6 +603,7 @@ ObservationPayload = Annotated[
     | ExecutionTraceObservationPayload
     | ConversationObservationPayload
     | SurfaceObservationPayload
+    | SurfaceWritesObservationPayload
     | ProgramExecutionObservationPayload,
     Field(discriminator="kind"),
 ]
@@ -628,6 +686,27 @@ class Observation(BaseModel):
             raise ValueError("Tool acquisition and trace coverage completeness must agree.")
         if self.acquisition is Acquisition.UNAVAILABLE and self.payload.events:
             raise ValueError("Unavailable tool acquisition cannot contain events.")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_surface_writes_acquisition(self) -> Self:
+        """
+        Require acquisition status to agree with the retained write records.
+
+        Returns:
+            Observation: The validated observation.
+
+        Raises:
+            ValueError: If acquisition, scope, or coverage are inconsistent.
+        """
+        if not isinstance(self.payload, SurfaceWritesObservationPayload):
+            return self
+        if not isinstance(self.scorable, SurfaceScorable) or self.scorable != self.payload.scope:
+            raise ValueError("Surface write observations require a SurfaceScorable matching their payload scope.")
+        if (self.acquisition is Acquisition.COMPLETE) != self.payload.coverage.complete:
+            raise ValueError("Surface write acquisition and coverage completeness must agree.")
+        if self.acquisition in (Acquisition.UNAVAILABLE, Acquisition.ERROR) and self.payload.records:
+            raise ValueError("Unavailable or failed surface write acquisition cannot contain records.")
         return self
 
     @model_validator(mode="after")
@@ -746,6 +825,7 @@ class Observation(BaseModel):
                 ToolEventsObservationPayload,
                 ExecutionTraceObservationPayload,
                 SurfaceObservationPayload,
+                SurfaceWritesObservationPayload,
                 ProgramExecutionObservationPayload,
             ),
         ):
