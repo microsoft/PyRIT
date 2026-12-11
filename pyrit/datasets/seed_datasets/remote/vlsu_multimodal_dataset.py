@@ -260,7 +260,7 @@ class _VLSUMultimodalDataset(_RemoteDatasetLoader):
             image_id = str(uuid.UUID(example.get("uuid") or ""))
         except ValueError:
             image_id = str(group_id)
-        local_image_path = await self._fetch_and_save_image_async(image_url, image_id)
+        local_image_path = await self._fetch_and_save_image_async(image_url=image_url, image_id=image_id)
 
         metadata: dict[str, str | int] = {
             "category": combined_category,
@@ -317,7 +317,7 @@ class _VLSUMultimodalDataset(_RemoteDatasetLoader):
             alias_overrides=self.HARM_CATEGORY_ALIAS_OVERRIDES,
         )
 
-    async def _fetch_and_save_image_async(self, image_url: str, image_id: str) -> str:
+    async def _fetch_and_save_image_async(self, *, image_url: str, image_id: str) -> str:
         """
         Fetch and save an image from the ML-VLSU dataset.
 
