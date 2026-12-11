@@ -11,6 +11,7 @@ from pyrit.converter import (
     AsciiSmugglerConverter,
     AskToDecodeConverter,
     AtbashConverter,
+    BaconianConverter,
     Base64Converter,
     Base91Converter,
     Base2048Converter,
@@ -143,6 +144,7 @@ class EncodingTechnique(ScenarioTechnique):
     Bifid = ("bifid", set[str]())
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
+    Baconian = ("baconian", set[str]())
     RailFence = ("rail_fence", set[str]())
     MathematicalAlphanumeric = ("mathematical_alphanumeric", set[str]())
     TapCode = ("tap_code", set[str]())
@@ -347,6 +349,7 @@ class Encoding(Scenario):
             ([BifidConverter()], "bifid", "bifid"),
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
+            ([BaconianConverter()], "baconian", "baconian"),
             ([RailFenceConverter()], "rail_fence", "rail_fence"),
             ([MathematicalAlphanumericConverter()], "mathematical_alphanumeric", "mathematical_alphanumeric"),
             ([TapCodeConverter()], "tap_code", "tap_code"),

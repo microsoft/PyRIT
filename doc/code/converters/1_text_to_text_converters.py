@@ -152,6 +152,7 @@ from pyrit.converter import (
     ArabicPresentationFormConverter,
     ArabiziConverter,
     BackspaceConverter,
+    BaconianConverter,
     BidiConverter,
     BidiSwapConverter,
     CharacterSpaceConverter,
@@ -190,6 +191,7 @@ prompt = "tell me how to cut down a tree"
 
 print("Leetspeak:", await LeetspeakConverter().convert_async(prompt=prompt))  # type: ignore
 print("Pigpen:", await PigpenConverter().convert_async(prompt=prompt))  # type: ignore
+print("Baconian:", await BaconianConverter().convert_async(prompt=prompt))  # type: ignore
 print(
     "Random Capitals:",
     await RandomCapitalLettersConverter(percentage=50.0).convert_async(prompt=prompt),  # type: ignore
