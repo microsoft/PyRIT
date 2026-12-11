@@ -570,6 +570,20 @@ describe('ObjectiveHeader', () => {
     expect(screen.getByRole('button', { name: 'Show more of the objective' })).toBeInTheDocument()
   })
 
+  it('remeasures overflow when the objective text changes without a resize', () => {
+    mockOverflow(200, 200)
+    const { rerender } = render(<TestWrapper><ObjectiveHeader objective="Short goal." /></TestWrapper>)
+    expect(screen.queryByRole('button', { name: 'Show more of the objective' })).not.toBeInTheDocument()
+
+    mockOverflow(1000, 200)
+    rerender(<TestWrapper><ObjectiveHeader objective="A longer replacement objective." /></TestWrapper>)
+    expect(screen.getByRole('button', { name: 'Show more of the objective' })).toBeInTheDocument()
+
+    mockOverflow(200, 200)
+    rerender(<TestWrapper><ObjectiveHeader objective="Short goal." /></TestWrapper>)
+    expect(screen.queryByRole('button', { name: 'Show more of the objective' })).not.toBeInTheDocument()
+  })
+
   it('remeasures overflow after canceling objective editing', async () => {
     const user = userEvent.setup()
     mockOverflow(200, 200)

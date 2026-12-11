@@ -31,7 +31,7 @@ import {
 } from '@fluentui/react-icons'
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import MediaPreview from '@/components/Media/MediaPreview'
-import { useVerticalOverflow } from '@/hooks/useVerticalOverflow'
+import { useOverflow } from '@/hooks/useOverflow'
 
 import type { DisplayScore, Message, MessageAttachment } from '@/types'
 import { scoreSummaryFromBackendScore, scoreSummaryValue } from '@/utils/scoreSummary'
@@ -424,12 +424,11 @@ interface CollapsibleMessageContentProps {
 function CollapsibleMessageContent({ children, label, testId }: CollapsibleMessageContentProps) {
   const styles = useMessageListStyles()
   const contentId = useId()
-  const previewRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const focusTargetRef = useRef<HTMLElement>(null)
   const [expanded, setExpanded] = useState(false)
-  const overflowing = useVerticalOverflow({
-    containerRef: previewRef,
+  const { containerRef: previewRef, overflowing } = useOverflow({
+    axis: 'vertical',
     contentRef,
     enabled: !expanded,
   })
@@ -446,7 +445,9 @@ function CollapsibleMessageContent({ children, label, testId }: CollapsibleMessa
         id={contentId}
         ref={previewRef}
         data-testid="message-preview"
-        className={!expanded ? styles.messagePreview : undefined}
+        className={!expanded
+          ? mergeClasses(styles.messagePreview, overflowing && styles.messagePreviewFade)
+          : undefined}
         onFocusCapture={(event: FocusEvent<HTMLDivElement>) => {
           // Pointer focus must not move the control before its click completes.
           if (!expanded && overflowing && event.target.matches(':focus-visible')) {

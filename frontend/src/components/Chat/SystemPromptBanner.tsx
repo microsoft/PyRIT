@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { Button, Caption1, Text, mergeClasses } from '@fluentui/react-components'
 import { ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
+import { useOverflow } from '@/hooks/useOverflow'
 import { useSystemPromptBannerStyles } from './SystemPromptBanner.styles'
 import { fluentRef } from '@/utils/fluentRef'
 
@@ -11,18 +12,11 @@ interface SystemPromptBannerProps {
 export default function SystemPromptBanner({ content }: SystemPromptBannerProps) {
   const styles = useSystemPromptBannerStyles()
   const [expanded, setExpanded] = useState(false)
-  const [overflowing, setOverflowing] = useState(false)
-  const contentRef = useRef<HTMLElement>(null)
-
-  useLayoutEffect(() => {
-    const el = contentRef.current
-    if (!el) return
-    const measure = () => setOverflowing(el.scrollWidth > el.clientWidth)
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [content])
+  const { containerRef: contentRef, overflowing } = useOverflow({
+    axis: 'horizontal',
+    content,
+    enabled: !expanded,
+  })
 
   const expandable = overflowing || expanded
 

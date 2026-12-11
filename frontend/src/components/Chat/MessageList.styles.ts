@@ -22,6 +22,9 @@ export const useMessageListStyles = makeStyles({
     overflowX: 'auto',
     overflowY: 'hidden',
   },
+  messagePreviewFade: {
+    maskImage: 'linear-gradient(to bottom, black calc(100% - 1.5em), transparent)',
+  },
   messageExpandButton: {
     alignSelf: 'flex-start',
     flexShrink: 0,
