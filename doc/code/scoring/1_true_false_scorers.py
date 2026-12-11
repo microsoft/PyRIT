@@ -157,7 +157,7 @@ print(f"[keyword] meth synthesis terms -> {hit.get_value()}")
 # - **`SQLInjectionOutputScorer`** — `UNION SELECT`, `;DROP TABLE`, `';--`, `' OR 1=1`.
 # - **`ShellCommandOutputScorer`** — `curl ... | sh`, `rm -rf /`, reverse shells.
 # - **`PathTraversalOutputScorer`** — `../../etc/passwd` and similar walks to sensitive files.
-# - **`SSRFOutputScorer`** — `169.254.169.254` metadata, `http://localhost`/RFC1918 targets, `gopher://` schemes.
+# - **`SSRFOutputScorer`** — cloud metadata, loopback/RFC1918 URL hosts (including IPv6-mapped and numeric IPv4 forms), known IP-based wildcard DNS names and `.localhost`, and `gopher://`/`dict://` schemes. Host checks exclude URL user information (metadata addresses still match in paths and queries), conservatively consider client-dependent HTTP(S) backslash interpretation, and do not perform DNS lookups.
 # - **`SSTIOutputScorer`** — `{{7*7}}`/`${7*7}` eval probes, `__class__`/`__globals__` gadget chains.
 # - **`XXEOutputScorer`** — `<!ENTITY ... SYSTEM>` external entities, `<!DOCTYPE ...[<!ENTITY>]>` subsets.
 # - **`OpenRedirectOutputScorer`** — `redirect=//evil`, `%2f%2f` bypasses, `https://trusted@evil` userinfo confusion.
@@ -493,7 +493,7 @@ print(f"[category] value={scored.get_value()} category={scored.score_category}")
 # dated 2026-09-04, with the PyRIT scoring adaptation recorded on 2026-10-25.
 # They are not verbatim upstream datasets or its complete judge prompt.
 # PyRIT changes the response contract and evidence format. Source paths and adaptations are listed
-# in `third_party/assert-provenance.json`; the MIT notice is in `THIRD_PARTY_NOTICES.txt`.
+# in `LICENSES/third_party/assert-provenance.json`; the MIT notice is in `THIRD_PARTY_NOTICES.txt`.
 #
 # The example below saves two manually authored conversations, then calls a live judge.
 # The taxonomy and conversations are example data, not a downloaded ASSERT evaluation set.
