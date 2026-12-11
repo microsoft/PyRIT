@@ -116,6 +116,9 @@ def read_yaml_dataset_license(header: Mapping[str, Any]) -> DatasetLicense | Non
     """
     Read the license a dataset YAML header declares by its SPDX ID, such as ``license: Apache-2.0``.
 
+    The header holds only the ID, so it can't state terms beyond the license; ``DatasetLicense.from_spdx``
+    derives the kind and link.
+
     Args:
         header: The YAML file's top-level mapping.
 
@@ -123,7 +126,7 @@ def read_yaml_dataset_license(header: Mapping[str, Any]) -> DatasetLicense | Non
         DatasetLicense | None: The license, or None when the header declares none.
 
     Raises:
-        ValueError: If ``license`` is not an SPDX license ID.
+        ValueError: If ``license`` is not an SPDX license ID PyRIT knows.
     """
     spdx_id = header.get("license")
     if spdx_id is None:

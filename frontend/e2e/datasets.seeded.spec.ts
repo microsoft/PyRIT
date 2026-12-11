@@ -177,7 +177,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     const about = page.getByRole("region", { name: "About jailbreak_templates" });
     const surname = authors[0].trim().split(/\s+/).pop();
     await about.getByRole("button", { name: `${surname} et al.` }).click();
-    const everyone = page.getByRole("group", { name: "Authors and groups" });
+    const everyone = page.getByRole("dialog", { name: "Authors and groups" });
     await expect(everyone.getByRole("listitem")).toHaveText([...authors, ...groups]);
   });
 

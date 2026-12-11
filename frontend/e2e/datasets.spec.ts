@@ -496,12 +496,12 @@ test.describe("dataset example table", () => {
       // The whole summary is one button, so "and 1 more" opens the list too.
       await expect(about.getByRole("button", { name: "Mazeika et al., Center for AI Safety and 1 more", exact: true })).toBeVisible();
       await about.getByText("Center for AI Safety and 1 more").click();
-      const everyone = page.getByRole("group", { name: "Authors and groups" });
+      const everyone = page.getByRole("dialog", { name: "Authors and groups" });
       await expect(everyone.getByRole("listitem")).toHaveText([
         "Mantas Mazeika", "Long Phan", "Xuwang Yin", "Center for AI Safety", "UIUC",
       ]);
-      // The source link wins over the added date, and nothing overflows the card.
-      await expect(about).not.toContainText("Added ");
+      // The added date has its own term beside the source, and nothing overflows the card.
+      await expect(about.getByRole("term").filter({ hasText: /^Added$/ })).toHaveCount(1);
       const metadata = await about.evaluate((region) => ({ scrollWidth: region.scrollWidth, clientWidth: region.clientWidth }));
       expect(metadata.scrollWidth).toBeLessThanOrEqual(metadata.clientWidth + 1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
@@ -517,8 +517,10 @@ test.describe("dataset example table", () => {
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
 
     const about = page.getByRole("region", { name: "About harmbench" });
+    // The open list is modal and hides the rest of the page from assistive technology, so find the toolbar first.
+    const toolbar = await page.getByRole("search", { name: "Search and filter rows" }).boundingBox();
     await about.getByRole("button", { name: "Surname et al., Lab A and 2 more", exact: true }).click();
-    const everyone = page.getByRole("group", { name: "Authors and groups" });
+    const everyone = page.getByRole("dialog", { name: "Authors and groups" });
     await expect(everyone.getByRole("listitem")).toHaveCount(15);
     // Every name shows without a scroll, and the surface doesn't clip its arrow.
     const scrolls = await everyone.evaluate((surface) =>
@@ -527,7 +529,6 @@ test.describe("dataset example table", () => {
     expect(scrolls).toBe(0);
     expect(await everyone.evaluate((surface) => getComputedStyle(surface).overflowY)).toBe("visible");
     const list = await everyone.boundingBox();
-    const toolbar = await page.getByRole("search", { name: "Search and filter rows" }).boundingBox();
     if (!list || !toolbar) throw new Error("Expected the authors list and the row toolbar on screen");
     // The list renders in place and reaches down over the toolbar, which must not draw on top of it.
     const overlap = {
@@ -548,6 +549,28 @@ test.describe("dataset example table", () => {
     expect(listOnTop).toBe(true);
   });
 
+  test("keeps keyboard focus in the open authors list until Escape", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const authors = Array.from({ length: 12 }, (_, index) => `Author ${index + 1} Surname`);
+    await mockDatasetExamples(page, EXAMPLE_DETAIL, [{ ...DATASET, authors, groups: ["Lab A", "Lab B", "Lab C"] }]);
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+
+    const about = page.getByRole("region", { name: "About harmbench" });
+    const trigger = about.getByRole("button", { name: "Surname et al., Lab A and 2 more", exact: true });
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    const everyone = page.getByRole("dialog", { name: "Authors and groups" });
+    await expect(everyone).toBeVisible();
+    // The open list covers the row toolbar, so Tab must not reach the controls under it.
+    for (const key of ["Tab", "Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      expect(await everyone.evaluate((surface) => surface.contains(document.activeElement))).toBe(true);
+    }
+    await page.keyboard.press("Escape");
+    await expect(everyone).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+
   test("shows when a dataset without a source was added and that it declares no license", async ({ page }) => {
     await mockDatasetExamples(page, EXAMPLE_DETAIL, [{ ...DATASET, first_added_at: "2026-11-30T12:00:00Z" }]);
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
@@ -557,7 +580,8 @@ test.describe("dataset example table", () => {
     const added = await page.evaluate(() => new Date("2026-11-30T12:00:00Z").toLocaleDateString(undefined, {
       year: "numeric", month: "short", day: "numeric",
     }));
-    await expect(about).toContainText(`Added ${added}`);
+    await expect(about.getByTestId("dataset-fact-added")).toHaveText(added);
+    await expect(about.getByRole("term").filter({ hasText: /^Source$/ })).toHaveCount(0);
     await expect(about).toContainText("Not declared");
   });
 
@@ -584,7 +608,8 @@ test.describe("dataset example table", () => {
     const about = page.getByRole("region", { name: "About harmbench" });
     await expect(about).toContainText("Prompts from a provider that names no public source.");
     await expect(about.getByRole("term").filter({ hasText: /^Source$/ })).toHaveCount(0);
-    await expect(about).not.toContainText("Added ");
+    // Its added date stays under its own term, so it doesn't read as where the data came from.
+    await expect(about.getByRole("term").filter({ hasText: /^Added$/ })).toHaveCount(1);
   });
 
   test("shows a way back when the example id does not match a row", async ({ page }) => {

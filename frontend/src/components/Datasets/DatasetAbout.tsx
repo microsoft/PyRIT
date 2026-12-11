@@ -132,14 +132,15 @@ function AuthorsFact({ authors, groups }: { authors: readonly string[]; groups: 
   return (
     <Fact term="Authors">
       {listed ? (
-        <Popover inline positioning="below-start" withArrow>
+        <Popover inline positioning="below-start" withArrow trapFocus>
           {/* The whole summary, "and N more" included, opens the list. */}
           <PopoverTrigger disableButtonEnhancement>
             <Link as="button" className={styles.authorsButton} aria-label={detail ? `${lead}, ${detail}` : lead}>
               {summary}
             </Link>
           </PopoverTrigger>
-          <PopoverSurface aria-label="Authors and groups" className={styles.authorsSurface}>
+          {/* The open list covers the row toolbar, so focus stays in it until Escape returns it to the trigger. */}
+          <PopoverSurface role="dialog" aria-label="Authors and groups" tabIndex={-1} className={styles.authorsSurface}>
             <div className={styles.authorsLists}>
               {authors.length > 0 ? (
                 <div className={styles.fact}>
@@ -260,9 +261,7 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
   const styles = useDatasetAboutStyles()
   const description = dataset.provider?.description
   const source = httpsUrl(dataset.provider?.source_url)
-  // A dataset without a provider, such as one a user uploaded, says when it was added instead. A provider without a
-  // public source shows no source: its added date would read as where the data came from.
-  const added = dataset.provider ? null : addedDate(dataset.first_added_at)
+  const added = addedDate(dataset.first_added_at)
   const modalities = storedModalities(dataset)
   const harmCategories = dataset.loaded ? dataset.harm_categories : (dataset.provider?.harm_categories ?? [])
 
@@ -280,11 +279,12 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
               </Link>
             </span>
           </Fact>
-        ) : added ? (
-          <Fact term="Source">
+        ) : null}
+        {added ? (
+          <Fact term="Added">
             <span className={styles.iconValue}>
               <CalendarRegular aria-hidden />
-              {`Added ${added}`}
+              {added}
             </span>
           </Fact>
         ) : null}

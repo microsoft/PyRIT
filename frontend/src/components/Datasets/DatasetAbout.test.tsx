@@ -72,6 +72,11 @@ function renderAbout(
   return screen.getByRole('region', { name: `About ${dataset.name}` })
 }
 
+/** How the card formats LOADED's first_added_at, in the test's locale and time zone. */
+const ADDED = new Date('2026-11-30T17:42:10Z').toLocaleDateString(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric',
+})
+
 /** The value of the fact named by its term, such as "License". */
 function fact(about: HTMLElement, term: string): HTMLElement {
   return within(about).getByTestId(`dataset-fact-${term.toLowerCase().replace(/ /g, '-')}`)
@@ -229,6 +234,17 @@ describe('DatasetAbout', () => {
     expect(paper).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
+  it('links a paper without a title by its short address', () => {
+    const about = renderAbout({
+      ...LOADED,
+      provider: { ...LOADED.provider!, paper: { url: 'https://arxiv.org/abs/2402.04249', title: null } },
+    })
+
+    const paper = within(about).getByRole('link', { name: 'Paper: https://arxiv.org/abs/2402.04249' })
+    expect(paper).toHaveTextContent(/^arxiv\.org\/abs\/2402\.04249$/)
+    expect(paper).toHaveAttribute('href', 'https://arxiv.org/abs/2402.04249')
+  })
+
   it('names the first author and group and lists everyone on request', async () => {
     const user = userEvent.setup()
     const about = renderAbout(LOADED)
@@ -237,13 +253,26 @@ describe('DatasetAbout', () => {
     // "and 1 more" is part of the button, so selecting it lists everyone too.
     await user.click(within(authors).getByText('Center for AI Safety and 1 more'))
 
-    const everyone = await screen.findByRole('group', { name: 'Authors and groups' })
+    const everyone = await screen.findByRole('dialog', { name: 'Authors and groups' })
     expect(within(everyone).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       'Mantas Mazeika', 'Long Phan', 'Xuwang Yin', 'Center for AI Safety', 'UIUC',
     ])
     // The list renders in place, so a screen reader reaches it right after its trigger.
     expect(about).toContainElement(everyone)
     expect(authors.compareDocumentPosition(everyone) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('closes the authors list on Escape and returns focus to its trigger', async () => {
+    const user = userEvent.setup()
+    const about = renderAbout(LOADED)
+    const authors = within(about).getByRole('button', { name: 'Mazeika et al., Center for AI Safety and 1 more' })
+
+    await user.click(authors)
+    const everyone = await screen.findByRole('dialog', { name: 'Authors and groups' })
+    await user.keyboard('{Escape}')
+
+    expect(everyone).not.toBeInTheDocument()
+    expect(authors).toHaveFocus()
   })
 
   it('shows a single author by full name without a list', () => {
@@ -265,7 +294,7 @@ describe('DatasetAbout', () => {
 
     await user.click(within(about).getByRole('button', { name: 'Lab A and 1 more' }))
 
-    const everyone = await screen.findByRole('group', { name: 'Authors and groups' })
+    const everyone = await screen.findByRole('dialog', { name: 'Authors and groups' })
     expect(within(everyone).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Lab A', 'Lab B'])
     expect(within(everyone).queryByText('Authors')).not.toBeInTheDocument()
   })
@@ -276,27 +305,31 @@ describe('DatasetAbout', () => {
     expect(within(about).queryByText('Authors')).not.toBeInTheDocument()
   })
 
-  it('says when a dataset without a provider source was added', () => {
+  it('says when a dataset without a provider was added, under its own term', () => {
     const uploaded: DatasetInfo = { ...LOADED, name: 'mine', selection_key: 'dataset:named:mine', provider: null }
     const about = renderAbout(uploaded)
 
-    const added = new Date('2026-11-30T17:42:10Z').toLocaleDateString(undefined, {
-      year: 'numeric', month: 'short', day: 'numeric',
-    })
-    expect(fact(about, 'Source')).toHaveTextContent(`Added ${added}`)
+    expect(fact(about, 'Added')).toHaveTextContent(ADDED)
+    expect(within(about).queryByText('Source')).not.toBeInTheDocument()
     expect(fact(about, 'License')).toHaveTextContent('Not declared')
   })
 
-  it('prefers a provider source over the added date', () => {
+  it('says when a provider dataset was loaded beside its source', () => {
     const about = renderAbout(LOADED)
 
-    expect(about).not.toHaveTextContent(/Added /)
+    expect(fact(about, 'Source')).toHaveTextContent('github.com/centerforaisafety/HarmBench')
+    expect(fact(about, 'Added')).toHaveTextContent(ADDED)
+  })
+
+  it('shows no added date before a dataset is loaded', () => {
+    const about = renderAbout()
+
+    expect(within(about).queryByText('Added')).not.toBeInTheDocument()
   })
 
   it('shows no source for a provider without a public source', () => {
     const about = renderAbout({ ...LOADED, provider: { ...LOADED.provider!, source_url: null } })
 
     expect(within(about).queryByText('Source')).not.toBeInTheDocument()
-    expect(about).not.toHaveTextContent(/Added /)
   })
 })

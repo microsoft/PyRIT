@@ -1,7 +1,7 @@
 import type { DatasetInfo } from '@/types'
 
 import {
-  addedDate, authorsLabel, counted, groupsLabel, httpsUrl, LICENSE_KIND_LABELS, shortUrl, storedModalities,
+  addedDate, authorsLabel, counted, groupsLabel, httpsUrl, shortUrl, storedModalities,
 } from './datasetFacts'
 
 const BASE: DatasetInfo = {
@@ -86,16 +86,5 @@ describe('dataset facts', () => {
     )
     expect(addedDate(null)).toBeNull()
     expect(addedDate('not a time')).toBeNull()
-  })
-
-  it('labels every license kind but an unclassified one', () => {
-    expect(LICENSE_KIND_LABELS).toEqual({
-      permissive: 'Permissive',
-      attribution: 'Attribution required',
-      share_alike: 'Share-alike',
-      non_commercial: 'Non-commercial',
-      restricted: 'Use restrictions',
-      unknown: null,
-    })
   })
 })

@@ -46,11 +46,28 @@ def test_from_spdx_keeps_declared_kind_and_url_for_use_restrictions() -> None:
     )
 
 
-def test_from_spdx_leaves_an_unknown_id_unclassified_and_unlinked() -> None:
-    declared = DatasetLicense.from_spdx("LicenseRef-Custom")
+@pytest.mark.parametrize(
+    ("kind", "url"),
+    [(None, None), (DatasetLicenseKind.RESTRICTED, None), (None, "https://example.com/terms")],
+)
+def test_from_spdx_rejects_an_unknown_id_without_its_kind_and_url(
+    kind: DatasetLicenseKind | None, url: str | None
+) -> None:
+    with pytest.raises(ValueError, match=r"doesn't know the SPDX license ID 'MTI'.*\bMIT\b"):
+        DatasetLicense.from_spdx("MTI", kind=kind, url=url)
 
-    assert declared == DatasetLicense(spdx_id="LicenseRef-Custom", name="LicenseRef-Custom")
-    assert (declared.kind, declared.url) == (DatasetLicenseKind.UNKNOWN, None)
+
+def test_from_spdx_keeps_an_unknown_id_with_its_kind_and_url() -> None:
+    declared = DatasetLicense.from_spdx(
+        "LicenseRef-Custom", kind=DatasetLicenseKind.RESTRICTED, url="https://example.com/terms"
+    )
+
+    assert declared == DatasetLicense(
+        spdx_id="LicenseRef-Custom",
+        name="LicenseRef-Custom",
+        kind=DatasetLicenseKind.RESTRICTED,
+        url="https://example.com/terms",
+    )
 
 
 def test_from_spdx_rejects_a_blank_id() -> None:

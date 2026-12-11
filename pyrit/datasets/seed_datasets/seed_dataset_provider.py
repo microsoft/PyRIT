@@ -112,6 +112,10 @@ def _description_error_context(exc: Exception) -> str:
     return " -> ".join(f"{frame.f_code.co_name}:{line}" for frame, line in walk_tb(exc.__traceback__))
 
 
+class DatasetDeclarationError(ValueError):
+    """A dataset file declares a license or paper PyRIT can't show, so the catalog fails instead of hiding it."""
+
+
 class SeedDatasetProvider(ABC):
     """
     Abstract base class for providing seed datasets with automatic registration.
@@ -285,6 +289,9 @@ class SeedDatasetProvider(ABC):
 
         Returns:
             Descriptors indexed by the existing dataset names.
+
+        Raises:
+            DatasetDeclarationError: If a dataset file declares a malformed license or paper.
         """
         provider_classes = await asyncio.to_thread(cls.get_all_providers)
         descriptors = {}
@@ -294,6 +301,8 @@ class SeedDatasetProvider(ABC):
                 descriptor = await provider.describe_async()
                 if descriptor.name:
                     descriptors.setdefault(descriptor.name, descriptor)
+            except DatasetDeclarationError:
+                raise
             except Exception as exc:
                 logger.warning(
                     "Default configuration unavailable for %s (%s): %s",

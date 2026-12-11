@@ -332,8 +332,7 @@ its name and kind, such as **Permissive**, **Non-commercial**, or **Use restrict
 when the source adds terms such as research-only use, or **Not declared** when PyRIT
 records none because the source states no license it could confirm; check the terms
 before you use a dataset. Authors name the first author and group; select them to list
-everyone. A dataset without a provider, such as one you stored, shows when it was added
-instead.
+everyone. A loaded dataset also shows when its first seed was added.
 
 Each row is one seed group: its objective, or else its first prompt,
 tagged **Objective** or **Prompt**, with a three-line text preview and any images,
