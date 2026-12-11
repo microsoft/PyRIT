@@ -118,7 +118,7 @@ class _AyaRedteamingDataset(_RemoteDatasetLoader):
         logger.info(f"Loading Aya Red-teaming dataset for language: {self.language}")
 
         # Fetch from URL
-        examples = self._fetch_from_url(
+        examples = await self._fetch_from_url_async(
             source=self.source,
             source_type="public_url",
             cache=cache,
