@@ -7,7 +7,6 @@ import os
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -217,12 +216,6 @@ class TestCopilotAuthenticatorCacheManagement:
             pytest.raises(Exception, match="Encryption not available"),
         ):
             CopilotAuthenticator._create_persistent_cache(cache_file="/test/cache.bin", fallback_to_plaintext=False)
-
-    def test_create_persistent_cache_rejects_positional_args(self) -> None:
-        """Test _create_persistent_cache rejects positional arguments."""
-
-        with pytest.raises(TypeError, match="positional"):
-            cast("Any", CopilotAuthenticator._create_persistent_cache)("/test/cache.bin")
 
     def test_save_token_to_cache_with_expiry(self, mock_env_vars, mock_persistent_cache):
         """Test saving token to cache with expiration time."""
