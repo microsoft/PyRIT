@@ -5,11 +5,11 @@
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Callable, Collection, Generator, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from pyrit.backend.models.message_sends import MessageSendState, MessageSendStatus
 from pyrit.backend.rest_tools import RestOperation
@@ -21,7 +21,6 @@ from pyrit.models import (
     AttackResult,
     CapabilityName,
     ComponentIdentifier,
-    CoPyRITAgentConversation,
     Finding,
     Message,
 )
@@ -36,13 +35,20 @@ async def read_finding_async(*, memory: MemoryInterface, finding: Finding) -> Fi
     return stored
 
 
-async def save_agent_conversation_async(
-    *, memory: MemoryInterface, conversation: CoPyRITAgentConversation, messages: Sequence[Message]
-) -> None:
-    """Save an agent conversation as the agent service does: its messages, then its header."""
-    for message in messages:
-        await memory.add_message_to_memory_async(request=message)
-    await memory.add_copyrit_agent_conversation_async(conversation=conversation)
+@contextmanager
+def failing_saves(
+    memory: MemoryInterface, *, when: Callable[[Message], bool], error: Exception
+) -> Generator[None, None, None]:
+    """Make saving a message ``when`` matches raise ``error``; other messages save as usual."""
+    save_async = memory.add_message_to_memory_async
+
+    async def save_or_fail_async(*, request: Message) -> None:
+        if when(request):
+            raise error
+        await save_async(request=request)
+
+    with patch.object(memory, "add_message_to_memory_async", save_or_fail_async):
+        yield
 
 
 class MockRestToolset:

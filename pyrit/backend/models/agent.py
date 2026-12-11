@@ -101,7 +101,11 @@ class AgentConversationResponse(BaseModel):
     conversation: AgentConversationSummary = Field(..., description="The conversation's header")
     messages: list[MessageView] = Field(..., description="Messages after the requested sequence, oldest first")
     message_details: list[CoPyRITAgentMessageDetails] = Field(
-        ..., description="What each returned message means for the conversation, in the same order"
+        ...,
+        description=(
+            "What each returned message means for the conversation, in the same order, after the details of each "
+            "earlier message that holds a proposal, since a later start changes the proposal's start"
+        ),
     )
     active_turn: ActiveAgentTurnView | None = Field(None, description="The running turn, if any")
     interrupted: bool = Field(

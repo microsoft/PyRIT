@@ -702,20 +702,9 @@ class AttackService:
         Returns:
             bool: Whether an attack shows the conversation as its main or a branched conversation.
         """
-        return await self._read_conversation_attack_async(conversation_id=conversation_id) is not None
-
-    async def _read_conversation_attack_async(self, *, conversation_id: str) -> _ReadableAttack | None:
-        """
-        Read the attack that shows a conversation as its main or a branched conversation.
-
-        Returns:
-            _ReadableAttack | None: The attack, or None when no attack shows the conversation.
-        """
         attack_result_id = await self._conversation_attack_id_async(conversation_id=conversation_id)
         attack = None if attack_result_id is None else await self._read_attack_async(attack_result_id=attack_result_id)
-        if attack is None or conversation_id not in attack.result.get_active_conversation_ids():
-            return None
-        return attack
+        return attack is not None and conversation_id in attack.result.get_active_conversation_ids()
 
     async def _conversation_attack_id_async(self, *, conversation_id: str) -> str | None:
         """

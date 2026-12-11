@@ -31,7 +31,6 @@ class AgentTargetService:
         "Its model isn't known to support tool calls, system prompts, and multi-turn conversations. "
         "Run Auto-detect capabilities."
     )
-    COPY_REASON: str = "It can't be copied for the agent: {refusal}"
 
     @classmethod
     def get_exclusion_reason(cls, *, target: PromptTarget) -> str | None:
@@ -52,7 +51,7 @@ class AgentTargetService:
         if cls.REQUIREMENTS.check(target=target):
             return cls.MISSING_CAPABILITIES_REASON
         refusal = get_tool_copy_refusal(target=target, max_tool_rounds=cls.MAX_TOOL_ROUNDS)
-        return None if refusal is None else cls.COPY_REASON.format(refusal=refusal)
+        return None if refusal is None else f"It can't be copied for the agent: {refusal}"
 
     @classmethod
     def copy_for_turn(cls, *, target: PromptTarget, tool_providers: Sequence[ToolProvider]) -> PromptTarget:

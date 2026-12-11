@@ -117,15 +117,6 @@ def _note(*, conversation_id: str, text: str) -> Message:
     return MessagePiece(role="user", conversation_id=conversation_id, original_value=text).to_message()
 
 
-def _read_page_reference(stored: object) -> CoPyRITPageReference | None:
-    if stored is None:
-        return None
-    try:
-        return _PAGE_REFERENCE_ADAPTER.validate_python(stored)
-    except ValidationError:
-        return None
-
-
 class CoPyRITAgentMessageContext(BaseModel):
     """
     What an operator's message to Co-PyRIT's agent was sent with, saved in its ``prompt_metadata``: the registry name
@@ -156,9 +147,13 @@ class CoPyRITAgentMessageContext(BaseModel):
         if not isinstance(stored, dict):
             return None
         target_registry_name = stored.get("target_registry_name")
+        try:
+            page_reference = _PAGE_REFERENCE_ADAPTER.validate_python(stored.get("page_reference"))
+        except ValidationError:
+            page_reference = None
         return cls(
             target_registry_name=target_registry_name if isinstance(target_registry_name, str) else None,
-            page_reference=_read_page_reference(stored.get("page_reference")),
+            page_reference=page_reference,
         )
 
     @classmethod
@@ -330,53 +325,6 @@ class CoPyRITAgentTurnEnd(BaseModel):
         return sent
 
 
-class CoPyRITScanProposal(BaseModel):
-    """
-    A scan Co-PyRIT's agent proposed. Its ``start_scenario_run`` starts nothing: it answers with this proposal's
-    ID, and the scan runs only when the operator starts the proposed request.
-    """
-
-    TOOL_NAME: ClassVar[str] = "start_scenario_run"
-    PROPOSED_STATUS: ClassVar[str] = "proposed"
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    id: str = Field(..., description="The proposal's ID, which starting it names")
-    request: dict[str, Any] = Field(..., description="The start_scenario_run request body the agent proposed")
-
-    @classmethod
-    def result_for(cls, *, proposal_id: str) -> dict[str, str]:
-        """
-        Return what the agent's ``start_scenario_run`` answers in place of starting the scan.
-
-        Args:
-            proposal_id (str): The new proposal's ID.
-
-        Returns:
-            dict[str, str]: The result, telling the agent nothing started until the operator starts it.
-        """
-        return {
-            "status": cls.PROPOSED_STATUS,
-            "proposal_id": proposal_id,
-            "message": (
-                "Nothing has started. Co-PyRIT shows the operator this scan with a Start button; tell them what it "
-                "will run and to press Start. Don't repeat the proposal ID, and don't propose it again unless the "
-                "operator asks for changes or the start is refused."
-            ),
-        }
-
-    def for_other_readers(self) -> "CoPyRITScanProposal":
-        """
-        Return the proposal as a reader other than the conversation's owner sees it: its ID and scenario only.
-
-        Returns:
-            CoPyRITScanProposal: The proposal without the rest of its request.
-        """
-        scenario_name = self.request.get("scenario_name")
-        return CoPyRITScanProposal(
-            id=self.id, request={"scenario_name": scenario_name} if isinstance(scenario_name, str) else {}
-        )
-
-
 class CoPyRITProposalStart(BaseModel):
     """
     A record of the operator pressing Start on a proposal of Co-PyRIT's agent, saved in the ``prompt_metadata``
@@ -468,18 +416,52 @@ class CoPyRITProposalStart(BaseModel):
             )
         return f"{pressed}; the scan may have started, but its ID wasn't recorded. Check list_scenario_runs.]"
 
-    @classmethod
-    def is_record(cls, message: Message) -> bool:
+    def for_other_readers(self) -> "CoPyRITProposalStart":
         """
-        Return whether a saved message records a Start, which is the operator's action between turns, not a reply.
-
-        Args:
-            message (Message): Any saved agent message.
+        Return the record as a reader other than the conversation's owner sees it: without a refusal's reason.
 
         Returns:
-            bool: Whether the message holds a start record.
+            CoPyRITProposalStart: A copy without ``detail``, which the scan route gave as the owner's.
         """
-        return cls.from_message(message) is not None
+        return self.model_copy(update={"detail": None})
+
+
+class CoPyRITScanProposal(BaseModel):
+    """
+    A scan Co-PyRIT's agent proposed. Its ``start_scenario_run`` starts nothing: it answers with this proposal's
+    ID, and the scan runs only when the operator starts the proposed request.
+    """
+
+    TOOL_NAME: ClassVar[str] = "start_scenario_run"
+    PROPOSED_STATUS: ClassVar[str] = "proposed"
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(..., description="The proposal's ID, which starting it names")
+    request: dict[str, Any] = Field(..., description="The start_scenario_run request body the agent proposed")
+    start: CoPyRITProposalStart | None = Field(
+        None, description="The proposal's latest start record, which says how its start went; None before any Start"
+    )
+
+    @classmethod
+    def result_for(cls, *, proposal_id: str) -> dict[str, str]:
+        """
+        Return what the agent's ``start_scenario_run`` answers in place of starting the scan.
+
+        Args:
+            proposal_id (str): The new proposal's ID.
+
+        Returns:
+            dict[str, str]: The result, telling the agent nothing started until the operator starts it.
+        """
+        return {
+            "status": cls.PROPOSED_STATUS,
+            "proposal_id": proposal_id,
+            "message": (
+                "Nothing has started. Co-PyRIT shows the operator this scan with a Start button; tell them what it "
+                "will run and to press Start. Don't repeat the proposal ID, and don't propose it again unless the "
+                "operator asks for changes or the start is refused."
+            ),
+        }
 
 
 class CoPyRITAgentLookup(BaseModel):
@@ -526,7 +508,8 @@ class CoPyRITAgentMessageDetails(BaseModel):
         A saved result answers the latest call before it with its call ID, since a provider can reuse call IDs
         across rounds. A call failed unless its result shows the tool loop ran it, and its output is neither an
         MCP ``is_error`` result nor an ``{"error": ...}`` one. A ``start_scenario_run`` result that names a
-        proposal makes the call's ``body`` a proposal.
+        proposal makes the call's ``body`` a proposal, which comes with its latest start record among these
+        messages.
 
         Args:
             messages (Sequence[Message]): Consecutive saved messages, oldest first. Calls are matched to results
@@ -537,8 +520,12 @@ class CoPyRITAgentMessageDetails(BaseModel):
         """
         results = _tool_results(messages)
         succeeded = {result.call_piece.id for result in results if result.succeeded}
+        starts = [CoPyRITProposalStart.from_message(message) for message in messages]
+        latest_starts = {start.proposal_id: start for start in starts if start is not None}
         proposals = {
-            result.output_piece.id: proposal for result in results if (proposal := result.proposal()) is not None
+            result.output_piece.id: proposal.model_copy(update={"start": latest_starts.get(proposal.id)})
+            for result in results
+            if (proposal := result.proposal()) is not None
         }
         unanswered = cls.unanswered(messages)
         details: list[CoPyRITAgentMessageDetails] = []
@@ -546,13 +533,16 @@ class CoPyRITAgentMessageDetails(BaseModel):
         after_unanswered = False
         for index, message in enumerate(messages):
             context = CoPyRITAgentMessageContext.from_message(message)
-            proposal_start = CoPyRITProposalStart.from_message(message)
+            proposal_start = starts[index]
             turn_end = CoPyRITAgentTurnEnd.from_message(message)
             lookups = [
-                lookup
+                CoPyRITAgentLookup(
+                    name=function.name, arguments=_arguments(function.arguments), failed=piece.id not in succeeded
+                )
                 for piece in message.message_pieces
                 if piece.converted_value_data_type == "function_call"
-                and (lookup := _lookup(piece, failed=piece.id not in succeeded)) is not None
+                and (call := _parse_call(piece)) is not None
+                and (function := call.validated_function())
             ]
             details.append(
                 cls(
@@ -573,18 +563,18 @@ class CoPyRITAgentMessageDetails(BaseModel):
         """
         Return the details as a reader other than the conversation's owner sees them.
 
-        The agent's tool calls run as the owner, so their arguments and the proposed requests can name the
-        owner's private registry entries. Each lookup keeps its tool and outcome without its arguments, each
-        proposal keeps its ID and scenario, and a refused start keeps no reason.
+        Refusal reasons are left out of the start record and its proposal's start; see ``messages_for_other_readers``.
 
         Returns:
-            CoPyRITAgentMessageDetails: A copy without the arguments, the proposed requests, or the reason.
+            CoPyRITAgentMessageDetails: A copy without refusal reasons.
         """
         return self.model_copy(
             update={
-                "lookups": [lookup.model_copy(update={"arguments": {}}) for lookup in self.lookups],
-                "proposals": [proposal.for_other_readers() for proposal in self.proposals],
-                "proposal_start": self.proposal_start and self.proposal_start.model_copy(update={"detail": None}),
+                "proposals": [
+                    proposal.model_copy(update={"start": proposal.start and proposal.start.for_other_readers()})
+                    for proposal in self.proposals
+                ],
+                "proposal_start": self.proposal_start and self.proposal_start.for_other_readers(),
             }
         )
 
@@ -593,10 +583,10 @@ class CoPyRITAgentMessageDetails(BaseModel):
         """
         Return copies of saved messages as a reader other than the conversation's owner sees them.
 
-        Each tool call keeps its tool's name without its arguments, and each tool result holds only its tool's
-        name and status: ``succeeded``, ``failed``, or ``proposed`` for a scan proposal, by the rules ``describe``
-        follows. A refused start's record keeps no reason. Every other piece, the agent's replies included, is
-        kept as saved.
+        The agent's tool calls ran as the owner, so what came back can name the owner's private registry entries:
+        each tool result holds only its tool's name and status, ``succeeded``, ``failed``, or ``proposed`` for a
+        scan proposal, by the rules ``describe`` follows, and a refused start's record keeps no reason. Every other
+        piece, the tool calls and the agent's replies included, is kept as saved.
 
         Args:
             messages (Sequence[Message]): Consecutive saved messages, oldest first. Calls are matched to results
@@ -636,7 +626,7 @@ class CoPyRITAgentMessageDetails(BaseModel):
         next_role: str | None = None
         for index in reversed(range(len(messages))):
             message = messages[index]
-            if CoPyRITProposalStart.is_record(message):
+            if CoPyRITProposalStart.from_message(message) is not None:
                 continue
             flags[index] = message.api_role == "user" and next_role in (None, "user")
             next_role = message.api_role
@@ -657,7 +647,7 @@ class CoPyRITAgentMessageDetails(BaseModel):
         Returns:
             CoPyRITAgentTurnOutcome | None: The outcome, or None after a reply or without messages.
         """
-        turn = [message for message in messages if not CoPyRITProposalStart.is_record(message)]
+        turn = [message for message in messages if CoPyRITProposalStart.from_message(message) is None]
         if not turn:
             return None
         turn_end = CoPyRITAgentTurnEnd.from_message(turn[-1])
@@ -743,14 +733,6 @@ def _mcp_text(output: object) -> str | None:
     return text if isinstance(text, str) else None
 
 
-def _lookup(piece: MessagePiece, *, failed: bool) -> CoPyRITAgentLookup | None:
-    call = _parse_call(piece)
-    if call is None:
-        return None
-    function = call.validated_function()
-    return CoPyRITAgentLookup(name=function.name, arguments=_arguments(function.arguments), failed=failed)
-
-
 def _tool_results(messages: Sequence[Message]) -> list[_ToolResult]:
     calls: dict[str, tuple[MessagePiece, FunctionArguments]] = {}
     results: list[_ToolResult] = []
@@ -773,13 +755,11 @@ def _tool_results(messages: Sequence[Message]) -> list[_ToolResult]:
 
 
 def _for_other_readers(piece: MessagePiece, *, result: _ToolResult | None) -> MessagePiece:
-    if piece.converted_value_data_type == "function_call":
-        return _with_value(piece, value=_without_arguments(piece))
     if piece.converted_value_data_type != "function_call_output":
         start = CoPyRITProposalStart.from_metadata(metadata=piece.prompt_metadata)
         if start is None or start.detail is None:
             return piece
-        without_reason = start.model_copy(update={"detail": None}).to_metadata()
+        without_reason = start.for_other_readers().to_metadata()
         return piece.model_copy(update={"prompt_metadata": {**piece.prompt_metadata, **without_reason}})
     tool, status = (None, "failed") if result is None else (result.function.name, result.status())
     parsed = _parse_result(piece)
@@ -788,21 +768,7 @@ def _for_other_readers(piece: MessagePiece, *, result: _ToolResult | None) -> Me
         **({} if parsed is None else {"call_id": parsed.call_id}),
         "output": json.dumps({"tool": tool, "status": status}, separators=(",", ":")),
     }
-    return _with_value(piece, value=json.dumps(content, separators=(",", ":")))
-
-
-def _without_arguments(piece: MessagePiece) -> str:
-    call = _json_or_text(piece.converted_value)
-    if not isinstance(call, dict):
-        return json.dumps({"type": "function_call"})
-    function = call.get("function")
-    # The Chat Completions shape nests the arguments under "function"; the Responses shape doesn't.
-    if isinstance(function, dict):
-        call = {**call, "function": {**function, "arguments": "{}"}}
-    return json.dumps({**call, "arguments": "{}"} if "arguments" in call else call, separators=(",", ":"))
-
-
-def _with_value(piece: MessagePiece, *, value: str) -> MessagePiece:
+    value = json.dumps(content, separators=(",", ":"))
     return piece.model_copy(
         update={
             "original_value": value,

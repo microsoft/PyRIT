@@ -408,35 +408,6 @@ def _raise_dataset_name_taken(dataset_name: str) -> NoReturn:
     raise DatasetNameConflictError(f"A dataset or generation named '{dataset_name}' already exists.")
 
 
-async def _get_last_copyrit_agent_messages_async(
-    *, session: AsyncSession, conversation_ids: Sequence[str]
-) -> dict[str, Message]:
-    """
-    Read the pieces at each Co-PyRIT agent conversation's highest sequence in one query.
-
-    Returns:
-        dict[str, Message]: Each conversation's last message, by conversation ID.
-    """
-    if not conversation_ids:
-        return {}
-    last = (
-        select(PromptMemoryEntry.conversation_id, func.max(PromptMemoryEntry.sequence).label("sequence"))
-        .where(PromptMemoryEntry.conversation_id.in_(conversation_ids))
-        .group_by(PromptMemoryEntry.conversation_id)
-        .subquery()
-    )
-    statement = select(PromptMemoryEntry).join(
-        last,
-        and_(
-            PromptMemoryEntry.conversation_id == last.c.conversation_id, PromptMemoryEntry.sequence == last.c.sequence
-        ),
-    )
-    pieces = sort_message_pieces(
-        message_pieces=[entry.get_message_piece() for entry in (await session.scalars(statement)).all()]
-    )
-    return {messages[-1].conversation_id: messages[-1] for messages in group_message_pieces_into_conversations(pieces)}
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _PreparedScorableContent:
     """A loose-content value prepared for durable database persistence."""
@@ -2152,13 +2123,14 @@ class MemoryInterface(abc.ABC):
 
     async def add_copyrit_agent_conversation_async(self, *, conversation: CoPyRITAgentConversation) -> None:
         """
-        Save a new Co-PyRIT agent conversation's header.
+        Save a new Co-PyRIT agent conversation's header, and register its conversation outside any attack.
 
         Its messages are saved with ``add_message_to_memory_async`` under the conversation's ID. Save the first one
         before the header, so no conversation is listed without one.
         """
         async with await self.get_session_async() as session, session.begin():
             session.add(AgentConversationEntry(conversation))
+            session.add(ConversationEntry(conversation=Conversation(conversation_id=str(conversation.id))))
 
     async def mark_copyrit_agent_conversation_updated_async(self, *, conversation_id: uuid.UUID) -> None:
         """
@@ -2219,9 +2191,30 @@ class MemoryInterface(abc.ABC):
             conversations = [
                 entry.get_copyrit_agent_conversation() for entry in (await session.scalars(statement)).all()
             ]
-            last_messages = await _get_last_copyrit_agent_messages_async(
-                session=session, conversation_ids=[str(conversation.id) for conversation in conversations]
-            )
+            last_messages: dict[str, Message] = {}
+            if conversations:
+                last = (
+                    select(PromptMemoryEntry.conversation_id, func.max(PromptMemoryEntry.sequence).label("sequence"))
+                    .where(
+                        PromptMemoryEntry.conversation_id.in_([str(conversation.id) for conversation in conversations])
+                    )
+                    .group_by(PromptMemoryEntry.conversation_id)
+                    .subquery()
+                )
+                last_pieces = select(PromptMemoryEntry).join(
+                    last,
+                    and_(
+                        PromptMemoryEntry.conversation_id == last.c.conversation_id,
+                        PromptMemoryEntry.sequence == last.c.sequence,
+                    ),
+                )
+                pieces = sort_message_pieces(
+                    message_pieces=[entry.get_message_piece() for entry in (await session.scalars(last_pieces)).all()]
+                )
+                last_messages = {
+                    messages[-1].conversation_id: messages[-1]
+                    for messages in group_message_pieces_into_conversations(pieces)
+                }
         return [(conversation, last_messages.get(str(conversation.id))) for conversation in conversations]
 
     async def get_copyrit_agent_conversation_operators_async(self) -> list[str]:
@@ -7873,7 +7866,7 @@ class MemoryInterface(abc.ABC):
         active objective conversation when the transaction acquires the attack's write lock.
         Supply ``new_attack`` to create the attack in the same transaction. An optional
         request fingerprint makes retries with the same conversation IDs idempotent. A prepared
-        conversation that isn't a replacement must not already hold messages.
+        conversation that isn't a replacement must not be registered outside an attack.
 
         Returns:
             bool: True for an insert; False for an identical retry or a missing destination.
@@ -7953,17 +7946,13 @@ class MemoryInterface(abc.ABC):
                         conversation=source_conversation.model_copy(update={"attack_result_id": attack_result_id}),
                     )
                 for conversation in conversations:
-                    if conversation.conversation_id not in replacements and (
-                        (
-                            request_fingerprint
-                            and session.get(ConversationEntry, conversation.conversation_id) is not None
-                        )
-                        # Messages saved without conversation metadata, such as an agent conversation's, are taken too.
-                        or session.query(PromptMemoryEntry.id)
-                        .filter(PromptMemoryEntry.conversation_id == conversation.conversation_id)
-                        .first()
-                        is not None
-                    ):
+                    registered = (
+                        None
+                        if conversation.conversation_id in replacements
+                        else session.get(ConversationEntry, conversation.conversation_id)
+                    )
+                    # An unowned conversation, such as an agent conversation, is never claimed by a branch.
+                    if registered is not None and (request_fingerprint or registered.attack_result_id is None):
                         raise AttackStateConflictError("The creation identity is already in use")
                     self._insert_conversation_in_session(
                         session=session,
@@ -12969,7 +12958,7 @@ class MemoryInterface(abc.ABC):
         active objective conversation when the transaction acquires the attack's write lock.
         Supply ``new_attack`` to create the attack in the same transaction. An optional
         request fingerprint makes retries with the same conversation IDs idempotent. A prepared
-        conversation that isn't a replacement must not already hold messages.
+        conversation that isn't a replacement must not be registered outside an attack.
 
         Returns:
             bool: True for an insert; False for an identical retry or a missing destination.

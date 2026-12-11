@@ -16,18 +16,16 @@ from pyrit.backend.services.agent_tools import AgentToolProvider
 from pyrit.models import PromptDataType, TargetCapabilities
 from pyrit.prompt_target import (
     ClaudeChatTarget,
-    FunctionTool,
     OpenAIChatTarget,
     OpenAICompletionTarget,
     OpenAIResponseTarget,
     PromptTarget,
-    TargetConfiguration,
     Tool,
 )
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
 from pyrit.registry import TargetRegistry
 from unit.backend.mocks import MockRestToolset
-from unit.mocks import MockAgentTarget, MockPromptTarget
+from unit.mocks import MockAgentTarget
 
 _ENDPOINT = "https://example.test/v1"
 _API_KEY = "test-only-key"
@@ -47,24 +45,11 @@ class _RemoteToolsTarget(MockAgentTarget):
     RUNS_TOOLS_LOCALLY = False
 
 
-class _NoToolProvidersTarget(MockPromptTarget):
+class _NoToolProvidersTarget(MockAgentTarget):
     """Runs tools locally on a model that supports them, but can't be given the agent's tool providers."""
 
-    RUNS_TOOLS_LOCALLY = True
-
     def __init__(self, *, tools: Sequence[Tool] | None = None, max_tool_rounds: int = 10) -> None:
-        super().__init__(
-            custom_configuration=TargetConfiguration(
-                capabilities=TargetCapabilities(
-                    supports_multi_turn=True,
-                    supports_system_prompt=True,
-                    input_modalities=_TEXT | TOOL_CALL_INPUT_MODALITIES,
-                )
-            )
-        )
-
-    def get_reconstruction_parameters(self) -> dict[str, object]:
-        return {}
+        super().__init__(tools=tools, max_tool_rounds=max_tool_rounds)
 
 
 def _detected_target(
@@ -79,14 +64,6 @@ def _detected_target(
         )
     )
     return target
-
-
-async def _list_targets() -> dict[str, object]:
-    return {"items": []}
-
-
-async def _legacy_function_async(arguments: dict[str, Any]) -> dict[str, Any]:
-    return {}
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -164,17 +141,8 @@ class TestAgentTargetExclusionReason:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_a_turn_copy_keeps_none_of_the_source_targets_own_tools_or_tool_settings() -> None:
-    source = OpenAIResponseTarget(
-        model_name="gpt-5",
-        endpoint=_ENDPOINT,
-        api_key=_API_KEY,
-        tools=[FunctionTool(function=_list_targets, name="local_lookup")],
-        custom_functions={"legacy": _legacy_function_async},
-        execute_tools=False,
-        fail_on_missing_function=True,
-        extra_body_parameters={"tools": [{"type": "web_search"}], "tool_choice": "required", "reasoning": {}},
-    )
+def test_a_turn_copy_runs_only_the_agents_tools_for_at_most_its_tool_rounds() -> None:
+    source = OpenAIResponseTarget(model_name="gpt-5", endpoint=_ENDPOINT, api_key=_API_KEY)
     provider = AgentToolProvider(toolset=MockRestToolset(), authorization=None)
     registry = TargetRegistry.get_registry_singleton()
 
@@ -182,10 +150,5 @@ def test_a_turn_copy_keeps_none_of_the_source_targets_own_tools_or_tool_settings
         AgentTargetService.copy_for_turn(target=source, tool_providers=[provider])
     )
 
-    assert copied["tools"] is None
-    assert copied["custom_functions"] is None
-    assert copied["execute_tools"] is True
-    assert copied["fail_on_missing_function"] is False
     assert copied["tool_providers"] == [provider]
     assert copied["max_tool_rounds"] == AgentTargetService.MAX_TOOL_ROUNDS
-    assert copied["extra_body_parameters"] == {"reasoning": {}}

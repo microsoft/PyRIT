@@ -24,6 +24,7 @@ from pyrit.models import (
     AttackResult,
     AttackResultRole,
     ComponentIdentifier,
+    CoPyRITAgentConversation,
     Message,
     MessagePiece,
     ScenarioIdentifier,
@@ -649,13 +650,20 @@ class MockAgentTarget(MockPromptTarget):
         source = self._source
         source.received.append(normalized_conversation)
         request = normalized_conversation[-1].get_piece()
-        scripted_calls = iter(enumerate(source.calls, start=1))
+        scripted_calls = (
+            {"type": "function_call", "call_id": f"call_{index}", "name": name, "arguments": json.dumps(arguments)}
+            for index, (name, arguments) in enumerate(source.calls, start=1)
+        )
 
         async def send_async(working: Sequence[Message]) -> Message:
-            scripted = next(scripted_calls, None)
-            if scripted is not None:
-                index, (name, arguments) = scripted
-                return self._call_message(call_id=f"call_{index}", name=name, arguments=arguments, request=request)
+            call = next(scripted_calls, None)
+            if call is not None:
+                return MessagePiece(
+                    role="assistant",
+                    conversation_id=request.conversation_id,
+                    original_value=json.dumps(call),
+                    original_value_data_type="function_call",
+                ).to_message()
             source.entered.set()
             if source.hold is not None:
                 await source.hold.wait()
@@ -685,16 +693,6 @@ class MockAgentTarget(MockPromptTarget):
         return await dispatch_tool_call_async(call=call, resolve_tools_async=resolve_tools_async)
 
     @staticmethod
-    def _call_message(*, call_id: str, name: str, arguments: dict[str, object], request: MessagePiece) -> Message:
-        content = {"type": "function_call", "call_id": call_id, "name": name, "arguments": json.dumps(arguments)}
-        return MessagePiece(
-            role="assistant",
-            conversation_id=request.conversation_id,
-            original_value=json.dumps(content),
-            original_value_data_type="function_call",
-        ).to_message()
-
-    @staticmethod
     def _find_calls(response: Message) -> list[PendingToolCall]:
         sections = [
             json.loads(piece.converted_value)
@@ -707,6 +705,15 @@ class MockAgentTarget(MockPromptTarget):
             )
             for section in sections
         ]
+
+
+async def save_agent_conversation_async(
+    *, memory: MemoryInterface, conversation: CoPyRITAgentConversation, messages: Sequence[Message]
+) -> None:
+    """Save an agent conversation as the agent service does: its messages, then its header."""
+    for message in messages:
+        await memory.add_message_to_memory_async(request=message)
+    await memory.add_copyrit_agent_conversation_async(conversation=conversation)
 
 
 async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:

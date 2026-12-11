@@ -1077,10 +1077,10 @@ must be able to copy it. The status endpoint lists each target that can't, with 
   A cursor works only with the operators it was listed with; another returns **400**.
 - `GET /api/agent/conversations/{id}?after=&wait_ms=` - The messages after sequence `after`,
   in the same format as attack messages, plus the running turn (`active_turn`), `interrupted`,
-  and `can_continue`. `interrupted` is true when the last reply was cut off and nothing was saved,
-  as after a crash. `can_continue` is true when the caller owns the conversation. `wait_ms`
-  (0-1000) waits for the reply to finish, without cancelling it. Keep reading until
-  `active_turn` is null.
+  and `can_continue`. `message_details` describes those messages. `interrupted` is
+  true when the last reply was cut off and nothing was saved, as after a crash. `can_continue` is true
+  when the caller owns the conversation. `wait_ms` (0-1000) waits for the reply to finish, without
+  cancelling it. Keep reading until `active_turn` is null.
 - `POST /api/agent/conversations/{id}/turns/{turn_id}/stop` - Stop the reply. Returns
   **204** once the turn has ended, or **404** if it already ended, for example because the
   reply just finished. Read the conversation again to see how it ended.
@@ -1088,29 +1088,26 @@ must be able to copy it. The status endpoint lists each target that can't, with 
   proposed, named by `message_details[].proposals[].id`. The backend starts the request it saved,
   with the conversation's `operator` label (or none, without one), through `POST /api/scenarios/runs`
   as the caller. It records `starting` before the scan starts, then `started` with the scan's ID, or
-  `refused` with the scan start's reason in `detail`. Returns **202** with the `started` record;
-  **409** if the proposal already started a scan,
-  may have started one, or a turn is running; the scan start's own client error, such as **400**, after
-  which Start can be retried; or **500** if a scan may have started: the scan start failed with a
-  server error, or the scan's ID couldn't be read or recorded. The proposal then stays `starting`
-  and answers **409**, so check Scan history.
+  `refused` with the scan start's reason in `detail`; each proposal's `start` is its latest record.
+  Returns **202** with the `started` record.
 
 Anyone can list and read conversations, but only a conversation's owner can send, stop, or
-start a proposal (others get **403**). Another reader gets each tool call without its arguments,
-each tool result as its tool's name and status only, each proposal as its ID and scenario, and each
-refused start without its reason, since lookups run as the owner and can name the owner's private
-registry entries. The agent's
-replies are shown to every reader as written. The owner is whoever started it: the signed-in
-user, or, in local mode, the local user. `operator` only labels a new conversation and is ignored
-with sign-in. A conversation outside an attack, such as an agent conversation, can't be branched
-into an attack, prepended to a scan, or taken as a saved conversation's `save_id`.
+start a proposal (others get **403**). Another reader gets each tool call and proposal as the agent
+made it, but each tool result as its tool's name and status only, and each refused start without
+its reason: results come back as the owner's and can name the owner's private registry entries,
+such as a target's endpoint and model. The agent's replies are shown to every reader as written.
+The owner is whoever started it: the signed-in user, or, in local mode, the local user. `operator`
+only labels a new conversation and is ignored with sign-in. A conversation outside an attack, such
+as an agent conversation, can't be branched into an attack, prepended to a scan, or taken as a saved
+conversation's `save_id`.
 
 Each conversation's header is saved in the `AgentConversationEntries` table, and its messages in
-`PromptMemoryEntries` under the conversation's ID, outside any attack, so attack history and
-attack analytics leave them out. When a turn ends without a reply, because it was stopped, failed, hit
-the five-minute limit, or was interrupted, it is saved as an assistant error message with
-`prompt_metadata.pyrit_copyrit_turn_end.outcome`. A failed turn's message names the error that ended
-it, and the backend logs it with its traceback. If the target's tool loop stops early, after 10
+`PromptMemoryEntries` under the conversation's ID, which is registered in `Conversations` outside
+any attack, so attack history and attack analytics leave them out. When a turn ends without a
+reply, because it was stopped, failed, hit the five-minute limit, or was interrupted, it is saved as
+an assistant error message with `prompt_metadata.pyrit_copyrit_turn_end.outcome`. A failed turn's
+message names the error that ended it, and the backend logs it with its traceback, as it logs a turn
+end that couldn't be saved. If the target's tool loop stops early, after 10
 rounds of tool calls or, for Chat Completions targets, on tool calls it can't read, the calls it
 made are saved and the turn ends as failed, with the loop's reason in its message.
 
@@ -1122,13 +1119,16 @@ and their results are saved in the conversation, and later turns send them back 
 While a turn runs, `active_turn.lookups` lists the calls of the tool rounds it has finished, by
 the same rule as the saved messages' `lookups`. A turn that is stopped, hits the time limit,
 fails with an error, or is interrupted saves those rounds before its turn end. The agent's
-`start_scenario_run` starts nothing: a request that passes the operation's validation is checked
-with the scan's run-size estimate (`POST /api/scenarios/catalog/{scenario_name}/estimate`), which
-starts nothing and reads no dataset contents. A request the estimate refuses with a client error comes
-back to the model as a failed result with the reason; otherwise the request is saved as
-a proposal (`message_details[].proposals`), which the owner starts with the endpoint above. Each
-start record is an assistant message with `prompt_metadata.pyrit_copyrit_proposal_start`, and the
-next turn tells the model how the start went, with a refused start's reason.
+`start_scenario_run` starts nothing: a request that passes the operation's validation is saved as
+a proposal (`message_details[].proposals`), which the owner starts with the endpoint above. As a
+sanity check, a request that runs no initializers and resumes no scan is first sized with the scan's
+run-size estimate (`POST /api/scenarios/catalog/{scenario_name}/estimate`), which reads the stored
+datasets but fetches no providers, calls no model, and starts nothing. A request the estimate refuses
+as bad (**400**, **404**, or **422**) comes back to the model as a failed result with the reason, and
+any other estimate failure comes back as it is; neither is proposed. Start runs its own checks, so it
+can still refuse a proposal. Each start record is an assistant message with
+`prompt_metadata.pyrit_copyrit_proposal_start`, and the next turn tells the model how the start went,
+with a refused start's reason.
 
 Each conversation runs one turn at a time, inside this backend process. Live runtime
 reinitialization is refused while turns run, and shutdown saves them as interrupted. Nothing

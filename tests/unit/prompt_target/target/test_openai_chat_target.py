@@ -2466,16 +2466,8 @@ class TestOpenAIChatToolLoop:
 
         assert executions == ["SF", "NY"]
         recorded = context.tool_round_messages
-        assert [recorded_message.api_role for recorded_message in recorded] == [
-            "assistant",
-            "tool",
-            "assistant",
-            "tool",
-        ]
-        assert [json.loads(recorded_message.get_value())["call_id"] for recorded_message in recorded[1::2]] == [
-            "call-SF",
-            "call-NY",
-        ]
+        assert [m.api_role for m in recorded] == ["assistant", "tool", "assistant", "tool"]
+        assert [json.loads(m.get_value())["call_id"] for m in recorded[1::2]] == ["call-SF", "call-NY"]
         target.validate_tool_history(recorded)
 
     async def test_retried_completion_does_not_rerun_tools_async(

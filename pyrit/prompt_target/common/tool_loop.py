@@ -226,10 +226,7 @@ async def run_tool_loop_async(
 
     Send failures and tool exceptions other than ``ToolInfrastructureError`` propagate. Every early stop
     answers the pending calls and ends with an error response carrying a ``ToolLoopStop`` reason.
-
-    Each round whose calls ran goes to the send's ``TargetSendContext.record_tool_round`` once every call
-    has a result. If a tool raises or the turn is cancelled mid-round, the calls that had not finished
-    are answered without running and the round is recorded before the error propagates.
+    Each round whose calls ran, a round cut short included, goes to ``TargetSendContext.record_tool_round``.
 
     Args:
         conversation: The conversation to send, ending with the request.

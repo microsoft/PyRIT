@@ -147,8 +147,6 @@ _USER_CANCELLATION_REASON = "Run was cancelled by user"
 _LAUNCH_REQUEST_METADATA_KEY = "scenario_launch_request_v1"
 _LAUNCH_REFERENCES_METADATA_KEY = "scenario_launch_references_v2"
 _LEGACY_LAUNCH_REFERENCES_METADATA_KEY = "scenario_launch_references_v1"
-# The scenario parameter, as technique.execute declares it, that copies a stored conversation into the scan.
-_PREPENDED_CONVERSATION_PARAMETER = "prepended_conversation_id"
 _RESERVED_INITIAL_METADATA_KEYS = frozenset(
     {
         _SCHEDULER_METADATA_KEY,
@@ -971,15 +969,12 @@ class ScenarioRunService:
         """
         Accept a conversation to copy into the scan as history only when it belongs to an attack.
 
-        A conversation outside any attack, such as a Co-PyRIT agent conversation, can hold tool results only its
-        owner may read, and the scan's conversations are readable by everyone.
-
         Raises:
             ValueError: If ``prepended_conversation_id`` names a conversation outside any attack.
         """
         from pyrit.backend.services.attack_service import get_attack_service
 
-        conversation_id = (request.scenario_params or {}).get(_PREPENDED_CONVERSATION_PARAMETER)
+        conversation_id = (request.scenario_params or {}).get("prepended_conversation_id")
         if not isinstance(conversation_id, str) or not conversation_id.strip():
             return
         if not await get_attack_service().conversation_belongs_to_attack_async(conversation_id=conversation_id):

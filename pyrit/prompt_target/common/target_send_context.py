@@ -174,10 +174,7 @@ def _clear_request_send_metadata(messages: Sequence[Message]) -> None:
 
 def _record_tool_round(messages: Sequence[Message]) -> None:
     """
-    Give a finished round of a local tool loop to the send context of the send running it, if any.
-
-    The round's responses lose the request metadata they copied, as returned responses do, so a
-    context can save them when the send fails.
+    Give a finished tool round, without its request metadata, to the running send's context, if any.
 
     Args:
         messages (Sequence[Message]): The model response with the calls, then one result message per call.

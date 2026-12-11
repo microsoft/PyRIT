@@ -344,10 +344,49 @@ How to work:
         return _dumps(too_large)
 
     @staticmethod
+    def read_failure(text: str) -> tuple[int, str]:
+        """
+        Read the HTTP status and problem detail of a failed call's result.
+
+        A call refused before a request was sent, such as one with invalid path parameters, has no status and
+        reads as 400.
+
+        Args:
+            text (str): A failed call's result.
+
+        Returns:
+            tuple[int, str]: The status, and the problem's ``detail`` or the call's own error, else the whole result.
+        """
+        result = json_object(text)
+        status, error = result.get("status"), result.get("error")
+        detail = error.get("detail") if isinstance(error, dict) else error
+        return (
+            status if isinstance(status, int) and 400 <= status < 600 else 400,
+            detail if isinstance(detail, str) else text,
+        )
+
+    @staticmethod
     def _tool_name(*, operation_id: str, path: str, method: str) -> str:
         # FastAPI's default operation ID is the route function name, then the path and method.
         suffix = re.sub(r"\W", "_", path) + f"_{method}"
         return operation_id.removesuffix(suffix).removesuffix("_async")
+
+
+def json_object(text: str) -> dict[str, Any]:
+    """
+    Parse a tool call's result as a JSON object.
+
+    Args:
+        text (str): The result.
+
+    Returns:
+        dict[str, Any]: The object, or an empty one when the result isn't a JSON object.
+    """
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _dumps(value: Any) -> str:

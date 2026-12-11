@@ -629,14 +629,7 @@ class AgentConversationEntry(Base):
         Returns:
             CoPyRITAgentConversation: The stored header.
         """
-        return CoPyRITAgentConversation(
-            id=self.id,
-            operator=self.operator,
-            owner_principal=self.owner_principal,
-            title=self.title,
-            created_at=self.created_at,
-            updated_at=self.updated_at,
-        )
+        return CoPyRITAgentConversation.model_validate(self, from_attributes=True)
 
 
 class PromptMemoryEntry(Base):

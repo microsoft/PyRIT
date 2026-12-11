@@ -29,11 +29,8 @@ if TYPE_CHECKING:
         CoPyRITAgentMessageDetails,
         CoPyRITAgentTurnEnd,
         CoPyRITAgentTurnOutcome,
-        CoPyRITAttackPageReference,
-        CoPyRITNamedPageReference,
         CoPyRITPageReference,
         CoPyRITProposalStart,
-        CoPyRITScanPageReference,
         CoPyRITScanProposal,
     )
     from pyrit.models.analytics import (
@@ -468,11 +465,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "CoPyRITAgentMessageDetails": "pyrit.models.agent_conversation",
     "CoPyRITAgentTurnEnd": "pyrit.models.agent_conversation",
     "CoPyRITAgentTurnOutcome": "pyrit.models.agent_conversation",
-    "CoPyRITAttackPageReference": "pyrit.models.agent_conversation",
-    "CoPyRITNamedPageReference": "pyrit.models.agent_conversation",
     "CoPyRITPageReference": "pyrit.models.agent_conversation",
     "CoPyRITProposalStart": "pyrit.models.agent_conversation",
-    "CoPyRITScanPageReference": "pyrit.models.agent_conversation",
     "CoPyRITScanProposal": "pyrit.models.agent_conversation",
     "AssertBehaviorCategory": "pyrit.models.seeds.assert_generation",
     "AssertBehaviorDefinition": "pyrit.models.seeds.assert_generation",

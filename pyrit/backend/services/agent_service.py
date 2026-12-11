@@ -13,13 +13,12 @@ conversation's owner starts it.
 """
 
 import asyncio
-import json
 import logging
 import uuid
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any, ClassVar, Literal
 
 from pyrit.backend.mappers import pyrit_messages_to_dto_async
@@ -31,7 +30,7 @@ from pyrit.backend.models.agent import (
     AgentConversationResponse,
     AgentConversationSummary,
 )
-from pyrit.backend.rest_tools import RestToolset
+from pyrit.backend.rest_tools import RestToolset, json_object
 from pyrit.backend.services.agent_targets import AgentTargetService
 from pyrit.backend.services.agent_tools import AgentToolProvider
 from pyrit.backend.services.component_lifecycle import construct_component_async, release_component_async
@@ -62,6 +61,7 @@ from pyrit.registry import TargetRegistry
 logger = logging.getLogger(__name__)
 
 _TITLE_LENGTH = 80
+_SYSTEM_PROMPT_TEMPLATE = SeedPrompt.from_yaml_file(EXECUTOR_SEED_PROMPT_PATH / "agent" / "system_prompt.yaml")
 
 
 def make_agent_system_prompt(*, target_name: str, target: PromptTarget) -> str:
@@ -83,12 +83,7 @@ def make_agent_system_prompt(*, target_name: str, target: PromptTarget) -> str:
         if model
         else f"through Co-PyRIT's agent target '{target_name}'; its model isn't known."
     )
-    return _system_prompt_template().render_template_value(runs_on=runs_on, tool_guide=RestToolset.GUIDE)
-
-
-@lru_cache(maxsize=1)
-def _system_prompt_template() -> SeedPrompt:
-    return SeedPrompt.from_yaml_file(EXECUTOR_SEED_PROMPT_PATH / "agent" / "system_prompt.yaml")
+    return _SYSTEM_PROMPT_TEMPLATE.render_template_value(runs_on=runs_on, tool_guide=RestToolset.GUIDE)
 
 
 def make_agent_title(text: str) -> str:
@@ -123,14 +118,6 @@ def _with_operator_label(request: Mapping[str, Any], *, operator: str | None) ->
     return {**request, "labels": kept} if kept or "labels" in request else dict(request)
 
 
-def _json_object(text: str) -> dict[str, Any]:
-    try:
-        parsed = json.loads(text)
-    except ValueError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
 async def _read_messages_async(*, conversation_id: uuid.UUID) -> list[Message]:
     memory = CentralMemory.get_memory_instance()
     return list(await memory.get_conversation_messages_async(conversation_id=str(conversation_id)))
@@ -159,6 +146,14 @@ def _without_reasoning(messages: Sequence[Message]) -> list[Message]:
     return [Message(message_pieces=pieces) for pieces in kept if pieces]
 
 
+async def _release_turn_target_async(target: PromptTarget) -> None:
+    try:
+        await release_component_async(target)
+    except Exception:
+        # How the turn started or ended matters more than a copy whose clients can't be closed.
+        logger.exception("Releasing an agent turn's target copy failed")
+
+
 class AgentTurnActiveError(RuntimeError):
     """The conversation already has an active turn, or a scan start in progress."""
 
@@ -172,7 +167,7 @@ class AgentProposalStartedError(RuntimeError):
 
 
 class AgentScanStartError(RuntimeError):
-    """The scan start the operator asked for was refused, so nothing was recorded."""
+    """The scan start the operator asked for was refused, so no scan started."""
 
     def __init__(self, *, status_code: int, detail: str) -> None:
         """
@@ -191,41 +186,25 @@ class AgentScanStartNotRecordedError(RuntimeError):
     """A scan may have started from a proposal, but the conversation couldn't record that it did."""
 
 
-async def _call_scenario_run_route_async(
-    *, toolset: RestToolset, request: Mapping[str, Any], authorization: str | None
-) -> str | None:
-    """
-    Start a scan through the scenario run route, in-process as the caller.
-
-    Returns:
-        str | None: The started scan's scenario result ID, or None when it can't be read.
-
-    Raises:
-        AgentScanStartError: If the route refuses the start.
-    """
-    text, failed = await toolset.call_async(
-        name=CoPyRITScanProposal.TOOL_NAME,
-        arguments={"body": request, RestToolset.RESPONSE_FIELDS: ["scenario_result_id"]},
-        authorization=authorization,
-    )
-    result = _json_object(text)
-    if failed:
-        # A refused REST call comes back as {"status": ..., "error": <its problem detail>}.
-        status = result.get("status")
-        error = result.get("error")
-        detail = error.get("detail") if isinstance(error, dict) else None
-        raise AgentScanStartError(
-            status_code=status if isinstance(status, int) and 400 <= status < 600 else 400,
-            detail=detail if isinstance(detail, str) else text,
-        )
-    scan_id = result.get("scenario_result_id")
-    return scan_id if isinstance(scan_id, str) else None
-
-
 async def _record_start_async(*, conversation_id: uuid.UUID, start: CoPyRITProposalStart) -> None:
     await _save_messages_async(
         conversation_id=conversation_id, messages=[start.build_message(conversation_id=str(conversation_id))]
     )
+
+
+async def _record_refusal_async(*, conversation_id: uuid.UUID, proposal_id: str, refusal: AgentScanStartError) -> None:
+    start = CoPyRITProposalStart(proposal_id=proposal_id, status="refused", detail=refusal.detail)
+    try:
+        await _record_start_async(conversation_id=conversation_id, start=start)
+    except Exception as error:
+        logger.exception("Recording a refused start of proposal %s failed", proposal_id)
+        raise AgentScanStartError(
+            status_code=refusal.status_code,
+            detail=(
+                f"{refusal.detail} No scan was started. The refusal couldn't be recorded, so ask the agent to "
+                "propose the scan again."
+            ),
+        ) from error
 
 
 @dataclass
@@ -246,13 +225,12 @@ class ActiveAgentTurn:
     cancelled_as: CoPyRITAgentTurnOutcome | None = None
 
 
-def _active_turn_view(turn: ActiveAgentTurn, *, owner: bool) -> ActiveAgentTurnView:
+def _active_turn_view(turn: ActiveAgentTurn) -> ActiveAgentTurnView:
     details = CoPyRITAgentMessageDetails.describe(turn.context.tool_round_messages)
-    shown = details if owner else [detail.for_other_readers() for detail in details]
     return ActiveAgentTurnView(
         id=turn.id,
         target_registry_name=turn.target_registry_name,
-        lookups=[lookup for detail in shown for lookup in detail.lookups],
+        lookups=[lookup for detail in details for lookup in detail.lookups],
     )
 
 
@@ -415,9 +393,7 @@ class AgentService:
         Start the scan the agent proposed, as the caller, and record the start in the conversation.
 
         The saved request is started unchanged, except that its ``operator`` label is the conversation's, or
-        left out when the conversation has none. A ``starting`` record is saved before the scan starts, then a
-        ``started`` record with its ID or a ``refused`` one; a proposal left ``starting`` may have started a scan,
-        so it isn't started again. The next turn tells the agent how the start went.
+        left out when the conversation has none.
 
         Args:
             conversation_id (uuid.UUID): The agent conversation.
@@ -435,7 +411,7 @@ class AgentService:
             AgentTurnActiveError: If a turn or another scan start is running in the conversation.
             AgentProposalStartedError: If the proposal already started a scan, or may have.
             AgentScanStartError: If the scan route refuses the start with a client error, or the start couldn't be
-                recorded before it was sent; the proposal can be started again.
+                recorded before it was sent.
             AgentScanStartNotRecordedError: If a scan may have started: the scan route failed with a server error,
                 or the scan's ID couldn't be read or recorded.
         """
@@ -480,11 +456,9 @@ class AgentService:
         Read a conversation's messages after a sequence number, with its active turn and whether the caller owns it.
 
         With ``wait_ms``, an active turn is given that long to finish first; waiting never cancels it.
-        A conversation whose last message is unanswered (see ``CoPyRITAgentMessageDetails.unanswered``)
-        and that has no active turn reads as interrupted: its reply was cut off without a saved turn end.
-        A reader other than the owner gets the view ``CoPyRITAgentMessageDetails.messages_for_other_readers`` and
-        ``CoPyRITAgentMessageDetails.for_other_readers`` give: tool calls without arguments, tool results as their
-        tool's name and status, and proposals as their ID and scenario.
+        After a sequence, the details of each earlier message that holds a proposal are returned too, since a later
+        start changes the proposal's ``start``. A reader other than the owner gets the view
+        ``CoPyRITAgentMessageDetails.messages_for_other_readers`` describes.
 
         Args:
             conversation_id (uuid.UUID): The agent conversation.
@@ -512,23 +486,23 @@ class AgentService:
         unanswered = [
             flag
             for message, flag in zip(messages, CoPyRITAgentMessageDetails.unanswered(messages), strict=True)
-            if not CoPyRITProposalStart.is_record(message)
+            if CoPyRITProposalStart.from_message(message) is None
         ]
         details = CoPyRITAgentMessageDetails.describe(messages)
         owner = conversation.owner_principal == caller_principal
         if not owner:
-            # Lookups run as the owner, so their arguments and results can name the owner's private registry entries.
+            # Tool results came back as the owner's, so they can name the owner's private registry entries.
             messages = CoPyRITAgentMessageDetails.messages_for_other_readers(messages)
             details = [detail.for_other_readers() for detail in details]
         if after_sequence is not None:
-            details = [detail for detail in details if detail.sequence > after_sequence]
+            details = [detail for detail in details if detail.sequence > after_sequence or detail.proposals]
             messages = [message for message in messages if message.sequence > after_sequence]
         return AgentConversationResponse(
             conversation=AgentConversationSummary.model_validate(conversation, from_attributes=True),
             # The pane shows no scores, so none are read.
             messages=await pyrit_messages_to_dto_async(messages, scores=[]),
             message_details=details,
-            active_turn=None if turn is None else _active_turn_view(turn, owner=owner),
+            active_turn=None if turn is None else _active_turn_view(turn),
             interrupted=not running and unanswered[-1:] == [True],
             can_continue=owner,
         )
@@ -609,16 +583,11 @@ class AgentService:
         )
         if proposal is None:
             raise LookupError(f"Proposal {proposal_id} not found in agent conversation {conversation_id}")
-        records = [
-            detail.proposal_start
-            for detail in details
-            if detail.proposal_start is not None and detail.proposal_start.proposal_id == proposal_id
-        ]
-        if records and records[-1].status == "started":
+        if proposal.start is not None and proposal.start.status == "started":
             raise AgentProposalStartedError(
-                f"Proposal {proposal_id} already started scan {records[-1].scenario_result_id}."
+                f"Proposal {proposal_id} already started scan {proposal.start.scenario_result_id}."
             )
-        if records and records[-1].status == "starting":
+        if proposal.start is not None and proposal.start.status == "starting":
             raise AgentProposalStartedError(
                 f"Proposal {proposal_id} may have started a scan whose ID wasn't recorded. Check Scan history."
             )
@@ -642,22 +611,26 @@ class AgentService:
             raise AgentScanStartError(
                 status_code=503, detail="The start couldn't be recorded, so no scan was started. Try again."
             ) from error
-        try:
-            scan_id = await _call_scenario_run_route_async(
-                toolset=toolset, request=request, authorization=authorization
-            )
-        except AgentScanStartError as error:
-            if error.status_code >= 500:
+        text, failed = await toolset.call_async(
+            name=CoPyRITScanProposal.TOOL_NAME,
+            arguments={"body": request, RestToolset.RESPONSE_FIELDS: ["scenario_result_id"]},
+            authorization=authorization,
+        )
+        if failed:
+            status_code, detail = RestToolset.read_failure(text)
+            if status_code >= 500:
                 # The route may have failed after the scan was queued, so the start stays unfinished.
                 raise AgentScanStartNotRecordedError(
-                    f"The scan start failed with status {error.status_code}, and the scan may have started. "
+                    f"The scan start failed with status {status_code}, and the scan may have started. "
                     "Check Scan history."
-                ) from error
-            # The route refused the start, so no scan started and the proposal can be started again.
-            refused = CoPyRITProposalStart(proposal_id=proposal_id, status="refused", detail=error.detail)
-            await _record_start_async(conversation_id=conversation_id, start=refused)
-            raise
-        if scan_id is None:
+                )
+            # The route refused the start, so no scan started; once the refusal is recorded, the proposal can be
+            # started again.
+            refusal = AgentScanStartError(status_code=status_code, detail=detail)
+            await _record_refusal_async(conversation_id=conversation_id, proposal_id=proposal_id, refusal=refusal)
+            raise refusal
+        scan_id = json_object(text).get("scenario_result_id")
+        if not isinstance(scan_id, str):
             raise AgentScanStartNotRecordedError("A scan started, but its ID couldn't be read. Check Scan history.")
         started = CoPyRITProposalStart(proposal_id=proposal_id, status="started", scenario_result_id=scan_id)
         try:
@@ -680,11 +653,7 @@ class AgentService:
             yield turn_target
         except BaseException:
             # The turn didn't start, so its end won't release the copy.
-            try:
-                await release_component_async(turn_target)
-            except Exception:
-                # Why the turn didn't start matters more than a copy whose clients can't be closed.
-                logger.exception("Releasing an agent turn's target copy failed")
+            await _release_turn_target_async(turn_target)
             raise
 
     def _run(
@@ -716,6 +685,7 @@ class AgentService:
         # Both tasks exist before the turn is listed, so Stop always has a model call to cancel.
         turn.reply = asyncio.create_task(self._send_async(turn=turn, question=question))
         turn.task = asyncio.create_task(self._finish_turn_async(turn=turn))
+        turn.task.add_done_callback(partial(self._log_unreported_failure, turn=turn))
         self._turns[conversation_id] = turn
         return turn.id
 
@@ -768,15 +738,14 @@ class AgentService:
             elif isinstance(error := turn.reply.exception(), Exception):
                 timed_out = turn.time_limit is not None and turn.time_limit.expired()
                 text = self.TIME_LIMIT_TEXT if timed_out else _describe_error(error)
-                await self._save_failure_async(turn=turn, error=error, text=text)
+                # Logged before saving, so the cause is kept even when the turn end can't be saved.
+                logger.error("Agent turn %s in conversation %s failed", turn.id, turn.conversation_id, exc_info=error)
+                await self._save_turn_end_async(turn=turn, outcome=CoPyRITAgentTurnOutcome.FAILED, text=text)
             else:
                 await self._save_reply_async(turn=turn, messages=turn.reply.result())
         finally:
             try:
-                await release_component_async(turn.target)
-            except Exception:
-                # The reply, or why it ended, still counts when the copy's clients can't be closed.
-                logger.exception("Releasing an agent turn's target copy failed")
+                await _release_turn_target_async(turn.target)
             finally:
                 # Removed once saving the record finishes or fails; a turn whose record wasn't saved reads as
                 # interrupted.
@@ -794,11 +763,6 @@ class AgentService:
             turn_end = self._turn_end(turn=turn, outcome=CoPyRITAgentTurnOutcome.FAILED, text=_describe_error(error))
             await _save_messages_async(conversation_id=turn.conversation_id, messages=[turn_end])
 
-    async def _save_failure_async(self, *, turn: ActiveAgentTurn, error: BaseException, text: str) -> None:
-        # Logged before saving, so the cause is kept even when the turn end can't be saved.
-        logger.error("Agent turn %s in conversation %s failed", turn.id, turn.conversation_id, exc_info=error)
-        await self._save_turn_end_async(turn=turn, outcome=CoPyRITAgentTurnOutcome.FAILED, text=text)
-
     async def _save_turn_end_async(self, *, turn: ActiveAgentTurn, outcome: CoPyRITAgentTurnOutcome, text: str) -> None:
         # The tool rounds that finished before the turn ended come first, so the reader and the next turn keep them.
         await _save_messages_async(
@@ -809,6 +773,18 @@ class AgentService:
     @staticmethod
     def _turn_end(*, turn: ActiveAgentTurn, outcome: CoPyRITAgentTurnOutcome, text: str) -> Message:
         return CoPyRITAgentTurnEnd(outcome=outcome).build_message(conversation_id=str(turn.conversation_id), text=text)
+
+    @staticmethod
+    def _log_unreported_failure(task: "asyncio.Task[None]", *, turn: ActiveAgentTurn) -> None:
+        # Stop and shutdown report the failures of the turns they end; no one else reads a turn's task.
+        if task.cancelled() or turn.cancelled_as is not None or (error := task.exception()) is None:
+            return
+        logger.error(
+            "Agent turn %s in conversation %s ended, but its record couldn't be saved",
+            turn.id,
+            turn.conversation_id,
+            exc_info=error,
+        )
 
     def _with_tool_loop_stop_as_turn_end(self, *, turn: ActiveAgentTurn, messages: list[Message]) -> list[Message]:
         # The loop's error response is replaced, so the turn reads as failed and its text is readable.
@@ -840,7 +816,7 @@ class AgentService:
     ) -> Literal["responding"] | CoPyRITAgentTurnOutcome | None:
         if responding:
             return "responding"
-        if last_message is not None and CoPyRITProposalStart.is_record(last_message):
+        if last_message is not None and CoPyRITProposalStart.from_message(last_message) is not None:
             # A start record comes after the last turn, which only the earlier messages show.
             return CoPyRITAgentMessageDetails.last_outcome(await _read_messages_async(conversation_id=conversation_id))
         return CoPyRITAgentMessageDetails.last_outcome([] if last_message is None else [last_message])

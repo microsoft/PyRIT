@@ -5,6 +5,7 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
+from unit.mocks import save_agent_conversation_async
 
 from pyrit.common.pagination import DecodedKeysetCursor
 from pyrit.memory import MemoryInterface
@@ -19,14 +20,6 @@ def _text_message(*, conversation: CoPyRITAgentConversation, role: str, text: st
     return MessagePiece(role=role, conversation_id=str(conversation.id), original_value=text).to_message()
 
 
-async def _save_async(
-    memory: MemoryInterface, *, conversation: CoPyRITAgentConversation, messages: list[Message]
-) -> None:
-    for message in messages:
-        await memory.add_message_to_memory_async(request=message)
-    await memory.add_copyrit_agent_conversation_async(conversation=conversation)
-
-
 async def _save_listed_async(memory: MemoryInterface) -> None:
     for number, operator, day in LISTED:
         conversation = CoPyRITAgentConversation(
@@ -37,7 +30,7 @@ async def _save_listed_async(memory: MemoryInterface) -> None:
             updated_at=datetime(2026, 1, day, tzinfo=UTC),
         )
         question = _text_message(conversation=conversation, role="user", text="Hello")
-        await _save_async(memory, conversation=conversation, messages=[question])
+        await save_agent_conversation_async(memory=memory, conversation=conversation, messages=[question])
 
 
 def _numbers(page: list[tuple[CoPyRITAgentConversation, Message | None]]) -> list[int]:
@@ -103,8 +96,8 @@ async def test_agent_conversations_come_with_their_last_saved_message(sqlite_ins
         ]
     )
     lone = _text_message(conversation=unanswered, role="user", text="Hello")
-    await _save_async(sqlite_instance, conversation=answered, messages=[question, reply])
-    await _save_async(sqlite_instance, conversation=unanswered, messages=[lone])
+    await save_agent_conversation_async(memory=sqlite_instance, conversation=answered, messages=[question, reply])
+    await save_agent_conversation_async(memory=sqlite_instance, conversation=unanswered, messages=[lone])
 
     page = await sqlite_instance.get_copyrit_agent_conversations_async(limit=10)
 

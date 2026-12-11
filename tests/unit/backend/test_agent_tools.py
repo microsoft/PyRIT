@@ -31,6 +31,14 @@ async def test_each_operation_is_a_tool_called_as_the_caller() -> None:
     ]
 
 
+async def _propose_async(toolset: MockRestToolset, arguments: dict[str, object]) -> tuple[bool, str]:
+    tools = await AgentToolProvider(toolset=toolset, authorization="Bearer alice-token").get_tools_async()
+    (start_tool,) = [tool for tool in tools if tool.name == "start_scenario_run"]
+    output = await start_tool.execute_async(arguments=arguments)
+    assert isinstance(output, dict)
+    return output["is_error"], output["content"][0]["text"]
+
+
 @pytest.mark.parametrize(
     ("arguments", "field"),
     [({"body": {"target_name": "chat"}}, "body.scenario_name"), ({"response_fields": ["status"]}, "body")],
@@ -40,13 +48,11 @@ async def test_a_scan_start_the_backend_would_refuse_is_answered_as_failed_and_s
     arguments: dict[str, object], field: str
 ) -> None:
     toolset = MockRestToolset(results={"start_scenario_run": {"scenario_result_id": "s1"}})
-    (start_tool,) = await AgentToolProvider(toolset=toolset, authorization=None).get_tools_async()
 
-    output = await start_tool.execute_async(arguments=arguments)
+    is_error, text = await _propose_async(toolset, arguments)
 
-    assert isinstance(output, dict)
-    assert output["is_error"] is True
-    refusal = json.loads(output["content"][0]["text"])
+    assert is_error is True
+    refusal = json.loads(text)
     assert (refusal["error"], [problem["field"] for problem in refusal["errors"]]) == ("invalid_request", [field])
     assert toolset.calls == []
 
@@ -61,37 +67,63 @@ _SCAN = {
 }
 
 
+def _estimate_failure(status: int) -> dict[str, object]:
+    return {"status": status, "error": {"detail": f"The estimate failed with {status}."}}
+
+
 @pytest.mark.parametrize(
-    ("estimate", "failing", "proposed"),
+    ("estimate", "failing", "answer"),
     [
-        ({"status": 400, "error": {"detail": "This scenario does not support per-dataset limits."}}, True, False),
-        ({"status": 503, "error": {"detail": "Service Unavailable"}}, True, True),
-        ({"dataset_size": {"kind": "bounded", "value": 3}}, False, True),
+        (_estimate_failure(400), True, "refused"),
+        (_estimate_failure(404), True, "refused"),
+        (_estimate_failure(422), True, "refused"),
+        ({"error": "Invalid path parameters: scenario_name."}, True, "refused"),
+        (_estimate_failure(401), True, "failed as it came"),
+        (_estimate_failure(403), True, "failed as it came"),
+        (_estimate_failure(413), True, "failed as it came"),
+        (_estimate_failure(503), True, "failed as it came"),
+        ({"dataset_size": {"kind": "bounded", "value": 3}}, False, "proposed"),
     ],
-    ids=["refused", "estimate unavailable", "estimated"],
+    ids=["400", "404", "422", "no status", "401", "403", "413", "503", "estimated"],
 )
 async def test_a_scan_is_checked_by_its_run_size_estimate_before_it_is_proposed(
-    estimate: dict[str, object], failing: bool, proposed: bool
+    estimate: dict[str, object], failing: bool, answer: str
 ) -> None:
     toolset = MockRestToolset(
         results={"start_scenario_run": {"scenario_result_id": "s1"}, _ESTIMATE: estimate},
         failing={_ESTIMATE} if failing else set(),
     )
-    tools = await AgentToolProvider(toolset=toolset, authorization="Bearer alice-token").get_tools_async()
-    (start_tool,) = [tool for tool in tools if tool.name == "start_scenario_run"]
 
-    output = await start_tool.execute_async(arguments={"body": _SCAN})
+    is_error, text = await _propose_async(toolset, {"body": _SCAN})
 
-    assert isinstance(output, dict)
-    told = json.loads(output["content"][0]["text"])
-    if proposed:
-        assert (output["is_error"], told["status"]) == (False, "proposed")
-    else:
-        assert output["is_error"] is True
-        assert told["error"] == {"detail": "This scenario does not support per-dataset limits."}
+    told = json.loads(text)
+    if answer == "proposed":
+        assert (is_error, told["status"]) == (False, "proposed")
+    elif answer == "refused":
+        assert is_error is True
+        assert told == {**estimate, "message": told["message"]}
         assert "call start_scenario_run again" in told["message"]
+    else:
+        assert (is_error, text) == (True, json.dumps(estimate))
     # Launch-only fields such as labels aren't part of an estimate.
     estimated = {"target_name": "chat", "datasets": _SCAN["datasets"]}
     assert toolset.calls == [
         (_ESTIMATE, {"scenario_name": "garak.system_prompt_extraction", "body": estimated}, "Bearer alice-token")
     ]
+
+
+@pytest.mark.parametrize(
+    "unestimated",
+    [{"initializers": ["target"]}, {"initializer_args": {"target": {"tags": ["chat"]}}}, {"scenario_result_id": "s0"}],
+    ids=["initializers", "initializer arguments", "resumed scan"],
+)
+async def test_a_scan_with_fields_the_estimate_cant_see_is_proposed_without_it(unestimated: dict[str, object]) -> None:
+    toolset = MockRestToolset(
+        results={"start_scenario_run": {"scenario_result_id": "s1"}, _ESTIMATE: _estimate_failure(400)},
+        failing={_ESTIMATE},
+    )
+
+    is_error, text = await _propose_async(toolset, {"body": {**_SCAN, **unestimated}})
+
+    assert (is_error, json.loads(text)["status"]) == (False, "proposed")
+    assert toolset.calls == []

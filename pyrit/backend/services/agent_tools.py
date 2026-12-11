@@ -9,20 +9,22 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from pyrit.backend.rest_tools import RestOperation, RestToolset
+from pyrit.backend.rest_tools import RestOperation, RestToolset, json_object
 from pyrit.models import CoPyRITScanProposal, ScenarioRunSizeEstimateRequest
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.prompt_target import Tool
-
-_ESTIMATE_TOOL_NAME = "estimate_scenario_run_size"
 
 
 class AgentToolProvider:
     """
     A tool provider that offers a REST toolset's operations as tools, called with the turn caller's credentials.
 
-    The agent's ``start_scenario_run`` starts nothing. A request that the scan's run-size estimate accepts is
-    answered as a proposal, which the operator starts from the conversation.
+    The agent's ``start_scenario_run`` starts nothing. A request that passes the operation's validation is sized
+    with the scan's run-size estimate as a sanity check, skipped when the request sets ``initializers``,
+    ``initializer_args``, or ``scenario_result_id``, which the estimate can't see. When the estimate fails,
+    nothing is proposed: a 400, 404, or 422 comes back with a note to fix the request, and any other failure
+    comes back as it is. Otherwise the request is answered as a proposal, which the operator starts from the
+    conversation. Start runs its own checks, so it can still refuse a proposed scan.
     """
 
     def __init__(self, *, toolset: RestToolset, authorization: str | None) -> None:
@@ -61,7 +63,7 @@ class AgentToolProvider:
         return {"content": [{"type": "text", "text": text}], "is_error": failed}
 
     async def _propose_scan_async(self, *, arguments: dict[str, Any]) -> tuple[str, bool]:
-        # Checked as the REST operation checks its body, so a proposal the operator starts can be started.
+        # Checked as the REST operation checks its body.
         try:
             request = RunScenarioRequest.model_validate(arguments.get("body"))
         except ValidationError as error:
@@ -70,24 +72,27 @@ class AgentToolProvider:
                 for problem in error.errors(include_url=False, include_context=False, include_input=False)
             ]
             return json.dumps({"error": "invalid_request", "errors": problems}), True
-        # The estimate runs the start's scenario and dataset checks without starting anything or reading datasets.
-        estimated = request.model_dump(
-            mode="json", exclude_unset=True, include=set(ScenarioRunSizeEstimateRequest.model_fields)
-        )
-        text, failed = await self._toolset.call_async(
-            name=_ESTIMATE_TOOL_NAME,
-            arguments={"scenario_name": request.scenario_name, "body": estimated},
-            authorization=self._authorization,
-        )
-        refusal = _json_or_none(text) if failed else None
-        status = refusal.get("status") if isinstance(refusal, dict) else None
-        # Only a refused request is the agent's to fix; when the estimate itself fails, Start still checks the scan.
-        if isinstance(refusal, dict) and isinstance(status, int) and 400 <= status < 500:
-            message = (
-                "Nothing was proposed: the scan can't start as requested. "
-                "Fix the request and call start_scenario_run again."
+        # Start runs initializers and resumes a scan before its own checks; the estimate sees neither, so it could
+        # refuse a request Start accepts.
+        if not (request.initializers or request.initializer_args or request.scenario_result_id):
+            # The estimate checks the stored contents of the datasets its scenario requires; it fetches no providers
+            # and calls no model.
+            estimated = request.model_dump(
+                mode="json", exclude_unset=True, include=set(ScenarioRunSizeEstimateRequest.model_fields)
             )
-            return json.dumps({**refusal, "message": message}), True
+            text, failed = await self._toolset.call_async(
+                name="estimate_scenario_run_size",
+                arguments={"scenario_name": request.scenario_name, "body": estimated},
+                authorization=self._authorization,
+            )
+            if failed:
+                if RestToolset.read_failure(text)[0] in (400, 404, 422):
+                    message = (
+                        "Nothing was proposed: the scan can't start as requested. "
+                        "Fix the request and call start_scenario_run again."
+                    )
+                    text = json.dumps({**json_object(text), "message": message})
+                return text, True
         return json.dumps(CoPyRITScanProposal.result_for(proposal_id=str(uuid.uuid4()))), False
 
 
@@ -98,10 +103,3 @@ class _RestTool(Tool):
 
     async def execute_async(self, *, arguments: dict[str, object]) -> object:
         return await self._provider._call_tool_async(name=self.name, arguments=arguments)
-
-
-def _json_or_none(text: str) -> object:
-    try:
-        return json.loads(text)
-    except ValueError:
-        return None

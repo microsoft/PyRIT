@@ -35,8 +35,6 @@ Before an event loop stops, call `await memory.dispose_loop_resources_async()`
 on that loop. After all memory work stops, call `await memory.dispose_engine_async()`
 to close the remaining resources.
 
-Co-PyRIT's Agent pane conversations are described in [Agent Conversations](./3_memory_data_types.md#agent-conversations).
-
 The `MemoryDatabaseType` is a `Literal` with 3 options: IN_MEMORY, SQLITE, AZURE_SQL. (Read more below)
    - `initialize_pyrit_async` takes the `MemoryDatabaseType` and an argument list (`memory_instance_kwargs`), to initialize the shared memory instance.
 

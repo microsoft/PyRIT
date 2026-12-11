@@ -10,6 +10,7 @@ multiple function calls, which is critical for the Responses API.
 import asyncio
 import json
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -735,6 +736,23 @@ async def test_tool_infrastructure_error_ends_the_turn_with_every_call_answered_
     assert filter_non_replayable_messages(messages=result) == result[:-1]
 
 
+def _recording_send(
+    tool: Callable[..., Awaitable[str]],
+) -> tuple[OpenAIResponseTarget, Message, ProvidedHistorySendContext]:
+    target = OpenAIResponseTarget(
+        model_name="gpt-4", endpoint="https://mock.azure.com", api_key="k", tools=[FunctionTool(function=tool)]
+    )
+    message = MessagePiece(role="user", original_value="Go", conversation_id="loop").to_message()
+    return target, message, ProvidedHistorySendContext(conversation_id="loop", history=[])
+
+
+def _round(*calls: tuple[str, str]) -> MagicMock:
+    response = create_mock_function_call_response(calls[0][0], "lookup_async", {"key": calls[0][1]})
+    for call_id, key in calls[1:]:
+        response.output.extend(create_mock_function_call_response(call_id, "lookup_async", {"key": key}).output)
+    return response
+
+
 @pytest.mark.parametrize("failing_request", [0, 1], ids=["first", "after-a-tool-round"])
 async def test_a_failed_model_request_raises_for_the_caller_to_retry_async(
     patch_central_database, failing_request: int
@@ -742,11 +760,7 @@ async def test_a_failed_model_request_raises_for_the_caller_to_retry_async(
     async def lookup(*, key: str) -> str:
         return key
 
-    target = OpenAIResponseTarget(
-        model_name="gpt-4", endpoint="https://mock.azure.com", api_key="k", tools=[FunctionTool(function=lookup)]
-    )
-    message = MessagePiece(role="user", original_value="Go", conversation_id="loop").to_message()
-    context = ProvidedHistorySendContext(conversation_id="loop", history=[])
+    target, message, context = _recording_send(lookup)
     replies: list[object] = [create_mock_function_call_response("call_1", "lookup", {"key": "a"})][:failing_request]
     replies.append(RuntimeError("down"))
     with (
@@ -756,7 +770,7 @@ async def test_a_failed_model_request_raises_for_the_caller_to_retry_async(
         await target.send_prompt_async(message=message, send_context=context)
 
     recorded = context.tool_round_messages
-    assert [recorded_message.api_role for recorded_message in recorded] == ["assistant", "tool"][: 2 * failing_request]
+    assert [m.api_role for m in recorded] == ["assistant", "tool"][: 2 * failing_request]
     assert _call_outputs(recorded) == [("call_1", "a", True)][:failing_request]
     # A failed send never returns these responses, so they must be recorded without the request metadata they copied.
     assert all(
@@ -770,19 +784,9 @@ async def test_each_tool_round_reaches_the_send_context_as_it_finishes_async(pat
     async def lookup_async(*, key: str) -> str:
         return key
 
-    target = OpenAIResponseTarget(
-        model_name="gpt-4", endpoint="https://mock.azure.com", api_key="k", tools=[FunctionTool(function=lookup_async)]
-    )
-    message = MessagePiece(role="user", original_value="Go", conversation_id="loop").to_message()
-    context = ProvidedHistorySendContext(conversation_id="loop", history=[])
-    second_round = create_mock_function_call_response("call_b", "lookup_async", {"key": "b"})
-    second_round.output.extend(create_mock_function_call_response("call_c", "lookup_async", {"key": "c"}).output)
+    target, message, context = _recording_send(lookup_async)
     replies = iter(
-        [
-            create_mock_function_call_response("call_a", "lookup_async", {"key": "a"}),
-            second_round,
-            create_mock_text_response("Done."),
-        ]
+        [_round(("call_a", "a")), _round(("call_b", "b"), ("call_c", "c")), create_mock_text_response("Done.")]
     )
     recorded_before_each_request: list[int] = []
 
@@ -816,15 +820,9 @@ async def test_a_turn_ended_mid_round_records_the_round_with_unfinished_calls_an
             await asyncio.Event().wait()
         return key
 
-    target = OpenAIResponseTarget(
-        model_name="gpt-4", endpoint="https://mock.azure.com", api_key="k", tools=[FunctionTool(function=lookup_async)]
-    )
-    message = MessagePiece(role="user", original_value="Go", conversation_id="loop").to_message()
-    context = ProvidedHistorySendContext(conversation_id="loop", history=[])
-    second_round = create_mock_function_call_response("call_done", "lookup_async", {"key": "done"})
-    for call_id, key in (("call_stuck", "stuck"), ("call_skipped", "skipped")):
-        second_round.output.extend(create_mock_function_call_response(call_id, "lookup_async", {"key": key}).output)
-    replies = [create_mock_function_call_response("call_ok", "lookup_async", {"key": "ok"}), second_round]
+    target, message, context = _recording_send(lookup_async)
+    stuck_round = _round(("call_done", "done"), ("call_stuck", "stuck"), ("call_skipped", "skipped"))
+    replies = [_round(("call_ok", "ok")), stuck_round]
 
     with patch.object(target._async_client.responses, "create", new_callable=AsyncMock, side_effect=replies):
         send = asyncio.create_task(target.send_prompt_async(message=message, send_context=context))
@@ -839,14 +837,7 @@ async def test_a_turn_ended_mid_round_records_the_round_with_unfinished_calls_an
 
     assert executed == ["ok", "done", "stuck"]
     recorded = context.tool_round_messages
-    assert [recorded_message.api_role for recorded_message in recorded] == [
-        "assistant",
-        "tool",
-        "assistant",
-        "tool",
-        "tool",
-        "tool",
-    ]
+    assert [m.api_role for m in recorded] == ["assistant", "tool", "assistant", "tool", "tool", "tool"]
     assert _call_outputs(recorded) == [
         ("call_ok", "ok", True),
         ("call_done", "done", True),
