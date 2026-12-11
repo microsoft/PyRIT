@@ -214,7 +214,6 @@ export default function ConversationEditor({
   useBeforeUnload(useCallback((event: BeforeUnloadEvent): void => {
     if (controller.shouldBlock()) {
       event.preventDefault()
-      event.returnValue = ''
     }
   }, [controller]))
   const inputs = useMemo(
