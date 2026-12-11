@@ -118,7 +118,7 @@ class RestApiConversationSource:
         # Defensive defaults before validation
         if not data.get("role"):
             data["role"] = message_role or "user"
-        if not data.get("original_value"):
+        if data.get("original_value") is None:
             data["original_value"] = piece_json.get("converted_value") or ""
         return MessagePiece.model_validate(data)
 

@@ -287,7 +287,7 @@ def select_attacks(
     Returns:
         list[tuple[str, AttackResult]]: The selected pairs in scenario order.
     """
-    id_filter = set(attack_result_ids) if attack_result_ids else select_execution_attack_result_ids(result)
+    id_filter = set(attack_result_ids) if attack_result_ids is not None else select_execution_attack_result_ids(result)
     return [
         (atomic_attack_name, attack)
         for atomic_attack_name, attacks in result.attack_results.items()
