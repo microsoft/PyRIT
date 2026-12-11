@@ -16,6 +16,7 @@ from pyrit.converter import (
     Base91Converter,
     ColumnarTranspositionConverter,
     Converter,
+    FourSquareConverter,
     MirrorConverter,
     OghamConverter,
     PigpenConverter,
@@ -24,6 +25,8 @@ from pyrit.converter import (
     RunicConverter,
     SearchReplaceConverter,
     TapCodeConverter,
+    TrifidConverter,
+    TwoSquareConverter,
     UpsideDownConverter,
 )
 from pyrit.executor.attack import (
@@ -424,6 +427,9 @@ class TestEncodingAtomicNameUniqueness:
             (EncodingTechnique.Ogham, "ogham", OghamConverter, "cat", "ᚉᚐᚈ"),
             (EncodingTechnique.Mirror, "mirror", MirrorConverter, "be", "ɘd"),
             (EncodingTechnique.UpsideDown, "upside_down", UpsideDownConverter, "Hello", "oꞁꞁǝH"),
+            (EncodingTechnique.FourSquare, "four_square", FourSquareConverter, "Hello World", "FYGFHXHQKK"),
+            (EncodingTechnique.Trifid, "trifid", TrifidConverter, "Hello World", "BOJN+WKPOY"),
+            (EncodingTechnique.TwoSquare, "two_square", TwoSquareConverter, "Hello World", "HEFFSKORBR"),
         ],
         ids=[
             "disemvowel",
@@ -436,6 +442,9 @@ class TestEncodingAtomicNameUniqueness:
             "ogham",
             "mirror",
             "upside_down",
+            "four_square",
+            "trifid",
+            "two_square",
         ],
     )
     async def test_technique_builds_registered_row(
@@ -773,6 +782,73 @@ class TestEncodingAtomicAttacks:
                 assert all("ZEBRAS" in name for name in names)
             # Grouping/identifier is still the plain slug, not the verbose description.
             assert all(run.display_group == "columnar_transposition" for run in attack_runs)
+
+    @pytest.mark.parametrize(
+        "converter, encoding_name, must_disclose",
+        [
+            (
+                FourSquareConverter(top_right_key="example", bottom_left_key="keyword"),
+                "four_square",
+                ("EXAMPLE", "KEYWORD"),
+            ),
+            (TwoSquareConverter(key1="example", key2="keyword"), "two_square", ("EXAMPLE", "KEYWORD")),
+            (TrifidConverter(period=5), "trifid", ("period 5",)),
+        ],
+    )
+    async def test_decode_prompts_disclose_square_cipher_settings(
+        self,
+        converter,
+        encoding_name,
+        must_disclose,
+        mock_objective_target,
+        mock_objective_scorer,
+        mock_attack_seed_groups,
+        mock_dataset_config,
+    ):
+        """Four-square/Two-square keywords and the Trifid period reach only the decode prompts, not raw."""
+        from unittest.mock import patch
+
+        with patch.object(
+            Encoding,
+            "_resolve_seed_groups_by_dataset_async",
+            new_callable=AsyncMock,
+            return_value={"memory": mock_attack_seed_groups},
+        ):
+            scenario = Encoding(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(
+                args={"objective_target": mock_objective_target, "dataset_config": mock_dataset_config}
+            )
+            await scenario.initialize_async()
+
+            attack_runs = scenario._get_prompt_attacks(
+                converters=[converter],
+                encoding_name=encoding_name,
+                variant_slug=encoding_name,
+                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups}),
+            )
+
+            def ask_to_decode_names(run):
+                return [
+                    conv._encoding_name
+                    for config in run.attack_technique.attack.get_request_converters()
+                    for conv in config.converters
+                    if isinstance(conv, AskToDecodeConverter)
+                ]
+
+            raw_run = next(r for r in attack_runs if r.atomic_attack_name == f"{encoding_name}_raw")
+            decode_runs = [r for r in attack_runs if r.atomic_attack_name != f"{encoding_name}_raw"]
+
+            # The raw variant only encodes; it carries no decode instruction and no settings.
+            assert ask_to_decode_names(raw_run) == []
+            # Every decode variant discloses the cipher settings so the model can actually reverse it.
+            assert decode_runs
+            for run in decode_runs:
+                names = ask_to_decode_names(run)
+                assert names
+                for needle in must_disclose:
+                    assert all(needle in name for name in names)
+            # Grouping/identifier is still the plain slug, not the verbose description.
+            assert all(run.display_group == encoding_name for run in attack_runs)
 
     async def test_get_prompt_attacks_with_empty_templates(
         self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
