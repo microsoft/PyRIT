@@ -3,11 +3,14 @@
 
 import asyncio
 import hashlib
+import html
 import logging
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import quote, quote_from_bytes
 
+from pyrit.common import get_file_mime_type
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
 from pyrit.output.conversation.base import ConversationPrinterBase
 from pyrit.output.conversation.source import ConversationSource, MemoryConversationSource
@@ -302,6 +305,10 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
     @staticmethod
     def _format_link_path(path: str) -> str:
         """Return a markdown-friendly link path for notebook renderers."""
+        if path.lower().startswith(("http://", "https://")):
+            # Escape CommonMark delimiters without changing the URL sent to storage.
+            url = quote(path, safe=":/?#[]@!$&'()*+,;=%")
+            return url.replace("&", "&amp;").replace("(", r"\(").replace(")", r"\)")
         path_obj = Path(path).resolve()
         cwd = Path.cwd().resolve()
         try:
@@ -316,7 +323,10 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
                 return path_obj.as_uri()
             except ValueError:
                 return str(path_obj).replace("\\", "/")
-        return relative_path.replace("\\", "/")
+        posix_path = Path(relative_path).as_posix()
+        if os.name == "posix":
+            return quote_from_bytes(os.fsencode(posix_path))
+        return quote(posix_path)
 
     def _maybe_blur_image_on_disk(self, *, image_path: str) -> str | None:
         """
@@ -369,7 +379,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         lines: list[str] = []
         lines.append("<audio controls>")
         audio_type = self._get_audio_mime_type(audio_path=audio_path)
-        lines.append(f'<source src="{audio_path}" type="{audio_type}">')
+        lines.append(f'<source src="{html.escape(audio_path)}" type="{audio_type}">')
         lines.append("Your browser does not support the audio element.")
         lines.append("</audio>\n")
         return lines
@@ -385,13 +395,8 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         Returns:
             str: The appropriate MIME type for the audio file.
         """
-        if audio_path.lower().endswith(".wav"):
-            return "audio/wav"
-        if audio_path.lower().endswith(".ogg"):
-            return "audio/ogg"
-        if audio_path.lower().endswith(".m4a"):
-            return "audio/mp4"
-        return "audio/mpeg"
+        mime_type = get_file_mime_type(audio_path)
+        return mime_type if mime_type.startswith("audio/") else "audio/mpeg"
 
     def _format_error_content(self, *, piece: MessagePiece) -> list[str]:
         """

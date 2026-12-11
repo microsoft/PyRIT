@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { type SubmitEvent, useEffect, useEffectEvent, useMemo, useState } from 'react'
 
 import {
   Badge,
@@ -227,7 +227,7 @@ export default function LaunchSuiteDialog({
     if (suiteChanged) reportSuiteChanged()
   }, [suiteChanged])
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+  const handleSubmit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     if (!canLaunch) return
 
