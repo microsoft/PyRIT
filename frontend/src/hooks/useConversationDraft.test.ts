@@ -1,6 +1,9 @@
+import { useEffect } from 'react'
+
 import { act, renderHook } from '@testing-library/react'
 
 import { attacksApi, targetsApi } from '@/services/api'
+import { deferred } from '@/test-utils/deferred'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import type { AddMessageResponse, ConversationSaveInput, NewAttackContext, PieceConversion, TargetInstance } from '@/types'
 import * as conversationDraft from '@/utils/conversationDraft'
@@ -320,28 +323,82 @@ describe('useConversationDraft', () => {
     expect(onSaved).not.toHaveBeenCalled()
   })
 
-  it('does not complete an old save into a replacement draft', async () => {
-    let finish: (response: AddMessageResponse) => void = () => {}
-    jest.mocked(attacksApi.saveConversation).mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+  it('saves an import consumed on mount after StrictMode replays effects', async () => {
+    const consumeImport = jest.fn<ConversationSaveInput | undefined, []>()
+      .mockReturnValueOnce({ ...initial, unsavedImport: true })
+    jest.mocked(attacksApi.saveConversation).mockResolvedValue(savedResponse)
+    const onSaved = jest.fn()
+    const { result } = renderHook(() => {
+      const { begin, save } = useConversationDraft()
+      useEffect(() => {
+        const pending = consumeImport()
+        if (pending) begin(pending)
+      }, [begin])
+      return save
+    }, { reactStrictMode: true })
+
+    expect(consumeImport).toHaveBeenCalledTimes(2)
+    await act(async () => { await expect(result.current('new_attack', onSaved)).resolves.toBe(true) })
+    expect(attacksApi.saveConversation).toHaveBeenCalledTimes(1)
+    expect(onSaved).toHaveBeenCalledWith(savedResponse)
+  })
+
+  it('prevents duplicate saves while an imported draft is saving', async () => {
+    const response = deferred<AddMessageResponse>()
+    jest.mocked(attacksApi.saveConversation).mockReturnValue(response.promise)
     const onSaved = jest.fn()
     const { result } = renderHook(() => useConversationDraft())
-    act(() => { result.current.begin(initial) })
-    let pending: Promise<void>
+    act(() => { result.current.begin({ ...initial, unsavedImport: true }) })
+    let pending: Promise<boolean>
     await act(async () => { pending = result.current.save('new_attack', onSaved) })
-    act(() => { result.current.begin({ ...initial, objective: 'Replacement', sourceConversationId: 'other' }) })
+    await act(async () => { expect(await result.current.save('new_attack', onSaved)).toBe(false) })
     await act(async () => {
-      finish({
-        attack: {
-          attack_result_id: 'saved', conversation_id: 'saved', attack_type: 'ManualAttack', objective: 'Objective',
-          converters: [], message_count: 1, related_conversation_ids: [], labels: {}, created_at: '', updated_at: '',
-        },
-        messages: { conversation_id: 'saved', messages: [], target_response_status: null },
-      })
-      await pending
+      response.resolve(savedResponse)
+      expect(await pending).toBe(true)
     })
+    expect(attacksApi.saveConversation).toHaveBeenCalledTimes(1)
+    expect(onSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['replace', false], ['replace', true],
+    ['discard', false], ['discard', true],
+    ['unmount', false], ['unmount', true],
+  ] as const)('ignores a stale save after %s (failure: %s) under StrictMode', async (action, failure) => {
+    const response = deferred<AddMessageResponse>()
+    jest.mocked(attacksApi.saveConversation).mockReturnValueOnce(response.promise)
+    const onSaved = jest.fn()
+    const { result, unmount } = renderHook(() => useConversationDraft(), { reactStrictMode: true })
+    act(() => { result.current.begin({ ...initial, unsavedImport: true }) })
+    const staleSave = result.current.save
+    let pending: Promise<boolean>
+    await act(async () => { pending = staleSave('new_attack', onSaved) })
+    act(() => {
+      if (action === 'replace') result.current.begin({ ...initial, objective: 'Replacement', sourceConversationId: 'other' })
+      else if (action === 'discard') result.current.discard()
+      else unmount()
+    })
+    await act(async () => {
+      if (failure) response.reject(new Error('Old save failed'))
+      else response.resolve(savedResponse)
+      expect(await pending).toBe(false)
+    })
+    await act(async () => { expect(await staleSave('new_attack', onSaved)).toBe(false) })
+    expect(attacksApi.saveConversation).toHaveBeenCalledTimes(1)
     expect(onSaved).not.toHaveBeenCalled()
-    expect(result.current.draft?.objective).toBe('Replacement')
-    expect(result.current.draft?.sourceConversationId).toBe('other')
+    if (action === 'unmount') return
+    expect(result.current.error).toBeNull()
+    expect(result.current.saving).toBe(false)
+    if (action === 'discard') {
+      expect(result.current.draft).toBeNull()
+      expect(result.current.shouldBlock()).toBe(false)
+    } else {
+      expect(result.current.draft?.objective).toBe('Replacement')
+      expect(result.current.draft?.sourceConversationId).toBe('other')
+      jest.mocked(attacksApi.saveConversation).mockResolvedValue(savedResponse)
+      await act(async () => { expect(await result.current.save('new_attack', onSaved)).toBe(true) })
+      expect(onSaved).toHaveBeenCalledTimes(1)
+    }
   })
 
   it('owns uploaded URLs until the draft is discarded or replaced', () => {
