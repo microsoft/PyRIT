@@ -385,18 +385,19 @@ def select_execution_attempts(attempts: Sequence[_AttemptT]) -> Sequence[_Attemp
     """
     Select actual attempts without counting their orchestration envelope again.
 
-    An envelope is selected only for an ERROR outcome that none of its linked children in
-    ``attempts`` record.
+    An envelope is selected only when none of its linked children are in ``attempts``, or for an
+    ERROR outcome that none of them record.
 
     Returns:
-        Sequence[_AttemptT]: The non-envelope attempts and independently errored envelopes,
-        or every attempt when that selection is empty.
+        Sequence[_AttemptT]: The non-envelope attempts, envelopes without children in ``attempts``,
+        and independently errored envelopes.
     """
     by_id = {attempt.attack_result_id: attempt for attempt in attempts}
-    execution_attempts = [
+    return [
         attempt
         for attempt in attempts
         if not _is_orchestration_envelope(attempt)
+        or not any(child_id in by_id for child_id in attempt.child_attack_result_ids)
         or (
             attempt.outcome == AttackOutcome.ERROR
             and not any(
@@ -405,7 +406,6 @@ def select_execution_attempts(attempts: Sequence[_AttemptT]) -> Sequence[_Attemp
             )
         )
     ]
-    return execution_attempts if execution_attempts else attempts
 
 
 def select_execution_attack_result_ids(
@@ -578,8 +578,8 @@ def count_execution_units(
     Count effective execution units from chronologically ordered attempts.
 
     Attempts are ordered oldest first. The latest top-level result decides the unit's
-    outcome; children cannot complete their compound unit. Historical pressure excludes
-    orchestration envelopes when execution attempts exist for the unit.
+    outcome; children cannot complete their compound unit. Historical pressure counts only the
+    attempts ``select_execution_attempts`` selects for the unit.
 
     Returns:
         ScenarioProgressCounts: Shared statistics for latest unit outcomes plus historical errors and retries.

@@ -10,7 +10,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +118,8 @@ class _AgentThreatRulesDataset(_RemoteDatasetLoader):
     ``variation_types`` arguments narrow the dataset client-side after fetch.
     Passing an empty list is rejected — pass ``None`` to disable a filter.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
 
     # ATR categories are agent-security technique labels, not content-harm
     # labels, so this loader intentionally leaves harm categories empty.
