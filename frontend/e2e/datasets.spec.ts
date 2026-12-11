@@ -493,6 +493,8 @@ test.describe("dataset example table", () => {
       );
       await expect(about.getByText("Permissive", { exact: true })).toBeVisible();
       await expect(about.getByRole("link", { name: /^Paper: HarmBench/ })).toHaveAttribute("href", "https://arxiv.org/abs/2402.04249");
+      // The added date has its own term beside the source. Check it before the modal authors list hides the card.
+      await expect(about.getByRole("term").filter({ hasText: /^Added$/ })).toHaveCount(1);
       // The whole summary is one button, so "and 1 more" opens the list too.
       await expect(about.getByRole("button", { name: "Mazeika et al., Center for AI Safety and 1 more", exact: true })).toBeVisible();
       await about.getByText("Center for AI Safety and 1 more").click();
@@ -500,8 +502,7 @@ test.describe("dataset example table", () => {
       await expect(everyone.getByRole("listitem")).toHaveText([
         "Mantas Mazeika", "Long Phan", "Xuwang Yin", "Center for AI Safety", "UIUC",
       ]);
-      // The added date has its own term beside the source, and nothing overflows the card.
-      await expect(about.getByRole("term").filter({ hasText: /^Added$/ })).toHaveCount(1);
+      // Nothing overflows the card.
       const metadata = await about.evaluate((region) => ({ scrollWidth: region.scrollWidth, clientWidth: region.clientWidth }));
       expect(metadata.scrollWidth).toBeLessThanOrEqual(metadata.clientWidth + 1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
