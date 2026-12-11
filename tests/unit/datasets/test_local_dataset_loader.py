@@ -14,6 +14,7 @@ from pyrit.datasets.seed_datasets.local import _LocalDatasetLoader
 from pyrit.datasets.seed_datasets.local.local_dataset_loader import register_configured_datasets
 from pyrit.memory import MemoryInterface
 from pyrit.models import SeedDataset, SeedObjective, SeedOrigin, SeedPrompt
+from pyrit.registry.seed_dataset_storage import SeedDatasetStorage
 from pyrit.scenario import DatasetConfiguration, DatasetSource
 
 
@@ -296,6 +297,23 @@ class TestConfiguredDatasets:
                 "seeds:\n  - seed_type: simulated_conversation\n    adversarial_chat_system_prompt_path: x.yaml\n",
                 "prompt-file paths",
             ),
+            (
+                "broken.yaml",
+                (
+                    "seeds:\n"
+                    "  - value: parent\n"
+                    "    seed_type: objective\n"
+                    "    sub_objectives:\n"
+                    "      - key: child\n"
+                    "        value: child\n"
+                    "        metadata:\n"
+                    "          adversarial_prompts:\n"
+                    "            system_prompt: {value: '{{ 7 * 7 }}', is_jinja_template: true}\n"
+                ),
+                "Trusted templates",
+            ),
+            ("broken.yaml", "seeds:\n  - value: /etc/passwd\n    data_type: image_path\n", "File-valued seeds"),
+            ("broken.yaml", "data_type: audio_path\nseeds:\n  - value: secret.wav\n", "File-valued seeds"),
             ("Broken-Name.yaml", "seeds:\n  - value: a\n", "Broken-Name.yaml"),
         ],
     )
@@ -341,3 +359,20 @@ class TestConfiguredDatasets:
 
         assert await SeedDatasetProvider.get_all_dataset_names_async() == ["bundled"]
         assert "Could not read seed datasets" in caplog.text
+
+    async def test_a_listing_error_is_logged_without_its_sas_token_async(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def fail() -> dict[str, str]:
+            try:
+                raise OSError("GET https://account.blob.core.windows.net/datasets?restype=container&sig=secret failed")
+            except OSError as error:
+                raise RuntimeError("Seed dataset storage is unavailable.") from error
+
+        with patch.object(SeedDatasetStorage, "list_datasets", side_effect=fail), caplog.at_level(logging.ERROR):
+            await asyncio.to_thread(
+                register_configured_datasets, source="https://account.blob.core.windows.net/datasets?sig=secret"
+            )
+
+        assert "Could not read seed datasets" in caplog.text
+        assert "secret" not in caplog.text

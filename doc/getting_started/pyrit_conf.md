@@ -233,7 +233,7 @@ Each `.yaml` file directly under the source holds one dataset in the standard `S
 
 `ConfigurationLoader` reads the source once each time it applies the configuration, before initializers run, including in notebooks and during live reload. Reload replaces the datasets that the previous configuration registered, so a removed file stops being listed. A file that can't be read or isn't a valid dataset is skipped with a warning, and a source that can't be read is logged without stopping startup. A dataset whose name is already taken, by a bundled dataset, another provider, or an earlier file in the source, is skipped with a warning rather than replacing it.
 
-Unlike bundled datasets, these files aren't treated as trusted templates. As for datasets uploaded in the GUI, seed values are literal text that is never rendered, and a file whose seeds set `is_jinja_template: true` or name a `*_system_prompt_path` file is skipped.
+Unlike bundled datasets, these files aren't treated as trusted templates. As for datasets uploaded in the GUI, seed values are literal text that is never rendered, and a file in which any seed, including a sub-objective or a nested prompt, sets `is_jinja_template: true` or names a `*_system_prompt_path` file is skipped. The files hold text only: a file that gives any seed a media data type (`image_path`, `audio_path`, `video_path`, or `binary_path`) is skipped too, because its value would name a file on the server. Upload media datasets in the GUI instead.
 
 ### `registry_recipes_source`
 

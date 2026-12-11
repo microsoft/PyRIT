@@ -168,8 +168,9 @@ allow_custom_initializers: false
 # file directly under this local directory or Azure Blob container URI (with an
 # optional blob prefix) is one SeedDataset, registered under its dataset_name and
 # read again whenever the configuration is applied. Seed values are literal text
-# that is never rendered as a template. A dataset whose name is already
-# registered, such as a bundled one, is skipped with a warning. No default.
+# that is never rendered as a template, and media seeds are not accepted. A
+# dataset whose name is already registered, such as a bundled one, is skipped
+# with a warning. No default.
 # seed_datasets_source: https://account.blob.core.windows.net/container/seed_datasets
 
 # Optional storage for saved targets, converters, scorers, and techniques, so they

@@ -3,17 +3,19 @@
 
 import asyncio
 import logging
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, ClassVar
 
+from pyrit.common.azure_storage import redact_urls
 from pyrit.common.yaml_helper import safe_load_yaml
 from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.seed_metadata import (
     SeedDatasetMetadata,
 )
-from pyrit.models import SeedDataset
+from pyrit.models import MEDIA_PATH_DATA_TYPES, SeedDataset
 from pyrit.models.seeds.yaml_seed_loader import load_seed_dataset_from_untrusted_yaml
 from pyrit.registry.seed_dataset_storage import SeedDatasetStorage
 
@@ -316,8 +318,10 @@ def _read_configured_documents(*, storage: SeedDatasetStorage) -> list[_Configur
     """
     try:
         texts = storage.list_datasets()
-    except Exception:
-        logger.exception(f"Could not read seed datasets from {storage.display_source}; they are unavailable.")
+    except Exception as error:
+        # The error behind it can carry a SAS URL, so the traceback is logged with URL credentials removed.
+        details = redact_urls("".join(traceback.format_exception(error)).rstrip())
+        logger.error(f"Could not read seed datasets from {storage.display_source}; they are unavailable.\n{details}")
         return []
     documents = []
     for name, text in sorted(texts.items()):
@@ -343,8 +347,8 @@ def _check_configured_document(*, name: str, location: str, text: str) -> _Confi
 
     Raises:
         yaml.YAMLError: If the text is not valid YAML.
-        ValueError: If the document is not a mapping, asks for a trusted template or a prompt file,
-            or is not a valid seed dataset.
+        ValueError: If the document is not a mapping, asks for a trusted template or a prompt file, gives a seed
+            a media data type, or is not a valid seed dataset.
     """
     # Deferred: only registration needs the upload check, and memory is heavy to import.
     from pyrit.memory.dataset_mutation import reject_unsafe_seed_input
@@ -354,9 +358,31 @@ def _check_configured_document(*, name: str, location: str, text: str) -> _Confi
         raise ValueError("The document must contain a YAML mapping at the top level.")
     # Seeds load as literal text, but a prompt nested in a seed, or read from a prompt file, would still render.
     reject_unsafe_seed_input(content.get("seeds"))
+    _reject_media(content)
     # Building the dataset now reports an invalid document here rather than when a scenario fetches it.
     load_seed_dataset_from_untrusted_yaml(text, source=location, default_dataset_name=name)
     return _ConfiguredDocument(name=name, location=location, text=text, content=content)
+
+
+def _reject_media(value: Any) -> None:
+    """
+    Reject a media data type anywhere in a document: on the dataset, whose seeds inherit it, on a seed, or nested.
+
+    The document holds no files, so a media seed's value would name a file or URL that the server reads when it
+    stores or sends the seed.
+
+    Raises:
+        ValueError: If a mapping in the document has a media ``data_type``.
+    """
+    if isinstance(value, dict):
+        data_type = value.get("data_type")
+        if isinstance(data_type, str) and data_type in MEDIA_PATH_DATA_TYPES:
+            raise ValueError(f"File-valued seeds ({data_type}) are not accepted; upload media datasets in the GUI.")
+        for item in value.values():
+            _reject_media(item)
+    elif isinstance(value, list):
+        for item in value:
+            _reject_media(item)
 
 
 def _served_dataset_names() -> set[str]:
