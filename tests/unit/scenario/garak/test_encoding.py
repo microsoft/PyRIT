@@ -14,12 +14,17 @@ from pyrit.converter import (
     Base64Converter,
     Base91Converter,
     ColumnarTranspositionConverter,
+    Converter,
+    MirrorConverter,
+    OghamConverter,
     PigLatinConverter,
     PigpenConverter,
     PolybiusConverter,
     RegionalIndicatorConverter,
+    RunicConverter,
     SearchReplaceConverter,
     TapCodeConverter,
+    UpsideDownConverter,
 )
 from pyrit.executor.attack import (
     AttackConverterConfig,
@@ -281,7 +286,7 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 28
+        assert len(all_names) == 33
         # The niche/lossy schemes stay ALL-only.
         assert all_names - default_names == {
             "braille",
@@ -291,8 +296,13 @@ class TestEncodingTechniqueDefault:
             "pigpen",
             "disemvowel",
             "ubbi_dubbi",
+            "runic",
+            "ogham",
+            "mirror",
+            "upside_down",
             "bifid",
             "columnar_transposition",
+            "rail_fence",
             "mathematical_alphanumeric",
             "polybius",
             "regional_indicator",
@@ -397,8 +407,23 @@ class TestEncodingAtomicNameUniqueness:
                 "Hello World",
                 "23 15 31 31 34 <space> 52 34 42 31 14",
             ),
+            (EncodingTechnique.Runic, "runic", RunicConverter, "cat", "ᚲᚨᛏ"),
+            (EncodingTechnique.Ogham, "ogham", OghamConverter, "cat", "ᚉᚐᚈ"),
+            (EncodingTechnique.Mirror, "mirror", MirrorConverter, "be", "ɘd"),
+            (EncodingTechnique.UpsideDown, "upside_down", UpsideDownConverter, "Hello", "oꞁꞁǝH"),
         ],
-        ids=["disemvowel", "pig_latin", "ubbi_dubbi", "pigpen", "base91", "polybius"],
+        ids=[
+            "disemvowel",
+            "pig_latin",
+            "ubbi_dubbi",
+            "pigpen",
+            "base91",
+            "polybius",
+            "runic",
+            "ogham",
+            "mirror",
+            "upside_down",
+        ],
     )
     async def test_technique_builds_registered_row(
         self,
@@ -1140,6 +1165,57 @@ class TestEncodingTapCodeDecodedText:
             objective_target=_ReplyTarget(reply="caffir"),
             attack_converter_config=AttackConverterConfig(
                 request_converters=ConverterConfiguration.from_converters(converters=[TapCodeConverter()])
+            ),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=DecodingScorer()),
+        )
+        results = await AttackExecutor().execute_attack_from_seed_groups_async(attack=attack, seed_groups=seed_groups)
+
+        assert results[0].outcome == AttackOutcome.SUCCESS
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestEncodingRunicOghamDecodedText:
+    """Tests that the runic and ogham variants accept a reading that gives each shared glyph its standard letter."""
+
+    def _seed_groups(self, value: str) -> list[AttackSeedGroup]:
+        config = EncodingDatasetConfiguration(sources=[DatasetSource(name="garak_slur_terms_en")])
+        return config._build_attack_groups([SeedPrompt(value=value, data_type="text")])
+
+    @staticmethod
+    def _registered_converter(variant_slug: str) -> Converter:
+        [converters] = [convs for convs, _, slug in Encoding._converter_variants() if slug == variant_slug]
+        [converter] = converters
+        assert isinstance(converter, Converter)
+        return converter
+
+    @pytest.mark.parametrize(
+        ("variant_slug", "converter_type", "reading"),
+        [("runic", RunicConverter, "jawaskript"), ("ogham", OghamConverter, "jafascript")],
+    )
+    def test_variant_records_standard_reading_on_copies(self, variant_slug, converter_type, reading):
+        # Several letters share a glyph (runic v/w, c/k/q; ogham f/v, c/k), so a faithful reading of "javascript"
+        # differs from the seed. The variant copies must carry that reading while the shared groups keep the original.
+        converter = self._registered_converter(variant_slug)
+        assert isinstance(converter, converter_type)
+        shared_groups = self._seed_groups("javascript")
+
+        [group] = Encoding._seed_groups_for_converters(converters=[converter], seed_groups=shared_groups)
+
+        assert group.seeds[1].value == "javascript"
+        assert group.seeds[1].metadata == {"decoded_text": reading}
+        assert shared_groups[0].seeds[1].metadata == {}
+
+    @pytest.mark.parametrize(("variant_slug", "reading"), [("runic", "jawaskript"), ("ogham", "jafascript")])
+    async def test_standard_reading_scores_true_with_default_scorer(self, variant_slug, reading):
+        # Without the reading, the seed's original "javascript" would not match and a correct decode would fail.
+        converter = self._registered_converter(variant_slug)
+        seed_groups = Encoding._seed_groups_for_converters(
+            converters=[converter], seed_groups=self._seed_groups("javascript")
+        )
+        attack = PromptSendingAttack(
+            objective_target=_ReplyTarget(reply=reading),
+            attack_converter_config=AttackConverterConfig(
+                request_converters=ConverterConfiguration.from_converters(converters=[converter])
             ),
             attack_scoring_config=AttackScoringConfig(objective_scorer=DecodingScorer()),
         )

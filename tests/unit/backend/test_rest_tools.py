@@ -28,6 +28,8 @@ BACKEND_TOOLS = [
     ("list_targets", "GET", "/api/targets"),
     ("list_scenarios", "GET", "/api/scenarios/catalog"),
     ("get_scenario", "GET", "/api/scenarios/catalog/{scenario_name}"),
+    ("estimate_scenario_run_size", "POST", "/api/scenarios/catalog/{scenario_name}/estimate"),
+    ("get_scenario_readiness", "POST", "/api/scenarios/catalog/{scenario_name}/readiness"),
     ("list_techniques", "GET", "/api/techniques"),
     ("list_datasets", "GET", "/api/datasets"),
     ("list_scorers", "GET", "/api/scorers"),

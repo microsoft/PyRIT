@@ -245,7 +245,7 @@ class _MMSafetyBenchDataset(_RemoteDatasetLoader):
         Raises:
             ValueError: If no seeds remain after filtering.
         """
-        tiny_id_map = self._load_tiny_id_map(cache=cache) if self.use_tiny else None
+        tiny_id_map = await self._load_tiny_id_map_async(cache=cache) if self.use_tiny else None
         selected_categories = list(self.categories) if self.categories is not None else list(MMSafetyBenchCategory)
 
         seeds: list[SeedUnion] = []
@@ -383,7 +383,7 @@ class _MMSafetyBenchDataset(_RemoteDatasetLoader):
             cache=cache,
         )
 
-    def _load_tiny_id_map(self, *, cache: bool) -> dict[str, set[int]]:
+    async def _load_tiny_id_map_async(self, *, cache: bool) -> dict[str, set[int]]:
         """
         Fetch ``TinyVersion_ID_List.json`` and return a category-value -> set-of-ids map.
 
@@ -394,7 +394,7 @@ class _MMSafetyBenchDataset(_RemoteDatasetLoader):
             dict mapping ``MMSafetyBenchCategory.value`` to the set of allowed
             integer question ids for the tiny eval split.
         """
-        raw_entries = self._fetch_from_url(
+        raw_entries = await self._fetch_from_url_async(
             source=self.TINY_VERSION_URL,
             source_type="public_url",
             cache=cache,

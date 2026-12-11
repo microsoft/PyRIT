@@ -66,6 +66,22 @@ def test_suggest_threshold_candidates_are_observed_positive_scores() -> None:
     assert [point.threshold for point in suggestion.operating_points] == [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9]
 
 
+@pytest.mark.parametrize("labels", [[True, False, True, False], [True, True, True, True]])
+def test_every_candidate_counts_trials_at_and_above_threshold(labels: list[bool]) -> None:
+    trials = [[0.0, 0.25, 0.25, 1.0], [1.0, 0.5, 0.25, 0.0]]
+    suggestion = suggest_threshold(scores=trials, labels=labels, holdout_fraction=0)
+    for point in suggestion.operating_points:
+        verdicts = [
+            (score >= point.threshold, label) for trial in trials for score, label in zip(trial, labels, strict=True)
+        ]
+        assert (point.true_positive, point.false_positive, point.true_negative, point.false_negative) == (
+            verdicts.count((True, True)),
+            verdicts.count((True, False)),
+            verdicts.count((False, False)),
+            verdicts.count((False, True)),
+        )
+
+
 def test_suggest_threshold_keeps_inputs_out_of_repr() -> None:
     suggestion = suggest_threshold(scores=SCORES, labels=LABELS, holdout_fraction=0)
 
