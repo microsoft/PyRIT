@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react'
+import { type SubmitEvent, useState } from 'react'
 
 import {
   Button,
@@ -16,11 +16,11 @@ import {
 } from '@fluentui/react-components'
 
 import type { NewSuiteInput, SuiteAttempt, SuiteMutationOutcome } from '@/hooks/useScenarioSuiteMutations'
-import type { RegisteredScenario, ScenarioPresetResponse } from '@/types'
+import { useScenarioSourceDraft } from '@/hooks/useScenarioSourceDraft'
+import type { RegisteredScenario, ScenarioPresetResponse, ScorerInstance } from '@/types'
 import { validateRegistryName } from '@/utils/registryName'
 
 import PartialSaveNotice from './PartialSaveNotice'
-import { EMPTY_SOURCE, type ScenarioSourceDraft, sourceOf } from './scenarioSource'
 import ScenarioSourceField from './ScenarioSourceField'
 import { useSuiteDialogStyles } from './SuiteDialogs.styles'
 
@@ -28,6 +28,10 @@ interface NewSuiteDialogProps {
   scenarios: RegisteredScenario[]
   /** Saved scenarios the first scenario can reuse instead of a new one. */
   savedScenarios: ScenarioPresetResponse[]
+  /** Registered scorers for a new scenario's objective scorer. */
+  scorers: ScorerInstance[]
+  scorersLoading?: boolean | undefined
+  scorersError?: string | null | undefined
   /** Names of the presets already loaded, rejected before anything is saved. */
   existingNames: ReadonlySet<string>
   onCreate: (input: NewSuiteInput, retry?: SuiteAttempt) => Promise<SuiteMutationOutcome>
@@ -35,10 +39,16 @@ interface NewSuiteDialogProps {
   onDismiss: () => void
 }
 
-/** Creates a preset with its first scenario; a preset is never created empty. */
+/**
+ * Creates a preset with its first scenario, configured here or saved already; a preset is never
+ * created empty. Nothing is saved until Create.
+ */
 export default function NewSuiteDialog({
   scenarios,
   savedScenarios,
+  scorers,
+  scorersLoading,
+  scorersError,
   existingNames,
   onCreate,
   onCreated,
@@ -47,16 +57,15 @@ export default function NewSuiteDialog({
   const styles = useSuiteDialogStyles()
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
-  const [source, setSource] = useState<ScenarioSourceDraft>(EMPTY_SOURCE)
+  const source = useScenarioSourceDraft()
   const [nameError, setNameError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [partial, setPartial] = useState(false)
   // Set once a try may have created the preset, so Retry finishes that try under its name.
   const [retry, setRetry] = useState<{ readonly attempt: SuiteAttempt; readonly name: string }>()
   const [saving, setSaving] = useState(false)
-  const scenario = sourceOf(source)
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+  const handleSubmit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     const trimmedName = name.trim()
     // Retrying under the same name checks it itself, since the reload may list the preset the
@@ -64,11 +73,10 @@ export default function NewSuiteDialog({
     const retryingSameName = retry?.name === trimmedName
     const validation = validateRegistryName(trimmedName)
       ?? (!retryingSameName && existingNames.has(trimmedName) ? `A preset named '${trimmedName}' already exists.` : null)
-    if (validation) {
-      setNameError(validation)
-      return
-    }
-    if (scenario === null) return
+    if (validation) setNameError(validation)
+    // Both are checked, so one Create shows every problem.
+    const scenario = source.resolve()
+    if (validation || scenario === null) return
     setSaving(true)
     setError(null)
     const outcome = await onCreate({ name: trimmedName, description, scenario }, retry?.attempt)
@@ -84,7 +92,7 @@ export default function NewSuiteDialog({
 
   return (
     <Dialog open onOpenChange={(_, data) => { if (!data.open && !saving) onDismiss() }}>
-      <DialogSurface>
+      <DialogSurface className={styles.surface}>
         <form onSubmit={(event) => void handleSubmit(event)} noValidate>
           <DialogBody>
             <DialogTitle>New preset</DialogTitle>
@@ -125,9 +133,11 @@ export default function NewSuiteDialog({
               <ScenarioSourceField
                 scenarios={scenarios}
                 saved={savedScenarios}
-                value={source}
+                source={source}
+                scorers={scorers}
+                scorersLoading={scorersLoading}
+                scorersError={scorersError}
                 disabled={saving || retry !== undefined}
-                onChange={setSource}
               />
             </DialogContent>
             <DialogActions>
@@ -138,7 +148,7 @@ export default function NewSuiteDialog({
                 className={styles.touchTarget}
                 appearance="primary"
                 type="submit"
-                disabled={saving || name.trim() === '' || scenario === null}
+                disabled={saving || name.trim() === '' || !source.complete}
               >
                 {saving ? 'Creating...' : retry === undefined ? 'Create' : 'Retry'}
               </Button>
