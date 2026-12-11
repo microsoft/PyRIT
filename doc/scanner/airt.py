@@ -501,8 +501,9 @@ len(records)
 # reports each dataset's interval (`success_rate_ci_lower` and `success_rate_ci_upper`). For residue
 # that only some records or some runs show, compare repeated full runs.
 #
-# To use your own scorers, pass a `CompatibleScorers` pool with a candidate bound to the
-# `deletion_residue.kept_record_missing` evaluation, which scores keeps inverted.
+# To use your own scorers, pass a `CompatibleScorers` pool whose keeps candidate, such as
+# `TrueFalseInverterScorer(scorer=OutputMatchesScorer())`, is bound to the
+# `deletion_residue.kept_record_missing` evaluation.
 #
 # The example below runs one question per dataset against `objective_target`, a plain chat model with
 # none of the records ingested. It cannot return the kept record, so its keeps success shows a run
