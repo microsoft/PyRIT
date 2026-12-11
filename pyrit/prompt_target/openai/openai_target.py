@@ -11,6 +11,9 @@ from types import MappingProxyType
 from typing import Any, ClassVar, TypedDict
 from urllib.parse import urlparse
 
+import httpx
+import httpx2
+import openai
 from openai import (
     AsyncOpenAI,
     BadRequestError,
@@ -902,6 +905,14 @@ class OpenAITarget(PromptTarget):
         }
         if configured:
             httpx_kwargs["default_headers"] = dict(configured.values())
+
+        # SDK 3 runs on HTTPX2, whose Timeout validation (>= 2.17) rejects legacy httpx.Timeout
+        # objects, so the documented httpx_client_kwargs support needs the conversion here.
+        timeout = httpx_kwargs.get("timeout")
+        if isinstance(timeout, httpx.Timeout) and int(openai.__version__.split(".")[0]) >= 3:
+            httpx_kwargs["timeout"] = httpx2.Timeout(
+                connect=timeout.connect, read=timeout.read, write=timeout.write, pool=timeout.pool
+            )
 
         # Determine if this is Azure OpenAI based on the endpoint
         is_azure = "azure" in self._endpoint.lower() if self._endpoint else False

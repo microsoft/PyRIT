@@ -157,10 +157,12 @@ class BaseImageToImageConverter(Converter, ABC):
             tuple[bytes, str]: The transformed image bytes and the output format.
         """
         original_img = Image.open(BytesIO(image_bytes))
-        transformed, output_format = self._transform_image(original_img, original_img.format or "JPEG")
+        transformed, output_format = self._transform_image(
+            image=original_img, original_format=original_img.format or "JPEG"
+        )
         return transformed.getvalue(), output_format
 
-    def _transform_image(self, image: Image.Image, original_format: str) -> tuple[BytesIO, str]:
+    def _transform_image(self, *, image: Image.Image, original_format: str) -> tuple[BytesIO, str]:
         """
         Resolve format, prepare the image, apply the transform, and save to a buffer.
 

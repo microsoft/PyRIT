@@ -75,7 +75,8 @@ if TYPE_CHECKING:
     )
     from pyrit.models.conversation_stats import ConversationStats
     from pyrit.models.conversation_summary import ConversationSummary
-    from pyrit.models.dataset_provider import DatasetProviderInfo
+    from pyrit.models.dataset_license import DatasetLicense, DatasetLicenseKind
+    from pyrit.models.dataset_provider import DatasetPaper, DatasetProviderInfo
     from pyrit.models.decomposition import (
         DecompositionNode,
         DecompositionPath,
@@ -804,6 +805,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SeedRecord": "pyrit.models.seeds",
     "SeedDataset": "pyrit.models.seeds",
     "SeedDatasetSummary": "pyrit.models.seeds",
+    "DatasetLicense": "pyrit.models.dataset_license",
+    "DatasetLicenseKind": "pyrit.models.dataset_license",
+    "DatasetPaper": "pyrit.models.dataset_provider",
     "DatasetProviderInfo": "pyrit.models.dataset_provider",
     "SeedDatasetGroupProfile": "pyrit.models.seeds",
     "SeedGroup": "pyrit.models.seeds",

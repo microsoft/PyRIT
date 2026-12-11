@@ -1515,6 +1515,28 @@ async def test_run_evaluation_deduplicates_csv_paths_async(*, tmp_path: Path, pa
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_file_evaluation_uses_explicit_metrics_type_for_dataset_and_cache_async(tmp_path: Path) -> None:
+    await asyncio.to_thread(
+        (tmp_path / "labels.csv").write_text,
+        "# dataset_version=1.0, harm_definition=violence.yaml, harm_definition_version=1.0\n"
+        "assistant_response,harm_category,human_score\nblue,VIOLENT_CONTENT,1\nred,VIOLENT_CONTENT,0\n",
+        encoding="utf-8",
+    )
+    evaluator = ScorerEvaluator.from_scorer(SubStringScorer(substring="blue"), metrics_type=MetricsType.HARM)
+    files = ScorerEvalDatasetFiles(
+        human_labeled_datasets_files=["labels.csv"], result_file="metrics.jsonl", harm_category="VIOLENT_CONTENT"
+    )
+    with patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path):
+        metrics = await evaluator.run_evaluation_async(dataset_files=files, num_scorer_trials=1)
+        assert isinstance(metrics, HarmScorerMetrics)
+        assert metrics.mean_absolute_error == pytest.approx(0)
+        with patch.object(evaluator, "evaluate_dataset_async", side_effect=AssertionError("expected cached metrics")):
+            cached = await evaluator.run_evaluation_async(dataset_files=files, num_scorer_trials=1)
+        assert isinstance(cached, HarmScorerMetrics)
+        assert cached.mean_absolute_error == metrics.mean_absolute_error
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_evaluation_cache_requires_matching_dataset_files_async(tmp_path: Path) -> None:
     # Both inputs have the same declared version, but opposite labels.
     for filename, labels in [("a.csv", (1, 0)), ("b.csv", (0, 1))]:

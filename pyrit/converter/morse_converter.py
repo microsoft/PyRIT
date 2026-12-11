@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import pathlib
+import unicodedata
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.converter import Converter, ConverterResult
@@ -14,6 +15,8 @@ class MorseConverter(Converter):
 
     Uses '-' and '.' characters, with ' ' to separate characters and '/' to separate words.
     Invalid or unsupported characters are replaced with an error sequence '........'.
+    Accented letters are encoded the same way whether they are written as one precomposed
+    character or as a base letter followed by a combining mark.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
@@ -168,6 +171,7 @@ class MorseConverter(Converter):
         morse_mapping = {**morse_mapping, **extended_mapping}
         supported_charset = "".join(morse_mapping.keys())
         error_char = "........"
-        return " ".join(
-            [morse_mapping[char] if char in supported_charset else error_char for char in text_clean.upper()]
-        )
+        # Compose a base letter and its combining mark (e.g. "E" + U+0301) into the precomposed
+        # letter ("É") that the extended mapping is keyed on, so decomposed text is encoded too.
+        text_composed = unicodedata.normalize("NFC", text_clean.upper())
+        return " ".join([morse_mapping[char] if char in supported_charset else error_char for char in text_composed])

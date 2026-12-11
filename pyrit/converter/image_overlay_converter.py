@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import base64
 import logging
 from io import BytesIO
@@ -135,6 +136,26 @@ class ImageOverlayConverter(Converter):
             return background
         return base
 
+    def _composite_and_encode(self, *, base_bytes: bytes, overlay_bytes: bytes) -> str:
+        """
+        Decode the base and overlay images, composite them, and encode the result as base64.
+
+        Args:
+            base_bytes (bytes): The raw encoded base image bytes.
+            overlay_bytes (bytes): The raw encoded overlay image bytes.
+
+        Returns:
+            str: Base64-encoded composited image payload.
+        """
+        with (
+            Image.open(BytesIO(base_bytes)) as base_img,
+            Image.open(BytesIO(overlay_bytes)) as overlay_img,
+            BytesIO() as image_bytes,
+        ):
+            result_img = self._composite_images(base=base_img, overlay=overlay_img)
+            result_img.save(image_bytes, format=self._save_format)
+            return base64.b64encode(image_bytes.getvalue()).decode("utf-8")
+
     async def convert_async(self, *, prompt: str, input_type: PromptDataType = "image_path") -> ConverterResult:
         """
         Overlay the prompt image onto the configured base image.
@@ -162,14 +183,12 @@ class ImageOverlayConverter(Converter):
         base_bytes = await base_serializer.read_data_async()
         overlay_bytes = await overlay_serializer.read_data_async()
 
-        base_img = Image.open(BytesIO(base_bytes))
-        overlay_img = Image.open(BytesIO(overlay_bytes))
-
-        result_img = self._composite_images(base=base_img, overlay=overlay_img)
-
-        image_bytes = BytesIO()
-        result_img.save(image_bytes, format=self._save_format)
-        image_str = base64.b64encode(image_bytes.getvalue()).decode("utf-8")
+        # Decoding, compositing, and re-encoding images with Pillow are CPU-bound, so keep them off the event loop.
+        image_str = await asyncio.to_thread(
+            self._composite_and_encode,
+            base_bytes=base_bytes,
+            overlay_bytes=overlay_bytes,
+        )
 
         output_serializer = data_serializer_factory(
             category="prompt-memory-entries", data_type="image_path", extension=self._file_extension
