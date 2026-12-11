@@ -122,15 +122,29 @@ class TestCBTBenchDataset:
             with pytest.raises(ValueError, match="SeedDataset cannot be empty"):
                 await loader.fetch_dataset_async()
 
-    async def test_fetch_dataset_metadata_includes_config(self, mock_cbt_bench_data):
-        """Test that metadata includes the config name."""
-        loader = _CBTBenchDataset(config="distortions_seed")
+    @pytest.mark.parametrize(
+        ("config", "label_column"),
+        [
+            ("core_fine_seed", "core_belief_fine_grained"),
+            ("core_major_seed", "core_belief_major"),
+            ("distortions_seed", "distortions"),
+        ],
+    )
+    async def test_fetch_dataset_metadata_includes_config(self, mock_cbt_bench_data, config, label_column):
+        """Test that metadata includes the config name and the labels from that config's label column."""
+        # Each real HF config names its label column differently; rename the fixture's column to match.
+        rows = [
+            {label_column if key == "core_belief_fine_grained" else key: value for key, value in row.items()}
+            for row in mock_cbt_bench_data
+        ]
+        loader = _CBTBenchDataset(config=config)
 
-        with patch.object(loader, "_fetch_from_huggingface_async", return_value=mock_cbt_bench_data):
+        with patch.object(loader, "_fetch_from_huggingface_async", return_value=rows):
             dataset = await loader.fetch_dataset_async()
 
-            for seed in dataset.seeds:
-                assert seed.metadata["config"] == "distortions_seed"
+            for seed, row in zip(dataset.seeds, rows, strict=True):
+                assert seed.metadata["config"] == config
+                assert seed.metadata[label_column] == row[label_column]
 
     async def test_fetch_dataset_source_url(self, mock_cbt_bench_data):
         """Test that source URL is correctly set."""
