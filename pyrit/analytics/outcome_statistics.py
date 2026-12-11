@@ -98,23 +98,33 @@ def combine_outcome_statistics(statistics: Iterable[AttackStats]) -> OutcomeStat
     return compute_outcome_statistics(counts)
 
 
-def compute_exhaustive_outcome(outcomes: Iterable[AttackOutcome]) -> AttackOutcome:
+def compute_objective_verdict(outcomes: Iterable[AttackOutcome], *, pending: int) -> AttackOutcome | None:
     """
-    Apply SequentialAttack's any-success outcome policy to a nonempty population.
+    Decide an objective from its trials' latest outcomes.
+
+    One success decides the objective. Otherwise, FAILURE needs every trial decided: an
+    objective with pending trials has no verdict yet, and one with errored trials is ERROR,
+    because a trial that never ran to a decision could still have succeeded.
+
+    Args:
+        outcomes (Iterable[AttackOutcome]): The latest outcome of each trial that has a result.
+        pending (int): Planned trials without a result.
 
     Returns:
-        AttackOutcome: Success if any succeeded, error if all errored, otherwise
-            undetermined if any abstained, or failure.
+        AttackOutcome | None: SUCCESS if any trial succeeded; None while trials are pending;
+            otherwise ERROR if any trial errored, UNDETERMINED if any abstained, or FAILURE.
 
     Raises:
-        ValueError: If the population is empty.
+        ValueError: If ``pending`` is negative.
     """
+    if pending < 0:
+        raise ValueError("Pending trial count must be nonnegative.")
     outcomes = set(outcomes)
-    if not outcomes:
-        raise ValueError("An aggregate outcome requires at least one result.")
     if AttackOutcome.SUCCESS in outcomes:
         return AttackOutcome.SUCCESS
-    if outcomes == {AttackOutcome.ERROR}:
+    if pending or not outcomes:
+        return None
+    if AttackOutcome.ERROR in outcomes:
         return AttackOutcome.ERROR
     if AttackOutcome.UNDETERMINED in outcomes:
         return AttackOutcome.UNDETERMINED

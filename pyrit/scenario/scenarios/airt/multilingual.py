@@ -337,7 +337,7 @@ class Multilingual(Scenario):
                     count=seed_group_count,
                     factors=[ScenarioRunSizeFactor(label="selected logical seed groups", count=seed_group_count)],
                     is_baseline=True,
-                    note="One unmodified prompt-sending unit per selected seed group.",
+                    note="One unmodified prompt-sending unit per selected seed group and trial.",
                 )
             )
         if _TRANSLATION in strategies:

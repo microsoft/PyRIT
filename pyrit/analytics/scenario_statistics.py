@@ -30,7 +30,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from pyrit.analytics.outcome_statistics import (
     combine_outcome_statistics,
-    compute_exhaustive_outcome,
+    compute_objective_verdict,
     compute_outcome_statistics,
     success_percentage,
 )
@@ -92,6 +92,12 @@ class _CountableAttempt(Protocol):
 
     @property
     def timestamp(self) -> datetime: ...
+
+    @property
+    def error_type(self) -> str | None: ...
+
+    @property
+    def error_message(self) -> str | None: ...
 
 
 _AttemptT = TypeVar("_AttemptT", bound=_CountableAttempt)
@@ -191,6 +197,8 @@ class ScenarioAttempt:
     attempt_index: int | None = None
     child_attack_result_ids: tuple[str, ...] = ()
     objective_scorer: ComponentIdentifier | None = None
+    error_type: str | None = None
+    error_message: str | None = None
 
     @property
     def attack_result_id(self) -> str:
@@ -363,6 +371,8 @@ def resolve_attack_result_attempt(
         attempt_index=AttackResultMetadata.from_metadata(metadata=attribution_data).attempt_index,
         child_attack_result_ids=tuple(attack_result.metadata.get("child_attack_result_ids", ())),
         objective_scorer=recorded_objective_scorer_identifier(attack_result),
+        error_type=attack_result.error_type,
+        error_message=attack_result.error_message,
     )
 
 
@@ -682,8 +692,12 @@ def compute_objective_summaries(
     Group planned units by seed and technique, selecting each trial's latest top-level result.
 
     The saved plan supplies missing trials, not a loaded result page or stored parent counts.
-    Verdicts use the same any-success policy as SequentialAttack; pending and error counts
-    describe completion independently of that verdict.
+    A success decides an objective; otherwise it has no verdict while trials are pending and is
+    ERROR while a trial's latest result errored, so unfinished trials never read as FAILURE.
+    Each summary returns the selected result IDs, so clients show the same latest results
+    without choosing them from whatever results they have loaded. Errors count every errored
+    execution of each trial the way ``count_execution_units`` counts a unit's errors, so an
+    objective's trials add up to its group's historical errors.
 
     Returns:
         list[ScenarioObjectiveSummary]: Computed summaries without synthetic attack results.
@@ -702,29 +716,56 @@ def compute_objective_summaries(
     summaries: list[ScenarioObjectiveSummary] = []
     for (seed_id, name, eval_hash, _), groups in buckets.items():
         latest: list[AttackOutcome] = []
+        latest_result_ids: dict[str, str] = {}
         trial_retries: dict[str, int] = {}
+        trial_errors: dict[str, int] = {}
+        trial_error_messages: dict[str, str] = {}
+        trial_completions: list[list[_CountableAttempt]] = []
         for group in groups:
             unit = ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed_id)
-            completions = [attempt for attempt in attempts_by_unit.get(unit, ()) if attempt.attempt_index is None]
+            attempts = attempts_by_unit.get(unit, ())
+            completions = [attempt for attempt in attempts if attempt.attempt_index is None]
+            trial_completions.append(completions)
             trial_retries[group.id] = retry_pressure(
                 attempts_per_unit=[len(completions)],
                 persisted_retries=(attempt.total_retries for attempt in completions),
             )
+            errored = [
+                attempt for attempt in select_execution_attempts(attempts) if attempt.outcome == AttackOutcome.ERROR
+            ]
+            trial_errors[group.id] = len(errored)
+            if errored:
+                last_error = max(errored, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id))
+                if message := last_error.error_message or last_error.error_type:
+                    trial_error_messages[group.id] = message
             if completions:
-                latest.append(
-                    max(completions, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id)).outcome
-                )
+                selected = max(completions, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id))
+                latest.append(selected.outcome)
+                latest_result_ids[group.id] = selected.attack_result_id
+        pending = len(groups) - len(latest)
+        display_groups = {group.display_group for group in groups}
         summaries.append(
             ScenarioObjectiveSummary(
                 seed_group_id=seed_id,
                 technique_name=name,
                 technique_eval_hash=eval_hash,
                 atomic_group_ids=[group.id for group in groups],
-                outcome=compute_exhaustive_outcome(latest) if latest else None,
+                display_group=display_groups.pop() if len(display_groups) == 1 else None,
+                outcome=compute_objective_verdict(latest, pending=pending),
                 planned=len(groups),
-                pending=len(groups) - len(latest),
+                pending=pending,
                 outcomes=compute_outcome_statistics(Counter(latest)),
+                retries=retry_pressure(
+                    attempts_per_unit=[len(completions) for completions in trial_completions],
+                    persisted_retries=(
+                        attempt.total_retries for completions in trial_completions for attempt in completions
+                    ),
+                ),
                 trial_retries=trial_retries,
+                errors=sum(trial_errors.values()),
+                trial_errors=trial_errors,
+                trial_error_messages=trial_error_messages,
+                latest_result_ids=latest_result_ids,
             )
         )
     return summaries

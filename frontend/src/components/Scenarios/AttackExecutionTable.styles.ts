@@ -41,9 +41,20 @@ export const useAttackExecutionTableStyles = makeStyles({
     overflowWrap: 'anywhere',
   },
   actions: { textAlign: 'end', whiteSpace: 'nowrap' },
-  expandSpacer: { width: '2rem', flexShrink: 0, ...mobileTouchTarget },
+  // An expand button and the spacer in rows without one share this box, so row titles line up.
+  expandSlot: { width: '2rem', minWidth: '2rem', maxWidth: '2rem', flexShrink: 0, ...mobileTouchTarget },
   position: { color: tokens.colorNeutralForeground3, fontVariantNumeric: 'tabular-nums' },
   hint: { color: tokens.colorNeutralForeground3 },
+  // One line however long the error is, clamped rather than unwrapped so the column can still narrow; its title
+  // holds the whole message. The width matches the scan page's other one-line previews.
+  errorMessage: {
+    maxWidth: '24rem',
+    overflowWrap: 'anywhere',
+    overflow: 'hidden',
+    display: '-webkit-box',
+    WebkitLineClamp: 1,
+    WebkitBoxOrient: 'vertical',
+  },
   unresolved: {
     color: tokens.colorNeutralForeground3,
     fontStyle: 'italic',

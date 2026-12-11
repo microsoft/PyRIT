@@ -17,7 +17,6 @@ import type { ScenarioHierarchyNode, ScenarioObjectiveSummary, ScenarioProgressR
 import type { UseScenarioResultHierarchyResult } from '@/hooks/useScenarioResultHierarchy'
 
 import AttackExecutionTable from './AttackExecutionTable'
-import ObjectiveTrialGroup from './ObjectiveTrialGroup'
 import { useScenarioRunPageStyles } from './ScenarioRunPage.styles'
 
 const EMPTY_HIERARCHY: UseScenarioResultHierarchyResult = {
@@ -52,17 +51,13 @@ interface ObjectiveDetailsDialogProps {
   /** Technique shorthand per atomic group, shown under each attack. */
   readonly techniqueNames: ReadonlyMap<string, string>
   readonly objectiveSummaries: ScenarioObjectiveSummary[]
-  readonly hierarchy: UseScenarioResultHierarchyResult
 }
 
 /** An objective's text, its seed prompts, and the attacks that pursued it. */
 export function ObjectiveDetailsDialog({
-  objective, onClose, attempts, onOpenAttempt, scenarioResultId, techniqueNames, objectiveSummaries, hierarchy,
+  objective, onClose, attempts, onOpenAttempt, scenarioResultId, techniqueNames, objectiveSummaries,
 }: ObjectiveDetailsDialogProps) {
   const styles = useScenarioRunPageStyles()
-  const repeatedObjectives = objectiveSummaries.filter((summary) => summary.planned > 1)
-  const trialIds = new Set(repeatedObjectives.flatMap((summary) => summary.atomic_group_ids))
-  const remainingAttempts = attempts.filter((attempt) => !trialIds.has(attempt.atomic_group_id))
 
   return (
     <Dialog
@@ -80,7 +75,7 @@ export function ObjectiveDetailsDialog({
             <DialogContent className={mergeClasses(styles.dialogContent, styles.attackDetailDialogContent)}>
               <Text as="p" className={styles.objective}>{objective.objective}</Text>
               <div>
-                <Text as="h3" size={400} weight="semibold">Seed prompt group</Text>
+                <Text as="h3" block size={400} weight="semibold">Seed prompt group</Text>
                 {objective.prompts.length === 0 ? (
                   <Text className={styles.sectionHint}>This objective has no additional seed prompts.</Text>
                 ) : (
@@ -100,25 +95,12 @@ export function ObjectiveDetailsDialog({
               </div>
               <section className={styles.section}>
                 <Text as="h3" size={400} weight="semibold">Atomic attacks</Text>
-                {repeatedObjectives.map((summary) => (
-                  <ObjectiveTrialGroup
-                    key={JSON.stringify([summary.seed_group_id, summary.atomic_group_ids])}
-                    summary={summary}
-                    scenarioResultId={scenarioResultId}
-                    attempts={attempts}
-                    roots={hierarchy.roots.groups.flatMap((group) => group.roots)}
-                    hierarchy={hierarchy}
-                    seedObjectives={new Map([[objective.id, objective.objective]])}
-                    onOpenDetails={onOpenAttempt}
-                    initiallyExpanded
-                  />
-                ))}
-                {(repeatedObjectives.length === 0 || remainingAttempts.length > 0) && (
-                  <AttackExecutionTable label="Atomic attacks" attempts={remainingAttempts} totalAttempts={remainingAttempts.length}
-                    roots={[]} hierarchy={EMPTY_HIERARCHY}
-                    scenarioResultId={scenarioResultId} seedObjectives={new Map([[objective.id, objective.objective]])}
-                    techniqueNames={techniqueNames} onOpenDetails={onOpenAttempt} showTimestamp={false} booleanOutcome />
-                )}
+                <AttackExecutionTable label="Atomic attacks" objectives={objectiveSummaries}
+                  attempts={[...attempts].sort((left, right) => Date.parse(right.timestamp) - Date.parse(left.timestamp))}
+                  roots={[]} hierarchy={EMPTY_HIERARCHY} initiallyExpanded
+                  showTrialSuccess={objectiveSummaries.some((summary) => summary.planned > 1)}
+                  scenarioResultId={scenarioResultId} seedObjectives={new Map([[objective.id, objective.objective]])}
+                  techniqueNames={techniqueNames} onOpenDetails={onOpenAttempt} showErrors={false} showTimestamp={false} booleanOutcome />
               </section>
             </DialogContent>
           )}

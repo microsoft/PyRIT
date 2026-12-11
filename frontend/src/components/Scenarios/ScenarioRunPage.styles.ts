@@ -49,9 +49,10 @@ export const useScenarioRunPageStyles = makeStyles({
   },
   header: {
     display: 'flex',
+    flexWrap: 'wrap',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
-    gap: tokens.spacingHorizontalXL,
+    gap: `${tokens.spacingVerticalM} ${tokens.spacingHorizontalXL}`,
     [NARROW_VIEWPORT_QUERY]: {
       flexDirection: 'column',
       alignItems: 'stretch',
@@ -60,8 +61,12 @@ export const useScenarioRunPageStyles = makeStyles({
   headerIdentity: {
     display: 'flex',
     flexDirection: 'column',
+    flex: '1 1 20rem',
     minWidth: 0,
     gap: tokens.spacingVerticalXS,
+    [NARROW_VIEWPORT_QUERY]: {
+      flex: '0 0 auto',
+    },
   },
   titleRow: {
     display: 'flex',
@@ -77,7 +82,9 @@ export const useScenarioRunPageStyles = makeStyles({
   },
   headerActions: {
     display: 'flex',
+    flexWrap: 'wrap',
     flexShrink: 0,
+    maxWidth: '100%',
     gap: tokens.spacingHorizontalS,
     [NARROW_VIEWPORT_QUERY]: {
       width: '100%',
@@ -299,8 +306,9 @@ export const useScenarioRunPageStyles = makeStyles({
   },
   displayGroupMetrics: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-    gap: tokens.spacingHorizontalM,
+    // Runs that repeat objectives show five metrics; they wrap instead of overlapping at medium widths.
+    gridTemplateColumns: 'repeat(auto-fit, minmax(5.5rem, 1fr))',
+    gap: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}`,
     [NARROW_VIEWPORT_QUERY]: {
       gridColumn: '1 / -1',
       gridTemplateColumns: 'repeat(2, minmax(6rem, 1fr))',
@@ -316,31 +324,6 @@ export const useScenarioRunPageStyles = makeStyles({
     padding: tokens.spacingVerticalM,
     borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
     backgroundColor: tokens.colorNeutralBackground2,
-  },
-  objectiveTrialSummary: {
-    display: 'grid',
-    gridTemplateColumns: `${MINIMUM_TOUCH_TARGET_SIZE} minmax(0, 1fr) minmax(0, 1.4fr)`,
-    alignItems: 'center',
-    gap: tokens.spacingHorizontalM,
-    padding: tokens.spacingVerticalM,
-    [NARROW_VIEWPORT_QUERY]: {
-      gridTemplateColumns: `${MINIMUM_TOUCH_TARGET_SIZE} minmax(0, 1fr)`,
-    },
-  },
-  objectiveTrialMetrics: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    gap: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalL}`,
-    [NARROW_VIEWPORT_QUERY]: {
-      gridColumn: '2',
-    },
-  },
-  trialResults: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: tokens.spacingVerticalM,
-    padding: tokens.spacingVerticalM,
-    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
   },
   nowrap: {
     whiteSpace: 'nowrap',

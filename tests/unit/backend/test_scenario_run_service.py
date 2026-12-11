@@ -883,6 +883,58 @@ async def test_prepare_and_restore_preserve_common_input_support_async(
     await service.close_async()
 
 
+@pytest.mark.parametrize(
+    ("declares_trials", "saved_params", "restored"),
+    [
+        # A single trial, and runs saved before trials existed, have no count in their identity.
+        (True, {}, 1),
+        (True, {"trials_per_objective": 3}, 3),
+        # Adaptive scenarios remove the parameter, so their restore must not add it.
+        (False, {}, None),
+    ],
+)
+async def test_restore_reads_a_missing_trial_count_as_one_async(
+    patch_central_database: MagicMock,
+    declares_trials: bool,
+    saved_params: dict[str, Any],
+    restored: int | None,
+) -> None:
+    declared = [
+        parameter
+        for parameter in Scam.supported_parameters()
+        if declares_trials or parameter.name != "trials_per_objective"
+    ]
+    registry = MagicMock(spec=ScenarioRegistry)
+    registry.get_class.return_value = Scam
+    registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=Scenario))
+    service = ScenarioRunService()
+    with (
+        patch.object(Scam, "supported_parameters", return_value=declared),
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+        patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
+        patch.object(type(service._configuration_resolver), "resolve_target"),
+    ):
+        await service._prepare_run_async(
+            request=RunScenarioRequest(scenario_name="test.trials", target_name="my_target")
+        )
+        saved = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"][
+            _svc_mod._LAUNCH_REQUEST_METADATA_KEY
+        ]
+        stored = make_scenario_result(
+            scenario_name="test.trials",
+            techniques=["prompt_sending"],
+            datasets=[],
+            params=saved_params,
+            attack_results={},
+            metadata={_svc_mod._LAUNCH_REQUEST_METADATA_KEY: saved},
+        )
+        request = service._restore_launch_request(stored=stored)
+    assert request.scenario_params is not None
+    assert request.scenario_params.get("trials_per_objective") == restored
+    assert ("trials_per_objective" in request.scenario_params) is declares_trials
+    await service.close_async()
+
+
 async def test_prepare_persists_internal_initial_metadata_with_run_service_fields(
     patch_central_database: MagicMock,
 ) -> None:
@@ -3399,6 +3451,35 @@ class TestScenarioRunServiceListRuns:
         assert "header-secret" not in serialized
         assert "/v1" not in serialized
         assert "password" not in serialized
+
+    @pytest.mark.parametrize(
+        ("params", "expected"),
+        [
+            (
+                {"trials_per_objective": 3, "num_jailbreak_attempts": None},
+                {"trials_per_objective": 3},
+            ),
+            (
+                {"trials_per_objective": 1, "num_jailbreak_attempts": 2},
+                {"trials_per_objective": 1, "num_jailbreak_attempts": 2},
+            ),
+        ],
+    )
+    async def test_history_reports_trials_and_deprecated_attempts_only_when_set(
+        self, mock_memory, params: dict[str, Any], expected: dict[str, Any]
+    ) -> None:
+        scenario_result = make_scenario_result(scenario_name="TrialScenario", params=params, attack_results={})
+        record = _make_history_record(result_id="sr-trials", run_state=ScenarioRunState.COMPLETED)
+        record = replace(
+            record,
+            scenario_name=scenario_result.scenario_name,
+            scenario_identifier=scenario_result.scenario_identifier.model_dump(mode="json"),
+        )
+        mock_memory.get_scenario_run_history_page_async = AsyncMock(return_value=([record], {}, False))
+
+        summary = (await ScenarioRunService().list_runs_async()).items[0]
+
+        assert {key: value for key, value in summary.scenario_parameters.items() if key != "version"} == expected
 
     async def test_history_reports_recorded_scorer_without_judge_endpoint(self, mock_memory) -> None:
         judge = ComponentIdentifier(

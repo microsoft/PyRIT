@@ -23,7 +23,6 @@ if TYPE_CHECKING:
     )
     from pyrit.analytics.outcome_statistics import (
         combine_outcome_statistics,
-        compute_exhaustive_outcome,
         compute_outcome_statistics,
     )
     from pyrit.analytics.paired_outcome_statistics import (
@@ -58,7 +57,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AttackStats": "pyrit.analytics.result_analysis",
     "ClusteredSuccessRateInterval": "pyrit.analytics.clustered_outcome_statistics",
     "combine_outcome_statistics": "pyrit.analytics.outcome_statistics",
-    "compute_exhaustive_outcome": "pyrit.analytics.outcome_statistics",
     "compute_assert_policy_metrics_async": "pyrit.analytics.assert_policy_metrics",
     "NotAssertPolicyRunError": "pyrit.analytics.assert_policy_metrics",
     "compute_clustered_success_rate_ci": "pyrit.analytics.clustered_outcome_statistics",

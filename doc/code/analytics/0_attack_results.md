@@ -136,17 +136,20 @@ historical errors from completed units.
 
 ### Objective verdicts for independent trials
 
+A scenario's `trials_per_objective` run setting plans each trial as its own
+atomic group, with a `trial_index` in the run plan.
 `compute_objective_summaries` requires a complete saved plan. It groups each
 trial's latest top-level result by logical seed, technique configuration, and
 objective scorer binding, retaining planned atomic-group IDs and counting missing
 results as `pending`.
 
-Verdicts follow `SequentialAttack`'s exhaustive policy: any success gives SUCCESS;
-all errors gives ERROR; otherwise any undetermined result gives UNDETERMINED;
-otherwise FAILURE. No results means no verdict yet. An objective is complete once
-every planned trial has a result, including errors. Four failures and one error
-give FAILURE, but the errored trial remains independently resumable. These read-time
-summaries do not create parent attacks or change resume eligibility.
+An objective's verdict never reads unfinished trials as FAILURE. Any success gives
+SUCCESS, even while other trials are pending.
+Otherwise there is no verdict while any trial is pending; once every planned trial
+has a result, any error gives ERROR, then any undetermined result gives
+UNDETERMINED, and only all failures give FAILURE. Four failures and one error give
+ERROR because the errored trial could still succeed when the run resumes. These
+read-time summaries do not create parent attacks or change resume eligibility.
 
 Display-group `objective_outcomes` counts objective verdicts; latest-unit
 `outcomes` counts trials. Both use the denominator policies above. Current trial
@@ -154,6 +157,18 @@ errors are `outcomes.errors`; `errors` and `retries` retain execution history af
 recovery. Each summary's `trial_retries` maps atomic-group IDs to retries within
 executions plus re-executions of that trial. These totals cover the saved run,
 not just the loaded page.
+
+Each summary also names the result its verdict read for every finished trial in
+`latest_result_ids` (the latest timestamp, then the larger result ID), so clients
+show those results rather than choosing from whatever they have loaded. Its
+`retries` totals retries across every trial the way `trial_retries` counts each
+one. Its `trial_errors` counts each trial's errored executions the way the group
+counts `errors`, and its `errors` totals them, so the two agree. Its
+`trial_error_messages` keeps the most recent errored execution's message, or its
+error type, for each trial that has one. Its `display_group` is set when every
+trial shares one, and None otherwise. The
+backend counts a display group's objectives from the summaries with that display
+group; an objective is complete once it has a verdict.
 
 ### Compare matched baseline and attack outcomes
 

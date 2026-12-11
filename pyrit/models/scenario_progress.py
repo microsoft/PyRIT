@@ -18,10 +18,13 @@ from pyrit.models.catalog.scenario import (
 )
 from pyrit.models.identifiers.atomic_attack_identifier import AtomicAttackIdentifier
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
+from pyrit.models.literals import SeedType
 from pyrit.models.results.attack_result import AttackOutcome, AttackResultRole
 from pyrit.models.results.scenario_result import ScenarioRunState
 from pyrit.models.retry_event import RetryEvent
+from pyrit.models.score.condition import ConditionTuple
 from pyrit.models.score.score import ScoreStatus
+from pyrit.models.seeds.seed_origin import SeedOrigin
 
 SCENARIO_RUN_PLAN_METADATA_KEY = "run_plan"
 SCENARIO_CONVERSATIONS_METADATA_KEY = "scenario_conversations_v1"
@@ -46,6 +49,33 @@ class ScenarioRunPlanGroupKind(StrEnum):
     UNKNOWN = "unknown"
 
 
+class ScenarioRunPlanSeedSnapshot(BaseModel):
+    """
+    Where one planned seed came from and how it was labeled, as it was when the run was planned.
+
+    A run's artifacts report these, so later edits to the source dataset don't change what a
+    finished run says it used. The seed's value isn't repeated: the plan's objective and prompts
+    carry it.
+    """
+
+    id: UUID | None = None
+    seed_type: SeedType | None = None
+    name: str | None = None
+    dataset_name: str | None = None
+    source: str | None = None
+    origin: SeedOrigin | None = None
+    description: str | None = None
+    harm_categories: list[str] | None = None
+    authors: list[str] | None = None
+    groups: list[str] | None = None
+    date_added: datetime | None = None
+    added_by: str | None = None
+    metadata: dict[str, Any] | None = None
+    prompt_group_id: UUID | None = None
+    #: The objective's expected result, which its scorer judged against. Absent for prompts.
+    conditions: ConditionTuple | None = None
+
+
 class ScenarioRunPlanSeedGroup(BaseModel):
     """A de-duplicated logical seed group in a scenario run plan."""
 
@@ -53,7 +83,8 @@ class ScenarioRunPlanSeedGroup(BaseModel):
     objective_sha256: str
     objective: str
     prompts: list["ScenarioRunPlanSeedPrompt"] = Field(default_factory=list)
-    seed_metadata: list[dict[str, Any]] | None = None
+    #: One snapshot per distinct planned seed of the group, objective first. None for plans saved before snapshots.
+    seed_metadata: list[ScenarioRunPlanSeedSnapshot] | None = None
 
 
 class ScenarioRunPlanSeedPrompt(BaseModel):
@@ -102,6 +133,9 @@ class ScenarioRunPlanAtomicGroup(BaseModel):
     is_compound: bool | None = None
     #: The selected objective scorer for pool runs; absent for single-scorer runs.
     objective_scorer_binding: ScenarioRunPlanScorerBinding | None = None
+    #: Which trial this group is, from 1, when the run sends each objective ``trials_per_objective`` times.
+    #: Absent for single-trial runs. A group's trials share its display group, technique, and scorer binding.
+    trial_index: int | None = Field(default=None, ge=1)
 
     @property
     def technique_label(self) -> str:
@@ -363,13 +397,26 @@ class ScenarioObjectiveSummary(BaseModel):
     seed_group_id: str
     technique_name: str
     technique_eval_hash: str
+    #: Planned trials in trial order.
     atomic_group_ids: list[str]
+    #: The display group of every trial; None when the trials span display groups.
+    display_group: str | None = None
     outcome: AttackOutcome | None = None
     planned: int = Field(ge=1)
     pending: int = Field(ge=0)
     outcomes: OutcomeStatistics
+    #: Historical retry pressure across every trial, including new executions of the same unit.
+    retries: int = Field(default=0, ge=0)
     #: Historical retry pressure per trial, including new executions of the same unit.
     trial_retries: dict[str, int] = Field(default_factory=dict)
+    #: Historical errored executions across every trial.
+    errors: int = Field(default=0, ge=0)
+    #: Historical errored executions per trial, keyed by atomic group ID, including trials without errors.
+    trial_errors: dict[str, int] = Field(default_factory=dict)
+    #: The most recent errored execution's error message, or its error type, for each trial that has one.
+    trial_error_messages: dict[str, str] = Field(default_factory=dict)
+    #: The ID of each trial's latest top-level result, keyed by atomic group ID; pending trials have none.
+    latest_result_ids: dict[str, str] = Field(default_factory=dict)
 
 
 class ScenarioExecutionStatistics(BaseModel):
@@ -422,6 +469,9 @@ class ScenarioDisplayGroupProgress(ScenarioProgressCounts):
     atomic_group_ids: list[str] = Field(default_factory=list)
     #: Objective-verdict statistics from the complete saved plan, separate from trial outcomes.
     objective_outcomes: OutcomeStatistics | None = None
+    #: Objectives in this group, and those with a verdict, from the complete saved plan.
+    objectives_planned: int | None = Field(default=None, ge=0)
+    objectives_completed: int | None = Field(default=None, ge=0)
 
 
 class ScenarioSeedGroupProgress(ScenarioProgressCounts):

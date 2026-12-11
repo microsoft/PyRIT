@@ -31,10 +31,10 @@ class _ScorerInfo:
 
     It reads the class-level contracts that ``Scorer.capabilities`` derives from on a
     configured scorer (``CAPABILITIES``, ``SUPPORTED_SCORABLE_TYPES``, ``CONDITION_TYPE``,
-    and the hooks a class overrides), and never instantiates a scorer, so it requires no
-    credentials or network access. Some contracts depend on configuration, such as the
-    scorers a wrapper holds or whether a message scorer's validator requires an objective,
-    so a configured scorer's ``capabilities`` remain the authority.
+    ``CONFIGURABLE_CONDITION_TYPE``, and the hooks a class overrides), and never instantiates a
+    scorer, so it requires no credentials or network access. Some contracts depend on
+    configuration, such as the scorers a wrapper holds or whether a message scorer's validator
+    requires an objective, so a configured scorer's ``capabilities`` remain the authority.
 
     Attributes:
         name (str): The scorer class name (e.g. ``SelfAskRefusalScorer``).
@@ -131,8 +131,8 @@ def _describe_conditions(scorer_class: type[Scorer]) -> str:
         return _WRAPPED
     if scorer_class.CONDITION_TYPE is not None:
         return scorer_class.CONDITION_TYPE.__name__
-    if _overrides(scorer_class, name="_get_condition_type"):
-        return "MatchesObjective if configured"
+    if scorer_class.CONFIGURABLE_CONDITION_TYPE is not None:
+        return f"{scorer_class.CONFIGURABLE_CONDITION_TYPE.__name__} if configured"
     return "none"
 
 

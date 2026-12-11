@@ -2495,7 +2495,28 @@ export interface ScenarioRunPlanSeedGroup {
   objective_sha256: string
   objective: string
   prompts: ScenarioRunPlanSeedPrompt[]
-  seed_metadata?: Array<Record<string, unknown>> | null
+  /** One snapshot per distinct planned seed of the group, objective first. Absent for plans saved before snapshots. */
+  seed_metadata?: ScenarioRunPlanSeedSnapshot[] | null
+}
+
+/** Where one planned seed came from and how it was labeled when the run was planned. */
+export interface ScenarioRunPlanSeedSnapshot {
+  id?: string | null
+  seed_type?: SeedType | null
+  name?: string | null
+  dataset_name?: string | null
+  source?: string | null
+  origin?: SeedOrigin | null
+  description?: string | null
+  harm_categories?: string[] | null
+  authors?: string[] | null
+  groups?: string[] | null
+  date_added?: string | null
+  added_by?: string | null
+  metadata?: Record<string, unknown> | null
+  prompt_group_id?: string | null
+  /** The objective's expected result, which its scorer judged against. Absent for prompts. */
+  conditions?: SeedCondition[] | null
 }
 
 export interface ScenarioRunPlanSeedPrompt {
@@ -2580,6 +2601,8 @@ export interface ScenarioRunPlanAtomicGroup {
   seed_group_ids: string[]
   description?: string | null
   tags: string[]
+  /** Which trial this group is, from 1. Absent for single-trial runs. */
+  trial_index?: number | null
 }
 
 export interface ScenarioRunPlan {
@@ -2628,6 +2651,9 @@ export interface ScenarioDisplayGroupProgress extends ScenarioProgressCounts {
   atomic_group_ids: string[]
   /** Library-computed objective verdict counts, unavailable without a complete saved plan. */
   objective_outcomes?: OutcomeStatistics | null
+  /** Objectives in this group and those with a verdict, unavailable without a complete saved plan. */
+  objectives_planned?: number | null
+  objectives_completed?: number | null
 }
 
 export interface ScenarioSeedGroupProgress extends ScenarioProgressCounts {
@@ -2640,13 +2666,26 @@ export interface ScenarioObjectiveSummary {
   seed_group_id: string
   technique_name: string
   technique_eval_hash: string
+  /** Planned trials in trial order. */
   atomic_group_ids: string[]
+  /** The display group of every trial; null when the trials span display groups. */
+  display_group: string | null
   outcome: AttackOutcome | null
   planned: number
   pending: number
   outcomes: OutcomeStatistics
+  /** Library-computed retry pressure across every trial, including scenario re-executions. */
+  retries: number
   /** Library-computed retry pressure per trial, including scenario re-executions. */
   trial_retries?: Record<string, number>
+  /** Library-computed errored executions across every trial, counted like the group's errors. */
+  errors: number
+  /** Library-computed errored executions per trial, including trials without errors. */
+  trial_errors?: Record<string, number>
+  /** The most recent errored execution's message (or error type) for each trial that has one. */
+  trial_error_messages?: Record<string, string>
+  /** Library-selected latest top-level result per trial; pending trials have none. */
+  latest_result_ids: Record<string, string>
 }
 
 export interface ScenarioAtomicGroupProgress extends ScenarioProgressCounts {

@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import TypeAdapter
 
-from pyrit.analytics import compute_objective_summaries, compute_scenario_statistics
+from pyrit.analytics import compute_objective_summaries, compute_scenario_statistics, count_execution_units
 from pyrit.analytics.scenario_statistics import ScenarioAttempt
 from pyrit.backend.services import ScenarioRunService
 from pyrit.common.utils import to_sha256
@@ -68,7 +68,6 @@ class _Attempt:
     total_retries: int = 0
     attempt_index: int | None = None
     child_indices: tuple[int, ...] = ()
-    independent_trials: bool = False
 
 
 @dataclass(frozen=True)
@@ -99,9 +98,12 @@ def _plan(*groups: ScenarioRunPlanAtomicGroup, seeds: list[ScenarioRunPlanSeedGr
 @pytest.mark.parametrize(
     ("outcomes", "expected"),
     [
-        ([AttackOutcome.FAILURE] * 4 + [AttackOutcome.ERROR], AttackOutcome.FAILURE),
+        ([AttackOutcome.FAILURE] * 5, AttackOutcome.FAILURE),
+        ([AttackOutcome.FAILURE] * 4 + [AttackOutcome.ERROR], AttackOutcome.ERROR),
         ([AttackOutcome.ERROR] * 5, AttackOutcome.ERROR),
-        ([AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED], AttackOutcome.UNDETERMINED),
+        ([AttackOutcome.FAILURE] * 4 + [AttackOutcome.UNDETERMINED], AttackOutcome.UNDETERMINED),
+        ([AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED], None),
+        ([AttackOutcome.FAILURE], None),
         ([AttackOutcome.ERROR, AttackOutcome.SUCCESS], AttackOutcome.SUCCESS),
         ([], None),
     ],
@@ -137,10 +139,175 @@ def test_objective_summary_uses_latest_top_level_trials_and_keeps_pending_separa
     assert summary.outcomes.successes == outcomes.count(AttackOutcome.SUCCESS)
     assert summary.outcomes.errors == outcomes.count(AttackOutcome.ERROR)
     assert summary.atomic_group_ids == [group.id for group in groups]
+    # The newest top-level result is returned by ID: never the older execution or a child attempt.
+    assert summary.latest_result_ids == {groups[index].id: "latest" for index in range(len(outcomes))}
+    assert summary.display_group == "direct"
+
+
+def test_objective_summary_latest_result_id_breaks_timestamp_ties_by_result_id() -> None:
+    group = _group(name="trial", eval_hash="eval", seed_ids=["a"])
+    unit = ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id="a")
+    first = ScenarioAttempt(
+        unit=unit,
+        atomic_attack_name=group.atomic_attack_name,
+        outcome=AttackOutcome.ERROR,
+        timestamp=_T0,
+        attempt_id="b",
+        total_retries=1,
+        result_role=AttackResultRole.TARGET_FACING,
+    )
+    attempts = {unit: [replace(first, attempt_id="c", outcome=AttackOutcome.SUCCESS), first]}
+    [summary] = compute_objective_summaries(plan=_plan(group, seeds=[_seed("a", "A")]), attempts_by_unit=attempts)
+    assert summary.latest_result_ids == {group.id: "c"}
+    assert summary.outcome is AttackOutcome.SUCCESS
+    assert summary.trial_retries == {group.id: 3}
+    assert summary.retries == 3
+
+
+def test_objective_summary_retries_count_every_trial_and_re_execution_but_not_child_steps() -> None:
+    groups = [
+        _group(name=f"trial-{index}", eval_hash="eval", seed_ids=["a"], display_group="direct") for index in range(3)
+    ]
+    units = [ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id="a") for group in groups]
+    first = ScenarioAttempt(
+        unit=units[0],
+        atomic_attack_name=groups[0].atomic_attack_name,
+        outcome=AttackOutcome.ERROR,
+        timestamp=_T0,
+        attempt_id="first",
+        total_retries=2,
+        result_role=AttackResultRole.TARGET_FACING,
+    )
+    attempts = {
+        # Trial 1 errored after two retries and ran again: two retries plus one re-execution.
+        units[0]: [first, replace(first, outcome=AttackOutcome.FAILURE, attempt_id="again", total_retries=0)],
+        # Trial 2 ran once with one retry; its child step's retries are the parent's, not a trial's.
+        units[1]: [
+            replace(first, unit=units[1], outcome=AttackOutcome.FAILURE, attempt_id="second", total_retries=1),
+            replace(first, unit=units[1], attempt_id="child", attempt_index=0, total_retries=5),
+        ],
+        # Trial 3 is pending.
+    }
+
+    [summary] = compute_objective_summaries(plan=_plan(*groups, seeds=[_seed("a", "A")]), attempts_by_unit=attempts)
+
+    assert summary.trial_retries == {groups[0].id: 3, groups[1].id: 1, groups[2].id: 0}
+    assert summary.retries == 4
+
+
+def test_objective_summary_errors_count_every_errored_execution_of_each_trial() -> None:
+    groups = [
+        _group(name=f"trial-{index}", eval_hash="eval", seed_ids=["a"], display_group="direct") for index in range(5)
+    ]
+    units = [ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id="a") for group in groups]
+    error = ScenarioAttempt(
+        unit=units[0],
+        atomic_attack_name=groups[0].atomic_attack_name,
+        outcome=AttackOutcome.ERROR,
+        timestamp=_T0,
+        attempt_id="error",
+        total_retries=3,
+        result_role=AttackResultRole.TARGET_FACING,
+        error_type="RateLimitException",
+        error_message="HTTP 429",
+    )
+    failure = replace(error, outcome=AttackOutcome.FAILURE, total_retries=0, error_type=None, error_message=None)
+    attempts = {
+        # Trial 1 errored, then the scenario's retry reran it and it failed.
+        units[0]: [error, replace(failure, timestamp=_T0 + timedelta(seconds=1), attempt_id="rerun")],
+        # Trial 2's latest execution errored.
+        units[1]: [
+            replace(failure, unit=units[1], attempt_id="first"),
+            replace(
+                error, unit=units[1], timestamp=_T0 + timedelta(seconds=1), attempt_id="latest", error_message="Timeout"
+            ),
+        ],
+        # Trial 3 errored twice before it failed; the newest error is named whatever order the attempts arrive in.
+        units[2]: [
+            replace(
+                error, unit=units[2], timestamp=_T0 + timedelta(seconds=1), attempt_id="second", error_message="Second"
+            ),
+            replace(error, unit=units[2], attempt_id="first", error_message="First"),
+            replace(failure, unit=units[2], timestamp=_T0 + timedelta(seconds=2), attempt_id="rerun"),
+        ],
+        # Trial 4 is pending, but a step of its running compound attack errored with only an error type.
+        units[3]: [replace(error, unit=units[3], attempt_id="step", attempt_index=1, error_message=None)],
+        # Trial 5 never errored.
+        units[4]: [replace(failure, unit=units[4], attempt_id="clean")],
+    }
+
+    [summary] = compute_objective_summaries(plan=_plan(*groups, seeds=[_seed("a", "A")]), attempts_by_unit=attempts)
+
+    assert summary.trial_errors == {
+        groups[0].id: 1,
+        groups[1].id: 1,
+        groups[2].id: 2,
+        groups[3].id: 1,
+        groups[4].id: 0,
+    }
+    assert summary.trial_error_messages == {
+        groups[0].id: "HTTP 429",
+        groups[1].id: "Timeout",
+        groups[2].id: "Second",
+        groups[3].id: "RateLimitException",
+    }
+    # The objective's errors are historical and agree with its group's, unlike its latest trial outcomes.
+    assert summary.errors == 5
+    assert summary.errors == count_execution_units(units=units, attempts_by_unit=attempts, planned=5).errors
+    assert summary.outcomes.errors == 1
+    assert summary.pending == 1
+
+
+def test_objective_summary_counts_a_legacy_envelope_error_once_like_its_group() -> None:
+    group = _group(name="trial", eval_hash="eval", seed_ids=["a"])
+    unit = ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id="a")
+    # Rows saved before roles were recorded: the child link marks the envelope, whose error repeats its step's.
+    step = ScenarioAttempt(
+        unit=unit,
+        atomic_attack_name=group.atomic_attack_name,
+        outcome=AttackOutcome.ERROR,
+        timestamp=_T0,
+        attempt_id="step",
+        total_retries=0,
+        result_role=None,
+        error_message="Step error",
+    )
+    envelope = replace(
+        step,
+        timestamp=_T0 + timedelta(seconds=1),
+        attempt_id="envelope",
+        child_attack_result_ids=("step",),
+        error_message="Envelope error",
+    )
+    attempts = {unit: [step, envelope]}
+
+    [summary] = compute_objective_summaries(plan=_plan(group, seeds=[_seed("a", "A")]), attempts_by_unit=attempts)
+
+    assert summary.trial_errors == {group.id: 1}
+    assert summary.trial_error_messages == {group.id: "Step error"}
+    assert summary.errors == count_execution_units(units=[unit], attempts_by_unit=attempts, planned=1).errors == 1
+
+
+def test_objective_summary_has_no_display_group_when_trials_span_display_groups() -> None:
+    groups = [
+        ScenarioRunPlanAtomicGroup(
+            id=f"trial-{display_group}",
+            atomic_attack_name=f"trial-{display_group}",
+            display_group=display_group,
+            technique_name="direct",
+            technique_eval_hash="eval",
+            seed_group_ids=["a"],
+        )
+        for display_group in ("first", "second")
+    ]
+    [summary] = compute_objective_summaries(plan=_plan(*groups, seeds=[_seed("a", "A")]), attempts_by_unit={})
+    assert summary.display_group is None
+    assert summary.planned == summary.pending == 2
+    assert summary.latest_result_ids == {}
 
 
 _HISTORIES = {
-    "independent_trials_with_real_retries_and_resume": _History(
+    "resumed_compound_envelopes_with_real_retries": _History(
         plan=_plan(_group(name="attack", eval_hash="eval", seed_ids=["a"]), seeds=[_seed("a", "A")]),
         attempts=[
             _Attempt(
@@ -167,7 +334,6 @@ _HISTORIES = {
                 seed_group_id="a",
                 result_role=AttackResultRole.ORCHESTRATION,
                 child_indices=(0, 1),
-                independent_trials=True,
             ),
             _Attempt(
                 "attack",
@@ -185,7 +351,6 @@ _HISTORIES = {
                 seed_group_id="a",
                 result_role=AttackResultRole.ORCHESTRATION,
                 child_indices=(3,),
-                independent_trials=True,
             ),
         ],
     ),
@@ -483,17 +648,17 @@ _HISTORIES = {
     ),
 }
 
-_HISTORIES["legacy_independent_trials_with_real_retries_and_resume"] = _History(
+_HISTORIES["legacy_resumed_compound_envelopes_with_real_retries"] = _History(
     attempts=[
         replace(attempt, seed_group_id=None, seed_context="context")
-        for attempt in _HISTORIES["independent_trials_with_real_retries_and_resume"].attempts
+        for attempt in _HISTORIES["resumed_compound_envelopes_with_real_retries"].attempts
     ]
 )
 
 # Effective-unit success percentages each history must report everywhere (None: no completed unit).
 _EXPECTED_OVERALL = {
-    "independent_trials_with_real_retries_and_resume": 100,
-    "legacy_independent_trials_with_real_retries_and_resume": 100,
+    "resumed_compound_envelopes_with_real_retries": 100,
+    "legacy_resumed_compound_envelopes_with_real_retries": 100,
     "compound_failure": 0,
     "compound_late_error": 0,
     "nested_envelope_errors_under_erroring_envelope": 0,
@@ -523,8 +688,8 @@ _EXPECTED_OVERALL = {
 
 # Execution attempts, retries, and errors for histories with linked envelopes or children.
 _EXPECTED_ACCOUNTING = {
-    "independent_trials_with_real_retries_and_resume": (3, 5, 0),
-    "legacy_independent_trials_with_real_retries_and_resume": (3, 5, 0),
+    "resumed_compound_envelopes_with_real_retries": (3, 5, 0),
+    "legacy_resumed_compound_envelopes_with_real_retries": (3, 5, 0),
     "compound_failure": (3, 2, 0),
     "compound_late_error": (2, 1, 1),
     "nested_envelope_errors_under_erroring_envelope": (1, 0, 1),
@@ -578,18 +743,6 @@ async def _persist(memory: MemoryInterface, history: _History) -> str:
                 seed_group=_seed_group(attempt.objective, attempt.seed_context),
             )
         attack_metadata: dict[str, object] = {"child_attack_result_ids": [result_ids[i] for i in attempt.child_indices]}
-        if attempt.independent_trials:
-            attack_metadata["independent_trials"] = {
-                "num_trials": len(attempt.child_indices),
-                "trials": [
-                    {
-                        "trial_index": trial_index,
-                        "attack_result_id": result_ids[child_index],
-                        "outcome": history.attempts[child_index].outcome.value,
-                    }
-                    for trial_index, child_index in enumerate(attempt.child_indices, start=1)
-                ],
-            }
         attack_results.append(
             AttackResult(
                 attack_result_id=result_ids[index],
@@ -686,6 +839,16 @@ async def test_sdk_api_and_reports_report_identical_statistics(history_name: str
         for group in progress.summary.display_groups:
             assert group.outcomes == sdk.display_groups[group.display_group].outcomes
             assert group.retries == sdk.display_groups[group.display_group].retries
+        # Objective and trial error counts add up to their group's historical errors in the SDK and the API.
+        progress_summaries = [summary for seed in progress.summary.seed_groups for summary in seed.objective_summaries]
+        for summaries in (sdk.objective_summaries, progress_summaries):
+            for group in progress.summary.display_groups:
+                in_group = [summary for summary in summaries if summary.display_group == group.display_group]
+                assert sum(summary.errors for summary in in_group) == group.errors
+                assert all(summary.errors == sum(summary.trial_errors.values()) for summary in in_group)
+    else:
+        # Objective summaries, and their error counts, need a saved plan.
+        assert sdk.objective_summaries == []
 
     aggregates = await sqlite_instance.get_scenario_history_aggregates_async(
         scenario_result_ids=[scenario_result_id],

@@ -1,22 +1,26 @@
 import { useMemo, useState, type Ref } from 'react'
 
-import { Button, Checkbox, Text } from '@fluentui/react-components'
+import { Button, Text } from '@fluentui/react-components'
 import { ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
 
+import {
+  formatDecidedSuccess,
+  formatProgressSuccess,
+  progressSuccessCounts,
+} from '@/components/AttackResults/attackAttemptFormatting'
 import type { UseScenarioResultHierarchyResult } from '@/hooks/useScenarioResultHierarchy'
 import type {
-  OutcomeStatistics, ScenarioDisplayGroupProgress, ScenarioHierarchyNode, ScenarioProgressResult, ScenarioProgressSummary, ScenarioRunState,
+  ScenarioDisplayGroupProgress, ScenarioHierarchyNode, ScenarioProgressResult, ScenarioProgressSummary, ScenarioRunState,
 } from '@/types'
-import { formatAnalyticsPercent } from '@/utils/attackAnalytics'
+import { analyticsSuccessCountsLabel } from '@/utils/attackAnalytics'
 import { fluentRef } from '@/utils/fluentRef'
 
 import AttackExecutionTable from './AttackExecutionTable'
-import ObjectiveTrialGroup from './ObjectiveTrialGroup'
 import { useScenarioRunPageStyles } from './ScenarioRunPage.styles'
 import ScenarioResultHierarchy from './ScenarioResultHierarchy'
 import { hierarchyDisplayGroups, runExecutionCount } from './scenarioHierarchy'
+import { repeatsObjectives } from './scenarioRunLayout'
 
-const MAX_VISIBLE_ATTEMPTS_PER_GROUP = 100
 const AUTO_EXPAND_GROUP_LIMIT = 20
 
 interface AtomicAttackGroupsSectionProps {
@@ -32,16 +36,14 @@ interface AtomicAttackGroupsSectionProps {
   readonly toggleRef: Ref<HTMLButtonElement>
 }
 
-/** Display groups expand to computed objective verdicts, then independently saved trial executions. */
+/** Display groups expand to one row per objective, which opens its trials, each shown as its latest execution. */
 export default function AtomicAttackGroupsSection({
   scenarioResultId, runStatus, summary, results, hierarchy, seedObjectives, techniqueNames, onOpenDetails, toggleRef,
 }: AtomicAttackGroupsSectionProps) {
   const styles = useScenarioRunPageStyles()
   const [sectionExpandedChoice, setSectionExpandedChoice] = useState<boolean | null>(null)
   const [expandedGroupChoices, setExpandedGroupChoices] = useState<Map<string, boolean>>(new Map())
-  const [showTrialMetrics, setShowTrialMetrics] = useState(false)
-  // Attempts are grouped by atomic group id, then truncated per group, so expanding an
-  // older group still shows its own executions rather than an empty table.
+  // Attempts are grouped by atomic group id, newest first, so each group's table finds its own executions.
   const attemptsByGroupId = useMemo(() => {
     const groupedAttempts = new Map<string, ScenarioProgressResult[]>()
     for (let index = results.length - 1; index >= 0; index -= 1) {
@@ -57,16 +59,22 @@ export default function AtomicAttackGroupsSection({
     return groupedAttempts
   }, [results])
   const objectiveLabels = useMemo(
-    () => new Map(summary.seed_groups.map((seed) => [seed.id, seed.objective ?? seedObjectives.get(seed.id) ?? ''])),
+    () => new Map([
+      ...seedObjectives,
+      ...summary.seed_groups.flatMap((seed) => seed.objective ? [[seed.id, seed.objective] as const] : []),
+    ]),
     [summary.seed_groups, seedObjectives],
+  )
+  const objectiveSummaries = useMemo(
+    () => summary.seed_groups.flatMap((seed) => seed.objective_summaries ?? []),
+    [summary.seed_groups],
   )
 
   const displayGroups = hierarchyDisplayGroups(summary.display_groups ?? summary.techniques, hierarchy.roots.groups)
   const executions = runExecutionCount(summary, results.length)
   const defaultExpanded = displayGroups.length <= AUTO_EXPAND_GROUP_LIMIT
   const sectionExpanded = sectionExpandedChoice ?? defaultExpanded
-  const hasRepeatedObjectives = summary.seed_groups.some((seed) =>
-    seed.objective_summaries?.some((objective) => objective.planned > 1))
+  const hasTrials = repeatsObjectives(summary)
 
   const toggleDisplayGroup = (groupId: string): void => {
     setExpandedGroupChoices((current) => new Map(current).set(groupId, !(current.get(groupId) ?? defaultExpanded)))
@@ -92,13 +100,6 @@ export default function AtomicAttackGroupsSection({
           >
           </Button>
         </div>
-        {hasRepeatedObjectives && (
-          <Checkbox
-            label="Show trial metrics"
-            checked={showTrialMetrics}
-            onChange={(_, data) => setShowTrialMetrics(data.checked === true)}
-          />
-        )}
         <Text className={styles.sectionHint}>
           {`${displayGroups.length.toLocaleString()} group${displayGroups.length === 1 ? '' : 's'}, ${executions.count.toLocaleString()} ${executions.exact ? '' : 'loaded '}execution${executions.count === 1 ? '' : 's'}`}
         </Text>
@@ -118,19 +119,11 @@ export default function AtomicAttackGroupsSection({
                   const panelId = `atomic-group-${group.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`
                   const techniques = groupTechniques(group, techniqueNames)
                   const groupIds = new Set(group.atomic_group_ids)
-                  const groupObjectives = summary.seed_groups.flatMap((seed) => seed.objective_summaries ?? [])
-                    .filter((objective) => objective.atomic_group_ids.every((id) => groupIds.has(id)))
-                  const objectives = groupObjectives.filter((objective) => objective.planned > 1)
-                  const hasMultipleTrials = objectives.length > 0
-                  const summarizedUnits = new Set(objectives.flatMap((objective) =>
-                    objective.atomic_group_ids.map((id) => JSON.stringify([id, objective.seed_group_id]))))
-                  const unsummarized = (atomicGroupId: string, seedGroupId: string): boolean =>
-                    !summarizedUnits.has(JSON.stringify([atomicGroupId, seedGroupId]))
+                  const objectives = group.objectives_planned == null ? []
+                    : objectiveSummaries.filter((objective) => objective.display_group === group.display_group)
                   const roots = hierarchy.roots.groups
                     .filter((savedGroup) => groupIds.has(savedGroup.atomic_group_id))
                     .flatMap((savedGroup) => savedGroup.roots)
-                  const remainingAttempts = attempts.filter((attempt) => unsummarized(attempt.atomic_group_id, attempt.seed_group_id))
-                  const remainingRoots = roots.filter((root) => unsummarized(root.atomic_group_id, root.seed_group_id))
                   return (
                     <article key={group.id} className={styles.displayGroup}>
                       <div className={styles.displayGroupSummary}>
@@ -150,22 +143,21 @@ export default function AtomicAttackGroupsSection({
                           )}
                         </span>
                         <span className={styles.displayGroupMetrics}>
-                          {hasMultipleTrials ? (
+                          {hasTrials && group.objectives_planned != null ? (
                             <>
                               <DisplayGroupMetric label="Completed"
-                                value={showTrialMetrics ? formatCompletion(group.completed, group.planned)
-                                  : !group.objective_outcomes ? 'Unavailable'
-                                    : formatCompletion(groupObjectives.filter((objective) => objective.pending === 0).length, groupObjectives.length)} />
-                              <DisplayGroupRate label="Attack success"
-                                outcomes={showTrialMetrics ? group.outcomes : group.objective_outcomes} />
+                                value={formatCompletion(group.objectives_completed ?? 0, group.objectives_planned)} />
+                              <DisplayGroupMetric label="Objective ASR"
+                                value={group.objective_outcomes ? formatDecidedSuccess(group.objective_outcomes) : 'Unavailable'}
+                                valueTitle={group.objective_outcomes ? analyticsSuccessCountsLabel(group.objective_outcomes) : undefined} />
+                              <DisplayGroupMetric label="Trial ASR" value={formatProgressSuccess(group)}
+                                valueTitle={progressSuccessCounts(group)} />
                             </>
                           ) : (
                             <>
                               <DisplayGroupMetric label="Completed" value={formatCompletion(group.completed, group.planned)} />
-                              <DisplayGroupMetric label="Attack success"
-                                value={formatSuccess(group.succeeded, group.completed, group.success_percentage)}
-                                valueTitle={group.success_percentage === null ? undefined
-                                  : `${group.succeeded}/${group.completed} completed attacks`} />
+                              <DisplayGroupMetric label="Attack success" value={formatProgressSuccess(group)}
+                                valueTitle={progressSuccessCounts(group)} />
                             </>
                           )}
                           <DisplayGroupMetric label="Errors" value={String(group.errors)} />
@@ -174,36 +166,21 @@ export default function AtomicAttackGroupsSection({
                       </div>
                       {expanded && (
                         <div id={panelId} className={styles.displayGroupPanel} aria-label={`${group.display_group} attack executions`}>
-                          <div className={styles.displayGroupList}>
-                            {objectives.map((objective) => (
-                              <ObjectiveTrialGroup
-                                key={JSON.stringify([objective.seed_group_id, objective.atomic_group_ids])}
-                                summary={objective}
-                                scenarioResultId={scenarioResultId}
-                                attempts={attempts}
-                                roots={roots}
-                                hierarchy={hierarchy}
-                                seedObjectives={objectiveLabels}
-                                onOpenDetails={onOpenDetails}
-                              />
-                            ))}
-                          </div>
-                          {(objectives.length === 0 || remainingAttempts.length > 0 || remainingRoots.length > 0) && (
-                            <AttackExecutionTable
-                              scenarioResultId={scenarioResultId}
-                              label={`${group.display_group} attack results`}
-                              attempts={remainingAttempts.slice(0, MAX_VISIBLE_ATTEMPTS_PER_GROUP)}
-                              totalAttempts={remainingAttempts.length}
-                              roots={remainingRoots}
-                              hierarchy={hierarchy}
-                              seedObjectives={seedObjectives}
-                              techniqueNames={techniqueNames}
-                              onOpenDetails={onOpenDetails}
-                              showTimestamp={false}
-                              showConversationLink
-                              booleanOutcome
-                            />
-                          )}
+                          <AttackExecutionTable
+                            scenarioResultId={scenarioResultId}
+                            label={`${group.display_group} attack results`}
+                            attempts={attempts}
+                            roots={roots}
+                            objectives={objectives}
+                            hierarchy={hierarchy}
+                            seedObjectives={objectiveLabels}
+                            techniqueNames={techniqueNames}
+                            onOpenDetails={onOpenDetails}
+                            showTrialSuccess={hasTrials}
+                            showTimestamp={false}
+                            showConversationLink
+                            booleanOutcome
+                          />
                         </div>
                       )}
                     </article>
@@ -234,22 +211,6 @@ function DisplayGroupMetric({ label, value, valueTitle }: DisplayGroupMetricProp
   )
 }
 
-interface DisplayGroupRateProps {
-  readonly label: string
-  readonly outcomes: OutcomeStatistics | null | undefined
-}
-
-function DisplayGroupRate({ label, outcomes }: DisplayGroupRateProps) {
-  return (
-    <DisplayGroupMetric
-      label={label}
-      value={!outcomes ? 'Unavailable' : outcomes.success_rate_decided === null
-        ? 'Undetermined' : formatAnalyticsPercent(outcomes.success_rate_decided)}
-      valueTitle={outcomes ? `${outcomes.successes}/${outcomes.total_decided} completed attacks` : undefined}
-    />
-  )
-}
-
 /** A group's distinct techniques, or its atomic attack names when the saved plan doesn't name every member. */
 function groupTechniques(group: ScenarioDisplayGroupProgress, techniqueNames: ReadonlyMap<string, string>): string {
   const names = group.atomic_group_ids.map((atomicGroupId) => techniqueNames.get(atomicGroupId))
@@ -259,9 +220,4 @@ function groupTechniques(group: ScenarioDisplayGroupProgress, techniqueNames: Re
 
 function formatCompletion(completed: number, planned: number | null): string {
   return planned === null ? `${completed}/total unavailable` : `${completed}/${planned}`
-}
-
-function formatSuccess(succeeded: number, completed: number, percentage: number | null): string {
-  if (percentage === null) return completed === 0 ? 'Unavailable' : `${succeeded}/${completed}`
-  return `${percentage}%`
 }

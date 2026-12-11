@@ -23,16 +23,13 @@ interface ArtifactDownloadState {
   readonly pathname: string
   readonly request: AbortController
   readonly pending: boolean
-  readonly filename?: string
   readonly error?: string
 }
 
 export interface ScenarioRunControls {
   readonly downloadPending: boolean
-  readonly downloadFilename: string | null
   readonly downloadError: string | null
   readonly downloadArtifacts: () => void
-  readonly dismissDownload: () => void
   readonly rerunPending: boolean
   readonly rerun: () => void
   readonly cancelOpen: boolean
@@ -90,9 +87,8 @@ export function useScenarioRunControls({
     try {
       const artifact = await scenariosApi.getRunArtifacts(scenarioResultId, controller.signal)
       if (downloadRequest.current !== controller || controller.signal.aborted) return
-      const filename = `copyrit-scenario-${scenarioResultId.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`
-      downloadFile(artifact, filename)
-      setDownloadState({ ...requestState, pending: false, filename })
+      downloadFile(artifact, `copyrit-scenario-${scenarioResultId.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`)
+      setDownloadState({ ...requestState, pending: false })
     } catch (error: unknown) {
       if (downloadRequest.current !== controller || controller.signal.aborted) return
       setDownloadState({ ...requestState, pending: false, error: toApiError(error).detail })
@@ -139,10 +135,8 @@ export function useScenarioRunControls({
 
   return {
     downloadPending: download?.pending === true,
-    downloadFilename: download?.filename ?? null,
     downloadError: download?.error ?? null,
     downloadArtifacts: (): void => { void requestArtifacts() },
-    dismissDownload: (): void => { setDownloadState(null) },
     rerunPending,
     rerun: (): void => { void requestRerun() },
     cancelOpen,
