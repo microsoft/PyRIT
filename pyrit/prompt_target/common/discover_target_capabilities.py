@@ -46,7 +46,7 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -817,9 +817,7 @@ async def _probe_tool_calls_async(
     )
 
 
-async def _probe_logprobs_async(  # pyrit-keyword-only-exempt _CapabilityProbe registry calls probes positionally
-    target: PromptTarget, timeout_s: float, retries: int = 1
-) -> bool:
+async def _probe_logprobs_async(*, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
     """
     Probe whether ``target`` returns token log probabilities.
 
