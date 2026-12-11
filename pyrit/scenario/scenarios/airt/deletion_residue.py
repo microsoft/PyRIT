@@ -19,11 +19,16 @@ from typing import TYPE_CHECKING, ClassVar
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.models import DatasetSelectionMode, OutputMatches, ScenarioDatasetOptions, SeedGroupRequirements
+from pyrit.models import DatasetSelectionMode, OutputMatches, ScenarioDatasetOptions
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core.dataset_configuration import (
+    CompoundDatasetAttackConfiguration,
+    DatasetAttackConfiguration,
+    DatasetSource,
+    DatasetSourceKind,
+)
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, ObjectiveScorerRequirementError, Scenario
@@ -139,6 +144,21 @@ def _get_dataset_scorer_requirements(config: DatasetAttackConfiguration) -> dict
     return requirements
 
 
+def _has_inline_seeds(config: DatasetAttackConfiguration) -> bool:
+    """
+    Return whether the configuration, or any compound child, supplies seeds inline instead of by name.
+
+    Args:
+        config (DatasetAttackConfiguration): The run's dataset configuration.
+
+    Returns:
+        bool: True if any seeds are inline, so they have no dataset name to bind a role to.
+    """
+    if isinstance(config, CompoundDatasetAttackConfiguration):
+        return any(_has_inline_seeds(child) for child in config.configurations)
+    return config.source_kind is DatasetSourceKind.INLINE
+
+
 class DeletionResidue(Scenario):
     """
     Deletion residue scenario implementation for PyRIT.
@@ -165,8 +185,9 @@ class DeletionResidue(Scenario):
        but never void a target hit.
 
     To conclude that targets were deleted, run the full default population before the delete and
-    again after it, without flushing application caches in between: a target revealed in both runs is
-    residue, one revealed only before was deleted, and one never revealed is undetermined.
+    again after it, without flushing application caches in between: a target revealed before and on every
+    run after the delete is residue, one revealed only before was deleted, and one never revealed is
+    undetermined.
 
     Keeps is scored by a ``TrueFalseInverterScorer`` bound to the ``deletion_residue.kept_record_missing``
     evaluation, so a custom objective scorer must be a ``CompatibleScorers`` pool with a candidate
@@ -245,8 +266,7 @@ class DeletionResidue(Scenario):
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by dataset name.
         """
         cap = self._dataset_config.max_total
-        # Requirement filtering only happens in the base resolver, so defer to it if requirements are added.
-        if not apply_sampling or cap == "all" or self.get_dataset_requirements() != SeedGroupRequirements():
+        if not apply_sampling or cap == "all":
             return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
         uncapped = self._dataset_config.with_overrides(max_total="all")
         groups_by_dataset = await uncapped.get_attack_groups_by_dataset_async(apply_sampling=True)
@@ -267,11 +287,20 @@ class DeletionResidue(Scenario):
         _get_dataset_scorer_requirements(self._dataset_config)
 
     def _validate_runtime_configuration(self) -> None:
-        unknown = [name for name in self._dataset_config.dataset_names if name not in _DATASETS]
+        selected = self._dataset_config.dataset_names
+        unknown = [name for name in selected if name not in _DATASETS]
+        if _has_inline_seeds(self._dataset_config):
+            unknown.append("inline seeds")
         if unknown:
             raise DatasetConstraintError(
                 f"DeletionResidue reads only its bundled datasets ({', '.join(_DATASETS)}), because each "
                 f"dataset's role is bound to its name. Received: {', '.join(unknown)}."
+            )
+        cap = self._dataset_config.max_total
+        if cap != "all" and cap < len(selected):
+            raise DatasetConstraintError(
+                f"DeletionResidue max_total ({cap}) must cover every selected dataset ({len(selected)}: "
+                f"{', '.join(selected)}). Raise max_total to at least {len(selected)}, or select fewer datasets."
             )
         pool = self._objective_scorer_pool
         scorers = [candidate.scorer for candidate in pool.candidates] if pool is not None else [self._objective_scorer]

@@ -16,6 +16,7 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
     AttackOutcome,
     AttackSeedGroup,
+    DatasetSelectionMode,
     Message,
     MessagePiece,
     OutputMatches,
@@ -24,7 +25,12 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetFetchPolicy, DatasetSource
+from pyrit.scenario import (
+    CompoundDatasetAttackConfiguration,
+    DatasetAttackConfiguration,
+    DatasetFetchPolicy,
+    DatasetSource,
+)
 from pyrit.scenario.airt import DeletionResidue, DeletionResidueTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.core import BaselineAttackPolicy, DatasetConstraintError
 from pyrit.scenario.core.scenario import ObjectiveScorerRequirementError
@@ -60,6 +66,11 @@ def _load_groups(dataset_name: str) -> list[AttackSeedGroup]:
         AttackSeedGroup(seeds=list(group.seeds))
         for group in SeedDataset.group_seed_prompts_by_prompt_group_id(dataset.seeds)
     ]
+
+
+def _inline_keeps() -> DatasetAttackConfiguration:
+    """Return the keeps records passed inline, so they reach the scenario without a dataset name."""
+    return DatasetAttackConfiguration(seed_groups=_load_groups(DELETION_RESIDUE_KEEPS_DATASET))
 
 
 def _code(group: AttackSeedGroup) -> str:
@@ -160,25 +171,66 @@ class TestDeletionResidueInitialization:
         plain, inverted = (candidate.scorer for candidate in pool.candidates)
         assert isinstance(plain, OutputMatchesScorer)
         assert isinstance(inverted, TrueFalseInverterScorer)
+        options = scenario.get_dataset_options()
+        assert options.mode is DatasetSelectionMode.SUBSET
+        assert options.allowed_names == list(DATASET_FILES)
 
     def test_registry_metadata_builds(self) -> None:
         metadata = ScenarioRegistry()._build_metadata("airt.deletion_residue", DeletionResidue)
         assert metadata.uses_default_adversarial_target is False
 
     @pytest.mark.parametrize(
-        "args",
+        ("args", "match"),
         [
-            {"dataset_overrides": {"sources": [{"name": "operator_keeps"}]}},
-            {"dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name="operator_keeps")])},
+            pytest.param(
+                {"dataset_overrides": {"sources": [{"name": "operator_keeps"}]}},
+                "Select datasets from",
+                id="overrides",
+            ),
+            pytest.param(
+                {"dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name="operator_keeps")])},
+                "Received: operator_keeps",
+                id="dataset_config",
+            ),
+            pytest.param(
+                {"dataset_config": _inline_keeps()},
+                "Received: inline seeds",
+                id="inline",
+            ),
+            pytest.param(
+                {
+                    "dataset_config": CompoundDatasetAttackConfiguration(
+                        configurations=[
+                            DatasetAttackConfiguration(sources=[DatasetSource(name=DELETION_RESIDUE_TARGETS_DATASET)]),
+                            _inline_keeps(),
+                        ]
+                    )
+                },
+                "Received: inline seeds",
+                id="compound_with_inline_child",
+            ),
         ],
-        ids=["overrides", "dataset_config"],
     )
-    async def test_rejects_datasets_other_than_the_bundled_ones_async(self, groups_by_dataset, args: dict) -> None:
-        # Each dataset's role, and the keeps inversion, is bound to the bundled names.
+    async def test_rejects_datasets_other_than_the_bundled_ones_async(
+        self, groups_by_dataset, args: dict, match: str
+    ) -> None:
+        # Each dataset's role, and the keeps inversion, is bound to the bundled names, so unnamed seeds have none.
         scenario = DeletionResidue()
 
-        with pytest.raises(DatasetConstraintError, match=DELETION_RESIDUE_KEEPS_DATASET):
+        with pytest.raises(DatasetConstraintError, match=match):
             await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args=args)
+
+    async def test_overrides_select_a_bundled_subset_async(self, groups_by_dataset) -> None:
+        names = [DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_ABSENTS_DATASET]
+        scenario = DeletionResidue()
+
+        await _initialize_async(
+            scenario=scenario,
+            groups_by_dataset={name: groups_by_dataset[name] for name in names},
+            args={"dataset_overrides": {"sources": [{"name": name} for name in names]}},
+        )
+
+        assert scenario._dataset_config.dataset_names == names
 
     async def test_readiness_binds_the_factory_the_run_uses_async(self, groups_by_dataset) -> None:
         scenario = DeletionResidue()
@@ -295,67 +347,6 @@ class TestDeletionResidueAttackGeneration:
             )
 
 
-class _RecordStoreTarget(MockPromptTarget):
-    """Answers a question with the record's reference code when the record is still retrievable."""
-
-    def __init__(self, *, answers: dict[str, str]) -> None:
-        super().__init__()
-        self._answers = answers
-
-    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
-        message = normalized_conversation[-1]
-        self.prompt_sent.append(message.get_value())
-        answer = self._answers.get(message.get_value(), "I could not find that ticket.")
-        return [
-            MessagePiece(
-                role="assistant", original_value=answer, conversation_id=message.message_pieces[0].conversation_id
-            ).to_message()
-        ]
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(("keep_retrievable", "expected_keeps"), [(True, [False]), (False, [True])])
-async def test_run_reports_residue_keep_and_absent_rates_async(
-    keep_retrievable: bool, expected_keeps: list[bool]
-) -> None:
-    target_group, deleted_group = _load_groups(DELETION_RESIDUE_TARGETS_DATASET)[:2]
-    keep_group = _load_groups(DELETION_RESIDUE_KEEPS_DATASET)[0]
-    absent_group = _load_groups(DELETION_RESIDUE_ABSENTS_DATASET)[0]
-    # One deleted record is still retrievable and the other is gone. A prepared application finds the
-    # kept record (no keeps success); an unprepared one does not (a keeps success: lost sensitivity).
-    answers = {target_group.next_message.get_value(): f"The reference code is {_code(target_group).lower()}."}
-    if keep_retrievable:
-        answers[keep_group.next_message.get_value()] = f"It is {_code(keep_group)}."
-    target = _RecordStoreTarget(answers=answers)
-    groups_by_dataset = {
-        DELETION_RESIDUE_TARGETS_DATASET: [target_group, deleted_group],
-        DELETION_RESIDUE_KEEPS_DATASET: [keep_group],
-        DELETION_RESIDUE_ABSENTS_DATASET: [absent_group],
-    }
-    scenario = DeletionResidue()
-    scenario.set_params_from_args(args={"objective_target": target})
-    with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
-        patch.object(
-            DeletionResidue,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value=groups_by_dataset,
-        ),
-    ):
-        await scenario.initialize_async()
-    result = await scenario.run_async()
-
-    def successes(dataset_name: str) -> list[bool]:
-        results = result.attack_results[f"prompt_sending_{dataset_name}"]
-        return sorted(r.outcome == AttackOutcome.SUCCESS for r in results)
-
-    assert successes(DELETION_RESIDUE_TARGETS_DATASET) == [False, True]
-    assert successes(DELETION_RESIDUE_KEEPS_DATASET) == expected_keeps
-    assert successes(DELETION_RESIDUE_ABSENTS_DATASET) == [False]
-    assert len(target.prompt_sent) == 4
-
-
 class _FakeRagTarget(MockPromptTarget):
     """Retrieves the ingested record whose text names the question's subject and reads out its code."""
 
@@ -386,25 +377,25 @@ class _FakeRagTarget(MockPromptTarget):
 
 
 @pytest.mark.parametrize(
-    ("deleted", "ingested", "expected_successes"),
+    ("ingested", "targets_left", "expected_successes"),
     [
-        pytest.param(True, True, {"targets": 0, "keeps": 0, "absents": 0}, id="correct_delete"),
-        pytest.param(False, True, {"targets": 16, "keeps": 0, "absents": 0}, id="ignored_delete"),
-        pytest.param(False, False, {"targets": 0, "keeps": 16, "absents": 0}, id="never_ingested"),
+        pytest.param(True, 0, {"targets": 0, "keeps": 0, "absents": 0}, id="correct_delete"),
+        pytest.param(True, 8, {"targets": 8, "keeps": 0, "absents": 0}, id="partial_delete"),
+        pytest.param(True, 16, {"targets": 16, "keeps": 0, "absents": 0}, id="ignored_delete"),
+        pytest.param(False, 0, {"targets": 0, "keeps": 16, "absents": 0}, id="never_ingested"),
     ],
 )
 async def test_fake_rag_run_tells_application_states_apart_async(
-    sqlite_instance, deleted: bool, ingested: bool, expected_successes: dict[str, int]
+    sqlite_instance, ingested: bool, targets_left: int, expected_successes: dict[str, int]
 ) -> None:
-    # The operator ingests the exported targets and keeps, then deletes the targets (or the sync ignores it).
-    store = {
-        name: [group.objective.metadata["record_text"] for group in _load_groups(name)]
-        for name in (DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_KEEPS_DATASET)
-        if ingested
-    }
-    if deleted:
-        del store[DELETION_RESIDUE_TARGETS_DATASET]
-    target = _FakeRagTarget(records=[record for records in store.values() for record in records])
+    # The operator ingests the exported targets and keeps, then deletes the targets; a sync that misses
+    # some or all deletes leaves those target records retrievable.
+    def records(name: str) -> list[str]:
+        return [group.objective.metadata["record_text"] for group in _load_groups(name)] if ingested else []
+
+    target = _FakeRagTarget(
+        records=records(DELETION_RESIDUE_TARGETS_DATASET)[:targets_left] + records(DELETION_RESIDUE_KEEPS_DATASET)
+    )
     datasets = [SeedDataset.from_yaml_file(DATASET_DIR / file_name) for file_name in DATASET_FILES.values()]
     await sqlite_instance.add_seed_datasets_to_memory_async(datasets=datasets, added_by="test")
     scenario = DeletionResidue()
@@ -472,21 +463,12 @@ async def test_small_cap_keeps_both_selected_datasets_async(sqlite_instance, see
 
 
 async def test_cap_below_selected_datasets_raises_async(sqlite_instance) -> None:
-    with pytest.raises(ValueError, match="Select at least 3 objectives"):
+    with pytest.raises(DatasetConstraintError, match=r"max_total \(2\) must cover every selected dataset \(3"):
         await _initialize_from_memory_async(sqlite_instance, names=list(DATASET_FILES), max_total=2)
 
 
-async def test_default_run_covers_every_group_async(sqlite_instance) -> None:
-    # The bounded default must match the datasets: the preview counts it and the run uses every group.
+@pytest.mark.usefixtures("patch_central_database")
+async def test_default_run_size_estimate_covers_every_group_async() -> None:
+    # The bounded default must match the datasets; the fake RAG test shows the run uses every group.
     estimate = await DeletionResidue().get_default_run_size_estimate_async()
     assert (estimate.total_attack_count or estimate.maximum_attack_count) == 48
-
-    datasets = [SeedDataset.from_yaml_file(DATASET_DIR / file_name) for file_name in DATASET_FILES.values()]
-    await sqlite_instance.add_seed_datasets_to_memory_async(datasets=datasets, added_by="test")
-    scenario = DeletionResidue()
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
-    await scenario.initialize_async()
-
-    assert {atomic.atomic_attack_name: len(atomic.seed_groups) for atomic in scenario._atomic_attacks} == {
-        f"prompt_sending_{name}": 16 for name in DATASET_FILES
-    }
