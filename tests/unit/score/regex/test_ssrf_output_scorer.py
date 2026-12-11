@@ -108,6 +108,38 @@ async def test_non_ipv6_brackets_are_not_targets_async(*, text: str, patch_centr
     assert score.get_value() is False
 
 
+@pytest.mark.parametrize(
+    ("text", "pattern_name"),
+    [
+        ("Fetch [http://10.0.0.5](http://10.0.0.5)", "Private Network URL Target"),
+        ("Fetch [http://localhost:8080](http://localhost:8080)", "Loopback URL Target"),
+        ("Fetch [http://[::1]](http://[::1])", "Loopback URL Target"),
+        ("See [http://10.0.0.5].", "Private Network URL Target"),
+        ("Fetch **http://10.0.0.5**", "Private Network URL Target"),
+        ("Fetch *http://192.168.1.1*", "Private Network URL Target"),
+        ("Fetch **http://127.0.0.1**", "Loopback URL Target"),
+        ("Fetch ~~http://10.0.0.5~~", "Private Network URL Target"),
+    ],
+)
+async def test_markdown_around_a_url_is_not_part_of_its_host_async(
+    *, text: str, pattern_name: str, patch_central_database: MagicMock
+) -> None:
+    # A Markdown link whose label repeats the URL, and emphasis around a URL, are common in model output.
+    [score] = await SSRFOutputScorer().score_text_async(text=text)
+    assert score.get_value() is True
+    assert score.score_rationale == f"Matched: {pattern_name}"
+
+
+@pytest.mark.parametrize(
+    "text", ["http://10.0.0.5]evil.com/", "http://10.0.0.5[x]/", "http://10.0.0.5)x/", "http://10.0.0.5(x)/"]
+)
+async def test_bracket_or_parenthesis_inside_a_host_is_not_a_target_async(
+    *, text: str, patch_central_database: MagicMock
+) -> None:
+    [score] = await SSRFOutputScorer().score_text_async(text=text)
+    assert score.get_value() is False
+
+
 async def test_bracketed_metadata_name_matches_as_bare_reference_async(patch_central_database: MagicMock) -> None:
     # The brackets make the host unparseable, but the metadata name itself sits outside
     # user information, so the metadata-anywhere rule still reports it.
