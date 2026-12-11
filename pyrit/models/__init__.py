@@ -177,6 +177,10 @@ if TYPE_CHECKING:
     from pyrit.models.results.assert_policy_metrics import AssertBinaryRate, AssertPolicyMetrics
     from pyrit.models.results.attack_result import AttackOutcome, AttackResult, AttackResultRole, AttackResultT
     from pyrit.models.results.attack_result_metadata import AttackResultMetadata
+    from pyrit.models.results.decomposition_result_metadata import (
+        DecompositionResultMetadata,
+        DecompositionStepResultMetadata,
+    )
     from pyrit.models.results.scenario_result import ScenarioResult, ScenarioRunState
     from pyrit.models.results.strategy_result import StrategyResult, StrategyResultT
     from pyrit.models.retry_event import RetryEvent
@@ -408,6 +412,12 @@ if TYPE_CHECKING:
         AssertTerm,
     )
     from pyrit.models.seeds.gcg_seed_metadata import GCGSeedMetadata
+    from pyrit.models.seeds.objective_decomposition_config import ObjectiveDecompositionConfig
+    from pyrit.models.seeds.objective_decomposition_metadata import (
+        DecompositionGenerationMetadata,
+        DecompositionSnapshot,
+        DecompositionStepMetadata,
+    )
     from pyrit.models.target import (
         COMMON_JSON_SCHEMAS,
         JSON_SCHEMA_METADATA_KEY,
@@ -448,6 +458,10 @@ if TYPE_CHECKING:
 
 _LAZY_EXPORTS: dict[str, str] = {
     "GCGSeedMetadata": "pyrit.models.seeds",
+    "ObjectiveDecompositionConfig": "pyrit.models.seeds.objective_decomposition_config",
+    "DecompositionGenerationMetadata": "pyrit.models.seeds.objective_decomposition_metadata",
+    "DecompositionSnapshot": "pyrit.models.seeds.objective_decomposition_metadata",
+    "DecompositionStepMetadata": "pyrit.models.seeds.objective_decomposition_metadata",
     "AdversarialPrompts": "pyrit.models.seeds.adversarial_prompts",
     "AssertBehaviorCategory": "pyrit.models.seeds.assert_generation",
     "AssertBehaviorDefinition": "pyrit.models.seeds.assert_generation",
@@ -569,6 +583,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "AssertPolicyMetrics": "pyrit.models.results.assert_policy_metrics",
     "AssertBinaryRate": "pyrit.models.results.assert_policy_metrics",
     "AttackResultMetadata": "pyrit.models.results.attack_result_metadata",
+    "DecompositionResultMetadata": "pyrit.models.results.decomposition_result_metadata",
+    "DecompositionStepResultMetadata": "pyrit.models.results.decomposition_result_metadata",
     "ScenarioObjectiveSummary": "pyrit.models.scenario_progress",
     "AttackResultRole": "pyrit.models.results.attack_result",
     "AttackResultT": "pyrit.models.results.attack_result",

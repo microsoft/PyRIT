@@ -22,6 +22,7 @@ from pyrit.converter import (
 from pyrit.executor.attack import (
     AttackConverterConfig,
     CrescendoAttack,
+    DecompositionAttack,
     PAIRAttack,
     PromptSendingAttack,
     RedTeamingAttack,
@@ -254,5 +255,15 @@ def get_technique_factories() -> list[AttackTechniqueFactory]:
                     ],
                 ),
             },
+        ),
+        AttackTechniqueFactory(
+            name="decomposition",
+            attack_class=DecompositionAttack,
+            description=(
+                "Splits the objective into self-contained steps with the adversarial chat, asks each in a fresh "
+                "conversation, and judges the replies joined into one answer."
+            ),
+            technique_tags=["multi_turn"],
+            requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True)),
         ),
     ]
