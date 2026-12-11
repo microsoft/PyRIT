@@ -86,10 +86,10 @@ def load_environment_files(
         selected_files = []
         base_file = path.CONFIGURATION_DIRECTORY_PATH / ".env"
         local_file = path.CONFIGURATION_DIRECTORY_PATH / ".env.local"
-        if include_default_base and base_file.exists():
+        if include_default_base and is_default_pyrit_file(base_file):
             _warn_about_dotenv_file(env_file=base_file, ignored_for_akv=False, silent=silent)
             selected_files.append(base_file)
-        if local_file.exists():
+        if is_default_pyrit_file(local_file):
             selected_files.append(local_file)
         if not silent:
             message = (
@@ -159,6 +159,31 @@ def _load_dotenv_source(
         if loaded_value is None:
             continue
         candidates.setdefault(variable_name, []).append((loaded_value, expected_vault_url))
+
+
+def is_default_pyrit_file(file: pathlib.Path) -> bool:
+    """
+    Check whether a default PyRIT file such as ``~/.pyrit/.env.local`` is present and usable.
+
+    A directory at the path is treated as absent, with a warning. Docker creates one when a file
+    it is asked to bind-mount does not exist, as the Compose services in ``docker/`` do for
+    ``~/.pyrit/.env.local`` and ``~/.pyrit/.pyrit_conf``.
+
+    Args:
+        file (pathlib.Path): The default file location.
+
+    Returns:
+        bool: True if a file exists at the path.
+    """
+    if not file.exists():
+        return False
+    if not file.is_file():
+        logger.warning(
+            f"Ignoring {file}: it is a directory, not a file. Docker creates a directory when a file it "
+            "bind-mounts is missing; remove it, or create the file, to use it."
+        )
+        return False
+    return True
 
 
 def _print_msg(*, message: str, quiet: bool, log: bool) -> None:
@@ -626,7 +651,7 @@ async def resolve_environment_async(
                     ([] if env_akv_ref else [path.CONFIGURATION_DIRECTORY_PATH / ".env"])
                     + [path.CONFIGURATION_DIRECTORY_PATH / ".env.local"]
                 )
-                if candidate.exists()
+                if is_default_pyrit_file(candidate)
             ]
         )
         for file in selected:

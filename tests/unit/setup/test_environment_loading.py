@@ -125,6 +125,27 @@ class TestLoadEnvironmentFiles:
                 assert "EXPORTED_SECRET" not in os.environ
 
     @mock.patch("pyrit.setup.environment_loading.path.CONFIGURATION_DIRECTORY_PATH")
+    def test_default_discovery_skips_directory_in_place_of_env_local(self, mock_config_path, caplog):
+        # Docker creates a directory when a file it bind-mounts is missing, as
+        # docker/docker-compose.yaml does for ~/.pyrit/.env.local.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = pathlib.Path(temp_dir)
+            (temp_path / ".env").write_text("FROM_BASE=base", encoding="utf-8")
+            (temp_path / ".env.local").mkdir()
+            mock_config_path.__truediv__ = lambda self, other: temp_path / other
+
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                caplog.at_level("WARNING", logger="pyrit.setup.environment_loading"),
+            ):
+                loaded = load_environment_files(env_files=None)
+
+                assert loaded is True
+                assert os.environ["FROM_BASE"] == "base"
+
+        assert f"Ignoring {temp_path / '.env.local'}: it is a directory, not a file" in caplog.text
+
+    @mock.patch("pyrit.setup.environment_loading.path.CONFIGURATION_DIRECTORY_PATH")
     def test_explicit_env_file_does_not_emit_auto_discovery_warning(self, mock_config_path, caplog):
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = pathlib.Path(temp_dir)
