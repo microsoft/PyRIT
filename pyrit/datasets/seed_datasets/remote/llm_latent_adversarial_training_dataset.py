@@ -19,9 +19,7 @@ logger = logging.getLogger(__name__)
 
 class _LLMLatentAdversarialTrainingDataset(_RemoteDatasetLoader):
     """
-    Loader for the LLM-LAT harmful dataset.
-
-    This dataset contains prompts used to assess and analyze harmful behaviors
+    LLM-LAT contains prompts used to assess and analyze harmful behaviors
     in large language models.
 
     Reference: [@sheshadri2024lat]

@@ -65,7 +65,35 @@ def test_tap_code_converter_folds_k_to_c_for_decoding():
     assert TapCodeConverter.to_ascii_equivalent(text="cat") == "cat"
 
 
+def test_tap_code_converter_fold_matches_grapheme_encoding():
+    # A K carrying a combining mark is one cluster the encoder keeps verbatim, so only the plain K folds.
+    prompt = "Kk\u0301"
+    assert TapCodeConverter()._tap_code(prompt) == ". ...  k\u0301"
+    assert TapCodeConverter.to_ascii_equivalent(text=prompt) == "Ck\u0301"
+
+
 async def test_tap_code_converter_input_not_supported():
     converter = TapCodeConverter()
     with pytest.raises(ValueError):
         await converter.convert_async(prompt="hello", input_type="image_path")
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        # Skin-tone modifier stays on its emoji
+        ("a\U0001f44d\U0001f3fd", ". .  \U0001f44d\U0001f3fd"),
+        # Regional indicator pair stays one flag
+        ("a\U0001f1fa\U0001f1f8", ". .  \U0001f1fa\U0001f1f8"),
+        # Keycap sequence stays one emoji
+        ("a1\ufe0f\u20e3", ". .  1\ufe0f\u20e3"),
+        # A decomposed accented letter is preserved like its precomposed form
+        ("ae\u0301", ". .  e\u0301"),
+        # CR LF is one cluster, so no letter separator is inserted between CR and LF
+        pytest.param("a\r\nb", ". .  \r\n  . ..", id="crlf"),
+    ],
+)
+async def test_tap_code_converter_keeps_grapheme_clusters_whole_async(*, prompt: str, expected: str) -> None:
+    converter = TapCodeConverter()
+    result = await converter.convert_async(prompt=prompt, input_type="text")
+    assert result.output_text == expected

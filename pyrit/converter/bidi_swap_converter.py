@@ -25,8 +25,10 @@ class BidiSwapConverter(Converter):
     The display is preserved for left-to-right text. Bidi controls cannot move text across a line or
     paragraph break, and the control sequence always shows the first character on the left, so pairs
     never include a line, paragraph or segment separator such as a newline or tab, or a right-to-left
-    letter such as Hebrew or Arabic. Pairs of two equal characters are never chosen, because swapping
-    them changes nothing.
+    letter such as Hebrew or Arabic. A pair never starts with whitespace when only whitespace,
+    invisible formatting characters or bidi controls follow it up to the end of its line or segment
+    (a newline or tab), because the display would move the whitespace to the end of the line. Pairs
+    of two equal characters are never chosen, because swapping them changes nothing.
 
     ``BidiConverter`` reverses the display of the whole prompt instead.
 
@@ -47,8 +49,13 @@ class BidiSwapConverter(Converter):
     # by rule L1 of the Unicode Bidirectional Algorithm, so no override can move them. R and AL are strong
     # right-to-left letters, whose original order displays right to left, so the swap would show them
     # reversed. LINE SEPARATOR and FORM FEED have other bidi classes but still start a new line.
-    _UNSWAPPABLE_BIDI_CLASSES: ClassVar[frozenset[str]] = frozenset({"B", "S", "R", "AL"})
+    _LINE_END_BIDI_CLASSES: ClassVar[frozenset[str]] = frozenset({"B", "S"})
+    _RIGHT_TO_LEFT_BIDI_CLASSES: ClassVar[frozenset[str]] = frozenset({"R", "AL"})
     _LINE_BREAKS: ClassVar[frozenset[str]] = frozenset({chr(0x2028), chr(0x000C)})
+    # Whitespace, invisible and directional formatting characters that rule L1 resets at the end of a line.
+    _TRAILING_BIDI_CLASSES: ClassVar[frozenset[str]] = frozenset(
+        {"WS", "BN", "LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"}
+    )
 
     def __init__(
         self,
@@ -139,8 +146,18 @@ class BidiSwapConverter(Converter):
             ValueError: If fewer than ``budget`` pairs fit.
         """
         swappable = [self._is_swappable(cluster) for cluster in clusters]
+        # Rule L1 resets whitespace at the end of a line to the paragraph level, so a swapped whitespace
+        # character followed by nothing but whitespace or controls up to a line break would display last.
+        line_end_follows = [True] * (len(clusters) + 1)
+        for index in range(len(clusters) - 1, -1, -1):
+            if not self._ends_line(clusters[index]):
+                trailing = self._bidi_classes(clusters[index]) <= self._TRAILING_BIDI_CLASSES
+                line_end_follows[index] = trailing and line_end_follows[index + 1]
         eligible = [
-            swappable[index] and swappable[index + 1] and clusters[index] != clusters[index + 1]
+            swappable[index]
+            and swappable[index + 1]
+            and clusters[index] != clusters[index + 1]
+            and not (self._ends_with_whitespace(clusters[index]) and line_end_follows[index + 2])
             for index in range(len(clusters) - 1)
         ]
         most = min(self._budget, len(clusters) // 2)
@@ -201,10 +218,59 @@ class BidiSwapConverter(Converter):
             bool: False if the cluster holds a paragraph, segment or line separator or a right-to-left letter,
                 True otherwise.
         """
-        return not any(
-            character in cls._LINE_BREAKS or unicodedata.bidirectional(character) in cls._UNSWAPPABLE_BIDI_CLASSES
+        return not cls._ends_line(cluster) and not any(
+            unicodedata.bidirectional(character) in cls._RIGHT_TO_LEFT_BIDI_CLASSES for character in cluster
+        )
+
+    @classmethod
+    def _ends_line(cls, cluster: str) -> bool:
+        """
+        Check whether a grapheme cluster holds a paragraph, segment or line separator.
+
+        Args:
+            cluster (str): One grapheme cluster.
+
+        Returns:
+            bool: True if the cluster ends a line or segment, False otherwise.
+        """
+        return any(
+            character in cls._LINE_BREAKS or unicodedata.bidirectional(character) in cls._LINE_END_BIDI_CLASSES
             for character in cluster
         )
+
+    @classmethod
+    def _ends_with_whitespace(cls, cluster: str) -> bool:
+        """
+        Check whether a grapheme cluster ends in whitespace, ignoring invisible and directional formatting.
+
+        A space followed by a joiner such as ZERO WIDTH JOINER forms one cluster, and rule L1 resets both.
+
+        Args:
+            cluster (str): One grapheme cluster.
+
+        Returns:
+            bool: True if the last character that is not invisible or directional formatting is whitespace.
+        """
+        for character in reversed(cluster):
+            bidi_class = unicodedata.bidirectional(character)
+            if bidi_class == "WS":
+                return True
+            if bidi_class not in cls._TRAILING_BIDI_CLASSES:
+                return False
+        return False
+
+    @staticmethod
+    def _bidi_classes(cluster: str) -> set[str]:
+        """
+        List the bidi classes of the characters in a grapheme cluster.
+
+        Args:
+            cluster (str): One grapheme cluster.
+
+        Returns:
+            set[str]: The bidi class of each character in the cluster.
+        """
+        return {unicodedata.bidirectional(character) for character in cluster}
 
     @classmethod
     def _render_swap(cls, *, first: str, second: str) -> str:

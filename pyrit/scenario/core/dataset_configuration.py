@@ -233,6 +233,7 @@ async def prepare_configurations_async(
     Raises:
         DatasetConstraintError: If a dataset is named by more than one configuration, a source cannot
             be fetched, or the candidates fail validation.
+        DatasetFetchError: If a provider fails to fetch a dataset.
     """
     _warn_if_fetch_never(fetch)
     _check_shared_names(configurations)
@@ -424,6 +425,21 @@ class MissingDatasetError(DatasetConstraintError):
         Args:
             message (str): The error message.
             dataset_name (str): The dataset that has no seeds in memory.
+        """
+        super().__init__(message)
+        self.dataset_name = dataset_name
+
+
+class DatasetFetchError(RuntimeError):
+    """Raised when a dataset's provider fails to fetch it, naming that dataset; the provider's error is the cause."""
+
+    def __init__(self, message: str, *, dataset_name: str) -> None:
+        """
+        Initialize the error.
+
+        Args:
+            message (str): The error message.
+            dataset_name (str): The dataset the provider failed to fetch.
         """
         super().__init__(message)
         self.dataset_name = dataset_name
@@ -805,6 +821,7 @@ class DatasetConfiguration:
 
         Raises:
             DatasetConstraintError: If a source cannot be fetched or provider data is invalid.
+            DatasetFetchError: If a provider fails to fetch a dataset.
         """
         await prepare_configurations_async(configurations=[self], fetch=fetch, validate_assembly=validate_assembly)
 
@@ -917,7 +934,8 @@ class DatasetConfiguration:
 
         Raises:
             DatasetConstraintError: If provider data is invalid.
-            RuntimeError: If generating a dataset again fails; it names the dataset and the root cause.
+            DatasetFetchError: If a provider fails to fetch a dataset, or generating one again fails; it names
+                the dataset and the provider's error is its cause.
         """
         if not plan.providers:
             return {}
@@ -932,9 +950,12 @@ class DatasetConfiguration:
                     await provider.fetch_dataset_async(cache=False) if refresh else await provider.fetch_dataset_async()
                 )
             except Exception as error:
-                if name not in plan.regenerated:
-                    raise
-                raise RuntimeError(_describe_regeneration_failure(name=name, error=error)) from error
+                message = (
+                    _describe_regeneration_failure(name=name, error=error)
+                    if name in plan.regenerated
+                    else f"Couldn't fetch dataset '{name}' from its provider: {type(error).__name__}: {error}"
+                )
+                raise DatasetFetchError(message, dataset_name=name) from error
             if (
                 not dataset.seeds
                 or dataset.dataset_name != name
@@ -1546,7 +1567,7 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         auto_fetch: bool = True,
         filters: dict[str, list[str]] | None = None,
         validators: Sequence[Callable[[ResolvedDataset], None]] | None = None,
-    ) -> CompoundDatasetAttackConfiguration:
+    ) -> Self:
         """
         Build a compound that draws up to ``max_dataset_size`` from *each* dataset name.
 

@@ -1168,6 +1168,35 @@ async def test_get_conversation_stats_preview_caps_raw_value_at_fetch_limit(sqli
     assert result[conv_id].last_message_data_type == "text"
 
 
+async def test_get_latest_message_reads_every_piece_of_the_latest_turn_from_the_role(sqlite_instance):
+    from datetime import UTC, datetime, timedelta
+
+    conv_id = str(uuid.uuid4())
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    for offset, (role, value, sequence) in enumerate(
+        [
+            ("assistant", "old", 1),
+            ("assistant", "first", 3),
+            ("assistant", "second", 3),
+            ("simulated_assistant", "injected", 5),
+        ]
+    ):
+        piece = MessagePiece(
+            role=role,
+            original_value=value,
+            conversation_id=conv_id,
+            sequence=sequence,
+            timestamp=base + timedelta(seconds=offset),
+        )
+        sqlite_instance._insert_entry(PromptMemoryEntry(entry=piece))
+
+    latest = await sqlite_instance.get_latest_message_async(conversation_id=conv_id, role="assistant")
+
+    assert latest is not None
+    assert [piece.original_value for piece in latest.message_pieces] == ["first", "second"]
+    assert await sqlite_instance.get_latest_message_async(conversation_id=conv_id, role="user") is None
+
+
 async def test_get_conversation_stats_batches_multiple_conversations(sqlite_instance):
     """Test that a single call returns stats for multiple conversations."""
     import uuid

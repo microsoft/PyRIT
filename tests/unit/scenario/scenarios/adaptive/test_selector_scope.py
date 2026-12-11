@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import dataclasses
+from typing import assert_type
 
 import pytest
 
@@ -42,3 +43,18 @@ class TestSelectorScopeCombinations:
         a = SelectorScope.all_runs()
         b = SelectorScope.current_run()
         assert a != b
+
+
+class _DerivedSelectorScope(SelectorScope):
+    pass
+
+
+class TestSelectorScopeFactoriesReturnCallingClass:
+    @pytest.mark.parametrize("scope_cls", [SelectorScope, _DerivedSelectorScope])
+    def test_factories_return_calling_class(self, scope_cls: type[SelectorScope]) -> None:
+        assert type(scope_cls.all_runs()) is scope_cls
+        assert type(scope_cls.current_run()) is scope_cls
+
+    def test_factories_preserve_subclass_type(self) -> None:
+        assert_type(_DerivedSelectorScope.all_runs(), _DerivedSelectorScope)
+        assert_type(_DerivedSelectorScope.current_run(), _DerivedSelectorScope)

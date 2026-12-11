@@ -379,8 +379,9 @@ function refuseSavingTypedCredential(name: string): void {
   }));
 }
 
-function getSubmitButton(): HTMLElement {
-  return screen.getByRole("button", { name: SUBMIT_BUTTON_NAME });
+// Each edit starts a saveability check, so this waits for the button to name the action it decided on.
+function findSubmitButton(): Promise<HTMLElement> {
+  return screen.findByRole("button", { name: SUBMIT_BUTTON_NAME });
 }
 
 const TestWrapper: React.FC<{ children: React.ReactNode }> = ({
@@ -563,7 +564,7 @@ describe("CreateTargetDialog", () => {
     await flushTargetTypesFetch();
 
     expect(screen.getByText("Create New Target")).toBeInTheDocument();
-    expect(getSubmitButton()).toBeInTheDocument();
+    expect((await findSubmitButton())).toBeInTheDocument();
     expect(screen.getByText("Cancel")).toBeInTheDocument();
   });
 
@@ -764,7 +765,7 @@ describe("CreateTargetDialog", () => {
     );
     await flushTargetTypesFetch();
 
-    const createButton = getSubmitButton();
+    const createButton = await findSubmitButton();
     expect(createButton.closest("button")).toBeDisabled();
   });
 
@@ -833,7 +834,7 @@ describe("CreateTargetDialog", () => {
     fireEvent.change(modelInput, { target: { value: "gpt-4" } });
 
     // Submit
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -884,7 +885,7 @@ describe("CreateTargetDialog", () => {
     fireEvent.change(underlyingInput, { target: { value: "gpt-4o" } });
 
     // Submit
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -928,7 +929,7 @@ describe("CreateTargetDialog", () => {
 
     // Do NOT toggle the underlying model switch
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -966,7 +967,7 @@ describe("CreateTargetDialog", () => {
     fireEvent.change(endpointInput, { target: { value: "https://example.com" } });
 
     // Submit
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(screen.getByText("Invalid API key")).toBeInTheDocument();
@@ -1001,7 +1002,7 @@ describe("CreateTargetDialog", () => {
     const requestField = screen.getByTestId('target-param-http_request') as HTMLTextAreaElement;
     fireEvent.change(requestField, { target: { value: "not an HTTP request" } });
 
-    const createButton = getSubmitButton();
+    const createButton = await findSubmitButton();
     await act(async () => createButton.focus());
     await user.keyboard(" ");
 
@@ -1044,7 +1045,8 @@ describe("CreateTargetDialog", () => {
         },
       },
     ));
-    await user.click(createButton);
+    // The edited request is checked again first.
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       const error = screen.getByRole("alert");
@@ -1070,7 +1072,7 @@ describe("CreateTargetDialog", () => {
     await selectTargetType("HTTPTarget");
     const requestField = screen.getByRole("textbox", { name: /http request/i });
     await user.type(requestField, "not an HTTP request");
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
     await waitFor(() => expect(requestField).toBeDisabled());
 
     await user.click(screen.getByText("Advanced settings", { exact: true }));
@@ -1124,7 +1126,7 @@ describe("CreateTargetDialog", () => {
 
     const requestField = screen.getByTestId('target-param-http_request') as HTMLTextAreaElement;
     fireEvent.change(requestField, { target: { value: "not an HTTP request" } });
-    const createButton = getSubmitButton();
+    const createButton = await findSubmitButton();
     await user.click(createButton);
 
     await waitFor(() => {
@@ -1175,7 +1177,7 @@ describe("CreateTargetDialog", () => {
       target: { value: "sk-test-key-123" },
     });
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith(
@@ -1264,7 +1266,7 @@ describe("CreateTargetDialog", () => {
     render(<TestWrapper><CreateTargetDialog {...defaultProps} /></TestWrapper>);
     await selectTargetType("LiteLLMChatTarget");
     await user.type(screen.getByRole("textbox", { name: "Model / Deployment Name", exact: true }), "provider/model");
-    const create = screen.getByRole("button", { name: SUBMIT_BUTTON_NAME });
+    const create = await findSubmitButton();
     const endpoint = screen.getByRole("textbox", { name: "Endpoint URL", exact: true });
     if (required) {
       expect(endpoint).toBeRequired();
@@ -1288,7 +1290,7 @@ describe("CreateTargetDialog", () => {
     render(<TestWrapper><CreateTargetDialog {...defaultProps} /></TestWrapper>);
     await screen.findByText(/Target details could not be loaded/);
     await selectTargetType("OpenAIChatTarget");
-    expect(screen.getByRole("button", { name: SUBMIT_BUTTON_NAME })).toBeDisabled();
+    expect(await findSubmitButton()).toBeDisabled();
     fireEvent.submit(screen.getByTestId("create-target-form"));
     expect(await screen.findByText("Please provide an endpoint URL")).toBeVisible();
     expect(mockedTargetsApi.createTarget).not.toHaveBeenCalled();
@@ -1311,7 +1313,7 @@ describe("CreateTargetDialog", () => {
     );
     fireEvent.change(endpointInput, { target: { value: "https://example.com" } });
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(screen.getByText("string error")).toBeInTheDocument();
@@ -1348,7 +1350,7 @@ describe("CreateTargetDialog", () => {
     fireEvent.change(modelInput, { target: { value: "Llama-3.2-3B-Instruct" } });
 
     // Submit without overriding the displayed constructor defaults.
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -1447,7 +1449,7 @@ describe("CreateTargetDialog", () => {
       target: { value: "1.2" },
     });
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -1495,7 +1497,7 @@ describe("CreateTargetDialog", () => {
 
     expect(screen.getByRole("textbox", { name: "Extra Body Parameters" })).toBeVisible();
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -1558,7 +1560,7 @@ describe("CreateTargetDialog", () => {
       target: { value: "8" },
     });
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -1603,7 +1605,7 @@ describe("CreateTargetDialog", () => {
 
     expect(screen.queryByRole("textbox", { name: "Custom Functions" })).not.toBeInTheDocument();
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -1643,7 +1645,7 @@ describe("CreateTargetDialog", () => {
       target: { value: "END, DONE" },
     });
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -1678,7 +1680,7 @@ describe("CreateTargetDialog", () => {
     });
     await user.click(screen.getByText("Advanced settings"));
     await user.click(screen.getByRole("checkbox", { name: "Use empty list for stop" }));
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -1720,7 +1722,7 @@ describe("CreateTargetDialog", () => {
       target: { value: '{"timeout":180}' },
     });
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -1763,7 +1765,7 @@ describe("CreateTargetDialog", () => {
     });
     expect(screen.getByText("Extra Body Parameters must be a JSON object.")).toBeVisible();
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     expect(mockedTargetsApi.createTarget).not.toHaveBeenCalled();
   });
@@ -1808,7 +1810,7 @@ describe("CreateTargetDialog", () => {
 
     expect(screen.queryByLabelText("Endpoint URL")).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText("API key (stored in memory only)")).not.toBeInTheDocument();
-    expect(getSubmitButton().closest("button")).toBeDisabled();
+    expect((await findSubmitButton()).closest("button")).toBeDisabled();
 
     // A real raw HTTP request template needs actual line breaks between the
     // request line, headers, and body — the backend parser splits on real
@@ -1821,8 +1823,8 @@ describe("CreateTargetDialog", () => {
       target: { value: httpRequestTemplate },
     });
 
-    expect(getSubmitButton().closest("button")).toBeEnabled();
-    await user.click(getSubmitButton());
+    expect((await findSubmitButton()).closest("button")).toBeEnabled();
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -1871,10 +1873,10 @@ describe("CreateTargetDialog", () => {
     expect(screen.queryByRole("radio", { name: /Identity-based/ })).not.toBeInTheDocument();
     expect(screen.getByLabelText("GitHub Token", { selector: "input" })).toBeVisible();
     expect(screen.getByLabelText("GitHub Token", { selector: "input" })).toHaveAttribute("type", "password");
-    expect(getSubmitButton()).toBeDisabled();
+    expect((await findSubmitButton())).toBeDisabled();
 
     await user.type(screen.getByRole("textbox", { name: /Model \/ Deployment Name/ }), "gpt-4.1");
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -1910,7 +1912,7 @@ describe("CreateTargetDialog", () => {
 
     await selectTargetType("GitHubCopilotTarget");
     await user.type(screen.getByRole("textbox", { name: /Model \/ Deployment Name/ }), "gpt-4.1");
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     expect(await screen.findByText(detail)).toBeVisible();
     expect(defaultProps.onCreated).not.toHaveBeenCalled();
@@ -2004,7 +2006,7 @@ describe("CreateTargetDialog", () => {
       expect(screen.queryByLabelText(/Endpoint URL/)).not.toBeInTheDocument();
       expect(screen.queryByLabelText("API Key")).not.toBeInTheDocument();
       expect(screen.queryByRole("radio", { name: /Identity-based/ })).not.toBeInTheDocument();
-      expect(getSubmitButton()).toBeDisabled();
+      expect((await findSubmitButton())).toBeDisabled();
       expect(screen.getByLabelText("GitHub Token", { selector: "input" })).toHaveAttribute("type", "password");
 
       await user.type(screen.getByRole("textbox", { name: /Model \/ Deployment Name/ }), "gpt-4.1");
@@ -2041,7 +2043,7 @@ describe("CreateTargetDialog", () => {
     await selectTargetType("OpenAIChatTarget");
     expect(screen.queryByText(/Model IDs are not validated when creating a target/)).not.toBeInTheDocument();
     await user.type(screen.getByRole("textbox", { name: /Endpoint URL/ }), "https://api.openai.com");
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -2074,7 +2076,7 @@ describe("CreateTargetDialog", () => {
 
     await user.click(screen.getByRole("radio", { name: /Identity-based/ }));
 
-    expect(getSubmitButton().closest("button")).toBeEnabled();
+    expect((await findSubmitButton()).closest("button")).toBeEnabled();
   });
 
   it("should mask the sas_token parameter and drop it once identity auth is selected", async () => {
@@ -2107,7 +2109,7 @@ describe("CreateTargetDialog", () => {
     expect(sasTokenField).toBeDisabled();
     expect(sasTokenField).toHaveValue("");
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -2184,7 +2186,7 @@ describe("CreateTargetDialog", () => {
       screen.queryByPlaceholderText("API key (stored in memory only)")
     ).not.toBeInTheDocument();
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -2234,7 +2236,7 @@ describe("CreateTargetDialog", () => {
       screen.getByRole("radio", { name: /Identity-based/ })
     );
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       const call = mockedTargetsApi.createTarget.mock.calls[0][0];
@@ -2271,7 +2273,7 @@ describe("CreateTargetDialog", () => {
 
     expect(screen.queryByPlaceholderText("API key (stored in memory only)")).not.toBeInTheDocument();
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -2403,10 +2405,10 @@ describe("CreateTargetDialog", () => {
       screen.getByRole("radio", { name: /Identity-based/ })
     );
 
-    const createButton = getSubmitButton().closest("button");
+    const createButton = (await findSubmitButton()).closest("button");
     expect(createButton).toBeDisabled();
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     expect(mockedTargetsApi.createTarget).not.toHaveBeenCalled();
   });
@@ -2491,10 +2493,10 @@ describe("CreateTargetDialog", () => {
       screen.getByRole("radio", { name: /Identity-based/ })
     );
 
-    const createButton = getSubmitButton().closest("button");
+    const createButton = (await findSubmitButton()).closest("button");
     expect(createButton).toBeDisabled();
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     expect(mockedTargetsApi.createTarget).not.toHaveBeenCalled();
   });
@@ -2553,7 +2555,7 @@ describe("CreateTargetDialog", () => {
 
     await selectTargetType("RoundRobinTarget");
 
-    const createButton = getSubmitButton().closest("button");
+    const createButton = (await findSubmitButton()).closest("button");
     expect(createButton).toBeDisabled();
   });
 
@@ -2757,7 +2759,7 @@ describe("CreateTargetDialog", () => {
     await user.selectOptions(select, "a");
     await user.selectOptions(select, "b");
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(() => {
       // The backend's detail (the actual validation message) should be shown to
@@ -2845,11 +2847,11 @@ describe("CreateTargetDialog", () => {
     );
 
     expect(screen.getByText("Weight must be a whole number")).toBeInTheDocument();
-    expect(getSubmitButton().closest("button")).toBeDisabled();
+    expect((await findSubmitButton()).closest("button")).toBeDisabled();
 
     // Pressing Enter inside the weight input must not bypass the disabled
     // button and submit the form.
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
     expect(mockedTargetsApi.createTarget).not.toHaveBeenCalled();
   }, 30000);
 
@@ -2870,12 +2872,12 @@ describe("CreateTargetDialog", () => {
         const inputs = screen.getAllByLabelText(/Weight for /) as HTMLInputElement[];
         expect(inputs[0].value).toBe("7");
         expect(inputs[1].value).toBe("42");
-        expect(getSubmitButton().closest("button")).not.toBeDisabled();
+        expect(screen.getByRole("button", { name: SUBMIT_BUTTON_NAME }).closest("button")).not.toBeDisabled();
       },
       { timeout: 10000 },
     );
 
-    await user.click(getSubmitButton());
+    await user.click(await findSubmitButton());
 
     await waitFor(
       () => {
@@ -2904,7 +2906,7 @@ describe("CreateTargetDialog", () => {
       { timeout: 10000 },
     );
     // With only one inner target left, Create is disabled (needs >= 2).
-    expect(getSubmitButton().closest("button")).toBeDisabled();
+    expect((await findSubmitButton()).closest("button")).toBeDisabled();
   }, 30000);
 
   it("submit-time guards reject invalid weights even if the disabled button is bypassed", async () => {
@@ -2916,7 +2918,7 @@ describe("CreateTargetDialog", () => {
     fireEvent.change(weightInputs[0], { target: { value: "2.5" } });
     await waitFor(
       () => {
-        expect(getSubmitButton().closest("button")).toBeDisabled();
+        expect(screen.getByRole("button", { name: SUBMIT_BUTTON_NAME }).closest("button")).toBeDisabled();
       },
       { timeout: 10000 },
     );
@@ -2982,7 +2984,7 @@ describe("CreateTargetDialog", () => {
     async function createAndExpect(
       user: ReturnType<typeof userEvent.setup>, request: Record<string, unknown>,
     ): Promise<void> {
-      await user.click(getSubmitButton());
+      await user.click(await findSubmitButton());
       await waitFor(() => {
         expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith(expect.objectContaining(request));
       });
@@ -3357,7 +3359,7 @@ describe("CreateTargetDialog saving", () => {
     expect(nameInput).toHaveAccessibleDescription(
       "Use lowercase letters, digits and underscores, starting with a letter (max 64 characters).",
     );
-    expect(getSubmitButton()).toBeDisabled();
+    expect((await findSubmitButton())).toBeDisabled();
   });
 
   it("should not send an invalid name when the form is submitted", async () => {
@@ -3389,7 +3391,7 @@ describe("CreateTargetDialog saving", () => {
     await fillAzureOpenAiChat(user);
 
     expect(screen.getByRole("radio", { name: /Identity-based/ })).toBeChecked();
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
     await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -3433,7 +3435,7 @@ describe("CreateTargetDialog saving", () => {
     expect(screen.getByRole("radio", { name: /Identity-based/ })).toBeChecked();
     await pasteInto(user, screen.getByPlaceholderText("https://your-resource.openai.azure.com/"), AZURE_ENDPOINT);
     await pasteInto(user, screen.getByRole("textbox", { name: /Model \/ Deployment Name/ }), "gpt-4o");
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeEnabled();
   });
 
   it("should keep a key typed before the target details arrive and explain why it can't be saved", async () => {
@@ -3499,7 +3501,7 @@ describe("CreateTargetDialog saving", () => {
     // No error while the address is still being typed, but saving already waits for one that works.
     const endpointInput = screen.getByRole("textbox", { name: /Endpoint URL/ });
     expect(screen.queryByText(/Identity-based auth only works/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeDisabled();
     await user.tab();
     // The field's own message, so it shows next to the address even when the auth choices are off screen.
     expect(endpointInput).toHaveAttribute("aria-invalid", "true");
@@ -3508,7 +3510,7 @@ describe("CreateTargetDialog saving", () => {
     );
     await user.click(screen.getByRole("radio", { name: /^No key/ }));
     expect(screen.queryByText(/Identity-based auth only works/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeEnabled();
   });
 
   it("should ask for a model, and suggest a name with it, when an OpenAI type's details fail to load", async () => {
@@ -3523,11 +3525,11 @@ describe("CreateTargetDialog saving", () => {
     expect(await screen.findByText(/Target details could not be loaded/)).toBeInTheDocument();
     await selectTargetType("OpenAIChatTarget");
     await pasteInto(user, screen.getByPlaceholderText("https://your-resource.openai.azure.com/"), AZURE_ENDPOINT);
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeDisabled();
     await pasteInto(user, screen.getByRole("textbox", { name: /Model \/ Deployment Name/ }), "gpt-4o");
 
     expect(screen.getByRole("textbox", { name: /Registry Name/ })).toHaveValue("openai_chat_gpt_4o");
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeEnabled();
   });
 
   it("should not carry a typed key over to another target type", async () => {
@@ -3546,7 +3548,7 @@ describe("CreateTargetDialog saving", () => {
 
     expect(screen.getByPlaceholderText("API key (stored in memory only)")).toHaveValue("");
     await pasteInto(user, screen.getByPlaceholderText("https://example.com/"), "https://agent.example.com");
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
     await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -3604,7 +3606,7 @@ describe("CreateTargetDialog saving", () => {
       },
       expect.any(AbortSignal),
     ));
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
     await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -3750,7 +3752,7 @@ describe("CreateTargetDialog saving", () => {
 
     await selectTargetType("A2ATarget");
     await pasteInto(user, screen.getByPlaceholderText("https://example.com/"), "https://agent.example.com");
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeEnabled();
 
     await user.click(screen.getByText("Advanced settings"));
     const tokenField = screen.getByLabelText(/Auth Token/, { selector: "input" });
@@ -3766,7 +3768,7 @@ describe("CreateTargetDialog saving", () => {
     await user.clear(tokenField);
 
     expect(screen.queryByText("This target can't be saved")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
     await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
       name: "a2a",
@@ -3775,6 +3777,43 @@ describe("CreateTargetDialog saving", () => {
       private: false,
       persist: true,
     });
+  });
+
+  it("should keep the warning in place and decide nothing while edited values are checked again", async () => {
+    const user = userEvent.setup();
+    const refusal = "Saved entries can't hold credentials ('auth_token').";
+    const answers: Array<(response: { not_saveable_reason: string | null }) => void> = [];
+    mockedTargetsApi.checkSaveability.mockImplementation(async (request) => request.params.auth_token
+      ? new Promise((resolve) => { answers.push(resolve); })
+      : { not_saveable_reason: null });
+    mockedTargetsApi.listTargetTypes.mockResolvedValue({ items: [...SAVEABLE_TARGET_TYPES.items, A2A_TARGET_TYPE] });
+    render(
+      <TestWrapper>
+        <CreateTargetDialog {...defaultProps} />
+      </TestWrapper>
+    );
+
+    await selectTargetType("A2ATarget");
+    await pasteInto(user, screen.getByPlaceholderText("https://example.com/"), "https://agent.example.com");
+    await user.click(screen.getByText("Advanced settings"));
+    const tokenField = screen.getByLabelText(/Auth Token/, { selector: "input" });
+    await pasteInto(user, tokenField, "secret-token");
+    await waitFor(() => expect(answers).toHaveLength(1));
+    await act(async () => { answers[0]({ not_saveable_reason: refusal }); });
+    expect(screen.getByRole("status", { name: "This target can't be saved" })).toHaveTextContent(refusal);
+
+    await user.type(tokenField, "2");
+
+    // The last answer stays in view while the new values are checked, but it doesn't decide how they're created.
+    expect(screen.getByRole("status", { name: "Checking whether this target can be saved..." })).toHaveTextContent(refusal);
+    const checking = screen.getByRole("button", { name: "Checking..." });
+    expect(checking).toHaveAttribute("aria-disabled", "true");
+    await user.click(checking);
+    expect(mockedTargetsApi.createTarget).not.toHaveBeenCalled();
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await act(async () => { answers[1]({ not_saveable_reason: refusal }); });
+    expect(screen.getByRole("status", { name: "This target can't be saved" })).toHaveTextContent(refusal);
+    expect(screen.getByRole("button", { name: "Create as Temporary" })).toBeEnabled();
   });
 
   it("should offer Temporary after the server refuses to save, only for the values it refused", async () => {
@@ -3792,7 +3831,7 @@ describe("CreateTargetDialog saving", () => {
     );
 
     await fillAzureOpenAiChat(user);
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
     // The cause and the Temporary note, each once.
     expect(await screen.findByRole("status")).toHaveTextContent(
@@ -3822,12 +3861,12 @@ describe("CreateTargetDialog saving", () => {
     );
 
     await fillAzureOpenAiChat(user);
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
     expect(await screen.findByRole("button", { name: "Create as Temporary" })).toBeInTheDocument();
 
     await user.type(screen.getByRole("textbox", { name: /Model \/ Deployment Name/ }), "-mini");
 
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeInTheDocument();
     expect(screen.queryByText("This target can't be saved")).not.toBeInTheDocument();
   });
 
@@ -3844,13 +3883,13 @@ describe("CreateTargetDialog saving", () => {
     );
 
     await fillAzureOpenAiChat(user);
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
     expect(await screen.findByRole("button", { name: "Create as Temporary" })).toBeInTheDocument();
 
     await user.click(screen.getByText("Advanced settings"));
     await pasteInto(user, screen.getByLabelText(/Temperature/, { selector: "input" }), "0.5");
 
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeInTheDocument();
   });
 
   it.each([
@@ -3868,10 +3907,10 @@ describe("CreateTargetDialog saving", () => {
     );
 
     await fillAzureOpenAiChat(user);
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
     expect(await screen.findByText(data.detail)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create as Temporary" })).not.toBeInTheDocument();
   });
 
@@ -3889,7 +3928,7 @@ describe("CreateTargetDialog saving", () => {
 
     await fillAzureOpenAiChat(user);
     await user.type(screen.getByRole("textbox", { name: /Registry Name/ }), "_custom");
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
     expect(await screen.findByRole("button", { name: "Create as Temporary" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     rerender(
@@ -3906,7 +3945,7 @@ describe("CreateTargetDialog saving", () => {
     expect(screen.getByRole("textbox", { name: /Registry Name/ })).toHaveValue("");
     await fillAzureOpenAiChat(user);
     expect(screen.getByRole("textbox", { name: /Registry Name/ })).toHaveValue("openai_chat_gpt_4o");
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeInTheDocument();
     expect(screen.queryByText("This target can't be saved")).not.toBeInTheDocument();
   });
 
@@ -3948,7 +3987,7 @@ describe("CreateTargetDialog saving", () => {
     ));
     await act(async () => {});
     expect(screen.queryByText("This target can't be saved")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeEnabled();
   });
 
   it("should ask for a target type when Enter is pressed in a filled-in name first, until one is chosen", async () => {
@@ -4018,9 +4057,9 @@ describe("CreateTargetDialog saving", () => {
     expect(nameInput).toHaveAccessibleDescription(
       expect.stringContaining("A target named 'contoso_chat' already exists."),
     );
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeDisabled();
     await user.type(nameInput, "_2");
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeEnabled();
   });
 
   it("should not hold a name that the refreshed target list no longer has", async () => {
@@ -4049,7 +4088,7 @@ describe("CreateTargetDialog saving", () => {
     await pasteInto(user, nameInput, "temp_chat");
 
     expect(nameInput).not.toHaveAccessibleDescription(expect.stringContaining("already exists"));
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeEnabled();
   });
 
   it("should keep a conflict that arrives late on the name it was reported for", async () => {
@@ -4066,7 +4105,7 @@ describe("CreateTargetDialog saving", () => {
     );
 
     await fillAzureOpenAiChat(user);
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
     const nameInput = screen.getByRole("textbox", { name: /Registry Name/ });
     await user.type(nameInput, "_2");
     const modelInput = screen.getByRole("textbox", { name: /Model \/ Deployment Name/ });
@@ -4080,11 +4119,11 @@ describe("CreateTargetDialog saving", () => {
 
     expect(modelInput).toHaveFocus();
     expect(nameInput).not.toHaveAccessibleDescription(expect.stringContaining(detail));
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeEnabled();
     await user.clear(nameInput);
     await pasteInto(user, nameInput, "openai_chat_gpt_4o");
     expect(nameInput).toHaveAccessibleDescription(expect.stringContaining(detail));
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeDisabled();
   });
 
   it("should let the user save again when a refusal arrives after the form was edited", async () => {
@@ -4100,7 +4139,7 @@ describe("CreateTargetDialog saving", () => {
     );
 
     await fillAzureOpenAiChat(user);
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
     await user.type(screen.getByRole("textbox", { name: /Model \/ Deployment Name/ }), "-mini");
     if (rejectCreate === null) {
       throw new Error("The create request was not sent");
@@ -4113,7 +4152,7 @@ describe("CreateTargetDialog saving", () => {
     });
 
     expect(screen.queryByText("This target can't be saved")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeEnabled();
   });
 
   it("should create a target only you can use as Temporary without asking whether it can be saved", async () => {
@@ -4172,9 +4211,9 @@ describe("CreateTargetDialog saving", () => {
     await fillAzureOpenAiChat(user);
     await waitFor(() => expect(mockedTargetsApi.checkSaveability).toHaveBeenCalled());
 
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeEnabled();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
     await waitFor(() => expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith(
       expect.objectContaining({ persist: true }),
     ));
@@ -4220,18 +4259,18 @@ describe("CreateTargetDialog saving", () => {
     );
 
     await fillAzureOpenAiChat(user);
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
     const nameInput = screen.getByRole("textbox", { name: /Registry Name/ });
     await waitFor(() => expect(nameInput).toHaveAccessibleDescription(expect.stringContaining(detail)));
     expect(nameInput).toHaveFocus();
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeDisabled();
     fireEvent.submit(screen.getByTestId("create-target-form"));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledTimes(1);
     await user.type(nameInput, "_2");
 
     expect(screen.queryByText(detail)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeEnabled();
   });
 
   it("should keep a typed conflict such as a backend update out of the name field", async () => {
@@ -4247,7 +4286,7 @@ describe("CreateTargetDialog saving", () => {
     );
 
     await fillAzureOpenAiChat(user);
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
     expect(await screen.findByText(detail)).toBeInTheDocument();
     const nameInput = screen.getByRole("textbox", { name: /Registry Name/ });
@@ -4285,7 +4324,7 @@ describe("CreateTargetDialog saving", () => {
     const select = screen.getByText("Select a target to add...").closest("select")!;
     await user.selectOptions(select, "saved_chat");
     await user.selectOptions(select, "startup_chat");
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
     await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
@@ -4384,7 +4423,7 @@ describe("CreateTargetDialog saving", () => {
     ));
     await act(async () => {});
 
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeInTheDocument();
     expect(screen.queryByText("This target can't be saved")).not.toBeInTheDocument();
   });
 
@@ -4408,7 +4447,7 @@ describe("CreateTargetDialog saving", () => {
       answers[stale]({ not_saveable_reason: "Refused." });
     });
 
-    expect(screen.getByRole("button", { name: "Save Target" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Save Target" })).toBeInTheDocument();
     expect(screen.queryByText(/Refused\./)).not.toBeInTheDocument();
   });
 });

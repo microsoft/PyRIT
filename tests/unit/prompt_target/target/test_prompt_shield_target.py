@@ -166,6 +166,11 @@ async def test_prompt_shield_response_validation(promptshield_target: PromptShie
     promptshield_target._validate_response(request_body={}, response_body={})
 
 
+def test_prompt_shield_response_validation_is_keyword_only(promptshield_target: PromptShieldTarget):
+    with pytest.raises(TypeError):
+        promptshield_target._validate_response({}, {})  # ty: ignore[too-many-positional-arguments]
+
+
 @pytest.mark.usefixtures("patch_central_database")
 def test_api_key_authentication():
     """Test that API key authentication works correctly."""

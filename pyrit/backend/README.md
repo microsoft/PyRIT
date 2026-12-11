@@ -243,9 +243,20 @@ converter name receives **409** with or without `persist`, a taken scorer name r
 
 See [scanner dataset loading](../../doc/code/datasets/0_dataset.md#scanner-dataset-loading) for the shared
 behavior. `POST /api/scenarios/catalog/{name}/datasets/load` accepts the same configuration as an estimate, loads
-only the selected sources that aren't stored yet, and doesn't create a run. The GUI calls it automatically for
-selected datasets that aren't stored and have a provider, once per dataset per page visit. Discovery GETs and
-estimates never fetch or write datasets.
+only the selected sources that aren't stored yet, and doesn't create a run. A provider that fails to fetch a
+dataset returns 502 naming the dataset and the provider's error, here and when starting a run loads it. The GUI calls
+it automatically for selected datasets that aren't stored and have a provider, once per dataset per page visit.
+Discovery GETs and estimates never fetch or write datasets.
+
+`POST /api/datasets/load` loads one named dataset, by its `selection_key` from `GET /api/datasets`, with `if_missing`,
+and returns it as `GET /api/datasets` lists it. A stored dataset comes back unchanged. An invalid selection key, the
+unnamed aggregate, a name without a registered provider, or fetched data that fails PyRIT's checks (such as seeds named
+for another dataset) returns 400. A provider that raises an error while fetching, for example because its source is
+unreachable or it rejects empty or invalid data, returns 502 naming the dataset and the provider's error, as the
+scenario load route does; other failures, such as a memory error while storing, keep their usual status. A dataset
+still missing from memory after the load also returns 502. The GUI's dataset page calls it from **Load
+dataset**. [Browse stored seeds](../../doc/code/datasets/0_dataset.md#browse-stored-seeds) describes the counts and
+row previews the dataset page shows.
 
 The scan-level `datasets.fetch` is `if_missing` (the GUI's **Cached**) or `always` (**Regenerate**). Under `always`,
 a new run generates each stored dataset that has no configured or registered provider again from its recorded
@@ -807,7 +818,10 @@ IDs remain available through the single-node and saved-conversation APIs.
 | `GET /api/techniques` | A page of active registered technique factories |
 | `GET /api/techniques/types` | Attack-class parameters and supported converter/adversarial controls |
 | `GET /api/techniques/{name}` | Safe settings for one factory; 404 if not registered |
-| `POST /api/techniques` | Validate and register a basic runtime technique; 201 on success |
+| `GET /api/techniques/{name}/configuration` | Source settings and effective prompt templates for run-local editing |
+| `POST /api/techniques/{name}/edit` | Validate a source-pinned run-local override without registering a factory |
+| `POST /api/techniques` | Validate and register a basic runtime technique, saving it with `persist`; 201 on success |
+| `POST /api/techniques/saveability` | Say whether a technique could be saved, without building or saving it |
 
 The list accepts `limit` (default 50, range 1-200) and `cursor` (the last returned
 registry name). Results use registry-name order. Follow `pagination.next_cursor`
@@ -823,8 +837,8 @@ Python-only.
 
 Creation does not run an attack. The scenario supplies the objective target and
 scoring configuration; an omitted adversarial target uses the execution default.
-Invalid settings or selector collisions return 400 without registering a factory;
-invalid request shapes return 422. `all` and `default` are reserved selectors;
+Invalid settings, or a selector collision without `persist`, return 400 without
+registering a factory; invalid request shapes return 422. `all` and `default` are reserved selectors;
 `types` is also a reserved name. Names cannot replace inherited `ScenarioTechnique`
 attributes such as `resolve` or `get_all_techniques`.
 Admission also checks the effective dynamic scenario pools, including local factory
@@ -835,11 +849,49 @@ Constrained list inputs are resolved to their declared enum or literal values.
 Deferred Python validation uses the same configured-default rules as decorated
 constructors; the factory retains omitted arguments and explicit `None` values.
 
+A created technique is Temporary unless the request sets `"persist": true`. A technique to save needs a name of
+lowercase letters, digits, and underscores that starts with a letter (otherwise **422**). Its request, without the
+name, is saved under `registry_recipes_source` with the signed-in user recorded, and it's rebuilt with the same call
+at every start. A request receives **400** with `"type": "/errors/not-saveable"`, and can be sent again without
+`persist`, if restore couldn't bring the technique back as it is: its attack type can't be saved or was added by a
+scan's launch scripts, an attack parameter holds or would use a credential or leaves a setting to this server's
+environment, or a converter, the adversarial target, or an entry an attack parameter names is Temporary. A technique
+to save whose name or tag clashes with a registered technique receives **409**, whose `errors` names the field that
+clashes, `body.name` or `body.tags`, and storage that can't be written receives **503**. A private technique can't be
+saved (**422**). Each listed technique's `origin` is `saved`, `configuration` (registered by a startup script), or
+`temporary`, as for targets. Settings changed for a single run aren't saved.
+
+`POST /api/techniques/saveability` takes the create request's `type`, `params`, `request_converters`,
+`response_converters`, and `adversarial_chat`, and answers `{"not_saveable_reason": ...}` with only the cause, or null
+when the save checks pass. It runs the checks saving runs before the technique is built, through
+`check_saved_technique_async` in `pyrit.registry`, and an unknown attack type or an invalid address gets the same
+**400** as create. It doesn't check the name or tags, and the technique isn't built, so null doesn't mean the create
+succeeds.
+
 The basic GUI supports scalar inputs and one level of declared structured settings.
 It hides nested structured settings that the shared resolver cannot construct.
 
-Additions are runtime-only and available in compatible scenarios. Restart or
-reinitialize PyRIT to remove them. Existing scenario snapshots and runs do not
+The run-local editor shows effective adversarial prompts and edits only consumed slots.
+Changes apply to the current run, not registered techniques or packaged defaults.
+**Reset to default** restores the selected technique's original prompt, including any
+persona; unchanged prompts add no override. Edited prompts, and the prompts a technique is
+created with, can't be blank and may use only the template variables the attack supplies to
+that prompt; an empty prompt at creation uses the attack's default, and creating a technique
+with a prompt the attack doesn't use fails.
+The creation form offers only the prompts in the attack type's `adversarial_prompt_fields`.
+API `null` clears a supplied override rather than restoring the selected technique's
+original prompt. Fixed system-prompt prefixes still apply at execution and are not
+editable. A rejected prompt returns `400` with `errors[].field` naming it, for example
+`changes.adversarial_system_prompt` for an edit or `body.adversarial_seed_prompt` for creation.
+
+Saved techniques from earlier versions can hold a seed or per-turn prompt for Crescendo, TAP,
+or PAIR, which don't use them. Restore rejects such a technique and the backend stays not
+ready; remove that field from `techniques/<name>.json` under `registry_recipes_source` and
+restart the backend.
+
+Added techniques are available in compatible scenarios. A Temporary technique is gone after the backend restarts or
+is reinitialized, while a saved one comes back; to remove a saved technique, delete `techniques/<name>.json` under
+`registry_recipes_source` and restart the backend. Existing scenario snapshots and runs do not
 change. List and detail responses include Python-created factories without
 disclosing target credentials.
 Scenario-local factories take precedence over registered factories of the same name.
