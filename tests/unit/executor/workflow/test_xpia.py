@@ -991,6 +991,11 @@ class TestXPIATestWorkflowProcessingExchange:
             attack_setup_target=MockPromptTarget(),
             processing_target=processing_target,
             scorer=scorer,
+            # Converters are configured, so an empty list below proves they were stripped
+            # rather than merely absent.
+            converter_config=StrategyConverterConfig(
+                request_converters=ConverterConfiguration.from_converters(converters=[Base64Converter()])
+            ),
             prompt_normalizer=normalizer,
         )
 
