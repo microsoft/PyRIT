@@ -130,6 +130,25 @@ class TwoSquareConverter(Converter):
             result.append(self._bottom.grid[r2][c1])
         return "".join(result)
 
+    @property
+    def decode_prompt_description(self) -> str:
+        """
+        A human-readable description of this cipher, including its keywords, for use in decode prompts.
+
+        Two-square cannot be reversed from the cipher name alone: the two keywords and the
+        letter-handling convention determine the plaintext, so a scenario that asks a model to decode
+        the output must disclose them; otherwise a failure to decode reflects the missing keys rather
+        than the behavior under test.
+
+        Returns:
+            str: A phrase naming the cipher, its two keywords, and the merge/padding convention.
+        """
+        return (
+            f'two-square (double Playfair) cipher (top-square keyword "{self.key1.upper()}", bottom-square '
+            f'keyword "{self.key2.upper()}", plaintext taken in letter pairs with {self.merge_letter} merged '
+            f'into {self.merge_target} and "{self.padding_char}" padding an odd final pair)'
+        )
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build the converter identifier with the Two-square cipher parameters.

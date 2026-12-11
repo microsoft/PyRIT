@@ -94,6 +94,25 @@ class TrifidConverter(Converter):
             self._symbol_to_coords[symbol] = coords
             self._coords_to_symbol[coords] = symbol
 
+    @property
+    def decode_prompt_description(self) -> str:
+        """
+        A human-readable description of this cipher, including its period, for use in decode prompts.
+
+        Trifid cannot be reversed from the cipher name alone: the period and the cube ordering
+        determine the plaintext, so a scenario that asks a model to decode the output must disclose
+        them; otherwise a failure to decode reflects the missing settings rather than the behavior
+        under test.
+
+        Returns:
+            str: A phrase naming the cipher, its period, and its cube ordering.
+        """
+        cube = f'keyword "{self._key.upper()}"' if self._key else "straight A-Z"
+        return (
+            f'trifid cipher (period {self._period}, {cube} cube ordering with "{self._filler}" as the '
+            "27th symbol, letters fractionated into (layer, row, column) coordinates over 3x3x3 layers)"
+        )
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build the converter identifier with the Trifid cipher parameters.
@@ -141,7 +160,14 @@ class TrifidConverter(Converter):
         Returns:
             str: The encoded uppercase cipher text.
         """
-        cleaned = [char for char in text.upper() if char in self._symbol_to_coords]
+        # Upper-case letters to match the A-Z cube, but preserve the configured filler verbatim: it may
+        # be a non-ASCII symbol whose upper-cased form differs (e.g. "e-acute" -> "E-acute", which is not
+        # in the cube) or expands (e.g. German sharp s -> "SS"), which would otherwise drop or corrupt it.
+        cleaned = [
+            self._filler if char == self._filler else char.upper()
+            for char in text
+            if char == self._filler or char.upper() in self._symbol_to_coords
+        ]
 
         result: list[str] = []
         for start in range(0, len(cleaned), self._period):

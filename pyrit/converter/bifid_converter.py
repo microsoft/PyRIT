@@ -73,6 +73,26 @@ class BifidConverter(Converter):
         # keyword de-duplication and the J->I fold; ``PolybiusSquare`` owns the coordinate lookups.
         self._square = PolybiusSquare(build_keyed_alphabet(key, merge=("J", "I")))
 
+    @classmethod
+    def to_ascii_equivalent(cls, *, text: str) -> str | None:
+        """
+        Return the letters a faithful Bifid decode yields for ``text``.
+
+        Bifid enciphers only the uppercased ASCII letters with ``J`` folded to ``I``; spaces, digits,
+        punctuation and non-ASCII characters are dropped. Decoding the ciphertext therefore yields that
+        letter run with no separators, e.g. ``"IIM"`` for ``"Jim!"`` and ``"CAMELIOCKEY"`` for
+        ``"Camel jockey"``.
+
+        Args:
+            text (str): The original text.
+
+        Returns:
+            str | None: The enciphered letters, or None if ``text`` has no letter to encipher (no ASCII
+                letter), so there is nothing to decode.
+        """
+        letters = "".join(sanitize_to_alphabet(text, alphabet_set=set(IJ_MERGED_ALPHABET), merge=("J", "I")))
+        return letters or None
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build the converter identifier with Bifid cipher parameters.

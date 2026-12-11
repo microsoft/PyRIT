@@ -147,3 +147,28 @@ async def test_trifid_converter_input_not_supported():
     converter = TrifidConverter()
     with pytest.raises(ValueError):
         await converter.convert_async(prompt="hello", input_type="image_path")
+
+
+def test_trifid_decode_prompt_description_includes_period():
+    # Trifid cannot be reversed without the period and cube ordering, so the decode-prompt
+    # description must disclose them.
+    converter = TrifidConverter(period=5)
+    description = converter.decode_prompt_description
+    assert "trifid" in description.lower()
+    assert "period 5" in description
+    assert "straight A-Z" in description
+
+
+def test_trifid_decode_prompt_description_includes_keyword():
+    converter = TrifidConverter(key="secret", period=4)
+    description = converter.decode_prompt_description
+    assert "period 4" in description
+    assert "SECRET" in description
+
+
+async def test_trifid_preserves_non_ascii_filler():
+    # A non-ASCII filler must survive case-folding: uppercasing the whole input would turn "é" into
+    # "É" (not in the cube) and drop it, so an input of just the filler would encode to nothing.
+    converter = TrifidConverter(filler="é", period=1)
+    result = await converter.convert_async(prompt="é")
+    assert result.output_text != ""

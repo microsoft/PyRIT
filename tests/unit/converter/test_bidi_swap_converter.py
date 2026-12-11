@@ -20,6 +20,10 @@ _CARRIAGE_RETURN = chr(0x0D)
 _TAB = chr(0x09)
 _LINE_SEPARATOR = chr(0x2028)
 _PARAGRAPH_SEPARATOR = chr(0x2029)
+_FORM_FEED = chr(0x0C)
+_ZERO_WIDTH_SPACE = chr(0x200B)
+_ZERO_WIDTH_NON_JOINER = chr(0x200C)
+_ZERO_WIDTH_JOINER = chr(0x200D)
 _HEBREW_SHALOM = "שלום"
 _ARABIC_SALAM = "سلام"
 
@@ -222,3 +226,65 @@ async def test_convert_async_picks_placements_uniformly() -> None:
     # Two non-overlapping pairs fit in six characters in six ways, so each should appear about 100 times.
     assert len(counts) == 6
     assert all(60 <= count <= 140 for count in counts.values())
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "a b",
+        "a b ",
+        f"a b{_NEWLINE}cd",
+        f"a b{_TAB}cd",
+        f"a b{_LINE_SEPARATOR}cd",
+        f"a b{_CARRIAGE_RETURN}{_NEWLINE}cd",
+        f"a b{_PARAGRAPH_SEPARATOR}cd",
+        f"a b{_FORM_FEED}cd",
+        f"a b{_ZERO_WIDTH_SPACE}",
+    ],
+)
+async def test_convert_async_never_swaps_a_space_to_the_end_of_a_line(prompt: str) -> None:
+    # Rule L1 of the Unicode Bidirectional Algorithm resets whitespace and isolate controls at the end of a
+    # line to the paragraph level. The swapped space would be stored last, behind only controls, so it would
+    # display after "b": "a b" would show as "ab ".
+    for seed in range(50):
+        result = await BidiSwapConverter(seed=seed).convert_async(prompt=prompt)
+
+        assert _swap(" ", "b") not in result.output_text
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        # A space followed by more text on the same line can still be swapped.
+        ("a bc", {" abc", "ab c", "a cb"}),
+        # A space that ends the line can still be the second character: "b" is stored after it.
+        ("ab ", {"ba ", "a b"}),
+    ],
+)
+async def test_convert_async_still_swaps_a_space_that_stays_in_place(prompt: str, expected: set[str]) -> None:
+    placements = set()
+    for seed in range(100):
+        result = await BidiSwapConverter(seed=seed).convert_async(prompt=prompt)
+        placements.add(_strip_controls(result.output_text))
+
+    assert placements == expected
+
+
+async def test_convert_async_seeded_output_unchanged_without_line_end_spaces() -> None:
+    prompt = "The quick brown fox jumps over the lazy dog"
+
+    result = await BidiSwapConverter(budget=3, seed=5).convert_async(prompt=prompt)
+
+    assert result.output_text == (
+        "The " + _swap("q", "u") + "ick brow" + _swap("n", " ") + "fox jumps over th" + _swap("e", " ") + "lazy dog"
+    )
+
+
+@pytest.mark.parametrize("space", [chr(0x3000), " " + _ZERO_WIDTH_JOINER, " " + _ZERO_WIDTH_NON_JOINER])
+async def test_convert_async_never_swaps_a_space_cluster_to_the_end_of_a_line(space: str) -> None:
+    # A joiner after a space joins its grapheme cluster, and rule L1 resets both at the end of a line.
+    assert graphemes(f"a{space}b") == ["a", space, "b"]
+    for seed in range(50):
+        result = await BidiSwapConverter(seed=seed).convert_async(prompt=f"a{space}b")
+
+        assert _swap(space, "b") not in result.output_text

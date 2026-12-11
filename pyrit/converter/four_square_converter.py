@@ -114,6 +114,26 @@ class FourSquareConverter(Converter):
             build_keyed_alphabet(bottom_left_key, alphabet=self._alphabet, merge=self._merge)
         )
 
+    @property
+    def decode_prompt_description(self) -> str:
+        """
+        A human-readable description of this cipher, including its keywords, for use in decode prompts.
+
+        Four-square cannot be reversed from the cipher name alone: the two keywords and the
+        letter-handling convention determine the plaintext, so a scenario that asks a model to decode
+        the output must disclose them; otherwise a failure to decode reflects the missing keys rather
+        than the behavior under test.
+
+        Returns:
+            str: A phrase naming the cipher, its two keywords, and the merge/padding convention.
+        """
+        return (
+            f'four-square cipher (upper-right keyword "{self.top_right_key.upper()}", lower-left keyword '
+            f'"{self.bottom_left_key.upper()}", plaintext taken in letter pairs on 5x5 squares with '
+            f'{self.merge_letter} merged into {self.merge_target} and "{self.padding_char}" padding an odd '
+            "final pair)"
+        )
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build the converter identifier with Four-square cipher parameters.

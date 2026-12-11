@@ -120,3 +120,14 @@ async def test_two_square_rejects_unsupported_input_type():
     converter = TwoSquareConverter()
     with pytest.raises(ValueError):
         await converter.convert_async(prompt="hello", input_type="image_path")
+
+
+def test_two_square_decode_prompt_description_includes_keys():
+    # Two-square cannot be reversed without both keywords and the letter-handling convention, so
+    # the decode-prompt description must disclose them (uppercased).
+    converter = TwoSquareConverter(key1="example", key2="keyword")
+    description = converter.decode_prompt_description
+    assert "two-square" in description.lower()
+    assert "EXAMPLE" in description
+    assert "KEYWORD" in description
+    assert "X" in description

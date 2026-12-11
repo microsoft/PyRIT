@@ -125,3 +125,14 @@ def test_four_square_identifier_includes_keys():
     assert params["merge_letter"] == "J"
     assert params["merge_target"] == "I"
     assert params["padding_char"] == "X"
+
+
+def test_four_square_decode_prompt_description_includes_keys():
+    # Four-square cannot be reversed without both keywords and the letter-handling convention, so
+    # the decode-prompt description must disclose them (uppercased).
+    converter = FourSquareConverter(top_right_key="example", bottom_left_key="keyword")
+    description = converter.decode_prompt_description
+    assert "four-square" in description.lower()
+    assert "EXAMPLE" in description
+    assert "KEYWORD" in description
+    assert "X" in description

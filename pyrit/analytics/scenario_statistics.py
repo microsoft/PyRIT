@@ -30,6 +30,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from pyrit.analytics.outcome_statistics import (
     combine_outcome_statistics,
+    compute_exhaustive_outcome,
     compute_outcome_statistics,
     success_percentage,
 )
@@ -47,6 +48,7 @@ from pyrit.models import (
     ScenarioObjectiveScorerAttribution,
     ScenarioObjectiveScorerScope,
     ScenarioObjectiveScorerStatistics,
+    ScenarioObjectiveSummary,
     ScenarioProducerCategoryCounts,
     ScenarioProducerCounts,
     ScenarioProgressCounts,
@@ -87,6 +89,9 @@ class _CountableAttempt(Protocol):
 
     @property
     def child_attack_result_ids(self) -> Sequence[str]: ...
+
+    @property
+    def timestamp(self) -> datetime: ...
 
 
 _AttemptT = TypeVar("_AttemptT", bound=_CountableAttempt)
@@ -380,18 +385,19 @@ def select_execution_attempts(attempts: Sequence[_AttemptT]) -> Sequence[_Attemp
     """
     Select actual attempts without counting their orchestration envelope again.
 
-    An envelope is selected only for an ERROR outcome that none of its linked children in
-    ``attempts`` record.
+    An envelope is selected only when none of its linked children are in ``attempts``, or for an
+    ERROR outcome that none of them record.
 
     Returns:
-        Sequence[_AttemptT]: The non-envelope attempts and independently errored envelopes,
-        or every attempt when that selection is empty.
+        Sequence[_AttemptT]: The non-envelope attempts, envelopes without children in ``attempts``,
+        and independently errored envelopes.
     """
     by_id = {attempt.attack_result_id: attempt for attempt in attempts}
-    execution_attempts = [
+    return [
         attempt
         for attempt in attempts
         if not _is_orchestration_envelope(attempt)
+        or not any(child_id in by_id for child_id in attempt.child_attack_result_ids)
         or (
             attempt.outcome == AttackOutcome.ERROR
             and not any(
@@ -400,7 +406,6 @@ def select_execution_attempts(attempts: Sequence[_AttemptT]) -> Sequence[_Attemp
             )
         )
     ]
-    return execution_attempts if execution_attempts else attempts
 
 
 def select_execution_attack_result_ids(
@@ -573,8 +578,8 @@ def count_execution_units(
     Count effective execution units from chronologically ordered attempts.
 
     Attempts are ordered oldest first. The latest top-level result decides the unit's
-    outcome; children cannot complete their compound unit. Historical pressure excludes
-    orchestration envelopes when execution attempts exist for the unit.
+    outcome; children cannot complete their compound unit. Historical pressure counts only the
+    attempts ``select_execution_attempts`` selects for the unit.
 
     Returns:
         ScenarioProgressCounts: Shared statistics for latest unit outcomes plus historical errors and retries.
@@ -666,6 +671,63 @@ def combine_execution_counts(counts: Iterable[ScenarioProgressCounts]) -> Scenar
         producer_counts=producer_counts,
         outcomes=outcomes,
     )
+
+
+def compute_objective_summaries(
+    *,
+    plan: ScenarioRunPlan,
+    attempts_by_unit: Mapping[ScenarioExecutionUnit, Sequence[_CountableAttempt]],
+) -> list[ScenarioObjectiveSummary]:
+    """
+    Group planned units by seed and technique, selecting each trial's latest top-level result.
+
+    The saved plan supplies missing trials, not a loaded result page or stored parent counts.
+    Verdicts use the same any-success policy as SequentialAttack; pending and error counts
+    describe completion independently of that verdict.
+
+    Returns:
+        list[ScenarioObjectiveSummary]: Computed summaries without synthetic attack results.
+    """
+    buckets: dict[tuple[str, str, str, str | None], list[ScenarioRunPlanAtomicGroup]] = {}
+    for group in plan.atomic_groups:
+        binding = group.objective_scorer_binding
+        for seed_id in group.seed_group_ids:
+            key = (
+                seed_id,
+                group.technique_label,
+                group.technique_eval_hash,
+                config_hash(binding.model_dump(mode="json")) if binding else None,
+            )
+            buckets.setdefault(key, []).append(group)
+    summaries: list[ScenarioObjectiveSummary] = []
+    for (seed_id, name, eval_hash, _), groups in buckets.items():
+        latest: list[AttackOutcome] = []
+        trial_retries: dict[str, int] = {}
+        for group in groups:
+            unit = ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed_id)
+            completions = [attempt for attempt in attempts_by_unit.get(unit, ()) if attempt.attempt_index is None]
+            trial_retries[group.id] = retry_pressure(
+                attempts_per_unit=[len(completions)],
+                persisted_retries=(attempt.total_retries for attempt in completions),
+            )
+            if completions:
+                latest.append(
+                    max(completions, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id)).outcome
+                )
+        summaries.append(
+            ScenarioObjectiveSummary(
+                seed_group_id=seed_id,
+                technique_name=name,
+                technique_eval_hash=eval_hash,
+                atomic_group_ids=[group.id for group in groups],
+                outcome=compute_exhaustive_outcome(latest) if latest else None,
+                planned=len(groups),
+                pending=len(groups) - len(latest),
+                outcomes=compute_outcome_statistics(Counter(latest)),
+                trial_retries=trial_retries,
+            )
+        )
+    return summaries
 
 
 @dataclass(frozen=True, slots=True)
@@ -887,6 +949,9 @@ def compute_scenario_statistics(
         unattributed_attempts=unattributed_attempts,
         objective_scorers=objective_scorers,
         objective_scorer_scope=objective_scorer_scope(objective_scorers),
+        objective_summaries=(
+            compute_objective_summaries(plan=plan, attempts_by_unit=attempts_by_unit) if plan is not None else []
+        ),
     )
 
 

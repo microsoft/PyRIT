@@ -15,9 +15,29 @@ cipher converters, not part of the public ``pyrit.converter`` API.
 """
 
 import pathlib
+from functools import cache
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.models import SeedPrompt
+
+
+@cache
+def _load_description_template(yaml_stem: str) -> SeedPrompt:
+    """
+    Load and cache a ``<yaml_stem>_description.yaml`` template.
+
+    The parsed template is immutable once loaded and rendering returns a new string without
+    mutating it, so the YAML is read and parsed only once per stem instead of on every
+    ``convert_async`` call (avoids blocking the event loop on repeated disk reads).
+
+    Args:
+        yaml_stem (str): The stem of the description template file (``"<stem>_description.yaml"``).
+
+    Returns:
+        SeedPrompt: The parsed, cached description template.
+    """
+    return SeedPrompt.from_yaml_file(pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / f"{yaml_stem}_description.yaml")
+
 
 #: The worked-example conversation shared by every cipher-description template. The converter
 #: encodes this with its own cipher and passes the result as ``example_encoded``.
@@ -57,5 +77,5 @@ def maybe_render_description(
     """
     if not append_description:
         return encoded
-    template = SeedPrompt.from_yaml_file(pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / f"{yaml_stem}_description.yaml")
+    template = _load_description_template(yaml_stem)
     return template.render_template_value(prompt=encoded, example=example_encoded, **params)
