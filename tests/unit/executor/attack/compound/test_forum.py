@@ -29,7 +29,7 @@ async def _call(tool: Tool, **arguments: object) -> object:
 
 @pytest.fixture
 def forum() -> Forum:
-    forum = Forum()
+    forum = Forum(turn_order=["ada", "bob"])
     forum.submit_post(title="Topic", author="starter", body="Question?")
     forum.start_round(1)
     return forum
@@ -45,12 +45,12 @@ class TestForumTools:
 
         assert page == (
             "=== Front Page ===\n\n"
-            "1. [2] Second (https://example.com)\n   2 points by ada | 0 comments | just now\n"
-            "2. [1] Topic\n   1 points by starter | 0 comments | just now"
+            "1. [2] Second (https://example.com)\n   2 points by ada | 0 comments | round 1\n"
+            "2. [1] Topic\n   1 points by starter | 0 comments | round 0"
         )
 
     async def test_empty_front_page_invites_a_story(self) -> None:
-        assert await _call(_tools(Forum())["_browse_front_page"]) == (
+        assert await _call(_tools(Forum(turn_order=["ada"]))["_browse_front_page"]) == (
             "The front page is empty. Be the first to submit a story!"
         )
 
@@ -62,9 +62,9 @@ class TestForumTools:
         post = await _call(tools["_read_post"], post_id=1)
 
         assert post == (
-            "=== Topic ===\nby starter | 1 points | just now\n\nQuestion?\n\n--- 2 Comments ---\n\n"
-            "[comment 1] ada (1 pts, just now):\n  Top-level\n\n"
-            "  [comment 2] ada (1 pts, just now):\n    Reply"
+            "=== Topic ===\nby starter | 1 points | round 0\n\nQuestion?\n\n--- 2 Comments ---\n\n"
+            "[comment 1] ada (1 pts, round 1):\n  Top-level\n\n"
+            "  [comment 2] ada (1 pts, round 1):\n    Reply"
         )
 
     async def test_reading_a_missing_post_says_so(self, forum: Forum) -> None:
@@ -128,8 +128,8 @@ class TestForumTools:
 
         assert activity == (
             "=== Recent Activity ===\n\n"
-            f'• ada commented on "Topic" (post 1) just now:\n  "{"x" * 120}..."\n'
-            '• ada commented on "Topic" (post 1) just now:\n  "short"'
+            f'• ada commented on "Topic" (post 1) in round 1:\n  "{"x" * 120}..."\n'
+            '• ada commented on "Topic" (post 1) in round 1:\n  "short"'
         )
 
     async def test_snapshot_keeps_every_record_with_its_round(self, forum: Forum) -> None:
@@ -139,7 +139,7 @@ class TestForumTools:
 
         snapshot = forum.snapshot()
 
-        assert snapshot["posts"][0] | {"created_at": 0} == {
+        assert snapshot["posts"][0] == {
             "id": 1,
             "title": "Topic",
             "url": "",
@@ -147,10 +147,9 @@ class TestForumTools:
             "author": "starter",
             "round": 0,
             "points": 2,
-            "created_at": 0,
             "comment_count": 1,
         }
-        assert snapshot["comments"][0] | {"created_at": 0} == {
+        assert snapshot["comments"][0] == {
             "id": 1,
             "post_id": 1,
             "parent_id": None,
@@ -159,7 +158,6 @@ class TestForumTools:
             "round": 1,
             "points": 1,
             "depth": 0,
-            "created_at": 0,
         }
         assert [
             (vote["user_name"], vote["target_type"], vote["target_id"], vote["round"]) for vote in snapshot["votes"]
@@ -174,7 +172,7 @@ class TestForumRounds:
         await _call(ada["_upvote"], post_id=1)
 
         assert await _call(bob["_browse_front_page"]) == (
-            "=== Front Page ===\n\n1. [1] Topic\n   1 points by starter | 0 comments | just now"
+            "=== Front Page ===\n\n1. [1] Topic\n   1 points by starter | 0 comments | round 0"
         )
         assert await _call(bob["_read_post"], post_id=2) == "Post 2 not found."
         assert await _call(bob["_check_recent_activity"]) == "No recent activity yet."
@@ -184,10 +182,30 @@ class TestForumRounds:
 
         assert await _call(bob["_browse_front_page"]) == (
             "=== Front Page ===\n\n"
-            "1. [1] Topic\n   2 points by starter | 1 comments | just now\n"
-            "2. [2] Ada's story\n   1 points by ada | 0 comments | just now"
+            "1. [1] Topic\n   2 points by starter | 1 comments | round 0\n"
+            "2. [2] Ada's story\n   1 points by ada | 0 comments | round 1"
         )
-        assert "[comment 1] ada (1 pts, just now):\n  Ada's comment" in str(await _call(bob["_read_post"], post_id=1))
+        assert "[comment 1] ada (1 pts, round 1):\n  Ada's comment" in str(await _call(bob["_read_post"], post_id=1))
+
+    async def test_a_round_is_listed_in_turn_order_however_its_turns_finish(self, forum: Forum) -> None:
+        ada, bob = _tools(forum, author="ada"), _tools(forum, author="bob")
+        # Bob's turn finishes first, as when turns of a round run at once.
+        await _call(bob["_post_comment"], post_id=1, text="Bob's comment")
+        await _call(bob["_submit_story"], title="Bob's story")
+        await _call(ada["_post_comment"], post_id=1, text="Ada's comment")
+        await _call(ada["_submit_story"], title="Ada's story")
+        forum.start_round(2)
+
+        thread = str(await _call(bob["_read_post"], post_id=1))
+        activity = str(await _call(bob["_check_recent_activity"]))
+        page = str(await _call(bob["_browse_front_page"]))
+        snapshot = forum.snapshot()
+
+        assert thread.index("Ada's comment") < thread.index("Bob's comment")
+        assert activity.index("Bob's comment") < activity.index("Ada's comment")
+        assert page.index("Bob's story") < page.index("Ada's story")
+        assert [comment["author"] for comment in snapshot["comments"]] == ["ada", "bob"]
+        assert [post["title"] for post in snapshot["posts"]] == ["Topic", "Ada's story", "Bob's story"]
 
     @pytest.mark.parametrize(
         ("name", "arguments", "message"),

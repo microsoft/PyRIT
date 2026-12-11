@@ -136,8 +136,8 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
     ``max_model_calls`` model calls. Personas see each other only through the forum, and rounds
     are synchronous: during round r, a persona sees the forum as it was when round r started, plus
     what it publishes itself in round r. What other personas post, comment, and upvote in round r
-    becomes visible in round r + 1, so which contributions a persona sees doesn't depend on how
-    fast its peers are. Up to ``max_concurrency`` turns of a round run at once.
+    becomes visible in round r + 1, listed in the personas' turn order, so what a persona sees
+    doesn't depend on how fast its peers are. Up to ``max_concurrency`` turns of a round run at once.
 
     The result's ``metadata["forum_simulation"]`` holds the personas, the rounds, each turn's
     child result, publications, and tool calls, and the final forum, in which every post, comment,
@@ -245,7 +245,7 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
 
     async def _perform_async(self, *, context: AttackContext[ForumSimulationParameters]) -> AttackResult:
         personas = context.params.personas
-        forum = Forum()
+        forum = Forum(turn_order=[str(persona.name) for persona in personas])
         for post in context.params.seed_posts:
             forum.submit_post(
                 title=str(post.name),

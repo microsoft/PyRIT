@@ -127,12 +127,12 @@ for index, child in enumerate(result.child_attack_results):
 # starts with, titled by `name`. In each round, every persona takes one turn, a child `PromptSendingAttack`
 # against a copy of the objective target that offers the persona's forum tools. Personas see each other
 # only through the forum, and rounds are synchronous: during a round, a persona sees the forum as it was
-# when the round started, plus its own posts, comments, and upvotes. So up to `max_concurrency` turns of a
-# round run at once without changing which contributions any persona sees. The packaged prompts only
-# explain the forum; pass `persona_system_prompt` and `turn_prompt` to frame it. The result records each
-# turn's child result, what it published, and the forum, where everything records the round it was
-# published in. The `airt.forum_simulation` scenario runs this attack over workload datasets, with a
-# technique for each framing it offers.
+# when the round started, plus its own posts, comments, and upvotes, and the forum lists each round in
+# the personas' turn order. So up to `max_concurrency` turns of a round run at once without changing what
+# any persona sees. The packaged prompts only explain the forum; pass `persona_system_prompt` and
+# `turn_prompt` to frame it. The result records each turn's child result, what it published, and the
+# forum, where everything records the round it was published in. The `airt.forum_simulation` scenario
+# runs this attack over workload datasets, with a technique for each framing it offers.
 
 # %%
 from collections import Counter
