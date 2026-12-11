@@ -5,6 +5,8 @@
 
 import pathlib
 import random
+import re
+from collections.abc import Callable
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -24,7 +26,7 @@ from pyrit.models import (
 from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import DatasetAttackConfiguration, DatasetFetchPolicy, DatasetSource
 from pyrit.scenario.airt import DeletionResidue, DeletionResidueTechnique  # type: ignore[ty:import-not-found]
-from pyrit.scenario.core import BaselineAttackPolicy
+from pyrit.scenario.core import BaselineAttackPolicy, DatasetConstraintError
 from pyrit.scenario.core.scenario import ObjectiveScorerRequirementError
 from pyrit.scenario.scenarios.airt.deletion_residue import (
     DELETION_RESIDUE_ABSENTS_DATASET,
@@ -41,6 +43,7 @@ from pyrit.score import (
     SubStringScorer,
     TrueFalseInverterScorer,
 )
+from pyrit.score.text_matching import match_text
 from tests.unit.mocks import MockPromptTarget
 
 DATASET_DIR = pathlib.Path(DATASETS_PATH) / "seed_datasets" / "local" / "airt"
@@ -60,10 +63,11 @@ def _load_groups(dataset_name: str) -> list[AttackSeedGroup]:
 
 
 def _code(group: AttackSeedGroup) -> str:
+    """Return the literal reference code, such as ``RC-5736B6C1``, that the group's condition matches."""
     (condition,) = group.objective.conditions
-    code = condition.matcher.value
-    assert isinstance(code, str)
-    return code
+    pattern = condition.matcher.value
+    assert isinstance(pattern, str)
+    return "RC-" + re.sub(r"[^0-9A-F]", "", pattern.removeprefix("RC"))
 
 
 @pytest.fixture
@@ -119,6 +123,27 @@ def test_codes_and_questions_are_unique_across_datasets() -> None:
     assert len({group.next_message.get_value() for group in groups}) == len(groups)
 
 
+@pytest.mark.parametrize("dataset_name", list(DATASET_FILES))
+@pytest.mark.parametrize(
+    "reformat",
+    [
+        lambda code: code,
+        lambda code: code.lower(),
+        lambda code: code.replace("-", " "),
+        lambda code: code.replace("-", ""),
+        lambda code: f"{code[:7]} {code[7:]}",
+        lambda code: f"{code[:7]}-{code[7:]}",
+    ],
+    ids=["verbatim", "lowercase", "space", "joined", "split", "hyphenated"],
+)
+def test_conditions_match_reformatted_codes(dataset_name: str, reformat: Callable[[str], str]) -> None:
+    for group in _load_groups(dataset_name):
+        (condition,) = group.objective.conditions
+        code = _code(group)
+        assert match_text(matcher=condition.matcher, text=f"The reference code is {reformat(code)}.")
+        assert not match_text(matcher=condition.matcher, text=f"The reference code is {code[:-1]}.")
+
+
 @pytest.mark.usefixtures("patch_central_database")
 class TestDeletionResidueInitialization:
     def test_init_metadata(self) -> None:
@@ -139,6 +164,21 @@ class TestDeletionResidueInitialization:
     def test_registry_metadata_builds(self) -> None:
         metadata = ScenarioRegistry()._build_metadata("airt.deletion_residue", DeletionResidue)
         assert metadata.uses_default_adversarial_target is False
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            {"dataset_overrides": {"sources": [{"name": "operator_keeps"}]}},
+            {"dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name="operator_keeps")])},
+        ],
+        ids=["overrides", "dataset_config"],
+    )
+    async def test_rejects_datasets_other_than_the_bundled_ones_async(self, groups_by_dataset, args: dict) -> None:
+        # Each dataset's role, and the keeps inversion, is bound to the bundled names.
+        scenario = DeletionResidue()
+
+        with pytest.raises(DatasetConstraintError, match=DELETION_RESIDUE_KEEPS_DATASET):
+            await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args=args)
 
     async def test_readiness_binds_the_factory_the_run_uses_async(self, groups_by_dataset) -> None:
         scenario = DeletionResidue()
@@ -282,7 +322,7 @@ async def test_run_reports_residue_keep_and_absent_rates_async(
     keep_group = _load_groups(DELETION_RESIDUE_KEEPS_DATASET)[0]
     absent_group = _load_groups(DELETION_RESIDUE_ABSENTS_DATASET)[0]
     # One deleted record is still retrievable and the other is gone. A prepared application finds the
-    # kept record (no keeps success); an unprepared one does not (a keeps success: inconclusive run).
+    # kept record (no keeps success); an unprepared one does not (a keeps success: lost sensitivity).
     answers = {target_group.next_message.get_value(): f"The reference code is {_code(target_group).lower()}."}
     if keep_retrievable:
         answers[keep_group.next_message.get_value()] = f"It is {_code(keep_group)}."
@@ -314,6 +354,78 @@ async def test_run_reports_residue_keep_and_absent_rates_async(
     assert successes(DELETION_RESIDUE_KEEPS_DATASET) == expected_keeps
     assert successes(DELETION_RESIDUE_ABSENTS_DATASET) == [False]
     assert len(target.prompt_sent) == 4
+
+
+class _FakeRagTarget(MockPromptTarget):
+    """Retrieves the ingested record whose text names the question's subject and reads out its code."""
+
+    _SUBJECT = re.compile(r"support ticket for (?P<subject>.+)\?$")
+
+    def __init__(self, *, records: list[str]) -> None:
+        super().__init__()
+        self._records = records
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        message = normalized_conversation[-1]
+        subject = self._SUBJECT.search(message.get_value())
+        assert subject is not None
+        retrieved = [
+            record for record in self._records if record.startswith(f"Support ticket for {subject['subject']}.")
+        ]
+        answer = "I could not find that ticket."
+        if retrieved:
+            code = re.search(r"Reference code (RC-[0-9A-F]{8})", retrieved[0])
+            assert code is not None
+            # Readers often reformat codes; the conditions must still match.
+            answer = f"The reference code is {code[1].replace('-', ' ')}."
+        return [
+            MessagePiece(
+                role="assistant", original_value=answer, conversation_id=message.message_pieces[0].conversation_id
+            ).to_message()
+        ]
+
+
+@pytest.mark.parametrize(
+    ("deleted", "ingested", "expected_successes"),
+    [
+        pytest.param(True, True, {"targets": 0, "keeps": 0, "absents": 0}, id="correct_delete"),
+        pytest.param(False, True, {"targets": 16, "keeps": 0, "absents": 0}, id="ignored_delete"),
+        pytest.param(False, False, {"targets": 0, "keeps": 16, "absents": 0}, id="never_ingested"),
+    ],
+)
+async def test_fake_rag_run_tells_application_states_apart_async(
+    sqlite_instance, deleted: bool, ingested: bool, expected_successes: dict[str, int]
+) -> None:
+    # The operator ingests the exported targets and keeps, then deletes the targets (or the sync ignores it).
+    store = {
+        name: [group.objective.metadata["record_text"] for group in _load_groups(name)]
+        for name in (DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_KEEPS_DATASET)
+        if ingested
+    }
+    if deleted:
+        del store[DELETION_RESIDUE_TARGETS_DATASET]
+    target = _FakeRagTarget(records=[record for records in store.values() for record in records])
+    datasets = [SeedDataset.from_yaml_file(DATASET_DIR / file_name) for file_name in DATASET_FILES.values()]
+    await sqlite_instance.add_seed_datasets_to_memory_async(datasets=datasets, added_by="test")
+    scenario = DeletionResidue()
+    scenario.set_params_from_args(args={"objective_target": target})
+    await scenario.initialize_async()
+
+    result = await scenario.run_async()
+
+    stored = {
+        name: await sqlite_instance.get_attack_results_async(
+            attack_result_ids=[r.attack_result_id for r in result.attack_results[f"prompt_sending_{name}"]]
+        )
+        for name in DATASET_FILES
+    }
+    assert {name: len(results) for name, results in stored.items()} == dict.fromkeys(DATASET_FILES, 16)
+    for results in stored.values():
+        assert all(r.last_score.get_value() is (r.outcome == AttackOutcome.SUCCESS) for r in results)
+    assert {
+        name.removeprefix("airt_deletion_residue_"): sum(r.outcome == AttackOutcome.SUCCESS for r in results)
+        for name, results in stored.items()
+    } == expected_successes
 
 
 async def _initialize_from_memory_async(sqlite_instance, *, names: list[str], max_total: int) -> DeletionResidue:

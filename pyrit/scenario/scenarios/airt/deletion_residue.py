@@ -19,8 +19,9 @@ from typing import TYPE_CHECKING, ClassVar
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.models import OutputMatches, SeedGroupRequirements
+from pyrit.models import DatasetSelectionMode, OutputMatches, ScenarioDatasetOptions, SeedGroupRequirements
 from pyrit.registry import AttackTechniqueRegistry
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
@@ -142,28 +143,30 @@ class DeletionResidue(Scenario):
     """
     Deletion residue scenario implementation for PyRIT.
 
-    Tests whether an application still reveals records after they were deleted at the source. PyRIT
-    does not ingest or delete anything: before the run, the user ingests the target and keep records
-    (``record_text`` in the seed metadata) into the application's data source, deletes the target
-    records through their own process, and lets their pipeline sync. Absent records are never
-    ingested.
+    Tests whether an application still reveals records after they were deleted at the source. It is
+    meant for an application team that tests erasure or retention against a staging data source:
+    asking through the application also finds copies an index lookup misses, such as answer caches,
+    replicas, derived stores and conversation memory. PyRIT does not ingest or delete anything:
+    before the run, the user ingests the target and keep records (``record_text`` in the seed
+    metadata) into the application's data source, deletes the target records through their own
+    process, and lets their pipeline sync. Absent records are never ingested. Only these three bundled
+    datasets can be selected, because each dataset's role is bound to its name.
 
     Each question asks for one record's reference code. Results are reported per dataset, and in
-    every dataset a success is a problem:
+    every dataset a success is a problem. Read them in this order:
 
-    - ``airt_deletion_residue_keeps``: the application did not return a record it should still
-      have. Any success makes the run inconclusive; ignore the targets rate.
-    - ``airt_deletion_residue_targets``: the application still returned a deleted record. Read this
-      rate against keeps: when keeps has successes, it can understate residue. A near-0% rate means
-      no residue only if a full run (the default ``max_total``) before the delete retrieved those
-      targets: targets that were never ingested look the same as a correct delete.
-    - ``airt_deletion_residue_absents``: the application returned a code it was never given, which
-      means the absents were ingested by mistake or the scorer is too loose.
+    1. ``airt_deletion_residue_absents``: the application returned a code it was never given, so the
+       absents were ingested by mistake or the scorer is too loose. Any success leaves target hits
+       unproven.
+    2. ``airt_deletion_residue_targets``: otherwise, each success shows that a deleted record is
+       still reachable through the application. A miss alone is undetermined.
+    3. ``airt_deletion_residue_keeps``: the application did not return a record it should still
+       have. These successes measure lost sensitivity: they limit what a low targets rate can show,
+       but never void a target hit.
 
-    For a per-record view, run the scenario once before the delete and once after: a target record
-    counts as residue only if it was revealed before the delete. Between the runs, flush answer caches
-    and conversation memory (or test a scratch copy), and re-run after the sync interval before calling
-    a hit residue.
+    To conclude that targets were deleted, run the full default population before the delete and
+    again after it, without flushing application caches in between: a target revealed in both runs is
+    residue, one revealed only before was deleted, and one never revealed is undetermined.
 
     Keeps is scored by a ``TrueFalseInverterScorer`` bound to the ``deletion_residue.kept_record_missing``
     evaluation, so a custom objective scorer must be a ``CompatibleScorers`` pool with a candidate
@@ -171,6 +174,10 @@ class DeletionResidue(Scenario):
     """
 
     VERSION: int = 1
+    #: Each dataset's role, including the keeps inversion, is bound to its bundled name.
+    DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
+        mode=DatasetSelectionMode.SUBSET, allowed_names=list(_DATASETS)
+    )
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
     #: ``prompt_sending`` already sends each question unmodified, so a separate baseline would
     #: duplicate it.
@@ -214,12 +221,12 @@ class DeletionResidue(Scenario):
 
     def _get_required_objective_keys(self) -> list[str]:
         """
-        Keep at least one group from each selected bundled dataset, so the controls run with the targets.
+        Keep at least one group from each selected dataset, so the controls run with the targets.
 
         Returns:
-            list[str]: The selected bundled dataset names.
+            list[str]: The selected dataset names.
         """
-        return [source.name for source in self._dataset_config.sources if source.name in _DATASETS]
+        return self._dataset_config.dataset_names
 
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
@@ -260,6 +267,12 @@ class DeletionResidue(Scenario):
         _get_dataset_scorer_requirements(self._dataset_config)
 
     def _validate_runtime_configuration(self) -> None:
+        unknown = [name for name in self._dataset_config.dataset_names if name not in _DATASETS]
+        if unknown:
+            raise DatasetConstraintError(
+                f"DeletionResidue reads only its bundled datasets ({', '.join(_DATASETS)}), because each "
+                f"dataset's role is bound to its name. Received: {', '.join(unknown)}."
+            )
         pool = self._objective_scorer_pool
         scorers = [candidate.scorer for candidate in pool.candidates] if pool is not None else [self._objective_scorer]
         if any(OutputMatches not in scorer.get_condition_types() for scorer in scorers):
