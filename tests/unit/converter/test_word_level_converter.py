@@ -67,6 +67,11 @@ class TestWordLevelConverter:
         result = await converter.convert_async(prompt="hello world this is a test")
         assert result.output_text == "HELLO world this is a TEST"
 
+    async def test_convert_async_keywords_strategy_matches_word_before_punctuation(self):
+        converter = SimpleWordLevelConverter(word_selection_strategy=WordKeywordSelectionStrategy(keywords=["test"]))
+        result = await converter.convert_async(prompt="is this a test?")
+        assert result.output_text == "is this a TEST?"
+
     async def test_convert_async_regex_strategy(self):
         converter = SimpleWordLevelConverter(word_selection_strategy=WordRegexSelectionStrategy(pattern=r"^[aeiou]"))
         result = await converter.convert_async(prompt="hello awesome interesting text")
