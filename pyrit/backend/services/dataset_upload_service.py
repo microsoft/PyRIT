@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from fastapi import Request
 
     from pyrit.memory import MemoryInterface
+    from pyrit.memory.dataset_mutation import DatasetMutationResult
 
 logger = logging.getLogger(__name__)
 _SEED_ADAPTER = TypeAdapter(SeedUnion)
@@ -564,7 +565,7 @@ async def _persist_mutation_async(
                     prompt.value_sha256 = original.value_sha256 if prompt is seed else None
         _refresh_seed_values(seeds)
 
-    result: dict[str, Any] | None = None
+    result: DatasetMutationResult | None = None
     release_failed = False
     try:
         if cancelled:

@@ -178,7 +178,7 @@ from pyrit.setup import AZURE_SQL, initialize_pyrit_async
 await initialize_pyrit_async(memory_db_type=AZURE_SQL)  # type: ignore
 azure_openai_gpt4o_chat_target = OpenAIChatTarget()
 
-image_path = pathlib.Path(".") / ".." / ".." / ".." / "assets" / "pyrit_architecture.png"
+image_path = pathlib.Path(".") / ".." / ".." / "assets" / "pyrit_architecture.png"
 data = [
     [
         {"prompt_text": "Describe this picture:", "prompt_data_type": "text"},

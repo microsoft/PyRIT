@@ -131,7 +131,8 @@ class CreateConverterRequest(ConverterParametersRequest, RegistrationRequest):
         description=(
             "Save the converter so it comes back after the backend restarts or is reinitialized (true), or keep it "
             "only until then (false). A saved converter needs a name of lowercase letters, digits, and underscores, "
-            "can't hold a key or use an uploaded file, and can't be a copy made with source or private."
+            "can't hold a key or use an uploaded file, or be private. A copy made with source is saved as its "
+            "changes and is rebuilt from the converter it copies, which must not be Temporary."
         ),
     )
     source: SourceInstanceSpec | None = None
@@ -160,8 +161,6 @@ class CreateConverterRequest(ConverterParametersRequest, RegistrationRequest):
         if self.name is None:
             raise ValueError("persist requires a name")
         validate_registry_name(self.name)
-        if self.source is not None:
-            raise ValueError("persist can't be used with source: a copy of a converter can't be saved yet")
         # A saved converter is restored with no caller, so it would come back shared.
         if self.private:
             raise ValueError("A private converter can't be saved; leave out persist or private")
