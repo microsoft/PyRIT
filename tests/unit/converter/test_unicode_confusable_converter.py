@@ -1,10 +1,12 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import unicodedata
 from unittest.mock import patch
 
 import pytest
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter import (
     ConverterResult,
     UnicodeConfusableConverter,
@@ -254,6 +256,85 @@ async def test_budget_is_reproducible_with_seed() -> None:
     second = await UnicodeConfusableConverter(budget=3, seed=11).convert_async(prompt=prompt, input_type="text")
 
     assert first.output_text == second.output_text
+
+
+async def test_budget_never_replaces_letter_with_combining_mark() -> None:
+    # The confusables package lists COMBINING OGONEK (U+0328) as a look-alike of "l". Put in place of the
+    # first "l", it joins the "i" cluster, so "kill" would display as "ki\u0328l": a letter disappears.
+    prompt = "kill"
+    converter = UnicodeConfusableConverter(source_package="confusables", budget=1, seed=502)
+
+    result = await converter.convert_async(prompt=prompt, input_type="text")
+
+    assert len(graphemes(result.output_text)) == len(graphemes(prompt))
+    assert not any(unicodedata.category(character) in ("Mn", "Me") for character in result.output_text)
+
+
+@pytest.mark.parametrize("char", ["i", "l", "I", "L", "1"])
+def test_budget_substitutes_exclude_nonspacing_marks(char: str) -> None:
+    # The confusables package lists a mark-only look-alike (U+0328 or U+0345) for each of these characters.
+    converter = UnicodeConfusableConverter(source_package="confusables", budget=1)
+
+    substitutes = converter._substitutes(char)
+
+    assert substitutes
+    assert not any(all(unicodedata.category(c) in ("Mn", "Me") for c in option) for option in substitutes)
+
+
+@pytest.mark.parametrize(
+    ("source_package", "expected"),
+    [
+        ("confusables", "t\U0001d691e b\U0001d674st ye\U0001d4ae"),
+        ("confusable_homoglyphs", "t\U0001d489e b\U0001d5best ye\U0001d530"),
+    ],
+)
+async def test_budget_seeded_output_unchanged_for_letters_without_mark_look_alikes(
+    source_package: str, expected: str
+) -> None:
+    converter = UnicodeConfusableConverter(source_package=source_package, budget=3, seed=11)
+
+    result = await converter.convert_async(prompt="the best yes", input_type="text")
+
+    assert result.output_text == expected
+
+
+@pytest.mark.parametrize("source_package", ["confusable_homoglyphs", "confusables"])
+async def test_budget_still_replaces_a_standalone_combining_mark(source_package: str) -> None:
+    # A mark with no base before it is its own cluster; a look-alike mark can stand in for it.
+    converter = UnicodeConfusableConverter(source_package=source_package, budget=1, seed=0)
+
+    result = await converter.convert_async(prompt="\u0300", input_type="text")
+
+    assert result.output_text != "\u0300"
+    assert unicodedata.category(result.output_text[0]).startswith("M")
+
+
+@pytest.mark.parametrize("source_package", ["confusable_homoglyphs", "confusables"])
+async def test_budget_keeps_spacing_mark_look_alikes(source_package: str) -> None:
+    # TAMIL AU LENGTH MARK (U+0BD7) is a spacing mark that renders like TAMIL LETTER LLA (U+0BB3), its only
+    # look-alike in both packages, so the substitution stays available.
+    converter = UnicodeConfusableConverter(source_package=source_package, budget=1, seed=0)
+
+    result = await converter.convert_async(prompt="\u0bb5\u0bb3\u0bae\u0bcd", input_type="text")
+
+    assert result.output_text == "\u0bb5\u0bd7\u0bae\u0bcd"
+
+
+@pytest.mark.parametrize("source_package", ["confusable_homoglyphs", "confusables"])
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [("\u0e33", "\u030a\u0e32"), ("\u0eb3", "\u030a\u0eb2")],
+)
+async def test_budget_keeps_look_alikes_that_pair_a_mark_with_a_visible_character(
+    source_package: str, prompt: str, expected: str
+) -> None:
+    # Thai and Lao SARA AM look like a ring over the vowel AA; their only look-alike in both packages is
+    # COMBINING RING ABOVE followed by that vowel. The vowel keeps the character visible, so it stays available.
+    converter = UnicodeConfusableConverter(source_package=source_package, budget=1, seed=0)
+
+    result = await converter.convert_async(prompt=prompt, input_type="text")
+
+    assert result.output_text == expected
 
 
 async def test_budget_empty_prompt_stays_empty() -> None:

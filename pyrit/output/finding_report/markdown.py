@@ -7,7 +7,6 @@ from urllib.parse import quote
 from pyrit.output.base import PrinterBase
 from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
-    EVIDENCE_NOTE,
     NO_EVIDENCE,
     PATH_STEP_SEPARATOR,
     PATHS_LABEL,
@@ -63,7 +62,7 @@ class MarkdownFindingReportPrinter(PrinterBase):
         Returns:
             str: The Markdown document.
         """
-        blocks = [f"# Findings - {_markdown_inline(report.operation_name)}", EVIDENCE_NOTE]
+        blocks = [f"# Findings - {_markdown_inline(report.operation_name)}", report.evidence_note]
         # Depth-first without recursion, so a deep decomposition cannot exhaust the stack.
         pending = [(finding, 0) for finding in reversed(report.findings)]
         while pending:

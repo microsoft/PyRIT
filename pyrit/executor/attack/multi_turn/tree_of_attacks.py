@@ -1645,6 +1645,7 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
     ADVERSARIAL_PROMPT_REQUIREMENTS = AdversarialPromptRequirements(
         default_system_prompt_path=DEFAULT_ADVERSARIAL_SYSTEM_PROMPT_PATH,
         system_prompt_parameters=("desired_prefix",),
+        system_prompt_variables=("objective", "desired_prefix", "conversation_context"),
     )
 
     @classmethod
@@ -1760,10 +1761,8 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
         requirements = self.get_adversarial_prompt_requirements()
         self._resolved_adversarial = _AdversarialConversationManager.resolve_config(
             config=attack_adversarial_config,
-            default_system_prompt_path=requirements.default_system_prompt_path,
-            system_prompt_required_parameters=list(requirements.system_prompt_parameters),
+            requirements=requirements,
             system_prompt_error_message="Adversarial seed prompt must have a desired_prefix",
-            resolve_user_messages=requirements.accepts_user_messages,
         )
         self._adversarial_chat_system_seed_prompt = self._resolved_adversarial.system_prompt
         self._load_adversarial_prompts()
