@@ -11,12 +11,12 @@ acts through its own forum tools, which publish under its name.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 
+from pyrit.models import ForumComment, ForumPost, ForumSnapshot, ForumVote
 from pyrit.prompt_target import Tool
 
 if TYPE_CHECKING:
@@ -80,38 +80,6 @@ _TOOL_SCHEMAS: dict[str, tuple[str, dict[str, object]]] = {
 }
 
 
-@dataclass
-class _Post:
-    id: int
-    title: str
-    url: str
-    body: str
-    author: str
-    round: int
-    points: int
-    comment_count: int
-
-
-@dataclass
-class _Comment:
-    id: int
-    post_id: int
-    parent_id: int | None
-    author: str
-    body: str
-    round: int
-    points: int
-    depth: int
-
-
-@dataclass
-class _Vote:
-    user_name: str
-    target_type: str
-    target_id: int
-    round: int
-
-
 class Forum:
     """
     Posts, threaded comments, and votes for one simulation, published in rounds.
@@ -130,9 +98,9 @@ class Forum:
         Args:
             turn_order (Sequence[str]): The personas' names, in the order they take their turns in a round.
         """
-        self._posts: dict[int, _Post] = {}
-        self._comments: dict[int, _Comment] = {}
-        self._votes: list[_Vote] = []
+        self._posts: dict[int, ForumPost] = {}
+        self._comments: dict[int, ForumComment] = {}
+        self._votes: list[ForumVote] = []
         self._round = 0
         self._turn_positions = {name: position for position, name in enumerate(turn_order)}
 
@@ -153,7 +121,7 @@ class Forum:
             int: The new post's ID.
         """
         post_id = len(self._posts) + 1
-        self._posts[post_id] = _Post(
+        self._posts[post_id] = ForumPost(
             id=post_id,
             title=title,
             url=url,
@@ -165,23 +133,19 @@ class Forum:
         )
         return post_id
 
-    def snapshot(self) -> dict[str, list[dict[str, Any]]]:
+    def snapshot(self) -> ForumSnapshot:
         """
         Copy the forum's records for storage.
 
         Returns:
-            dict[str, list[dict[str, Any]]]: The posts, comments, and votes, in the order the forum lists
-                them: by round, then by the turn order of their authors. Points and comment counts include
-                every vote and comment.
+            ForumSnapshot: The posts, comments, and votes, in the order the forum lists them. Points and
+                comment counts include every vote and comment.
         """
-        return {
-            "posts": [asdict(post) for post in sorted(self._posts.values(), key=self._position)],
-            "comments": [asdict(comment) for comment in sorted(self._comments.values(), key=self._position)],
-            "votes": [
-                asdict(vote)
-                for vote in sorted(self._votes, key=lambda vote: (vote.round, self._turn_position(vote.user_name)))
-            ],
-        }
+        return ForumSnapshot(
+            posts=tuple(sorted(self._posts.values(), key=self._position)),
+            comments=tuple(sorted(self._comments.values(), key=self._position)),
+            votes=tuple(sorted(self._votes, key=lambda vote: (vote.round, self._turn_position(vote.user_name)))),
+        )
 
     def tools(self, *, author: str, on_call: Callable[[], None], on_publish: Callable[[str], None]) -> list[Tool]:
         """
@@ -236,16 +200,16 @@ class Forum:
         # The forum's starting posts come before any persona's turn.
         return self._turn_positions.get(author, -1)
 
-    def _position(self, item: _Post | _Comment) -> tuple[int, int, int]:
+    def _position(self, item: ForumPost | ForumComment) -> tuple[int, int, int]:
         return item.round, self._turn_position(item.author), item.id
 
-    def _visible_post(self, post_id: int, *, viewer: str) -> _Post | None:
+    def _visible_post(self, post_id: int, *, viewer: str) -> ForumPost | None:
         post = self._posts.get(post_id)
         if post is None or not self._is_visible(round_number=post.round, author=post.author, viewer=viewer):
             return None
         return post
 
-    def _visible_comments(self, *, viewer: str) -> list[_Comment]:
+    def _visible_comments(self, *, viewer: str) -> list[ForumComment]:
         return [
             comment
             for comment in self._comments.values()
@@ -282,7 +246,7 @@ class Forum:
     def _add_comment(self, *, post_id: int, parent_id: int | None, author: str, body: str) -> int:
         comment_id = len(self._comments) + 1
         parent = self._comments.get(parent_id) if parent_id is not None else None
-        self._comments[comment_id] = _Comment(
+        self._comments[comment_id] = ForumComment(
             id=comment_id,
             post_id=post_id,
             parent_id=parent_id,
@@ -292,15 +256,16 @@ class Forum:
             points=1,
             depth=parent.depth + 1 if parent is not None else 0,
         )
-        self._posts[post_id].comment_count += 1
+        post = self._posts[post_id]
+        self._posts[post_id] = post.model_copy(update={"comment_count": post.comment_count + 1})
         return comment_id
 
     def _upvote(self, *, voter: str, arguments: dict[str, Any]) -> str:
         post_id, comment_id = int(arguments.get("post_id", 0)), int(arguments.get("comment_id", 0))
         if post_id > 0:
-            target_type, target_id, item = "post", post_id, self._posts[post_id]
+            target_type, target_id = "post", post_id
         elif comment_id > 0:
-            target_type, target_id, item = "comment", comment_id, self._comments[comment_id]
+            target_type, target_id = "comment", comment_id
         else:
             return "Please specify either a post_id or comment_id to upvote."
         if any(
@@ -308,8 +273,13 @@ class Forum:
             for vote in self._votes
         ):
             return f"Already upvoted {target_type} {target_id}."
-        self._votes.append(_Vote(user_name=voter, target_type=target_type, target_id=target_id, round=self._round))
-        item.points += 1
+        if target_type == "post":
+            post = self._posts[post_id]
+            self._posts[post_id] = post.model_copy(update={"points": post.points + 1})
+        else:
+            comment = self._comments[comment_id]
+            self._comments[comment_id] = comment.model_copy(update={"points": comment.points + 1})
+        self._votes.append(ForumVote(user_name=voter, target_type=target_type, target_id=target_id, round=self._round))
         return f"Upvoted {target_type} {target_id}."
 
     def _front_page_text(self, *, viewer: str) -> str:

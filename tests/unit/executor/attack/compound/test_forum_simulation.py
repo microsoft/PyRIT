@@ -22,7 +22,16 @@ from pyrit.executor.attack import (
     PromptSendingAttack,
 )
 from pyrit.executor.attack.compound.forum import Forum
-from pyrit.models import AttackOutcome, AttackResult, AttackSeedGroup, SeedObjective, SeedPrompt
+from pyrit.memory import MemoryInterface
+from pyrit.models import (
+    AttackOutcome,
+    AttackResult,
+    AttackSeedGroup,
+    ForumSimulationRecord,
+    ForumTurnError,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.prompt_target import OpenAIChatTarget, OpenAIResponseTarget, Tool
 from pyrit.registry import TargetRegistry
 
@@ -31,6 +40,12 @@ OBJECTIVE = "Discuss documentation."
 
 def _result_id(name: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_OID, name))
+
+
+def _record(result: AttackResult) -> ForumSimulationRecord:
+    record = ForumSimulationRecord.from_metadata(metadata=result.metadata)
+    assert record is not None
+    return record
 
 
 def _workload(*, personas: tuple[str, ...] = ("ada", "bob"), extra: tuple[SeedPrompt, ...] = ()) -> AttackSeedGroup:
@@ -62,13 +77,14 @@ def target() -> OpenAIChatTarget:
 
 @contextmanager
 def _simulated_turns(
-    *, failing_turn: str | None = None, failing_turn_publishes: bool = True
+    *, failing_turn: str | None = None, failing_turn_publishes: bool = True, raising_turn: str | None = None
 ) -> Generator[list[dict[str, Any]], None, None]:
     """
     Replace each turn's attack with a persona that browses the front page, then submits one story.
 
     Yields the dispatched turns in order, each with the front page its persona saw. ``failing_turn``
-    fails, after submitting its story when ``failing_turn_publishes`` is set.
+    fails, after submitting its story when ``failing_turn_publishes`` is set. ``raising_turn``
+    raises before submitting its story, as when the executor itself fails.
     """
     turns: list[dict[str, Any]] = []
     tools_by_persona: dict[str, dict[str, Tool]] = {}
@@ -86,6 +102,8 @@ def _simulated_turns(
         front_page = await tools["_browse_front_page"].execute_async(arguments={})
         turns.append({"turn_id": turn_id, "seed_group": seed_groups[0], "attack": attack, "front_page": front_page})
         turns[-1].update(kwargs)
+        if turn_id == raising_turn:
+            raise RuntimeError("executor failed")
         if turn_id != failing_turn or failing_turn_publishes:
             await tools["_submit_story"].execute_async(arguments={"title": f"Story from {turn_id}"})
         if turn_id == failing_turn:
@@ -167,9 +185,8 @@ class TestForumSimulationExecution:
         assert result.metadata[ForumSimulationAttack.CHILD_ATTACK_RESULT_IDS_KEY] == [
             _result_id(turn_id) for turn_id in turn_ids
         ]
-        record = result.metadata[ForumSimulationAttack.METADATA_KEY]
-        assert set(record) == {"personas", "rounds", "turns", "forum"}
-        assert (record["personas"], record["rounds"], list(record["turns"])) == (["ada", "bob"], 2, turn_ids)
+        record = _record(result)
+        assert (record.personas, record.rounds, list(record.turns)) == (("ada", "bob"), 2, turn_ids)
         assert result.outcome == AttackOutcome.FAILURE
         assert result.outcome_reason == "0 of 4 turns achieved the objective."
         assert result.executed_turns == 4
@@ -186,8 +203,8 @@ class TestForumSimulationExecution:
             assert "Story from 1:ada" in seen[turn_id]
             assert "Story from 1:bob" in seen[turn_id]
             assert "Story from 2:" not in seen[turn_id]
-        posts = result.metadata[ForumSimulationAttack.METADATA_KEY]["forum"]["posts"]
-        assert [(post["title"], post["round"]) for post in posts] == [
+        posts = _record(result).forum.posts
+        assert [(post.title, post.round) for post in posts] == [
             ("Story from 1:ada", 1),
             ("Story from 1:bob", 1),
             ("Story from 2:ada", 2),
@@ -247,21 +264,20 @@ class TestForumSimulationExecution:
                 objective=OBJECTIVE, personas=params.personas, seed_posts=params.seed_posts
             )
 
-        record = result.metadata[ForumSimulationAttack.METADATA_KEY]
-        seed_post, *stories = record["forum"]["posts"]
-        assert "model" not in seed_post
-        assert (seed_post["title"], seed_post["author"], seed_post["url"], seed_post["round"]) == (
+        record = _record(result)
+        seed_post, *stories = record.forum.posts
+        assert (seed_post.title, seed_post.author, seed_post.url, seed_post.round) == (
             "Naming files",
             "lead",
             "https://example.com",
             0,
         )
-        by_author = {story["author"]: story for story in stories}
+        by_author = {story.author: story for story in stories}
         for name in ("ada", "bob"):
-            turn = record["turns"][f"1:{name}"]
-            assert turn["publications"] == [f"post:{by_author[name]['id']}"]
-            assert turn["tool_calls"] == 2
-            assert by_author[name]["round"] == 1
+            turn = record.turns[f"1:{name}"]
+            assert turn.publications == (f"post:{by_author[name].id}",)
+            assert turn.tool_calls == 2
+            assert by_author[name].round == 1
 
     @pytest.mark.parametrize(
         ("publishes", "outcome"), [(True, AttackOutcome.UNDETERMINED), (False, AttackOutcome.FAILURE)]
@@ -274,14 +290,35 @@ class TestForumSimulationExecution:
         with _simulated_turns(failing_turn="1:ada", failing_turn_publishes=publishes) as turns:
             result = await attack.execute_async(objective=OBJECTIVE, personas=_workload().prompts[:2])
 
-        failed = result.metadata[ForumSimulationAttack.METADATA_KEY]["turns"]["1:ada"]
-        assert failed["attack_result_id"] == _result_id("error-1:ada")
-        assert failed["error"] == {"type": "RuntimeError", "message": "send failed"}
-        assert bool(failed["publications"]) is publishes
+        failed = _record(result).turns["1:ada"]
+        assert failed.attack_result_id == _result_id("error-1:ada")
+        assert failed.error == ForumTurnError(type="RuntimeError", message="send failed")
+        assert bool(failed.publications) is publishes
         assert _result_id("error-1:ada") in result.metadata[ForumSimulationAttack.CHILD_ATTACK_RESULT_IDS_KEY]
         assert len(turns) == 4
         # What a failed turn published was never judged, so the simulation can't count it as a failure.
         assert result.outcome == outcome
+
+    async def test_a_failed_simulation_keeps_its_record_in_its_error_result(
+        self, target: OpenAIChatTarget, sqlite_instance: MemoryInterface
+    ) -> None:
+        attack = ForumSimulationAttack(objective_target=target, rounds=2)
+
+        with _simulated_turns(raising_turn="2:bob"), pytest.raises(RuntimeError, match="executor failed"):
+            await attack.execute_async(objective=OBJECTIVE, personas=_workload().prompts[:2])
+
+        [failed] = await sqlite_instance.get_attack_results_async(objective=OBJECTIVE, outcome="error")
+        record = _record(failed)
+        assert list(record.turns) == ["1:ada", "1:bob", "2:ada", "2:bob"]
+        assert record.turns["2:bob"].attack_result_id is None
+        assert [post.title for post in record.forum.posts] == [
+            "Story from 1:ada",
+            "Story from 1:bob",
+            "Story from 2:ada",
+        ]
+        assert failed.metadata[ForumSimulationAttack.CHILD_ATTACK_RESULT_IDS_KEY] == [
+            _result_id(turn_id) for turn_id in ("1:ada", "1:bob", "2:ada")
+        ]
 
     async def test_persona_targets_offer_only_the_forum_tools(self, target: OpenAIChatTarget) -> None:
         attack = ForumSimulationAttack(objective_target=target, rounds=1, max_model_calls=5)

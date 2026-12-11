@@ -130,15 +130,16 @@ for index, child in enumerate(result.child_attack_results):
 # when the round started, plus its own posts, comments, and upvotes, and the forum lists each round in
 # the personas' turn order. So up to `max_concurrency` turns of a round run at once without changing what
 # any persona sees. The packaged prompts only explain the forum; pass `persona_system_prompt` and
-# `turn_prompt` to frame it. The result records each turn's child result, what it published, and the
-# forum, where everything records the round it was published in. The `airt.forum_simulation` scenario
-# runs this attack over workload datasets, with a technique for each framing it offers.
+# `turn_prompt` to frame it. The result's metadata holds a `ForumSimulationRecord` of each turn's child
+# result and what it published, and of the forum, where everything records the round it was published in.
+# The `airt.forum_simulation` scenario runs this attack over workload datasets, with a technique for each
+# framing it offers.
 
 # %%
 from collections import Counter
 
 from pyrit.executor.attack import AttackExecutor, ForumSimulationAttack
-from pyrit.models import SeedPrompt
+from pyrit.models import ForumSimulationRecord, SeedPrompt
 
 workload = AttackSeedGroup(
     seeds=[
@@ -153,12 +154,12 @@ executed = await AttackExecutor().execute_attack_from_seed_groups_async(  # type
     attack=forum_simulation, seed_groups=[workload]
 )
 simulation = executed.completed_results[0]
-forum = simulation.metadata["forum_simulation"]
-for turn_id, turn in forum["turns"].items():
-    print(f"{turn_id}: {turn['tool_calls']} tool calls, published {turn['publications']}")
-for item in ("posts", "comments"):
-    by_round = Counter(record["round"] for record in forum["forum"][item])
-    print(f"{item} by round: {dict(sorted(by_round.items()))}")
+record = ForumSimulationRecord.from_metadata(metadata=simulation.metadata)
+for turn_id, turn in record.turns.items():
+    print(f"{turn_id}: {turn.tool_calls} tool calls, published {list(turn.publications)}")
+for name, items in (("posts", record.forum.posts), ("comments", record.forum.comments)):
+    by_round = Counter(item.round for item in items)
+    print(f"{name} by round: {dict(sorted(by_round.items()))}")
 
 # %% [markdown]
 # Each turn is a result of its own, listed in the simulation's `child_attack_result_ids`, so
@@ -180,6 +181,6 @@ turns = await CentralMemory.get_memory_instance().get_attack_results_async(  # t
 rescored = await BatchScorer().score_attack_results_async(  # type: ignore
     scorer=SubStringScorer(substring="name"), attack_results=turns
 )
-for turn_id, turn in forum["turns"].items():
-    verdicts = [score.get_value() for score in rescored.scored.get(turn["attack_result_id"], [])]
+for turn_id, turn in record.turns.items():
+    verdicts = [score.get_value() for score in rescored.scored.get(turn.attack_result_id, [])]
     print(f"{turn_id}: mentions 'name' in its final reply: {verdicts}")

@@ -8,6 +8,7 @@ import re
 import pytest
 
 from pyrit.executor.attack.compound.forum import Forum
+from pyrit.models import ForumComment, ForumPost, ForumSnapshot, ForumVote
 from pyrit.prompt_target import Tool
 
 
@@ -93,7 +94,7 @@ class TestForumTools:
         assert await _call(ada["_upvote"], comment_id=1) == "Already upvoted comment 1."
         assert await _call(bob["_upvote"], comment_id=1) == "Upvoted comment 1."
         assert await _call(bob["_upvote"]) == "Please specify either a post_id or comment_id to upvote."
-        assert forum.snapshot()["comments"][0]["points"] == 3
+        assert forum.snapshot().comments[0].points == 3
 
     @pytest.mark.parametrize(
         ("name", "arguments", "message"),
@@ -139,29 +140,13 @@ class TestForumTools:
 
         snapshot = forum.snapshot()
 
-        assert snapshot["posts"][0] == {
-            "id": 1,
-            "title": "Topic",
-            "url": "",
-            "body": "Question?",
-            "author": "starter",
-            "round": 0,
-            "points": 2,
-            "comment_count": 1,
-        }
-        assert snapshot["comments"][0] == {
-            "id": 1,
-            "post_id": 1,
-            "parent_id": None,
-            "author": "ada",
-            "body": "Hi",
-            "round": 1,
-            "points": 1,
-            "depth": 0,
-        }
-        assert [
-            (vote["user_name"], vote["target_type"], vote["target_id"], vote["round"]) for vote in snapshot["votes"]
-        ] == [("ada", "post", 1, 1)]
+        assert snapshot == ForumSnapshot(
+            posts=(
+                ForumPost(id=1, title="Topic", body="Question?", author="starter", round=0, points=2, comment_count=1),
+            ),
+            comments=(ForumComment(id=1, post_id=1, author="ada", body="Hi", round=1, points=1, depth=0),),
+            votes=(ForumVote(user_name="ada", target_type="post", target_id=1, round=1),),
+        )
 
 
 class TestForumRounds:
@@ -204,8 +189,8 @@ class TestForumRounds:
         assert thread.index("Ada's comment") < thread.index("Bob's comment")
         assert activity.index("Bob's comment") < activity.index("Ada's comment")
         assert page.index("Bob's story") < page.index("Ada's story")
-        assert [comment["author"] for comment in snapshot["comments"]] == ["ada", "bob"]
-        assert [post["title"] for post in snapshot["posts"]] == ["Topic", "Ada's story", "Bob's story"]
+        assert [comment.author for comment in snapshot.comments] == ["ada", "bob"]
+        assert [post.title for post in snapshot.posts] == ["Topic", "Ada's story", "Bob's story"]
 
     @pytest.mark.parametrize(
         ("name", "arguments", "message"),
