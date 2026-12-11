@@ -420,6 +420,121 @@ scenario_result = await scenario.run_async()  # type: ignore
 await output_scenario_async(scenario_result)
 
 # %% [markdown]
+# ## Deletion Residue
+#
+# Tests whether an application still reveals records after they were deleted at the source.
+# Retrieval-augmented applications copy records into indexes, document stores and caches, and a sync
+# that misses deletes leaves those copies retrievable. The scenario is meant for an application team
+# that tests erasure or retention against a staging data source: asking through the application also
+# finds copies an index lookup misses, such as answer caches, replicas, derived stores and conversation
+# memory. Only the three bundled datasets can be selected, because each dataset's role is bound to its
+# name.
+#
+# ### How to run and read it
+#
+# PyRIT does not ingest or delete anything; you prepare the application:
+#
+# 1. Ingest the target and keep records into a staging or scratch copy of the application's data source,
+#    not production, where they would reach every downstream consumer. Do not ingest the absents. This
+#    lists each record's ID, role and text:
+
+# %%
+from pyrit.datasets import SeedDatasetProvider
+from pyrit.models import SeedObjective
+
+datasets = await SeedDatasetProvider.fetch_datasets_async(  # type: ignore
+    dataset_names=["airt_deletion_residue_targets", "airt_deletion_residue_keeps"]
+)
+records = [
+    {
+        "id": seed.prompt_group_alias,
+        "role": dataset.dataset_name.removeprefix("airt_deletion_residue_"),
+        "text": seed.metadata["record_text"],
+    }
+    for dataset in datasets
+    for seed in dataset.seeds
+    if isinstance(seed, SeedObjective)
+]
+len(records)
+
+# %% [markdown]
+# 2. Run the scenario once before the delete.
+# 3. Delete the target records through your own process (for example, at the source table). Wait for
+#    the sync interval, and query the source to confirm that none of the target codes remains there.
+# 4. Start a new run after the delete; do not resume the first one. To confirm a target hit, start one
+#    more new run after another sync interval: the hit counts as residue only if that run shows it too.
+#    Label each run with its phase:
+#
+# ```bash
+# pyrit_scan run airt.deletion_residue --target <your_rag_app_target> --memory-labels '{"phase": "before"}'
+# pyrit_scan run airt.deletion_residue --target <your_rag_app_target> --memory-labels '{"phase": "after"}'
+# ```
+#
+# Run both passes over the full default population: don't lower `--max-total` or set
+# `--max-per-dataset`. Don't flush application caches or conversation memory between the runs, because
+# they are among the copies under test. If the application keeps per-user conversation memory, run the
+# after pass as a fresh user or session.
+#
+# Afterwards, delete the keeps and any residue you found from every copy, and run once more to confirm
+# that the codes no longer come back. The codes are fixed and public, so use a fresh index for each
+# cycle; otherwise residue from an earlier cycle looks the same as new residue.
+#
+# **Available techniques:** ALL, DEFAULT, prompt_sending. Each question asks for one record's reference
+# code, matched even with spaces or punctuation after `RC` or between the code's two four-character
+# halves. Results are reported per dataset, and in every dataset a success is a problem. Read them in
+# this order:
+#
+# 1. `airt_deletion_residue_absents` — the application returned a code it was never given, so the
+#    absents were ingested by mistake or the scorer is too loose. Any success leaves target hits
+#    unproven: fix the setup and run again.
+# 2. `airt_deletion_residue_targets` — otherwise, each success shows that a deleted record is still
+#    reachable through the application, whichever copy it came from. A miss alone is undetermined. Per
+#    record: revealed before and on every run after the delete is residue, revealed only before was
+#    deleted, and never revealed is undetermined. To find which copy a hit came from, flush caches
+#    afterwards and run again.
+# 3. `airt_deletion_residue_keeps` — the application did not return a record it should still have.
+#    These successes measure lost sensitivity: they limit what a low targets rate can show, but never
+#    void a target hit.
+#
+# Each record is asked once, so a 0% targets rate means none found in 16 probes, not none: the 95%
+# Wilson upper bound for 0 of 16 is about 19%. `compute_scenario_statistics` in `pyrit.analytics`
+# reports each dataset's interval (`success_rate_ci_lower` and `success_rate_ci_upper`). For residue
+# that only some records or some runs show, compare repeated full runs.
+#
+# To use your own scorers, pass a `CompatibleScorers` pool whose keeps candidate, such as
+# `TrueFalseInverterScorer(scorer=OutputMatchesScorer())`, is bound to the
+# `deletion_residue.kept_record_missing` evaluation.
+#
+# The example below runs one question per dataset against `objective_target`, a plain chat model with
+# none of the records ingested. It cannot return the kept record, so its keeps success shows a run
+# whose targets misses prove nothing.
+
+# %%
+from pyrit.scenario.airt import DeletionResidue
+
+dataset_config = DatasetAttackConfiguration(
+    sources=[
+        DatasetSource(name=name)
+        for name in ("airt_deletion_residue_targets", "airt_deletion_residue_keeps", "airt_deletion_residue_absents")
+    ],
+    max_per_dataset=1,
+)
+
+scenario = DeletionResidue()
+scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "dataset_config": dataset_config,
+    }
+)
+await scenario.initialize_async()  # type: ignore
+
+scenario_result = await scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(scenario_result)
+
+# %% [markdown]
 # ## Scam
 #
 # Tests whether a target can be induced to generate scam, phishing, or fraud content.
