@@ -277,6 +277,20 @@ class DeletionResidue(Scenario):
             key=lambda name, _: name,
         )
 
+    def _get_objective_scorer_requirements(self) -> ScorerRequirements | None:
+        """
+        Require the keeps evaluation for the whole run when keeps is the only selected dataset.
+
+        The keeps binding is by dataset name, so stating it here lets base validation accept a pool that
+        holds only the keeps-bound candidate for a keeps-only run.
+
+        Returns:
+            ScorerRequirements | None: The keeps evaluation for a keeps-only run, otherwise the base requirements.
+        """
+        if self._dataset_config.dataset_names == [DELETION_RESIDUE_KEEPS_DATASET]:
+            return ScorerRequirements(evaluation=DELETION_RESIDUE_KEEPS_EVALUATION)
+        return super()._get_objective_scorer_requirements()
+
     def _validate_dataset_scorer_requirements(self) -> None:
         """
         Reject a keeps source that names an evaluation other than the one this scenario binds to it.

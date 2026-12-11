@@ -45,6 +45,7 @@ from pyrit.score import (
     CompatibleScorers,
     ConflictingScorerRequirementsError,
     OutputMatchesScorer,
+    ScorerCandidate,
     ScorerRequirements,
     SubStringScorer,
     TrueFalseInverterScorer,
@@ -307,6 +308,27 @@ class TestDeletionResidueAttackGeneration:
 
         with pytest.raises(ObjectiveScorerRequirementError, match=DELETION_RESIDUE_KEEPS_EVALUATION):
             await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
+
+    async def test_keeps_only_runs_with_only_the_keeps_bound_candidate_async(self, groups_by_dataset) -> None:
+        pool = CompatibleScorers(
+            candidates=[
+                ScorerCandidate(
+                    scorer=TrueFalseInverterScorer(scorer=OutputMatchesScorer()),
+                    evaluation=DELETION_RESIDUE_KEEPS_EVALUATION,
+                )
+            ]
+        )
+        scenario = DeletionResidue(objective_scorer=pool)
+
+        await _initialize_async(
+            scenario=scenario,
+            groups_by_dataset={DELETION_RESIDUE_KEEPS_DATASET: groups_by_dataset[DELETION_RESIDUE_KEEPS_DATASET]},
+            args={"dataset_overrides": {"sources": [{"name": DELETION_RESIDUE_KEEPS_DATASET}]}},
+        )
+
+        (atomic,) = scenario._atomic_attacks
+        assert atomic.atomic_attack_name == f"prompt_sending_{DELETION_RESIDUE_KEEPS_DATASET}"
+        assert isinstance(atomic._objective_scorer, TrueFalseInverterScorer)
 
     async def test_single_scorer_runs_without_keeps_async(self, groups_by_dataset) -> None:
         names = [DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_ABSENTS_DATASET]
