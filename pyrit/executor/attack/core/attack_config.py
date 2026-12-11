@@ -96,6 +96,104 @@ class AdversarialPromptRequirements:
     default_system_prompt_path: str | Path
     system_prompt_parameters: tuple[str, ...]
     accepts_user_messages: bool = False
+    # Every variable execution supplies to the system prompt; includes the required parameters.
+    system_prompt_variables: tuple[str, ...] = ("objective", "max_turns")
+
+    def __post_init__(self) -> None:
+        """
+        Check that execution supplies every required system prompt parameter.
+
+        Raises:
+            ValueError: If a required parameter is missing from ``system_prompt_variables``.
+        """
+        if missing := set(self.system_prompt_parameters) - set(self.system_prompt_variables):
+            raise ValueError(
+                f"system_prompt_variables must include the required parameters: {', '.join(sorted(missing))}"
+            )
+
+    def get_template_variables(self) -> dict[str, frozenset[str]]:
+        """
+        Get the variables execution supplies to each consumed prompt slot.
+
+        Returns:
+            dict[str, frozenset[str]]: Supplied variable names keyed by prompt slot.
+        """
+        variables = {"system_prompt": frozenset(self.system_prompt_variables)}
+        if self.accepts_user_messages:
+            variables["first_message"] = frozenset({"objective"})
+            variables["feedback_template"] = frozenset({"objective", "feedback_text"})
+        return variables
+
+    def validate_template(self, *, slot: str, prompt: str | SeedPrompt) -> None:
+        """
+        Check that a prompt has text, parses, and uses only the variables execution supplies to its slot.
+
+        Args:
+            slot (str): The prompt slot: ``system_prompt``, ``first_message`` or ``feedback_template``.
+            prompt (str | SeedPrompt): The prompt text or template.
+
+        Raises:
+            ValueError: If the attack doesn't use the slot, the text is blank, the template syntax is
+                invalid, or the template uses a variable execution doesn't supply.
+        """
+        supplied = self.get_template_variables().get(slot)
+        if supplied is None:
+            raise ValueError("This attack doesn't use this prompt.")
+        if isinstance(prompt, str):
+            prompt = SeedPrompt(value=prompt, data_type="text")
+        if prompt.data_type != "text":
+            return
+        if not prompt.value.strip():
+            raise ValueError("Prompt text cannot be blank.")
+        if unknown := set(prompt.get_template_parameter_names()) - supplied:
+            raise ValueError(f"Unsupported template variables: {', '.join(sorted(unknown))}.")
+
+    def resolve_templates(
+        self,
+        *,
+        system_prompt: str | SeedPrompt | None,
+        first_message: str | SeedPrompt | None = None,
+        feedback_template: str | SeedPrompt | None = None,
+        system_prompt_prefix: str | SeedPrompt | None = None,
+        error_message: str | None = None,
+    ) -> dict[str, SeedPrompt]:
+        """
+        Resolve consumed templates without constructing an attack or a target.
+
+        Returns:
+            dict[str, SeedPrompt]: Effective templates for the consumed prompt slots.
+
+        Raises:
+            ValueError: If a template, parameter contract, or response schema is invalid.
+        """
+        prompts = {
+            "system_prompt": self.resolve_system_prompt(
+                system_prompt=system_prompt,
+                system_prompt_prefix=system_prompt_prefix,
+                error_message=error_message,
+            )
+        }
+        if self.accepts_user_messages:
+            for name, value, default, label in (
+                ("first_message", first_message, DEFAULT_ADVERSARIAL_FIRST_MESSAGE, "First message"),
+                (
+                    "feedback_template",
+                    feedback_template,
+                    DEFAULT_ADVERSARIAL_PROMPT_TEMPLATE,
+                    "Adversarial prompt template",
+                ),
+            ):
+                if value is None:
+                    value = default
+                if isinstance(value, str):
+                    value = SeedPrompt(value=value, data_type="text", is_jinja_template=True)
+                if not isinstance(value, SeedPrompt):
+                    raise ValueError(f"{label} must be a string or SeedPrompt object.")
+                prompts[name] = value
+        resolve_adversarial_json_schema(
+            system_prompt=prompts["system_prompt"], first_message=prompts.get("first_message")
+        )
+        return prompts
 
     def resolve_system_prompt(
         self,
@@ -142,17 +240,17 @@ class AdversarialPromptRequirements:
         self, *, prompts: AdversarialPrompts, system_prompt_prefix: str | SeedPrompt | None = None
     ) -> None:
         """
-        Validate every supplied slot against the effective system prompt.
+        Validate every supplied slot with ``validate_template``, then against the effective system prompt.
 
         Raises:
-            ValueError: If an unused slot is supplied or the effective prompt contracts conflict.
+            ValueError: If a supplied slot fails ``validate_template`` or the effective prompt contracts conflict.
         """
-        if not self.accepts_user_messages:
-            unsupported = [
-                name for name in ("first_message", "feedback_template") if getattr(prompts, name) is not None
-            ]
-            if unsupported:
-                raise ValueError(f"Attack does not consume named prompt slots: {unsupported}.")
+        for slot in ("system_prompt", "first_message", "feedback_template"):
+            if (prompt := getattr(prompts, slot)) is not None:
+                try:
+                    self.validate_template(slot=slot, prompt=prompt)
+                except ValueError as error:
+                    raise ValueError(f"{slot}: {error}") from error
         system = self.resolve_system_prompt(
             system_prompt=prompts.system_prompt,
             system_prompt_prefix=system_prompt_prefix,
@@ -203,6 +301,7 @@ def resolve_adversarial_system_prompt(
     return AdversarialPromptRequirements(
         default_system_prompt_path=default_system_prompt_path,
         system_prompt_parameters=tuple(required_parameters),
+        system_prompt_variables=tuple(required_parameters),
     ).resolve_system_prompt(
         system_prompt=config.system_prompt,
         system_prompt_prefix=config.system_prompt_prefix,

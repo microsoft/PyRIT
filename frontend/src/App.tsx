@@ -6,6 +6,7 @@ import { Joyride } from 'react-joyride'
 import { ThemeProvider, useTheme } from './hooks/useTheme'
 import { UserPreferencesProvider, useUserPreferences } from './hooks/useUserPreferences'
 import { RuntimeBanner, RuntimeProvider, useRuntime } from '@/hooks/useRuntime'
+import AppToaster from './components/Layout/AppToaster'
 import MainLayout from './components/Layout/MainLayout'
 import PageNotFound from './components/Layout/PageNotFound'
 import AttackNotFound from './components/Chat/AttackNotFound'
@@ -1056,6 +1057,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       <ConnectionHealthProvider>
           <Joyride {...tourProps} />
           <ConnectionBannerContainer />
+          <AppToaster />
           <MainLayout
             banner={<RuntimeBanner />}
             currentView={currentView}
@@ -1178,8 +1180,10 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                   loading={scorerRegistry.loading} error={scorerRegistry.error} onRefresh={scorerRegistry.refresh} />} />
                 <Route path="techniques" element={<TechniqueRegistry />} />
                 {/* One route for the page and its New preset dialog, so closing the dialog keeps page state. */}
-                <Route path="scenario-presets/new?" element={<ScenarioPresetRegistry />} />
-                <Route path="scenario-presets/:presetName/edit" element={<ScenarioPresetEditor />} />
+                <Route path="scenario-presets/new?" element={<ScenarioPresetRegistry
+                  scorers={scorerRegistry.scorers} scorersLoading={scorerRegistry.loading} scorersError={scorerRegistry.error} />} />
+                <Route path="scenario-presets/:presetName/edit" element={<ScenarioPresetEditor
+                  scorers={scorerRegistry.scorers} scorersLoading={scorerRegistry.loading} scorersError={scorerRegistry.error} />} />
                 {/* Presets used to have their own suite editor; old links land on the Scenario presets page. */}
                 <Route path="scenario-suites/*" element={<Navigate to={PRESETS_ROUTE} replace />} />
               </Route>
@@ -1199,6 +1203,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                     labels={globalLabels}
                     operationId={operationId}
                     defaultsReady={newActivityReady}
+                    scorers={scorerRegistry.scorers}
+                    scorersLoading={scorerRegistry.loading}
+                    scorersError={scorerRegistry.error}
                     operationBlockedReason={operationBlockedReason}
                   />
                 }
@@ -1282,6 +1289,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                       onOpenRun={handleOpenScenarioRun}
                       onNavigate={handleNavigate}
                       showTitle={false}
+                      scorers={scorerRegistry.scorers}
+                      scorersLoading={scorerRegistry.loading}
+                      scorersError={scorerRegistry.error}
                     />
                 }
               />

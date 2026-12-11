@@ -3,6 +3,7 @@
 
 import logging
 import re
+import unicodedata
 from typing import TYPE_CHECKING, Literal, assert_never
 
 from confusable_homoglyphs.confusables import is_confusable
@@ -24,8 +25,12 @@ class UnicodeConfusableConverter(Converter):
     characters are replaced, at randomly chosen positions, like the homoglyph perturbation from Boucher et al.,
     "Bad Characters: Imperceptible NLP Attacks" (arXiv:2106.09898). The look-alikes come from the selected
     source package rather than the paper's homoglyph set (Unicode intentional.txt). Budgeted positions are
-    grapheme clusters: only a cluster's base character is replaced, so combining marks stay in place, and
-    whitespace is never replaced.
+    grapheme clusters: only the first code point of a cluster is replaced and the rest of the cluster is kept,
+    so combining marks stay in place, and whitespace is never replaced. A budgeted look-alike made only of
+    nonspacing or enclosing marks is not used for a character that is not itself a mark, because it would draw
+    over the previous character. The look-alikes are not checked against a font, so some still render
+    differently from the original, for example a vowel sign that shows a dotted circle when no consonant
+    precedes it.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
@@ -253,7 +258,11 @@ class UnicodeConfusableConverter(Converter):
             char (str): The character to find look-alikes for.
 
         Returns:
-            list[str]: The look-alikes, or an empty list if the character has none or is whitespace.
+            list[str]: The look-alikes, or an empty list if the character has none or is whitespace. Unless
+                ``char`` is itself a combining mark, a look-alike made only of nonspacing or enclosing marks
+                (such as COMBINING OGONEK) is left out: it takes no space of its own and draws over the
+                preceding character, so ``char`` would vanish from the display. Spacing marks are kept, and so
+                is a look-alike that pairs a mark with a visible character (Thai SARA AM's ring plus vowel).
         """
         if char.isspace():
             return []
@@ -265,4 +274,22 @@ class UnicodeConfusableConverter(Converter):
             if TYPE_CHECKING and self._source_package != "confusables":  # pragma: no cover
                 assert_never(self._source_package)
             options = [str(option) for option in confusable_characters(char) or []]
-        return [option for option in dict.fromkeys(options) if option != char]
+        char_is_mark = unicodedata.category(char).startswith("M")
+        return [
+            option
+            for option in dict.fromkeys(options)
+            if option != char and (char_is_mark or not self._is_only_nonspacing_marks(option))
+        ]
+
+    @staticmethod
+    def _is_only_nonspacing_marks(text: str) -> bool:
+        """
+        Check whether every character of ``text`` is a nonspacing or enclosing mark.
+
+        Args:
+            text (str): The look-alike to check.
+
+        Returns:
+            bool: True if every character of ``text`` is an ``Mn`` or ``Me`` mark.
+        """
+        return all(unicodedata.category(character) in ("Mn", "Me") for character in text)
