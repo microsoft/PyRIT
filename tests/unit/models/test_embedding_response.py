@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import tempfile
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -45,3 +46,10 @@ def test_save_load_loop_is_idempotent(my_embedding):
         output_file = my_embedding.save_to_file(Path(tmp_dir))
         loaded_embedding = EmbeddingResponse.load_from_file(Path(output_file))
         assert my_embedding == loaded_embedding
+
+
+def test_unicode_embedding_snapshot_matches_its_content_hash(my_embedding: EmbeddingResponse, tmp_path: Path) -> None:
+    response = my_embedding.model_copy(update={"model": "modèle"})
+    path = Path(response.save_to_file(tmp_path))
+    assert path.stem == sha256(path.read_bytes()).hexdigest()
+    assert EmbeddingResponse.load_from_file(path) == response
