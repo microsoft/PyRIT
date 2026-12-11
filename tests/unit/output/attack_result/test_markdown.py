@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import html
 import os
 import uuid
 
@@ -199,6 +200,10 @@ async def test_write_async_renders_image_message(printer, attack_result, sqlite_
         ("clip.ogg", "audio/ogg"),
         ("clip.m4a", "audio/mp4"),
         ("clip.mp3", "audio/mpeg"),
+        ("https://example.org/clip.wav?download=1&version=2", "audio/wav"),
+        ('recordings/April "mix".ogg', "audio/ogg"),
+        ("sample.flac", "audio/flac"),
+        ("unknown-format", "audio/mpeg"),
     ],
 )
 async def test_write_async_renders_audio_message_with_mime_type(
@@ -215,7 +220,7 @@ async def test_write_async_renders_audio_message_with_mime_type(
     await printer.write_async(attack_result)
     out = capsys.readouterr().out
     assert "<audio controls>" in out
-    assert f'type="{expected_mime}"' in out
+    assert f'<source src="{html.escape(audio_filename)}" type="{expected_mime}">' in out
     assert "Your browser does not support the audio element." in out
 
 
