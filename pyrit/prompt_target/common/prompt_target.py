@@ -17,6 +17,7 @@ from pyrit.message_normalizer import MessageListNormalizer
 from pyrit.models import (
     ComponentIdentifier,
     Conversation,
+    GrammarResolution,
     Identifiable,
     JsonResponseConfig,
     Message,
@@ -627,7 +628,7 @@ class PromptTarget(Identifiable):
                 )
         for name, capability in config.FIELD_CAPABILITIES.items():
             value = getattr(config, name)
-            if value is not None:
+            if isinstance(value, float):
                 bounds = self.generation_range(capability=capability)
                 if bounds is not None and not bounds[0] <= value <= bounds[1]:
                     raise ValueError(f"{name} must be between {bounds[0]:g} and {bounds[1]:g} inclusive.")
@@ -648,7 +649,12 @@ class PromptTarget(Identifiable):
         """
         recorded = info.model_dump() if info is not None else {}
         for name, value in config.model_dump(exclude_none=True).items():
-            if recorded.get(name) != {"requested": value, "resolved": value, "source": "request"}:
+            expected = (
+                GrammarResolution.from_spec(config.grammar).model_dump()
+                if config.grammar is not None and name == "grammar"
+                else {"requested": value, "resolved": value, "source": "request"}
+            )
+            if recorded.get(name) != expected:
                 raise RuntimeError(
                     f"{type(self).__name__} returned missing or inconsistent generation evidence for {name}."
                 )
