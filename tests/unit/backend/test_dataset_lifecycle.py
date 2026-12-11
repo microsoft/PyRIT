@@ -27,11 +27,13 @@ from pyrit.backend.models.datasets import DatasetUploadLimits
 from pyrit.backend.services.dataset_upload_service import _DatasetMultipartParser
 from pyrit.datasets import SeedDatasetDescriptor
 from pyrit.memory import AzureBlobStorageIO, PromptMemoryEntry, SeedEntry, SQLiteMemory
+from pyrit.memory.dataset_mutation import DatasetMutationResult
 from pyrit.memory.memory_models import (
     DatasetLifecycleEntry,
     DatasetMediaEntry,
     ScorableContentEntry,
 )
+from pyrit.memory.storage.storage import _resolve_blob_name
 from pyrit.models import (
     AttackSeedGroup,
     MessagePiece,
@@ -305,7 +307,7 @@ async def test_postcommit_native_lease_close_failure_returns_exact_success_and_p
     original_commit = sqlite_instance.commit_dataset_mutation_async
     original_release = sqlite_instance.release_dataset_upload_async
 
-    async def commit_async(**kwargs: Any) -> dict[str, Any]:
+    async def commit_async(**kwargs: Any) -> DatasetMutationResult:
         result = await original_commit(**kwargs)
         committed.set()
         return result
@@ -2166,7 +2168,7 @@ async def test_blob_upload_streams_inert_bytes_and_recognizes_signed_shared_refe
         # StorageIO resolves this alias to the same configured container/blob.
         alias = path.replace(".net/results/", ".net:443/other/")
         if reference != "signed-url":
-            alias = blob._resolve_blob_name(path)
+            alias = _resolve_blob_name(path)
             if reference == "windows-relative":
                 alias = alias.replace("/", "\\")
         else:
