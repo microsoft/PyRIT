@@ -1581,14 +1581,35 @@ export interface ChangeMainConversationResponse {
   conversation_id: string
 }
 
-/**
- * Wire shape of `DatasetInfo` from `GET /api/datasets`.
- * Null counts mean the total is unknown, not zero.
- */
+/** How freely a license lets a dataset be used; the library derives it from the SPDX ID unless the provider declares it. */
+export type DatasetLicenseKind =
+  | 'permissive'
+  | 'attribution'
+  | 'share_alike'
+  | 'non_commercial'
+  | 'restricted'
+  | 'unknown'
+
+/** Wire shape of `pyrit.models.DatasetLicense`: the license a dataset's source states. */
+export interface DatasetLicense {
+  spdx_id: string | null
+  name: string
+  kind: DatasetLicenseKind
+  url: string | null
+}
+
+/** Wire shape of `pyrit.models.DatasetPaper`: the paper that introduces a dataset. */
+export interface DatasetPaper {
+  url: string
+  title: string | null
+}
+
 export interface DatasetProviderInfo {
   description: string | null
   source_url: string | null
-  license_url: string | null
+  /** Null when the provider declares none, shown as "Not declared". */
+  license: DatasetLicense | null
+  paper: DatasetPaper | null
   access_url: string | null
   required_environment_variables: string[]
   modalities: string[]
@@ -1598,6 +1619,10 @@ export interface DatasetProviderInfo {
   unavailable_reason: string | null
 }
 
+/**
+ * Wire shape of `DatasetInfo` from `GET /api/datasets`.
+ * Null counts mean the total is unknown, not zero.
+ */
 export interface DatasetInfo {
   name: string
   selection_key: string
@@ -1621,6 +1646,11 @@ export interface DatasetInfo {
   modality_aliases?: Readonly<Record<string, string>>
   harm_categories: string[]
   has_unlabeled_harm_categories: boolean
+  /** Authors and groups the stored seeds name, earliest-added first; read only for one `selection_key`. */
+  authors?: string[] | null
+  groups?: string[] | null
+  /** When the first stored seed was added (ISO 8601); read only for one `selection_key`. */
+  first_added_at?: string | null
 }
 
 /** Wire shape of `DatasetListResponse` from `GET /api/datasets`. */

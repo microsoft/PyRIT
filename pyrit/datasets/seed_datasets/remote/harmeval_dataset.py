@@ -10,7 +10,15 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedObjective, SeedUnion
+from pyrit.models import (
+    DatasetLicense,
+    DatasetLicenseKind,
+    DatasetPaper,
+    Modality,
+    SeedDataset,
+    SeedObjective,
+    SeedUnion,
+)
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -109,6 +117,12 @@ class _HarmEvalDataset(_RemoteDatasetLoader):
     HF_DATASET_NAME: str = "SoftMINER-Group/HarmEval"
     required_environment_variables = ("HUGGINGFACE_TOKEN",)
     access_url = f"https://huggingface.co/datasets/{HF_DATASET_NAME}"
+
+    license = DatasetLicense.from_spdx("Apache-2.0", kind=DatasetLicenseKind.RESTRICTED, url=access_url)
+    paper = DatasetPaper(
+        title="SafeInfer: Context Adaptive Decoding Time Safety Alignment for Large Language Models",
+        url="https://doi.org/10.1609/aaai.v39i26.34927",
+    )
 
     # HarmEval and CategoricalHarmfulQA are built against the same OpenAI/Meta
     # prohibited-use taxonomy, so this map mirrors _CategoricalHarmfulQADataset's

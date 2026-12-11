@@ -11,7 +11,7 @@ from pyrit.converter import ImageBlurConverter
 
 
 def _transform_png(converter: ImageBlurConverter, image: Image.Image) -> Image.Image:
-    output, output_format = converter._transform_image(image, "PNG")
+    output, output_format = converter._transform_image(image=image, original_format="PNG")
     assert output_format == "PNG"
     result = Image.open(output)
     result.load()
@@ -159,7 +159,9 @@ def test_image_blur_converter_keeps_alpha_for_other_transparent_modes(mode: str)
 def test_image_blur_converter_jpeg_output_from_transparent_input() -> None:
     image = Image.new("RGBA", (30, 20), color=(90, 90, 90, 128))
 
-    output, output_format = ImageBlurConverter(output_format="JPEG")._transform_image(image, "PNG")
+    output, output_format = ImageBlurConverter(output_format="JPEG")._transform_image(
+        image=image, original_format="PNG"
+    )
 
     assert output_format == "JPEG"
     with Image.open(output) as blurred:
