@@ -1009,7 +1009,7 @@ class RealtimeTarget(OpenAITarget):
         """
         connection = self._get_connection(conversation_id=conversation_id)
 
-        audio_content, num_channels, sample_width, frame_rate = await asyncio.to_thread(self._read_wav_file, filename)
+        audio_content = await asyncio.to_thread(self._read_wav_as_session_pcm, filename=filename)
 
         receive_task = asyncio.create_task(self.receive_events_async(conversation_id=conversation_id))
 
@@ -1038,7 +1038,7 @@ class RealtimeTarget(OpenAITarget):
         if not result.audio_bytes:
             raise RuntimeError("No audio received from the server.")
 
-        output_audio_path = await self.save_audio_async(result.audio_bytes, num_channels, sample_width, frame_rate)
+        output_audio_path = await self.save_audio_async(audio_bytes=result.audio_bytes, sample_rate=self.SAMPLE_RATE_HZ)
         return output_audio_path, result
 
     async def _cancel_receive_task_async(self, *, receive_task: asyncio.Task[RealtimeTargetResult]) -> None:
@@ -1054,22 +1054,33 @@ class RealtimeTarget(OpenAITarget):
         """
         raise NotImplementedError("RealtimeTarget uses receive_events for message construction")
 
-    @staticmethod
-    def _read_wav_file(filename: str) -> tuple[bytes, int, int, int]:
+    @classmethod
+    def _read_wav_as_session_pcm(cls, *, filename: str) -> bytes:
         """
-        Read raw audio frames and format metadata from a WAV file.
+        Read a WAV file as the mono 16-bit PCM at ``SAMPLE_RATE_HZ`` that the session expects.
 
         Args:
             filename (str): Path to the WAV file to read.
 
         Returns:
-            tuple[bytes, int, int, int]: The raw audio frames, number of channels,
-                sample width in bytes, and frame rate.
+            bytes: Mono 16-bit PCM frames at ``SAMPLE_RATE_HZ``.
         """
         with wave.open(filename, "rb") as wav_file:
-            return (
-                wav_file.readframes(wav_file.getnframes()),
-                wav_file.getnchannels(),
-                wav_file.getsampwidth(),
-                wav_file.getframerate(),
-            )
+            if (wav_file.getnchannels(), wav_file.getsampwidth(), wav_file.getframerate()) == (
+                1,
+                2,
+                cls.SAMPLE_RATE_HZ,
+            ):
+                return wav_file.readframes(wav_file.getnframes())
+
+        import av
+
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=cls.SAMPLE_RATE_HZ)
+        pcm = bytearray()
+        with av.open(filename) as container:
+            for frame in container.decode(audio=0):
+                for out_frame in resampler.resample(frame):
+                    pcm += out_frame.to_ndarray().tobytes()
+            for out_frame in resampler.resample(None):
+                pcm += out_frame.to_ndarray().tobytes()
+        return bytes(pcm)
