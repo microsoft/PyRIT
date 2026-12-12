@@ -534,10 +534,13 @@ describe('TargetTable', () => {
     ]
     render(
       <TestWrapper>
-        <TargetTable {...defaultProps} targets={targets} />
+        <TargetTable {...defaultProps} targets={targets} onTargetDeleted={jest.fn()} />
       </TestWrapper>
     )
 
+    // Every registered target can be deleted; an inner target is part of its pool, and an unknown one isn't a registry entry.
+    expect(screen.getAllByRole('button', { name: /^Delete target/ }).map((button) => button.getAttribute('aria-label')))
+      .toEqual(['Delete target saved_chat', 'Delete target startup_chat', 'Delete target temp_pool'])
     const identityOf = async (name: string): Promise<string> => {
       await user.click(screen.getByRole('button', { name: `Identity for ${name}` }))
       return screen.getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''

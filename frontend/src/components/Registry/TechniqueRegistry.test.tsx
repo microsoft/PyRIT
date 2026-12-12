@@ -470,6 +470,13 @@ describe('TechniqueRegistry', () => {
     expect(await identityOf('saved_one')).toMatch(/^saved_technique\n\{/)
     expect(await identityOf('startup_one')).toMatch(/^from_configuration\n\{/)
     expect(await identityOf('temporary_one')).toMatch(/^temporary_technique\n\{/)
+    const deletes = within(table).getAllByRole('button', { name: /^Delete technique/ })
+    expect(deletes.map((button) => button.getAttribute('aria-label')))
+      .toEqual(['Delete technique saved_one', 'Delete technique startup_one', 'Delete technique temporary_one'])
+    // Delete is an icon in each row's last cell, under an Actions header, as in the other registry tables.
+    expect(deletes.every((button) => button.closest('td') === button.closest('tr')?.lastElementChild)).toBe(true)
+    expect(deletes.every((button) => button.textContent === '')).toBe(true)
+    expect(within(table).getByRole('columnheader', { name: 'Actions' })).toBeInTheDocument()
   })
 
   it('creates a Temporary technique when a converter it uses is Temporary', async () => {

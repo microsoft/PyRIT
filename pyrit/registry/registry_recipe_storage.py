@@ -26,7 +26,7 @@ from pyrit.models.catalog import (
     TechniqueRecipe,
 )
 from pyrit.models.catalog.registry_recipe import RECIPE_SCHEMA_VERSION
-from pyrit.registry.file_document_storage import FileDocumentStorage
+from pyrit.registry.file_document_storage import DocumentUnreadableError, FileDocumentStorage
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -207,14 +207,38 @@ class RegistryRecipeStorage(FileDocumentStorage):
         """
         return self._save_document_conditional(name=name, content=self._serialize(recipe), expected_version=None)
 
-    def delete_recipe(self, name: str, *, expected_version: str | None = None) -> bool:
+    def read_recipe(self, name: str) -> StoredRecipe | RestoreFailure | None:
         """
-        Delete a saved recipe, such as one whose entry couldn't be registered after it was saved.
+        Read one saved recipe.
 
         Args:
             name (str): The entry's name.
-            expected_version (str | None): The version the caller saved or read, so a recipe that changed since
-                then isn't deleted, or None to delete whatever is stored. Defaults to None.
+
+        Returns:
+            StoredRecipe | RestoreFailure | None: The recipe, why its file can't be used, or None if no
+                recipe of this kind has the name. A file that exists but can't be read, such as a broken link, is
+                reported as listing reports it, with no version.
+
+        Raises:
+            ValueError: If the name isn't a legal registry name.
+            DocumentStorageUnavailableError: If the folder or container can't be used.
+        """
+        try:
+            content = self._read_document_bytes(name)
+        except DocumentUnreadableError as error:
+            return self._failure(name=name, reason=RestoreFailureReason.UNREADABLE_RECIPE, message=error.reason)
+        if content is None:
+            return None
+        return self._parse_recipe(name=name, content=content)
+
+    def delete_recipe(self, name: str, *, expected_version: str | None = None) -> bool:
+        """
+        Delete a saved recipe.
+
+        Args:
+            name (str): The entry's name.
+            expected_version (str | None): The version the caller read, so a recipe that changed since then
+                isn't deleted, or None to delete whatever is stored. Defaults to None.
 
         Returns:
             bool: True if the recipe existed and was deleted, False if it was already gone.

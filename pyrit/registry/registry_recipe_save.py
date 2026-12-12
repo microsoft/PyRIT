@@ -8,7 +8,7 @@ Saving takes three steps: ``prepare_saved_params_async`` turns off the values th
 server and refuses what a saved entry can't hold, the caller builds the entry from the parameters it returns, and
 ``save_then_register_async`` writes the entry's recipe and registers the entry as saved. Targets, converters, and
 scorers are saved the same way. A technique is checked with ``check_saved_technique_async`` instead of the first step,
-since it builds its attack when it runs.
+since it builds its attack when it runs. Saving and deleting take turns through ``hold_saved_entry_lock_async``.
 """
 
 from __future__ import annotations
@@ -17,6 +17,9 @@ import asyncio
 import inspect
 import logging
 import traceback
+import weakref
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pyrit.common.apply_defaults import resolve_constructor_defaults
@@ -31,6 +34,7 @@ from pyrit.models.catalog import (
 )
 from pyrit.registry.file_document_storage import DocumentConflictError, DocumentStorageUnavailableError
 from pyrit.registry.instance_registry import SAVED_ENTRY_METADATA_KEY, RegistryNameTakenError, registry_entry_origin
+from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_rules import (
     SavedEntryRefusedError,
     check_saveable_class,
@@ -42,13 +46,49 @@ from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
 from pyrit.registry.resolution import reject_non_external_params
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 
     from pyrit.models import Parameter
     from pyrit.registry.instance_registry import RegistryEntry
     from pyrit.registry.registry import InstanceHoldingRegistry, Registry
 
 logger = logging.getLogger(__name__)
+
+# One lock per event loop, since an asyncio.Lock belongs to the loop that first uses it.
+_SAVED_ENTRY_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
+# The lock held, and the task holding it, so a save or delete inside that task's turn doesn't wait for it again. A
+# task started meanwhile copies this value but isn't the holder, so it waits its turn.
+_held_saved_entry_lock: ContextVar[tuple[asyncio.Lock, asyncio.Task[Any] | None] | None] = ContextVar(
+    "_held_saved_entry_lock", default=None
+)
+
+
+@asynccontextmanager
+async def hold_saved_entry_lock_async() -> AsyncGenerator[None, None]:
+    """
+    Hold the lock that saving and deleting saved entries take, so they take turns.
+
+    ``save_then_register_async`` and ``delete_registry_entry_async`` take it themselves, so a delete can't miss a save
+    that names the entry it deletes. Hold it around several of them to make them one turn; inside, they don't wait for
+    it again.
+
+    Yields:
+        None: While the lock is held.
+    """
+    loop = asyncio.get_running_loop()
+    lock = _SAVED_ENTRY_LOCKS.get(loop)
+    if lock is None:
+        lock = _SAVED_ENTRY_LOCKS[loop] = asyncio.Lock()
+    held = _held_saved_entry_lock.get()
+    if held is not None and held[0] is lock and held[1] is asyncio.current_task():
+        yield
+        return
+    async with lock:
+        token = _held_saved_entry_lock.set((lock, asyncio.current_task()))
+        try:
+            yield
+        finally:
+            _held_saved_entry_lock.reset(token)
 
 
 class NotSaveableError(ValueError):
@@ -69,14 +109,15 @@ class NotSaveableError(ValueError):
 class SavedEntryConflictError(ValueError):
     """An entry can't be saved under a name, or a technique with a tag, that a registered or saved entry has."""
 
-    def __init__(self, message: str, *, field: Literal["name", "tags"] = "name") -> None:
+    def __init__(self, message: str, *, field: Literal["name", "tags"] | None = "name") -> None:
         """
         Initialize the error with what conflicts.
 
         Args:
             message (str): What conflicts, in words safe to show users.
-            field (Literal["name", "tags"]): Whether the entry's name or, for a technique, one of its tags
-                conflicts. Defaults to "name".
+            field (Literal["name", "tags"] | None): Whether the entry's name or, for a technique, one of its tags
+                conflicts, or None when it's neither, such as an entry the recipe names that was deleted while it
+                was being saved. Defaults to "name".
         """
         super().__init__(message)
         self.field = field
@@ -541,8 +582,11 @@ async def save_then_register_async(
     Save an entry's recipe, then register the entry as saved.
 
     The recipe is written only if no saved entry of the kind has the name, so of two saves under one name only one
-    succeeds. If registering then fails, the recipe this save wrote is deleted again. A save that's cancelled
-    finishes, or is undone, before the cancellation is passed on, so the saved recipes and the registry agree.
+    succeeds. If registering then fails, the recipe this save wrote is deleted again, unless another writer has
+    replaced it since. Saving first checks that every entry the recipe names still comes back after a restart, since
+    one may have been deleted after the entry was checked. Saving takes ``hold_saved_entry_lock_async``, as deleting
+    does, so a delete can't miss a save that names the entry it deletes. A save that's cancelled finishes, or is
+    undone, before the cancellation is passed on, so the saved recipes and the registry agree.
 
     Args:
         kind (RegistryRecipeKind): The kind of entry.
@@ -553,14 +597,76 @@ async def save_then_register_async(
             ``registry_recipes`` under the PyRIT configuration directory.
 
     Raises:
-        SavedEntryConflictError: If a saved or registered entry of the kind already has the name.
+        SavedEntryConflictError: If a saved or registered entry of the kind already has the name, a deleted startup
+            entry comes back under it, or an entry the recipe names was deleted.
         SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
     """
-    await _settle_async(
-        asyncio.create_task(
-            _save_then_register_async(kind=kind, name=name, recipe=recipe, register=register, source=source)
+    async with hold_saved_entry_lock_async():
+        _refuse_startup_name(kind=kind, name=name)
+        # Looking up the recipe's classes can wait on discovery, so it stays off the event loop.
+        await asyncio.to_thread(_refuse_missing_references, kind=kind, recipe=recipe, source=source)
+        await _settle_async(
+            asyncio.create_task(
+                _save_then_register_async(kind=kind, name=name, recipe=recipe, register=register, source=source)
+            )
         )
-    )
+
+
+def _refuse_startup_name(*, kind: RegistryRecipeKind, name: str) -> None:
+    """
+    Refuse to save an entry under the name of a deleted startup entry, which takes the name back at the next rebuild.
+
+    Raises:
+        SavedEntryConflictError: If a startup entry of the kind under the name was deleted since the registries were
+            built.
+    """
+    if _registry_for_kind(kind).instances.is_reserved_for_startup_entry(name):
+        singular = kind.value.removesuffix("s")
+        raise SavedEntryConflictError(
+            f"The startup {singular} '{name}' was deleted, and it comes back under that name when PyRIT is "
+            f"reinitialized or the backend restarts, so a {singular} can't be saved under it. Use another name, or "
+            f"create the {singular} without saving it."
+        )
+
+
+def _refuse_missing_references(
+    *, kind: RegistryRecipeKind, recipe: ComponentRecipe | TechniqueRecipe, source: str | None
+) -> None:
+    """
+    Refuse a recipe that names an entry which no longer comes back after a restart.
+
+    Raises:
+        SavedEntryConflictError: If a named entry isn't registered, or is Temporary.
+    """
+    for ref in RegistryRecipeRestorer(source=source).recipe_references(kind=kind, recipe=recipe):
+        entry = _registry_for_kind(ref.kind).instances.get_entry(ref.name)
+        if entry is None or registry_entry_origin(entry.metadata) is RegistryEntryOrigin.TEMPORARY:
+            raise SavedEntryConflictError(
+                f"{ref.kind.value.removesuffix('s').capitalize()} '{ref.name}' was deleted while this was being "
+                "saved, so it can't be saved now.",
+                field=None,
+            )
+
+
+def _registry_for_kind(kind: RegistryRecipeKind) -> InstanceHoldingRegistry[Any, Any]:
+    """
+    Return the registry that holds saved entries of a kind.
+
+    Returns:
+        InstanceHoldingRegistry[Any, Any]: The registry.
+    """
+    from pyrit.registry.components.attack_technique_registry import AttackTechniqueRegistry
+    from pyrit.registry.components.converter_registry import ConverterRegistry
+    from pyrit.registry.components.scorer_registry import ScorerRegistry
+    from pyrit.registry.components.target_registry import TargetRegistry
+
+    registries: dict[RegistryRecipeKind, Any] = {
+        RegistryRecipeKind.TARGETS: TargetRegistry,
+        RegistryRecipeKind.CONVERTERS: ConverterRegistry,
+        RegistryRecipeKind.SCORERS: ScorerRegistry,
+        RegistryRecipeKind.TECHNIQUES: AttackTechniqueRegistry,
+    }
+    return registries[kind].get_registry_singleton()
 
 
 async def _settle_async(transaction: asyncio.Task[None]) -> None:

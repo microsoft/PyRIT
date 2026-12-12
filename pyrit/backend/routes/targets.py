@@ -28,15 +28,23 @@ from pyrit.backend.models.targets import (
     UnregisteredTarget,
 )
 from pyrit.backend.routes.common import (
+    DELETE_ENTRY_RESPONSES,
     NOT_SAVEABLE_PROBLEM_TYPE,
+    ExpectedHash,
+    delete_refusals_as_http,
     not_saveable_response,
     saved_entry_owner_from_request,
 )
 from pyrit.backend.services import get_target_service
 from pyrit.backend.services.target_service import CredentialUpdateConflictError
-from pyrit.models.catalog import TargetInstance
+from pyrit.models.catalog import RegistryRecipeKind, TargetInstance
 from pyrit.prompt_target.common.discover_target_capabilities import CapabilityDiscoveryError
-from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
+from pyrit.registry import (
+    NotSaveableError,
+    SavedEntryConflictError,
+    SavedEntryStorageError,
+    delete_registry_entry_async,
+)
 from pyrit.registry.instance_registry import RegistryNameTakenError
 
 router = APIRouter(prefix="/targets", tags=["targets"])
@@ -283,6 +291,30 @@ async def get_target(
         )
 
     return target
+
+
+@router.delete("/{target_registry_name}", status_code=status.HTTP_204_NO_CONTENT, responses=DELETE_ENTRY_RESPONSES)
+async def delete_target(  # pyrit-async-suffix-exempt
+    *, target_registry_name: IdentifierStr, request: Request, expected_hash: ExpectedHash = None
+) -> None:
+    """
+    Delete a target for everyone, with its saved file if it was saved.
+
+    A startup target comes back when the configuration is applied again or the backend restarts.
+
+    Raises:
+        HTTPException: 404 if no target you can see has the name, 409 if it changed since it was read or a saved
+            entry names it, or 503 if saved entries can't be read or written.
+    """
+    with delete_refusals_as_http():
+        removed = await delete_registry_entry_async(
+            kind=RegistryRecipeKind.TARGETS,
+            name=target_registry_name,
+            expected_hash=expected_hash,
+            source=getattr(request.app.state, "registry_recipes_source", None),
+        )
+    if removed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Target '{target_registry_name}' not found")
 
 
 @router.put(

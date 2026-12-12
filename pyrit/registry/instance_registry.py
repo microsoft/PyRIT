@@ -468,6 +468,14 @@ class InstanceRegistry(Protocol[T]):
         """Raise if ``name`` is reserved or already registered."""
         ...
 
+    def reserve_for_startup_entry(self, name: str) -> None:
+        """Keep ``name`` for the deleted startup entry that comes back under it when this container is rebuilt."""
+        ...
+
+    def is_reserved_for_startup_entry(self, name: str) -> bool:
+        """Return whether a deleted startup entry comes back under ``name`` when this container is rebuilt."""
+        ...
+
     def unregister(self, name: str, *, expected_entry: RegistryEntry[T] | None = None) -> T | None:
         """Remove and return ``name`` when it still refers to ``expected_entry``, if supplied."""
         ...
@@ -596,6 +604,8 @@ class DefaultInstanceRegistry(Generic[T]):
         self._instance_version = 0
         self._instance_type: type[T] | Callable[[], type[T]] | None = instance_type
         self._reserved_names = frozenset(reserved_names or ())
+        # Names of deleted startup entries, which come back under them when the registries are rebuilt.
+        self._startup_names: set[str] = set()
         self._entry_kind = entry_kind
 
     @property
@@ -772,6 +782,32 @@ class DefaultInstanceRegistry(Generic[T]):
                 else:
                     _record_saved_entry_refusal(previous)
                 raise RegistryNameTakenError(f"Instance '{name}' already exists")
+
+    def reserve_for_startup_entry(self, name: str) -> None:
+        """
+        Keep a name for the deleted startup entry that comes back under it when the registries are rebuilt.
+
+        A saved entry under the name would clash with the startup entry then, so saving refuses the name. A Temporary
+        entry can still use it.
+
+        Args:
+            name (str): The deleted startup entry's name.
+        """
+        with self._lock:
+            self._startup_names.add(name)
+
+    def is_reserved_for_startup_entry(self, name: str) -> bool:
+        """
+        Say whether a deleted startup entry comes back under a name when the registries are rebuilt.
+
+        Args:
+            name (str): The name to check.
+
+        Returns:
+            bool: Whether a startup entry under the name was deleted since this container was built.
+        """
+        with self._lock:
+            return name in self._startup_names
 
     def unregister(self, name: str, *, expected_entry: RegistryEntry[T] | None = None) -> T | None:
         """

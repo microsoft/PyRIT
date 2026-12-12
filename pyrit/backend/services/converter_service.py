@@ -51,7 +51,6 @@ from pyrit.backend.services.media_persistence import (
     results_container_url,
     validate_blob_media_url,
 )
-from pyrit.backend.services.saved_entries import SavedEntryRemovalError
 from pyrit.common.azure_storage import is_azure_blob_uri
 from pyrit.memory import data_serializer_factory
 from pyrit.models import ConverterIdentifier, MessagePiece, Parameter, PromptDataType
@@ -64,6 +63,7 @@ from pyrit.registry import (
     SavedEntryConflictError,
     copied_entry_name,
     creator_metadata,
+    delete_registry_entry_async,
     get_class_saveability,
     prepare_saved_copy_params_async,
     prepare_saved_params_async,
@@ -229,37 +229,46 @@ class ConverterService:
         """
         return self._registry.instances.get(converter_id)
 
-    async def delete_converter_async(self, *, converter_id: str) -> bool:
+    async def delete_converter_async(
+        self,
+        *,
+        converter_id: str,
+        expected_hash: str | None = None,
+        recipes_source: str | None = None,
+    ) -> bool:
         """
-        Delete a converter instance by registry name.
+        Delete a converter of any origin, with its saved file if it was saved, and the uploaded files only it used.
+
+        Args:
+            converter_id (str): The converter's registry name.
+            expected_hash (str | None): The identifier hash the caller read, or None to delete whatever has the name.
+            recipes_source (str | None): Where saved entries are stored, or None for the default folder.
 
         Returns:
-            bool: True when an instance was removed, otherwise False.
+            bool: True when a converter was removed, otherwise False.
 
         Raises:
-            SavedEntryRemovalError: If the converter is saved, so it would come back from its saved file.
+            RegistryEntryChangedError: If the converter isn't the one the caller read, or its saved file changed.
+            RegistryEntryInUseError: If another saved entry names it.
+            SavedEntryStorageError: If saved entries can't be read or written.
         """
+        entry = await delete_registry_entry_async(
+            kind=RegistryRecipeKind.CONVERTERS, name=converter_id, expected_hash=expected_hash, source=recipes_source
+        )
+        if entry is None:
+            return False
+        # The files go only once the converter is gone, so a refused delete keeps them. Other converters, including
+        # other callers' private ones, can share them.
         async with self._artifact_lock:
-            entry = self._registry.instances.get_entry(converter_id)
-            if entry is None:
-                return False
-            if registry_entry_origin(entry.metadata) is RegistryEntryOrigin.SAVED:
-                raise SavedEntryRemovalError(
-                    f"Saved converter '{converter_id}' can't be removed yet, since it comes back from its saved "
-                    "file at every start."
-                )
-
-            owned_paths = self._get_owned_artifact_paths(entry.metadata)
-            # Other callers' private converters can share these files too.
             shared_paths = {
                 path
                 for other in self._registry.instances.get_all_instances_of_every_owner()
-                if other is not entry
                 for path in self._get_owned_artifact_paths(other.metadata)
             }
-            owned_paths = [path for path in owned_paths if path not in shared_paths]
-            await self._remove_owned_artifacts_async(paths=owned_paths)
-            return self._registry.instances.unregister(converter_id, expected_entry=entry) is not None
+            await self._remove_owned_artifacts_async(
+                paths=[path for path in self._get_owned_artifact_paths(entry.metadata) if path not in shared_paths]
+            )
+        return True
 
     async def create_converter_async(
         self,

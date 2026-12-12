@@ -73,6 +73,7 @@ its database collation.
   `private`, and `allow_credential_updates`), and the target's own constructor checks don't run, so null doesn't
   mean the create succeeds: a round robin with one member gets null here and a 400 from create
 - `PUT /api/targets/{id}/credentials` - Update the API key or request headers of a target that allows it
+- `DELETE /api/targets/{id}` - Delete a target (see [Deleting registry entries](#deleting-registry-entries))
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
   Detection probes the registered target with task-local probe settings, so
@@ -251,8 +252,9 @@ Omit `example_selection` to retain named-dataset behavior.
   null when the save checks pass. It runs the checks saving runs before the converter is built, and an unknown type or
   a parameter those checks refuse gets the same **400** as create. It doesn't check the name, and the converter's own
   constructor checks don't run, so null doesn't mean the create succeeds.
-- `DELETE /api/converters/{converter_id}` - Remove a converter
+- `DELETE /api/converters/{converter_id}` - Delete a converter (see [Deleting registry entries](#deleting-registry-entries))
 - `POST /api/scorers` - Create a scorer
+- `DELETE /api/scorers/{id}` - Delete a scorer (see [Deleting registry entries](#deleting-registry-entries))
 
 A created converter or scorer is Temporary unless the request sets `"persist": true`, which works as it does for
 targets: it needs `register` left on and a name of lowercase letters, digits, and underscores (otherwise **422**), the
@@ -269,8 +271,41 @@ converter sends requests and how it signs in. A private converter or scorer can'
 converter name receives **409** with or without `persist`, a taken scorer name receives **409** when saving and
 **400** otherwise, and storage that can't be written receives **503**. Each listed converter's and scorer's
 `origin` is `saved`, `configuration`, or
-`temporary`, as for targets. A saved converter can't be removed through the API yet (**409**): delete its file under
-`registry_recipes_source` and restart the backend.
+`temporary`, as for targets.
+
+### Deleting registry entries
+
+`DELETE /api/targets/{id}`, `DELETE /api/converters/{id}`, `DELETE /api/scorers/{id}`, and
+`DELETE /api/techniques/{name}` delete an entry of any origin that the caller can see (**204**; **404** otherwise).
+Send `expected_hash` with the identifier hash that was read, so an entry that changed since isn't deleted (**409** with
+`"type": "/errors/entry-changed"`; read it again before deleting it). What deleting does depends on the entry's
+`origin`:
+
+- `saved`: its file is deleted too, so it doesn't come back after a restart.
+- `configuration`: it's removed until the configuration is applied again or the backend restarts, when it comes back
+  under its name, so until then an entry can't be saved under that name (**409**; a temporary one can use it).
+- `temporary`: it's removed and doesn't come back.
+
+Deleting removes the name, not the object: a run, send, or other entry that already uses it keeps using it until it
+finishes or the configuration is applied again. **409** when another saved entry names it (they're listed); change or
+delete those first. **503** when saved entries can't be read or written. Saved entries are shared like the others,
+and the person who saved one, kept in its file, is attribution only. Saving and deleting take turns, and a save
+checks again that the entries it names still come back after a restart (**409** otherwise). A save whose entry then
+can't be registered deletes its file again, unless another writer has replaced the file since. Deleting a converter
+also deletes the uploaded files no other converter uses.
+
+A saved file that couldn't be restored keeps the runtime from becoming ready, so an administrator deletes it through a
+route that answers while the runtime isn't ready (**403** for anyone else; in local mode that needs
+`PYRIT_ALLOW_UNAUTHENTICATED_ADMIN=true`):
+
+- `DELETE /api/saved-entries/{kind}/{name}?expected_version=<version>` - Delete the file of an entry listed in
+  `restore_failures` of `GET /api/config/runtime`, where `kind` is `targets`, `converters`, `scorers`, or
+  `techniques`, and take it off that list; a registered entry with the same name stays. Send the listed `version`,
+  and leave it out only for a file that couldn't be read, such as a broken link, which is listed without one. **204**
+  also when the file was already gone. **404** when the runtime doesn't list it, **409** when the file changed since
+  it was listed (typed as above; apply the configuration or restart the backend to list it again) or another saved
+  entry names it, and **503** when storage can't be read or written or the runtime is starting. Apply the
+  configuration or restart the backend to finish recovering.
 
 ### Scenario dataset preparation
 
@@ -855,6 +890,7 @@ IDs remain available through the single-node and saved-conversation APIs.
 | `POST /api/techniques/{name}/edit` | Validate a source-pinned run-local override without registering a factory |
 | `POST /api/techniques` | Validate and register a basic runtime technique, saving it with `persist`; 201 on success |
 | `POST /api/techniques/saveability` | Say whether a technique could be saved, without building or saving it |
+| `DELETE /api/techniques/{name}` | Delete a technique (see [Deleting registry entries](#deleting-registry-entries)) |
 
 The list accepts `limit` (default 50, range 1-200) and `cursor` (the last returned
 registry name). Results use registry-name order. Follow `pagination.next_cursor`
