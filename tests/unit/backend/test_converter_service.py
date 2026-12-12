@@ -10,6 +10,7 @@ import base64
 import codecs
 import json
 from collections.abc import AsyncGenerator, Iterator
+from contextlib import nullcontext
 from functools import partial
 from io import BytesIO
 from pathlib import Path
@@ -2039,6 +2040,87 @@ class TestPreviewConversion:
         assert resumed.converted_value_data_type == "image_path"
         response = await asyncio.to_thread(client.get, "/api/media", params={"path": resumed.converted_value})
         assert response.status_code == 200
+
+    async def test_preview_signs_blob_media_urls_async(self) -> None:
+        """Media in the Azure Blob results container gets a signed display URL, like chat messages."""
+        container = "https://acct.blob.core.windows.net/results"
+        blob_url = f"{container}/prompt-memory-entries/images/preview.png"
+        service = ConverterService()
+        mock_converter = MagicMock(spec=converter.Converter)
+        mock_converter.convert_tokens_async = AsyncMock(
+            return_value=converter.ConverterResult(output_text=blob_url, output_type="image_path")
+        )
+        service._registry.instances.register(mock_converter, name="qr")
+
+        with (
+            patch("pyrit.backend.mappers.attack_mappers.results_container_url", return_value=container),
+            patch(
+                "pyrit.backend.mappers.attack_mappers._get_sas_for_container_async",
+                new_callable=AsyncMock,
+                return_value="sv=2024&sig=test",
+            ),
+        ):
+            result = await service.preview_conversion_async(
+                request=ConverterPreviewRequest(original_value="hello", converter_ids=["qr"])
+            )
+
+        # The values stay unsigned: the chat sends them back as the stored reference.
+        assert result.converted_value == blob_url
+        assert result.steps[0].output_value == blob_url
+        assert result.steps[0].output_value_url == f"{blob_url}?sv=2024&sig=test"
+        assert result.converted_value_url == f"{blob_url}?sv=2024&sig=test"
+
+    async def test_preview_media_urls_serve_local_files_and_skip_text_async(
+        self, *, upload_service: ConverterService
+    ) -> None:
+        upload_service._registry.instances.register(Base64Converter(), name="b64")
+        upload_service._registry.instances.register(QRCodeConverter(), name="qr")
+        result = await upload_service.preview_conversion_async(
+            request=ConverterPreviewRequest(original_value="media preview", converter_ids=["b64", "qr"])
+        )
+
+        assert result.steps[0].output_value_url is None
+        assert result.steps[1].output_value_url == f"/api/media?path={quote(result.steps[1].output_value)}"
+        assert result.converted_value_url == result.steps[1].output_value_url
+        response = await asyncio.to_thread(TestClient(app).get, result.converted_value_url)
+        assert response.status_code == 200
+
+        unconverted = await upload_service.preview_conversion_async(
+            request=ConverterPreviewRequest(
+                original_value=result.converted_value, original_value_data_type="image_path", converter_ids=[]
+            )
+        )
+        assert unconverted.converted_value_url == f"/api/media?path={quote(unconverted.converted_value)}"
+
+    @pytest.mark.parametrize(
+        ("output", "is_file_error"),
+        [
+            ("/missing/preview.png", None),
+            ("/" + "a" * 5000 + ".png", None),
+            ("/stored/preview.png", PermissionError("permission denied")),
+            ("https://[malformed/preview.png", None),
+        ],
+        ids=["missing-path", "path-too-long", "permission-error", "malformed-url"],
+    )
+    async def test_preview_leaves_media_url_unset_when_lookup_fails_async(
+        self, *, output: str, is_file_error: OSError | None
+    ) -> None:
+        """A failed display URL lookup never fails the preview; the client falls back to the stored value."""
+        service = ConverterService()
+        mock_converter = MagicMock(spec=converter.Converter)
+        mock_converter.convert_tokens_async = AsyncMock(
+            return_value=converter.ConverterResult(output_text=output, output_type="image_path")
+        )
+        service._registry.instances.register(mock_converter, name="draw")
+
+        with patch.object(Path, "is_file", side_effect=is_file_error) if is_file_error else nullcontext():
+            result = await service.preview_conversion_async(
+                request=ConverterPreviewRequest(original_value="hello", converter_ids=["draw"])
+            )
+
+        assert result.converted_value == output
+        assert result.steps[0].output_value_url is None
+        assert result.converted_value_url is None
 
     async def test_preview_conversion_persists_data_uri_for_image_path(self) -> None:
         """Data URIs on *_path types are decoded via the DEFAULT_MEDIA_EXTENSIONS map and persisted."""

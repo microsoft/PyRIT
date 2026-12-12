@@ -246,6 +246,8 @@ export function draftMessageToComposer(
         pieceType: isPathDataType(piece.data_type) ? dataTypeToAttachmentType(piece.data_type) : 'text',
         originalValue: piece.original_value,
         convertedValue: piece.converted_value,
+        ...(previous?.convertedValueUrl && previous.convertedValue === piece.converted_value
+          && previous.convertedDataType === convertedType ? { convertedValueUrl: previous.convertedValueUrl } : {}),
         convertedDataType: convertedType,
         converterInstanceIds: piece.applied_converter_ids ?? previous?.converterInstanceIds ?? [],
         converterProvenance: piece.applied_converter_provenance ?? previous?.converterProvenance,

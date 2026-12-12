@@ -85,6 +85,8 @@ export interface PieceConversion {
   converterInstanceIds: string[]
   converterProvenance?: Array<string | null> | undefined
   convertedValue: string
+  /** Display URL for media output (signed for blob storage); `convertedValue` stays the stored reference. */
+  convertedValueUrl?: string | undefined
   originalValue: string
   convertedDataType: string
 }
@@ -904,6 +906,7 @@ export interface ConverterPreviewStep {  converter_id: string
   input_data_type: string
   output_value: string
   output_data_type: string
+  output_value_url?: string | null
   source?: SourceInstanceSpec | null
   identifier?: ConverterIdentifier | null
   provenance?: string | null
@@ -914,6 +917,7 @@ export interface ConverterPreviewResponse {
   original_value_data_type: string
   converted_value: string
   converted_value_data_type: string
+  converted_value_url?: string | null
   steps: ConverterPreviewStep[]
 }
 

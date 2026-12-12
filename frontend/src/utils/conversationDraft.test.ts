@@ -1,4 +1,7 @@
-import type { ChatConverterSnapshot, ConversationDraftMessage, ConversationDraftPiece, MessagePieceRequest, TargetCapabilities } from '@/types'
+import type {
+  ChatConverterSnapshot, ConversationDraftMessage, ConversationDraftPiece, MessagePieceRequest, PieceConversion,
+  TargetCapabilities,
+} from '@/types'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import { mediaApi } from '@/services/api'
 
@@ -172,6 +175,29 @@ describe('conversation drafts', () => {
     expect(prompt.converters.applied.text).toMatchObject({
       convertedValue: 'output.png', convertedDataType: 'image_path', originalValue: 'Make an image',
     })
+  })
+
+  it.each([
+    ['unchanged', 'output.png', 'image_path', 'https://blob/output.png?sig=test'],
+    ['a new value', 'other.png', 'image_path', undefined],
+    ['a new type', 'output.png', 'audio_path', undefined],
+  ])('keeps the display URL of a text-to-file conversion only while it is %s', (
+    _label: string, convertedValue: string, convertedType: string, expectedUrl: string | undefined,
+  ) => {
+    const previous: PieceConversion = {
+      pieceId: 'text', pieceType: 'text', originalValue: 'Make an image', convertedValue: 'output.png',
+      convertedValueUrl: 'https://blob/output.png?sig=test', convertedDataType: 'image_path', converterInstanceIds: ['draw'],
+    }
+    const prompt = draftMessageToComposer({
+      id: 'pending', role: 'user', pieces: [{
+        draftId: 'pending-text', data_type: 'text', original_value: 'Make an image',
+        converted_value: convertedValue, converted_value_data_type: convertedType, applied_converter_ids: ['draw'],
+      }],
+    }, {
+      generation: 'runtime', pipelines: {}, stageResults: {}, workingInputs: {}, errors: {},
+      applied: { 'pending-text': previous },
+    })
+    expect(prompt.converters.applied.text?.convertedValueUrl).toBe(expectedUrl)
   })
 
   it('combines text pieces without replacing their originals with converted text or clearing pipelines', () => {
