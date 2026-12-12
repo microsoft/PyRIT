@@ -26,6 +26,21 @@ async def test_environment_file_service_uses_default_candidates(tmp_path: Path) 
     assert [item.exists for item in items] == [False, False]
 
 
+async def test_environment_file_service_reads_directory_in_place_of_env_local_as_missing(tmp_path: Path) -> None:
+    """Test that a directory Docker created for a missing bind-mounted .env.local reads as absent."""
+    (tmp_path / ".env.local").mkdir()
+    with patch("pyrit.backend.services.environment_file_service.CONFIGURATION_DIRECTORY_PATH", tmp_path):
+        service = EnvironmentFileService(resolved_env_files=None)
+
+    items = await service.list_async()
+    local = await service.read_async(file_id=items[1].id)
+
+    assert items[1].exists is False
+    assert local.name == ".env.local"
+    assert local.exists is False
+    assert local.content == ""
+
+
 async def test_environment_file_service_preserves_explicit_order_and_updates(tmp_path: Path) -> None:
     """Test explicit file ordering, lazy content reads, and updates."""
     first = tmp_path / "first.env"

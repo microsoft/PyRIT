@@ -140,7 +140,7 @@ class EnvironmentFileService:
             for file_id, secret_url in self._akv_sources.items()
         ]
 
-        exists_values = await asyncio.gather(*(asyncio.to_thread(path.exists) for path in self._file_sources.values()))
+        exists_values = await asyncio.gather(*(asyncio.to_thread(path.is_file) for path in self._file_sources.values()))
         for (file_id, path), exists in zip(self._file_sources.items(), exists_values, strict=True):
             read_only_reason = self._read_only_file_sources.get(path)
             items.append(
@@ -204,7 +204,7 @@ class EnvironmentFileService:
     async def _read_file_source_async(self, *, file_id: str) -> EnvironmentFileContent:
         path = self._get_file_path(file_id)
         read_only_reason = self._read_only_file_sources.get(path)
-        exists = await asyncio.to_thread(path.exists)
+        exists = await asyncio.to_thread(path.is_file)
         content = ""
         if exists:
             async with aiofiles.open(path, encoding="utf-8") as environment_file:

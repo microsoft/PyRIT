@@ -25,7 +25,7 @@ from pyrit.common.text_helper import is_non_empty_string
 from pyrit.common.yaml_helper import safe_load_yaml
 from pyrit.models import FindingFields, class_name_to_snake_case
 from pyrit.models.catalog import ServerCredential
-from pyrit.setup.environment_loading import validate_env_akv_strict
+from pyrit.setup.environment_loading import is_default_pyrit_file, validate_env_akv_strict
 from pyrit.setup.initialization import AZURE_SQL, IN_MEMORY, SQLITE, initialize_pyrit_async, reinitialize_pyrit_async
 
 if TYPE_CHECKING:
@@ -648,7 +648,7 @@ class ConfigurationLoader(YamlLoadable):
         # 1. Try loading default config file if it exists
         config_data = to_init_data(cls())
         default_config_path = DEFAULT_CONFIG_PATH
-        if default_config_path.exists():
+        if is_default_pyrit_file(default_config_path):
             try:
                 logger.info(f"Loading default configuration file: {default_config_path}")
                 console_messages.append(f"Loading default configuration file: {default_config_path}")
