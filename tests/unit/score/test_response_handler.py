@@ -5,7 +5,9 @@ import inspect
 import json
 import subprocess
 import sys
-from collections.abc import Sequence
+import uuid
+from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -13,11 +15,12 @@ import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.exceptions import InvalidJsonException
-from pyrit.models import ComponentIdentifier
+from pyrit.models import ComponentIdentifier, UnvalidatedScore
 from pyrit.score import (
     CallableResponseHandler,
     CategoryConflictPolicy,
     JsonSchemaResponseHandler,
+    ResponseHandler,
 )
 from pyrit.score.response_handler import (
     NumericRangeResponseHandler,
@@ -332,6 +335,236 @@ def test_numeric_range_response_handler_replay_identifier_includes_range() -> No
     assert identifier["minimum_value"] == 1
     assert identifier["maximum_value"] == 10
     assert handler.json_response_config == wrapped.json_response_config
+
+
+def _top_level_parser(response: str, *, key: str = "score_value") -> dict[str, Any]:
+    return {key: response, "rationale": "r"}
+
+
+def _mapped_verdict_parser(response: str, *, labels: dict[int, str]) -> dict[str, Any]:
+    return {"score_value": labels[int(response)], "rationale": "r"}
+
+
+def _configured_verdict_parser(response: str, *, config: dict[str, Any]) -> dict[str, Any]:
+    return {"score_value": config["verdict"], "rationale": response}
+
+
+def test_json_schema_response_handler_identifier_includes_all_behavioral_fields() -> None:
+    default = JsonSchemaResponseHandler().get_identifier()
+    custom = JsonSchemaResponseHandler(
+        score_value_output_key="verdict",
+        rationale_output_key="explanation",
+        description_output_key="desc",
+        metadata_output_key="meta",
+        category_output_key="cat",
+        response_schema={"type": "object"},
+        numeric_value=True,
+        category_conflict_policy=CategoryConflictPolicy.PREFER_RESPONSE,
+    ).get_identifier()
+
+    assert default.hash != custom.hash
+    assert custom.params["score_value_output_key"] == "verdict"
+    assert custom.params["rationale_output_key"] == "explanation"
+    assert custom.params["description_output_key"] == "desc"
+    assert custom.params["metadata_output_key"] == "meta"
+    assert custom.params["category_output_key"] == "cat"
+    assert custom.params["response_schema"] == {"type": "object"}
+    assert custom.params["numeric_value"] is True
+    assert custom.params["category_conflict_policy"] == "prefer_response"
+
+
+def test_callable_response_handler_identifier_includes_output_keys_even_without_replay() -> None:
+    def local_parser(_: str) -> dict[str, Any]:
+        return {"score_value": "true", "verdict": "false", "rationale": "r"}
+
+    first = CallableResponseHandler(parser=local_parser, parser_fingerprint="local-parser-v1")
+    second = CallableResponseHandler(
+        parser=local_parser, parser_fingerprint="local-parser-v1", score_value_output_key="verdict"
+    )
+
+    # Local callables do not opt into replay, even with an explicit identity.
+    assert first._get_replay_identifier() is None
+    assert second._get_replay_identifier() is None
+    assert first.get_identifier().hash != second.get_identifier().hash
+    assert second.get_identifier().params["score_value_output_key"] == "verdict"
+
+    partial_a = CallableResponseHandler(
+        parser=partial(_top_level_parser, key="a"),
+        parser_fingerprint="key-a-v1",
+    )
+    partial_b = CallableResponseHandler(
+        parser=partial(_top_level_parser, key="b"),
+        parser_fingerprint="key-b-v1",
+    )
+    assert partial_a.get_identifier().hash != partial_b.get_identifier().hash
+
+
+def test_wrapper_response_handlers_include_child_handler_identifier() -> None:
+    inner = CallableResponseHandler(
+        parser=_top_level_parser, parser_fingerprint="top-level-v1", score_value_output_key="verdict"
+    )
+    tf_handler = TrueFalseResponseHandler(response_handler=inner)
+    range_handler = NumericRangeResponseHandler(response_handler=inner, minimum_value=1, maximum_value=5)
+
+    assert tf_handler.get_identifier().children["response_handler"] == inner.get_identifier()
+    range_ident = range_handler.get_identifier()
+    assert range_ident.children["response_handler"] == inner.get_identifier()
+    assert range_ident.params["minimum_value"] == 1
+    assert range_ident.params["maximum_value"] == 5
+
+
+class _CallableParser:
+    def __init__(self, *, score_value: str | None = None) -> None:
+        self._score_value = score_value
+
+    def __call__(self, response: str) -> dict[str, Any]:
+        return {
+            "score_value": response if self._score_value is None else self._score_value,
+            "rationale": "r",
+        }
+
+
+@pytest.mark.parametrize(
+    "parser",
+    [
+        partial(_mapped_verdict_parser, labels={1: "true"}),
+        _CallableParser(score_value="true"),
+        _CallableParser(score_value="true").__call__,
+        _top_level_parser,
+    ],
+    ids=["non-string-mapping", "callable-instance", "bound-method", "function"],
+)
+def test_callable_response_handler_identifier_requires_explicit_fingerprint(
+    parser: Callable[[str], dict[str, Any]],
+) -> None:
+    handler = CallableResponseHandler(parser=parser)
+
+    with pytest.raises(ValueError, match="parser_fingerprint"):
+        handler.get_identifier()
+
+
+@pytest.mark.parametrize("fingerprint", ["", " "])
+def test_callable_response_handler_identifier_rejects_empty_fingerprint(fingerprint: str) -> None:
+    handler = CallableResponseHandler(parser=_top_level_parser, parser_fingerprint=fingerprint)
+
+    with pytest.raises(ValueError, match="parser_fingerprint"):
+        handler.get_identifier()
+
+
+@pytest.mark.parametrize(
+    "parsers",
+    [
+        (
+            partial(_mapped_verdict_parser, labels={1: "true"}),
+            partial(_mapped_verdict_parser, labels={1: "false"}),
+        ),
+        (_CallableParser(score_value="true"), _CallableParser(score_value="false")),
+        (_CallableParser(score_value="true").__call__, _CallableParser(score_value="false").__call__),
+    ],
+    ids=["non-string-mapping", "callable-instance", "bound-method"],
+)
+def test_callable_response_handler_fingerprints_distinguish_opposite_verdicts(
+    parsers: tuple[Callable[[str], dict[str, Any]], Callable[[str], dict[str, Any]]],
+) -> None:
+    first = CallableResponseHandler(parser=parsers[0], parser_fingerprint="true-verdict-v1")
+    second = CallableResponseHandler(parser=parsers[1], parser_fingerprint="false-verdict-v1")
+
+    first_score = first.parse(response_text="1", scorer_identifier=SCORER_IDENTIFIER, scored_prompt_id="first")
+    second_score = second.parse(response_text="1", scorer_identifier=SCORER_IDENTIFIER, scored_prompt_id="second")
+
+    assert first_score.raw_score_value == "true"
+    assert second_score.raw_score_value == "false"
+    assert first.get_identifier().hash != second.get_identifier().hash
+    assert (
+        TrueFalseResponseHandler(response_handler=first).get_identifier().hash
+        != TrueFalseResponseHandler(response_handler=second).get_identifier().hash
+    )
+    assert (
+        NumericRangeResponseHandler(response_handler=first, minimum_value=0, maximum_value=1).get_identifier().hash
+        != NumericRangeResponseHandler(response_handler=second, minimum_value=0, maximum_value=1).get_identifier().hash
+    )
+
+
+class _MinimalResponseHandler(ResponseHandler):
+    def parse(
+        self,
+        *,
+        response_text: str,
+        scorer_identifier: ComponentIdentifier,
+        scored_prompt_id: str | uuid.UUID,
+        category: Sequence[str] | str | None = None,
+        objective: str | None = None,
+    ) -> UnvalidatedScore:
+        return UnvalidatedScore(
+            raw_score_value=response_text,
+            score_value_description="",
+            score_category=None,
+            score_rationale="",
+            scorer_class_identifier=scorer_identifier,
+            score_metadata=None,
+            message_piece_id=scored_prompt_id,
+            objective=objective,
+        )
+
+
+def test_callable_response_handler_replay_identifier_preserves_frozenset_configuration() -> None:
+    frozenset_handler = CallableResponseHandler(
+        parser=partial(_top_level_parser, tags=frozenset({"b", "a"})),
+        parser_fingerprint="v1",
+    )
+    replay_id = frozenset_handler._get_replay_identifier()
+    assert replay_id is not None
+    assert replay_id["parser"]["keywords"]["tags"] == {"set_type": "frozenset", "items": ["a", "b"]}
+
+
+@pytest.mark.parametrize("bound_method", [False, True])
+def test_callable_response_handler_fingerprint_excludes_private_and_cyclic_state(bound_method: bool) -> None:
+    class Parser:
+        def __init__(self) -> None:
+            self.api_key = "dummy-private-credential"
+            self.cache: dict[str, Any] = {}
+            self.cache["self"] = self.cache
+
+        def __call__(self, response: str) -> dict[str, Any]:
+            return {"score_value": response, "rationale": "r"}
+
+    parser = Parser()
+    handler = CallableResponseHandler(
+        parser=parser.__call__ if bound_method else parser,
+        parser_fingerprint="echo-verdict-v1",
+    )
+    equivalent = CallableResponseHandler(parser=_top_level_parser, parser_fingerprint="echo-verdict-v1")
+    identifier = handler.get_identifier()
+    wrapped = TrueFalseResponseHandler(response_handler=handler).get_identifier()
+
+    assert identifier == equivalent.get_identifier()
+    assert "dummy-private-credential" not in wrapped.model_dump_json()
+    assert "cache" not in identifier.params
+    assert "parser" not in identifier.params
+    score = handler.parse(response_text="true", scorer_identifier=SCORER_IDENTIFIER, scored_prompt_id="test-id")
+    assert score.raw_score_value == "true"
+    assert handler._get_replay_identifier() is None
+
+
+def test_callable_response_handler_fingerprint_accepts_cyclic_partial_configuration_without_replay() -> None:
+    config: dict[str, Any] = {"verdict": "true"}
+    config["cache"] = config
+    handler = CallableResponseHandler(
+        parser=partial(_configured_verdict_parser, config=config),
+        parser_fingerprint="configured-true-v1",
+    )
+
+    assert handler.get_identifier().params["parser_fingerprint"] == "configured-true-v1"
+    assert handler._get_replay_identifier() is None
+    score = handler.parse(response_text="test", scorer_identifier=SCORER_IDENTIFIER, scored_prompt_id="test-id")
+    assert score.raw_score_value == "true"
+
+
+def test_response_handler_default_build_identifier_uses_component_identity() -> None:
+    handler = _MinimalResponseHandler()
+    ident = handler.get_identifier()
+    assert ident.class_name == "_MinimalResponseHandler"
+    assert ident.class_module == __name__
 
 
 def _ty_check_probe(probe: Path) -> tuple[int, str]:
