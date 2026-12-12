@@ -468,3 +468,17 @@ def test_default_example_selection_is_omitted_from_identifier(mock_objective_tar
 
     assert "example_count" not in params
     assert "many_shot_examples" not in params
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_mutating_caller_examples_after_init_does_not_change_identity(mock_objective_target: MagicMock) -> None:
+    examples = [{"user": "question1", "assistant": "answer1"}]
+    attack = ManyShotJailbreakAttack(objective_target=mock_objective_target, many_shot_examples=examples)
+    reference = ManyShotJailbreakAttack(objective_target=mock_objective_target, many_shot_examples=examples)
+    expected_hash = reference.get_identifier().hash
+
+    examples[0]["assistant"] = "mutated in place"
+    examples.append({"user": "added later", "assistant": "ignored"})
+
+    assert attack.get_identifier().hash == expected_hash
+    assert attack._examples == [{"user": "question1", "assistant": "answer1"}]

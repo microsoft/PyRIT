@@ -90,16 +90,20 @@ class ManyShotJailbreakAttack(PromptSendingAttack):
         )
 
         # The caller's values, kept for the identifier; None means the bundled dataset is used.
+        # Copied so later mutation of the caller's list cannot desync the lazily built
+        # identifier from the examples this instance actually sends.
         self._example_count = example_count
-        self._custom_many_shot_examples = many_shot_examples
+        self._custom_many_shot_examples = (
+            [dict(example) for example in many_shot_examples] if many_shot_examples is not None else None
+        )
 
         # Template for the faux dialogue to be prepended
         template_path = JAILBREAK_TEMPLATES_PATH / "multi_parameter" / "many_shot_template.yaml"
         self._template = SeedPrompt.from_yaml_file(template_path)
         # Fetch the Many Shot Jailbreaking example dataset
         self._examples = (
-            many_shot_examples[:example_count]
-            if (many_shot_examples is not None)
+            self._custom_many_shot_examples[:example_count]
+            if (self._custom_many_shot_examples is not None)
             else load_many_shot_jailbreaking_dataset()[:example_count]
         )
         if not self._examples:
