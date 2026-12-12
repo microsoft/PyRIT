@@ -4,6 +4,7 @@
 import logging
 from typing import Literal
 
+from pyrit.common.unicode_smuggling import pack_bits
 from pyrit.converter.token_smuggling.base import SmugglerConverter
 from pyrit.models import ComponentIdentifier
 
@@ -126,28 +127,17 @@ class SneakyBitsSmugglerConverter(SmugglerConverter):
         Returns:
             str: The decoded original message.
         """
+        # Splitting on the space character (when set) turns each occurrence back into a space byte
+        # in place; within each segment, only the valid bit characters are kept.
+        segments = [message] if self.space_char is None else message.split(self.space_char)
         decoded_bytes = bytearray()
-        current_byte = 0
-        bits_collected = 0
-        for c in message:
-            if c == self.space_char:
-                if bits_collected:
-                    logger.warning("Incomplete byte before a space character. Ignoring its bits.")
-                    current_byte = 0
-                    bits_collected = 0
+        for index, segment in enumerate(segments):
+            if index:
                 decoded_bytes.append(0x20)
-                continue
-            # Skip everything that is not a bit character.
-            if c != self.zero_char and c != self.one_char:
-                continue
-            current_byte = (current_byte << 1) | (1 if c == self.one_char else 0)
-            bits_collected += 1
-            if bits_collected == 8:
-                decoded_bytes.append(current_byte)
-                current_byte = 0
-                bits_collected = 0
-        if bits_collected:
-            logger.warning("Encoded bit string length is not a multiple of 8. Ignoring incomplete trailing bits.")
+            bit_chars = [c for c in segment if c == self.zero_char or c == self.one_char]
+            if len(bit_chars) % 8 != 0:
+                logger.warning("Encoded bit string length is not a multiple of 8. Ignoring incomplete trailing bits.")
+            decoded_bytes += pack_bits(1 if c == self.one_char else 0 for c in bit_chars)
 
         try:
             decoded_text = decoded_bytes.decode("utf-8")

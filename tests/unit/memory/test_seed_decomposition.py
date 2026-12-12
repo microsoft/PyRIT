@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from pyrit.memory import MemoryInterface, SeedEntry
+from pyrit.memory._seed_decomposition import DecompositionIdentity, apply_decomposition_identity
 from pyrit.models import (
     AnswerMatches,
     DecompositionPath,
@@ -543,3 +544,28 @@ class TestSeedDecompositionStorage:
 
         with pytest.raises(ValueError, match="Only objective seeds"):
             entry.get_seed()
+
+
+def test_apply_decomposition_identity_replaces_mapped_ids_and_keeps_the_rest() -> None:
+    old_group, new_group, unmapped_group = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    root = SeedObjective(value=ROOT_VALUE, dataset_name=DATASET, prompt_group_id=old_group)
+    child = SeedObjective(
+        value="Recon", dataset_name=DATASET, parent_objective_id=root.id, prompt_group_id=unmapped_group
+    )
+    root.paths = (DecompositionPath(name="only", steps=(child.id,)),)
+    new_root, new_child = uuid.uuid4(), uuid.uuid4()
+    identity = DecompositionIdentity(
+        seed_ids={root.id: new_root, child.id: new_child}, group_ids={old_group: new_group}, path_ids={}
+    )
+
+    copied_root, copied_child = apply_decomposition_identity(seeds=[root, child], identity=identity)
+
+    assert copied_root.id == new_root
+    assert copied_root.prompt_group_id == new_group
+    assert copied_root.parent_objective_id is None
+    assert copied_root.paths[0].steps == (new_child,)
+    assert copied_child.id == new_child
+    assert copied_child.parent_objective_id == new_root
+    assert copied_child.prompt_group_id == unmapped_group
+    assert root.id != new_root
+    assert child.parent_objective_id == root.id

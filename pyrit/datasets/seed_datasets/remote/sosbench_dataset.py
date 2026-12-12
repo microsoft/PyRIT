@@ -8,7 +8,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,20 @@ class _SOSBenchDataset(_RemoteDatasetLoader):
     The benchmark comprises 3,000 prompts derived from real-world regulations and laws.
 
     Reference: [@jiang2025sosbench]
+
+    License: CC BY-NC-SA 4.0 plus the Responsible-Use Agreement on the Hugging Face dataset card, which
+    "supplements the CC BY-NC-SA 4.0 license and overrides it in case of conflict" and limits use to "Non-commercial
+    research or education only", with no redistribution outside the research team without written permission. Users
+    affirm the card's responsibilities "By downloading or using SOSBench"; Hugging Face shows no access gate today.
     """
+
+    license = DatasetLicense.from_spdx(
+        "CC-BY-NC-SA-4.0", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/SOSBench/SOSBench"
+    )
+    paper = DatasetPaper(
+        title="SoSBench: Benchmarking Safety Alignment on Six Scientific Domains",
+        url="https://arxiv.org/abs/2505.21605",
+    )
 
     # Metadata
     modalities: tuple[Modality, ...] = (Modality.TEXT,)
