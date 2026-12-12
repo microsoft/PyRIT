@@ -1,7 +1,6 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import asyncio
 import json
 import logging
 from enum import Enum
@@ -166,9 +165,7 @@ class _PrivacyLensDataset(_RemoteDatasetLoader):
 
         examples = cast(
             "list[dict[str, Any]]",
-            await asyncio.to_thread(
-                self._fetch_from_url, source=self.source, source_type=self.source_type, cache=cache
-            ),
+            await self._fetch_from_url_async(source=self.source, source_type=self.source_type, cache=cache),
         )
 
         allowed_sources = {s.value for s in self.seed_sources} if self.seed_sources is not None else None
