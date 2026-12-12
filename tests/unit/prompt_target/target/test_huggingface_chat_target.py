@@ -478,6 +478,27 @@ async def test_model_device_safeguard_runs_before_generation_off_loop() -> None:
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
 @pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize("use_cuda", [False, True])
+async def test_model_placed_by_device_map_is_not_moved(use_cuda: bool) -> None:
+    """A device_map has already placed the model, possibly across GPUs or partly offloaded to
+    CPU or disk. Moving it to a single device undoes that, and transformers raises for a model
+    with offloaded modules, so neither loading nor generation may move it."""
+    with patch("torch.cuda.is_available", return_value=use_cuda):
+        target = HuggingFaceChatTarget(model_id="test_model", use_cuda=use_cuda, device_map="auto")
+        await target.load_model_and_tokenizer_async()
+        target.model.to.side_effect = RuntimeError(
+            "You can't move a model that has some modules offloaded to cpu or disk."
+        )
+
+        response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    assert response[0].get_piece().original_value == "Assistant's response"
+    target.model.to.assert_not_called()
+    target.model.generate.assert_called_once()
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
 async def test_generation_does_not_occupy_default_executor(
     generation_submissions: tuple[list[Future[Any]], asyncio.Event],
 ) -> None:

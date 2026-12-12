@@ -126,7 +126,9 @@ class HuggingFaceChatTarget(PromptTarget):
                 torch.manual_seed() at construction time. Defaults to None.
             skip_special_tokens (bool): Whether to skip special tokens. Defaults to True.
             trust_remote_code (bool): Whether to trust remote code execution. Defaults to False.
-            device_map (str | None): Device mapping strategy.
+            device_map (str | None): Device mapping strategy passed to ``from_pretrained``. When set,
+                the model stays where it places it (spread across GPUs, or partly offloaded to CPU or
+                disk) and is not moved to the ``use_cuda`` device.
             torch_dtype (Any | None): Torch data type for model weights.
             attn_implementation (str | None): Attention implementation type.
             max_requests_per_minute (int | None): The maximum number of requests per minute. Defaults to None.
@@ -342,7 +344,10 @@ class HuggingFaceChatTarget(PromptTarget):
 
             # Move the model to the correct device. This can be a slow, blocking operation
             # (e.g., copying weights to a GPU), so it is offloaded to a worker thread as well.
-            self.model = await asyncio.to_thread(self.model.to, self.device)
+            # A device_map has already placed the model, and moving it would undo that placement
+            # (or raise, when some modules are offloaded to CPU or disk).
+            if not self.device_map:
+                self.model = await asyncio.to_thread(self.model.to, self.device)
 
             # Debug prints to check types
             logger.info(f"Model loaded: {type(self.model)}")
@@ -520,7 +525,8 @@ class HuggingFaceChatTarget(PromptTarget):
             Any: The generated token ids.
         """
         # Ensure model is on the correct device (should already be, but safeguard for device changes)
-        self.model.to(self.device)
+        if not self.device_map:
+            self.model.to(self.device)
         return self.model.generate(**generate_kwargs)
 
     async def _wait_for_model_and_tokenizer_async(self) -> None:
