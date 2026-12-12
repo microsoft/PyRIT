@@ -66,7 +66,7 @@ interface TargetTableProps {
   targets: TargetInstance[]
   defaultAdversarialTarget: TargetInstance | null
   onSetDefaultAdversarialTarget: (target: TargetInstance | null) => void
-  /** Called after a saved target's file is deleted, so the list can be loaded again. */
+  /** Called after a target is deleted, so the list can be loaded again and focus moved off its row. */
   onTargetDeleted?: () => void
   detection: TargetCapabilityDetection
 }

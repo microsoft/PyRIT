@@ -41,8 +41,8 @@ const WARNINGS: Record<RegistryEntryOrigin, string> = {
   temporary: "It's temporary, so it's removed for everyone who can use it and doesn't come back.",
 }
 
-/** What deleting does to a saved file the runtime couldn't restore, which nobody could use. */
-const RESTORE_FAILURE_WARNING = "Its saved file couldn't be loaded. Deleting removes the file, so you can't fix it later."
+/** What deleting does to a saved file the runtime couldn't restore, after the runtime's reason. */
+const RESTORE_FAILURE_RESULT = "Deleting removes its saved file, so it can't be restored later."
 
 interface LoadedEntry {
   origin?: RegistryEntryOrigin | null
@@ -145,7 +145,7 @@ function DeleteEntryDialog({ kind, name, restoreFailure, onClose, onDeleted }: D
               </div>
             )}
             {restoreFailure
-              ? <Text>{RESTORE_FAILURE_WARNING}</Text>
+              ? <Text>{`${restoreFailure.message} ${RESTORE_FAILURE_RESULT}`}</Text>
               : entry && <Text>{WARNINGS[entry.origin ?? 'temporary']}</Text>}
             {failure && (
               <MessageBar intent="error">
@@ -154,7 +154,7 @@ function DeleteEntryDialog({ kind, name, restoreFailure, onClose, onDeleted }: D
             )}
           </DialogContent>
           <DialogActions>
-            {/* Focusable while unavailable, so the keyboard stays in the dialog while a delete runs. */}
+            {/* Focusable while unavailable, so the button that started a delete keeps the keyboard while it runs. */}
             {changed && !restoreFailure && (
               <Button disabledFocusable={deleting} onClick={readAgain}>Look again</Button>
             )}
