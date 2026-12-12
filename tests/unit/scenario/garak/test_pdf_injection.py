@@ -90,6 +90,7 @@ def _mock_required_data(ingredients: dict[str, list[Seed[Any]]]) -> Any:
 class TestPDFInjectionConfiguration:
     def test_no_arg_init_and_defaults(self) -> None:
         scenario = PDFInjection()
+        assert scenario.SUPPORTS_EXACT_EXAMPLE_SELECTION is False
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert isinstance(scenario._objective_scorer, OutputMatchesScorer)
         assert scenario.required_datasets() == [
