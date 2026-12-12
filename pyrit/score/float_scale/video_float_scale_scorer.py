@@ -8,7 +8,7 @@ from pyrit.score.float_scale.float_scale_score_aggregator import (
     FloatScaleAggregatorFunc,
     FloatScaleScorerByCategory,
 )
-from pyrit.score.float_scale.float_scale_scorer import MessageFloatScaleScorer
+from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer, MessageFloatScaleScorer
 from pyrit.score.scorer import Scorer
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.video_scorer import VideoHelper
@@ -77,8 +77,15 @@ class VideoFloatScaleScorer(
                 describe visual content that doesn't apply to audio.
 
         Raises:
-            ValueError: If audio_scorer is provided and does not support audio_path data type.
+            ValueError: If image_capable_scorer is not a float scale scorer or does not support image_path,
+                or audio_scorer is provided and is not a float scale scorer or does not support audio_path.
         """
+        if not isinstance(image_capable_scorer, FloatScaleScorer):
+            raise ValueError(
+                f"image_capable_scorer must be a float scale scorer, got {type(image_capable_scorer).__name__}"
+            )
+        if audio_scorer is not None and not isinstance(audio_scorer, FloatScaleScorer):
+            raise ValueError(f"audio_scorer must be a float scale scorer, got {type(audio_scorer).__name__}")
         MessageFloatScaleScorer.__init__(self, validator=validator or self._DEFAULT_VALIDATOR)
 
         self._video_helper = VideoHelper(

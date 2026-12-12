@@ -142,8 +142,13 @@ class AudioTranscriptHelper:
             scorer (MessageScorer): The scorer to validate.
 
         Raises:
-            ValueError: If the scorer does not support text or requires stored conversation history.
+            ValueError: If the scorer is not a message scorer, does not support text, or requires stored
+                conversation history.
         """
+        if not isinstance(scorer, MessageScorer):
+            raise ValueError(
+                f"text_capable_scorer must be a message scorer that scores text, got {type(scorer).__name__}"
+            )
         if "text" not in scorer._validator._supported_data_types:
             raise ValueError(
                 f"text_capable_scorer must support 'text' data type. "

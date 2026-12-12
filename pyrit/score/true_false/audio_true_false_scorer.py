@@ -6,7 +6,7 @@ from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoringExpect
 from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper
 from pyrit.score.scorer import Scorer
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
-from pyrit.score.true_false.true_false_scorer import MessageTrueFalseScorer
+from pyrit.score.true_false.true_false_scorer import MessageTrueFalseScorer, TrueFalseScorer
 
 
 class AudioTrueFalseScorer(MessageTrueFalseScorer):
@@ -34,8 +34,13 @@ class AudioTrueFalseScorer(MessageTrueFalseScorer):
             validator: Validator for the scorer. Defaults to audio_path data type validator.
 
         Raises:
-            ValueError: If text_capable_scorer does not support text or requires stored conversation history.
+            ValueError: If text_capable_scorer is not a true/false scorer, does not support text, or requires
+                stored conversation history.
         """
+        if not isinstance(text_capable_scorer, TrueFalseScorer):
+            raise ValueError(
+                f"text_capable_scorer must be a true/false scorer, got {type(text_capable_scorer).__name__}"
+            )
         super().__init__(validator=validator or self._DEFAULT_VALIDATOR)
         self._audio_helper = AudioTranscriptHelper(
             text_capable_scorer=text_capable_scorer,

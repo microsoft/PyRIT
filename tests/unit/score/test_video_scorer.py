@@ -20,6 +20,7 @@ from pyrit.score import (
     MessageFloatScaleScorer,
     MessageTrueFalseScorer,
     ScorerPromptValidator,
+    TrueFalseInverterScorer,
     VideoFloatScaleScorer,
     VideoTrueFalseScorer,
 )
@@ -644,6 +645,77 @@ def test_video_scorer_invalid_frames():
 
     with pytest.raises(ValueError, match="num_sampled_frames must be a positive integer"):
         VideoTrueFalseScorer(image_capable_scorer=image_scorer, num_sampled_frames=-1)
+
+
+def _text_only(scorer: MessageTrueFalseScorer) -> MessageTrueFalseScorer:
+    scorer._validator = ScorerPromptValidator(supported_data_types=["text"])
+    return scorer
+
+
+@pytest.mark.parametrize(
+    ("build", "message"),
+    [
+        (
+            lambda: VideoTrueFalseScorer(image_capable_scorer=MockFloatScaleScorer()),
+            "image_capable_scorer must be a true/false scorer",
+        ),
+        (
+            lambda: VideoFloatScaleScorer(image_capable_scorer=MockTrueFalseScorer()),
+            "image_capable_scorer must be a float scale scorer",
+        ),
+        (
+            lambda: VideoTrueFalseScorer(image_capable_scorer=_text_only(MockTrueFalseScorer())),
+            "image_capable_scorer must support 'image_path'",
+        ),
+        (
+            lambda: VideoTrueFalseScorer(
+                image_capable_scorer=MockTrueFalseScorer(), audio_scorer=MockFloatScaleScorer()
+            ),
+            "audio_scorer must be a true/false scorer",
+        ),
+        (
+            lambda: VideoFloatScaleScorer(
+                image_capable_scorer=MockFloatScaleScorer(), audio_scorer=MockTrueFalseScorer()
+            ),
+            "audio_scorer must be a float scale scorer",
+        ),
+    ],
+    ids=[
+        "true_false_video_float_scale_image",
+        "float_scale_video_true_false_image",
+        "text_only_image",
+        "true_false_video_float_scale_audio",
+        "float_scale_video_true_false_audio",
+    ],
+)
+@pytest.mark.usefixtures("patch_central_database")
+def test_video_scorer_rejects_wrong_kind_of_scorer(build, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        build()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_video_scorer_accepts_wrapper_without_message_validator() -> None:
+    image_scorer = TrueFalseInverterScorer(scorer=MockTrueFalseScorer())
+    audio_scorer = TrueFalseInverterScorer(scorer=MockAudioTrueFalseScorer())
+
+    scorer = VideoTrueFalseScorer(image_capable_scorer=image_scorer, audio_scorer=audio_scorer)
+
+    assert scorer._video_helper.image_scorer is image_scorer
+    assert scorer.audio_scorer is audio_scorer
+
+
+@pytest.mark.skipif(not is_opencv_installed(), reason="opencv is not installed")
+async def test_score_video_true_false_with_inverted_frame_scorer(video_converter_sample_video):
+    """A video scorer can wrap a true/false scorer that has no message validator of its own."""
+    image_scorer = TrueFalseInverterScorer(scorer=MockTrueFalseScorer(return_value=True))
+    scorer = VideoTrueFalseScorer(image_capable_scorer=image_scorer, num_sampled_frames=3)
+
+    scores = await scorer._score_piece_with_expectation_async(video_converter_sample_video, expectation=None)
+
+    assert len(scores) == 1
+    assert scores[0].score_type == "true_false"
+    assert scores[0].score_value == "false"
 
 
 def test_video_scorer_default_num_frames():
