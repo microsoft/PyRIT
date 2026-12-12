@@ -198,6 +198,18 @@ _LAZY_IMPORT_SPOT_CHECKS = [
         "pyrit.score.observation.otel_span_exporter",
     ),
     (
+        "pyrit.score.observation",
+        "SavedRecordObservationSource",
+        "pyrit.score.observation.saved_record_observation_source",
+        "pyrit.score.observation.program_execution_source",
+    ),
+    (
+        "pyrit.models",
+        "SavedExecutionRecord",
+        "pyrit.models.score.saved_execution_record",
+        "pyrit.models.question_answering",
+    ),
+    (
         "pyrit.setup.initializers",
         "ScorerInitializerTags",
         "pyrit.setup.initializers.scorers",
@@ -484,6 +496,8 @@ def test_code_execution_is_independent_of_component_layers() -> None:
         import pyrit.models.code_execution as execution_models
         from pyrit._code_execution import DockerRuntimeProfile, DockerExecutionClient, ExecutionClient
         from pyrit._code_execution import RuntimeProfile, ExecutionCapabilities, ExecutionInputError
+        from pyrit._code_execution import Clock, CollectorEndpoint, Delivery, EnvironmentIdentity, ExecuteCallEvidence
+        from pyrit._code_execution import FeatureCompleteness, FeatureResult, HttpRequest, TypedText, UnknownItem
         from pyrit.models.code_execution import (
             _ProgramExecutionEvent, _ProgramInvocation, _RuntimeProfileName, _ExecutionRun,
         )
@@ -564,6 +578,7 @@ def test_observation_acquisition_and_scorer_do_not_load_otel_sdk() -> None:
         "ObservationSource",
         "OtelTraceSource",
         "OtlpJsonTraceClient",
+        "SavedRecordObservationSource",
         "TraceAcquisitionError",
         "TraceClient",
     ],

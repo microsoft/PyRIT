@@ -8,6 +8,7 @@ import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
+from pyrit.executor.attack.core.attack_scoring import prepare_attack_scoring
 from pyrit.models import (
     ComponentIdentifier,
     Condition,
@@ -374,3 +375,102 @@ def test_video_validates_transformed_audio_context_before_acquisition(*, float_s
     ):
         video.prepare_expectation(expectation=ScoringExpectation(objective="context"))
     extract.assert_not_called()
+
+
+class _DefaultedCondition(Condition):
+    DEFAULT_WHEN_ABSENT = True
+    condition_type: Literal["test_wrapper_defaulted"] = "test_wrapper_defaulted"
+    strict: bool = True
+
+
+class _DefaultedFloatScaleScorer(_ObjectiveFloatScaleScorer):
+    _DEFAULT_VALIDATOR = ScorerPromptValidator()
+    CONDITION_TYPE = _DefaultedCondition
+
+    async def _score_piece_with_expectation_async(
+        self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
+    ) -> list[Score]:
+        condition = self._get_required_condition(expectation=expectation, condition_type=_DefaultedCondition)
+        return [
+            Score(
+                score_value="1.0" if condition.strict else "0.0",
+                score_type="float_scale",
+                message_piece_id=message_piece.id,
+                scorer_class_identifier=self.get_identifier(),
+            )
+        ]
+
+
+def _wrapped_defaulted_leaf() -> FloatScaleThresholdScorer:
+    return FloatScaleThresholdScorer(scorer=_DefaultedFloatScaleScorer(), threshold=0.5)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("expectation", [None, ScoringExpectation(objective="context")], ids=["none", "objective"])
+async def test_a_default_condition_reaches_a_wrapped_leaf_async(expectation: ScoringExpectation | None) -> None:
+    wrapper = _wrapped_defaulted_leaf()
+    leaf = wrapper._scorer
+    with patch.object(
+        leaf, "_score_piece_with_expectation_async", wraps=leaf._score_piece_with_expectation_async
+    ) as judge:
+        (verdict,) = await wrapper.score_async(scorable=ContentScorable(value="response"), expectation=expectation)
+    assert judge.call_args.kwargs["expectation"].conditions == (_DefaultedCondition(),)
+    assert verdict.get_value() is True
+    assert verdict.scored_expectation is not None
+    assert verdict.scored_expectation.conditions == (_DefaultedCondition(),)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_an_explicit_condition_is_used_instead_of_the_default_async() -> None:
+    expectation = ScoringExpectation(conditions=(_DefaultedCondition(strict=False),))
+    (verdict,) = await _wrapped_defaulted_leaf().score_async(
+        scorable=ContentScorable(value="response"), expectation=expectation
+    )
+    assert verdict.get_value() is False
+    assert verdict.scored_expectation == expectation
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("other_leaf", "conditions", "expected"),
+    [
+        (_ObjectiveTrueFalseScorer, (), (MatchesObjective(), _DefaultedCondition())),
+        (_SiblingScorer, (_SiblingCondition(),), (_SiblingCondition(), _DefaultedCondition())),
+    ],
+    ids=["objective-default-too", "explicit-sibling"],
+)
+def test_a_root_adds_each_missing_default_after_the_objective_rule(
+    *, other_leaf: type[TrueFalseScorer], conditions: tuple[Condition, ...], expected: tuple[Condition, ...]
+) -> None:
+    root = TrueFalseCompositeScorer(
+        scorers=[other_leaf(), _wrapped_defaulted_leaf()], aggregator=TrueFalseScoreAggregator.AND
+    )
+    prepared = root.prepare_expectation(expectation=ScoringExpectation(objective="context", conditions=conditions))
+    assert prepared is not None
+    assert prepared.conditions == expected
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_score_stored_with_a_default_matches_the_same_input_async() -> None:
+    wrapper = _wrapped_defaulted_leaf()
+    (verdict,) = await wrapper.score_async(scorable=ContentScorable(value="response"))
+    scorable = verdict.scorable
+    assert scorable is not None
+    assert wrapper.find_matching_scores(scores=[verdict], scorable=scorable) == [verdict]
+    other = ScoringExpectation(conditions=(_DefaultedCondition(strict=False),))
+    assert wrapper.find_matching_scores(scores=[verdict], scorable=scorable, expectation=other) == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_an_auxiliary_scorer_with_a_default_condition_is_not_skipped() -> None:
+    auxiliary = _wrapped_defaulted_leaf()
+    prepared = prepare_attack_scoring(
+        objective_scorer=_ObjectiveTrueFalseScorer(),
+        auxiliary_scorers=[auxiliary],
+        expectation=ScoringExpectation(objective="context"),
+    )
+    assert prepared.objective_expectation == ScoringExpectation(objective="context", conditions=(MatchesObjective(),))
+    assert prepared.auxiliary_scorers == [auxiliary]
+    assert prepared.auxiliary_expectations == [
+        ScoringExpectation(objective="context", conditions=(_DefaultedCondition(),))
+    ]

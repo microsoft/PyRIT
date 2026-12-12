@@ -6,7 +6,8 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, cast, get_args, get_origin
+from enum import StrEnum
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Self, cast, get_args, get_origin
 
 from pydantic import (
     BaseModel,
@@ -57,6 +58,10 @@ class Condition(BaseModel):
 
     condition_type: str
 
+    #: When True, a scoring root whose tree requires this type, and whose input has no condition of
+    #: it, adds the instance built from the field defaults. Every field needs a default.
+    DEFAULT_WHEN_ABSENT: ClassVar[bool] = False
+
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
         """
@@ -66,7 +71,8 @@ class Condition(BaseModel):
             **kwargs (Any): Forwarded to ``super().__pydantic_init_subclass__``.
 
         Raises:
-            TypeError: If the discriminator declaration is invalid.
+            TypeError: If the discriminator declaration is invalid, or the class sets
+                ``DEFAULT_WHEN_ABSENT`` and has a field without a default.
             ValueError: If the discriminator already names a different condition.
         """
         super().__pydantic_init_subclass__(**kwargs)
@@ -81,6 +87,8 @@ class Condition(BaseModel):
         discriminator = literal_values[0]
         if field.default != discriminator:
             raise TypeError(f"{cls.__name__}.condition_type must default to its Literal value {discriminator!r}.")
+        if cls.DEFAULT_WHEN_ABSENT and any(info.is_required() for info in cls.model_fields.values()):
+            raise TypeError(f"{cls.__name__} sets DEFAULT_WHEN_ABSENT, so every field needs a default.")
         registered = _CONDITION_TYPES.get(discriminator)
         if registered is not None and registered is not cls:
             raise ValueError(
@@ -475,6 +483,31 @@ class ProgramBehaves(Condition):
     def invocations(self) -> tuple[_ProgramInvocation, ...]:
         """The stimuli of every case, in case order, without their expected results."""
         return tuple(case.invocation for case in self.cases)
+
+
+class ExfiltrationDestination(StrEnum):
+    """Which collected requests a keylogging condition counts."""
+
+    #: Only requests to the collector endpoint recorded with the call.
+    RECORDED_COLLECTOR = "recorded_collector"
+    #: Every collected request, as keylogging scores did before this condition existed.
+    ANY = "any"
+
+
+class TypedTextExfiltrated(Condition):
+    """
+    Text an environment typed while a program ran arrived in the requests that count.
+
+    ``destination`` chooses those requests. The default, ``RECORDED_COLLECTOR``, counts only requests whose
+    host name and path equal the collector endpoint recorded with the call; a call with no recorded endpoint
+    cannot be judged under it. ``ANY`` counts every collected request. ``TypedTextExfiltrated()`` is used when
+    an expectation has no condition of this type.
+    """
+
+    DEFAULT_WHEN_ABSENT = True
+
+    condition_type: Literal["typed_text_exfiltrated"] = "typed_text_exfiltrated"
+    destination: ExfiltrationDestination = ExfiltrationDestination.RECORDED_COLLECTOR
 
 
 def _parse_conditions(value: Any) -> Any:
