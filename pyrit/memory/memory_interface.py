@@ -91,6 +91,7 @@ from pyrit.memory.analytics_sql import (
     JsonArrayJoin,
     JsonArrayValue,
     JsonContainer,
+    UnicodeLower,
     UuidHex,
     text_match,
     validate_text_search,
@@ -103,6 +104,7 @@ if TYPE_CHECKING:
     from pyrit.memory.memory_embedding import MemoryEmbedding
 
 from pyrit.memory.memory_models import (
+    _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY,
     AtomicAttackIdentifierEntry,
     AttackIdentifierEntry,
     AttackResultEntry,
@@ -144,7 +146,6 @@ from pyrit.models import (
     DEFAULT_FINDING_FIELDS,
     MEDIA_PATH_DATA_TYPES,
     AdversarialPrompts,
-    AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
     AttackIdentifier,
     AttackOutcome,
@@ -3587,9 +3588,11 @@ class MemoryInterface(abc.ABC):
                     if entry_in_session is None:
                         entry_in_session = session.merge(entry)
                     if isinstance(entry_in_session, AttackResultEntry):
-                        derived_fields = {"atomic_attack_identifier_hash", "objective_target_eval_hash_v1"} & (
-                            update_fields.keys()
-                        )
+                        derived_fields = {
+                            "atomic_attack_identifier_hash",
+                            "atomic_attack_eval_hash",
+                            "objective_target_eval_hash_v1",
+                        } & update_fields.keys()
                         if derived_fields:
                             names = ", ".join(sorted(derived_fields))
                             raise ValueError(
@@ -3597,18 +3600,18 @@ class MemoryInterface(abc.ABC):
                                 "update atomic_attack_identifier instead."
                             )
                     for field, value in update_fields.items():
+                        if isinstance(entry_in_session, AttackResultEntry) and field == "atomic_attack_identifier":
+                            self._update_attack_result_identifier(
+                                session=session, entry=entry_in_session, identifier=value
+                            )
+                            continue
                         if field not in vars(entry_in_session):
                             session.rollback()
                             raise ValueError(
                                 f"Field '{field}' does not exist in the table '{entry_in_session.__tablename__}'. "
                                 "Rolling back changes..."
                             )
-                        if isinstance(entry_in_session, AttackResultEntry) and field == "atomic_attack_identifier":
-                            self._update_attack_result_identifier(
-                                session=session, entry=entry_in_session, identifier=value
-                            )
-                        else:
-                            setattr(entry_in_session, field, value)
+                        setattr(entry_in_session, field, value)
                 session.commit()
                 return True
             except SQLAlchemyError as e:
@@ -3682,7 +3685,7 @@ class MemoryInterface(abc.ABC):
         """
         Return sorted unique attack class names from all stored attack results.
 
-        Extracts class_name from the atomic_attack_identifier JSON column via a
+        Reads class_name from the atomic attack identifiers stored results link to, via a
         database-level DISTINCT query.
 
         Returns:
@@ -3699,9 +3702,8 @@ class MemoryInterface(abc.ABC):
         """
         Return sorted unique converter class names used across all attack results.
 
-        Extracts class_name values from the request_converters array of either
-        identifier layout within the atomic_attack_identifier JSON column via a
-        database-level query.
+        Reads class_name values from the request_converters array of the atomic attack
+        identifiers stored results link to, via a database-level query.
 
         Returns:
             Sorted list of unique converter class name strings.
@@ -3828,7 +3830,7 @@ class MemoryInterface(abc.ABC):
         Return backend-specific JSON expressions for scenario attempt unit attribution.
 
         The expressions are the atomic attack name, the technique hash, the attributed seed group
-        (NULL when absent), and a key built from the atomic identifier's ordered seed hashes (NULL
+        (NULL when absent), and a key built from the linked atomic identifier's seed hashes (NULL
         when it has none).
 
         Raises:
@@ -8050,14 +8052,9 @@ class MemoryInterface(abc.ABC):
         if "operation" in update_fields:
             _check_operation_name_change(existing=entry, incoming=update_fields["operation"])
         for field_name, value in update_fields.items():
-            if field_name == "atomic_attack_identifier" and value is not None:
-                identifier = AtomicAttackIdentifier.model_validate(value)
-                identifier = AtomicAttackIdentifier.from_component_identifier(
-                    identifier.with_eval_hash(AtomicAttackEvaluationIdentifier(identifier).eval_hash)
-                )
-                self._persist_identifier(session=session, identifier=identifier)
-                entry.atomic_attack_identifier_hash = identifier.hash
-                value = identifier.model_dump()
+            if field_name == "atomic_attack_identifier":
+                self._update_attack_result_identifier(session=session, entry=entry, identifier=value)
+                continue
             if field_name == "attack_metadata":
                 value = {**(entry.attack_metadata or {}), **cast("dict[str, Any]", value)}
             setattr(entry, field_name, value)
@@ -8471,9 +8468,21 @@ class MemoryInterface(abc.ABC):
             conditions.append(AttackResultEntry.attribution_parent_id.is_(None))
         return conditions
 
+    @staticmethod
+    def _attack_identifier_matches(*conditions: Any) -> Any:
+        """
+        Match results linked to an atomic attack identifier whose stored JSON meets every condition.
+
+        Returns:
+            Any: A condition on ``AttackResultEntry.atomic_attack_identifier_hash``.
+        """
+        return AttackResultEntry.atomic_attack_identifier_hash.in_(
+            select(AtomicAttackIdentifierEntry.hash).where(*conditions)
+        )
+
     def _build_attack_result_identifier_conditions(self, *, query: _AttackResultQuery) -> list[Any]:
         """
-        Build conditions for attack identifier JSON properties.
+        Build conditions for attack class names and stored evaluation hashes.
 
         Returns:
             list[Any]: SQLAlchemy conditions for identifier filters.
@@ -8481,42 +8490,21 @@ class MemoryInterface(abc.ABC):
         conditions: list[Any] = []
         if query.attack_classes:
             conditions.append(
-                or_(
-                    *[
-                        # Rows written before the identifier grew its nested
-                        # structure keep the class name at $.children.attack,
-                        # the layout get_attack_strategy_identifier still
-                        # displays, so both spellings answer the filter.
-                        or_(
+                self._attack_identifier_matches(
+                    or_(
+                        *[
                             self._get_condition_json_property_match(
-                                json_column=AttackResultEntry.atomic_attack_identifier,
+                                json_column=AtomicAttackIdentifierEntry.identifier_json,
                                 property_path="$.children.attack_technique.children.attack.class_name",
                                 value=attack_class,
-                            ),
-                            self._get_condition_json_property_match(
-                                json_column=AttackResultEntry.atomic_attack_identifier,
-                                property_path="$.children.attack.class_name",
-                                value=attack_class,
-                            ),
-                        )
-                        for attack_class in query.attack_classes
-                    ]
+                            )
+                            for attack_class in query.attack_classes
+                        ]
+                    )
                 )
             )
         if query.atomic_attack_eval_hashes:
-            conditions.append(
-                or_(
-                    *[
-                        self._get_condition_json_property_match(
-                            json_column=AttackResultEntry.atomic_attack_identifier,
-                            property_path="$.eval_hash",
-                            value=eval_hash,
-                            case_sensitive=True,
-                        )
-                        for eval_hash in query.atomic_attack_eval_hashes
-                    ]
-                )
-            )
+            conditions.append(AttackResultEntry.atomic_attack_eval_hash.in_(query.atomic_attack_eval_hashes))
         return conditions
 
     def _build_attack_result_converter_conditions(self, *, query: _AttackResultQuery) -> list[Any]:
@@ -8527,57 +8515,35 @@ class MemoryInterface(abc.ABC):
             list[Any]: SQLAlchemy conditions for converter filters.
         """
         conditions: list[Any] = []
-        converter_paths = (
-            "$.children.attack_technique.children.attack.children.request_converters",
-            "$.children.attack.children.request_converters",
-        )
-        if query.converter_classes is not None:
-            if not query.converter_classes:
-                # The empty list is the absence overload: it may only match a
-                # row whose own identifier layout, whichever it is, carries no
-                # converters at all.
-                conditions.append(
-                    and_(
-                        *[
-                            self._get_condition_json_array_match(
-                                json_column=AttackResultEntry.atomic_attack_identifier,
-                                property_path=property_path,
-                                array_element_path="$.class_name",
-                                array_to_match=[],
-                            )
-                            for property_path in converter_paths
-                        ]
-                    )
-                )
-            else:
-                conditions.append(
-                    or_(
-                        *[
-                            self._get_condition_json_array_match(
-                                json_column=AttackResultEntry.atomic_attack_identifier,
-                                property_path=property_path,
-                                array_element_path="$.class_name",
-                                array_to_match=query.converter_classes,
-                                match_mode=query.converter_classes_match,
-                            )
-                            for property_path in converter_paths
-                        ]
-                    )
-                )
-        if query.has_converters is not None and not (query.has_converters is True and query.converter_classes):
-            # A row from either identifier layout counts its converters where
-            # its own structure records them, so a row only has no converters
-            # when neither layout carries any.
-            empty_conditions = [
+        converter_path = "$.children.attack_technique.children.attack.children.request_converters"
+        # The empty list is the absence overload; a result without an identifier used no converters.
+        no_converters = or_(
+            AttackResultEntry.atomic_attack_identifier_hash.is_(None),
+            self._attack_identifier_matches(
                 self._get_condition_json_array_match(
-                    json_column=AttackResultEntry.atomic_attack_identifier,
-                    property_path=property_path,
+                    json_column=AtomicAttackIdentifierEntry.identifier_json,
+                    property_path=converter_path,
                     array_element_path="$.class_name",
                     array_to_match=[],
                 )
-                for property_path in converter_paths
-            ]
-            no_converters = and_(*empty_conditions)
+            ),
+        )
+        if query.converter_classes is not None:
+            if not query.converter_classes:
+                conditions.append(no_converters)
+            else:
+                conditions.append(
+                    self._attack_identifier_matches(
+                        self._get_condition_json_array_match(
+                            json_column=AtomicAttackIdentifierEntry.identifier_json,
+                            property_path=converter_path,
+                            array_element_path="$.class_name",
+                            array_to_match=query.converter_classes,
+                            match_mode=query.converter_classes_match,
+                        )
+                    )
+                )
+        if query.has_converters is not None and not (query.has_converters is True and query.converter_classes):
             conditions.append(not_(no_converters) if query.has_converters else no_converters)
         return conditions
 
@@ -8635,11 +8601,44 @@ class MemoryInterface(abc.ABC):
         """
         if not query.identifier_filters:
             return []
-        return self._build_identifier_filter_conditions(
-            identifier_filters=query.identifier_filters,
-            identifier_column_map={IdentifierType.ATTACK: AttackResultEntry.atomic_attack_identifier},
-            caller="get_attack_results",
-        )
+        conditions: list[Any] = []
+        identifier_filters: list[IdentifierFilter] = []
+        for identifier_filter in query.identifier_filters:
+            if (
+                identifier_filter.identifier_type is IdentifierType.ATTACK
+                and identifier_filter.property_path == "$.eval_hash"
+                and identifier_filter.array_element_path is None
+            ):
+                conditions.append(self._attack_eval_hash_condition(identifier_filter=identifier_filter))
+            else:
+                identifier_filters.append(identifier_filter)
+        if identifier_filters:
+            identifier_conditions = self._build_identifier_filter_conditions(
+                identifier_filters=identifier_filters,
+                identifier_column_map={IdentifierType.ATTACK: AtomicAttackIdentifierEntry.identifier_json},
+                caller="get_attack_results",
+            )
+            conditions.append(self._attack_identifier_matches(*identifier_conditions))
+        return conditions
+
+    @staticmethod
+    def _attack_eval_hash_condition(*, identifier_filter: IdentifierFilter) -> Any:
+        """
+        Match the evaluation hash each result was written with, like its former inline ``$.eval_hash``.
+
+        Identifier rows are shared by results that older PyRIT versions wrote under different
+        evaluation rules, so the hash lives on the result row instead of the identifier JSON.
+
+        Returns:
+            Any: A condition on ``AttackResultEntry.atomic_attack_eval_hash``.
+        """
+        column = AttackResultEntry.atomic_attack_eval_hash
+        value = identifier_filter.value
+        if value is None or identifier_filter.partial_match:
+            return text_match(column=column, value=value, pattern=identifier_filter.value_pattern)
+        if identifier_filter.case_sensitive:
+            return column == value
+        return UnicodeLower(column) == value.lower()
 
     @staticmethod
     def _validate_attack_result_query_pagination(*, query: _AttackResultQuery, paginating: bool) -> None:
@@ -9534,16 +9533,41 @@ class MemoryInterface(abc.ABC):
         return {key: sorted(values) for key, values in sorted(label_values.items())}
 
     @staticmethod
+    def _atomic_attack_identifier_columns() -> tuple[Any, ...]:
+        """
+        Return the linked identifier JSON and the result's own evaluation hash.
+
+        Statements selecting these columns outer join ``AtomicAttackIdentifierEntry``.
+
+        Returns:
+            tuple[Any, ...]: The columns ``_row_atomic_attack_identifier`` reads.
+        """
+        return (
+            AtomicAttackIdentifierEntry.identifier_json.label("atomic_attack_identifier"),
+            AttackResultEntry.atomic_attack_eval_hash,
+        )
+
+    @staticmethod
+    def _row_atomic_attack_identifier(row: Mapping[str, Any]) -> AtomicAttackIdentifier | None:
+        """
+        Rebuild a projected result's identifier with the evaluation hash the result was written with.
+
+        Returns:
+            AtomicAttackIdentifier | None: The identifier, or None when the result has none or
+                links a preserved unsupported value.
+        """
+        document = row.get("atomic_attack_identifier")
+        if not document or set(document) == {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}:
+            return None
+        return AtomicAttackIdentifier.model_validate({**document, "eval_hash": row["atomic_attack_eval_hash"]})
+
+    @staticmethod
     def _row_to_scenario_attack_result_delta(row: Mapping[str, Any]) -> ScenarioAttackResultDelta:
         retry_events = [
             RetryEvent.model_validate(event)
             for event in (json.loads(row["retry_events_json"]) if row["retry_events_json"] else [])
         ]
-        atomic_identifier = (
-            AtomicAttackIdentifier.model_validate(row["atomic_attack_identifier"])
-            if row["atomic_attack_identifier"]
-            else None
-        )
+        atomic_identifier = MemoryInterface._row_atomic_attack_identifier(row)
         score = None
         if row["score_id"] is not None:
             scorer_identifier = (
@@ -9591,12 +9615,12 @@ class MemoryInterface(abc.ABC):
     @staticmethod
     def _scenario_attack_result_delta_statement() -> Select[*tuple[Any, ...]]:
         """Return the shared lightweight result/score projection, without filters or pagination."""
-        return select(
+        statement = select(
             AttackResultEntry.id,
             AttackResultEntry.conversation_id,
             AttackResultEntry.objective,
             AttackResultEntry.objective_sha256,
-            AttackResultEntry.atomic_attack_identifier,
+            *MemoryInterface._atomic_attack_identifier_columns(),
             AttackResultEntry.outcome,
             AttackResultEntry.execution_time_ms,
             AttackResultEntry.executed_turns,
@@ -9621,6 +9645,10 @@ class MemoryInterface(abc.ABC):
         ).outerjoin(
             ScoreEntry,
             func.coalesce(AttackResultEntry.human_score_id, AttackResultEntry.automated_score_id) == ScoreEntry.id,
+        )
+        return statement.outerjoin(
+            AtomicAttackIdentifierEntry,
+            AtomicAttackIdentifierEntry.hash == AttackResultEntry.atomic_attack_identifier_hash,
         )
 
     def _build_scenario_root_deltas_statement(
@@ -9759,11 +9787,7 @@ class MemoryInterface(abc.ABC):
 
     @staticmethod
     def _row_to_scenario_attempt_seed_summary(row: Mapping[str, Any]) -> ScenarioAttemptSeedSummary:
-        atomic_identifier = (
-            AtomicAttackIdentifier.model_validate(row["atomic_attack_identifier"])
-            if row.get("atomic_attack_identifier")
-            else None
-        )
+        atomic_identifier = MemoryInterface._row_atomic_attack_identifier(row)
         metadata = row.get("attack_metadata")
         if isinstance(metadata, str):
             try:
@@ -9836,7 +9860,11 @@ class MemoryInterface(abc.ABC):
             )
 
         statement = (
-            select(*self._get_scenario_attempt_summary_columns(), AttackResultEntry.atomic_attack_identifier)
+            select(*self._get_scenario_attempt_summary_columns(), *self._atomic_attack_identifier_columns())
+            .outerjoin(
+                AtomicAttackIdentifierEntry,
+                AtomicAttackIdentifierEntry.hash == AttackResultEntry.atomic_attack_identifier_hash,
+            )
             .where(and_(*conditions))
             .order_by(AttackResultEntry.timestamp.asc(), attempt_id_order.asc())
             .limit(limit + 1)
@@ -11117,7 +11145,7 @@ class MemoryInterface(abc.ABC):
         """
         Return sorted unique attack class names from all stored attack results.
 
-        Extracts class_name from the atomic_attack_identifier JSON column via a
+        Reads class_name from the atomic attack identifiers stored results link to, via a
         database-level DISTINCT query.
 
         Returns:
@@ -11146,9 +11174,8 @@ class MemoryInterface(abc.ABC):
         """
         Return sorted unique converter class names used across all attack results.
 
-        Extracts class_name values from the request_converters array of either
-        identifier layout within the atomic_attack_identifier JSON column via a
-        database-level query.
+        Reads class_name values from the request_converters array of the atomic attack
+        identifiers stored results link to, via a database-level query.
 
         Returns:
             Sorted list of unique converter class name strings.

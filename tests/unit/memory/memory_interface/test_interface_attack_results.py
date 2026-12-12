@@ -1121,8 +1121,7 @@ def test_sync_update_attack_result_identifier_refreshes_normalized_reference(
     )[0]
     assert entry.atomic_attack_identifier_hash == replacement.hash
     assert entry.objective_target_eval_hash_v1 == ObjectiveTargetAnalyticsIdentityV1.hash(identifier=replacement_target)
-    assert entry.atomic_attack_identifier is not None
-    assert entry.atomic_attack_identifier["eval_hash"] == AtomicAttackEvaluationIdentifier(replacement).eval_hash
+    assert entry.atomic_attack_eval_hash == AtomicAttackEvaluationIdentifier(replacement).eval_hash
     graph = sqlite_instance._query_entries(
         AtomicAttackIdentifierEntry, conditions=AtomicAttackIdentifierEntry.hash == replacement.hash
     )
@@ -1143,7 +1142,7 @@ def test_sync_update_attack_result_identifier_refreshes_normalized_reference(
     cleared_entry = sqlite_instance._query_entries(
         AttackResultEntry, conditions=AttackResultEntry.id == uuid.UUID(result.attack_result_id)
     )[0]
-    assert cleared_entry.atomic_attack_identifier is None
+    assert cleared_entry.atomic_attack_eval_hash is None
     assert cleared_entry.atomic_attack_identifier_hash is None
     assert cleared_entry.objective_target_eval_hash_v1 is None
 
@@ -2082,7 +2081,7 @@ async def test_get_attack_results_by_attack_classes_case_insensitive(sqlite_inst
 
 async def test_get_attack_results_by_attack_classes_no_identifier(sqlite_instance: MemoryInterface):
     """Test that attacks with no attack_identifier (empty JSON) are excluded by attack_classes filter."""
-    ar1 = create_attack_result("conv_1", 1)  # No attack_identifier → stored as {}
+    ar1 = create_attack_result("conv_1", 1)  # No attack_identifier → no identifier link
     ar2 = _make_attack_result_with_identifier("conv_2", "CrescendoAttack")
     (await sqlite_instance.add_attack_results_to_memory_async(attack_results=[ar1, ar2]))
 
@@ -2179,108 +2178,12 @@ async def test_get_attack_results_converter_classes_none_returns_all(sqlite_inst
     assert len(results) == 3
 
 
-async def test_legacy_identifier_layout_answers_class_and_converter_filters(
-    sqlite_instance: MemoryInterface,
-):
-    """Rows written before the nested identifier layout stay filterable.
-
-    get_attack_strategy_identifier falls back to children["attack"] for these
-    rows and analytics resolves the same fallback, so the History filters and
-    the options endpoints have to agree with the type they display.
-    """
-    legacy_identifier = {
-        "class_name": "AtomicAttack",
-        "children": {
-            "attack": {
-                "class_name": "LegacyAttack",
-                "children": {"request_converters": [{"class_name": "LegacyRequest"}]},
-            }
-        },
-    }
-    async with sqlite_instance._get_async_engine().begin() as connection:
-        await connection.execute(
-            AttackResultEntry.__table__.insert().values(
-                id=uuid.UUID(int=1),
-                conversation_id="legacy_layout",
-                objective="legacy objective",
-                outcome="success",
-                timestamp=datetime(2026, 1, 1, tzinfo=UTC),
-                atomic_attack_identifier=legacy_identifier,
-                atomic_attack_identifier_hash=None,
-            )
-        )
-
-    stored = await sqlite_instance.get_attack_results_async()
-    assert stored[0].get_attack_strategy_identifier().class_name == "LegacyAttack"
-
-    by_class = await sqlite_instance.get_attack_results_async(attack_classes=["LegacyAttack"])
-    assert [row.conversation_id for row in by_class] == ["legacy_layout"]
-
-    by_converter = await sqlite_instance.get_attack_results_async(converter_classes=["LegacyRequest"])
-    assert [row.conversation_id for row in by_converter] == ["legacy_layout"]
-
-    with_converters = await sqlite_instance.get_attack_results_async(has_converters=True)
-    assert [row.conversation_id for row in with_converters] == ["legacy_layout"]
-
-    without_converters = await sqlite_instance.get_attack_results_async(has_converters=False)
-    assert without_converters == []
-
-    assert await sqlite_instance.get_unique_attack_class_names_async() == ["LegacyAttack"]
-    assert await sqlite_instance.get_unique_converter_class_names_async() == ["LegacyRequest"]
-
-
-async def test_converter_classes_empty_excludes_a_legacy_row_that_records_converters(
-    sqlite_instance: MemoryInterface,
-):
-    """The converter-free filter reads the legacy identifier layout too.
-
-    The empty list is the absence overload, so a row may only match when
-    neither identifier layout records a converter. A legacy row that keeps its
-    request converters under children.attack must not pass as converter free
-    just because the nested path is empty, while rows with no converters in
-    either layout still do.
-    """
-    legacy_with_converter = {
-        "class_name": "AtomicAttack",
-        "children": {
-            "attack": {
-                "class_name": "LegacyAttack",
-                "children": {"request_converters": [{"class_name": "LegacyRequest"}]},
-            }
-        },
-    }
-    legacy_without_converters = {
-        "class_name": "AtomicAttack",
-        "children": {"attack": {"class_name": "BareAttack"}},
-    }
-    rows = [("legacy_with", legacy_with_converter), ("legacy_without", legacy_without_converters)]
-    async with sqlite_instance._get_async_engine().begin() as connection:
-        for row_number, (conversation_id, identifier) in enumerate(rows, start=1):
-            await connection.execute(
-                AttackResultEntry.__table__.insert().values(
-                    id=uuid.UUID(int=row_number),
-                    conversation_id=conversation_id,
-                    objective=conversation_id,
-                    outcome="success",
-                    timestamp=datetime(2026, 1, 1, tzinfo=UTC),
-                    atomic_attack_identifier=identifier,
-                    atomic_attack_identifier_hash=None,
-                )
-            )
-    identifier_free = create_attack_result("identifier_free", 3)  # No identifier, stored as {}
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[identifier_free])
-
-    converter_free = await sqlite_instance.get_attack_results_async(converter_classes=[])
-
-    assert {row.conversation_id for row in converter_free} == {"legacy_without", "identifier_free"}
-
-
 async def test_get_attack_results_converter_classes_empty_matches_no_converters(sqlite_instance: MemoryInterface):
     """Test that converter_classes=[] returns only attacks with no converters (back-compat)."""
     ar_with_conv = _make_attack_result_with_identifier("conv_1", "Attack", ["Base64Converter"])
     ar_no_conv_none = _make_attack_result_with_identifier("conv_2", "Attack")  # converter_ids=None
     ar_no_conv_empty = _make_attack_result_with_identifier("conv_3", "Attack", [])  # converter_ids=[]
-    ar_no_identifier = create_attack_result("conv_4", 4)  # No identifier → stored as {}
+    ar_no_identifier = create_attack_result("conv_4", 4)  # No identifier → no identifier link
     (
         await sqlite_instance.add_attack_results_to_memory_async(
             attack_results=[ar_with_conv, ar_no_conv_none, ar_no_conv_empty, ar_no_identifier]
@@ -2429,7 +2332,7 @@ async def test_get_attack_results_has_converters_true(sqlite_instance: MemoryInt
     ar_with_conv = _make_attack_result_with_identifier("conv_1", "Attack", ["Base64Converter"])
     ar_no_conv_none = _make_attack_result_with_identifier("conv_2", "Attack")  # converter_ids=None
     ar_no_conv_empty = _make_attack_result_with_identifier("conv_3", "Attack", [])  # converter_ids=[]
-    ar_no_identifier = create_attack_result("conv_4", 4)  # No identifier → stored as {}
+    ar_no_identifier = create_attack_result("conv_4", 4)  # No identifier → no identifier link
     (
         await sqlite_instance.add_attack_results_to_memory_async(
             attack_results=[ar_with_conv, ar_no_conv_none, ar_no_conv_empty, ar_no_identifier]
@@ -2526,7 +2429,7 @@ async def test_get_unique_attack_class_names_sorted_unique(sqlite_instance: Memo
 
 async def test_get_unique_attack_class_names_skips_empty_identifier(sqlite_instance: MemoryInterface):
     """Test that attacks with empty attack_identifier (no class_name) are excluded."""
-    ar_no_id = create_attack_result("conv_1", 1)  # No attack_identifier → stored as {}
+    ar_no_id = create_attack_result("conv_1", 1)  # No attack_identifier → no identifier link
     ar_with_id = _make_attack_result_with_identifier("conv_2", "CrescendoAttack")
     (await sqlite_instance.add_attack_results_to_memory_async(attack_results=[ar_no_id, ar_with_id]))
 
@@ -2620,6 +2523,40 @@ async def test_get_attack_results_by_attack_identifier_filter_no_match(sqlite_in
         ],
     )
     assert len(results) == 0
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({"value": "AA11"}, {"conv_upper"}),
+        ({"value": "AA11", "case_sensitive": True}, set()),
+        ({"value": "aa11", "case_sensitive": True}, {"conv_upper"}),
+        ({"value": "11", "partial_match": True}, {"conv_upper", "conv_other"}),
+        ({"value_pattern": "%22"}, {"conv_other"}),
+    ],
+)
+async def test_attack_identifier_eval_hash_filter_reads_the_hash_each_result_was_written_with(
+    sqlite_instance: MemoryInterface, options: dict[str, object], expected: set[str]
+):
+    """Results sharing an identifier row keep their own evaluation hashes, as older releases stamped them."""
+    first = _make_attack_result_with_identifier("conv_upper", "CrescendoAttack")
+    second = _make_attack_result_with_identifier("conv_other", "CrescendoAttack")
+    (await sqlite_instance.add_attack_results_to_memory_async(attack_results=[first, second]))
+    async with sqlite_instance._get_async_engine().begin() as connection:
+        for result, eval_hash in ((first, "aa11"), (second, "bb11-22")):
+            await connection.execute(
+                AttackResultEntry.__table__.update()
+                .where(AttackResultEntry.id == uuid.UUID(result.attack_result_id))
+                .values(atomic_attack_eval_hash=eval_hash)
+            )
+
+    results = await sqlite_instance.get_attack_results_async(
+        identifier_filters=[
+            IdentifierFilter(identifier_type=IdentifierType.ATTACK, property_path="$.eval_hash", **options)
+        ]
+    )
+
+    assert {result.conversation_id for result in results} == expected
 
 
 async def test_get_attack_results_pagination_returns_recency_ordered_page(sqlite_instance: MemoryInterface):

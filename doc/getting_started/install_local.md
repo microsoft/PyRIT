@@ -5,6 +5,7 @@ Install PyRIT directly into your Python environment for full control and easy in
 ## Prerequisites
 
 - Python 3.11 (3.11.5 or newer), 3.12, 3.13, 3.14, or 3.15 (check with `python --version`)
+- SQLite 3.35 or newer linked into that Python, for SQLite memory (check with `python -c "import sqlite3; print(sqlite3.sqlite_version)"`). uv- and conda-managed Pythons, the python.org installers, and the official Docker images all include it; some distribution Pythons, such as RHEL 9's, link an older SQLite.
 
 ## Install with pip or uv
 

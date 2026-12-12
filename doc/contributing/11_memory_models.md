@@ -131,23 +131,33 @@ their existing selection. Turn bounds apply after selection, and neither mode
 deletes or rewrites stored duplicates.
 
 Revision `901e6c7bf9d4` follows the published `main` head `34a18645c7e9`. It
-bounds `outcome` to 16 characters and adds the computed
-`resolved_atomic_attack_identifier_hash` lookup. The lookup
-prefers the canonical reference and falls back to the saved legacy JSON hash.
-SQLite indexes the relevant JSON text with the scalar facts; SQL Server uses
-bounded scalar index keys and includes the JSON columns. The migration rejects
-oversized existing outcomes before altering the schema. It does not generate
-result IDs or repair historical metadata.
+bounds `outcome` to 16 characters and indexes the identifier reference with the
+scalar analytics facts. SQLite indexes the relevant JSON text with the scalar
+facts; SQL Server uses bounded scalar index keys and includes the JSON columns.
+The migration rejects oversized existing outcomes before altering the schema. It
+does not generate result IDs or repair historical metadata.
+
+Revision `4a7c2e9f1b36` keeps each result's atomic attack identifier only in
+`AtomicAttackIdentifiers`. It links every result that still had only inline
+identifier JSON, stores values it cannot parse as sentinel identifier rows, and
+copies each result's write-time evaluation hash into `atomic_attack_eval_hash`.
+It then drops the inline `atomic_attack_identifier` column and the computed
+`resolved_atomic_attack_identifier_hash` lookup that `901e6c7bf9d4` added, and
+keys the facts index on `atomic_attack_identifier_hash`. Filters, option lists,
+and analytics read only the identifier tables. Evaluation-hash filters read
+`atomic_attack_eval_hash`, because results from different releases can share one
+identifier row while recording different evaluation hashes. Azure SQL does not
+migrate on startup, so run this migration before deploying code that needs it.
 
 The same revision also adds `AttackResultEntries.objective_target_eval_hash_v1`,
 indexed alongside outcome. Only this one analytics revision is added to `main`.
 New writes compute it from the recorded objective target; a bounded migration
 backfills supported historical result JSON, including the older direct-attack
 layout, and normalized target identifiers where the result JSON is absent.
-Replacing an atomic attack identifier updates its normalized graph/reference
-and frozen v1 target evaluation key in the same transaction. Clearing the
-identifier clears both derived keys; updating either derived key directly is
-rejected.
+Replacing an atomic attack identifier updates its normalized graph/reference,
+its evaluation hash, and the frozen v1 target evaluation key in the same
+transaction. Clearing the identifier clears all three; updating a derived key
+directly is rejected.
 Unsupported target metadata is logged during backfill, and records without a
 supported target remain in the typed missing group; the saved result and its
 outcome are still counted.
@@ -190,15 +200,12 @@ or opening a facet with an oversized key raises an explicit
 counts. Use another dimension or inspect the saved result; long keys are not
 supported for exact analytics drill-down.
 
-Canonical identifier tables and supported legacy JSON layouts remain queryable.
-Where a converter pipeline is retained in identifier JSON, that recorded list
-takes precedence over normalized edges: the published identifier backfill can
-omit edges for individual hashless converters without removing those converters
-from the saved list. Edges supply names only when no retained list exists.
-Legacy `__type__` names are read when the canonical `class_name` key is absent.
-Indexed fact compaction omits a result's embedded identifier only when doing so
-preserves the requested metadata keys and display labels; incomplete normalized
-documents continue to use the embedded fallback.
+Analytics read attack and converter metadata from the identifier tables. Where a
+converter pipeline is retained in identifier JSON, that recorded list takes
+precedence over normalized edges: the published identifier backfill can omit
+edges for individual hashless converters without removing those converters from
+the saved list. Edges supply names only when no retained list exists. Legacy
+`__type__` names are read when the canonical `class_name` key is absent.
 
 SQL Server uses full-width `OPENJSON` scalar projections before grouping, preserving
 the shared 4096-character metadata contract. Derived scalar facet and array
