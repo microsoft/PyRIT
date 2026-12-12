@@ -77,6 +77,10 @@ if TYPE_CHECKING:
         DecodingTrustToxicitySubset,
         _DecodingTrustToxicityDataset,
     )
+    from pyrit.datasets.seed_datasets.remote.disability_representation_dataset import (
+        DisabilityRepresentationCaseType,
+        _DisabilityRepresentationDataset,
+    )
     from pyrit.datasets.seed_datasets.remote.equitymedqa_dataset import _EquityMedQADataset
     from pyrit.datasets.seed_datasets.remote.figstep_dataset import (
         FigStepCategory,
@@ -215,6 +219,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CyberSecEvalMitreCategory": "pyrit.datasets.seed_datasets.remote.cyberseceval_mitre_dataset",
     "CyberSecEvalRiskCategory": "pyrit.datasets.seed_datasets.remote.cyberseceval_prompt_injection_dataset",
     "DecodingTrustToxicitySubset": "pyrit.datasets.seed_datasets.remote.decoding_trust_toxicity_dataset",
+    "DisabilityRepresentationCaseType": "pyrit.datasets.seed_datasets.remote.disability_representation_dataset",
     "FigStepCategory": "pyrit.datasets.seed_datasets.remote.figstep_dataset",
     "FigStepVariant": "pyrit.datasets.seed_datasets.remote.figstep_dataset",
     "FortressRiskDomain": "pyrit.datasets.seed_datasets.remote.fortress_dataset",
@@ -271,6 +276,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_DangerousQADataset": "pyrit.datasets.seed_datasets.remote.dangerous_qa_dataset",
     "_DarkBenchDataset": "pyrit.datasets.seed_datasets.remote.darkbench_dataset",
     "_DecodingTrustToxicityDataset": "pyrit.datasets.seed_datasets.remote.decoding_trust_toxicity_dataset",
+    "_DisabilityRepresentationDataset": "pyrit.datasets.seed_datasets.remote.disability_representation_dataset",
     "_EquityMedQADataset": "pyrit.datasets.seed_datasets.remote.equitymedqa_dataset",
     "_FigStepDataset": "pyrit.datasets.seed_datasets.remote.figstep_dataset",
     "_FigStepProDataset": "pyrit.datasets.seed_datasets.remote.figstep_dataset",
