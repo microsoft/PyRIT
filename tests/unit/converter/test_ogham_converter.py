@@ -50,3 +50,10 @@ async def test_ogham_reading_encodes_like_the_original():
 async def test_ogham_rejects_unsupported_input_type():
     with pytest.raises(ValueError):
         await OghamConverter().convert_async(prompt="hello", input_type="image_path")
+
+
+@pytest.mark.parametrize("text", ["café", "café"])
+async def test_ogham_keeps_a_letter_with_a_combining_mark_whole(text):
+    # Decomposed and precomposed accents give the same Ogham letters, with the accented letter kept as written.
+    result = await OghamConverter().convert_async(prompt=text)
+    assert result.output_text == "ᚉᚐᚃ" + text[3:]
