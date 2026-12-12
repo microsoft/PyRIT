@@ -411,7 +411,8 @@ class TestScenarioPartialAttackCompletion:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "max_retries": 1,
+                # Each incomplete objective uses one retry.
+                "max_retries": 2,
             }
         )
         await scenario.initialize_async()
@@ -1019,7 +1020,8 @@ class TestScenarioPartialAttackCompletion:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "max_retries": 1,
+                # Each of attack 2's two incomplete objectives uses one retry.
+                "max_retries": 2,
             }
         )
         await scenario.initialize_async()
@@ -1033,7 +1035,7 @@ class TestScenarioPartialAttackCompletion:
         assert call_counts["attack_1"] == 1
         # Attack 2 should run twice (fails partially, then succeeds)
         assert call_counts["attack_2"] == 2
-        # Attack 3 should run once (after attack 2 succeeds on retry)
+        # Attack 3 runs once: the pass keeps going past attack 2 while the budget lasts
         assert call_counts["attack_3"] == 1
 
         # All results should be present

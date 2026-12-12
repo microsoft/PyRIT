@@ -447,7 +447,7 @@ class PyRITShell(cmd.Cmd):
                                             role_play_movie_script:converter.translation_spanish.
                                             Use list-converters to see names.
             --max-concurrency <N>           Maximum concurrent operations
-            --max-retries <N>               Maximum retry attempts
+            --max-retries <N>               Budget of unplanned failures before the run fails
             --memory-labels <JSON>          JSON string of labels
             --operation-id <UUID>           Saved Operation ID (see list-operations)
             --datasets <name[:N|:all]> ...  Select sources and optional caps

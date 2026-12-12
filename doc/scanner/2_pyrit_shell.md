@@ -120,7 +120,7 @@ pyrit> run garak.encoding --target my_target --initializers target --log-level D
 --initializers <name> ...       Built-in initializers to run before the scenario (REQUIRED)
 --techniques, -t <s1> <s2> ...  Technique names to use
 --max-concurrency <N>           Maximum concurrent operations
---max-retries <N>               Maximum retry attempts
+--max-retries <N>               Budget of unplanned failures before the run fails
 --memory-labels <JSON>          JSON string of labels
 --operation-id <UUID>          Saved Operation ID for this run
 --log-level <level>             Override default log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)

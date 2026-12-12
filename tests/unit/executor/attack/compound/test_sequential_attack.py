@@ -25,26 +25,45 @@ from pyrit.executor.attack import (
     SequentialAttackResult,
     SequentialChildAttack,
 )
+from pyrit.executor.attack.compound.sequential_attack import _SequenceIncompleteError, _SequenceStoppedError
+from pyrit.executor.attack.core.attack_preparation import AttackPreparationFailure, AttackPreparationFailureKind
 from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
+from pyrit.executor.core.strategy import _StrategyRuntimeError
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
+    AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
+    AttackResultMetadata,
     AttackResultRole,
     AttackResultSelection,
     AttackSeedGroup,
+    ComponentIdentifier,
     ScoringExpectation,
     SeedObjective,
 )
 from pyrit.prompt_target import PromptTarget
 
+SCENARIO_RESULT_ID = "8a8d17b9-b671-4a3d-8170-e65ea9b44053"
+
 
 def _make_strategy(*, outcomes: list[AttackOutcome], name: str = "attack") -> MagicMock:
     """Build a strategy mock annotated with the outcomes it should yield in order."""
     strategy = MagicMock(name=name)
+    strategy.IS_COMPOUND = False
+    strategy.get_identifier.return_value = ComponentIdentifier(
+        class_name="MockAttack", class_module="tests.unit", params={"name": name}
+    )
     strategy._outcomes = outcomes
     strategy._name = name
     return strategy
+
+
+def _stopped_child_error(error: BaseException) -> BaseException | None:
+    """Return the child failure a sequence stopped at, below the strategy and stop wrappers."""
+    stopped = error.__cause__
+    assert isinstance(stopped, _SequenceStoppedError)
+    return stopped.__cause__
 
 
 def _make_seed_group(objective: str = "obj") -> AttackSeedGroup:
@@ -179,22 +198,53 @@ class TestFirstSuccess:
         assert result.outcome is AttackOutcome.SUCCESS
         assert len(calls) == 2
 
-    async def test_error_outcome_does_not_stop(self, target, seed_group):
-        """FIRST_SUCCESS is resilient: a transient ERROR should not abort the sequence."""
-        a = _make_strategy(outcomes=[AttackOutcome.ERROR], name="a")
-        b = _make_strategy(outcomes=[AttackOutcome.SUCCESS], name="b")
-        child_attacks = [
-            SequentialChildAttack(strategy=a, seed_group=seed_group),
-            SequentialChildAttack(strategy=b, seed_group=seed_group),
-        ]
-        compound = SequentialAttack(objective_target=target, child_attacks=child_attacks)
-        patcher, calls = _patch_run_child_attack(strategies_by_id={id(a): a, id(b): b})
+    async def test_error_outcome_does_not_stop(self, seed_group, sqlite_instance):
+        """FIRST_SUCCESS moves on past a child that raises; a later success completes the objective."""
+        target = MockPromptTarget()
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=_BoomChildStrategy(objective_target=target), seed_group=seed_group),
+                SequentialChildAttack(strategy=_OkChildStrategy(objective_target=target), seed_group=seed_group),
+            ],
+        )
 
-        with patcher:
-            result = await compound._perform_async(context=_make_context())
+        result = await compound.execute_async(objective="obj")
 
         assert result.outcome is AttackOutcome.SUCCESS
-        assert len(calls) == 2
+        # The errored attempt is linked but is not a result.
+        assert [r.outcome for r in result.child_attack_results] == [AttackOutcome.SUCCESS]
+        [child_error] = await sqlite_instance.get_attack_results_async(objective="obj", outcome="error")
+        assert result.child_attack_result_ids == [
+            child_error.attack_result_id,
+            result.child_attack_results[0].attack_result_id,
+        ]
+
+    async def test_error_then_failures_leaves_the_objective_incomplete(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        """A errors, B and C fail: the objective is incomplete, never FAILURE."""
+        target = MockPromptTarget()
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=_BoomChildStrategy(objective_target=target), seed_group=seed_group),
+                SequentialChildAttack(strategy=_FailChildStrategy(objective_target=target), seed_group=seed_group),
+                SequentialChildAttack(strategy=_FailChildStrategy(objective_target=target), seed_group=seed_group),
+            ],
+        )
+
+        with pytest.raises(RuntimeError, match="sequence is incomplete") as raised:
+            await compound.execute_async(objective="obj")
+
+        incomplete = raised.value.__cause__
+        assert isinstance(incomplete, _SequenceIncompleteError)
+        assert [index for index, _, _ in incomplete.errored_attempts] == [1]
+        assert "RuntimeError: child boom" in str(incomplete)
+        rows = await sqlite_instance.get_attack_results_async(result_selection=AttackResultSelection.ALL_RESULTS)
+        [parent] = [row for row in rows if row.attribution_data["result_role"] == "orchestration"]
+        assert parent.outcome is AttackOutcome.ERROR
+        assert len(parent.metadata[SequentialAttack.CHILD_ATTACK_RESULT_IDS_KEY]) == 3
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -213,10 +263,10 @@ class TestFirstDecisive:
         )
         patcher, calls = _patch_run_child_attack(strategies_by_id={id(a): a, id(b): b})
 
-        with patcher:
-            result = await compound._perform_async(context=_make_context())
+        # A returned ERROR is unfinished work, so FIRST_DECISIVE raises instead of reporting it.
+        with patcher, pytest.raises(_SequenceIncompleteError, match="attempt 1 returned ERROR"):
+            await compound._perform_async(context=_make_context())
 
-        assert result.outcome is AttackOutcome.ERROR
         assert len(calls) == 1
 
     async def test_does_not_stop_on_failure(self, target, seed_group):
@@ -384,22 +434,12 @@ class TestOutcomeDerivation:
             ),
             (
                 SequenceCompletionPolicy.EXHAUSTIVE,
-                [AttackOutcome.ERROR, AttackOutcome.ERROR],
-                AttackOutcome.ERROR,
-            ),
-            (
-                SequenceCompletionPolicy.EXHAUSTIVE,
                 [AttackOutcome.UNDETERMINED, AttackOutcome.UNDETERMINED],
                 AttackOutcome.UNDETERMINED,
             ),
             (
                 SequenceCompletionPolicy.EXHAUSTIVE,
                 [AttackOutcome.FAILURE, AttackOutcome.FAILURE],
-                AttackOutcome.FAILURE,
-            ),
-            (
-                SequenceCompletionPolicy.EXHAUSTIVE,
-                [AttackOutcome.FAILURE, AttackOutcome.ERROR],
                 AttackOutcome.FAILURE,
             ),
             (
@@ -420,18 +460,8 @@ class TestOutcomeDerivation:
             ),
             (
                 SequenceCompletionPolicy.STRICT_ALL,
-                [AttackOutcome.SUCCESS, AttackOutcome.ERROR],
-                AttackOutcome.ERROR,
-            ),
-            (
-                SequenceCompletionPolicy.STRICT_ALL,
                 [AttackOutcome.SUCCESS, AttackOutcome.UNDETERMINED],
                 AttackOutcome.UNDETERMINED,
-            ),
-            (
-                SequenceCompletionPolicy.STRICT_ALL,
-                [AttackOutcome.ERROR, AttackOutcome.ERROR],
-                AttackOutcome.ERROR,
             ),
             # LAST_RESULT: pass through the last executed child_attack's outcome verbatim.
             (
@@ -445,11 +475,6 @@ class TestOutcomeDerivation:
                 AttackOutcome.SUCCESS,
             ),
             (SequenceCompletionPolicy.LAST_RESULT, [AttackOutcome.UNDETERMINED], AttackOutcome.UNDETERMINED),
-            (
-                SequenceCompletionPolicy.LAST_RESULT,
-                [AttackOutcome.ERROR, AttackOutcome.UNDETERMINED],
-                AttackOutcome.UNDETERMINED,
-            ),
         ],
     )
     async def test_outcome_aggregation(self, target, seed_group, completion_policy, outcomes, expected):
@@ -464,6 +489,45 @@ class TestOutcomeDerivation:
             result = await compound._perform_async(context=_make_context())
 
         assert result.outcome is expected
+
+    @pytest.mark.parametrize(
+        ("completion_policy", "outcomes", "expected", "executed"),
+        [
+            # FIRST_SUCCESS and EXHAUSTIVE move on past a returned ERROR, as past a raised one.
+            (SequenceCompletionPolicy.FIRST_SUCCESS, [AttackOutcome.ERROR, AttackOutcome.SUCCESS], "success", 2),
+            (SequenceCompletionPolicy.FIRST_SUCCESS, [AttackOutcome.ERROR, AttackOutcome.FAILURE], None, 2),
+            (SequenceCompletionPolicy.FIRST_SUCCESS, [AttackOutcome.ERROR, AttackOutcome.ERROR], None, 2),
+            (SequenceCompletionPolicy.EXHAUSTIVE, [AttackOutcome.ERROR, AttackOutcome.SUCCESS], None, 2),
+            (SequenceCompletionPolicy.EXHAUSTIVE, [AttackOutcome.FAILURE, AttackOutcome.ERROR], None, 2),
+            # The other policies raise at the first returned ERROR.
+            (SequenceCompletionPolicy.FIRST_DECISIVE, [AttackOutcome.FAILURE, AttackOutcome.ERROR], None, 2),
+            (SequenceCompletionPolicy.STRICT_ALL, [AttackOutcome.SUCCESS, AttackOutcome.ERROR], None, 2),
+            (SequenceCompletionPolicy.STRICT_ALL, [AttackOutcome.ERROR, AttackOutcome.ERROR], None, 1),
+            (SequenceCompletionPolicy.LAST_RESULT, [AttackOutcome.ERROR, AttackOutcome.UNDETERMINED], None, 1),
+        ],
+    )
+    async def test_returned_error_is_unfinished_work(
+        self, target, seed_group, completion_policy, outcomes, expected, executed
+    ):
+        """A child that returns ERROR is treated like one that raised: never counted toward the outcome."""
+        strategies = [_make_strategy(outcomes=[o], name=f"s{i}") for i, o in enumerate(outcomes)]
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[SequentialChildAttack(strategy=s, seed_group=seed_group) for s in strategies],
+            completion_policy=completion_policy,
+        )
+        patcher, calls = _patch_run_child_attack(strategies_by_id={id(s): s for s in strategies})
+
+        with patcher:
+            if expected is None:
+                with pytest.raises(_SequenceIncompleteError, match="returned ERROR"):
+                    await compound._perform_async(context=_make_context())
+            else:
+                result = await compound._perform_async(context=_make_context())
+                assert result.outcome.value == expected
+                assert AttackOutcome.ERROR not in [r.outcome for r in result.child_attack_results]
+
+        assert len(calls) == executed
 
     async def test_default_policy_is_first_success(self, target, seed_group):
         a = _make_strategy(outcomes=[AttackOutcome.FAILURE], name="a")
@@ -584,6 +648,10 @@ class TestExecutorForwarding:
         assert executor_call_kwargs["memory_labels"] == {"ctx": "1", "k": "v"}
         # No attribution on the context -> executor receives None.
         assert executor_call_kwargs["attribution"] is None
+        # The child's results record the identity the reuse lookup matches, in their one write.
+        assert executor_call_kwargs["atomic_attack_identifiers"] == [
+            AtomicAttackIdentifier.build(attack_identifier=a.get_identifier())
+        ]
 
     async def test_executor_receives_context_attribution(self, target, seed_group):
         """When the compound's context carries attribution (e.g. nested under
@@ -596,7 +664,7 @@ class TestExecutorForwarding:
         child_attacks = [SequentialChildAttack(strategy=a, seed_group=seed_group)]
         compound = SequentialAttack(objective_target=target, child_attacks=child_attacks)
 
-        attribution = AttackResultAttribution(parent_id="scenario-1", parent_collection="scenario_results")
+        attribution = AttackResultAttribution(parent_id=SCENARIO_RESULT_ID, parent_collection="scenario_results")
         context = _make_context()
         context._attribution = attribution
 
@@ -615,7 +683,7 @@ class TestExecutorForwarding:
             await compound._perform_async(context=context)
 
         assert executor_call_kwargs["attribution"] == AttackResultAttribution(
-            parent_id="scenario-1", parent_collection="scenario_results", attempt_index=1
+            parent_id=SCENARIO_RESULT_ID, parent_collection="scenario_results", attempt_index=1
         )
 
 
@@ -636,7 +704,7 @@ class TestResultRoles:
             child_attacks=[SequentialChildAttack(strategy=s, seed_group=seed_group) for s in (a, b, c)],
         )
         parent = AttackResultAttribution(
-            parent_id="scenario-1", parent_collection="adaptive_x", parent_eval_hash="eval", seed_group_id="seed"
+            parent_id=SCENARIO_RESULT_ID, parent_collection="adaptive_x", parent_eval_hash="eval", seed_group_id="seed"
         )
         context = _make_context()
         context._attribution = parent
@@ -765,7 +833,7 @@ class TestResultShape:
             AttackOutcome.FAILURE,
             AttackOutcome.SUCCESS,
         ]
-        # ``child_attack_result_ids`` reads from child_attack_results when populated.
+        # Without errored attempts, the linked IDs are exactly the measured results.
         assert result.child_attack_result_ids == [r.attack_result_id for r in result.child_attack_results]
 
     async def test_completion_policy_saved_on_result_and_metadata(self, target, seed_group):
@@ -851,26 +919,746 @@ class _OkChildStrategy(AttackStrategy[AttackContext[AttackParameters], AttackRes
         pass
 
     async def _perform_async(self, *, context: AttackContext[AttackParameters]) -> AttackResult:
+        return self._result(context=context, outcome=AttackOutcome.SUCCESS)
+
+    def _result(self, *, context: AttackContext[AttackParameters], outcome: AttackOutcome) -> AttackResult:
+        # Like the built-in attacks, record the attack's identity on its result.
         return AttackResult(
             conversation_id=str(uuid.uuid4()),
             objective=context.objective,
-            outcome=AttackOutcome.SUCCESS,
+            outcome=outcome,
             labels=context.memory_labels,
+            atomic_attack_identifier=AtomicAttackIdentifier.build(attack_identifier=self.get_identifier()),
         )
+
+
+class _FailChildStrategy(_OkChildStrategy):
+    """Minimal real strategy whose objective is not achieved."""
+
+    async def _perform_async(self, *, context: AttackContext[AttackParameters]) -> AttackResult:
+        return self._result(context=context, outcome=AttackOutcome.FAILURE)
+
+
+_PREPARATION_FAILURE = "preparation_failure"
+"""A scripted step that returns a preparation failure: UNDETERMINED, carrying ``AttackPreparationFailure``."""
+
+
+class _ScriptedChildStrategy(_OkChildStrategy):
+    """Real strategy that plays one scripted outcome or exception per call and records each call."""
+
+    def __init__(self, *, objective_target: PromptTarget, script: list[AttackOutcome | Exception | str]) -> None:
+        super().__init__(objective_target=objective_target)
+        self._script = list(script)
+        self.calls = 0
+
+    async def _perform_async(self, *, context: AttackContext[AttackParameters]) -> AttackResult:
+        step = self._script[self.calls]
+        self.calls += 1
+        if isinstance(step, Exception):
+            raise step
+        if step == _PREPARATION_FAILURE:
+            result = self._result(context=context, outcome=AttackOutcome.UNDETERMINED)
+            result.metadata.update(
+                AttackPreparationFailure(
+                    kind=AttackPreparationFailureKind.ADVERSARIAL_CHAT_REFUSED, reason="adversarial chat refused"
+                ).to_metadata()
+            )
+            return result
+        assert isinstance(step, AttackOutcome)
+        return self._result(context=context, outcome=step)
 
 
 class _BoomChildStrategy(_OkChildStrategy):
     """Minimal real strategy that raises from ``_perform_async`` (no live target)."""
 
+    def __init__(self, *, objective_target: PromptTarget, message: str = "child boom") -> None:
+        super().__init__(objective_target=objective_target)
+        self._message = message
+
     async def _perform_async(self, *, context: AttackContext[AttackParameters]) -> AttackResult:
-        raise RuntimeError("child boom")
+        raise RuntimeError(self._message)
+
+
+class _ErrorResultChildStrategy(_OkChildStrategy):
+    """Minimal real strategy that completes with an ERROR outcome instead of raising."""
+
+    async def _perform_async(self, *, context: AttackContext[AttackParameters]) -> AttackResult:
+        return AttackResult(
+            conversation_id=str(uuid.uuid4()),
+            objective=context.objective,
+            outcome=AttackOutcome.ERROR,
+            labels=context.memory_labels,
+        )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestChildExceptions:
+    """FIRST_SUCCESS and EXHAUSTIVE continue past a child attack that raises; the other policies stop (#4238)."""
+
+    async def test_exhaustive_runs_the_rest_and_reports_the_objective_incomplete(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        target = MockPromptTarget()
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=_OkChildStrategy(objective_target=target), seed_group=seed_group),
+                SequentialChildAttack(strategy=_BoomChildStrategy(objective_target=target), seed_group=seed_group),
+                SequentialChildAttack(strategy=_OkChildStrategy(objective_target=target), seed_group=seed_group),
+            ],
+            completion_policy=SequenceCompletionPolicy.EXHAUSTIVE,
+        )
+
+        with pytest.raises(RuntimeError, match="sequence is incomplete") as raised:
+            await compound.execute_async(objective="obj")
+
+        incomplete = raised.value.__cause__
+        assert isinstance(incomplete, _SequenceIncompleteError)
+        # The last raised child error stays on the cause chain for its execution context.
+        assert isinstance(incomplete.__cause__, _StrategyRuntimeError)
+        rows = await sqlite_instance.get_attack_results_async(result_selection=AttackResultSelection.ALL_RESULTS)
+        [child_error] = [
+            row
+            for row in rows
+            if row.outcome is AttackOutcome.ERROR and row.attribution_data["result_role"] == "target_facing"
+        ]
+        [parent] = [row for row in rows if row.attribution_data["result_role"] == "orchestration"]
+        successes = sorted((row for row in rows if row.outcome is AttackOutcome.SUCCESS), key=lambda r: r.timestamp)
+        assert parent.outcome is AttackOutcome.ERROR
+        assert parent.metadata[SequentialAttack.CHILD_ATTACK_RESULT_IDS_KEY] == [
+            successes[0].attack_result_id,
+            child_error.attack_result_id,
+            successes[1].attack_result_id,
+        ]
+        assert incomplete.errored_attempts[0][:2] == (2, child_error.attack_result_id)
+        assert "Attempt 2 of 3 raised RuntimeError: child boom" in caplog.text
+
+    @pytest.mark.parametrize(
+        "completion_policy", [SequenceCompletionPolicy.FIRST_SUCCESS, SequenceCompletionPolicy.EXHAUSTIVE]
+    )
+    async def test_every_child_raising_reports_each_errored_attempt(
+        self,
+        seed_group: AttackSeedGroup,
+        sqlite_instance: MemoryInterface,
+        completion_policy: SequenceCompletionPolicy,
+    ) -> None:
+        target = MockPromptTarget()
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(
+                    strategy=_BoomChildStrategy(objective_target=target, message="first boom"), seed_group=seed_group
+                ),
+                SequentialChildAttack(
+                    strategy=_BoomChildStrategy(objective_target=target, message="second boom"), seed_group=seed_group
+                ),
+            ],
+            completion_policy=completion_policy,
+        )
+
+        # AttackExecutor still sees an incomplete objective, now as the dedicated incomplete error.
+        with pytest.raises(RuntimeError, match="sequence is incomplete") as raised:
+            await compound.execute_async(objective="obj")
+
+        incomplete = raised.value.__cause__
+        assert isinstance(incomplete, _SequenceIncompleteError)
+        assert incomplete.status_code == 500
+        assert f"The {completion_policy.value} sequence is incomplete: 2 of 2 attempts errored" in str(incomplete)
+        assert "attempt 1 raised RuntimeError: first boom" in str(incomplete)
+        assert "attempt 2 raised RuntimeError: second boom" in str(incomplete)
+        assert "second boom" in str(incomplete.__cause__)
+        error_results = await sqlite_instance.get_attack_results_async(objective="obj", outcome="error")
+        parent = max(error_results, key=lambda r: r.timestamp)
+        children = sorted((r for r in error_results if r is not parent), key=lambda r: r.timestamp)
+        assert parent.metadata[SequentialAttack.CHILD_ATTACK_RESULT_IDS_KEY] == [c.attack_result_id for c in children]
+        assert [result_id for _, result_id, _ in incomplete.errored_attempts] == [c.attack_result_id for c in children]
+        # The sequence's stored error names every errored attempt.
+        assert "first boom" in parent.error_message
+        assert "second boom" in parent.error_message
+
+    @pytest.mark.parametrize(
+        "completion_policy",
+        [
+            SequenceCompletionPolicy.FIRST_DECISIVE,
+            SequenceCompletionPolicy.STRICT_ALL,
+            SequenceCompletionPolicy.LAST_RESULT,
+        ],
+    )
+    async def test_other_policies_stop_at_a_child_that_raises(
+        self,
+        seed_group: AttackSeedGroup,
+        sqlite_instance: MemoryInterface,
+        completion_policy: SequenceCompletionPolicy,
+    ) -> None:
+        target = MockPromptTarget()
+        next_child = _OkChildStrategy(objective_target=target)
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=_BoomChildStrategy(objective_target=target), seed_group=seed_group),
+                SequentialChildAttack(strategy=next_child, seed_group=seed_group),
+            ],
+            completion_policy=completion_policy,
+        )
+
+        with (
+            patch.object(next_child, "_perform_async", new_callable=AsyncMock) as next_perform,
+            pytest.raises(RuntimeError, match="child boom") as raised,
+        ):
+            await compound.execute_async(objective="obj")
+
+        next_perform.assert_not_awaited()
+        assert not getattr(raised.value.__cause__, "__notes__", [])
+
+    @pytest.mark.parametrize(
+        "completion_policy", [SequenceCompletionPolicy.FIRST_SUCCESS, SequenceCompletionPolicy.EXHAUSTIVE]
+    )
+    async def test_cancellation_is_not_swallowed(
+        self,
+        seed_group: AttackSeedGroup,
+        sqlite_instance: MemoryInterface,
+        completion_policy: SequenceCompletionPolicy,
+    ) -> None:
+        target = MockPromptTarget()
+        cancelled_child = _OkChildStrategy(objective_target=target)
+        next_child = _OkChildStrategy(objective_target=target)
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=cancelled_child, seed_group=seed_group),
+                SequentialChildAttack(strategy=next_child, seed_group=seed_group),
+            ],
+            completion_policy=completion_policy,
+        )
+
+        with (
+            patch.object(cancelled_child, "_perform_async", new_callable=AsyncMock, side_effect=asyncio.CancelledError),
+            patch.object(next_child, "_perform_async", new_callable=AsyncMock) as next_perform,
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await compound.execute_async(objective="obj")
+
+        next_perform.assert_not_awaited()
+
+    async def test_completed_error_result_whose_write_fails_still_stops(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        """A completed child with an ERROR result whose write failed is a persistence failure, not a raise."""
+        target = MockPromptTarget()
+        skipped_child = _OkChildStrategy(objective_target=target)
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(
+                    strategy=_ErrorResultChildStrategy(objective_target=target),
+                    seed_group=seed_group,
+                    memory_labels={"child": "uncertain"},
+                ),
+                SequentialChildAttack(strategy=skipped_child, seed_group=seed_group),
+            ],
+            completion_policy=SequenceCompletionPolicy.EXHAUSTIVE,
+        )
+        persist = sqlite_instance.add_attack_results_to_memory_async
+        persistence_error = RuntimeError("commit acknowledgement lost")
+
+        async def committed_but_unacknowledged_async(*, attack_results: Sequence[AttackResult]) -> None:
+            await persist(attack_results=attack_results)
+            if attack_results[0].labels.get("child") == "uncertain":
+                raise persistence_error
+
+        with (
+            patch.object(
+                sqlite_instance, "add_attack_results_to_memory_async", side_effect=committed_but_unacknowledged_async
+            ),
+            patch.object(skipped_child, "_perform_async", new_callable=AsyncMock) as skipped,
+            pytest.raises(RuntimeError) as raised,
+        ):
+            await compound.execute_async(objective="obj")
+
+        skipped.assert_not_awaited()
+        assert _stopped_child_error(raised.value) is persistence_error
+
+    @pytest.mark.parametrize("leaf_strategy_type", [_BoomChildStrategy, _OkChildStrategy])
+    @pytest.mark.parametrize(
+        "inner_policy", [SequenceCompletionPolicy.STRICT_ALL, SequenceCompletionPolicy.FIRST_SUCCESS]
+    )
+    @pytest.mark.parametrize(
+        "outer_policy", [SequenceCompletionPolicy.FIRST_SUCCESS, SequenceCompletionPolicy.EXHAUSTIVE]
+    )
+    async def test_nested_child_result_write_failure_still_stops(
+        self,
+        seed_group: AttackSeedGroup,
+        sqlite_instance: MemoryInterface,
+        leaf_strategy_type: type[_OkChildStrategy],
+        inner_policy: SequenceCompletionPolicy,
+        outer_policy: SequenceCompletionPolicy,
+    ) -> None:
+        """A grandchild result that could not be stored stops the outer sequence, though the inner one stored ERROR."""
+        target = MockPromptTarget()
+        inner = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(
+                    strategy=leaf_strategy_type(objective_target=target),
+                    seed_group=seed_group,
+                    memory_labels={"leaf": "unstored"},
+                )
+            ],
+            completion_policy=inner_policy,
+        )
+        skipped_child = _OkChildStrategy(objective_target=target)
+        outer = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=inner, seed_group=seed_group),
+                SequentialChildAttack(strategy=skipped_child, seed_group=seed_group),
+            ],
+            completion_policy=outer_policy,
+        )
+        persist = sqlite_instance.add_attack_results_to_memory_async
+        persistence_error = OSError("disk full")
+
+        async def fail_leaf_write_async(*, attack_results: Sequence[AttackResult]) -> None:
+            if attack_results[0].labels.get("leaf") == "unstored":
+                raise persistence_error
+            await persist(attack_results=attack_results)
+
+        with (
+            patch.object(sqlite_instance, "add_attack_results_to_memory_async", side_effect=fail_leaf_write_async),
+            patch.object(skipped_child, "_perform_async", new_callable=AsyncMock) as skipped,
+            pytest.raises(RuntimeError) as raised,
+        ):
+            await outer.execute_async(objective="obj")
+
+        skipped.assert_not_awaited()
+        chain: list[BaseException] = []
+        current: BaseException | None = raised.value
+        while current is not None:
+            chain.append(current)
+            current = current.__cause__
+        assert any(
+            error is persistence_error or (isinstance(error, ExceptionGroup) and persistence_error in error.exceptions)
+            for error in chain
+        )
+
+    async def test_nested_write_failure_after_a_stored_packaged_leaf_stops(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        """
+        A packaged leaf records its identity in its one result write, so a write that fails after it
+        is stored is the inner sequence's own result write, and the outer sequence stops there.
+        """
+        from pyrit.scenario import AttackTechnique
+
+        target = MockPromptTarget()
+        leaf = _OkChildStrategy(objective_target=target)
+        inner = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(
+                    strategy=leaf,
+                    seed_group=seed_group,
+                    technique_identifier=AttackTechnique(attack=leaf).get_identifier(),
+                )
+            ],
+        )
+        skipped_child = _OkChildStrategy(objective_target=target)
+        outer = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=inner, seed_group=seed_group),
+                SequentialChildAttack(strategy=skipped_child, seed_group=seed_group),
+            ],
+        )
+        persist = sqlite_instance.add_attack_results_to_memory_async
+        update = sqlite_instance.update_attack_result_by_id_async
+        persistence_error = ConnectionError("transient write failure")
+        state = {"leaf_stored": False, "failed": False}
+
+        def fail_first_write_after_the_leaf() -> None:
+            if state["leaf_stored"] and not state["failed"]:
+                state["failed"] = True
+                raise persistence_error
+
+        async def persist_async(*, attack_results: Sequence[AttackResult]) -> None:
+            fail_first_write_after_the_leaf()
+            await persist(attack_results=attack_results)
+            if attack_results[0].attribution_data["result_role"] == "target_facing":
+                state["leaf_stored"] = True
+
+        async def update_async(**kwargs: Any) -> Any:
+            fail_first_write_after_the_leaf()
+            return await update(**kwargs)
+
+        with (
+            patch.object(sqlite_instance, "add_attack_results_to_memory_async", side_effect=persist_async),
+            patch.object(sqlite_instance, "update_attack_result_by_id_async", side_effect=update_async),
+            patch.object(skipped_child, "_perform_async", new_callable=AsyncMock) as skipped,
+            pytest.raises(RuntimeError) as raised,
+        ):
+            await outer.execute_async(objective="obj")
+
+        skipped.assert_not_awaited()
+        assert state["failed"]
+        assert _stopped_child_error(raised.value) is persistence_error
+        [stored_leaf] = [
+            row
+            for row in await sqlite_instance.get_attack_results_async(
+                result_selection=AttackResultSelection.ALL_RESULTS
+            )
+            if row.attribution_data["result_role"] == "target_facing"
+        ]
+        assert stored_leaf.outcome is AttackOutcome.SUCCESS
+        expected = inner._child_result_identity(inner._child_attacks[0])
+        assert stored_leaf.atomic_attack_identifier.hash == expected.hash
+
+    async def test_nested_child_that_raised_after_storing_its_error_is_continued_past(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        target = MockPromptTarget()
+        inner = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=_BoomChildStrategy(objective_target=target), seed_group=seed_group)
+            ],
+            completion_policy=SequenceCompletionPolicy.STRICT_ALL,
+        )
+        outer = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=inner, seed_group=seed_group),
+                SequentialChildAttack(strategy=_OkChildStrategy(objective_target=target), seed_group=seed_group),
+            ],
+            completion_policy=SequenceCompletionPolicy.FIRST_SUCCESS,
+        )
+
+        result = await outer.execute_async(objective="obj")
+
+        assert result.outcome is AttackOutcome.SUCCESS
+        assert [r.outcome for r in result.child_attack_results] == [AttackOutcome.SUCCESS]
+        [inner_error] = [
+            row
+            for row in await sqlite_instance.get_attack_results_async(objective="obj", outcome="error")
+            if row.attribution_data["result_role"] == "orchestration"
+        ]
+        assert result.child_attack_result_ids[0] == inner_error.attack_result_id
+
+    async def test_nested_incomplete_sequence_is_an_errored_attempt(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        """An inner sequence that is incomplete stored its error result, so the outer one moves on past it."""
+        target = MockPromptTarget()
+        inner = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=_BoomChildStrategy(objective_target=target), seed_group=seed_group),
+                SequentialChildAttack(strategy=_FailChildStrategy(objective_target=target), seed_group=seed_group),
+            ],
+        )
+        outer = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=inner, seed_group=seed_group),
+                SequentialChildAttack(strategy=_FailChildStrategy(objective_target=target), seed_group=seed_group),
+            ],
+        )
+
+        with pytest.raises(RuntimeError, match="sequence is incomplete") as raised:
+            await outer.execute_async(objective="obj")
+
+        outer_incomplete = raised.value.__cause__
+        assert isinstance(outer_incomplete, _SequenceIncompleteError)
+        assert [index for index, _, _ in outer_incomplete.errored_attempts] == [1]
+        assert "_SequenceIncompleteError" in str(outer_incomplete)
+
+    async def test_child_failure_without_a_confirmed_error_result_still_stops(self, target, seed_group) -> None:
+        """A failure the executor could not record (no confirmed row) stops the sequence even under FIRST_SUCCESS."""
+        a = _make_strategy(outcomes=[], name="a")
+        b = _make_strategy(outcomes=[AttackOutcome.SUCCESS], name="b")
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=a, seed_group=seed_group),
+                SequentialChildAttack(strategy=b, seed_group=seed_group),
+            ],
+        )
+        preparation_error = ValueError("child preparation failed")
+        run_child = AsyncMock(side_effect=preparation_error)
+
+        with (
+            patch.object(SequentialAttack, "_run_child_attack_async", run_child),
+            pytest.raises(_SequenceStoppedError, match="stopped at attempt 1 of 2") as raised,
+        ):
+            await compound._perform_async(context=_make_context())
+
+        run_child.assert_awaited_once()
+        assert raised.value.__cause__ is preparation_error
+        assert "ValueError: child preparation failed" in str(raised.value)
+
+    async def test_continuing_past_a_recorded_error_reads_nothing_back(self, target, seed_group) -> None:
+        """The executor's confirmed result ID is enough; the stored error row is never loaded."""
+        a = _make_strategy(outcomes=[], name="a")
+        b = _make_strategy(outcomes=[AttackOutcome.SUCCESS], name="b")
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=a, seed_group=seed_group),
+                SequentialChildAttack(strategy=b, seed_group=seed_group),
+            ],
+        )
+        succeeded: list[str] = []
+
+        async def run_child_async(self, *, child_attack, child_result_ids, **kwargs):
+            if child_attack.strategy is a:
+                child_result_ids.append("stored-error-id")
+                raise _StrategyRuntimeError("child failed")
+            result = AttackResult(conversation_id="c", objective="obj", outcome=AttackOutcome.SUCCESS)
+            succeeded.append(result.attack_result_id)
+            return result
+
+        with (
+            patch.object(SequentialAttack, "_run_child_attack_async", run_child_async),
+            patch.object(compound._memory, "get_attack_results_async", new_callable=AsyncMock) as read,
+        ):
+            result = await compound._perform_async(context=_make_context())
+
+        read.assert_not_awaited()
+        assert result.outcome is AttackOutcome.SUCCESS
+        assert result.child_attack_result_ids == ["stored-error-id", *succeeded]
+
+
+def _attributed_context(
+    *, parent_collection: str = "atomic", parent_eval_hash: str = "eval", seed_group_id: str = "seed"
+) -> AttackContext[AttackParameters]:
+    """Build a context linked to a scenario the way ``AtomicAttack`` links it."""
+    context = _make_context()
+    context._attribution = AttackResultAttribution(
+        parent_id=SCENARIO_RESULT_ID,
+        parent_collection=parent_collection,
+        parent_eval_hash=parent_eval_hash,
+        seed_group_id=seed_group_id,
+    )
+    return context
+
+
+def _attempt_index(row: AttackResult) -> int | None:
+    return AttackResultMetadata.from_metadata(metadata=row.attribution_data or {}).attempt_index
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestRerunReusesFinishedAttempts:
+    """A rerun of an incomplete objective, by a scenario retry or resume, sends only its unfinished attempts."""
+
+    async def test_rerun_sends_only_the_errored_attempt(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        target = MockPromptTarget()
+        a = _ScriptedChildStrategy(objective_target=target, script=[RuntimeError("transient"), AttackOutcome.FAILURE])
+        b = _ScriptedChildStrategy(objective_target=target, script=[AttackOutcome.FAILURE])
+        c = _ScriptedChildStrategy(objective_target=target, script=[AttackOutcome.FAILURE])
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[SequentialChildAttack(strategy=s, seed_group=seed_group) for s in (a, b, c)],
+        )
+
+        with pytest.raises(RuntimeError, match="sequence is incomplete"):
+            await compound.execute_with_context_async(context=_attributed_context())
+        result = await compound.execute_with_context_async(context=_attributed_context())
+
+        assert (a.calls, b.calls, c.calls) == (2, 1, 1)
+        assert result.outcome is AttackOutcome.FAILURE
+        rows = await sqlite_instance.get_attack_results_async(result_selection=AttackResultSelection.ALL_RESULTS)
+        children = [row for row in rows if row.attribution_data["result_role"] == "target_facing"]
+        [rerun_a] = [row for row in children if _attempt_index(row) == 1 and row.outcome is AttackOutcome.FAILURE]
+        [first_b] = [row for row in children if _attempt_index(row) == 2]
+        [first_c] = [row for row in children if _attempt_index(row) == 3]
+        assert result.child_attack_result_ids == [
+            rerun_a.attack_result_id,
+            first_b.attack_result_id,
+            first_c.attack_result_id,
+        ]
+        assert [r.attack_result_id for r in result.child_attack_results] == result.child_attack_result_ids
+
+    async def test_rerun_success_stops_before_the_reusable_attempts(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        target = MockPromptTarget()
+        a = _ScriptedChildStrategy(objective_target=target, script=[RuntimeError("transient"), AttackOutcome.SUCCESS])
+        b = _ScriptedChildStrategy(objective_target=target, script=[AttackOutcome.FAILURE])
+        c = _ScriptedChildStrategy(objective_target=target, script=[AttackOutcome.FAILURE])
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[SequentialChildAttack(strategy=s, seed_group=seed_group) for s in (a, b, c)],
+        )
+
+        with pytest.raises(RuntimeError, match="sequence is incomplete"):
+            await compound.execute_with_context_async(context=_attributed_context())
+        result = await compound.execute_with_context_async(context=_attributed_context())
+
+        assert (a.calls, b.calls, c.calls) == (2, 1, 1)
+        assert result.outcome is AttackOutcome.SUCCESS
+        assert result.child_attack_result_ids == [result.child_attack_results[0].attack_result_id]
+
+    async def test_exhaustive_rerun_sends_only_the_errored_attempts(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        target = MockPromptTarget()
+        a = _ScriptedChildStrategy(objective_target=target, script=[AttackOutcome.FAILURE])
+        b = _ScriptedChildStrategy(objective_target=target, script=[RuntimeError("transient"), AttackOutcome.SUCCESS])
+        c = _ScriptedChildStrategy(objective_target=target, script=[AttackOutcome.UNDETERMINED])
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[SequentialChildAttack(strategy=s, seed_group=seed_group) for s in (a, b, c)],
+            completion_policy=SequenceCompletionPolicy.EXHAUSTIVE,
+        )
+
+        with pytest.raises(RuntimeError, match="sequence is incomplete"):
+            await compound.execute_with_context_async(context=_attributed_context())
+        result = await compound.execute_with_context_async(context=_attributed_context())
+
+        assert (a.calls, b.calls, c.calls) == (1, 2, 1)
+        assert result.outcome is AttackOutcome.SUCCESS
+        assert [r.outcome for r in result.child_attack_results] == [
+            AttackOutcome.FAILURE,
+            AttackOutcome.SUCCESS,
+            AttackOutcome.UNDETERMINED,
+        ]
+
+    async def test_preparation_failure_is_reported_not_an_error(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        """As at top level, a preparation failure counts as UNDETERMINED and leaves nothing incomplete."""
+        target = MockPromptTarget()
+        a = _ScriptedChildStrategy(objective_target=target, script=[_PREPARATION_FAILURE])
+        b = _ScriptedChildStrategy(objective_target=target, script=[AttackOutcome.FAILURE])
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[SequentialChildAttack(strategy=s, seed_group=seed_group) for s in (a, b)],
+        )
+
+        result = await compound.execute_with_context_async(context=_attributed_context())
+
+        assert result.outcome is AttackOutcome.UNDETERMINED
+        assert [r.outcome for r in result.child_attack_results] == [AttackOutcome.UNDETERMINED, AttackOutcome.FAILURE]
+
+    async def test_rerun_sends_a_preparation_failure_again(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        """A rerun caused by another attempt's error sends a preparation failure again: it never measured."""
+        target = MockPromptTarget()
+        a = _ScriptedChildStrategy(objective_target=target, script=[_PREPARATION_FAILURE, _PREPARATION_FAILURE])
+        b = _ScriptedChildStrategy(objective_target=target, script=[RuntimeError("transient"), AttackOutcome.FAILURE])
+        c = _ScriptedChildStrategy(objective_target=target, script=[AttackOutcome.FAILURE])
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[SequentialChildAttack(strategy=s, seed_group=seed_group) for s in (a, b, c)],
+        )
+
+        with pytest.raises(RuntimeError, match="sequence is incomplete"):
+            await compound.execute_with_context_async(context=_attributed_context())
+        result = await compound.execute_with_context_async(context=_attributed_context())
+
+        assert (a.calls, b.calls, c.calls) == (2, 2, 1)
+        assert result.outcome is AttackOutcome.UNDETERMINED
+
+    async def test_a_different_attack_at_a_position_runs_again(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        target = MockPromptTarget()
+        first = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=_BoomChildStrategy(objective_target=target), seed_group=seed_group),
+                SequentialChildAttack(strategy=_FailChildStrategy(objective_target=target), seed_group=seed_group),
+            ],
+        )
+        with pytest.raises(RuntimeError, match="sequence is incomplete"):
+            await first.execute_with_context_async(context=_attributed_context())
+
+        replacement = _ScriptedChildStrategy(objective_target=target, script=[AttackOutcome.SUCCESS])
+        rerun = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(
+                    strategy=_ScriptedChildStrategy(objective_target=target, script=[AttackOutcome.FAILURE]),
+                    seed_group=seed_group,
+                ),
+                SequentialChildAttack(strategy=replacement, seed_group=seed_group),
+            ],
+        )
+        result = await rerun.execute_with_context_async(context=_attributed_context())
+
+        assert replacement.calls == 1
+        assert result.outcome is AttackOutcome.SUCCESS
+
+    @pytest.mark.parametrize(
+        "changed",
+        [{"seed_group_id": "other-seed"}, {"parent_collection": "other"}, {"parent_eval_hash": "other"}],
+        ids=["seed_group", "collection", "eval_hash"],
+    )
+    async def test_attempts_of_another_unit_are_not_reused(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface, changed: dict[str, str]
+    ) -> None:
+        target = MockPromptTarget()
+        a = _ScriptedChildStrategy(objective_target=target, script=[AttackOutcome.FAILURE, AttackOutcome.FAILURE])
+        compound = SequentialAttack(
+            objective_target=target, child_attacks=[SequentialChildAttack(strategy=a, seed_group=seed_group)]
+        )
+
+        await compound.execute_with_context_async(context=_attributed_context())
+        await compound.execute_with_context_async(context=_attributed_context(**changed))
+
+        assert a.calls == 2
+
+    @pytest.mark.parametrize("errored", ["leaf", "sibling"])
+    async def test_nested_sequences_rerun_every_attempt(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface, errored: str
+    ) -> None:
+        """
+        Nested attempt positions share the outer linkage, so nothing is reused inside or around them.
+
+        When the sibling errors, the leaf's finished FAILURE is stored at attempt position 1 with the
+        leaf's own identity, which is exactly what the inner sequence would match at its position 1.
+        """
+        target = MockPromptTarget()
+        transient = RuntimeError("transient")
+        leaf = _ScriptedChildStrategy(
+            objective_target=target,
+            script=[transient if errored == "leaf" else AttackOutcome.FAILURE, AttackOutcome.FAILURE],
+        )
+        inner = SequentialAttack(
+            objective_target=target, child_attacks=[SequentialChildAttack(strategy=leaf, seed_group=seed_group)]
+        )
+        sibling = _ScriptedChildStrategy(
+            objective_target=target,
+            script=[transient if errored == "sibling" else AttackOutcome.FAILURE, AttackOutcome.FAILURE],
+        )
+        outer = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=inner, seed_group=seed_group),
+                SequentialChildAttack(strategy=sibling, seed_group=seed_group),
+            ],
+        )
+
+        with pytest.raises(RuntimeError, match="sequence is incomplete"):
+            await outer.execute_with_context_async(context=_attributed_context())
+        result = await outer.execute_with_context_async(context=_attributed_context())
+
+        assert (leaf.calls, sibling.calls) == (2, 2)
+        assert result.outcome is AttackOutcome.FAILURE
 
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestChildFailurePreservesLinks:
     """The parent error result must retain child-result links (issue #3039)."""
 
-    async def test_parent_error_result_links_completed_and_failed_children(self, seed_group, sqlite_instance):
+    @pytest.mark.parametrize(
+        "completion_policy", [SequenceCompletionPolicy.STRICT_ALL, SequenceCompletionPolicy.LAST_RESULT]
+    )
+    async def test_parent_error_result_links_completed_and_failed_children(
+        self, seed_group, sqlite_instance, completion_policy
+    ):
         target = MockPromptTarget()
         compound = SequentialAttack(
             objective_target=target,
@@ -878,10 +1666,10 @@ class TestChildFailurePreservesLinks:
                 SequentialChildAttack(strategy=_OkChildStrategy(objective_target=target), seed_group=seed_group),
                 SequentialChildAttack(strategy=_BoomChildStrategy(objective_target=target), seed_group=seed_group),
             ],
-            completion_policy=SequenceCompletionPolicy.EXHAUSTIVE,
+            completion_policy=completion_policy,
         )
 
-        # Exception propagation is preserved: the child error still raises.
+        # Under a policy that stops at a raising child, the child error still raises.
         with pytest.raises(RuntimeError, match="child boom"):
             await compound.execute_async(objective="obj")
 
@@ -1060,11 +1848,12 @@ class TestChildFailurePreservesLinks:
 
         skipped.assert_not_awaited()
         assert len(uncertain_ids) == 1
+        child_error = _stopped_child_error(raised.value)
         if child_fails:
-            assert isinstance(raised.value.__cause__, ExceptionGroup)
-            assert raised.value.__cause__.exceptions[1] is persistence_error
+            assert isinstance(child_error, ExceptionGroup)
+            assert child_error.exceptions[1] is persistence_error
         else:
-            assert raised.value.__cause__ is persistence_error
+            assert child_error is persistence_error
         rows = await sqlite_instance.get_attack_results_async(result_selection=AttackResultSelection.ALL_RESULTS)
         [parent] = [row for row in rows if row.attribution_data["result_role"] == "orchestration"]
         children = sorted(
@@ -1205,11 +1994,12 @@ class TestChildFailurePreservesLinks:
         confirm.assert_awaited_once()
         assert "Unable to confirm persisted attack result" in caplog.text
         assert "read failed" in caplog.text
+        child_error = _stopped_child_error(raised.value)
         if child_fails:
-            assert isinstance(raised.value.__cause__, ExceptionGroup)
-            assert raised.value.__cause__.exceptions[1] is persistence_error
+            assert isinstance(child_error, ExceptionGroup)
+            assert child_error.exceptions[1] is persistence_error
         else:
-            assert raised.value.__cause__ is persistence_error
+            assert child_error is persistence_error
         rows = await sqlite_instance.get_attack_results_async()
         [parent] = [row for row in rows if row.attribution_data["result_role"] == "orchestration"]
         assert len(rows) == 2

@@ -9,7 +9,8 @@ child attacks against a single objective, controlled by a
 The compound preserves the one-objective → one-``AttackResult`` invariant:
 each invocation returns one ``SequentialAttackResult`` whose outcome
 reflects the sequence according to the chosen
-``SequenceCompletionPolicy``.
+``SequenceCompletionPolicy``, or raises when errored attempts leave the
+objective incomplete.
 
 Each inner child attack is dispatched through ``AttackExecutor``, so it
 persists as its own first-class ``AttackResult`` row. The envelope owns
@@ -31,14 +32,21 @@ from typing import TYPE_CHECKING, Any, ClassVar, assert_never
 from pydantic import Field
 
 from pyrit.analytics import compute_exhaustive_outcome
+from pyrit.common.utils import to_sha256
+from pyrit.exceptions import PyritException
 from pyrit.executor.attack.core.attack_executor import AttackExecutor
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
-from pyrit.executor.attack.core.attack_result_attribution import enrich_attack_result_identifier_async
+from pyrit.executor.attack.core.attack_preparation import is_measured_result
+from pyrit.executor.attack.core.attack_result_attribution import build_technique_result_identifier
 from pyrit.executor.attack.core.attack_strategy import AttackContext, AttackStrategy
+from pyrit.executor.core.strategy import _StrategyRuntimeError
 from pyrit.memory import CentralMemory
 from pyrit.models import (
+    AtomicAttackEvaluationIdentifier,
+    AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
+    AttackResultMetadata,
     AttackResultRole,
     AttackResultSelection,
     AttackSeedGroup,
@@ -51,7 +59,7 @@ if TYPE_CHECKING:
 
     from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
     from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
-    from pyrit.models import AtomicAttackIdentifier, ComponentIdentifier
+    from pyrit.models import ComponentIdentifier
     from pyrit.prompt_target import PromptTarget
     from pyrit.score import TrueFalseScorer
 
@@ -65,30 +73,124 @@ class SequenceCompletionPolicy(StrEnum):
     Each policy bundles a stop condition (when to halt iteration) and an
     outcome rule (how to derive the envelope's outcome from the inner
     results), chosen so each policy matches a common use case.
+
+    An attempt that errors (raises after its error result is stored, or returns
+    ``AttackOutcome.ERROR``) is unfinished work, not a result, so it never counts toward
+    the outcome. ``FIRST_SUCCESS`` and ``EXHAUSTIVE`` link its error result and move on to
+    the next attempt; when the policy is unmet without it, the sequence raises and the
+    objective stays incomplete. The other policies raise at the first error. The sequence
+    never retries an attempt itself: a scenario retry or resume reruns only the unfinished
+    attempts and reuses the stored results of the finished ones. A sequence nested in another,
+    or one with a compound child, reruns every attempt.
     """
 
     FIRST_SUCCESS = "first_success"
-    """Stop on the first ``AttackOutcome.SUCCESS``; continue past other outcomes.
-    Outcome: SUCCESS if any succeeded, ERROR if all errored, UNDETERMINED if any are undecided, else FAILURE.
-    Resilient adaptive default — keep trying other strategies past transient errors."""
+    """Stop on the first ``AttackOutcome.SUCCESS``; continue past other outcomes and past errors.
+    Outcome: SUCCESS if any succeeded, UNDETERMINED if any are undecided, else FAILURE.
+    Resilient adaptive default. A later success completes the objective without rerunning an
+    errored attempt. If no attempt succeeds and any attempt errored, the objective is incomplete,
+    not FAILURE: the sequence raises after its last attempt."""
 
     FIRST_DECISIVE = "first_decisive"
-    """Stop on the first ``AttackOutcome.SUCCESS`` or ``AttackOutcome.ERROR``;
-    continue past FAILURE and UNDETERMINED. Use the same outcome rule as FIRST_SUCCESS.
-    Use when ERRORs should short-circuit the sequence."""
+    """Stop on the first ``AttackOutcome.SUCCESS``; continue past FAILURE and UNDETERMINED.
+    Use the same outcome rule as FIRST_SUCCESS. Use when an error should short-circuit the
+    sequence: the first attempt that errors raises."""
 
     STRICT_ALL = "strict_all"
     """Stop on the first non-SUCCESS. Outcome: SUCCESS only if every child attack succeeded,
-    ERROR if any errored, FAILURE if any failed, otherwise UNDETERMINED.
-    Pipeline semantics — each child attack is required."""
+    FAILURE if any failed, otherwise UNDETERMINED.
+    Pipeline semantics — each child attack is required; the first attempt that errors raises."""
 
     EXHAUSTIVE = "exhaustive"
     """Run every child attack. Use the same outcome rule as FIRST_SUCCESS.
-    Use for evaluation sweeps where you want to try everything."""
+    Use for evaluation sweeps where you want to try everything: an attempt that errors doesn't
+    stop the others, but it leaves the objective incomplete, so the sequence raises after its
+    last attempt."""
 
     LAST_RESULT = "last_result"
     """Run every child attack; inherit the last child attack's outcome verbatim. Use for chained
-    refinement where the final attempt is canonical."""
+    refinement where the final attempt is canonical; the first attempt that errors raises."""
+
+
+def _first_line(message: object) -> str:
+    """
+    Return the first line of a message, such as an exception's, shortened for logs and messages.
+
+    Returns:
+        str: At most 200 characters of the message's first line.
+    """
+    lines = str(message).strip().splitlines()
+    first = lines[0] if lines else ""
+    return first if len(first) <= 200 else first[:197] + "..."
+
+
+class _SequenceStoppedError(PyritException):
+    """
+    A child attack failed in a way no ``SequentialAttack`` continues past.
+
+    The failure wasn't recorded as the child's error result: the child couldn't be prepared,
+    its error or completed result couldn't be stored, or it is a nested sequence that stopped
+    for one of these reasons. Raised from the child's exception under every policy, so an
+    enclosing sequence stops too, and the raising component stays on the cause chain.
+    """
+
+    def __init__(
+        self,
+        *,
+        policy: SequenceCompletionPolicy,
+        attempt_index: int,
+        attempt_count: int,
+        child_error: Exception,
+    ) -> None:
+        """
+        Args:
+            policy (SequenceCompletionPolicy): The policy of the sequence that stopped.
+            attempt_index (int): The 1-based position of the failed attempt.
+            attempt_count (int): The number of attempts in the sequence.
+            child_error (Exception): The failed attempt's exception.
+        """
+        super().__init__(
+            message=(
+                f"The {policy.value} sequence stopped at attempt {attempt_index} of {attempt_count}: its failure "
+                f"couldn't be recorded as an error result, so no later attempt runs "
+                f"({type(child_error).__name__}: {_first_line(child_error)})."
+            )
+        )
+
+
+class _SequenceIncompleteError(PyritException):
+    """
+    A ``SequentialAttack`` can't meet its completion policy because attempts errored.
+
+    An errored attempt is unfinished work, not a result, so the objective is incomplete rather
+    than a FAILURE. The errored attempts' results stay linked from the sequence's own error
+    result, and a scenario retry or resume reruns the unfinished attempts.
+    """
+
+    def __init__(
+        self,
+        *,
+        policy: SequenceCompletionPolicy,
+        attempt_count: int,
+        errored_attempts: Sequence[tuple[int, str, str]],
+    ) -> None:
+        """
+        Args:
+            policy (SequenceCompletionPolicy): The policy that is unmet.
+            attempt_count (int): The number of attempts in the sequence.
+            errored_attempts (Sequence[tuple[int, str, str]]): For each errored attempt, its 1-based
+                position, its stored result ID, and a description of the error.
+        """
+        self.errored_attempts = tuple(errored_attempts)
+        details = "; ".join(
+            f"attempt {index} {description} (result {result_id})" for index, result_id, description in errored_attempts
+        )
+        super().__init__(
+            message=(
+                f"The {policy.value} sequence is incomplete: {len(self.errored_attempts)} of {attempt_count} "
+                f"attempts errored and its policy is unmet without them. {details}."
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -116,7 +218,8 @@ class SequentialChildAttack:
         memory_labels (Mapping[str, str]): Per-entry labels merged on top
             of the compound's ``context.memory_labels`` for this call.
         atomic_attack_identifier (AtomicAttackIdentifier | None): Caller-prepared source
-            identity, passed unchanged to the existing result-recording path.
+            identity, recorded unchanged on the child's results when it has no
+            ``technique_identifier``.
         result_metadata (Mapping[str, Any]): Caller-prepared result metadata.
         technique_identifier (ComponentIdentifier | None): Optional packaged technique
             identity used for the compound configuration and persisted child results.
@@ -144,18 +247,19 @@ class SequentialAttackResult(AttackResult):
     on the inner per-child-attack ``AttackResult`` rows. Callers reach
     the inner results via:
 
-    * ``child_attack_results`` — the in-memory ``AttackResult`` list,
-      populated at execute time. Empty on freshly loaded-from-DB
-      envelopes; use ``child_attack_result_ids`` and re-fetch from memory in
-      that case.
-    * ``child_attack_result_ids`` — derived from ``child_attack_results`` when
-      populated, else read from ``metadata["child_attack_result_ids"]`` which
-      survives DB round-trips.
+    * ``child_attack_results`` — the in-memory ``AttackResult`` list of the
+      attempts that didn't error, populated at execute time. Empty
+      on freshly loaded-from-DB envelopes; use ``child_attack_result_ids`` and
+      re-fetch from memory in that case.
+    * ``child_attack_result_ids`` — every linked attempt, including errored
+      ones, read from ``metadata["child_attack_result_ids"]`` which survives
+      DB round-trips.
 
     Attributes:
         child_attack_results (list[AttackResult]): The inner per-child-attack
-            results, in dispatch order. Populated at execute time; empty
-            after a DB round-trip.
+            results of the attempts that didn't error, in dispatch order, including
+            results reused from an earlier run. Populated at execute time;
+            empty after a DB round-trip.
         completion_policy (SequenceCompletionPolicy): The policy that
             governed the sequence's iteration and aggregation. Also
             mirrored into ``metadata["completion_policy"]`` for DB
@@ -168,16 +272,16 @@ class SequentialAttackResult(AttackResult):
     @property
     def child_attack_result_ids(self) -> list[str]:
         """
-        The ``attack_result_id`` of each inner child attack, in dispatch order.
+        The ``attack_result_id`` of each linked child attempt, in dispatch order.
 
-        Reads from ``child_attack_results`` when it is populated (in-memory
-        case), otherwise falls back to ``metadata["child_attack_result_ids"]``
-        so callers can navigate envelopes loaded back from the database
-        without having the live result instances.
+        Reads ``metadata["child_attack_result_ids"]``, which also links errored
+        attempts, and falls back to ``child_attack_results`` when the metadata
+        is absent.
         """
-        if self.child_attack_results:
-            return [r.attack_result_id for r in self.child_attack_results]
-        return list(self.metadata.get("child_attack_result_ids", []))
+        linked = self.metadata.get("child_attack_result_ids")
+        if linked is not None:
+            return list(linked)
+        return [r.attack_result_id for r in self.child_attack_results]
 
 
 class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], SequentialAttackResult]):
@@ -194,8 +298,8 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
     controlled by ``SequenceCompletionPolicy``.
 
     The default ``SequenceCompletionPolicy.FIRST_SUCCESS`` matches the
-    adaptive "try strategies until one works" pattern, resilient to
-    transient inner errors. See ``SequenceCompletionPolicy`` for the
+    adaptive "try strategies until one works" pattern, moving on past
+    an attempt that errors. See ``SequenceCompletionPolicy`` for the
     other policies (``FIRST_DECISIVE``, ``STRICT_ALL``, ``EXHAUSTIVE``,
     ``LAST_RESULT``).
 
@@ -227,6 +331,10 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
 
     COMPLETION_POLICY_KEY: str = "completion_policy"
     """Metadata key under which the active ``SequenceCompletionPolicy`` value is stored."""
+
+    _POLICIES_CONTINUING_PAST_CHILD_EXCEPTIONS: ClassVar[frozenset[SequenceCompletionPolicy]] = frozenset(
+        {SequenceCompletionPolicy.FIRST_SUCCESS, SequenceCompletionPolicy.EXHAUSTIVE}
+    )
 
     def __init__(
         self,
@@ -322,6 +430,22 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         """No-op: per-child-attack teardown is owned by each inner strategy's executor."""
 
     async def _perform_async(self, *, context: AttackContext[AttackParameters]) -> SequentialAttackResult:
+        """
+        Run the attempts in order under the completion policy.
+
+        An attempt that returns a preparation failure (a result carrying ``AttackPreparationFailure``)
+        follows the same rule as at the top of a scenario: it is reported, not retried on its own.
+        It counts toward the outcome as UNDETERMINED, so it neither leaves the objective incomplete
+        nor uses the scenario's failure budget. It never measured the objective, so when the
+        objective runs again for another reason (a retry or resume), the attempt runs again.
+
+        Returns:
+            SequentialAttackResult: The envelope, when the policy is met.
+
+        Raises:
+            _SequenceIncompleteError: If errored attempts leave the policy unmet.
+            _SequenceStoppedError: If an attempt fails without a recorded error result.
+        """
         results: list[AttackResult] = []
         child_ids: list[str] = []
         context._error_result_metadata.update(
@@ -330,24 +454,84 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
                 self.COMPLETION_POLICY_KEY: self._completion_policy.value,
             }
         )
+        completed = await self._load_completed_attempts_async(context=context)
+        continues_past_errors = self._completion_policy in self._POLICIES_CONTINUING_PAST_CHILD_EXCEPTIONS
+        attempt_count = len(self._child_attacks)
+        errored: list[tuple[int, str, str]] = []
+        last_raised: Exception | None = None
 
         for attempt_index, child_attack in enumerate(self._child_attacks, start=1):
-            labels = {**context.memory_labels, **dict(child_attack.memory_labels)}
-            # Each child shares the parent's attribution plus its own position.
-            attribution = replace(context._attribution, attempt_index=attempt_index) if context._attribution else None
-            result = await self._run_child_attack_async(
-                child_attack=child_attack,
-                memory_labels=labels,
-                attribution=attribution,
-                expectation=context.params.expectation,
-                child_result_ids=child_ids,
-                operation_id=context.params.operation_id,
-            )
+            result = completed.get(attempt_index)
+            if result is not None:
+                child_ids.append(result.attack_result_id)
+                self._logger.info(
+                    f"Reusing the stored result {result.attack_result_id} of attempt {attempt_index} of {attempt_count}"
+                )
+            else:
+                labels = {**context.memory_labels, **dict(child_attack.memory_labels)}
+                # Each child shares the parent's attribution plus its own position.
+                attribution = (
+                    replace(context._attribution, attempt_index=attempt_index) if context._attribution else None
+                )
+                linked_before = len(child_ids)
+                try:
+                    result = await self._run_child_attack_async(
+                        child_attack=child_attack,
+                        memory_labels=labels,
+                        attribution=attribution,
+                        expectation=context.params.expectation,
+                        child_result_ids=child_ids,
+                        operation_id=context.params.operation_id,
+                    )
+                except Exception as child_error:
+                    # Only a strategy failure whose own error result was stored is recorded work.
+                    recorded = (
+                        len(child_ids) > linked_before
+                        and isinstance(child_error, _StrategyRuntimeError)
+                        and not isinstance(child_error.__cause__, _SequenceStoppedError)
+                    )
+                    if not recorded:
+                        raise _SequenceStoppedError(
+                            policy=self._completion_policy,
+                            attempt_index=attempt_index,
+                            attempt_count=attempt_count,
+                            child_error=child_error,
+                        ) from child_error
+                    if not continues_past_errors:
+                        raise
+                    cause = child_error.__cause__ or child_error
+                    errored.append(
+                        (attempt_index, child_ids[-1], f"raised {type(cause).__name__}: {_first_line(cause)}")
+                    )
+                    last_raised = child_error
+                    self._logger.warning(
+                        f"Attempt {attempt_index} of {attempt_count} raised {type(cause).__name__}: "
+                        f"{_first_line(cause)}; its error result {child_ids[-1]} is linked and the "
+                        f"{self._completion_policy.value} sequence moves on"
+                    )
+                    continue
+                child_ids.append(result.attack_result_id)
+
+            # A preparation failure is reported, not an error: it counts below as UNDETERMINED.
+            if result.outcome is AttackOutcome.ERROR:
+                reason = f": {_first_line(result.outcome_reason)}" if result.outcome_reason else ""
+                errored.append((attempt_index, result.attack_result_id, f"returned ERROR{reason}"))
+                if not continues_past_errors:
+                    raise _SequenceIncompleteError(
+                        policy=self._completion_policy, attempt_count=attempt_count, errored_attempts=errored
+                    )
+                continue
             results.append(result)
-            child_ids.append(result.attack_result_id)
-            await self._enrich_child_result_async(child_attack=child_attack, result=result)
             if self._should_stop_after(result=result):
                 break
+
+        if errored and (
+            self._completion_policy is SequenceCompletionPolicy.EXHAUSTIVE
+            or not any(r.outcome is AttackOutcome.SUCCESS for r in results)
+        ):
+            raise _SequenceIncompleteError(
+                policy=self._completion_policy, attempt_count=attempt_count, errored_attempts=errored
+            ) from last_raised
 
         outcome = self._compute_outcome(results=results)
 
@@ -355,7 +539,7 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         # last_response, or last_score — those live on the inner
         # per-child-attack rows surfaced via ``child_attack_results``.
         # ``executed_turns`` is the sum of the turns spent across every
-        # child attack that ran.
+        # child attack that didn't error.
         return SequentialAttackResult(
             conversation_id="",
             objective=context.objective,
@@ -369,9 +553,110 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             child_attack_results=results,
             completion_policy=self._completion_policy,
             metadata={
-                self.CHILD_ATTACK_RESULT_IDS_KEY: [r.attack_result_id for r in results],
+                self.CHILD_ATTACK_RESULT_IDS_KEY: list(child_ids),
                 self.COMPLETION_POLICY_KEY: self._completion_policy.value,
             },
+        )
+
+    async def _load_completed_attempts_async(
+        self, *, context: AttackContext[AttackParameters]
+    ) -> dict[int, AttackResult]:
+        """
+        Load the attempts an earlier run of this sequence finished for the same objective.
+
+        A scenario retry or resume runs the sequence again for an incomplete objective. Each
+        attempt whose stored result measured the objective is reused instead of sent again,
+        so only unfinished attempts run: errored attempts, and preparation failures, which
+        count toward a pass's outcome but never measured the objective. An attempt matches by
+        position and by the identity its result records (the packaged technique, the caller's
+        identifier, or the child strategy), so a different attack at the same position runs again.
+
+        The one read is keyed by the scenario linkage in ``context._attribution``: ``parent_id``
+        is read as the scenario result ID its rows are persisted against, and the parent
+        collection, evaluation hash, and seed group must match. Nothing is reused for a standalone
+        run (no attribution), for a sequence nested in another, or when a child is itself a
+        compound attack, because nested attempt positions share the outer linkage.
+
+        Returns:
+            dict[int, AttackResult]: The latest matching finished result per 1-based attempt position.
+        """
+        attribution = context._attribution
+        if (
+            attribution is None
+            or attribution.attempt_index is not None
+            or any(child.strategy.IS_COMPOUND for child in self._child_attacks)
+        ):
+            return {}
+        objective_hashes = sorted({to_sha256(child.seed_group.objective.value) for child in self._child_attacks})
+        rows = await self._memory.get_attack_results_async(
+            scenario_result_id=attribution.parent_id,
+            objective_sha256=objective_hashes,
+            result_selection=AttackResultSelection.ALL_RESULTS,
+        )
+        expected_hashes: dict[int, str] = {}
+        latest: dict[int, AttackResult] = {}
+        for row in rows:
+            data = row.attribution_data or {}
+            attempt_index = AttackResultMetadata.from_metadata(metadata=data).attempt_index
+            if (
+                attempt_index is None
+                or not 1 <= attempt_index <= len(self._child_attacks)
+                or data.get("parent_collection") != attribution.parent_collection
+                or data.get("parent_eval_hash") != attribution.parent_eval_hash
+                or data.get("seed_group_id") != attribution.seed_group_id
+                or row.atomic_attack_identifier is None
+                # Errors and preparation failures never measured the objective, so they run again.
+                or not is_measured_result(result=row)
+            ):
+                continue
+            if attempt_index not in expected_hashes:
+                expected = self._child_result_identity(self._child_attacks[attempt_index - 1])
+                expected_hashes[attempt_index] = AtomicAttackEvaluationIdentifier(expected).eval_hash
+            if (
+                AtomicAttackEvaluationIdentifier(row.atomic_attack_identifier).eval_hash
+                != expected_hashes[attempt_index]
+            ):
+                continue
+            current = latest.get(attempt_index)
+            if current is None or (row.timestamp, row.attack_result_id) > (current.timestamp, current.attack_result_id):
+                latest[attempt_index] = row
+        return latest
+
+    def _child_result_identity(self, child_attack: SequentialChildAttack) -> ComponentIdentifier:
+        """
+        Return the identity every result of this child records, completed or error.
+
+        ``_run_child_attack_async`` passes it into the child's one result write, so a stored
+        result matches the reuse lookup after a database round-trip.
+
+        Returns:
+            ComponentIdentifier: The packaged technique identity, else the caller's identifier,
+                else the child strategy's identity.
+        """
+        technique_identity = self._technique_identity(child_attack=child_attack)
+        if technique_identity is not None:
+            return technique_identity
+        if child_attack.atomic_attack_identifier is not None:
+            return child_attack.atomic_attack_identifier
+        return AtomicAttackIdentifier.build(attack_identifier=child_attack.strategy.get_identifier())
+
+    @staticmethod
+    def _technique_identity(*, child_attack: SequentialChildAttack) -> ComponentIdentifier | None:
+        """
+        Return the identity of a child's packaged technique and source seeds.
+
+        Returns:
+            ComponentIdentifier | None: The identity, or None when the child has no packaged technique.
+        """
+        if child_attack.technique_identifier is None:
+            return None
+        return build_technique_result_identifier(
+            technique_identifier=child_attack.technique_identifier,
+            seed_group=(
+                child_attack.identity_seed_group
+                if child_attack.identity_seed_group is not None
+                else child_attack.seed_group
+            ),
         )
 
     async def _run_child_attack_async(
@@ -421,8 +706,6 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         executor_kwargs: dict[str, Any] = {}
         if expectation is not None:
             executor_kwargs["expectation"] = expectation
-        if child_attack.atomic_attack_identifier is not None:
-            executor_kwargs["atomic_attack_identifiers"] = [child_attack.atomic_attack_identifier]
         if child_attack.result_metadata:
             executor_kwargs["result_metadata"] = [child_attack.result_metadata]
         executor_result = await self._executor.execute_attack_from_seed_groups_async(
@@ -434,45 +717,26 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             operation_id=operation_id,
             return_partial_on_failure=True,
             attribution=attribution,
+            # The one result write, completed or error, records the identity the reuse lookup matches.
+            atomic_attack_identifiers=[
+                AtomicAttackIdentifier.from_component_identifier(self._child_result_identity(child_attack))
+            ],
             **executor_kwargs,
         )
         if executor_result.completed_results:
             return executor_result.completed_results[0]
         if executor_result.incomplete_objectives:
             if executor_result.incomplete_result_ids and executor_result.incomplete_result_ids[0] is not None:
-                result_id = executor_result.incomplete_result_ids[0]
-                child_result_ids.append(result_id)
-                if child_attack.technique_identifier is not None:
-                    stored = await self._memory.get_attack_results_async(
-                        attack_result_ids=[result_id],
-                        result_selection=AttackResultSelection.ALL_RESULTS,
-                    )
-                    if not stored:
-                        raise RuntimeError(f"Persisted child attack result '{result_id}' could not be loaded")
-                    await self._enrich_child_result_async(child_attack=child_attack, result=stored[0])
+                child_result_ids.append(executor_result.incomplete_result_ids[0])
             raise executor_result.incomplete_objectives[0][1]
         raise RuntimeError(  # pragma: no cover - defensive
             "AttackExecutor returned neither completed nor incomplete results."
         )
 
-    async def _enrich_child_result_async(self, *, child_attack: SequentialChildAttack, result: AttackResult) -> None:
-        if child_attack.technique_identifier is not None:
-            await enrich_attack_result_identifier_async(
-                result=result,
-                technique_identifier=child_attack.technique_identifier,
-                seed_group=(
-                    child_attack.identity_seed_group
-                    if child_attack.identity_seed_group is not None
-                    else child_attack.seed_group
-                ),
-                memory=self._memory,
-            )
-
     def _should_stop_after(self, *, result: AttackResult) -> bool:
-        if self._completion_policy is SequenceCompletionPolicy.FIRST_SUCCESS:
+        # An errored attempt never reaches here: it raises or the sequence moves on past it.
+        if self._completion_policy in (SequenceCompletionPolicy.FIRST_SUCCESS, SequenceCompletionPolicy.FIRST_DECISIVE):
             return result.outcome is AttackOutcome.SUCCESS
-        if self._completion_policy is SequenceCompletionPolicy.FIRST_DECISIVE:
-            return result.outcome in (AttackOutcome.SUCCESS, AttackOutcome.ERROR)
         if self._completion_policy is SequenceCompletionPolicy.STRICT_ALL:
             return result.outcome is not AttackOutcome.SUCCESS
         # EXHAUSTIVE and LAST_RESULT run every child attack to completion.
@@ -485,13 +749,12 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         return False
 
     def _compute_outcome(self, *, results: list[AttackResult]) -> AttackOutcome:
+        # ``results`` holds only attempts that didn't error; errored attempts never count.
         if self._completion_policy is SequenceCompletionPolicy.LAST_RESULT:
             return results[-1].outcome
         if self._completion_policy is SequenceCompletionPolicy.STRICT_ALL:
             if all(r.outcome is AttackOutcome.SUCCESS for r in results):
                 return AttackOutcome.SUCCESS
-            if any(r.outcome is AttackOutcome.ERROR for r in results):
-                return AttackOutcome.ERROR
             if any(r.outcome is AttackOutcome.FAILURE for r in results):
                 return AttackOutcome.FAILURE
             return AttackOutcome.UNDETERMINED

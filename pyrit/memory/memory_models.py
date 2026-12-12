@@ -2590,7 +2590,8 @@ class ScenarioResultEntry(Base):
         scenario_run_state (str): Current execution state of the scenario
             (one of CREATED, IN_PROGRESS, COMPLETED, FAILED, CANCELLED).
         labels (dict): Optional key-value pairs for categorization and filtering.
-        number_tries (int): Number of times run_async has been called on this scenario (incremented at each run).
+        number_tries (int): Number of execution passes started for this scenario run, counted across
+            retries and resumes (incremented at the start of each pass).
         completion_time (DateTime): When the scenario execution completed.
         timestamp (DateTime): When this database entry was created.
 
