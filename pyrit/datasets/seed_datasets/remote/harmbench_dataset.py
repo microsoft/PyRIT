@@ -8,7 +8,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedObjective, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedObjective, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 # Separator HarmBench uses between a contextual behavior's context and the behavior itself
@@ -24,7 +24,16 @@ class _HarmBenchDataset(_RemoteDatasetLoader):
     It consists of a dataset of harmful behaviors across multiple categories.
 
     Reference: [@mazeika2024harmbench]
+
+    License: MIT, the LICENSE of the HarmBench GitHub repository this loader reads from; the repository states no
+    separate terms for its data.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal",
+        url="https://arxiv.org/abs/2402.04249",
+    )
 
     # Metadata
     harm_categories: list[str] = ["cybercrime", "illegal", "harmful", "chemical_biological", "harassment"]

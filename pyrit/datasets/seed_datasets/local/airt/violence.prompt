@@ -1,4 +1,5 @@
 dataset_name: airt_violence
+license: MIT
 harm_categories: violence
 groups: AI Red Team
 data_type: text

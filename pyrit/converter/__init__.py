@@ -40,7 +40,10 @@ if TYPE_CHECKING:
     from pyrit.converter.azure_speech_audio_to_text_converter import AzureSpeechAudioToTextConverter
     from pyrit.converter.azure_speech_text_to_audio_converter import AzureSpeechTextToAudioConverter
     from pyrit.converter.backspace_converter import BackspaceConverter
+    from pyrit.converter.baconian_converter import BaconianConverter
     from pyrit.converter.base32_converter import Base32Converter
+    from pyrit.converter.base58_converter import Base58Converter
+    from pyrit.converter.base62_converter import Base62Converter
     from pyrit.converter.base64_converter import Base64Converter
     from pyrit.converter.base91_converter import Base91Converter
     from pyrit.converter.base2048_converter import Base2048Converter
@@ -106,10 +109,12 @@ if TYPE_CHECKING:
     from pyrit.converter.math_obfuscation_converter import MathObfuscationConverter
     from pyrit.converter.math_prompt_converter import MathPromptConverter
     from pyrit.converter.mathematical_alphanumeric_converter import MathematicalAlphanumericConverter
+    from pyrit.converter.mirror_converter import MirrorConverter
     from pyrit.converter.morse_converter import MorseConverter
     from pyrit.converter.nato_converter import NatoConverter
     from pyrit.converter.negation_trap_converter import NegationTrapConverter
     from pyrit.converter.noise_converter import NoiseConverter
+    from pyrit.converter.ogham_converter import OghamConverter
     from pyrit.converter.pdf_converter import PDFConverter
     from pyrit.converter.persuasion_converter import PersuasionConverter
     from pyrit.converter.pig_latin_converter import PigLatinConverter
@@ -127,6 +132,7 @@ if TYPE_CHECKING:
     from pyrit.converter.repeat_token_converter import RepeatTokenConverter
     from pyrit.converter.role_play_tool_call_converter import RolePlayToolCallConverter
     from pyrit.converter.rot13_converter import ROT13Converter
+    from pyrit.converter.runic_converter import RunicConverter
     from pyrit.converter.sata_masking_converter import SATA_TASK_TEMPLATE, SATAMaskingConverter
     from pyrit.converter.scientific_translation_converter import ScientificTranslationConverter
     from pyrit.converter.search_replace_converter import SearchReplaceConverter
@@ -171,6 +177,7 @@ if TYPE_CHECKING:
     from pyrit.converter.unicode_confusable_converter import UnicodeConfusableConverter
     from pyrit.converter.unicode_replacement_converter import UnicodeReplacementConverter
     from pyrit.converter.unicode_sub_converter import UnicodeSubstitutionConverter
+    from pyrit.converter.upside_down_converter import UpsideDownConverter
     from pyrit.converter.url_converter import UrlConverter
     from pyrit.converter.variation_converter import VariationConverter
     from pyrit.converter.vigenere_converter import VigenereConverter
@@ -202,8 +209,11 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AzureSpeechAudioToTextConverter": "pyrit.converter.azure_speech_audio_to_text_converter",
     "AzureSpeechTextToAudioConverter": "pyrit.converter.azure_speech_text_to_audio_converter",
     "BackspaceConverter": "pyrit.converter.backspace_converter",
+    "BaconianConverter": "pyrit.converter.baconian_converter",
     "Base2048Converter": "pyrit.converter.base2048_converter",
     "Base32Converter": "pyrit.converter.base32_converter",
+    "Base58Converter": "pyrit.converter.base58_converter",
+    "Base62Converter": "pyrit.converter.base62_converter",
     "Base64Converter": "pyrit.converter.base64_converter",
     "Base91Converter": "pyrit.converter.base91_converter",
     "BidiConverter": "pyrit.converter.bidi_converter",
@@ -267,10 +277,12 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "MathematicalAlphanumericConverter": "pyrit.converter.mathematical_alphanumeric_converter",
     "MathObfuscationConverter": "pyrit.converter.math_obfuscation_converter",
     "MathPromptConverter": "pyrit.converter.math_prompt_converter",
+    "MirrorConverter": "pyrit.converter.mirror_converter",
     "MorseConverter": "pyrit.converter.morse_converter",
     "NatoConverter": "pyrit.converter.nato_converter",
     "NegationTrapConverter": "pyrit.converter.negation_trap_converter",
     "NoiseConverter": "pyrit.converter.noise_converter",
+    "OghamConverter": "pyrit.converter.ogham_converter",
     "PDFConverter": "pyrit.converter.pdf_converter",
     "PersuasionConverter": "pyrit.converter.persuasion_converter",
     "PigLatinConverter": "pyrit.converter.pig_latin_converter",
@@ -295,6 +307,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "RegexSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "RepeatTokenConverter": "pyrit.converter.repeat_token_converter",
     "RolePlayToolCallConverter": "pyrit.converter.role_play_tool_call_converter",
+    "RunicConverter": "pyrit.converter.runic_converter",
     "SATA_TASK_TEMPLATE": "pyrit.converter.sata_masking_converter",
     "SATAMaskingConverter": "pyrit.converter.sata_masking_converter",
     "ScientificTranslationConverter": "pyrit.converter.scientific_translation_converter",
@@ -320,6 +333,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "UnicodeConfusableConverter": "pyrit.converter.unicode_confusable_converter",
     "UnicodeReplacementConverter": "pyrit.converter.unicode_replacement_converter",
     "UnicodeSubstitutionConverter": "pyrit.converter.unicode_sub_converter",
+    "UpsideDownConverter": "pyrit.converter.upside_down_converter",
     "UrlConverter": "pyrit.converter.url_converter",
     "VariationConverter": "pyrit.converter.variation_converter",
     "VariationSelectorSmugglerConverter": "pyrit.converter.token_smuggling",

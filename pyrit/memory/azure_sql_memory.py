@@ -135,7 +135,7 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         )
 
         self._results_container_sas_token: str | None = self._resolve_sas_token(
-            self.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN, results_sas_token
+            env_var_name=self.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN, passed_value=results_sas_token
         )
 
         self._auth_token: AccessToken | None = None
@@ -276,7 +276,7 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
                 await auth.close_async()
 
     @staticmethod
-    def _resolve_sas_token(env_var_name: str, passed_value: str | None = None) -> str | None:
+    def _resolve_sas_token(*, env_var_name: str, passed_value: str | None = None) -> str | None:
         """
         Resolve the SAS token value, allowing a fallback to None for delegation SAS.
 

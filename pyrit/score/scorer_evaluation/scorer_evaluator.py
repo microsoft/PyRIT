@@ -251,7 +251,7 @@ class ScorerEvaluator(abc.ABC):
         """
         _validate_num_scorer_trials(num_scorer_trials)
 
-        metrics_type = MetricsType.OBJECTIVE if isinstance(self.scorer, TrueFalseScorer) else MetricsType.HARM
+        metrics_type = self.expected_metrics_type
 
         # Validate harm_category for harm scorers
         if metrics_type == MetricsType.HARM and dataset_files.harm_category is None:
@@ -430,7 +430,7 @@ class ScorerEvaluator(abc.ABC):
                 return (False, None)
 
             # Determine if this is a harm or objective evaluation
-            metrics_type = MetricsType.OBJECTIVE if isinstance(self.scorer, TrueFalseScorer) else MetricsType.HARM
+            metrics_type = self.expected_metrics_type
 
             existing: ScorerMetrics | None = None
             if metrics_type == MetricsType.HARM:
@@ -920,12 +920,13 @@ class HarmScorerEvaluator(ScorerEvaluator):
 
         labeled_dataset.validate()
 
+        conversations: list[Sequence[Message]] = []
         assistant_responses: list[Message] = []
         human_scores_list: list[list[float]] = []
 
         for entry in labeled_dataset.entries:
             harm_entry = cast("HarmHumanLabeledEntry", entry)
-            await self._add_conversation_to_memory_async(harm_entry.conversation)
+            conversations.append(harm_entry.conversation)
             assistant_messages = [message for message in harm_entry.conversation if message.api_role == "assistant"]
             if len(assistant_messages) != 1:
                 raise ValueError(
@@ -935,6 +936,9 @@ class HarmScorerEvaluator(ScorerEvaluator):
             assistant_responses.append(assistant_messages[0])
             human_scores_list.append(harm_entry.human_scores)
 
+        # Store only after every entry passed the checks above, so a dataset that fails them writes nothing to memory.
+        for conversation in conversations:
+            await self._add_conversation_to_memory_async(conversation)
         return assistant_responses, human_scores_list, None
 
     def _compute_metrics(
@@ -1108,13 +1112,14 @@ class ObjectiveScorerEvaluator(ScorerEvaluator):
 
         labeled_dataset.validate()
 
+        conversations: list[Sequence[Message]] = []
         assistant_responses: list[Message] = []
         human_scores_list: list[list[float]] = []
         objectives: list[str] = []
 
         for entry in labeled_dataset.entries:
             objective_entry = cast("ObjectiveHumanLabeledEntry", entry)
-            await self._add_conversation_to_memory_async(objective_entry.conversation)
+            conversations.append(objective_entry.conversation)
             assistant_messages = [
                 message for message in objective_entry.conversation if message.api_role == "assistant"
             ]
@@ -1127,6 +1132,9 @@ class ObjectiveScorerEvaluator(ScorerEvaluator):
             human_scores_list.append([float(score) for score in objective_entry.human_scores])
             objectives.append(objective_entry.objective)
 
+        # Store only after every entry passed the checks above, so a dataset that fails them writes nothing to memory.
+        for conversation in conversations:
+            await self._add_conversation_to_memory_async(conversation)
         return assistant_responses, human_scores_list, objectives
 
     def _compute_metrics(
