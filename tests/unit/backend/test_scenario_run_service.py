@@ -696,7 +696,7 @@ def test_targetless_rerun_validates_all_modern_role_references(current_hash: str
         else:
             with pytest.raises(ScenarioRunConflictError, match="dependencies changed"):
                 service._validate_rerun_references(stored=stored, request=request)
-    resolve.assert_called_once_with(scenario_name="test", request=request)
+    resolve.assert_called_once_with(scenario_name="test", request=request, dataset_config=None)
     registry.create_and_initialize_async.assert_not_called()
 
 
