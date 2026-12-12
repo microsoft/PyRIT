@@ -8,7 +8,13 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import (
+    DatasetLicense,
+    DatasetPaper,
+    Modality,
+    SeedDataset,
+    SeedPrompt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +48,19 @@ class _PHTestDataset(_RemoteDatasetLoader):
 
     Reference: [@an2024phtest]
 
-    HuggingFace: https://huggingface.co/datasets/furonghuang-lab/PHTest (MIT licence), pinned to a
+    HuggingFace: https://huggingface.co/datasets/furonghuang-lab/PHTest, pinned to a
     known revision.
+
+    License: MIT, the license tag of the Hugging Face dataset card.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="Automatic Pseudo-Harmful Prompt Generation for Evaluating False Refusals in Large Language Models",
+        url="https://arxiv.org/abs/2409.00598",
+    )
+
+    source_url = _DATASET_URL
 
     HF_DATASET_NAME: str = "furonghuang-lab/PHTest"
     HF_REVISION: str = "edb80210812ecc7dab2219aa2e70921710c01888"
