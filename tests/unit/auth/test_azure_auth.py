@@ -3,13 +3,19 @@
 
 import time
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import jwt
 import pytest
 from azure.core.credentials import AccessToken
+from azure.core.pipeline import PipelineContext, PipelineRequest
+from azure.core.pipeline.policies import AsyncBearerTokenCredentialPolicy
+from azure.core.rest import HttpRequest
 
 from pyrit.auth import (
+    AsyncTokenProviderCredential,
     AzureAuth,
+    TokenProviderCredential,
     ensure_async_token_provider,
     get_azure_token_provider,
     get_default_azure_scope,
@@ -309,3 +315,71 @@ class TestIsAzureMLEndpoint:
     )
     def test_rejects_invalid_or_spoofed_endpoints(self, endpoint: str | None) -> None:
         assert is_azure_ml_endpoint(endpoint) is False
+
+
+def _jwt_token(**claims: Any) -> str:
+    return jwt.encode(claims, "k" * 32, algorithm="HS256")
+
+
+async def _get_expires_on_async(*, token: str, use_async: bool) -> int:
+    with patch("pyrit.auth.azure_auth.time.time", return_value=_TOKEN_TIME):
+        if use_async:
+            access_token = await AsyncTokenProviderCredential(lambda: token).get_token("scope")
+        else:
+            access_token = TokenProviderCredential(lambda: token).get_token("scope")
+    assert access_token.token == token
+    return access_token.expires_on
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    "exp_offset, expected_offset",
+    [(600, 600), (-10, -10), (86400, 3600), (10**400, 3600)],
+    ids=["jwt_exp", "past_exp", "long_exp_capped", "huge_int_exp_capped"],
+)
+async def test_token_provider_credential_expires_on_follows_jwt_exp(
+    use_async: bool, exp_offset: int, expected_offset: int
+) -> None:
+    token = _jwt_token(exp=_TOKEN_TIME + exp_offset)
+
+    expires_on = await _get_expires_on_async(token=token, use_async=use_async)
+
+    assert expires_on == _TOKEN_TIME + expected_offset
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    "token",
+    [
+        "opaque-token",
+        "not.a.jwt",
+        _jwt_token(sub="user"),
+        _jwt_token(exp="soon"),
+        _jwt_token(exp=True),
+        _jwt_token(exp=float("-inf")),
+    ],
+    ids=["opaque", "undecodable", "no_exp", "non_numeric_exp", "boolean_exp", "non_finite_exp"],
+)
+async def test_token_provider_credential_without_usable_exp_expires_in_one_hour(use_async: bool, token: str) -> None:
+    expires_on = await _get_expires_on_async(token=token, use_async=use_async)
+
+    assert expires_on == _TOKEN_TIME + 3600
+
+
+@pytest.mark.parametrize(
+    "second_request_offset, expected_provider_calls",
+    [(60, 1), (600, 2)],
+    ids=["token_still_valid", "token_expired"],
+)
+async def test_async_token_provider_credential_refreshes_only_when_token_expires(
+    second_request_offset: int, expected_provider_calls: int
+) -> None:
+    provider = AsyncMock(side_effect=[_jwt_token(exp=_TOKEN_TIME + 600), _jwt_token(exp=_TOKEN_TIME + 4200)])
+    policy = AsyncBearerTokenCredentialPolicy(AsyncTokenProviderCredential(provider), "scope")
+
+    for offset in (0, second_request_offset):
+        request = PipelineRequest(HttpRequest("GET", "https://mock.azure.com/"), PipelineContext(None))
+        with patch("time.time", return_value=_TOKEN_TIME + offset):
+            await policy.on_request(request)
+
+    assert provider.call_count == expected_provider_calls
