@@ -2553,7 +2553,7 @@ class TestPersistBase64Pieces:
                 MessagePieceRequest(data_type="text", original_value="describe this"),
                 MessagePieceRequest(
                     data_type="image_path",
-                    original_value="base64data",
+                    original_value="aW1hZ2U=",
                     mime_type="image/jpeg",
                 ),
             ],
@@ -2581,7 +2581,7 @@ class TestPersistBase64Pieces:
             pieces=[
                 MessagePieceRequest(
                     data_type="binary_path",
-                    original_value="base64data",
+                    original_value="aW1hZ2U=",
                 ),
             ],
             send=False,
@@ -2772,7 +2772,7 @@ class TestPersistBase64Pieces:
     async def test_long_base64_audio_does_not_crash(self, attack_service) -> None:
         """Base64 audio data longer than OS path limits should be saved, not crash with OSError."""
         # Simulate a base64-encoded WAV file (>4096 chars, exceeds Linux filename limit of 255)
-        long_b64 = "UklGRiQ" + "A" * 5000  # fake WAV header + padding
+        long_b64 = "UklGRiQ" + "A" * 5001  # fake WAV header + padding
         request = AddMessageRequest(
             role="user",
             pieces=[

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -26,11 +27,17 @@ if TYPE_CHECKING:
     from pyrit.models import PromptDataType
 
 
+logger = logging.getLogger(__name__)
+
 _ALLOWED_MEDIA_SUBDIRECTORIES = frozenset({"prompt-memory-entries", "seed-prompt-entries"})
 
 
 class MediaAccessDeniedError(ValueError):
     """A media path or URL is outside the API's allowed storage directories."""
+
+
+class InvalidMediaValueError(ValueError):
+    """A media value is not a URL, a stored file, a base64 data URI, or base64 data."""
 
 
 class MediaOrigin(StrEnum):
@@ -189,21 +196,23 @@ def validate_blob_media_url(*, url: str, container_url: str) -> str:
 
 
 def _is_raw_base64(value: str) -> bool:
-    """Return whether *value* is syntactically valid raw base64."""
+    """Return whether *value* is syntactically valid raw base64, ignoring ASCII whitespace such as line breaks."""
     try:
-        base64.b64decode(value, validate=True)
+        # Encoding first rejects non-ASCII text, which the serializer can't decode either.
+        base64.b64decode(b"".join(value.encode("ascii").split()), validate=True)
     except (binascii.Error, ValueError):
         return False
     return True
 
 
-def _data_uri_parts(value: str) -> tuple[str | None, str]:
-    """Return the optional MIME type and payload from a data URI, whatever the scheme's case."""
+def _data_uri_parts(value: str) -> tuple[str | None, bool, str]:
+    """Return the optional MIME type, whether ``;base64`` is declared, and the payload of a data URI."""
     header, _, payload = value.partition(",")
     if header.lower().startswith("data:"):
         header = header[len("data:") :]
     media_type = header.split(";", 1)[0] or None
-    return media_type, payload
+    _, separator, marker = header.rpartition(";")
+    return media_type, bool(separator) and marker.strip().lower() == "base64", payload
 
 
 def _resolve_extension(
@@ -247,8 +256,14 @@ async def persist_media_value_async(
     When results are stored in Azure Blob Storage, HTTP(S) URLs must name a file
     in a media subdirectory of the results container.
 
+    Any other value must be base64 data or a ``;base64`` data URI.
+
     Returns:
         A typed result containing the resolved value and persistence metadata.
+
+    Raises:
+        InvalidMediaValueError: If the value to save is not valid base64, for
+            example a path to a file that doesn't exist.
     """
     if value.lower().startswith(("http://", "https://")):
         container_url = results_container_url()
@@ -281,9 +296,10 @@ async def persist_media_value_async(
 
     data_uri_mime_type: str | None = None
     payload = value
+    declared_base64 = True
     origin = MediaOrigin.STAGED_UPLOAD if staged_upload else MediaOrigin.RAW_BASE64
     if value.lower().startswith("data:"):
-        data_uri_mime_type, payload = _data_uri_parts(value)
+        data_uri_mime_type, declared_base64, payload = _data_uri_parts(value)
         origin = MediaOrigin.DATA_URI
     else:
         try:
@@ -300,6 +316,13 @@ async def persist_media_value_async(
                 resolved=True,
                 mime_type=mime_type,
             )
+
+    # Saving decodes leniently, so anything else would be written as a junk file.
+    if not staged_upload and not (declared_base64 and await asyncio.to_thread(_is_raw_base64, payload)):
+        raise InvalidMediaValueError(
+            f"Invalid {data_type} value: expected base64 data, a base64 data URI, a URL, "
+            "or a file in the results directory."
+        )
 
     extension = _resolve_extension(
         data_type=data_type,
@@ -352,19 +375,41 @@ async def persist_message_pieces_async(
     from a remixed/copied message), it is kept since the file already exists in
     storage. With Azure Blob results storage, the URL must name a file in the
     results container's media subdirectories.
+
+    If a value fails, the pieces are put back as they were, and this call
+    tries to remove the media it already saved, unless the caller passes
+    ``persisted_paths`` and cleans up those files itself.
     """
+    saved_paths: list[str] = []
+    previous_values = [(piece.original_value, piece.converted_value) for piece in pieces]
+
+    async def persist_async(*, value: str, data_type: PromptDataType, mime_type: str | None) -> MediaPersistenceResult:
+        try:
+            result = await persist_media_value_async(
+                value=value,
+                data_type=data_type,
+                mime_type=mime_type,
+                serializer_factory=serializer_factory,
+                created_paths=persisted_paths,
+            )
+        except BaseException:
+            # Leave the request as it was, so a failed message can be retried as is.
+            for piece, (original_value, converted_value) in zip(pieces, previous_values, strict=True):
+                piece.original_value = original_value
+                piece.converted_value = converted_value
+            if persisted_paths is None:
+                await _remove_saved_media_async(saved_paths)
+            raise
+        if result.persisted:
+            saved_paths.append(result.value)
+        return result
+
     for piece in pieces:
         original_value = piece.original_value
         converted_value = piece.converted_value
         converted_type = piece.converted_value_data_type or piece.data_type
         if piece.data_type in MEDIA_PATH_DATA_TYPES:
-            result = await persist_media_value_async(
-                value=original_value,
-                data_type=piece.data_type,
-                mime_type=piece.mime_type,
-                serializer_factory=serializer_factory,
-                created_paths=persisted_paths,
-            )
+            result = await persist_async(value=original_value, data_type=piece.data_type, mime_type=piece.mime_type)
             if result.resolved:
                 original_value = result.value
                 if converted_value is None or (
@@ -377,14 +422,21 @@ async def persist_message_pieces_async(
             and converted_type in MEDIA_PATH_DATA_TYPES
             and (converted_value != original_value or converted_type != piece.data_type)
         ):
-            result = await persist_media_value_async(
-                value=converted_value,
-                data_type=converted_type,
-                serializer_factory=serializer_factory,
-                created_paths=persisted_paths,
-            )
+            result = await persist_async(value=converted_value, data_type=converted_type, mime_type=None)
             if result.resolved:
                 converted_value = result.value
 
         piece.original_value = original_value
         piece.converted_value = converted_value
+
+
+async def _remove_saved_media_async(paths: list[str]) -> None:
+    """Remove media saved for a message that couldn't be stored, logging any file that can't be removed."""
+    for path in paths:
+        try:
+            storage = CentralMemory.get_memory_instance().results_storage_io
+            if storage is None:
+                raise RuntimeError("Storage is not configured")
+            await storage.delete_file_async(path)
+        except Exception:
+            logger.warning("Could not remove media saved for a failed message: %s", path, exc_info=True)
