@@ -16,6 +16,13 @@ if TYPE_CHECKING:
     from pyrit.models import TraceQuery, TraceSpan
 
 
+#: The attribute a ``TraceManifestProcessor`` manifest span carries: how many spans the subtree
+#: under its parent span ended with, as stated by the application that exported them.
+TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE = "pyrit.trace_manifest.span_count"
+#: The name of a manifest span.
+TRACE_MANIFEST_SPAN_NAME = "pyrit.trace_manifest"
+
+
 class TraceAcquisitionError(RuntimeError):
     """An operational failure retrieving trace evidence, not a negative verdict."""
 
