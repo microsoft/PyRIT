@@ -1254,7 +1254,7 @@ main
                     script="deployment_common.sh",
                     command=f"""
 curl() {{ printf '%s' {response}; return {code}; }}
-sleep() {{ SECONDS=$((SECONDS + $1)); }}
+{FROZEN_CLOCK_SLEEP}
 wait_for_http_health https://copyrit.example.azurefd.net/api/health 60
 """,
                 )
@@ -1334,7 +1334,7 @@ curl() {{
   printf '%s\\n%s' {shlex.quote(body)} {status}
   return {curl_exit}
 }}
-sleep() {{ SECONDS=$((SECONDS + $1)); }}
+{FROZEN_CLOCK_SLEEP}
 wait_for_runtime_readiness https://copyrit.example.azurefd.net/api/health {revision} 6
 """,
                 )
@@ -1372,7 +1372,7 @@ curl() {{
     *) printf '%s\\n200' {shlex.quote(json.dumps(responses[2]))};;
   esac
 }}
-sleep() {{ SECONDS=$((SECONDS + $1)); }}
+{FROZEN_CLOCK_SLEEP}
 wait_for_runtime_readiness https://copyrit.example.azurefd.net/api/health copyrit-test--new 20
 """,
         )
