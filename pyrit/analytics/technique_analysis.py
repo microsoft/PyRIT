@@ -12,13 +12,20 @@ from pyrit.analytics.outcome_statistics import compute_outcome_statistics
 from pyrit.analytics.result_analysis import _as_attack_stats
 from pyrit.common import print_deprecation_message
 from pyrit.memory import CentralMemory
-from pyrit.models import AttackStats as AttackStats  # noqa: TC001 - preserve the existing module export
+from pyrit.models import AttackResultMetadata
+from pyrit.models import AttackStats as AttackStats
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pyrit.memory import MemoryInterface
     from pyrit.models import AttackOutcome, AttackResult, OutcomeStatistics
+
+
+#: Which attempts of compound attacks to count. ``"first"`` keeps results that are not a later
+#: attempt of a ``SequentialAttack`` (no recorded attempt index, or attempt 1); ``"later"`` keeps
+#: attempts 2 and above.
+TechniqueAttempts = Literal["all", "first", "later"]
 
 
 def compute_technique_stats(
@@ -81,6 +88,7 @@ async def compute_technique_stats_async(
     targeted_harm_categories: Sequence[str] | None = None,
     memory: MemoryInterface | None = None,
     include_outcome_statistics: Literal[True],
+    attempts: TechniqueAttempts = "all",
 ) -> dict[str, OutcomeStatistics]: ...
 
 
@@ -92,6 +100,7 @@ async def compute_technique_stats_async(
     targeted_harm_categories: Sequence[str] | None = None,
     memory: MemoryInterface | None = None,
     include_outcome_statistics: Literal[False] = False,
+    attempts: TechniqueAttempts = "all",
 ) -> dict[str, AttackStats]: ...
 
 
@@ -103,6 +112,7 @@ async def compute_technique_stats_async(
     targeted_harm_categories: Sequence[str] | None = None,
     memory: MemoryInterface | None = None,
     include_outcome_statistics: bool,
+    attempts: TechniqueAttempts = "all",
 ) -> dict[str, AttackStats] | dict[str, OutcomeStatistics]: ...
 
 
@@ -113,6 +123,7 @@ async def compute_technique_stats_async(
     targeted_harm_categories: Sequence[str] | None = None,
     memory: MemoryInterface | None = None,
     include_outcome_statistics: bool = False,
+    attempts: TechniqueAttempts = "all",
 ) -> dict[str, AttackStats] | dict[str, OutcomeStatistics]:
     """
     Compute per-technique outcome statistics from persisted attack results.
@@ -128,6 +139,13 @@ async def compute_technique_stats_async(
     This async API remains supported. The output opt-in does not change its memory
     query, cohort selection, or behavior used by adaptive technique selectors.
 
+    Inside a ``SequentialAttack`` with ``FIRST_SUCCESS``, as adaptive scenarios run their
+    chosen techniques, a later attempt runs only on objectives where the earlier attempts
+    failed, which tend to be harder. ``attempts="first"`` excludes those attempts, so the
+    rate comes only from attempts that did not depend on earlier failures, at the cost of
+    fewer results. ``attempts="later"`` keeps only them, giving the rate at which a technique
+    succeeds after earlier attempts failed; that rate depends on what ran before it.
+
     Args:
         technique_eval_hashes (Sequence[str]): Eval hashes to aggregate.
             Returned dict is keyed by these.
@@ -139,11 +157,19 @@ async def compute_technique_stats_async(
             ``CentralMemory.get_memory_instance()``.
         include_outcome_statistics (bool): Return shared statistics with both success
             rates instead of the compatible six-field ``AttackStats`` shape. Defaults to False.
+        attempts (TechniqueAttempts): Which attempts of compound attacks to count:
+            ``"all"``, ``"first"`` (results without a recorded attempt index, or attempt 1)
+            or ``"later"`` (attempt 2 and above). Defaults to ``"all"``.
 
     Returns:
         dict[str, AttackStats] | dict[str, OutcomeStatistics]: Stats per technique eval
             hash, including both rates when requested. Hashes with no results are omitted.
+
+    Raises:
+        ValueError: If ``attempts`` is not ``"all"``, ``"first"`` or ``"later"``.
     """
+    if attempts not in ("all", "first", "later"):
+        raise ValueError(f"attempts must be 'all', 'first' or 'later', got {attempts!r}")
     if not technique_eval_hashes:
         return {}
 
@@ -155,6 +181,8 @@ async def compute_technique_stats_async(
         targeted_harm_categories=targeted_harm_categories,
     )
 
+    if attempts != "all":
+        results = [result for result in results if _is_later_attempt(result) == (attempts == "later")]
     statistics = _aggregate_technique_stats(results=results, technique_eval_hashes=technique_eval_hashes)
     if include_outcome_statistics:
         return statistics
@@ -175,3 +203,8 @@ def _aggregate_technique_stats(
         counts.setdefault(eval_hash, Counter())[result.outcome] += 1
 
     return {eval_hash: compute_outcome_statistics(outcomes) for eval_hash, outcomes in counts.items()}
+
+
+def _is_later_attempt(result: AttackResult) -> bool:
+    attempt_index = AttackResultMetadata.from_metadata(metadata=result.attribution_data).attempt_index
+    return attempt_index is not None and attempt_index > 1

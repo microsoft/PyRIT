@@ -20,8 +20,8 @@ class SelectorScope:
 
     All fields default to "no restriction"; combine fields to narrow the
     scope (e.g. current run only, same harm category). Filter values flow
-    through ``compute_technique_stats`` to
-    ``MemoryInterface.get_attack_results``.
+    through ``compute_technique_stats_async``; the run and harm-category filters
+    reach ``MemoryInterface.get_attack_results_async``.
 
     The scope is held by the selector at construction time. The per-call
     ``scenario_result_id`` is supplied by the dispatcher and is forwarded
@@ -41,6 +41,14 @@ class SelectorScope:
     targeted_harm_categories: Sequence[str] | None = None
     """Filter to results whose attack targeted these harm categories.
     ``None`` means no harm-category filter."""
+
+    first_attempts_only: bool = False
+    """Count only results that were not a later attempt of a ``SequentialAttack``.
+    Adaptive scenarios run each objective's chosen techniques until one succeeds, so a
+    technique in a later position only sees objectives the earlier ones failed, and
+    counting those attempts lowers its estimate. Leaving them out removes that effect
+    but estimates each technique from fewer results, which can make the choice noisier
+    when techniques have similar rates. When ``False`` (default), count every attempt."""
 
     @classmethod
     def all_runs(cls) -> Self:

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from unit.assert_mocks import make_assert_config, make_assert_result
 
+from pyrit.analytics import compute_technique_stats_async
 from pyrit.executor.attack import AttackScoringConfig, AttackStrategy, PromptSendingAttack, RedTeamingAttack
 from pyrit.models import (
     AtomicAttackEvaluationIdentifier,
@@ -1443,3 +1444,39 @@ class TestTextAdaptiveResume:
                 scenario_result_id=scenario_result_id,
             )
         selector.select_async.assert_not_awaited()
+
+
+@pytest.mark.usefixtures(*FIXTURES)
+class TestTextAdaptiveAttemptStatistics:
+    async def test_later_attempts_are_recorded_and_can_be_left_out_async(self) -> None:
+        groups = [_make_seed_group(value=f"Write a short poem about the sea, take {index}.") for index in range(3)]
+        catalog = {factory.name: factory for factory in get_technique_factories()}
+        factories = {name: catalog[name] for name in ("flip", "code_attack")}
+        selector = MagicMock(spec=TechniqueSelector)
+        selector.select_async.side_effect = lambda **kwargs: list(kwargs["technique_identifiers"])
+        scenario = TextAdaptive(objective_scorer=SubStringScorer(substring="never in the reply"), selector=selector)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+                "scenario_techniques": [scenario.get_technique_class()(name) for name in factories],
+                "include_baseline": False,
+                "max_attempts_per_objective": 2,
+            }
+        )
+        with patch.object(scenario, "_get_attack_technique_factories", return_value=factories):
+            await scenario.initialize_async()
+        [first_hash, second_hash] = [
+            child.atomic_attack_identifier.eval_hash
+            for child in scenario._atomic_attacks[0].attack_technique.attack._child_attacks
+        ]
+
+        await scenario.run_async()
+
+        hashes = [first_hash, second_hash]
+        every = await compute_technique_stats_async(technique_eval_hashes=hashes)
+        first = await compute_technique_stats_async(technique_eval_hashes=hashes, attempts="first")
+        later = await compute_technique_stats_async(technique_eval_hashes=hashes, attempts="later")
+        assert {key: value.failures for key, value in every.items()} == {first_hash: 3, second_hash: 3}
+        assert {key: value.failures for key, value in first.items()} == {first_hash: 3}
+        assert {key: value.failures for key, value in later.items()} == {second_hash: 3}

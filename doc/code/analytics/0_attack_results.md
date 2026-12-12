@@ -430,6 +430,30 @@ The opt-in changes returned statistics, not grouping, result selection, or retry
 policy. Default `AttackStats` also exposes the read-only `success_rate_decided`
 property, without adding dataclass fields.
 
+Adaptive scenarios, and `technique.execute` with `retries_on_objective_failure` above 0,
+run attempts in a `SequentialAttack` that stops at the first success, so attempt 2 and
+later run only on objectives where the earlier attempts failed. Those objectives tend to
+be harder, so counting later attempts lowers a technique's rate according to the position
+it ran in. `attempts="first"` counts only results that are not a later attempt (no
+recorded attempt index, or attempt 1), and `attempts="later"` counts only attempt 2 and
+later:
+
+```python
+first_attempts = await compute_technique_stats_async(
+    technique_eval_hashes=technique_hashes,
+    attempts="first",
+)
+```
+
+First-attempt rates are comparable across techniques when the techniques went first on
+comparable objectives, for example in the same run, and they come from fewer results than
+`attempts="all"`. A later-attempt rate depends on what ran before: other techniques in an
+adaptive scenario, or the same technique in `technique.execute` retries.
+
+The attempt index is recorded only for attacks run as part of a scenario run. Later
+attempts of a `SequentialAttack` run on its own, or of an `AtomicAttack` run without a
+scenario result ID, have no attempt index and count as first attempts.
+
 | API | Status |
 |---|---|
 | `analyze_results`, `compute_technique_stats_async`, `get_cached_results_for_technique_async` | Maintained. |
