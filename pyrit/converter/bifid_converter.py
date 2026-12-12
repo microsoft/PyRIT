@@ -1,9 +1,12 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import string
-
-from pyrit.converter._polybius_square import IJ_MERGED_ALPHABET, PolybiusSquare
+from pyrit.converter._polybius_square import (
+    IJ_MERGED_ALPHABET,
+    PolybiusSquare,
+    build_keyed_alphabet,
+    sanitize_to_alphabet,
+)
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
@@ -66,32 +69,9 @@ class BifidConverter(Converter):
 
         self.key = key
         self.period = period
-        # The shared ``PolybiusSquare`` owns the letter <-> coordinate lookups for the keyed square.
-        self._square = PolybiusSquare(list(self._build_square(key)))
-
-    @classmethod
-    def _build_square(cls, key: str) -> str:
-        """
-        Build the 25-letter Polybius square ordering from an optional keyword.
-
-        Args:
-            key (str): The keyword to seed the square. Non-letters are ignored, ``J`` folds to
-                ``I``, and letters are de-duplicated keeping first occurrence.
-
-        Returns:
-            str: A 25-character string of unique uppercase letters (no ``J``).
-        """
-        seen: list[str] = []
-        for char in key.upper():
-            if char not in string.ascii_uppercase:
-                continue
-            letter = "I" if char == "J" else char
-            if letter not in seen:
-                seen.append(letter)
-        for letter in IJ_MERGED_ALPHABET:
-            if letter not in seen:
-                seen.append(letter)
-        return "".join(seen)
+        # Build the keyed 5x5 Polybius square (I/J merged). The shared helper owns the
+        # keyword de-duplication and the J->I fold; ``PolybiusSquare`` owns the coordinate lookups.
+        self._square = PolybiusSquare(build_keyed_alphabet(key, merge=("J", "I")))
 
     @classmethod
     def to_ascii_equivalent(cls, *, text: str) -> str | None:
@@ -110,12 +90,8 @@ class BifidConverter(Converter):
             str | None: The enciphered letters, or None if ``text`` has no letter to encipher (no ASCII
                 letter), so there is nothing to decode.
         """
-        letters = "".join(cls._letters(text))
+        letters = "".join(sanitize_to_alphabet(text, alphabet_set=set(IJ_MERGED_ALPHABET), merge=("J", "I")))
         return letters or None
-
-    @staticmethod
-    def _letters(text: str) -> list[str]:
-        return ["I" if char == "J" else char for char in text.upper() if char in string.ascii_uppercase]
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
@@ -161,7 +137,7 @@ class BifidConverter(Converter):
         Returns:
             str: The Bifid-encoded ciphertext (uppercase letters only).
         """
-        letters = self._letters(text)
+        letters = sanitize_to_alphabet(text, alphabet_set=set(IJ_MERGED_ALPHABET), merge=("J", "I"))
         if not letters:
             return ""
 

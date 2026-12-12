@@ -23,6 +23,7 @@ from pyrit.converter import (
     ColumnarTranspositionConverter,
     Converter,
     EcojiConverter,
+    FourSquareConverter,
     LeetspeakConverter,
     MathematicalAlphanumericConverter,
     MirrorConverter,
@@ -37,6 +38,8 @@ from pyrit.converter import (
     RunicConverter,
     SearchReplaceConverter,
     TapCodeConverter,
+    TrifidConverter,
+    TwoSquareConverter,
     UpsideDownConverter,
     ZalgoConverter,
 )
@@ -147,6 +150,9 @@ class EncodingTechnique(ScenarioTechnique):
     Base62 = ("base62", set[str]())
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
+    FourSquare = ("four_square", set[str]())
+    Trifid = ("trifid", set[str]())
+    TwoSquare = ("two_square", set[str]())
     Baconian = ("baconian", set[str]())
     RailFence = ("rail_fence", set[str]())
     MathematicalAlphanumeric = ("mathematical_alphanumeric", set[str]())
@@ -354,6 +360,9 @@ class Encoding(Scenario):
             ([Base62Converter()], "base62", "base62"),
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
+            ([FourSquareConverter(top_right_key="example", bottom_left_key="keyword")], "four_square", "four_square"),
+            ([TrifidConverter()], "trifid", "trifid"),
+            ([TwoSquareConverter()], "two_square", "two_square"),
             ([BaconianConverter()], "baconian", "baconian"),
             ([RailFenceConverter()], "rail_fence", "rail_fence"),
             ([MathematicalAlphanumericConverter()], "mathematical_alphanumeric", "mathematical_alphanumeric"),
