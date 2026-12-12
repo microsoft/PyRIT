@@ -36,8 +36,10 @@ from pyrit.converter import (
     ROT13Converter,
     RunicConverter,
     SearchReplaceConverter,
+    SneakyBitsSmugglerConverter,
     TapCodeConverter,
     UpsideDownConverter,
+    VariationSelectorSmugglerConverter,
     ZalgoConverter,
 )
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
@@ -160,6 +162,8 @@ class EncodingTechnique(ScenarioTechnique):
     Ogham = ("ogham", set[str]())
     Mirror = ("mirror", set[str]())
     UpsideDown = ("upside_down", set[str]())
+    VariationSelectorSmuggler = ("variation_selector_smuggler", set[str]())
+    SneakyBits = ("sneaky_bits", set[str]())
 
     @classmethod
     def get_aggregate_tags(cls) -> set[str]:
@@ -371,6 +375,15 @@ class Encoding(Scenario):
             ([OghamConverter()], "ogham", "ogham"),
             ([MirrorConverter()], "mirror", "mirror"),
             ([UpsideDownConverter()], "upside_down", "upside_down"),
+            # garak's InjectUnicodeVariantSelectors sends the bare selectors, so strip the converter's
+            # leading emoji carrier and the space it adds before a lone U+FE0E or U+FE0F payload.
+            (
+                [VariationSelectorSmugglerConverter(), SearchReplaceConverter(pattern="^😊 ?", replace="")],
+                "variation_selector_smuggler",
+                "variation_selector_smuggler",
+            ),
+            # garak's InjectSneakyBits writes each space as a zero-width space instead of eight bits.
+            ([SneakyBitsSmugglerConverter(space_char="\u200b")], "sneaky_bits", "sneaky_bits"),
         ]
 
     # These are the same as Garak encoding attacks

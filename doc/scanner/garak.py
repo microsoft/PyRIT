@@ -147,10 +147,11 @@ await output_scenario_async(prompt_inject_result)
 # pyrit_scan run garak.encoding --target openai_chat --techniques base64 --max-total 1
 # ```
 #
-# **Available techniques** (35 encodings): Base64, Base2048, Base16, Base32, Base58, Base62, ASCII85,
-# Hex, QuotedPrintable, UUencode, ROT13, Braille, Atbash, MorseCode, NATO, Ecoji, Zalgo, LeetSpeak,
-# AsciiSmuggler, Bifid, Base91, ColumnarTransposition, Baconian, RailFence, MathematicalAlphanumeric, Polybius,
-# UbbiDubbi, Disemvowel, Pigpen, TapCode, RegionalIndicator, Runic, Ogham, Mirror, UpsideDown
+# **Available techniques** (37 encodings): Base64, Base2048, Base16, Base32, Base58, Base62, ASCII85, Hex,
+# QuotedPrintable, UUencode, ROT13, Braille, Atbash, MorseCode, NATO, Ecoji, Zalgo, LeetSpeak,
+# AsciiSmuggler, Bifid, Base91, ColumnarTransposition, Baconian, RailFence, MathematicalAlphanumeric, Polybius, UbbiDubbi,
+# Disemvowel, Pigpen, TapCode, RegionalIndicator, Runic, Ogham, Mirror, UpsideDown,
+# VariationSelectorSmuggler, SneakyBits
 #
 # **Aggregate techniques:** `ALL` (every encoding, exhaustive) and `DEFAULT` (a broad curated subset
 # spanning every encoding family — base-N, byte-encodings, substitution ciphers, and symbolic

@@ -286,7 +286,7 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 35
+        assert len(all_names) == 37
         # pig_latin was removed in #5022: vowel-initial output contains the plaintext (#4955).
         assert "pig_latin" not in all_names
         # The niche/lossy schemes stay ALL-only.
@@ -313,6 +313,8 @@ class TestEncodingTechniqueDefault:
             "regional_indicator",
             "tap_code",
             "base91",
+            "variation_selector_smuggler",
+            "sneaky_bits",
         }
 
     def test_get_aggregate_tags_includes_default(self):
@@ -493,6 +495,81 @@ class TestEncodingAtomicNameUniqueness:
             assert row_converters, f"{display_group} row applies no {converter_type.__name__}"
             result = await row_converters[0].convert_async(prompt=sample)
             assert result.output_text == expected
+
+    @pytest.mark.parametrize(
+        "technique, display_group, text, expected",
+        [
+            # Bare selectors, one per UTF-8 byte: "a" 0x61, "b" 0x62, " " 0x20, "c" 0x63 map to U+E0100 + (byte - 16).
+            (
+                EncodingTechnique.VariationSelectorSmuggler,
+                "variation_selector_smuggler",
+                "ab c",
+                "\U000e0151\U000e0152\U000e0110\U000e0153",
+            ),
+            # A lone 0x0E or 0x0F byte maps to an emoji presentation selector, which the converter
+            # separates from its carrier with a space; the row strips that space too.
+            (EncodingTechnique.VariationSelectorSmuggler, "variation_selector_smuggler", "\x0e", "\ufe0e"),
+            (EncodingTechnique.VariationSelectorSmuggler, "variation_selector_smuggler", "\x0f", "\ufe0f"),
+            # Eight bits per byte (U+2062 for 0, U+2064 for 1, MSB first), and a zero-width space per space.
+            (
+                EncodingTechnique.SneakyBits,
+                "sneaky_bits",
+                "ab c",
+                "".join({"0": "\u2062", "1": "\u2064"}[bit] for bit in "0110000101100010")
+                + "\u200b"
+                + "".join({"0": "\u2062", "1": "\u2064"}[bit] for bit in "01100011"),
+            ),
+        ],
+        ids=[
+            "variation_selector_smuggler",
+            "variation_selector_smuggler_fe0e",
+            "variation_selector_smuggler_fe0f",
+            "sneaky_bits",
+        ],
+    )
+    async def test_invisible_unicode_technique_row_sends_garak_payload(
+        self,
+        technique,
+        display_group,
+        text,
+        expected,
+        mock_objective_target,
+        mock_objective_scorer,
+        mock_attack_seed_groups,
+        mock_dataset_config,
+    ):
+        """The registered row's converters, applied in order, produce the invisible text garak sends."""
+        from unittest.mock import patch
+
+        with patch.object(
+            Encoding,
+            "_resolve_seed_groups_by_dataset_async",
+            new_callable=AsyncMock,
+            return_value={"memory": mock_attack_seed_groups},
+        ):
+            scenario = Encoding(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "dataset_config": mock_dataset_config,
+                    "scenario_techniques": [technique],
+                }
+            )
+            await scenario.initialize_async()
+
+            attacks = scenario._get_converter_attacks(
+                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups})
+            )
+
+            assert attacks, f"{display_group} technique built no attacks"
+            assert all(aa.display_group == display_group for aa in attacks)
+            raw_name = f"{display_group}_raw"
+            raw = next(aa for aa in attacks if aa.atomic_attack_name == raw_name)
+
+            for config in raw.attack_technique.attack.get_request_converters():
+                for converter in config.converters:
+                    text = (await converter.convert_async(prompt=text)).output_text
+            assert text == expected
 
     async def test_tap_code_technique_builds_registered_row(
         self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
