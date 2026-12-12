@@ -17,7 +17,11 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
-from pyrit.backend.services.saved_entry_restore import build_unregistered_entry, create_entry_async, create_request
+from pyrit.backend.services.saved_entry_restore import (
+    build_unregistered_entry_async,
+    create_entry_async,
+    create_request,
+)
 from pyrit.models.catalog import RegistryRecipeKind, RestoreFailure, SavedEntryRef, StoredRecipe, TechniqueRecipe
 from pyrit.registry import (
     SavedEntryEditError,
@@ -141,7 +145,7 @@ async def update_saved_entry_async(
         source=recipes_source,
         running_only=running_only,
         build_unregistered=partial(
-            build_unregistered_entry, upload_directory=upload_directory, server_credentials=server_credentials
+            build_unregistered_entry_async, upload_directory=upload_directory, server_credentials=server_credentials
         ),
     )
     if edit is None:

@@ -113,7 +113,7 @@ async def create_entry_async(
 
 
 @asynccontextmanager
-async def build_unregistered_entry(
+async def build_unregistered_entry_async(
     stored: StoredRecipe, *, upload_directory: str | None, server_credentials: Sequence[ServerCredential] = ()
 ) -> AsyncGenerator[SupportsIdentifier, None]:
     """
