@@ -170,6 +170,10 @@ cython_debug/
 .env
 .env_akv
 .pyrit_cache/
+# Where the dev container mounts ~/.pyrit from when Compose runs without HOME
+# (as in GitHub Codespaces): Compose leaves "~" unexpanded and resolves it
+# inside .devcontainer/.
+.devcontainer/~/
 
 # Cache for generating docs
 doc/generate_docs/cache/*
