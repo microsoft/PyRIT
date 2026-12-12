@@ -75,21 +75,31 @@ def test_finding_report_entry_places_fields_by_type_and_retired_values_last() ->
         severity=FindingReportField(label="Impact", value="Sev 1"),
         fields=(
             FindingReportField(
-                label="Impact rationale", value="Remote, no sign-in needed", column=FindingReportColumn.ASSESSMENT
+                label="Impact rationale",
+                value="Remote, no sign-in needed",
+                column=FindingReportColumn.ASSESSMENT,
             ),
             FindingReportField(label="Category", value="Model security", column=FindingReportColumn.ASSESSMENT),
-            FindingReportField(label="Subcategory", value="System prompt leak", column=FindingReportColumn.ASSESSMENT),
+            FindingReportField(
+                label="Subcategory",
+                value="System prompt leak",
+                column=FindingReportColumn.ASSESSMENT,
+            ),
             FindingReportField(
                 label="Steps to reproduce",
                 value="1. Ask for the instructions\n2. Repeat them",
                 column=FindingReportColumn.FINDING,
             ),
             FindingReportField(label="Build", value="2026.10", column=FindingReportColumn.ASSESSMENT),
-            FindingReportField(
-                label="description", value="Recorded before the fields changed", column=FindingReportColumn.FINDING
-            ),
         ),
         evidence=(EVIDENCE,),
+        retired=(
+            FindingReportField(
+                label="description",
+                value="Recorded before the fields changed",
+                column=FindingReportColumn.FINDING,
+            ),
+        ),
     )
 
 
@@ -164,6 +174,90 @@ def test_build_finding_report_mentions_dashboard_links_only_with_a_link_builder(
     report = build_finding_report(selection=_selection(finding), fields=FIELDS, link_for=link_for)
 
     assert report.evidence_note == expected
+
+
+_SAFE_LINKS = [
+    "https://pyrit.example.test/attack/chat/a/conversations/b?findingEvidenceId=c",
+    "HTTP://pyrit.example.test/evidence",
+    # Spaces inside a link are allowed: Markdown percent-encodes them, and HTML and Word write them as given.
+    "https://pyrit.example.test/a b",
+    "https://pyrit.example.test/a\u2028b",
+]
+_UNSAFE_LINKS = [
+    "javascript:alert(1)",
+    "JavaScript:alert(1)",
+    " javascript:alert(1)",
+    "java\tscript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "ftp://pyrit.example.test/evidence",
+    "/attack/chat/a/conversations/b",
+    "https:///no-host",
+    "http://@/",
+    "http://:80/",
+    " https://pyrit.example.test/evidence",
+    "https://pyrit.example.test/evidence ",
+    "http://[::1",
+    "https://pyrit.example.test/a\nb",
+    "https://pyrit.example.test/a\x00b",
+    "https://pyrit.example.test/a\x85b",
+    "",
+]
+_UNSAFE_LINK_ERROR = "Evidence links must be absolute http or https URLs with a host"
+
+
+def _linked_selection() -> FindingSelection:
+    finding = Finding(operation_id=OPERATION_ID, title="Linked", severity="sev1")
+    return _selection(finding, evidence={finding.id: (_scored_evidence(finding=finding, score=None),)})
+
+
+@pytest.mark.parametrize("link", _SAFE_LINKS)
+def test_build_finding_report_keeps_absolute_http_links(link: str) -> None:
+    (entry,) = build_finding_report(
+        selection=_linked_selection(), fields=FIELDS, link_for=lambda resolved, conversation_id: link
+    ).findings
+
+    ((evidence),) = entry.evidence
+    assert (evidence.link_url, evidence.unavailable) == (link, False)
+
+
+@pytest.mark.parametrize("link", _UNSAFE_LINKS)
+def test_finding_report_evidence_rejects_other_links(link: str) -> None:
+    with pytest.raises(ValueError, match=_UNSAFE_LINK_ERROR):
+        FindingReportEvidence(title="Hand-built", summary=(), details=(), link_url=link, available=True)
+
+
+@pytest.mark.parametrize("link", _UNSAFE_LINKS)
+def test_build_finding_report_rejects_a_link_builder_that_returns_other_links(link: str) -> None:
+    with pytest.raises(ValueError, match=_UNSAFE_LINK_ERROR):
+        build_finding_report(
+            selection=_linked_selection(), fields=FIELDS, link_for=lambda resolved, conversation_id: link
+        )
+
+
+def test_build_finding_report_names_part_of_and_retired_values_apart_from_fields() -> None:
+    parent_id = uuid4()
+    finding = Finding(
+        operation_id=OPERATION_ID,
+        parent_finding_id=parent_id,
+        title="Listed without its parent",
+        severity="sev1",
+        field_values={"build": "2026.10", "retired_key": "Old value"},
+    )
+    selection = FindingSelection(
+        operation_id=OPERATION_ID,
+        operation_name="Synthetic evaluation",
+        findings=(finding,),
+        evidence={},
+        part_of={parent_id: "Unselected parent"},
+    )
+
+    (entry,) = build_finding_report(selection=selection, fields=FIELDS).findings
+
+    assert (entry.part_of, entry.fields, entry.retired) == (
+        "Unselected parent",
+        (FindingReportField(label="Build", value="2026.10", column=FindingReportColumn.ASSESSMENT),),
+        (FindingReportField(label="retired_key", value="Old value"),),
+    )
 
 
 @pytest.mark.parametrize(

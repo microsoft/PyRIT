@@ -8,7 +8,7 @@ For full architecture documentation, usage examples, and extension guides, see [
 
 This file covers the rules for **writing and reviewing** code in `pyrit/output/`.
 
-**Does not own** (see [framework.md](../../doc/code/framework.md)): deciding *what* to render or *when*. Components hand results to output; format classes only turn data into strings and must never fetch data, touch `CentralMemory`, or call `print()` directly. Memory access is isolated to leaf printer classes and to the sources and builders that gather a report's input. Flag such bleed in review.
+**Does not own** (see [framework.md](../../doc/code/framework.md)): deciding *what* to render or *when*. Components hand results to output; format classes only turn data into strings, or bytes for a binary document, and must never fetch data, touch `CentralMemory`, or call `print()` directly. Memory access is isolated to leaf printer classes and to the sources and builders that gather a report's input. Flag such bleed in review.
 
 ## Critical Rules
 
@@ -68,3 +68,11 @@ await output_attack_async(result, format="pretty")
 `helpers.py` resolves `format` → printer class, `sink` → Sink, and calls `write_async`.
 
 When reviewing: if a new domain printer is added without a helper function, request one.
+
+## Finding Report Formats
+
+`FindingReportFormat` (`finding_report/format.py`) is the format layer for finding reports. Its `render_report` owns the layout: section order, labels, "Part of", retired values, "none attached", "Evidence unavailable", and numbered path steps. `MarkdownFindingReportFormat`, `HtmlFindingReportFormat`, and `WordFindingReportFormat` implement only the markup hooks and escape every authored text. `FindingReportEvidence` raises `ValueError` for a link that isn't an absolute `http` or `https` URL with a host, without control characters or surrounding whitespace, so formats don't check links again. Each render works on a fresh copy, so one format instance can serve concurrent calls.
+
+Text documents go through printers and sinks: `MarkdownFindingReportPrinter` and `HtmlFindingReportPrinter` wrap their formats, and `output_finding_report_async` reaches both through `format="markdown"` or `format="html"`. Binary documents, such as Word's `.docx` bytes, are returned to the caller, because a sink takes only `str`.
+
+When reviewing: reject finding report layout, labels, or escaping written outside `FindingReportFormat` and its subclasses, such as in the backend. A difference between formats belongs in the markup hooks, not a copy of the layout.

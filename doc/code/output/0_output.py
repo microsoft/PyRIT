@@ -254,6 +254,11 @@ await output_score_async([attack_result.last_score])
 # sub-findings and evidence. `build_finding_report` lays the selection out as a report, and
 # `output_finding_report_async` prints it. Pass `link_for` to `build_finding_report` to add links
 # that open each piece of evidence in a PyRIT dashboard.
+#
+# Every finding report format in `pyrit.output.finding_report` shares one layout. Markdown and HTML
+# print through a sink: pass `format="html"` for an HTML fragment, and `sink=FileSink(path=...)` to
+# save it. `WordFindingReportFormat().render_report(report)` returns a Word document's bytes for you
+# to save.
 
 # %%
 from uuid import UUID
@@ -387,6 +392,7 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # ├── conversation/              # Conversation/message rendering
 # ├── score/                     # Individual Score object rendering
 # ├── scorer/                    # Scorer metrics/evaluation display
+# ├── finding_report/            # Finding reports in one layout: Markdown, HTML, and Word
 # ├── scenario_result/           # Scenario result printing
 # └── scenario_suite_result/     # Suite snapshot and per-entry result summaries
 # ```
@@ -423,7 +429,7 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # | `output_scorer_async` | Scorer info/metrics | `pretty`, `json` |
 # | `output_conversation_async` | Conversation history | `pretty`, `json` |
 # | `output_score_async` | Score list | `pretty`, `json` |
-# | `output_finding_report_async` | Finding report | `markdown` |
+# | `output_finding_report_async` | Finding report | `markdown`, `html` |
 #
 # All accept `format=` and `sink=` keyword arguments with sensible defaults.
 

@@ -1085,8 +1085,8 @@ async def test_report_nests_each_selected_subtree_once(sqlite_instance: SQLiteMe
         FindingReportPath(name="Path 2", steps=(recon, records), complete=True),
     )
     # Only a sub-finding listed without its parent names the finding it is part of.
-    assert lone.fields == (FindingReportField(label="Part of", value="Separate"),)
-    assert root.children[0].fields == ()
+    assert lone.part_of == "Separate"
+    assert root.children[0].part_of is None
 
 
 async def test_markdown_export_nests_sub_findings_with_paths_and_status(
