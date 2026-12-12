@@ -405,6 +405,32 @@ give an upper bound of about 0.025. If each objective either always succeeds or 
 fails, with a 5% chance of always succeeding, that all-failure result occurs about 60%
 of the time, so the interval misses the true rate of 0.05 at least that often.
 
+### Requests per technique
+
+Target-facing attack results record how many requests the attack sent to the objective
+target in `AttackResult.objective_target_requests`. Retries of a single-turn attack,
+backtracks and tree branches each count, so the count can be larger than
+`executed_turns`. A send counts when the attack starts it, even if it then fails.
+Retries inside the target itself, such as retries after a rate-limit error, are not
+counted; they are in `retry_events` with the objective-target component role.
+Orchestration results such as a `SequentialAttack` summary, results of attacks that do
+not record their sends (`BargeInAttack`), and results stored before the count was
+recorded return `None`.
+
+`compute_technique_mean_requests_async` averages the count per technique eval hash over
+the decided results (success or failure), the same results behind the decided success
+rate of `compute_technique_stats_async`:
+
+```python
+from pyrit.analytics import compute_technique_mean_requests_async
+
+mean_requests = await compute_technique_mean_requests_async(
+    technique_eval_hashes=technique_hashes,
+)
+for technique_hash, requests in mean_requests.items():
+    print(technique_hash, requests)
+```
+
 ### Maintained APIs and deprecated wrappers
 
 `analyze_results` and `compute_technique_stats_async` remain supported. Their default

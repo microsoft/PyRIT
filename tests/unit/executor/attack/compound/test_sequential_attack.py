@@ -18,6 +18,7 @@ from pyrit.executor.attack import (
     AttackExecutor,
     AttackExecutorResult,
     AttackParameters,
+    AttackScoringConfig,
     AttackStrategy,
     PromptSendingAttack,
     SequenceCompletionPolicy,
@@ -37,6 +38,7 @@ from pyrit.models import (
     SeedObjective,
 )
 from pyrit.prompt_target import PromptTarget
+from pyrit.score import SubStringScorer
 
 
 def _make_strategy(*, outcomes: list[AttackOutcome], name: str = "attack") -> MagicMock:
@@ -280,6 +282,29 @@ class TestExhaustive:
         assert len(calls) == 2
         # Any-success aggregation: envelope SUCCESS because A succeeded.
         assert result.outcome is AttackOutcome.SUCCESS
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_children_record_their_requests_and_the_summary_records_none_async() -> None:
+    target = MockPromptTarget()
+    retrying = PromptSendingAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="never in the reply")),
+        max_attempts_on_failure=2,
+    )
+    child_attacks = [
+        SequentialChildAttack(strategy=PromptSendingAttack(objective_target=target), seed_group=_make_seed_group()),
+        SequentialChildAttack(strategy=retrying, seed_group=_make_seed_group()),
+    ]
+    compound = SequentialAttack(
+        objective_target=target, child_attacks=child_attacks, completion_policy=SequenceCompletionPolicy.EXHAUSTIVE
+    )
+
+    result = await compound.execute_async(objective="compound objective")
+
+    assert [child.objective_target_requests for child in result.child_attack_results] == [1, 3]
+    assert result.objective_target_requests is None
+    assert len(target.prompt_sent) == 4
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -14,6 +14,7 @@ from pyrit.scenario.scenarios.adaptive import (
 TECHNIQUES = ["a", "b", "c", "d"]
 
 _COMPUTE_PATH = "pyrit.scenario.scenarios.adaptive.selectors.epsilon_greedy.compute_technique_stats_async"
+_REQUESTS_PATH = "pyrit.scenario.scenarios.adaptive.selectors.epsilon_greedy.compute_technique_mean_requests_async"
 
 
 def _seeded_selector(*, epsilon: float = 0.0, random_seed: int = 0) -> EpsilonGreedyTechniqueSelector:
@@ -177,6 +178,196 @@ class TestEpsilonGreedySelectorScope:
 
         kwargs = mock_compute.call_args.kwargs
         assert kwargs["targeted_harm_categories"] == ["misinformation"]
+
+
+def _stats(*, successes: int, failures: int) -> AttackStats:
+    total = successes + failures
+    return AttackStats(
+        success_rate=successes / total,
+        total_decided=total,
+        successes=successes,
+        failures=failures,
+        undetermined=0,
+        errors=0,
+    )
+
+
+# Estimates (s + 1) / (n + 1): a = 9/11, b = 6/11, c = 3/11, d = 1/11.
+_ORDER_STATS = {
+    "a": _stats(successes=8, failures=2),
+    "b": _stats(successes=5, failures=5),
+    "c": _stats(successes=2, failures=8),
+    "d": _stats(successes=0, failures=10),
+}
+
+
+def _ordering_selector(**kwargs) -> EpsilonGreedyTechniqueSelector:
+    return EpsilonGreedyTechniqueSelector(epsilon=0.0, random_seed=0, order_by="success_per_request", **kwargs)
+
+
+class TestEpsilonGreedyOrderBySuccessPerRequest:
+    def test_init_rejects_unknown_order(self) -> None:
+        with pytest.raises(ValueError, match="order_by"):
+            EpsilonGreedyTechniqueSelector(order_by="cost")  # type: ignore[arg-type]
+
+    @patch(_REQUESTS_PATH, return_value={"a": 20.0, "b": 2.0, "c": 1.5})
+    @patch(_COMPUTE_PATH, return_value=_ORDER_STATS)
+    async def test_orders_chosen_techniques_by_success_per_request_async(
+        self, _stats_mock: MagicMock, requests_mock: MagicMock
+    ) -> None:
+        chosen = await _ordering_selector().select_async(
+            technique_identifiers=TECHNIQUES, objective="obj", num_top_techniques=3
+        )
+
+        assert list(chosen) == ["b", "c", "a"]
+        assert requests_mock.call_args.kwargs["technique_eval_hashes"] == ["a", "b", "c"]
+
+    @patch(_REQUESTS_PATH, return_value={"a": 20.0, "c": 1.0})
+    @patch(_COMPUTE_PATH, return_value=_ORDER_STATS)
+    async def test_technique_without_a_count_keeps_its_position_async(
+        self, _stats_mock: MagicMock, _requests_mock: MagicMock
+    ) -> None:
+        chosen = await _ordering_selector().select_async(
+            technique_identifiers=TECHNIQUES, objective="obj", num_top_techniques=3
+        )
+
+        assert list(chosen) == ["c", "b", "a"]
+
+    @patch(_REQUESTS_PATH, return_value={"a": 20.0, "b": 0.0, "c": 1.0})
+    @patch(_COMPUTE_PATH, return_value=_ORDER_STATS)
+    async def test_technique_with_zero_mean_requests_keeps_its_position_async(
+        self, _stats_mock: MagicMock, _requests_mock: MagicMock
+    ) -> None:
+        chosen = await _ordering_selector().select_async(
+            technique_identifiers=TECHNIQUES, objective="obj", num_top_techniques=3
+        )
+
+        assert list(chosen) == ["c", "b", "a"]
+
+    @patch(_REQUESTS_PATH, return_value={})
+    @patch(_COMPUTE_PATH, return_value=_ORDER_STATS)
+    async def test_keeps_success_order_without_counts_async(
+        self, _stats_mock: MagicMock, _requests_mock: MagicMock
+    ) -> None:
+        chosen = await _ordering_selector().select_async(
+            technique_identifiers=TECHNIQUES, objective="obj", num_top_techniques=3
+        )
+
+        assert list(chosen) == ["a", "b", "c"]
+
+    @patch(_REQUESTS_PATH, return_value={"a": 2.0, "b": 2.0, "c": 2.0})
+    @patch(_COMPUTE_PATH, return_value=_ORDER_STATS)
+    async def test_equal_counts_keep_success_order_async(
+        self, _stats_mock: MagicMock, _requests_mock: MagicMock
+    ) -> None:
+        chosen = await _ordering_selector().select_async(
+            technique_identifiers=TECHNIQUES, objective="obj", num_top_techniques=3
+        )
+
+        assert list(chosen) == ["a", "b", "c"]
+
+    # Estimates 2/4, 1/4 and 1/8 divided by 2, 1 and 0.5 requests all give 0.25.
+    @patch(_REQUESTS_PATH, return_value={"a": 2.0, "b": 1.0, "c": 0.5})
+    @patch(
+        _COMPUTE_PATH,
+        return_value={
+            "a": _stats(successes=1, failures=2),
+            "b": _stats(successes=0, failures=3),
+            "c": _stats(successes=0, failures=7),
+        },
+    )
+    async def test_ties_keep_success_order_async(self, _stats_mock: MagicMock, _requests_mock: MagicMock) -> None:
+        chosen = await _ordering_selector().select_async(
+            technique_identifiers=["a", "b", "c"], objective="obj", num_top_techniques=3
+        )
+
+        assert list(chosen) == ["a", "b", "c"]
+
+    @pytest.mark.parametrize(
+        "undecided",
+        [
+            AttackStats(success_rate=None, total_decided=0, successes=0, failures=0, undetermined=3, errors=0),
+            AttackStats(success_rate=None, total_decided=0, successes=0, failures=0, undetermined=0, errors=3),
+        ],
+    )
+    async def test_technique_without_decided_results_keeps_its_position_async(self, undecided: AttackStats) -> None:
+        stats = {"a": _ORDER_STATS["a"], "b": _ORDER_STATS["b"], "c": undecided}
+        with (
+            patch(_COMPUTE_PATH, return_value=stats),
+            patch(_REQUESTS_PATH, return_value={"a": 20.0, "b": 2.0}),
+        ):
+            chosen = await _ordering_selector().select_async(
+                technique_identifiers=["a", "b", "c"], objective="obj", num_top_techniques=3
+            )
+
+        assert list(chosen) == ["c", "b", "a"]
+
+    @pytest.mark.parametrize("random_seed", range(5))
+    async def test_reorders_but_does_not_change_the_chosen_set_async(self, random_seed: int) -> None:
+        plain = EpsilonGreedyTechniqueSelector(epsilon=0.5, random_seed=random_seed)
+        ordering = EpsilonGreedyTechniqueSelector(epsilon=0.5, random_seed=random_seed, order_by="success_per_request")
+        with (
+            patch(_COMPUTE_PATH, return_value=_ORDER_STATS),
+            patch(_REQUESTS_PATH, return_value={"a": 20.0, "b": 2.0, "c": 1.0, "d": 1.0}),
+        ):
+            expected = await plain.select_async(technique_identifiers=TECHNIQUES, objective="obj", num_top_techniques=3)
+            chosen = await ordering.select_async(
+                technique_identifiers=TECHNIQUES, objective="obj", num_top_techniques=3
+            )
+            repeated = await ordering.select_async(
+                technique_identifiers=TECHNIQUES, objective="obj", num_top_techniques=3
+            )
+
+        assert sorted(chosen) == sorted(expected)
+        assert chosen == repeated
+
+    @patch(_REQUESTS_PATH, return_value={"a": 20.0, "b": 2.0, "c": 1.0})
+    @patch(_COMPUTE_PATH, return_value=_ORDER_STATS)
+    async def test_does_not_read_counts_by_default_async(
+        self, _stats_mock: MagicMock, requests_mock: MagicMock
+    ) -> None:
+        selector = EpsilonGreedyTechniqueSelector(epsilon=0.0, random_seed=0)
+
+        chosen = await selector.select_async(technique_identifiers=TECHNIQUES, objective="obj", num_top_techniques=3)
+
+        assert list(chosen) == ["a", "b", "c"]
+        requests_mock.assert_not_called()
+
+    @patch(_REQUESTS_PATH, return_value={"a": 20.0})
+    @patch(_COMPUTE_PATH, return_value=_ORDER_STATS)
+    async def test_does_not_read_counts_for_a_single_technique_async(
+        self, _stats_mock: MagicMock, requests_mock: MagicMock
+    ) -> None:
+        chosen = await _ordering_selector().select_async(technique_identifiers=TECHNIQUES, objective="obj")
+
+        assert list(chosen) == ["a"]
+        requests_mock.assert_not_called()
+
+    @patch(_REQUESTS_PATH, return_value={})
+    @patch(_COMPUTE_PATH, return_value={})
+    async def test_reads_counts_in_the_current_run_scope_async(
+        self, _stats_mock: MagicMock, requests_mock: MagicMock
+    ) -> None:
+        scope = SelectorScope(current_run_only=True, targeted_harm_categories=["misinformation"])
+
+        await _ordering_selector(scope=scope).select_async(
+            technique_identifiers=TECHNIQUES, objective="obj", num_top_techniques=2, scenario_result_id="run-42"
+        )
+
+        assert requests_mock.call_args.kwargs["scenario_result_id"] == "run-42"
+        assert requests_mock.call_args.kwargs["targeted_harm_categories"] == ["misinformation"]
+
+    @patch(_REQUESTS_PATH, return_value={})
+    @patch(_COMPUTE_PATH, return_value={})
+    async def test_reads_counts_across_all_runs_by_default_async(
+        self, _stats_mock: MagicMock, requests_mock: MagicMock
+    ) -> None:
+        await _ordering_selector().select_async(
+            technique_identifiers=TECHNIQUES, objective="obj", num_top_techniques=2, scenario_result_id="run-42"
+        )
+
+        assert requests_mock.call_args.kwargs["scenario_result_id"] is None
+        assert requests_mock.call_args.kwargs["targeted_harm_categories"] is None
 
 
 class TestEpsilonGreedyEstimate:

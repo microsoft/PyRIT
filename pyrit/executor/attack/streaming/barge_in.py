@@ -65,6 +65,10 @@ class BargeInAttack(AttackStrategy["BargeInAttackContext[Any]", AttackResult]):
         native_required=frozenset({CapabilityName.RESPONSES}),
     )
 
+    #: The streaming session sends audio without going through
+    #: ``AttackContext._record_objective_target_invocation``, so results carry no request count.
+    RECORDS_OBJECTIVE_TARGET_REQUESTS: ClassVar[bool] = False
+
     @apply_defaults
     def __init__(
         self,

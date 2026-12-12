@@ -230,6 +230,7 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
     _persisted_attack_result_id: str | None = field(default=None, init=False, repr=False, compare=False)
     _persist_attack_result: bool = field(default=True, init=False, repr=False, compare=False)
     _objective_conversation_ids: dict[str, None] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _objective_target_requests: int = field(default=0, init=False, repr=False, compare=False)
     _current_objective_conversation_id: str | None = field(default=None, init=False, repr=False, compare=False)
     _objective_target_conversation_lifecycle: _ObjectiveTargetConversationLifecycle | None = field(
         default=None,
@@ -265,6 +266,10 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
     _result_role: AttackResultRole = field(
         default=AttackResultRole.TARGET_FACING, init=False, repr=False, compare=False
     )
+
+    # Whether the result records ``_objective_target_requests``. Set when execution starts
+    # for target-facing strategies that record every objective-target send.
+    _records_objective_target_requests: bool = field(default=False, init=False, repr=False, compare=False)
 
     _expectation: ScoringExpectation = field(init=False, repr=False)
 
@@ -353,7 +358,7 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
 
     def _record_objective_target_invocation(self, *, conversation_id: str) -> None:
         """
-        Record an objective-target invocation for lifecycle cleanup.
+        Record an objective-target invocation for lifecycle cleanup and request counting.
 
         Recording is a no-op when no objective-target scope is active, so attack
         helpers remain callable outside a full execution.
@@ -366,6 +371,7 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
             return
         lifecycle.record_invocation(conversation_id=conversation_id)
         self._objective_conversation_ids.setdefault(conversation_id, None)
+        self._objective_target_requests += 1
         self._current_objective_conversation_id = conversation_id
 
     @property
@@ -493,6 +499,7 @@ class _DefaultAttackStrategyEventHandler(StrategyEventHandler[AttackStrategyCont
         event_data.result.related_conversations.update(event_data.context.related_conversations)
         self._apply_attribution(context=event_data.context, result=event_data.result)
         self._apply_targeted_harm_categories(context=event_data.context, result=event_data.result)
+        self._apply_objective_target_requests(context=event_data.context, result=event_data.result)
 
         self._logger.debug(f"Attack execution completed in {execution_time_ms}ms")
 
@@ -614,6 +621,25 @@ class _DefaultAttackStrategyEventHandler(StrategyEventHandler[AttackStrategyCont
         if harm_categories:
             result.targeted_harm_categories = list(harm_categories)
 
+    @staticmethod
+    def _apply_objective_target_requests(
+        *,
+        context: AttackStrategyContextT,
+        result: AttackResult,
+    ) -> None:
+        """
+        Record how many requests the attack sent to the objective target.
+
+        Orchestration results such as a ``SequentialAttack`` summary get no count, because
+        their child attacks send the requests and record their own counts.
+
+        Args:
+            context: The per-task AttackContext.
+            result: The AttackResult that is about to be persisted.
+        """
+        if context._records_objective_target_requests:
+            result.metadata[AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY] = context._objective_target_requests
+
     def _log_attack_outcome(self, result: AttackResult) -> None:
         """
         Log the outcome of the attack.
@@ -712,6 +738,7 @@ class _DefaultAttackStrategyEventHandler(StrategyEventHandler[AttackStrategyCont
         # attribution_parent_id foreign key on resume.
         self._apply_attribution(context=context, result=error_result)
         self._apply_targeted_harm_categories(context=context, result=error_result)
+        self._apply_objective_target_requests(context=context, result=error_result)
 
         try:
             await self._save_result_async(result=error_result)
@@ -770,6 +797,12 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
     #: What this strategy's persisted results represent. Compound attacks that only coordinate
     #: child attacks, and never call the objective target themselves, set ``ORCHESTRATION``.
     RESULT_ROLE: ClassVar[AttackResultRole] = AttackResultRole.TARGET_FACING
+
+    #: Whether every send to the objective target goes through
+    #: ``AttackContext._record_objective_target_invocation``, so target-facing results can record
+    #: ``AttackResult.objective_target_requests``. Strategies that reach the target another way
+    #: set ``False`` and their results carry no count. Orchestration strategies never record one.
+    RECORDS_OBJECTIVE_TARGET_REQUESTS: ClassVar[bool] = True
 
     @classmethod
     def get_adversarial_prompt_requirements(cls) -> AdversarialPromptRequirements:
@@ -1137,6 +1170,9 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         )
         context._attack_result_id = str(uuid.uuid4())
         context._result_role = self.RESULT_ROLE
+        context._records_objective_target_requests = (
+            self.RESULT_ROLE is AttackResultRole.TARGET_FACING and self.RECORDS_OBJECTIVE_TARGET_REQUESTS
+        )
         lifecycle = _ObjectiveTargetConversationLifecycle(
             objective_target=self._objective_target,
             logger=self._logger,
