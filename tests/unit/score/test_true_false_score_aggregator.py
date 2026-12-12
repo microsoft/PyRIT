@@ -3,7 +3,7 @@
 
 import pytest
 
-from pyrit.models import ComponentIdentifier, Score
+from pyrit.models import ComponentIdentifier, Score, ScoreStatus
 from pyrit.score import TrueFalseScoreAggregator
 
 # Reusable ScorerIdentifier for tests
@@ -57,6 +57,30 @@ def test_or_aggregator_all_false():
     scores = [_mk_score(False, prr_id="1"), _mk_score(False, prr_id="1")]
     res = TrueFalseScoreAggregator.OR(scores)
     assert res.value is False
+
+
+@pytest.mark.parametrize(
+    ("aggregator_name", "verdict", "expected"),
+    [
+        ("AND", False, False),
+        ("AND", True, None),
+        ("OR", True, True),
+        ("OR", False, None),
+    ],
+)
+def test_binary_aggregator_with_an_undetermined_verdict(
+    aggregator_name: str, verdict: bool, expected: bool | None
+) -> None:
+    undetermined = Score(
+        score_value=None,
+        status=ScoreStatus.UNDETERMINED,
+        score_type="true_false",
+        scorer_class_identifier=_TEST_SCORER_ID,
+        message_piece_id="1",
+    )
+    aggregator = getattr(TrueFalseScoreAggregator, aggregator_name)
+    result = aggregator([undetermined, _mk_score(verdict, prr_id="1")])
+    assert result.value is expected
 
 
 def test_majority_strict_majority_true():
