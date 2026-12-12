@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 
 import {
@@ -33,6 +33,7 @@ import {
 import OutcomeBadge from '@/components/OutcomeBadge'
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { useOverflow } from '@/hooks/useOverflow'
 import { NARROW_SCREEN_QUERY } from '@/styles/touchTargets'
 import type {
   ApplyScorerStatus,
@@ -150,7 +151,6 @@ export default function ObjectiveHeader({
   }), [isNarrow])
   const [resultOpen, setResultOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [overflowing, setOverflowing] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [initialObjective, setInitialObjective] = useState('')
@@ -170,7 +170,11 @@ export default function ObjectiveHeader({
   const [resultError, setResultError] = useState('')
   const [showAutomatedDetails, setShowAutomatedDetails] = useState(false)
   const [showScorerPicker, setShowScorerPicker] = useState(false)
-  const contentRef = useRef<HTMLElement>(null)
+  const { containerRef: contentRef, overflowing } = useOverflow({
+    axis: 'horizontal',
+    content: objective,
+    enabled: !expanded,
+  })
   const humanScoreDisabledReasonId = useId()
   const missingObjective = !objective.trim()
   const ObjectiveContent = canAdd && onAdd ? 'button' : 'span'
@@ -180,21 +184,6 @@ export default function ObjectiveHeader({
     ? registeredScorer.display_type ?? registeredScorer.identifier.class_name
     : chatScorer ? scorersLoading ? 'Loading...' : 'Unavailable' : undefined
   const scorerLabel = scorerType ? `${scorerName} - ${scorerType}` : scorerName
-
-  useLayoutEffect(() => {
-    const content = contentRef.current
-    if (!content) return
-
-    const measure = () => {
-      if (expanded) return
-      setOverflowing(content.scrollWidth > content.clientWidth)
-    }
-
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(content)
-    return () => observer.disconnect()
-  }, [objective, expanded, isEditing, ObjectiveContent])
 
   const beginEditing = (): void => {
     setDraft(objective)
@@ -534,7 +523,7 @@ export default function ObjectiveHeader({
           type={canAdd && onAdd ? 'button' : undefined}
           aria-label={canAdd && onAdd ? 'Edit objective' : undefined}
           onClick={canAdd && onAdd ? beginEditing : undefined}
-          ref={(element: HTMLButtonElement | HTMLSpanElement | null) => { contentRef.current = element }}
+          ref={contentRef}
           className={mergeClasses(styles.content, canAdd && onAdd && styles.editableContent, expanded ? styles.contentExpanded : styles.contentCollapsed)}
           data-testid="objective-header-content"
         >
