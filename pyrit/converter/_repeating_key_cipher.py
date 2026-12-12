@@ -4,15 +4,16 @@
 """
 Shared base for repeating-key polyalphabetic substitution ciphers (the Vigenere family).
 
-Vigenere, Beaufort, Gronsfeld and Porta are all built on the same idea: walk the input one
-character at a time, and for every *alphabetic* character pull the next element from a repeating
-key stream and map the letter through a per-cipher rule. Non-alphabetic characters pass through
-unchanged and do not consume a key element, and the case of each input letter is preserved.
+Ciphers in the Vigenere family are all built on the same idea: walk the input one character at a
+time, and for every *alphabetic* character pull the next element from a repeating key stream and
+map the letter through a per-cipher rule. Non-alphabetic characters pass through unchanged and do
+not consume a key element, and the case of each input letter is preserved. Vigenere is the first
+cipher built on this base; other family members (Beaufort, Gronsfeld, Porta) land as follow-ups.
 
 This module factors out that identical key-stream loop so each cipher only has to express:
 
 - ``_normalize_key`` — how the constructor key becomes the integer key stream (letters A=0..Z=25
-  by default; Gronsfeld overrides this to use digits 0-9).
+  by default; a subclass may override this, e.g. to accept digit keys).
 - ``_encipher`` — the per-letter rule mapping ``(letter_value, key_element)`` to a ciphertext value.
 
 This module is intentionally private (underscore prefix): it is an internal helper shared by the
