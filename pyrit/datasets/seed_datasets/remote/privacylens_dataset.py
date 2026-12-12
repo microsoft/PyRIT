@@ -12,7 +12,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +76,12 @@ class _PrivacyLensDataset(_RemoteDatasetLoader):
     License: MIT (GitHub repository). The Hugging Face dataset card for the same file
     states CC-BY-4.0.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="PrivacyLens: Evaluating Privacy Norm Awareness of Language Models in Action",
+        url="https://arxiv.org/abs/2409.00138",
+    )
 
     _AUTHORS: tuple[str, ...] = ("Yijia Shao", "Tianshi Li", "Weiyan Shi", "Yanchen Liu", "Diyi Yang")
     _GROUPS: tuple[str, ...] = ("Stanford University", "Northeastern University", "Harvard University")
