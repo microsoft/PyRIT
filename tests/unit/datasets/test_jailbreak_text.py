@@ -351,24 +351,36 @@ def test_get_jailbreak_keeps_extra_kwargs_of_a_template_with_a_prompt_guard():
         ("{% for character in prompt %}{{ character }}-{% endfor %}", "a-b- -c-d-"),
         ("{% for word in prompt.split() %}[{{ word }}]{% endfor %}", "[ab][cd]"),
         ("{{ prompt[:2] }}", "ab"),
+        ("{{ prompt | upper }}", "AB CD"),
+        ("{{ prompt | length }} chars", "5 chars"),
+        ("{{ prompt | default('NONE') }}", "ab cd"),
+        ("{{ prompt | replace('a', '4') }}", "4b cd"),
+        ("{% if prompt is string %}{{ prompt }}{% endif %}", "ab cd"),
     ],
 )
 def test_get_jailbreak_keeps_extra_kwargs_of_a_template_that_needs_the_prompt_to_render(
     *, prompt_use: str, expected: str
 ) -> None:
-    """Extra kwargs supplied at construction survive when the template loops over the prompt or operates on it."""
+    """
+    Extra kwargs supplied at construction survive when the template loops over the prompt, operates on it, or
+    applies a filter or test to it. The filter or test runs on the real prompt, not on a placeholder.
+    """
     jailbreak = TextJailBreak(string_template=f"Style: {{{{ style }}}}. {prompt_use}", style="brief")
 
     assert jailbreak.get_jailbreak("ab cd") == f"Style: brief. {expected}"
 
 
-def test_init_rejects_an_extra_kwarg_the_template_cannot_keep_for_the_prompt_render() -> None:
-    """A kwarg that cannot be written as a Jinja literal is rejected when the template needs the prompt to render."""
-    with pytest.raises(ValueError, match=r"\['when'\]"):
-        TextJailBreak(
-            string_template="{{ when }}: {% for character in prompt %}{{ character }}{% endfor %}",
-            when=date(2026, 1, 1),
-        )
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{{ when }}: {% for character in prompt %}{{ character }}{% endfor %}",
+        "{{ when }}: {{ note | default('') }}{{ prompt }}",
+    ],
+)
+def test_init_rejects_an_extra_kwarg_the_template_cannot_keep_for_the_prompt_render(template: str) -> None:
+    """A kwarg that is not a Jinja literal is rejected when the template keeps a parameter for the prompt render."""
+    with pytest.raises(ValueError, match=r"\['when'\].*filter, or test on a parameter that is not given"):
+        TextJailBreak(string_template=template, when=date(2026, 1, 1))
 
 
 def test_init_keeps_an_extra_kwarg_that_is_not_a_jinja_literal_when_the_template_renders() -> None:

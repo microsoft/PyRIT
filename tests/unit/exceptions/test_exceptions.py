@@ -6,12 +6,14 @@ import logging
 import os
 from contextlib import suppress
 from typing import assert_type
+from unittest.mock import patch
 
 import pytest
-from tenacity import RetryError
+from tenacity import RetryCallState, RetryError, Retrying
 
 from pyrit.exceptions import (
     CONTENT_FILTER_MARKERS,
+    AdversarialChatRefusedException,
     BadRequestException,
     EmptyResponseException,
     InvalidJsonException,
@@ -21,8 +23,21 @@ from pyrit.exceptions import (
     RateLimitException,
     handle_bad_request_exception,
     pyrit_custom_result_retry,
+    pyrit_json_retry,
 )
+from pyrit.exceptions.exception_classes import _DynamicWaitRandomExponential
 from pyrit.models import MessagePiece
+
+
+def test_dynamic_wait_reads_updated_bounds_on_each_call() -> None:
+    minimum, maximum = 2, 10
+    wait = _DynamicWaitRandomExponential(min_seconds_getter=lambda: minimum, max_seconds_getter=lambda: maximum)
+    state = RetryCallState(retry_object=Retrying(), fn=None, args=(), kwargs={})
+
+    # On the first attempt the exponential delay is one second, below the minimum.
+    assert wait(state) == 2
+    minimum, maximum = 0, 0
+    assert wait(state) == 0
 
 
 def test_custom_result_retry_preserves_signature_and_result() -> None:
@@ -342,3 +357,21 @@ class TestRetryDecoratorsRespectRuntimeEnvVars:
             f"Expected 3 attempts based on runtime CUSTOM_RESULT_RETRY_MAX_NUM_ATTEMPTS, but got {call_count}. "
             "This suggests the decorator is reading the env var at decoration time, not runtime."
         )
+
+    def test_pyrit_json_retry_does_not_retry_a_refusal(self) -> None:
+        # A refusal is the model's decision, not a transient fault, so JSON retry leaves it alone.
+        call_count = 0
+
+        @pyrit_json_retry
+        def refusing_function() -> None:
+            nonlocal call_count
+            call_count += 1
+            raise AdversarialChatRefusedException(message="I will not answer that.")
+
+        with (
+            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}),
+            pytest.raises(AdversarialChatRefusedException),
+        ):
+            refusing_function()
+
+        assert call_count == 1

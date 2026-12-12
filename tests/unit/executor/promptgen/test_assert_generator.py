@@ -136,6 +136,19 @@ class TestAssertGenerator:
             result = await AssertGenerator(target=target).execute_async(config=make_assert_config())
         assert len(result.seed_groups) == 6
 
+    async def test_markdown_fenced_stage_responses_are_parsed_async(self) -> None:
+        target = make_assert_generation_target()
+
+        async def fenced_async(*, normalized_conversation: list[Message]) -> list[Message]:
+            responses = await assert_generation_response_async(normalized_conversation=normalized_conversation)
+            piece = responses[0].get_piece()
+            piece.converted_value = f"```json\n{piece.converted_value}\n```"
+            return responses
+
+        with patch.object(target, "_send_prompt_to_target_async", side_effect=fenced_async):
+            result = await AssertGenerator(target=target).execute_async(config=make_assert_config())
+        assert len(result.seed_groups) == 6
+
     @pytest.mark.parametrize("dimensions", [None, []])
     async def test_explicit_or_absent_dimensions_skip_level_generation_async(
         self, dimensions: list[object] | None

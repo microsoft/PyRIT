@@ -113,6 +113,16 @@ OPENAI_CHAT_MODEL="anthropic/claude-sonnet-5"
 Get your API key from [openrouter.ai](https://openrouter.ai/).
 :::
 
+:::{tab-item} Morse
+```bash
+OPENAI_CHAT_ENDPOINT="https://inference.trymorse.ai/v1"
+OPENAI_CHAT_KEY="your-morse-key-here"
+OPENAI_CHAT_MODEL="z-ai/glm-5.3-uncensored"
+```
+
+Get your API key from [console.trymorse.ai](https://console.trymorse.ai/). The catalog includes uncensored open-weight models, which can also serve as the adversarial chat target (`ADVERSARIAL_CHAT_ENDPOINT`, `ADVERSARIAL_CHAT_KEY`, `ADVERSARIAL_CHAT_MODEL`). Browse available models at [inference.trymorse.ai/v1/models](https://inference.trymorse.ai/v1/models).
+:::
+
 ::::
 
 ```{note}
