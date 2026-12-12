@@ -1098,6 +1098,7 @@ class ScorerIdentifierEntry(ComponentIdentifierEntry[ScorerIdentifier]):
 
     scorer_type: Mapped[str | None] = mapped_column(String, nullable=True)
     score_aggregator: Mapped[str | None] = mapped_column(String, nullable=True)
+    require_refuses_condition: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     prompt_target_hash: Mapped[str | None] = mapped_column(
         String(64), ForeignKey(f"{TargetIdentifierEntry.__tablename__}.hash"), nullable=True
     )
