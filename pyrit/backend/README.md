@@ -282,7 +282,8 @@ Send `expected_hash` with the identifier hash that was read, so an entry that ch
 `origin`:
 
 - `saved`: its file is deleted too, so it doesn't come back after a restart.
-- `configuration`: it's removed until the configuration is applied again or the backend restarts.
+- `configuration`: it's removed until the configuration is applied again or the backend restarts, when it comes back
+  under its name, so until then an entry can't be saved under that name (**409**; a temporary one can use it).
 - `temporary`: it's removed and doesn't come back.
 
 Deleting removes the name, not the object: a run, send, or other entry that already uses it keeps using it until it

@@ -43,6 +43,7 @@ from pyrit.registry import (
     ConverterRegistry,
     RegistryEntryChangedError,
     RegistryEntryInUseError,
+    SavedEntryConflictError,
     SavedEntryStorageError,
     ScorerRegistry,
     TargetRegistry,
@@ -336,6 +337,50 @@ async def test_a_file_rewritten_after_it_was_read_isnt_deleted(tmp_path: Path) -
     assert "changed since it was read" in str(refusal.value)
     assert '"bird"' in path.read_text()
     assert ConverterRegistry.get_registry_singleton().instances.get("cat_replace") is not None
+
+
+@pytest.mark.parametrize(
+    ("origin", "deleted"), [(RegistryEntryOrigin.TEMPORARY, True), (RegistryEntryOrigin.CONFIGURATION, False)]
+)
+async def test_a_temporary_entry_is_deleted_without_reading_saved_entries(
+    tmp_path: Path, origin: RegistryEntryOrigin, deleted: bool
+) -> None:
+    instances = ConverterRegistry.get_registry_singleton().instances
+    with registration_origin(origin):
+        instances.register(SearchReplaceConverter(pattern="fish", replace="dog"), name="fish_replace")
+    unreadable = DocumentStorageUnavailableError(label="Saved converters", source=str(tmp_path), reason="Unreachable")
+
+    # No saved recipe can name a Temporary entry, but one can name a startup entry.
+    with patch.object(RegistryRecipeStorage, "list_recipes", side_effect=unreadable):
+        if deleted:
+            assert await _delete(tmp_path, CONVERTERS, "fish_replace") is not None
+        else:
+            with pytest.raises(SavedEntryStorageError):
+                await _delete(tmp_path, CONVERTERS, "fish_replace")
+
+    assert (instances.get("fish_replace") is None) is deleted
+
+
+async def test_a_deleted_startup_entrys_name_cant_be_saved_until_the_registries_are_rebuilt(tmp_path: Path) -> None:
+    instances = ConverterRegistry.get_registry_singleton().instances
+    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+        instances.register(SearchReplaceConverter(pattern="fish", replace="dog"), name="cat_replace")
+    await _delete(tmp_path, CONVERTERS, "cat_replace")
+
+    # The startup converter takes the name back at the next rebuild, so a saved one would fail to restore then.
+    with pytest.raises(SavedEntryConflictError, match="comes back under that name"):
+        await _save_replace(tmp_path)
+    assert not (tmp_path / "converters" / "cat_replace.json").exists()
+    await ConverterService().create_converter_async(
+        request=CreateConverterRequest(
+            name="cat_replace", type="SearchReplaceConverter", params={"pattern": "cat", "replace": "bird"}
+        )
+    )
+    assert instances.get("cat_replace") is not None
+
+    ConverterRegistry.reset_registry_singleton()
+    await _save_replace(tmp_path)
+    assert (tmp_path / "converters" / "cat_replace.json").exists()
 
 
 async def _delete_unrestored(root: Path, runtime: RuntimeLifecycle, name: str, *, version: str | None) -> bool:

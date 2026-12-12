@@ -79,13 +79,18 @@ async def delete_registry_entry_async(
             return None
         if expected_hash is not None and entry.instance.get_identifier().hash != expected_hash:
             raise RegistryEntryChangedError(_changed_message(kind=kind, name=name))
-        await _refuse_named_async(kind=kind, name=name, source=source)
+        origin = registry_entry_origin(entry.metadata)
+        # Saving refuses a recipe that names a Temporary entry, so no saved recipe can name one.
+        if origin is not RegistryEntryOrigin.TEMPORARY:
+            await _refuse_named_async(kind=kind, name=name, source=source)
         storage = RegistryRecipeStorage(kind=kind, source=source)
         stored = None
-        if registry_entry_origin(entry.metadata) is RegistryEntryOrigin.SAVED:
+        if origin is RegistryEntryOrigin.SAVED:
             stored = await _read_async(storage=storage, kind=kind, name=name)
         if instances.unregister(name, expected_entry=entry) is None:
             raise RegistryEntryChangedError(_changed_message(kind=kind, name=name))
+        if origin is RegistryEntryOrigin.CONFIGURATION:
+            instances.reserve_for_startup_entry(name)
         if stored is not None:
             await _delete_or_put_back_async(storage=storage, kind=kind, name=name, entry=entry, version=stored.version)
         return entry

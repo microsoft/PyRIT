@@ -597,17 +597,35 @@ async def save_then_register_async(
             ``registry_recipes`` under the PyRIT configuration directory.
 
     Raises:
-        SavedEntryConflictError: If a saved or registered entry of the kind already has the name, or an entry the
-            recipe names was deleted.
+        SavedEntryConflictError: If a saved or registered entry of the kind already has the name, a deleted startup
+            entry comes back under it, or an entry the recipe names was deleted.
         SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
     """
     async with hold_saved_entry_lock_async():
+        _refuse_startup_name(kind=kind, name=name)
         # Looking up the recipe's classes can wait on discovery, so it stays off the event loop.
         await asyncio.to_thread(_refuse_missing_references, kind=kind, recipe=recipe, source=source)
         await _settle_async(
             asyncio.create_task(
                 _save_then_register_async(kind=kind, name=name, recipe=recipe, register=register, source=source)
             )
+        )
+
+
+def _refuse_startup_name(*, kind: RegistryRecipeKind, name: str) -> None:
+    """
+    Refuse to save an entry under the name of a deleted startup entry, which takes the name back at the next rebuild.
+
+    Raises:
+        SavedEntryConflictError: If a startup entry of the kind under the name was deleted since the registries were
+            built.
+    """
+    if _registry_for_kind(kind).instances.is_reserved_for_startup_entry(name):
+        singular = kind.value.removesuffix("s")
+        raise SavedEntryConflictError(
+            f"The startup {singular} '{name}' was deleted, and it comes back under that name when PyRIT is "
+            f"reinitialized or the backend restarts, so a {singular} can't be saved under it. Use another name, or "
+            f"create the {singular} without saving it."
         )
 
 
