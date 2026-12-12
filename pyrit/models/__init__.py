@@ -75,7 +75,8 @@ if TYPE_CHECKING:
     )
     from pyrit.models.conversation_stats import ConversationStats
     from pyrit.models.conversation_summary import ConversationSummary
-    from pyrit.models.dataset_provider import DatasetProviderInfo
+    from pyrit.models.dataset_license import DatasetLicense, DatasetLicenseKind
+    from pyrit.models.dataset_provider import DatasetPaper, DatasetProviderInfo
     from pyrit.models.decomposition import (
         DecompositionNode,
         DecompositionPath,
@@ -180,6 +181,10 @@ if TYPE_CHECKING:
     from pyrit.models.results.strategy_result import StrategyResult, StrategyResultT
     from pyrit.models.retry_event import RetryEvent
     from pyrit.models.scenario_dataset import (
+        DatasetExampleReference,
+        DatasetExampleSelection,
+        DatasetExampleSelectionError,
+        DatasetExampleSelectionErrorCode,
         DatasetFetchPolicy,
         DatasetSelectionMode,
         DatasetSourceInput,
@@ -510,6 +515,10 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ConversationObservationPayload": "pyrit.models.score",
     "AllAvailableDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
     "BoundedDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
+    "DatasetExampleReference": "pyrit.models.scenario_dataset",
+    "DatasetExampleSelection": "pyrit.models.scenario_dataset",
+    "DatasetExampleSelectionError": "pyrit.models.scenario_dataset",
+    "DatasetExampleSelectionErrorCode": "pyrit.models.scenario_dataset",
     "DatasetFetchPolicy": "pyrit.models.scenario_dataset",
     "DatasetSelectionMode": "pyrit.models.scenario_dataset",
     "DatasetSourceInput": "pyrit.models.scenario_dataset",
@@ -804,6 +813,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SeedRecord": "pyrit.models.seeds",
     "SeedDataset": "pyrit.models.seeds",
     "SeedDatasetSummary": "pyrit.models.seeds",
+    "DatasetLicense": "pyrit.models.dataset_license",
+    "DatasetLicenseKind": "pyrit.models.dataset_license",
+    "DatasetPaper": "pyrit.models.dataset_provider",
     "DatasetProviderInfo": "pyrit.models.dataset_provider",
     "SeedDatasetGroupProfile": "pyrit.models.seeds",
     "SeedGroup": "pyrit.models.seeds",

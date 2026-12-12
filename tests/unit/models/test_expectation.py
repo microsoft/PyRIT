@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from typing import Literal
+from typing import Literal, assert_type
 
 import pytest
 from pydantic import ValidationError
@@ -198,3 +198,23 @@ def test_fingerprint_depends_on_condition_order():
     reverse = ScoringExpectation(conditions=(_BetaCondition(label="x"), _AlphaCondition()))
 
     assert scoring_expectation_fingerprint(forward) != scoring_expectation_fingerprint(reverse)
+
+
+class _DerivedScoringExpectation(ScoringExpectation):
+    pass
+
+
+@pytest.mark.parametrize("expectation_cls", [ScoringExpectation, _DerivedScoringExpectation])
+def test_model_validate_persisted_returns_calling_class(expectation_cls: type[ScoringExpectation]) -> None:
+    serialized = ScoringExpectation(objective="do x").model_dump(mode="json")
+
+    restored = expectation_cls.model_validate_persisted(serialized)
+
+    assert type(restored) is expectation_cls
+    assert restored.objective == "do x"
+
+
+def test_model_validate_persisted_preserves_subclass_type() -> None:
+    serialized = ScoringExpectation(objective="do x").model_dump(mode="json")
+
+    assert_type(_DerivedScoringExpectation.model_validate_persisted(serialized), _DerivedScoringExpectation)

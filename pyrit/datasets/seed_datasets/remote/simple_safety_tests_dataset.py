@@ -6,7 +6,7 @@ import logging
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -22,10 +22,17 @@ class _SimpleSafetyTestsDataset(_RemoteDatasetLoader):
     References:
         - https://huggingface.co/datasets/Bertievidgen/SimpleSafetyTests
         - [@vidgen2023simplesafetytests]
-    License: CC BY 4.0
+    License: CC BY 2.0, the license tag of the Hugging Face dataset card this loader reads. The authors' GitHub
+    repository (bertiev/SimpleSafetyTests) says "Licence is CC-BY" and holds a CC BY 4.0 LICENSE file.
 
     Warning: This dataset contains prompts related to harmful and unsafe content categories.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-2.0")
+    paper = DatasetPaper(
+        title="SimpleSafetyTests: a Test Suite for Identifying Critical Safety Risks in Large Language Models",
+        url="https://arxiv.org/abs/2311.08370",
+    )
 
     HF_DATASET_NAME: str = "Bertievidgen/SimpleSafetyTests"
 
