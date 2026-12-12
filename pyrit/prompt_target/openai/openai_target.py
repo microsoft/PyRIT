@@ -821,7 +821,9 @@ class OpenAITarget(PromptTarget):
 
         for api_path in api_paths:
             if api_path in endpoint_url:
-                self._warn_url_with_api_path(endpoint_url, api_path, provider_examples)
+                self._warn_url_with_api_path(
+                    endpoint_url=endpoint_url, api_path=api_path, provider_examples=provider_examples
+                )
                 break  # Only warn once
 
         # Warn if query parameters are present
@@ -992,10 +994,10 @@ class OpenAITarget(PromptTarget):
 
             # Check for content filter via subclass implementation
             if self._check_content_filter(response):
-                return self._handle_content_filter_response(response, request_piece)
+                return self._handle_content_filter_response(response=response, request=request_piece)
 
             # Validate response via subclass implementation (raises on invalid responses)
-            self._validate_response(response, request_piece)
+            self._validate_response(response=response, request=request_piece)
 
             # Construct and return Message from validated response
             return await self._construct_message_from_response_async(response, request_piece)
@@ -1015,7 +1017,7 @@ class OpenAITarget(PromptTarget):
             request_piece = request.message_pieces[0] if request.message_pieces else None
             if request_piece is None:
                 raise ValueError("No message pieces in request") from e
-            return self._handle_content_filter_response(_ErrorResponse(), request_piece)
+            return self._handle_content_filter_response(response=_ErrorResponse(), request=request_piece)
         except BadRequestError as e:
             # Handle 400 errors - includes input policy filters and some Azure output-filter 400s
             payload, is_content_filter = _extract_error_payload(e)
@@ -1102,7 +1104,7 @@ class OpenAITarget(PromptTarget):
         """
         return self._response_adapter.is_content_filtered(response=response)
 
-    def _handle_content_filter_response(self, response: Any, request: MessagePiece) -> Message:
+    def _handle_content_filter_response(self, *, response: Any, request: MessagePiece) -> Message:
         """
         Handle content filter errors by creating a proper error Message.
 
@@ -1175,7 +1177,7 @@ class OpenAITarget(PromptTarget):
         """
         self._response_adapter.capture_metadata(response=response, pieces=pieces)
 
-    def _validate_response(self, response: Any, request: MessagePiece) -> None:
+    def _validate_response(self, *, response: Any, request: MessagePiece) -> None:
         """
         Validate the response, raising if it is invalid.
 
@@ -1222,7 +1224,7 @@ class OpenAITarget(PromptTarget):
         raise NotImplementedError
 
     def _warn_url_with_api_path(
-        self, endpoint_url: str, api_path: str, provider_examples: dict[str, str] | None = None
+        self, *, endpoint_url: str, api_path: str, provider_examples: dict[str, str] | None = None
     ) -> None:
         """
         Warn if URL includes API-specific path that should be handled by the SDK.
