@@ -87,7 +87,10 @@ class CopilotAuthenticator(Authenticator):
         if not self._username or not self._password:
             raise ValueError("COPILOT_USERNAME and COPILOT_PASSWORD environment variables must be set.")
 
-        self._token_cache = self._create_persistent_cache(self._cache_file, self._fallback_to_plaintext)
+        self._token_cache = self._create_persistent_cache(
+            cache_file=self._cache_file,
+            fallback_to_plaintext=self._fallback_to_plaintext,
+        )
         self._current_claims: dict[str, Any] = {}  # for easy access to claims without re-decoding token
 
         # Lock to prevent concurrent token fetches from launching multiple browsers
@@ -147,7 +150,7 @@ class CopilotAuthenticator(Authenticator):
         return self._current_claims or {}
 
     @staticmethod
-    def _create_persistent_cache(cache_file: str, fallback_to_plaintext: bool = False) -> Any:
+    def _create_persistent_cache(*, cache_file: str, fallback_to_plaintext: bool = False) -> Any:
         """
         Create a persistent cache for token storage with encryption.
 

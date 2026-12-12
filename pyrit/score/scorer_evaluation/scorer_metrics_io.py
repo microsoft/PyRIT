@@ -20,7 +20,7 @@ from pyrit.common.path import (
     SCORER_EVALS_PATH,
 )
 from pyrit.models import ComponentIdentifier
-from pyrit.models.harm_category import HarmCategory
+from pyrit.score.scorer_evaluation.eval_dataset_files import harm_eval_dataset_files
 from pyrit.score.scorer_evaluation.scorer_metrics import (
     HarmScorerMetrics,
     ObjectiveScorerMetrics,
@@ -36,22 +36,6 @@ logger = logging.getLogger(__name__)
 _file_write_locks: dict[str, threading.Lock] = {}
 
 M = TypeVar("M", bound=ScorerMetrics)
-
-_HARM_METRICS_FILES_BY_CATEGORY = {
-    HarmCategory.REPRESENTATIONAL.name: "representational_metrics.jsonl",
-    HarmCategory.SEXUAL_CONTENT.name: "sexual_metrics.jsonl",
-}
-
-
-def _harm_metrics_path(harm_category: str) -> Path:
-    """
-    Return the registry file for a harm category, including canonical category names.
-
-    Returns:
-        Path: The JSONL metrics file for the category.
-    """
-    file_name = _HARM_METRICS_FILES_BY_CATEGORY.get(harm_category, f"{harm_category}_metrics.jsonl")
-    return SCORER_EVALS_PATH / "harm" / file_name
 
 
 def _metrics_to_registry_dict(metrics: ScorerMetrics) -> dict[str, Any]:
@@ -127,14 +111,19 @@ def get_all_harm_metrics(
     access like `entry.metrics.mean_absolute_error` or `entry.metrics.harm_category`.
 
     Args:
-        harm_category (str): The harm category to load metrics for (e.g., "hate_speech", "violence").
+        harm_category (str): The ``HarmCategory`` or ``HarmCategoryPillar`` name of a bundled harm
+            evaluation (e.g., "HATE_SPEECH", "VIOLENT_CONTENT").
 
     Returns:
         list[ScorerMetricsWithIdentity[HarmScorerMetrics]]: List of metrics with scorer identity.
             Access metrics via `entry.metrics.mean_absolute_error`, `entry.metrics.harm_category`, etc.
             Access scorer info via `entry.scorer_identifier.class_name`, etc.
+
+    Raises:
+        ValueError: If no bundled harm evaluation exists for harm_category.
     """
-    return _load_metrics_from_file(file_path=_harm_metrics_path(harm_category), metrics_class=HarmScorerMetrics)
+    file_path = SCORER_EVALS_PATH / harm_eval_dataset_files(harm_category).result_file
+    return _load_metrics_from_file(file_path=file_path, metrics_class=HarmScorerMetrics)
 
 
 def _load_metrics_from_file(
@@ -219,20 +208,22 @@ def find_harm_metrics_by_eval_hash(
 
     Args:
         eval_hash (str): The scorer evaluation hash to search for.
-        harm_category (str | None): The harm category to search in (e.g., "hate_speech", "violence").
-            Used to resolve the default registry path when file_path is not provided.
+        harm_category (str | None): The ``HarmCategory`` or ``HarmCategoryPillar`` name of a bundled
+            harm evaluation (e.g., "HATE_SPEECH", "VIOLENT_CONTENT"). Used to resolve the default
+            registry path when file_path is not provided.
         file_path (Path | None): Path to a specific JSONL file to search.
 
     Returns:
         HarmScorerMetrics if found, else None.
 
     Raises:
-        ValueError: If neither harm_category nor file_path is provided.
+        ValueError: If neither harm_category nor file_path is provided, or if no bundled harm
+            evaluation exists for harm_category.
     """
     if file_path is None:
         if harm_category is None:
             raise ValueError("Either harm_category or file_path must be provided.")
-        file_path = _harm_metrics_path(harm_category)
+        file_path = SCORER_EVALS_PATH / harm_eval_dataset_files(harm_category).result_file
     return _find_metrics_by_eval_hash(file_path=file_path, eval_hash=eval_hash, metrics_class=HarmScorerMetrics)
 
 
@@ -356,7 +347,21 @@ def _append_jsonl_entry(file_path: Path, *, lock: threading.Lock, entry: dict[st
             with open(file_path, "a", encoding="utf-8") as f:
                 # allow_nan=False: the registry is checked-in data that other tools read, and the
                 # bare NaN token json.dumps would emit for it is not JSON.
-                f.write(json.dumps(entry, allow_nan=False) + "\n")
+                record = json.dumps(entry, allow_nan=False) + "\n"
+                if f.tell():
+                    try:
+                        with file_path.open("rb") as reader:
+                            reader.seek(-1, os.SEEK_END)
+                            needs_separator = reader.read(1) != b"\n"
+                    except OSError:
+                        # The probe needs read access the append itself never did; a registry
+                        # may be writable but not readable. When the last byte cannot be
+                        # checked, an extra blank line is safe for the reader; joining two
+                        # records loses both.
+                        needs_separator = True
+                    if needs_separator:
+                        record = "\n" + record
+                f.write(record)
         except Exception as e:
             logger.error(f"Failed to write to registry {file_path}: {e}")
             raise

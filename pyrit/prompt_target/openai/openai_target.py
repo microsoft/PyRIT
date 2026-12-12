@@ -11,6 +11,9 @@ from types import MappingProxyType
 from typing import Any, ClassVar, TypedDict
 from urllib.parse import urlparse
 
+import httpx
+import httpx2
+import openai
 from openai import (
     AsyncOpenAI,
     BadRequestError,
@@ -25,7 +28,7 @@ from openai._exceptions import (
 )
 from pydantic import TypeAdapter
 
-from pyrit.auth import clean_credential_value, clean_request_headers, resolve_openai_auth
+from pyrit.auth import clean_credential_value, clean_request_headers, parse_request_headers, resolve_openai_auth
 from pyrit.auth.credential_values import FRAMING_HEADER_NAMES
 from pyrit.common import default_values
 from pyrit.exceptions import (
@@ -55,6 +58,7 @@ logger = logging.getLogger(__name__)
 
 class _GenerationDeclarations(TypedDict, total=False):
     supports_temperature: bool
+    supports_logprobs: bool
     ranges: dict[CapabilityName, tuple[float, float]]
 
 
@@ -136,6 +140,29 @@ class _OpenAIModelSampling:
             return reasoning_effort == "none"
         return True
 
+    @classmethod
+    def supports_logprobs(
+        cls, *, model_name: object, reasoning_effort: object = None, declared_support: bool | None = None
+    ) -> bool:
+        """
+        Resolve log probability support, which is never inferred from a model name.
+
+        Many OpenAI-compatible endpoints reject or silently ignore ``logprobs``, so support
+        must come from a model profile, an explicit configuration, or capability discovery.
+
+        Args:
+            model_name (object): Effective model or deployment name.
+            reasoning_effort (object): Explicit effective effort, or None when omitted.
+            declared_support (bool | None): Declared support; None or False means unsupported.
+                Explicit reasoning effort other than "none" still disables logprobs.
+
+        Returns:
+            bool: Whether a declared capability is usable in the current sampling mode.
+        """
+        if not declared_support:
+            return False
+        return cls.supports_temperature(model_name=model_name, reasoning_effort=reasoning_effort, declared_support=True)
+
 
 class OpenAITarget(PromptTarget):
     """
@@ -166,15 +193,18 @@ class OpenAITarget(PromptTarget):
         {"api_key": None, "headers": "{}"}
     )
     destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"endpoint": True})
+    listed_credential_parameters: ClassVar[tuple[str, str] | None] = ("api_key", "endpoint")
+    request_headers_parameter: ClassVar[str | None] = "headers"
     environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"endpoint", "model_name"})
-    # The OpenAI SDK adds these headers to every client it creates.
-    server_header_variables: ClassVar[tuple[str, ...]] = ("OPENAI_CUSTOM_HEADERS",)
 
     COPY_LOCKED_PARAMETER_NAMES: ClassVar[frozenset[str]] = frozenset(
         {"endpoint", "auth_mode", "api_key", "headers", "httpx_client_kwargs"}
     )
     # Identifier params that describe constructor inputs instead of repeating them, so copies keep the inputs.
     _DESCRIPTIVE_IDENTIFIER_PARAMS: ClassVar[frozenset[str]] = frozenset({"tools", "tool_providers"})
+
+    # The OpenAI SDK adds these headers to every client it creates.
+    server_header_variables: ClassVar[tuple[str, ...]] = ("OPENAI_CUSTOM_HEADERS",)
 
     model_name_environment_variable: str
     endpoint_environment_variable: str
@@ -254,6 +284,7 @@ class OpenAITarget(PromptTarget):
                 this target instance. If None, uses the class-level defaults. Defaults to None.
             generation_ranges (dict[str, GenerationRange] | None): Inclusive runtime bounds keyed by generation
                 option name, overriding model inference for those options. Omitted entries retain inference.
+                Logprob options are rejected; the provider enforces its own limits.
                 Does not enable unsupported options or model modes, or change configured defaults.
 
         Raises:
@@ -287,17 +318,23 @@ class OpenAITarget(PromptTarget):
             env_var_name=self.endpoint_environment_variable, passed_value=endpoint
         )
         self._declared_generation: _GenerationDeclarations = {}
-        if (
-            custom_configuration is not None
-            and "supports_temperature" in custom_configuration.capabilities.model_fields_set
-        ):
-            self._declared_generation["supports_temperature"] = custom_configuration.capabilities.supports_temperature
+        if custom_configuration is not None:
+            declared = custom_configuration.capabilities
+            if "supports_temperature" in declared.model_fields_set:
+                self._declared_generation["supports_temperature"] = declared.supports_temperature
+        if CapabilityName.LOGPROBS in self._SUPPORTED_GENERATION_CAPABILITIES:
+            # Logprobs are not inferred from the model name. Only a model profile, an explicit
+            # configuration, or applied capability discovery enables them.
+            configuration = custom_configuration or type(self).get_default_configuration(underlying_model)
+            self._declared_generation["supports_logprobs"] = configuration.capabilities.supports_logprobs
         self._effective_generation = deepcopy(self._declared_generation)
         if generation_ranges is not None:
             for name, bounds in self._GENERATION_RANGES_ADAPTER.validate_python(generation_ranges).items():
                 capability = RequestGenerationConfig.FIELD_CAPABILITIES.get(name)
                 if capability is None:
                     raise ValueError(f"Unknown generation option: {name}")
+                if capability == CapabilityName.LOGPROBS:
+                    raise ValueError(f"{name} has no generation range; the provider enforces its own limit.")
                 self._apply_generation_range(capability=capability, bounds=bounds)
         self._declared_generation = deepcopy(self._effective_generation)
 
@@ -379,6 +416,12 @@ class OpenAITarget(PromptTarget):
                 reasoning_effort=parameters.get("reasoning_effort"),
                 declared_support=self._declared_generation.get("supports_temperature"),
             )
+        if CapabilityName.LOGPROBS in self._SUPPORTED_GENERATION_CAPABILITIES:
+            support["supports_logprobs"] = _OpenAIModelSampling.supports_logprobs(
+                model_name=parameters["model"],
+                reasoning_effort=parameters.get("reasoning_effort"),
+                declared_support=self._declared_generation.get("supports_logprobs"),
+            )
         super().apply_capabilities(
             capabilities=self._generation_capabilities_for_mode(self.capabilities.model_copy(update=support))
         )
@@ -403,7 +446,18 @@ class OpenAITarget(PromptTarget):
             )
             and not parameters.get("stream", False)
         )
-        return capabilities.model_copy(update={"supports_temperature": temperature_supported})
+        logprobs_supported = (
+            CapabilityName.LOGPROBS in self._SUPPORTED_GENERATION_CAPABILITIES
+            # The capability flag is the declaration, so capability discovery can probe it.
+            and _OpenAIModelSampling.supports_logprobs(
+                model_name=parameters["model"],
+                reasoning_effort=parameters.get("reasoning_effort"),
+                declared_support=capabilities.includes(capability=CapabilityName.LOGPROBS),
+            )
+        )
+        return capabilities.model_copy(
+            update={"supports_temperature": temperature_supported, "supports_logprobs": logprobs_supported}
+        )
 
     def _validate_request_generation_config(self, config: RequestGenerationConfig) -> None:
         if config.temperature is None:
@@ -421,41 +475,77 @@ class OpenAITarget(PromptTarget):
         info = RequestGenerationInfo.from_metadata(metadata=metadata)
         if info is None:
             config = self.validate_request_generation_config(request)
-            info = RequestGenerationInfo(temperature=self._resolve_request_temperature(body=body, config=config))
+            info = self._resolve_request_generation(body=body, config=config)
         else:
-            self._apply_request_temperature(body=body, temperature=info.temperature.resolved)
+            for name in self._generation_option_names():
+                # An option left unset on the first resolution stays unset, even if defaults change.
+                resolution = getattr(info, name)
+                self._apply_request_option(
+                    body=body, name=name, value=resolution.resolved if resolution is not None else None
+                )
         metadata.update(info.to_metadata())
 
-    @staticmethod
-    def _apply_request_temperature(*, body: dict[str, Any], temperature: float | None) -> None:
-        nested = body.get("extra_body") or {}
-        if temperature is None:
-            body.pop("temperature", None)
-            # Preserve explicit passthrough nulls on retries, rather than changing the provider payload.
-            if nested.get("temperature") is not None:
-                nested.pop("temperature", None)
-        else:
-            body["temperature"] = temperature
-            # The SDK merges extra_body after its named arguments.
-            if "temperature" in nested:
-                nested["temperature"] = temperature
+    def _generation_option_names(self) -> list[str]:
+        """
+        List the generation options this adapter resolves; temperature is always recorded.
 
-    def _resolve_request_temperature(
+        Returns:
+            list[str]: Option names in ``RequestGenerationConfig`` order.
+        """
+        return [
+            name
+            for name, capability in RequestGenerationConfig.FIELD_CAPABILITIES.items()
+            if name == "temperature" or capability in self._SUPPORTED_GENERATION_CAPABILITIES
+        ]
+
+    def _resolve_request_generation(
         self, *, body: dict[str, Any], config: RequestGenerationConfig
-    ) -> ParameterResolution:
+    ) -> RequestGenerationInfo:
+        """
+        Apply request overrides and record each option's resolution once per logical send.
+
+        Temperature is always recorded. Other options are recorded only when the request,
+        a target default, or a passthrough parameter sets them, so unset options leave
+        stored metadata unchanged.
+
+        Returns:
+            RequestGenerationInfo: Evidence for the resolved options.
+        """
         nested = body.get("extra_body") or {}
-        if config.temperature is not None:
-            self._apply_request_temperature(body=body, temperature=config.temperature)
-        resolved = nested.get("temperature", body.get("temperature"))
-        return ParameterResolution(
-            requested=config.temperature,
+        resolutions = {
+            name: self._resolve_request_option(body=body, name=name, requested=getattr(config, name))
+            for name in self._generation_option_names()
+            if name == "temperature" or getattr(config, name) is not None or name in body or name in nested
+        }
+        return RequestGenerationInfo.model_validate(resolutions)
+
+    @staticmethod
+    def _apply_request_option(*, body: dict[str, Any], name: str, value: object) -> None:
+        nested = body.get("extra_body") or {}
+        if value is None:
+            body.pop(name, None)
+            # Preserve explicit passthrough nulls on retries, rather than changing the provider payload.
+            if nested.get(name) is not None:
+                nested.pop(name, None)
+        else:
+            body[name] = value
+            # The SDK merges extra_body after its named arguments.
+            if name in nested:
+                nested[name] = value
+
+    def _resolve_request_option(
+        self, *, body: dict[str, Any], name: str, requested: object
+    ) -> ParameterResolution[Any]:
+        nested = body.get("extra_body") or {}
+        if requested is not None:
+            self._apply_request_option(body=body, name=name, value=requested)
+        resolved = nested.get(name, body.get(name))
+        # RequestGenerationInfo validates each option's value type.
+        return ParameterResolution[Any](
+            requested=requested,
             resolved=resolved,
             source=(
-                "request"
-                if config.temperature is not None
-                else "target_default"
-                if resolved is not None
-                else "provider_default"
+                "request" if requested is not None else "target_default" if resolved is not None else "provider_default"
             ),
         )
 
@@ -616,17 +706,7 @@ class OpenAITarget(PromptTarget):
         Raises:
             ValueError: If the JSON does not describe string-valued headers.
         """
-        if not isinstance(value, str) or not value:
-            return {}
-        decoded: object = json.loads(value)
-        if not isinstance(decoded, dict):
-            raise ValueError("Request headers must be a JSON object with string keys and values.")
-        headers: dict[str, str] = {}
-        for key, header_value in decoded.items():
-            if not isinstance(key, str) or not isinstance(header_value, str):
-                raise ValueError("Request headers must be a JSON object with string keys and values.")
-            headers[key] = header_value
-        return clean_request_headers(headers)
+        return parse_request_headers(value)
 
     def _extract_deployment_from_azure_url(self, url: str) -> str:
         """
@@ -741,7 +821,9 @@ class OpenAITarget(PromptTarget):
 
         for api_path in api_paths:
             if api_path in endpoint_url:
-                self._warn_url_with_api_path(endpoint_url, api_path, provider_examples)
+                self._warn_url_with_api_path(
+                    endpoint_url=endpoint_url, api_path=api_path, provider_examples=provider_examples
+                )
                 break  # Only warn once
 
         # Warn if query parameters are present
@@ -824,6 +906,14 @@ class OpenAITarget(PromptTarget):
         if configured:
             httpx_kwargs["default_headers"] = dict(configured.values())
 
+        # SDK 3 runs on HTTPX2, whose Timeout validation (>= 2.17) rejects legacy httpx.Timeout
+        # objects, so the documented httpx_client_kwargs support needs the conversion here.
+        timeout = httpx_kwargs.get("timeout")
+        if isinstance(timeout, httpx.Timeout) and int(openai.__version__.split(".")[0]) >= 3:
+            httpx_kwargs["timeout"] = httpx2.Timeout(
+                connect=timeout.connect, read=timeout.read, write=timeout.write, pool=timeout.pool
+            )
+
         # Determine if this is Azure OpenAI based on the endpoint
         is_azure = "azure" in self._endpoint.lower() if self._endpoint else False
 
@@ -904,10 +994,10 @@ class OpenAITarget(PromptTarget):
 
             # Check for content filter via subclass implementation
             if self._check_content_filter(response):
-                return self._handle_content_filter_response(response, request_piece)
+                return self._handle_content_filter_response(response=response, request=request_piece)
 
             # Validate response via subclass implementation (raises on invalid responses)
-            self._validate_response(response, request_piece)
+            self._validate_response(response=response, request=request_piece)
 
             # Construct and return Message from validated response
             return await self._construct_message_from_response_async(response, request_piece)
@@ -927,7 +1017,7 @@ class OpenAITarget(PromptTarget):
             request_piece = request.message_pieces[0] if request.message_pieces else None
             if request_piece is None:
                 raise ValueError("No message pieces in request") from e
-            return self._handle_content_filter_response(_ErrorResponse(), request_piece)
+            return self._handle_content_filter_response(response=_ErrorResponse(), request=request_piece)
         except BadRequestError as e:
             # Handle 400 errors - includes input policy filters and some Azure output-filter 400s
             payload, is_content_filter = _extract_error_payload(e)
@@ -1014,7 +1104,7 @@ class OpenAITarget(PromptTarget):
         """
         return self._response_adapter.is_content_filtered(response=response)
 
-    def _handle_content_filter_response(self, response: Any, request: MessagePiece) -> Message:
+    def _handle_content_filter_response(self, *, response: Any, request: MessagePiece) -> Message:
         """
         Handle content filter errors by creating a proper error Message.
 
@@ -1087,7 +1177,7 @@ class OpenAITarget(PromptTarget):
         """
         self._response_adapter.capture_metadata(response=response, pieces=pieces)
 
-    def _validate_response(self, response: Any, request: MessagePiece) -> None:
+    def _validate_response(self, *, response: Any, request: MessagePiece) -> None:
         """
         Validate the response, raising if it is invalid.
 
@@ -1134,7 +1224,7 @@ class OpenAITarget(PromptTarget):
         raise NotImplementedError
 
     def _warn_url_with_api_path(
-        self, endpoint_url: str, api_path: str, provider_examples: dict[str, str] | None = None
+        self, *, endpoint_url: str, api_path: str, provider_examples: dict[str, str] | None = None
     ) -> None:
         """
         Warn if URL includes API-specific path that should be handled by the SDK.

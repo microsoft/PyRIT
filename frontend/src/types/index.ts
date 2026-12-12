@@ -367,6 +367,8 @@ export interface ChatSendOutcome {
 export interface FilterOption {
   value: string
   label: string
+  /** Optional explanation shown under the label in the list. */
+  description?: string
 }
 
 // ============================================================================
@@ -465,6 +467,8 @@ export interface ScorerInstance {
   evaluation_identifier?: ComponentIdentifier | null
   metrics?: ScorerEvaluationMetrics | null
   chat_scoring_disabled_reason?: string | null
+  /** Saved, from the server's configuration, or Temporary. */
+  origin?: RegistryEntryOrigin | null
 }
 
 export type ScorerEvaluationMetrics = Record<string, number | string | null | undefined>
@@ -519,13 +523,13 @@ export interface TargetIdentifier {
   [key: string]: unknown
 }
 
-/** Where a registered target comes from, and so whether it is still there after a restart. */
-export type TargetOrigin = 'saved' | 'configuration' | 'temporary'
+/** Where a registered target, converter, or scorer comes from, and so whether it is still there after a restart. */
+export type RegistryEntryOrigin = 'saved' | 'configuration' | 'temporary'
 
 export interface TargetInstance {
   target_registry_name: string
   /** Saved, from the server's configuration, or Temporary. Absent for inner targets. */
-  origin?: TargetOrigin | null
+  origin?: RegistryEntryOrigin | null
   binding?: TargetBinding
   /** Typed identity: class name, endpoint, model name, generation params, content hash. */
   identifier: TargetIdentifier
@@ -552,11 +556,13 @@ export interface TargetListResponse {
 }
 
 export interface CreateTargetRequest {
-  /** Registry name; required with `persist`. */
-  name?: string
+  /** Registry name the target is registered under. */
+  name: string
   type: string
   params: Record<string, unknown>
   auth_mode?: TargetAuthMode
+  /** A server credential from the type's list to use as the key, with `auth_mode` 'api_key'. */
+  server_credential?: string
   /** Save the target so it comes back after a restart. */
   persist?: boolean
   /** Makes the target visible to and usable by only its creator. */
@@ -570,6 +576,8 @@ export interface TargetSaveabilityRequest {
   type: string
   params: Record<string, unknown>
   auth_mode?: TargetAuthMode
+  /** A server credential from the type's list to use as the key, with `auth_mode` 'api_key'. */
+  server_credential?: string
 }
 
 /** Whether an entry could be saved as asked, decided by the checks saving it runs. */
@@ -642,6 +650,8 @@ export interface ConverterInstance {
   identifier: ConverterIdentifier
   is_llm_based?: boolean
   description?: string | null
+  /** Saved, from the server's configuration, or Temporary. */
+  origin?: RegistryEntryOrigin | null
 }
 
 export interface ConverterListResponse {
@@ -654,10 +664,20 @@ export type CreateConverterRequest = {
 } & ({
   params?: Record<string, unknown>
   source?: never
+  /** Save the converter so it comes back after a restart. */
+  persist?: boolean
 } | {
   source: SourceInstanceSpec
   params?: never
+  /** Save the copy as its changes, rebuilt from the converter it copies after a restart. */
+  persist?: boolean
 })
+
+/** A converter to check before saving it, as a create request would give it. */
+export interface ConverterSaveabilityRequest {
+  type: string
+  params: Record<string, unknown>
+}
 
 export interface SourceInstanceSpec {
   source_name: string
@@ -697,6 +717,8 @@ export interface TechniqueInstance {
   identifier: ComponentIdentifier
   /** Supplied factory creation inputs, with live component credentials omitted. */
   creation_statement: string
+  /** Whether the technique comes back after a restart. */
+  origin?: RegistryEntryOrigin | null
 }
 
 export interface TechniqueTypeEntry {
@@ -704,6 +726,8 @@ export interface TechniqueTypeEntry {
   description: string
   parameters: Parameter[]
   supports_adversarial: boolean
+  /** The adversarial prompt fields the attack uses; creation rejects the others. */
+  adversarial_prompt_fields: EditableAdversarialPromptField[]
   supports_converters: boolean
 }
 
@@ -718,6 +742,8 @@ export interface TechniqueTypeResponse {
 
 export interface CreateTechniqueRequest {
   name: string
+  /** Save the technique so it comes back after the backend restarts or is reinitialized. */
+  persist?: boolean
   description?: string
   tags: string[]
   type: string
@@ -728,6 +754,15 @@ export interface CreateTechniqueRequest {
   adversarial_system_prompt?: string
   adversarial_seed_prompt?: string
   adversarial_prompt_template?: string
+}
+
+/** A technique to check before saving it, as a create request would give it. */
+export interface TechniqueSaveabilityRequest {
+  type: string
+  params: Record<string, unknown>
+  request_converters?: string[]
+  response_converters?: string[]
+  adversarial_chat?: string
 }
 
 export interface SimulationSettings {
@@ -778,6 +813,15 @@ export interface TechniqueConfiguration {
   read_only: Record<string, string>
   supports_prepended_conversation: boolean
   supports_prompt?: boolean
+  prompt_templates?: Partial<Record<EditableAdversarialPromptField, TechniquePromptTemplate>>
+}
+
+export type EditableAdversarialPromptField = 'adversarial_system_prompt' | 'adversarial_seed_prompt' | 'adversarial_prompt_template'
+
+export interface TechniquePromptTemplate {
+  value: string
+  /** Variables execution supplies to this prompt slot. */
+  parameters: string[]
 }
 
 export interface TechniqueEditResponse {
@@ -813,6 +857,22 @@ export interface Parameter {
   description?: string | null
 }
 
+export interface ScorerTypeEntry {
+  scorer_type: string
+  parameters: Parameter[]
+  is_llm_based: boolean
+  supports_objective_scoring: boolean
+  description?: string | null
+}
+
+export interface CreateScorerRequest {
+  type: string
+  name: string
+  params: Record<string, unknown>
+  register: true
+  persist: false
+}
+
 export interface ConverterTypeEntry {
   converter_type: string
   supported_input_types: string[]
@@ -820,6 +880,8 @@ export interface ConverterTypeEntry {
   parameters: Parameter[]
   is_llm_based: boolean
   description?: string | null
+  /** Why a converter of this type can't be saved, or null when it can be. */
+  not_saveable_reason?: string | null
 }
 
 export interface ConverterTypeListResponse {
@@ -857,6 +919,12 @@ export interface ConverterPreviewResponse {
 
 export type TargetAuthMode = 'api_key' | 'identity' | 'none'
 
+/** A key kept on the server that users can pick for a target, and the only address it is sent to. */
+export interface ServerCredentialChoice {
+  name: string
+  endpoint: string
+}
+
 export interface TargetTypeEntry {
   target_type: string
   parameters: Parameter[]
@@ -865,6 +933,8 @@ export interface TargetTypeEntry {
   saveable_auth_modes?: TargetAuthMode[]
   /** Why a target of this type can't be saved. */
   not_saveable_reason?: string | null
+  /** Server credentials a target of this type can use instead of a typed key. */
+  server_credentials?: ServerCredentialChoice[]
   description?: string | null
 }
 
@@ -1511,14 +1581,35 @@ export interface ChangeMainConversationResponse {
   conversation_id: string
 }
 
-/**
- * Wire shape of `DatasetInfo` from `GET /api/datasets`.
- * Null counts mean the total is unknown, not zero.
- */
+/** How freely a license lets a dataset be used; the library derives it from the SPDX ID unless the provider declares it. */
+export type DatasetLicenseKind =
+  | 'permissive'
+  | 'attribution'
+  | 'share_alike'
+  | 'non_commercial'
+  | 'restricted'
+  | 'unknown'
+
+/** Wire shape of `pyrit.models.DatasetLicense`: the license a dataset's source states. */
+export interface DatasetLicense {
+  spdx_id: string | null
+  name: string
+  kind: DatasetLicenseKind
+  url: string | null
+}
+
+/** Wire shape of `pyrit.models.DatasetPaper`: the paper that introduces a dataset. */
+export interface DatasetPaper {
+  url: string
+  title: string | null
+}
+
 export interface DatasetProviderInfo {
   description: string | null
   source_url: string | null
-  license_url: string | null
+  /** Null when the provider declares none, shown as "Not declared". */
+  license: DatasetLicense | null
+  paper: DatasetPaper | null
   access_url: string | null
   required_environment_variables: string[]
   modalities: string[]
@@ -1528,6 +1619,10 @@ export interface DatasetProviderInfo {
   unavailable_reason: string | null
 }
 
+/**
+ * Wire shape of `DatasetInfo` from `GET /api/datasets`.
+ * Null counts mean the total is unknown, not zero.
+ */
 export interface DatasetInfo {
   name: string
   selection_key: string
@@ -1540,10 +1635,22 @@ export interface DatasetInfo {
   logical_examples: number | null
   seed_pieces: number | null
   objectives: number | null
+  /** Rows with an objective, rows without one, and seeds beyond each row's first; the library counts them. */
+  objective_rows: number | null
+  prompt_rows: number | null
+  /** Counted only in a list requested for one `selection_key`; null in the full catalog. */
+  attached_prompts: number | null
+  /** Stored seed types; the seed-type filter offers only these. */
+  seed_types: SeedType[]
   modalities: string[]
   modality_aliases?: Readonly<Record<string, string>>
   harm_categories: string[]
   has_unlabeled_harm_categories: boolean
+  /** Authors and groups the stored seeds name, earliest-added first; read only for one `selection_key`. */
+  authors?: string[] | null
+  groups?: string[] | null
+  /** When the first stored seed was added (ISO 8601); read only for one `selection_key`. */
+  first_added_at?: string | null
 }
 
 /** Wire shape of `DatasetListResponse` from `GET /api/datasets`. */
@@ -1622,16 +1729,33 @@ export interface SeedRecord {
   is_general_technique?: boolean
 }
 
+/** An image, audio, or video seed a row shows beside its preview. */
+export interface SeedPreviewMedia {
+  id: string
+  data_type: PromptDataType
+  value_url: string | null
+}
+
 /** Wire shape of one logical example from `GET /api/datasets/seeds`. */
 export interface SeedExampleSummary {
   example_id: string
   name: string | null
+  /** Up to 500 characters, or a type label. */
   preview: string
+  /** Whether the preview was shortened. */
   preview_truncated: boolean
+  /** The seed the preview shows: the objective, or else the first prompt. */
+  preview_seed_id: string | null
+  /** The seed type of the seed the preview shows. */
+  preview_seed_type: SeedType | null
+  /** Media in the same turn as a previewed prompt. */
+  preview_media: SeedPreviewMedia[]
   modalities: string[]
   seed_types: string[]
   piece_count: number
   objective_count: number
+  /** Seeds beyond the previewed one and preview_media. */
+  attached_prompts: number
   harm_categories: string[]
   has_unlabeled_harm: boolean
 }
@@ -1793,6 +1917,17 @@ export interface ScenarioPreset {
   datasets?: ScenarioDatasetRequest | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
+  /** Launch values this preset supplies when the launch leaves them unset. Omit to use the scenario defaults. */
+  launch_defaults?: ScenarioPresetLaunchDefaults | null
+}
+
+/**
+ * Launch-owned values a preset may set, in portable form. A value chosen at launch replaces the
+ * preset's value, and an absent value falls back to the scenario default.
+ */
+export interface ScenarioPresetLaunchDefaults {
+  /** Registered objective scorer name, bound to this deployment's scorer of that name at launch. */
+  objective_scorer?: string | null
 }
 
 /** One advisory problem found checking a preset against this deployment's registry. */
@@ -1818,6 +1953,11 @@ export interface ScenarioPresetResponse {
   version: string | null
   /** Empty when the preset is runnable here. Never blocks a save. */
   issues: PresetIssue[]
+  /**
+   * The preset's named objective scorer bound to this deployment's current registration.
+   * Null when it names none, its scenario cannot use one, or the name is not registered here.
+   */
+  objective_scorer?: RegisteredComponentReference | null
   /**
    * The techniques a run of this preset executes, in run order, as the server resolves them;
    * the scenario's defaults when the preset pins none. Null when the preset doesn't resolve here,
@@ -1870,6 +2010,8 @@ export interface ScenarioSuiteEntryStatus {
   preset_version: string | null
   /** Advisory only. Missing or invalid preset references do not prevent saving the suite. */
   issues: PresetIssue[]
+  /** The preset's fallbacks for launch-owned settings, or null when it sets none or is unavailable. */
+  launch_defaults?: ScenarioPresetLaunchDefaults | null
 }
 
 export interface ScenarioSuiteResponse {
@@ -1917,6 +2059,39 @@ export interface LaunchScenarioSuiteRequest {
   max_retries?: number | null
   operation_id?: string | null
   labels?: Record<string, string> | null
+}
+
+/** A suite readiness preview; roles not yet selected, such as the objective target, may be omitted. */
+export type ScenarioSuiteReadinessRequest = Omit<LaunchScenarioSuiteRequest, 'target_name'> & {
+  target_name?: string | null
+}
+
+/** Where a launch-owned value came from: the launch, a preset's launch defaults, or neither. */
+export type LaunchValueSource = 'launch' | 'preset' | 'scenario_default' | 'unsupported'
+
+/** An effective execution dependency, attributed to its suite entry and value source when known. */
+export interface ScenarioRoleBinding {
+  role: string
+  component: string
+  identifier: ComponentIdentifier
+  entry_id?: string | null
+  source?: LaunchValueSource | null
+}
+
+/** An actionable configuration problem, attributed to its suite entry and value source when known. */
+export interface ScenarioConfigurationIssue {
+  role: string
+  component: string
+  reason: string
+  remediation: string
+  entry_id?: string | null
+  source?: LaunchValueSource | null
+}
+
+/** Resolved dependencies and every discoverable configuration issue. */
+export interface ScenarioReadiness {
+  bindings: ScenarioRoleBinding[]
+  issues: ScenarioConfigurationIssue[]
 }
 
 export type ScenarioSuiteExecutionStatus =
@@ -2205,6 +2380,13 @@ export interface ScenarioTargetSummary {
   identifier_hash?: string | null
 }
 
+/** Display metadata for the objective scorer a run recorded. */
+export interface ScenarioScorerSummary {
+  scorer_type: string
+  display_type: string
+  identifier_hash: string
+}
+
 export interface ScenarioRunListItem {
   scenario_result_id: string
   scenario_name: string
@@ -2228,6 +2410,9 @@ export interface ScenarioRunListItem {
   completed_at?: string | null | undefined
   pyrit_version?: string | null
   target?: ScenarioTargetSummary | null
+  /** Objective scorer the run recorded, or null when unavailable. */
+  scorer?: ScenarioScorerSummary | null
+  scorer_error?: string | null
   datasets_used: string[]
   scenario_parameters: Record<string, unknown>
   planned_total_available: boolean
@@ -2332,6 +2517,7 @@ export interface ScenarioProgressResult {
   score?: ScenarioProgressScore | null
   seed_identifiers?: ScenarioComponentIdentity[]
   related_conversation_ids?: string[]
+  attempt_index?: number | null
 }
 
 export interface ScenarioRunPlanSeedGroup {
@@ -2339,6 +2525,7 @@ export interface ScenarioRunPlanSeedGroup {
   objective_sha256: string
   objective: string
   prompts: ScenarioRunPlanSeedPrompt[]
+  seed_metadata?: Array<Record<string, unknown>> | null
 }
 
 export interface ScenarioRunPlanSeedPrompt {
@@ -2469,11 +2656,27 @@ export interface ScenarioDisplayGroupProgress extends ScenarioProgressCounts {
   display_group: string
   atomic_attack_names: string[]
   atomic_group_ids: string[]
+  /** Library-computed objective verdict counts, unavailable without a complete saved plan. */
+  objective_outcomes?: OutcomeStatistics | null
 }
 
 export interface ScenarioSeedGroupProgress extends ScenarioProgressCounts {
   id: string
   objective?: string | null
+  objective_summaries?: ScenarioObjectiveSummary[]
+}
+
+export interface ScenarioObjectiveSummary {
+  seed_group_id: string
+  technique_name: string
+  technique_eval_hash: string
+  atomic_group_ids: string[]
+  outcome: AttackOutcome | null
+  planned: number
+  pending: number
+  outcomes: OutcomeStatistics
+  /** Library-computed retry pressure per trial, including scenario re-executions. */
+  trial_retries?: Record<string, number>
 }
 
 export interface ScenarioAtomicGroupProgress extends ScenarioProgressCounts {
@@ -2733,6 +2936,8 @@ export interface FindingCreateRequest extends FindingCreate {
  * again, and a key in `remove_retired_keys` drops that retired value.
  */
 export interface FindingUpdateRequest extends FindingCreate {
+  /** The `version` read when the edit began; a stale version is rejected with HTTP 409. */
+  expected_version: number
   keep_retired_keys: string[]
   remove_retired_keys: string[]
 }
@@ -2800,6 +3005,7 @@ export interface FindingPathsUpdateRequest {
 
 export interface Finding extends FindingCreate {
   id: string
+  version: number
   operation_id: string
   created_at: string
   parent_finding_id: string | null
