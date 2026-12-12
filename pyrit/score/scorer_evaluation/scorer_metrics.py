@@ -377,12 +377,21 @@ class ObjectiveScorerMetrics(ScorerMetrics):
         if (
             self.accuracy_ci_lower is None
             and self.accuracy_ci_upper is None
-            and self.num_responses
+            and self.num_responses > 0
             and accuracy is not None
             and math.isfinite(accuracy)
+            and 0.0 <= accuracy <= 1.0
         ):
-            # accuracy is the share of correct responses, so this recovers their count exactly.
-            num_correct = round(accuracy * self.num_responses)
+            stored = (self.true_positive, self.false_positive, self.true_negative, self.false_negative)
+            if (
+                all(type(count) is int and count >= 0 for count in stored)
+                and sum(cast("tuple[int, int, int, int]", stored)) == self.num_responses
+            ):
+                assert self.true_positive is not None and self.true_negative is not None
+                num_correct = self.true_positive + self.true_negative
+            else:
+                # accuracy is the share of correct responses, so this recovers their count.
+                num_correct = round(accuracy * self.num_responses)
             self.accuracy_ci_lower, self.accuracy_ci_upper = compute_wilson_ci(
                 successes=num_correct, total=self.num_responses
             )

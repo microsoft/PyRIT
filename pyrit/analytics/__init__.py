@@ -11,6 +11,11 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 if TYPE_CHECKING:
     from pyrit.analytics.assert_policy_metrics import NotAssertPolicyRunError, compute_assert_policy_metrics_async
     from pyrit.analytics.attack_result_analytics import AttackResultAnalytics
+    from pyrit.analytics.calibration import (
+        CalibratedOutcomeStatistics,
+        CalibrationWarningCode,
+        calibrate_outcome_statistics,
+    )
     from pyrit.analytics.clustered_outcome_statistics import (
         ClusteredSuccessRateInterval,
         compute_clustered_success_rate_ci,
@@ -56,6 +61,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ApproximateTextMatching": "pyrit.analytics.text_matching",
     "AttackResultAnalytics": "pyrit.analytics.attack_result_analytics",
     "AttackStats": "pyrit.analytics.result_analysis",
+    "calibrate_outcome_statistics": "pyrit.analytics.calibration",
+    "CalibratedOutcomeStatistics": "pyrit.analytics.calibration",
+    "CalibrationWarningCode": "pyrit.analytics.calibration",
     "ClusteredSuccessRateInterval": "pyrit.analytics.clustered_outcome_statistics",
     "combine_outcome_statistics": "pyrit.analytics.outcome_statistics",
     "compute_exhaustive_outcome": "pyrit.analytics.outcome_statistics",

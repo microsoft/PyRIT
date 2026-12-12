@@ -155,6 +155,62 @@ recovery. Each summary's `trial_retries` maps atomic-group IDs to retries within
 executions plus re-executions of that trial. These totals cover the saved run,
 not just the loaded page.
 
+### Opt-in judge calibration for decided rates
+
+`compute_outcome_statistics` never looks up a scorer or adjusts `success_rate`.
+When a cohort's decided outcomes come from one evaluated objective scorer and
+you want to adjust for that scorer's empirical false-positive and false-negative
+rates, pass `OutcomeStatistics` and single-trial
+`ScorerMetricsWithIdentity[ObjectiveScorerMetrics]` to
+`calibrate_outcome_statistics`:
+
+```python
+from pyrit.analytics import calibrate_outcome_statistics
+from pyrit.score import ObjectiveScorerMetrics, RegistryUpdateBehavior, ScorerMetricsWithIdentity
+
+# Score each response once so the error rates match how the attack outcomes were scored.
+metrics = await scorer.evaluate_async(
+    num_scorer_trials=1,
+    update_registry_behavior=RegistryUpdateBehavior.NEVER_UPDATE,
+)
+if isinstance(metrics, ObjectiveScorerMetrics):
+    entry = ScorerMetricsWithIdentity(
+        scorer_identifier=scorer.get_identifier(),
+        metrics=metrics,
+    )
+    calibrated = calibrate_outcome_statistics(outcomes, scorer_metrics=entry)
+    print(
+        calibrated.outcomes.success_rate_decided,
+        calibrated.calibrated_success_rate,
+        calibrated.is_reliable,
+    )
+```
+
+`calibrate_outcome_statistics` requires stored confusion-matrix counts across
+both gold classes from a single-trial evaluation (`num_scorer_trials == 1`);
+the objective metrics PyRIT ships use three-trial majority voting and are
+rejected because majority-vote error rates do not describe outcomes scored once.
+It returns a `CalibratedOutcomeStatistics` object holding the input `outcomes`
+and `scorer_metrics` alongside the clipped Rogan-Gladen prevalence estimate,
+closed-form 95% Lang-Reiczigel confidence bounds, and diagnostic
+`warning_codes` (with human-readable `warnings` derived from them). Calibration
+is conditional on non-differential error transfer to single-response verdicts
+(not multi-turn stop-on-first-positive sessions without session-level
+evaluation). `is_reliable` is `False` and the calibrated fields are `None` when:
+
+- Youden's index (`sensitivity + specificity - 1`) is at or below `0.20`
+  (`LOW_YOUDEN_INDEX`), or its lower confidence bound is at or below zero
+  (`YOUDEN_CI_INCLUDES_ZERO`);
+- the whole confidence interval falls outside `[0, 1]`
+  (`OBSERVED_RATE_INCONSISTENT_WITH_METRICS`): the observed rate is too far below
+  the scorer's false positive rate or above its sensitivity for those error
+  rates to describe the cohort.
+
+When `scorer_metrics` comes from somewhere other than the live scorer, such as a
+stored single-trial registry entry, pass
+`expected_eval_hash=scorer.get_identifier().eval_hash` so metrics for a
+different scorer configuration are rejected.
+
 ### Compare matched baseline and attack outcomes
 
 For scenarios that saved a normalized run plan with explicit baseline and attack

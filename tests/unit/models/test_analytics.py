@@ -33,8 +33,29 @@ from pyrit.models import (
     OutcomeStatistics,
     ScenarioProgressCounts,
 )
+from pyrit.models.analytics import compute_wilson_bounds_decimal
 
 OPERATION_ID = "1d385514-6557-41e5-a385-907e35d23a69"
+
+
+@pytest.mark.parametrize(
+    ("successes", "total", "message"),
+    [
+        (0, 0, "total must be positive"),
+        (0, -1, "total must be positive"),
+        (-1, 3, "successes must be between 0 and total"),
+        (5, 3, "successes must be between 0 and total"),
+    ],
+)
+@pytest.mark.parametrize("clear_traps", [False, True])
+def test_compute_wilson_bounds_decimal_rejects_invalid_counts(
+    successes: int, total: int, message: str, clear_traps: bool
+) -> None:
+    with localcontext() as context:
+        if clear_traps:
+            context.clear_traps()
+        with pytest.raises(ValueError, match=message):
+            compute_wilson_bounds_decimal(successes=successes, total=total)
 
 
 def test_attack_stats_preserves_existing_import_and_constructor() -> None:
