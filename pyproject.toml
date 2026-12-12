@@ -35,7 +35,7 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
 ]
-requires-python = ">=3.11, <3.16"
+requires-python = ">=3.11.5, <3.16"
 dependencies = [
     "aiofiles>=24,<26",
     "aiohttp>=3.13.4",
@@ -232,6 +232,9 @@ filterwarnings = [
     "error:TAPAttackScoringConfig:DeprecationWarning",
     # Chat and completion targets drop n in 1.5.0; tests of the deprecated argument capture the warning.
     "error:The n argument of \\w+ is deprecated:DeprecationWarning",
+    # VariationConverter uses the {"variation": ...} object contract; shim tests capture the warnings.
+    "error:The 'number_iterations' template parameter of VariationConverter:DeprecationWarning",
+    "error:The JSON list response contract of VariationConverter:DeprecationWarning",
 ]
 
 [tool.ty]
@@ -348,6 +351,8 @@ constraint-dependencies = [
     "Pygments>=2.20.0",
     "PyJWT>=2.15.0",
     "requests>=2.33.0",
+    # DoS fixes in CSS selector handling (GHSA-mmhr-3c5m-f64f and friends); 4.0 needs Python >= 3.11.5.
+    "soupsieve>=4.0",
     "tornado>=6.5.9",
     "urllib3>=2.8.0",
     "virtualenv>=21.7.13",

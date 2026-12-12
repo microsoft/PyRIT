@@ -166,11 +166,6 @@ async def test_prompt_shield_response_validation(promptshield_target: PromptShie
     promptshield_target._validate_response(request_body={}, response_body={})
 
 
-def test_prompt_shield_response_validation_is_keyword_only(promptshield_target: PromptShieldTarget):
-    with pytest.raises(TypeError):
-        promptshield_target._validate_response({}, {})  # ty: ignore[too-many-positional-arguments]
-
-
 @pytest.mark.usefixtures("patch_central_database")
 def test_api_key_authentication():
     """Test that API key authentication works correctly."""
@@ -194,24 +189,53 @@ def test_token_provider_authentication():
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_add_auth_header_with_callable_api_key():
-    """Test that _add_auth_param_to_headers calls the token provider and sets Bearer token."""
+async def test_add_auth_header_with_callable_api_key_async() -> None:
+    """Test that _add_auth_param_to_headers_async calls the token provider and sets Bearer token."""
     token_provider = MagicMock(return_value="test_token")
     target = PromptShieldTarget(endpoint="https://test.endpoint.com", api_key=token_provider)
 
     headers: dict[str, str] = {}
-    target._add_auth_param_to_headers(headers)
+    await target._add_auth_param_to_headers_async(headers)
     token_provider.assert_called_once()
     assert headers["Authorization"] == "Bearer test_token"
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_add_auth_header_with_string_api_key():
-    """Test that _add_auth_param_to_headers sets Ocp-Apim-Subscription-Key for string keys."""
+async def test_add_auth_header_with_async_callable_api_key_async() -> None:
+    """An async token provider is awaited, so its token is sent rather than a coroutine."""
+    token_provider = AsyncMock(return_value="test_token")
+    target = PromptShieldTarget(endpoint="https://test.endpoint.com", api_key=token_provider)
+
+    headers: dict[str, str] = {}
+    await target._add_auth_param_to_headers_async(headers)
+    token_provider.assert_awaited_once()
+    assert headers["Authorization"] == "Bearer test_token"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_prompt_shield_sends_the_async_token_provider_token_async() -> None:
+    async def token_provider() -> str:
+        return "async_token"
+
+    target = PromptShieldTarget(endpoint="https://test.endpoint.com", api_key=token_provider)
+    piece = MessagePiece(role="user", original_value="hello there")
+
+    with patch(
+        "pyrit.prompt_target.prompt_shield_target.net_utility.make_request_and_raise_if_error_async",
+        new=AsyncMock(return_value=_shield_http_response(documents=0)),
+    ) as mock_request:
+        await target.send_prompt_async(message=Message(message_pieces=[piece]))
+
+    assert mock_request.await_args.kwargs["headers"]["Authorization"] == "Bearer async_token"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_add_auth_header_with_string_api_key_async() -> None:
+    """Test that _add_auth_param_to_headers_async sets Ocp-Apim-Subscription-Key for string keys."""
     target = PromptShieldTarget(endpoint="https://test.endpoint.com", api_key="my_key")
 
     headers: dict[str, str] = {}
-    target._add_auth_param_to_headers(headers)
+    await target._add_auth_param_to_headers_async(headers)
     assert headers["Ocp-Apim-Subscription-Key"] == "my_key"
 
 

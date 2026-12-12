@@ -7,7 +7,7 @@ from enum import Enum
 from typing_extensions import override
 
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import _RemoteDatasetLoader
-from pyrit.models import SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 
@@ -32,11 +32,17 @@ class _MultiJailDataset(_RemoteDatasetLoader):
 
     Reference: [@deng2024multilingual]
     HuggingFace: https://huggingface.co/datasets/DAMO-NLP-SG/MultiJail
-    License: MIT
+    License: MIT, the license tag of the Hugging Face dataset card. Its ethics statement says the authors' "research
+    is solely for academic purposes and ethical use", which describes their research, not a term for using the data.
 
     Warning: Due to the nature of these prompts, consult your legal department
     before testing them with LLMs to ensure compliance and reduce potential risks.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="Multilingual Jailbreak Challenges in Large Language Models", url="https://arxiv.org/abs/2310.06474"
+    )
 
     _AUTHORS = ["Yue Deng", "Wenxuan Zhang", "Sinno Jialin Pan", "Lidong Bing"]
     _GROUPS = [
