@@ -157,6 +157,31 @@ describe('useScenarioRunEstimate', () => {
     expect(view.result.current.rejection).toBe(rejection)
   })
 
+  it('treats a changed selected example as a rejection, not an unavailable backend', async () => {
+    estimateRun.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: { detail: 'stale: The stored example changed. Refresh the dataset or choose the example again.', code: 'stale' },
+      },
+    })
+    const view = renderEstimate({ request: { techniques: ['a'], example_selection: { examples: [] } } })
+    await settle()
+
+    expect(view.result.current.state).toMatchObject({ status: 'unavailable', label: 'Fix the configuration to request an estimate.' })
+    expect(view.result.current.rejection).toContain('The stored example changed.')
+    // Only the dataset-edit fallback re-estimates; an exact selection is never swapped for scenario defaults.
+    expect(estimateRun).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not treat another conflict as a selection rejection', async () => {
+    estimateRun.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409, data: { detail: 'Busy.' } } })
+    const view = renderEstimate({ request: { techniques: ['a'] } })
+    await settle()
+
+    expect(view.result.current.rejection).toBeNull()
+  })
+
   it('reports a rejection only for the request the server rejected', async () => {
     estimateRun
       .mockRejectedValueOnce({ isAxiosError: true, response: { status: 400, data: { detail: 'Select a dataset.' } } })

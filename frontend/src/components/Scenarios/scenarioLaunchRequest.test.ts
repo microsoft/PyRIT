@@ -3,6 +3,7 @@ import type { Parameter, RegisteredScenario, ScenarioDatasetSourceSettings } fro
 import {
   buildEstimateRequest,
   buildRunRequest,
+  EXACT_SELECTION_DATASET_CONFLICT,
   linkedDatasetProblem,
   minimumSelectionMessage,
   scenarioDynamicParameters,
@@ -51,6 +52,56 @@ function makeInput(overrides: Partial<ScenarioLaunchInput> = {}): ScenarioLaunch
     ...overrides,
   }
 }
+
+const EXAMPLE_SELECTION = {
+  examples: [
+    { selection_key: 'dataset:named:ds', example_id: '00000000-0000-0000-0000-000000000001', fingerprint: 'a'.repeat(64) },
+    { selection_key: 'dataset:named:other', example_id: '00000000-0000-0000-0000-000000000002', fingerprint: 'a'.repeat(64) },
+  ],
+}
+
+describe('exact example selection requests', () => {
+  it('sends the same selection and fingerprints to the estimate and the launch, in place of datasets', () => {
+    const input = makeInput({ exampleSelection: EXAMPLE_SELECTION, prepareDatasetsInBackground: true })
+
+    const estimate = buildEstimateRequest(input)
+    const run = buildRunRequest(input)
+
+    expect(estimate.ok && run.ok).toBe(true)
+    if (!estimate.ok || !run.ok) return
+    expect(estimate.request.example_selection).toEqual(EXAMPLE_SELECTION)
+    expect(estimate.request).not.toHaveProperty('datasets')
+    expect(run.request.example_selection).toBe(estimate.request.example_selection)
+    // Stored examples have nothing to load, so the run isn't saved first to prepare datasets.
+    expect(run.request).not.toHaveProperty('prepare_in_background')
+  })
+
+  it('refuses dataset settings alongside a selection rather than dropping either', () => {
+    const result = buildEstimateRequest(makeInput({ exampleSelection: EXAMPLE_SELECTION, datasetEdits: { max_total: 3 } }))
+
+    expect(result).toEqual({ ok: false, error: EXACT_SELECTION_DATASET_CONFLICT })
+  })
+
+  it('refuses an empty selection instead of falling back to the scenario datasets', () => {
+    expect(buildRunRequest(makeInput({ exampleSelection: { examples: [] } })))
+      .toEqual({ ok: false, error: 'Select at least one example.' })
+  })
+
+  it('ignores a dataset table error that the selection replaced', () => {
+    const result = buildEstimateRequest(makeInput({ exampleSelection: EXAMPLE_SELECTION, datasetError: 'Bad limit.' }))
+
+    expect(result.ok).toBe(true)
+  })
+
+  it('leaves a scenario without dataset input to the server, which reports unsupported', () => {
+    const scenario = makeScenario({
+      supported_parameter_names: ['objective_target', 'scenario_techniques', 'memory_labels'],
+    })
+    const result = buildEstimateRequest(makeInput({ scenario, exampleSelection: EXAMPLE_SELECTION }))
+
+    expect(result.ok && result.request.example_selection).toEqual(EXAMPLE_SELECTION)
+  })
+})
 
 describe('scenario launch requests', () => {
   it('builds the run request from the same input as the estimate, plus run-only settings', () => {

@@ -1,5 +1,6 @@
 import { getInitialFormValues, type ParameterFormValue } from '@/components/Parameters/parameterForm'
 import type {
+  DatasetExampleSelection,
   Parameter,
   RegisteredScenario,
   RunScenarioRequest,
@@ -52,6 +53,8 @@ export interface ScenarioLaunchFormState {
   baselineChecked: boolean
   datasetEdits: ScenarioDatasetRequest
   datasetError: string | null
+  /** Exact examples a saved run launched with. They replace the datasets until cleared, never resampled. */
+  exampleSelection?: DatasetExampleSelection
   maxConcurrency: number
   maxRetries: number
   scenarioParamValues: Record<string, ParameterFormValue>
@@ -77,6 +80,7 @@ export type ScenarioLaunchFormAction =
   | { type: 'toggleTag', memberNames: string[], includesBaseline: boolean, select: boolean }
   | { type: 'setDatasetEdits', edits: ScenarioDatasetRequest }
   | { type: 'setDatasetError', error: string | null }
+  | { type: 'clearExampleSelection' }
   | { type: 'setMaxConcurrency', value: number }
   | { type: 'setMaxRetries', value: number }
   | { type: 'setParam', name: string, value: ParameterFormValue }
@@ -141,6 +145,7 @@ export function initialScenarioLaunchForm({
       && (initialRun?.include_baseline ?? preset?.preset.include_baseline ?? scenario.include_baseline_by_default),
     datasetEdits: initialDatasetEdits(initialRun?.datasets ?? preset?.preset.datasets ?? {}, datasetNames),
     datasetError: null,
+    ...(initialRun?.example_selection ? { exampleSelection: initialRun.example_selection } : {}),
     maxConcurrency: initialRun?.max_concurrency ?? DEFAULT_MAX_CONCURRENCY,
     maxRetries: initialRun?.max_retries ?? DEFAULT_MAX_RETRIES,
     scenarioParamValues: getInitialFormValues(dynamicParameters, {
@@ -217,6 +222,11 @@ export function reduceScenarioLaunchForm(
       return { ...state, datasetEdits: action.edits }
     case 'setDatasetError':
       return { ...state, datasetError: action.error }
+    case 'clearExampleSelection': {
+      const next = { ...state }
+      delete next.exampleSelection
+      return next
+    }
     case 'setMaxConcurrency':
       return { ...state, maxConcurrency: action.value }
     case 'setMaxRetries':

@@ -1,4 +1,12 @@
-import { apiErrorMessage, decodeBlobErrorAsync, isNotSaveableError, notSaveableReason, retryAfterMilliseconds, toApiError } from './errors'
+import {
+  apiErrorMessage,
+  decodeBlobErrorAsync,
+  exampleSelectionErrorCode,
+  isNotSaveableError,
+  notSaveableReason,
+  retryAfterMilliseconds,
+  toApiError,
+} from './errors'
 import type { ApiError } from './errors'
 
 // ---------------------------------------------------------------------------
@@ -379,6 +387,33 @@ describe('notSaveableReason', () => {
     ['another bad request with a cause', 400, { detail: 'Bad endpoint.', not_saveable_reason: 'No.' }],
   ])('should give no cause for %s', (_, status, data) => {
     expect(notSaveableReason(toApiError(makeAxiosError({ status, data })))).toBeNull()
+  })
+})
+
+describe('exampleSelectionErrorCode', () => {
+  it.each([
+    [409, 'stale'],
+    [400, 'missing'],
+    [400, 'duplicate'],
+    [400, 'invalid_key'],
+    [400, 'conflicting_mode'],
+    [400, 'unsupported'],
+  ])('reads the typed code of a %i selection problem', (status, code) => {
+    const error = toApiError(makeAxiosError({
+      status,
+      data: { type: '/errors/dataset-example-selection', detail: 'The stored example changed.', code, selection_key: 'dataset:named:ds' },
+    }))
+
+    expect(exampleSelectionErrorCode(error)).toBe(code)
+  })
+
+  it.each([
+    ['an unknown code', 409, { detail: 'Conflict.', code: 'other' }],
+    ['a problem without a code', 400, { detail: 'Bad request.' }],
+    ['an oversized list, which pydantic rejects', 422, { detail: 'Request validation failed', code: 'stale' }],
+    ['a server error', 500, { detail: 'Boom.', code: 'stale' }],
+  ])('gives no code for %s', (_, status, data) => {
+    expect(exampleSelectionErrorCode(toApiError(makeAxiosError({ status, data })))).toBeNull()
   })
 })
 

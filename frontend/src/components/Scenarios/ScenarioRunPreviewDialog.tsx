@@ -57,6 +57,8 @@ interface ScenarioRunPreviewDialogProps {
   techniques: { baseline: boolean, names: string[] } | null
   techniqueOverride?: TechniqueOverride | undefined
   datasets: DatasetSelectionPreview | null
+  /** How many exact examples replace the datasets, or null when the run uses named datasets. */
+  selectedExamples?: number | null
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
   /** Preset parameters sent verbatim that have no rendered field, already formatted. */
@@ -78,6 +80,7 @@ export default function ScenarioRunPreviewDialog({
   techniques,
   techniqueOverride,
   datasets,
+  selectedExamples = null,
   dynamicParameters,
   scenarioParamValues,
   carriedParameters = [],
@@ -143,6 +146,17 @@ export default function ScenarioRunPreviewDialog({
                 <dt>Run-local technique edits</dt>
                 <dd><Text>The registered {techniqueOverride.source_name} stays unchanged.</Text>
                   <pre className={styles.techniquePreview} aria-label="Technique edit preview">{JSON.stringify(techniqueOverride.changes, null, 2)}</pre>
+                </dd>
+              </div>}
+              {selectedExamples !== null && <div className={styles.previewGroup}>
+                <dt>Datasets</dt>
+                <dd>
+                  <div className={styles.previewStack}>
+                    <Text>{selectedExamples === 1 ? '1 selected example' : `${selectedExamples} selected examples`}</Text>
+                    <Text size={200} className={styles.hint}>
+                      Exact selection - runs these examples as shown, without dataset limits or filters
+                    </Text>
+                  </div>
                 </dd>
               </div>}
               {datasets && <>

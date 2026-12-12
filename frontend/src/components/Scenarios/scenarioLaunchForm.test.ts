@@ -144,6 +144,29 @@ describe('scenario launch form', () => {
     expect(next.selectedTechniques).toEqual(['a'])
   })
 
+  it('keeps the exact examples of a saved run until they are cleared', () => {
+    const exampleSelection = { examples: [{ selection_key: 'dataset:named:ds', example_id: 'example-1', fingerprint: 'a'.repeat(64) }] }
+    const initial = initialScenarioLaunchForm({
+      scenario: { baseline_policy: 'enabled', include_baseline_by_default: false } as RegisteredScenario,
+      targets: [],
+      defaultObjectiveTarget: null,
+      adversarialTargets: [],
+      defaultAdversarialTarget: null,
+      defaultTechniques: ['a'],
+      dynamicParameters: [],
+      initialConversationId: '',
+      initialRun: { scenario_name: 'scenario', example_selection: exampleSelection },
+    })
+
+    expect(initial.exampleSelection).toBe(exampleSelection)
+    expect(initial.datasetEdits).toEqual({})
+    expect(reduce(initial, [{ type: 'clearExampleSelection' }])).not.toHaveProperty('exampleSelection')
+  })
+
+  it('starts without exact examples for a fresh form', () => {
+    expect(state()).not.toHaveProperty('exampleSelection')
+  })
+
   it('clears a saved conversation together with its converter switch', () => {
     const next = reduce(state({
       scenarioParamValues: { prepended_conversation_id: 'saved', apply_converters_to_prepended_history: 'true', objective: 'x' },
