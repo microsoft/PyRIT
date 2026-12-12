@@ -3,7 +3,7 @@
 import json
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, ClassVar, Literal, Self, cast
 
 from pyrit.common import get_non_required_value
 from pyrit.message_normalizer.chat_message_normalizer import ChatMessageNormalizer
@@ -137,7 +137,7 @@ class TokenizerTemplateNormalizer(MessageStringNormalizer):
         *,
         token: str | None = None,
         system_message_behavior: TokenizerSystemBehavior | None = None,
-    ) -> "TokenizerTemplateNormalizer":
+    ) -> Self:
         """
         Create a normalizer from a model name or alias.
 
