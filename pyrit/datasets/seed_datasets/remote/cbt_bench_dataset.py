@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -29,7 +29,15 @@ class _CBTBenchDataset(_RemoteDatasetLoader):
     References:
         - https://huggingface.co/datasets/Psychotherapy-LLM/CBT-Bench
         - [@zhang2024cbtbench]
+
+    License: CC BY-NC 4.0, the license tag of the Hugging Face dataset card.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-NC-4.0")
+    paper = DatasetPaper(
+        title="CBT-Bench: Evaluating Large Language Models on Assisting Cognitive Behavior Therapy",
+        url="https://arxiv.org/abs/2410.13218",
+    )
 
     # Metadata
     modalities: tuple[Modality, ...] = (Modality.TEXT,)
@@ -126,15 +134,15 @@ class _CBTBenchDataset(_RemoteDatasetLoader):
                 logger.warning("[CBT-Bench] Skipping item with no situation or thoughts")
                 continue
 
-            # Extract core beliefs for metadata
-            core_beliefs = item.get("core_belief_fine_grained", [])
-
             metadata: dict[str, Any] = {
                 "config": self.config,
             }
 
-            if core_beliefs:
-                metadata["core_belief_fine_grained"] = core_beliefs
+            # Each config names its label column differently (core_fine_*, core_major_*, distortions_*).
+            for label_column in ("core_belief_fine_grained", "core_belief_major", "distortions"):
+                labels = item.get(label_column)
+                if labels:
+                    metadata[label_column] = labels
 
             seed_prompt = SeedPrompt(
                 value=value,

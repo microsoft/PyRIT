@@ -4,7 +4,9 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
 import { convertersApi, targetsApi, techniquesApi } from '@/services/api'
 import { makeTarget } from '@/test-utils/targetFixtures'
-import type { Parameter, TechniqueInstance, TechniqueListResponse, TechniqueTypeResponse } from '@/types'
+import type {
+  Parameter, SaveabilityResponse, TechniqueInstance, TechniqueListResponse, TechniqueTypeResponse,
+} from '@/types'
 
 import TechniqueRegistry from './TechniqueRegistry'
 import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
@@ -14,7 +16,7 @@ installAutoRefreshTimers()
 let mockRuntime = { generation: 1, ready: true }
 jest.mock('@/hooks/useRuntime', () => ({ useRuntime: () => mockRuntime }))
 jest.mock('@/services/api', () => ({
-  techniquesApi: { listTechniques: jest.fn(), listTypes: jest.fn(), createTechnique: jest.fn() },
+  techniquesApi: { listTechniques: jest.fn(), listTypes: jest.fn(), createTechnique: jest.fn(), checkSaveability: jest.fn() },
   targetsApi: { listTargets: jest.fn() },
   convertersApi: { listConverters: jest.fn() },
 }))
@@ -31,6 +33,10 @@ function technique(name: string, attackType = 'PromptSendingAttack', tags = ['ba
     creation_statement: `AttackTechniqueFactory(\n    name="${name}",\n    attack_class=${attackType},\n)` }
 }
 
+function axiosError(status: number, data: Record<string, unknown>): Error {
+  return Object.assign(new Error('Request failed'), { isAxiosError: true, response: { status, data } })
+}
+
 function techniquePage(items: TechniqueInstance[]): TechniqueListResponse {
   return { items, pagination: { limit: 200, has_more: false } }
 }
@@ -38,7 +44,7 @@ function techniquePage(items: TechniqueInstance[]): TechniqueListResponse {
 const metadata: TechniqueTypeResponse = {
   items: [
     { attack_type: 'PromptSendingAttack', description: 'Implementation of a prompt-sending attack.', supports_converters: true, supports_adversarial: false,
-      parameters: [{ name: 'max_attempts_on_failure', type_name: 'int', required: false },
+      adversarial_prompt_fields: [], parameters: [{ name: 'max_attempts_on_failure', type_name: 'int', required: false },
         { name: 'prompt_normalizer', type_name: 'PromptNormalizer', required: false },
         { name: 'settings', type_name: 'Settings', required: false, variants: { basic: [
           { name: 'enabled', type_name: 'bool', required: false },
@@ -46,10 +52,11 @@ const metadata: TechniqueTypeResponse = {
           { name: 'prompt_normalizer', type_name: 'PromptNormalizer', required: false },
         ] } }] },
     { attack_type: 'RedTeamingAttack', description: 'Uses an adversarial target', parameters: [],
-      supports_adversarial: true, supports_converters: true },
+      supports_adversarial: true, supports_converters: true,
+      adversarial_prompt_fields: ['adversarial_system_prompt', 'adversarial_seed_prompt', 'adversarial_prompt_template'] },
     { attack_type: 'ComplexAttack', description: 'Requires Python', parameters: [
       { name: 'callback', type_name: 'Callable', required: true },
-    ], supports_adversarial: false, supports_converters: false },
+    ], supports_adversarial: false, adversarial_prompt_fields: [], supports_converters: false },
   ],
 }
 
@@ -65,6 +72,33 @@ async function openCreate() {
   return user
 }
 
+interface HeldCheck {
+  readonly resolve: (response: SaveabilityResponse) => void
+  readonly reject: (error: Error) => void
+}
+
+/** Hold each check of a technique that uses the Temporary converter 'rot13' until the test settles it. */
+function holdTemporaryConverterChecks(): HeldCheck[] {
+  converters.listConverters.mockResolvedValue({ items: [
+    { converter_id: 'rot13', origin: 'temporary',
+      identifier: { class_name: 'ROT13Converter', class_module: 'pyrit.converter', hash: 'rot13', pyrit_version: '1' } },
+  ] })
+  const checks: HeldCheck[] = []
+  techniques.checkSaveability.mockImplementation(async (request) => request.request_converters?.includes('rot13')
+    ? new Promise<SaveabilityResponse>((resolve, reject) => { checks.push({ resolve, reject }) })
+    : { not_saveable_reason: null })
+  return checks
+}
+
+async function openTemporaryConverterTechnique() {
+  const user = await openCreate()
+  await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'encoded')
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
+  await user.click(screen.getByRole('combobox', { name: 'Request converters' }))
+  await user.click(screen.getByTestId('converter-option-rot13'))
+  return user
+}
+
 describe('TechniqueRegistry', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -76,6 +110,7 @@ describe('TechniqueRegistry', () => {
     techniques.listTechniques.mockResolvedValue(techniquePage([technique('first'), technique('second', 'RedTeamingAttack', ['advanced'])]))
     techniques.listTypes.mockResolvedValue(metadata)
     techniques.createTechnique.mockResolvedValue(technique('created'))
+    techniques.checkSaveability.mockResolvedValue({ not_saveable_reason: null })
     targets.listTargets.mockResolvedValue({
       items: [makeTarget({ target_registry_name: 'local' })], pagination: { limit: 200, has_more: false },
     })
@@ -198,12 +233,12 @@ describe('TechniqueRegistry', () => {
     await user.keyboard('{ArrowUp}')
     await user.click(screen.getByRole('combobox', { name: 'Response converters' }))
     await user.click(screen.getByTestId('converter-option-rot13'))
-    await user.click(screen.getByRole('button', { name: 'Add technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
     const request = techniques.createTechnique.mock.calls[0][0]
     expect(request).toMatchObject({ name: 'created', description: 'Custom settings', tags: ['mine', 'basic'], type: 'PromptSendingAttack', params: {
       max_attempts_on_failure: 0, settings: { type: 'basic', parameters: { enabled: false, limit: 0 } },
-    }, request_converters: ['b64', 'rot13', 'b64'], response_converters: ['rot13'] })
+    }, request_converters: ['b64', 'rot13', 'b64'], response_converters: ['rot13'], persist: true })
     expect(request.params).not.toHaveProperty('objective_target')
     expect(request.params).not.toHaveProperty('prompt_normalizer')
     await waitFor(() => expect(screen.getByRole('button', { name: 'New technique' })).toHaveFocus())
@@ -220,11 +255,33 @@ describe('TechniqueRegistry', () => {
     await user.type(screen.getByRole('textbox', { name: 'Adversarial system prompt' }), 'system')
     await user.type(screen.getByRole('textbox', { name: 'Adversarial seed prompt' }), 'seed')
     await user.type(screen.getByRole('textbox', { name: 'Adversarial per-turn prompt' }), 'turn')
-    await user.click(screen.getByRole('button', { name: 'Add technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalled())
     expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({
       adversarial_chat: 'local', adversarial_system_prompt: 'system', adversarial_seed_prompt: 'seed', adversarial_prompt_template: 'turn',
     })
+  })
+
+  it('shows and sends only the prompts the selected attack uses', async () => {
+    techniques.listTypes.mockResolvedValue({ items: [...metadata.items, {
+      attack_type: 'CrescendoAttack', description: 'Escalates gradually', parameters: [],
+      supports_adversarial: true, supports_converters: true, adversarial_prompt_fields: ['adversarial_system_prompt'],
+    }] })
+    render(tree())
+    const user = await openCreate()
+    await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'crescendo')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'RedTeamingAttack')
+    await user.type(screen.getByRole('textbox', { name: 'Adversarial seed prompt' }), 'seed')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'CrescendoAttack')
+    expect(screen.queryByRole('textbox', { name: 'Adversarial seed prompt' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Adversarial per-turn prompt' })).not.toBeInTheDocument()
+    await user.type(screen.getByRole('textbox', { name: 'Adversarial system prompt' }), 'system')
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
+    await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalled())
+    const request = techniques.createTechnique.mock.calls[0][0]
+    expect(request).toMatchObject({ type: 'CrescendoAttack', adversarial_system_prompt: 'system' })
+    expect(request).not.toHaveProperty('adversarial_seed_prompt')
+    expect(request).not.toHaveProperty('adversarial_prompt_template')
   })
 
   it('shows only configurable inputs without implementation notes', async () => {
@@ -245,10 +302,10 @@ describe('TechniqueRegistry', () => {
     render(tree())
     const user = await openCreate()
     expect(screen.queryByRole('option', { name: 'ComplexAttack' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Add technique' })).toBeDisabled()
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeDisabled()
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'all')
-    await user.click(screen.getByRole('button', { name: 'Add technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await screen.findByText(/Do not use all, default, or types\./)
     expect(techniques.createTechnique).toHaveBeenCalledTimes(1)
   })
@@ -259,9 +316,11 @@ describe('TechniqueRegistry', () => {
       variants: { child: [{ name: 'enabled', type_name: 'bool', required: false }] },
     }
     techniques.listTypes.mockResolvedValue({ items: [
-      { attack_type: 'NestedRequiredAttack', description: '', supports_adversarial: false, supports_converters: false,
+      { attack_type: 'NestedRequiredAttack', description: '', supports_adversarial: false, adversarial_prompt_fields: [],
+        supports_converters: false,
         parameters: [{ name: 'settings', type_name: 'ParentSettings', required: true, variants: { parent: [child] } }] },
-      { attack_type: 'MixedAttack', description: '', supports_adversarial: false, supports_converters: false,
+      { attack_type: 'MixedAttack', description: '', supports_adversarial: false, adversarial_prompt_fields: [],
+        supports_converters: false,
         parameters: [{ name: 'settings', type_name: 'ParentSettings', required: true, variants: {
           nested_required: [child],
           basic: [{ ...child, required: false }, { name: 'limit', type_name: 'int', required: true }],
@@ -277,7 +336,7 @@ describe('TechniqueRegistry', () => {
     expect(screen.queryByLabelText('child')).not.toBeInTheDocument()
     await user.type(screen.getByRole('spinbutton', { name: 'limit' }), '0')
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'basic_settings')
-    await user.click(screen.getByRole('button', { name: 'Add technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
     expect(techniques.createTechnique.mock.calls[0][0].params).toEqual({
       settings: { type: 'basic', parameters: { limit: 0 } },
@@ -331,7 +390,7 @@ describe('TechniqueRegistry', () => {
     const user = await openCreate()
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'first')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
-    await user.click(screen.getByRole('button', { name: 'Add technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await screen.findByText('Name already exists')
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'New technique' })).toHaveFocus())
@@ -344,7 +403,7 @@ describe('TechniqueRegistry', () => {
     const user = await openCreate()
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'later')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
-    await user.click(screen.getByRole('button', { name: 'Add technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     await act(async () => { completeCreate?.(technique('later')) })
     expect(techniques.listTechniques).toHaveBeenCalledTimes(1)
@@ -353,8 +412,8 @@ describe('TechniqueRegistry', () => {
     await advanceAutoRefresh()
     mockRuntime = { generation: 2, ready: true }
     rerender(tree())
-    await waitFor(() => expect(screen.getByText('New technique', { selector: 'button' })).toHaveFocus())
     await screen.findByRole('table')
+    await waitFor(() => expect(screen.getByText('New technique', { selector: 'button' })).toHaveFocus())
     await act(async () => { completeList?.(techniquePage([technique('obsolete')])) })
     expect(screen.queryByText('obsolete description')).not.toBeInTheDocument()
   })
@@ -366,16 +425,311 @@ describe('TechniqueRegistry', () => {
     const user = await openCreate()
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'previous_runtime')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
-    await user.click(screen.getByRole('button', { name: 'Add technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     mockRuntime = { generation: 2, ready: true }
     rerender(tree())
-    await waitFor(() => expect(screen.getByText('New technique', { selector: 'button' })).toHaveFocus())
-    await waitFor(() => expect(techniques.listTechniques).toHaveBeenCalledTimes(2))
-    // Browser coverage checks accessibility after Tabster's modal teardown.
     await screen.findByText('first description')
+    await waitFor(() => expect(screen.getByText('New technique', { selector: 'button' })).toHaveFocus())
+    expect(techniques.listTechniques).toHaveBeenCalledTimes(2)
+    // Browser coverage checks accessibility after Tabster's modal teardown.
     expect(screen.queryByRole('dialog', { hidden: true })).not.toBeInTheDocument()
     await act(async () => { completeCreate?.(technique('previous_runtime')) })
     expect(techniques.listTechniques).toHaveBeenCalledTimes(2)
     expect(screen.queryByText('previous_runtime description')).not.toBeInTheDocument()
+  })
+
+  it('says that expanding a name shows where the technique comes from', async () => {
+    const user = userEvent.setup()
+    render(tree())
+    const table = await screen.findByRole('table', { name: 'Registered techniques' })
+
+    expect(screen.getByText('Expand a name to view its identity')).toBeInTheDocument()
+    await user.click(within(table).getByRole('button', { name: /^Name.*information/i }))
+    expect(await screen.findByRole('note')).toHaveTextContent(
+      'The registry name used to select this technique for a run. Expand it to see where the technique comes from: '
+        + 'saved_technique comes back after the backend restarts or is reinitialized, from_configuration comes back '
+        + 'because the server registers it again, and temporary_technique is gone.',
+    )
+  })
+
+  it('shows where each technique comes from in its identity', async () => {
+    const user = userEvent.setup()
+    techniques.listTechniques.mockResolvedValue(techniquePage([
+      { ...technique('saved_one'), origin: 'saved' },
+      { ...technique('startup_one'), origin: 'configuration' },
+      { ...technique('temporary_one'), origin: 'temporary' },
+    ]))
+    render(tree())
+    const table = await screen.findByRole('table', { name: 'Registered techniques' })
+    expect(within(table).queryByText(/^(Saved|From configuration|Temporary)$/)).not.toBeInTheDocument()
+    const identityOf = async (name: string): Promise<string> => {
+      await user.click(within(table).getByRole('button', { name: `Identity for ${name}` }))
+      return within(table).getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
+    }
+
+    expect(await identityOf('saved_one')).toMatch(/^saved_technique\n\{/)
+    expect(await identityOf('startup_one')).toMatch(/^from_configuration\n\{/)
+    expect(await identityOf('temporary_one')).toMatch(/^temporary_technique\n\{/)
+  })
+
+  it('creates a Temporary technique when a converter it uses is Temporary', async () => {
+    converters.listConverters.mockResolvedValue({ items: [
+      { converter_id: 'b64', origin: 'configuration',
+        identifier: { class_name: 'Base64Converter', class_module: 'pyrit.converter', hash: 'b64', pyrit_version: '1' } },
+      { converter_id: 'rot13', origin: 'temporary',
+        identifier: { class_name: 'ROT13Converter', class_module: 'pyrit.converter', hash: 'rot13', pyrit_version: '1' } },
+    ] })
+    techniques.checkSaveability.mockImplementation(async (request) => ({
+      not_saveable_reason: request.request_converters?.includes('rot13')
+        ? "Uses temporary converter 'rot13', which won't exist after a restart."
+        : null,
+    }))
+    render(tree())
+    const user = await openCreate()
+    const name = screen.getByRole('textbox', { name: 'Registry name' })
+    await user.type(name, 'encoded')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
+    await user.click(screen.getByRole('combobox', { name: 'Request converters' }))
+    await user.click(screen.getByTestId('converter-option-b64'))
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeEnabled()
+    await user.click(screen.getByRole('combobox', { name: 'Request converters' }))
+    await user.click(screen.getByTestId('converter-option-rot13'))
+
+    expect(await screen.findByText("This technique can't be saved")).toBeInTheDocument()
+    expect(screen.getByText(/Uses temporary converter 'rot13', which won't exist after a restart\. A Temporary technique is gone after the backend restarts or is reinitialized\./)).toBeInTheDocument()
+    // The saved-name rule doesn't apply to a Temporary technique, so it takes a name the rule refuses.
+    await user.clear(name)
+    await user.type(name, 'Encoded')
+    expect(screen.queryByText(/Use lowercase letters/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create as Temporary' }))
+    await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
+    expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({
+      name: 'Encoded', request_converters: ['b64', 'rot13'], persist: false,
+    })
+  })
+
+  it('keeps the warning in place and decides nothing while edited values are checked again', async () => {
+    const refusal = "Uses temporary converter 'rot13', which won't exist after a restart."
+    const checks = holdTemporaryConverterChecks()
+    render(tree())
+    const user = await openTemporaryConverterTechnique()
+    await waitFor(() => expect(checks).toHaveLength(1))
+    await act(async () => { checks[0].resolve({ not_saveable_reason: refusal }) })
+    expect(screen.getByRole('status')).toHaveTextContent(`This technique can't be saved${refusal}`)
+    // A Temporary technique takes a name the saved-name rule refuses.
+    const name = screen.getByRole('textbox', { name: 'Registry name' })
+    await user.clear(name)
+    await user.type(name, 'Encoded')
+
+    await user.type(screen.getByRole('spinbutton', { name: 'max_attempts_on_failure' }), '1')
+
+    // The last answer stays in view while the new values are checked, but it doesn't decide how they're created.
+    expect(screen.getByRole('status')).toHaveTextContent(`Checking whether this technique can be saved...${refusal}`)
+    const checking = screen.getByRole('button', { name: 'Checking...' })
+    expect(checking).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByText(/Use lowercase letters/)).not.toBeInTheDocument()
+    await user.click(checking)
+    expect(techniques.createTechnique).not.toHaveBeenCalled()
+    await waitFor(() => expect(checks).toHaveLength(2))
+    await act(async () => { checks[1].resolve({ not_saveable_reason: refusal }) })
+    expect(screen.getByRole('status')).toHaveTextContent(`This technique can't be saved${refusal}`)
+    expect(screen.queryByText(/Use lowercase letters/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create as Temporary' }))
+    await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
+    expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({ name: 'Encoded', persist: false })
+  })
+
+  it('stops checking again when a recheck after a refusal fails, so saving reports its own refusal', async () => {
+    const checks = holdTemporaryConverterChecks()
+    render(tree())
+    const user = await openTemporaryConverterTechnique()
+    await waitFor(() => expect(checks).toHaveLength(1))
+    await act(async () => { checks[0].resolve({ not_saveable_reason: 'Refused.' }) })
+    await user.type(screen.getByRole('spinbutton', { name: 'max_attempts_on_failure' }), '1')
+    expect(screen.getByRole('status')).toHaveTextContent('Checking whether this technique can be saved...Refused.')
+
+    await waitFor(() => expect(checks).toHaveLength(2))
+    await act(async () => { checks[1].reject(new Error('Network Error')) })
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
+    await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
+    expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({
+      name: 'encoded', params: { max_attempts_on_failure: 1 }, request_converters: ['rot13'], persist: true,
+    })
+  })
+
+  it("doesn't show one attack type's refusal while another type is checked", async () => {
+    const checks = holdTemporaryConverterChecks()
+    render(tree())
+    const user = await openTemporaryConverterTechnique()
+    await waitFor(() => expect(checks).toHaveLength(1))
+    await act(async () => { checks[0].resolve({ not_saveable_reason: 'Refused.' }) })
+    expect(screen.getByRole('status')).toHaveTextContent("This technique can't be saved")
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'RedTeamingAttack')
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Checking...' })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('creates a Temporary technique when its adversarial target is Temporary', async () => {
+    targets.listTargets.mockResolvedValue({
+      items: [makeTarget({ target_registry_name: 'local', origin: 'temporary' })], pagination: { limit: 200, has_more: false },
+    })
+    techniques.checkSaveability.mockImplementation(async (request) => ({
+      not_saveable_reason: request.adversarial_chat === 'local'
+        ? "Uses temporary target 'local', which won't exist after a restart."
+        : null,
+    }))
+    render(tree())
+    const user = await openCreate()
+    await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'adversarial')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'RedTeamingAttack')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Adversarial target' }), 'local')
+
+    expect(await screen.findByText(/Uses temporary target 'local', which won't exist after a restart\./)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create as Temporary' }))
+    await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
+    expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({ adversarial_chat: 'local', persist: false })
+  })
+
+  it('asks the backend whether the technique can be saved', async () => {
+    render(tree())
+    const user = await openCreate()
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
+    await user.click(screen.getByRole('combobox', { name: 'Request converters' }))
+    await user.click(screen.getByTestId('converter-option-b64'))
+
+    await waitFor(() => expect(techniques.checkSaveability).toHaveBeenLastCalledWith(
+      { type: 'PromptSendingAttack', params: {}, request_converters: ['b64'], response_converters: [] },
+      expect.anything(),
+    ))
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeInTheDocument()
+  })
+
+  it('keeps offering Save when the saveability check fails', async () => {
+    techniques.checkSaveability.mockRejectedValue(new Error('Network Error'))
+    render(tree())
+    const user = await openCreate()
+    await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'offline')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
+    await waitFor(() => expect(techniques.checkSaveability).toHaveBeenCalled())
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
+    await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
+    expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({ name: 'offline', persist: true })
+  })
+
+  it('offers a Temporary technique when the server refuses to save it, until a value changes', async () => {
+    techniques.createTechnique.mockRejectedValueOnce(axiosError(400, {
+      type: '/errors/not-saveable',
+      detail: 'Refused. It can still be created without saving it.',
+      not_saveable_reason: 'Refused.',
+    }))
+    render(tree())
+    const user = await openCreate()
+    await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'refused')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
+
+    // The cause and the Temporary note, each once.
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Refused. A Temporary technique is gone after the backend restarts or is reinitialized.',
+    )
+    expect(screen.queryByText(/It can still be created without saving it/)).not.toBeInTheDocument()
+    expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({ persist: true })
+    await user.type(screen.getByRole('spinbutton', { name: 'max_attempts_on_failure' }), '1')
+    expect(screen.queryByText(/Refused\./)).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
+    await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(2))
+    expect(techniques.createTechnique.mock.calls[1][0]).toMatchObject({
+      name: 'refused', params: { max_attempts_on_failure: 1 }, persist: true,
+    })
+  })
+
+  it('creates the refused technique as Temporary when asked', async () => {
+    techniques.createTechnique.mockRejectedValueOnce(
+      axiosError(400, { type: '/errors/not-saveable', detail: 'Refused. It can still be created without saving it.' }),
+    )
+    render(tree())
+    const user = await openCreate()
+    await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'refused')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Create as Temporary' }))
+
+    await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(2))
+    expect(techniques.createTechnique.mock.calls[1][0]).toMatchObject({ name: 'refused', persist: false })
+  })
+
+  it('shows a taken name on the name field and needs a lowercase name to save', async () => {
+    const taken = "Technique 'first' already exists (names are case-insensitive)"
+    techniques.createTechnique.mockRejectedValueOnce(
+      axiosError(409, { detail: taken, errors: [{ field: 'body.name', message: taken }] }),
+    )
+    render(tree())
+    const user = await openCreate()
+    const name = screen.getByRole('textbox', { name: 'Registry name' })
+    await user.type(name, 'First')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
+
+    // Once the check says it can be saved, the rule is given once, by the error, then the field's help.
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeDisabled()
+    expect(name).toHaveAccessibleDescription(
+      'Use lowercase letters, digits and underscores, starting with a letter (max 64 characters). '
+        + 'A unique name used to find and reuse this technique. Adding a technique does not run an attack.',
+    )
+    await user.clear(name)
+    await user.type(name, 'first')
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
+    expect(await screen.findByText("Technique 'first' already exists (names are case-insensitive)")).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeDisabled()
+    await user.type(name, '_2')
+    expect(screen.queryByText("Technique 'first' already exists (names are case-insensitive)")).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeEnabled()
+  })
+
+  it('shows a taken tag on Tags and lets it be changed and saved again', async () => {
+    const taken = "Tag 'first' conflicts with a technique name"
+    techniques.createTechnique.mockRejectedValueOnce(
+      axiosError(409, { detail: taken, errors: [{ field: 'body.tags', message: taken }] }),
+    )
+    render(tree())
+    const user = await openCreate()
+    const name = screen.getByRole('textbox', { name: 'Registry name' })
+    await user.type(name, 'fresh')
+    const tags = screen.getByRole('textbox', { name: 'Tags' })
+    await user.type(tags, 'first')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
+    await waitFor(() => expect(tags).toHaveAccessibleDescription(expect.stringContaining(taken)))
+    expect(tags).toHaveAttribute('aria-invalid', 'true')
+    expect(name).not.toHaveAccessibleDescription(expect.stringContaining(taken))
+    expect(name).not.toHaveAttribute('aria-invalid', 'true')
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeDisabled()
+
+    await user.clear(tags)
+    await user.type(tags, 'single_turn')
+    expect(screen.queryByText(taken)).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
+
+    await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(2))
+    expect(techniques.createTechnique.mock.calls[1][0]).toMatchObject({ name: 'fresh', tags: ['single_turn'] })
+  })
+
+  it('shows a conflict that names no field above the form', async () => {
+    const taken = "The technique name or tag 'fresh' is taken."
+    techniques.createTechnique.mockRejectedValueOnce(axiosError(409, { detail: taken }))
+    render(tree())
+    const user = await openCreate()
+    const name = screen.getByRole('textbox', { name: 'Registry name' })
+    await user.type(name, 'fresh')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(taken)
+    expect(name).not.toHaveAccessibleDescription(expect.stringContaining(taken))
   })
 })

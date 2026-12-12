@@ -82,7 +82,11 @@ from pyrit.registry import (
     TargetRegistry,
     owner_metadata,
 )
-from pyrit.registry.instance_registry import SAVED_ENTRY_METADATA_KEY, registry_entry_origin
+from pyrit.registry.instance_registry import (
+    SAVED_ENTRY_METADATA_KEY,
+    SavedEntryReplacementError,
+    registry_entry_origin,
+)
 from pyrit.scenario import (
     AttackTechniqueFactory,
     DatasetSource,
@@ -392,18 +396,67 @@ async def test_launch_scripts_cannot_replace_a_saved_entry_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_tools_launch_script_cannot_use_a_saved_technique_in_its_place_async() -> None:
+@pytest.mark.parametrize(
+    ("saved_name", "saved_tags"), [("role_play_tool_calls", []), ("tools", []), ("formal", ["Tools"])]
+)
+async def test_tools_launch_script_cannot_use_a_saved_technique_in_its_place_async(
+    saved_name: str, saved_tags: list[str]
+) -> None:
     AttackTechniqueRegistry.reset_registry_singleton()
+    ConverterRegistry.reset_registry_singleton()
+    TargetRegistry.reset_registry_singleton()
     registry = AttackTechniqueRegistry.get_registry_singleton()
-    saved = AttackTechniqueFactory(name="role_play_tool_calls", attack_class=PromptSendingAttack)
+    saved = AttackTechniqueFactory(name=saved_name, attack_class=PromptSendingAttack, technique_tags=saved_tags)
     registry.instances.register_runtime(saved, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"})
+    # The script's converter uses the adversarial chat, so a clash on its tags is reached only with one registered.
+    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="adversarial_chat")
     try:
         with pytest.raises(
-            SavedEntryLaunchConflictError, match="'tools' would replace the saved technique 'role_play_tool_calls'"
+            SavedEntryLaunchConflictError, match=f"'tools' would replace the saved technique '{saved_name}'"
         ):
             await _run_launch_scripts_async({"tools": ToolsInitializer()})
 
-        assert registry.instances.get("role_play_tool_calls") is saved
+        assert registry.instances.get(saved_name) is saved
+        assert list(registry.instances.get_names()) == [saved_name]
+        # A converter left behind would make every later launch with this script fail on its name.
+        assert ConverterRegistry.get_registry_singleton().instances.get("role_play_tool_calls") is None
+    finally:
+        AttackTechniqueRegistry.reset_registry_singleton()
+        ConverterRegistry.reset_registry_singleton()
+        TargetRegistry.reset_registry_singleton()
+
+
+class _TechniqueLaunchScript:
+    """A launch script that registers a technique the way the Techniques initializer does."""
+
+    def __init__(self, *, name: str, swallow: bool = False) -> None:
+        self._name = name
+        self._swallow = swallow
+
+    async def initialize_async(self) -> None:
+        factory = AttackTechniqueFactory(name=self._name, attack_class=PromptSendingAttack)
+        try:
+            AttackTechniqueRegistry.get_registry_singleton().register_from_factories([factory])
+        except SavedEntryReplacementError:
+            if not self._swallow:
+                raise
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("swallow", [False, True])
+async def test_launch_scripts_cannot_take_a_saved_techniques_tag_async(swallow: bool) -> None:
+    AttackTechniqueRegistry.reset_registry_singleton()
+    registry = AttackTechniqueRegistry.get_registry_singleton()
+    saved = AttackTechniqueFactory(name="formal", attack_class=PromptSendingAttack, technique_tags=["custom"])
+    registry.instances.register_runtime(saved, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"})
+    try:
+        with pytest.raises(
+            SavedEntryLaunchConflictError, match="'techniques' would replace the saved technique 'formal'"
+        ):
+            await _run_launch_scripts_async({"techniques": _TechniqueLaunchScript(name="custom", swallow=swallow)})
+
+        assert registry.instances.get("custom") is None
+        assert registry.instances.get("formal") is saved
     finally:
         AttackTechniqueRegistry.reset_registry_singleton()
 
@@ -643,7 +696,7 @@ def test_targetless_rerun_validates_all_modern_role_references(current_hash: str
         else:
             with pytest.raises(ScenarioRunConflictError, match="dependencies changed"):
                 service._validate_rerun_references(stored=stored, request=request)
-    resolve.assert_called_once_with(scenario_name="test", request=request)
+    resolve.assert_called_once_with(scenario_name="test", request=request, dataset_config=None)
     registry.create_and_initialize_async.assert_not_called()
 
 

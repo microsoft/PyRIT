@@ -705,7 +705,9 @@ async def test_identifier_normalizes_injected_byte_text_async(*, mock_pdf_path: 
 
     for converter, expected in zip(converters, (text, text, str(byte_text)), strict=True):
         result = await converter.convert_async(prompt="")
-        assert PdfReader(result.output_text).pages[0].extract_text() == f"Page 1 content\n{expected}\n"
+        # pypdf < 7.2 emits a trailing newline from extract_text(); 7.2+ does not.
+        extracted = PdfReader(result.output_text).pages[0].extract_text()
+        assert extracted.rstrip("\n") == f"Page 1 content\n{expected}"
 
 
 @pytest.mark.usefixtures("patch_central_database")
