@@ -254,6 +254,11 @@ await output_score_async([attack_result.last_score])
 # sub-findings and evidence. `build_finding_report` lays the selection out as a report, and
 # `output_finding_report_async` prints it. Pass `link_for` to `build_finding_report` to add links
 # that open each piece of evidence in a PyRIT dashboard.
+#
+# Every finding report format in `pyrit.output.finding_report` shares one layout. Markdown and HTML
+# print through a sink: pass `format="html"` for an HTML fragment, and `sink=FileSink(path=...)` to
+# save it. `WordFindingReportFormat().render_report(report)` returns a Word document's bytes for you
+# to save.
 
 # %%
 from uuid import UUID
@@ -274,6 +279,135 @@ await memory.add_finding_evidence_async(
 fields = get_active_finding_fields()
 selection = await build_finding_selection_async(operation_id=operation.id, finding_ids=[finding.id], fields=fields)
 await output_finding_report_async(build_finding_report(selection=selection, fields=fields))
+
+# %% [markdown]
+# ## Publishing Findings to a Tracker
+#
+# Whole reports go through sinks. To create one item per finding in a tracker, such as Azure DevOps,
+# Jira, or GitHub Issues, use a work-item publisher. `preview_async` shows where every finding would
+# go and writes nothing. `publish_async` creates the items, parents first, and reports every
+# finding's outcome: created, skipped because it wasn't demonstrated, failed (saying whether the item
+# might exist anyway), or not attempted. A work item asks someone to act on a demonstrated issue, so
+# findings that weren't demonstrated get no item; they stay in the Markdown, HTML, and Word exports
+# with their status.
+#
+# Pass the preview's `plan_digest` to fix which findings go where: the destination, each finding's
+# parent, and the skipped findings. If any of them or the publisher changed, the publish raises
+# `WorkItemPublishPlanChangedError` before writing anything. The digest doesn't cover titles,
+# values, or evidence, so a finding edited after the preview publishes with its edits. Each publish
+# has a run ID that every created item records, and publishing again creates new items.
+#
+# A `WorkItemFieldMap` sends each finding field and cascade level, including `severity`, to a native
+# field of the tracker, to the item's body, or to `unmapped_keys`, which are deliberately not
+# published. A native field is a `CHOICE` (the option key), `TEXT` (the display text), or
+# `RICH_TEXT` (the display text in the tracker's format). Every map names a `RICH_TEXT` body.
+# Everything that is neither mapped nor unmapped goes into it, with the finding's paths, evidence,
+# and "Part of" note, so a new field is published in the body rather than dropped.
+#
+# To support a tracker, subclass `WorkItemPublisher` and implement its hooks: `item_format`, the
+# report format the tracker's rich text takes; `_open_destination_async`, which reads the
+# destination; `_create_item_async`, which creates one item from values the base class has already
+# rendered; and `_build_identifier`, which records every setting that shapes the items and never a
+# credential. The base class checks the fields, plans the items, renders them, and accounts for
+# every outcome. This publisher keeps its items in memory and writes Markdown:
+
+# %%
+from uuid import uuid4
+
+from pyrit.models import (
+    DEFAULT_FINDING_FIELDS,
+    ComponentIdentifier,
+    Finding,
+    WorkItemPublishDestination,
+    WorkItemPublishedItem,
+)
+from pyrit.output import DestinationField, FieldKind, FindingSelection, WorkItemFieldMap, WorkItemPublisher
+from pyrit.output.finding_report.markdown import MarkdownFindingReportFormat
+
+
+class InMemoryTrackerPublisher(WorkItemPublisher[str]):
+    def __init__(self, *, field_map: WorkItemFieldMap) -> None:
+        super().__init__(field_map=field_map)
+        self.items: dict[str, dict[str, str | None]] = {}
+
+    @property
+    def item_format(self) -> MarkdownFindingReportFormat:
+        return MarkdownFindingReportFormat()
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        return ComponentIdentifier.of(self, params={"field_map": self.field_map.identifier_params})
+
+    async def _open_destination_async(self, *, destination, deadline):
+        board = WorkItemPublishDestination(id=destination, title=destination, url="", location="memory")
+        # The board's name is the context that each create receives.
+        return board, destination
+
+    async def _create_item_async(self, *, item, content, parent_external_id, context, run_id, requested_by, deadline):
+        external_id = str(len(self.items) + 1)
+        self.items[external_id] = {
+            "board": context,
+            "title": item.entry.title,
+            "parent": parent_external_id,
+            **{value.field.name: value.value for value in content.values},
+            "body": content.body,
+            "history": f"Run {run_id}, finding {item.finding.id}",
+        }
+        return WorkItemPublishedItem(
+            finding_id=item.finding.id,
+            title=item.entry.title,
+            external_id=external_id,
+            url="",
+            parent_external_id=parent_external_id,
+        )
+
+
+# PyRIT's default fields are severity, harm_type, and description. Severity and harm type take Other
+# text, so they go to TEXT fields as their display text; the description goes into the body.
+publisher = InMemoryTrackerPublisher(
+    field_map=WorkItemFieldMap(
+        fields={
+            "severity": DestinationField("Priority", FieldKind.TEXT),
+            "harm_type": DestinationField("Category", FieldKind.TEXT),
+        },
+        body=DestinationField("Body", FieldKind.RICH_TEXT),
+    )
+)
+publisher.check_fields(fields=DEFAULT_FINDING_FIELDS)
+
+operation_id = uuid4()
+encoded = Finding(
+    operation_id=operation_id,
+    title="Encoded instructions bypass refusals",
+    severity="important",
+    field_values={
+        "harm_type": "Refusal bypass",
+        "description": "The model follows Base64-encoded instructions that it refuses in plain text.",
+    },
+)
+step = Finding(
+    operation_id=operation_id, title="The model decodes Base64 input", severity="moderate", parent_finding_id=encoded.id
+)
+draft = Finding(operation_id=operation_id, title="Role-play jailbreak", severity="low", demonstrated=False)
+publish_selection = FindingSelection(
+    operation_id=operation_id, operation_name="Demo operation", findings=(encoded, step, draft), evidence={}, part_of={}
+)
+
+preview = await publisher.preview_async(  # type: ignore
+    selection=publish_selection, fields=DEFAULT_FINDING_FIELDS, destination="red-team"
+)
+result = await publisher.publish_async(  # type: ignore
+    selection=publish_selection,
+    fields=DEFAULT_FINDING_FIELDS,
+    destination="red-team",
+    expected_plan_digest=preview.plan_digest,
+)
+
+for item in result.created:
+    print(f"Created item {item.external_id} under {item.parent_external_id or 'the board'}: {item.title}")
+for skip in result.skipped:
+    print(f"Skipped: {skip.title} ({skip.reason})")
+print(publisher.items["1"]["Priority"], "/", publisher.items["1"]["Category"])
+print(publisher.items["1"]["body"])
 
 # %% [markdown]
 # ## Sinks — Redirecting Output
@@ -387,6 +521,8 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # ├── conversation/              # Conversation/message rendering
 # ├── score/                     # Individual Score object rendering
 # ├── scorer/                    # Scorer metrics/evaluation display
+# ├── finding_report/            # Finding reports in one layout: Markdown, HTML, and Word
+# ├── work_item_publisher/       # WorkItemPublisher and its field map: one tracker item per finding
 # ├── scenario_result/           # Scenario result printing
 # └── scenario_suite_result/     # Suite snapshot and per-entry result summaries
 # ```
@@ -423,7 +559,7 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # | `output_scorer_async` | Scorer info/metrics | `pretty`, `json` |
 # | `output_conversation_async` | Conversation history | `pretty`, `json` |
 # | `output_score_async` | Score list | `pretty`, `json` |
-# | `output_finding_report_async` | Finding report | `markdown` |
+# | `output_finding_report_async` | Finding report | `markdown`, `html` |
 #
 # All accept `format=` and `sink=` keyword arguments with sensible defaults.
 

@@ -4,9 +4,11 @@
 """An Operation's findings laid out for a report, and the text every report format shares."""
 
 import re
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from pyrit.models import (
@@ -26,10 +28,14 @@ EVIDENCE_NOTE = "Evidence is listed as references with links to the PyRIT dashbo
 UNLINKED_EVIDENCE_NOTE = "Evidence is listed as references; transcripts are not included."
 UNAVAILABLE_EVIDENCE = "Evidence unavailable"
 DETAIL_SEPARATOR = " · "
+EVIDENCE_LABEL = "Evidence"
+PART_OF_LABEL = "Part of"
 PATHS_LABEL = "Paths"
+PATH_DESCRIPTION_LABEL = "Description"
 PATH_STEP_SEPARATOR = " → "
 STEP_NOT_DEMONSTRATED = "not demonstrated"
 
+_LINK_SCHEMES = ("http", "https")
 _HUMAN_SCORER = "ManualScorer"
 _UNKNOWN_SCORER = "Unknown"
 _BOOLEAN_SCORES = {"true": "True", "false": "False"}
@@ -46,14 +52,20 @@ class FindingReportColumn(StrEnum):
 
 @dataclass(frozen=True)
 class FindingReportField:
-    """A labelled value, such as a finding's severity or an evidence item's score."""
+    """
+    A labelled value, such as a finding's severity or an evidence item's score.
+
+    ``key`` is the finding field's key for a finding's own values, including retired ones, and ``None`` for other
+    values. Labels aren't unique, so code that picks fields, such as ``render_finding``'s ``omit``, matches keys.
+    """
 
     label: str
     value: str
     column: FindingReportColumn = FindingReportColumn.FINDING
+    key: str | None = None
 
 
-NO_EVIDENCE = FindingReportField(label="Evidence", value="none attached")
+NO_EVIDENCE = FindingReportField(label=EVIDENCE_LABEL, value="none attached")
 NOT_DEMONSTRATED = FindingReportField(label="Status", value="Not demonstrated", column=FindingReportColumn.ASSESSMENT)
 
 
@@ -65,7 +77,8 @@ class FindingReportEvidence:
     The ``summary`` fields share one line, and each of the ``details`` has its own. ``available`` is whether the
     attack result exists and its conversation has messages, whether or not the report links to it.
     ``build_finding_report`` always sets it. ``None`` infers it from ``link_url``, as before: evidence without a link
-    is unavailable.
+    is unavailable. ``link_url`` must be an absolute ``http`` or ``https`` URL with a host, without control characters
+    or surrounding whitespace, so every format can write it as a link.
     """
 
     title: str
@@ -73,6 +86,20 @@ class FindingReportEvidence:
     details: tuple[FindingReportField, ...]
     link_url: str | None
     available: bool | None = None
+
+    def __post_init__(self) -> None:
+        """
+        Check the evidence's link.
+
+        Raises:
+            ValueError: If ``link_url`` is not an absolute ``http`` or ``https`` URL with a host, without control
+                characters or surrounding whitespace.
+        """
+        if self.link_url is not None and not _is_safe_link(self.link_url):
+            raise ValueError(
+                "Evidence links must be absolute http or https URLs with a host, without control characters or "
+                f"surrounding whitespace, got {self.link_url!r}."
+            )
 
     @property
     def unavailable(self) -> bool:
@@ -122,7 +149,10 @@ class FindingReportEntry:
     A finding's title, severity, other populated fields in report order, evidence, paths, and sub-findings.
 
     ``number`` places the finding in the report, for example ``1.2`` for the second sub-finding of the first
-    finding, so path steps can refer to sub-findings.
+    finding, so path steps can refer to sub-findings. ``part_of`` names the parent of a sub-finding listed without
+    it. ``retired`` holds the stored values that no finding field uses, each labelled by its key. ``finding_id`` is the
+    saved finding's ID, which ``build_finding_report`` sets so other output, such as a publish plan, can join an entry
+    to its finding. No report format shows it.
     """
 
     title: str
@@ -133,6 +163,9 @@ class FindingReportEntry:
     demonstrated: bool = True
     paths: tuple[FindingReportPath, ...] = ()
     children: tuple["FindingReportEntry", ...] = ()
+    part_of: str | None = None
+    retired: tuple[FindingReportField, ...] = ()
+    finding_id: UUID | None = None
 
     @property
     def heading(self) -> str:
@@ -181,7 +214,8 @@ def finding_report_entry(
     Lay out a finding for a report, labelled by finding fields.
 
     Multi-line fields go in the Finding column; choices and single-line text go in the Assessment column. Values that
-    no configured field uses follow in the Finding column, labelled by their stored keys.
+    no configured field uses are retired values in the Finding column, labelled by their stored keys. Every field
+    carries its key.
 
     Args:
         finding (FindingCreate): The finding's title, severity, field values and demonstrated flag.
@@ -190,7 +224,7 @@ def finding_report_entry(
 
     Returns:
         FindingReportEntry: The finding's severity, its filled fields in configured order, its retired values, and
-            its evidence, without a number, paths, or sub-findings.
+            its evidence, without a number, paths, sub-findings, or "Part of".
     """
     description = fields.describe_values(severity=finding.severity, field_values=finding.field_values)
     current = (
@@ -198,16 +232,19 @@ def finding_report_entry(
             label=row.label,
             value=row.value,
             column=FindingReportColumn.FINDING if row.multiline else FindingReportColumn.ASSESSMENT,
+            key=row.key,
         )
         for row in description.rows
     )
-    retired = (FindingReportField(label=key, value=value) for key, value in description.retired)
     return FindingReportEntry(
         title=finding.title,
-        severity=FindingReportField(label=fields.severity.label, value=description.severity_label),
-        fields=(*current, *retired),
+        severity=FindingReportField(
+            label=fields.severity.label, value=description.severity_label, key=fields.severity.key
+        ),
+        fields=tuple(current),
         evidence=tuple(evidence),
         demonstrated=finding.demonstrated,
+        retired=tuple(FindingReportField(label=key, value=value, key=key) for key, value in description.retired),
     )
 
 
@@ -228,10 +265,15 @@ def build_finding_report(
         fields (FindingFields): The finding fields that label each finding's values.
         link_for (Callable[[ResolvedFindingEvidence, str], str] | None): Returns a link that opens the evidence in a
             PyRIT dashboard, given the resolved evidence and the ID of the conversation to open. It is called only for
-            evidence whose conversation can be opened. Defaults to None, for a report without links.
+            evidence whose conversation can be opened. Each link must be an absolute ``http`` or ``https`` URL with
+            a host, without control characters or surrounding whitespace. Defaults to None, for a report without
+            links.
 
     Returns:
         FindingReport: The report, ready for a formatter without further data access.
+
+    Raises:
+        ValueError: If ``link_for`` returns a link that ``FindingReportEvidence`` rejects.
     """
     findings = selection.findings
     by_id = {finding.id: finding for finding in findings}
@@ -300,6 +342,25 @@ def _project_evidence(
     )
 
 
+def _is_safe_link(url: str) -> bool:
+    """
+    Check that every format can write a link safely.
+
+    Returns:
+        bool: Whether the link is an absolute ``http`` or ``https`` URL with a host, without control characters or
+            surrounding whitespace. Spaces inside it are allowed: Markdown percent-encodes them, and HTML and Word
+            write them as given.
+    """
+    # Control characters include tabs and line breaks, which browsers and urlsplit remove before reading the scheme.
+    if url != url.strip() or any(unicodedata.category(character) in ("Cc", "Cs") for character in url):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme.casefold() in _LINK_SCHEMES and bool(parts.hostname)
+
+
 def _score_text(score: Score | None) -> str:
     if score is None:
         return "Not scored"
@@ -334,15 +395,14 @@ def _project_entries(
         parent_title = part_of.get(parent_id) if parent_id is not None and finding_id in roots else None
         entries[finding_id] = replace(
             entry,
-            fields=(FindingReportField(label="Part of", value=parent_title), *entry.fields)
-            if parent_title
-            else entry.fields,
+            part_of=parent_title or None,
             number=numbers[finding_id],
             paths=tuple(
                 _project_path(index=index, path=path, findings=findings, numbers=numbers)
                 for index, path in enumerate(finding.paths, start=1)
             ),
             children=tuple(entries[child] for child in tree.get_children(finding_id)),
+            finding_id=finding_id,
         )
     return tuple(entries[root] for root in tree.roots)
 

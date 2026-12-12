@@ -5,20 +5,18 @@ import re
 from urllib.parse import quote
 
 from pyrit.output.base import PrinterBase
+from pyrit.output.finding_report.format import (
+    FindingReportEvidenceView,
+    FindingReportPathView,
+    FindingReportStepView,
+    TextFindingReportFormat,
+)
 from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
-    NO_EVIDENCE,
     PATH_STEP_SEPARATOR,
-    PATHS_LABEL,
-    STEP_NOT_DEMONSTRATED,
-    UNAVAILABLE_EVIDENCE,
     FindingReport,
     FindingReportColumn,
-    FindingReportEntry,
-    FindingReportEvidence,
     FindingReportField,
-    FindingReportPath,
-    FindingReportStep,
     plain_text,
 )
 from pyrit.output.sink import Sink
@@ -32,12 +30,112 @@ _FINDING_HEADING_LEVEL = 2
 _DEEPEST_HEADING_LEVEL = 6
 
 
+class MarkdownFindingReportFormat(TextFindingReportFormat):
+    """
+    The finding report layout in Markdown.
+
+    Lays a finding out like a two-column table read top to bottom, Assessment first, and keeps authored text as
+    escaped prose. Each section is a block, and sub-findings follow their parent under deeper headings.
+    """
+
+    def start(self) -> None:
+        """Begin a render without blocks."""
+        self._blocks: list[str] = []
+
+    def start_report(self, *, title: str, note: str) -> None:
+        """
+        Write the report's title as the only h1, and its note.
+
+        Args:
+            title (str): The report's title.
+            note (str): The note under the title.
+        """
+        self._blocks.extend([f"# {_markdown_inline(title)}", _markdown_text(note)])
+
+    def start_finding(self, *, heading: str, depth: int) -> None:
+        """
+        Write a finding's heading, one level deeper for each level of sub-finding, down to h6.
+
+        Args:
+            heading (str): The finding's numbered title.
+            depth (int): 0 for a top-level finding.
+        """
+        level = min(_FINDING_HEADING_LEVEL + depth, _DEEPEST_HEADING_LEVEL)
+        self._blocks.append(f"{'#' * level} {_markdown_inline(heading)}")
+
+    def write_fields(self, fields: tuple[FindingReportField, ...], *, column: FindingReportColumn) -> None:
+        """
+        Write each field as its own block, with a bold label.
+
+        Args:
+            fields (tuple[FindingReportField, ...]): The fields.
+            column (FindingReportColumn): Unused: Markdown has one column, which the layout orders.
+        """
+        self._blocks.extend(_markdown_field(field) for field in fields)
+
+    def write_value(self, value: str) -> None:
+        """
+        Write a value as a block of escaped prose.
+
+        Args:
+            value (str): The authored text.
+        """
+        self._blocks.append(_markdown_text(value))
+
+    def write_paths(self, paths: tuple[FindingReportPathView, ...], *, label: str) -> None:
+        """
+        Write the paths as a numbered list, each with its steps and, below it, its description.
+
+        Args:
+            paths (tuple[FindingReportPathView, ...]): The paths.
+            label (str): The list's label.
+        """
+        lines = [f"**{_markdown_inline(label)}:**", ""]
+        for index, path in enumerate(paths, start=1):
+            steps = PATH_STEP_SEPARATOR.join(_markdown_step(step) for step in path.steps)
+            # The bold name keeps authored text from starting a nested list inside the item.
+            lines.append(f"{index}. **{_markdown_inline(path.name)}** ({_markdown_inline(path.status)}): {steps}")
+            if path.description is not None:
+                lines.append(_markdown_sub_item(_markdown_field(path.description)))
+        self._blocks.append("\n".join(lines))
+
+    def write_evidence(self, evidence: tuple[FindingReportEvidenceView, ...], *, label: str) -> None:
+        """
+        Write the evidence as a bulleted list of linked or bold titles, each with its fields as sub-items.
+
+        Args:
+            evidence (tuple[FindingReportEvidenceView, ...]): The evidence.
+            label (str): The list's label.
+        """
+        lines = [f"**{_markdown_inline(label)}:**", ""]
+        for entry in evidence:
+            title = _markdown_inline(entry.title)
+            if entry.link_url is not None:
+                lines.append(f"- [{title}](<{_MARKDOWN_DESTINATION_UNSAFE.sub(_percent_encode, entry.link_url)}>)")
+            else:
+                lines.append(f"- **{title}**")
+            items = [DETAIL_SEPARATOR.join(_markdown_field(field) for field in entry.summary)] if entry.summary else []
+            items.extend(_markdown_field(field) for field in entry.details)
+            if entry.note:
+                items.append(_markdown_inline(entry.note))
+            lines.extend(_markdown_sub_item(item) for item in items)
+        self._blocks.append("\n".join(lines))
+
+    def finish(self) -> str:
+        """
+        Join the blocks with blank lines.
+
+        Returns:
+            str: The Markdown, ending in a newline, or an empty string if nothing was written.
+        """
+        return "\n\n".join(self._blocks) + "\n" if self._blocks else ""
+
+
 class MarkdownFindingReportPrinter(PrinterBase):
     """
     Markdown printer for a report of an Operation's findings.
 
-    Lays the report out like a two-column table read top to bottom, and keeps authored text as escaped prose.
-    Sub-findings follow their parent under deeper headings.
+    Renders the report with ``MarkdownFindingReportFormat`` and writes it to a sink.
     """
 
     def __init__(self, *, sink: Sink | None = None) -> None:
@@ -48,6 +146,7 @@ class MarkdownFindingReportPrinter(PrinterBase):
             sink (Sink | None): Output sink. Defaults to StdoutSink().
         """
         super().__init__(sink=sink)
+        self._format = MarkdownFindingReportFormat()
 
     async def render_async(self, report: FindingReport) -> str:
         """
@@ -62,63 +161,12 @@ class MarkdownFindingReportPrinter(PrinterBase):
         Returns:
             str: The Markdown document.
         """
-        blocks = [f"# Findings - {_markdown_inline(report.operation_name)}", report.evidence_note]
-        # Depth-first without recursion, so a deep decomposition cannot exhaust the stack.
-        pending = [(finding, 0) for finding in reversed(report.findings)]
-        while pending:
-            finding, depth = pending.pop()
-            blocks.extend(_markdown_finding(finding=finding, depth=depth))
-            pending.extend((child, depth + 1) for child in reversed(finding.children))
-        return "\n\n".join(blocks) + "\n"
+        return self._format.render_report(report)
 
 
-def _markdown_finding(*, finding: FindingReportEntry, depth: int) -> list[str]:
-    level = min(_FINDING_HEADING_LEVEL + depth, _DEEPEST_HEADING_LEVEL)
-    status = (finding.status,) if finding.status else ()
-    assessment = [field for field in finding.fields if field.column == FindingReportColumn.ASSESSMENT]
-    account = [field for field in finding.fields if field.column == FindingReportColumn.FINDING]
-    blocks = [f"{'#' * level} {_markdown_inline(finding.heading)}"]
-    blocks.extend(_markdown_field(field) for field in (finding.severity, *status, *assessment, *account))
-    if finding.paths:
-        blocks.append(_markdown_paths(finding.paths))
-    blocks.append(_markdown_evidence(finding.evidence))
-    return blocks
-
-
-def _markdown_paths(paths: tuple[FindingReportPath, ...]) -> str:
-    lines = [f"**{PATHS_LABEL}:**", ""]
-    for index, path in enumerate(paths, start=1):
-        steps = PATH_STEP_SEPARATOR.join(_markdown_step(step) for step in path.steps)
-        # The bold name keeps authored text from starting a nested list inside the item.
-        lines.append(f"{index}. **{_markdown_inline(path.name)}** ({path.status}): {steps}")
-        if path.description:
-            lines.append(
-                _markdown_sub_item(_markdown_field(FindingReportField(label="Description", value=path.description)))
-            )
-    return "\n".join(lines)
-
-
-def _markdown_step(step: FindingReportStep) -> str:
-    label = _markdown_inline(step.label)
-    return label if step.demonstrated else f"{label} ({STEP_NOT_DEMONSTRATED})"
-
-
-def _markdown_evidence(evidence: tuple[FindingReportEvidence, ...]) -> str:
-    if not evidence:
-        return _markdown_field(NO_EVIDENCE)
-    lines = [f"**{NO_EVIDENCE.label}:**", ""]
-    for entry in evidence:
-        title = _markdown_inline(entry.title)
-        if entry.link_url is not None:
-            lines.append(f"- [{title}](<{_MARKDOWN_DESTINATION_UNSAFE.sub(_percent_encode, entry.link_url)}>)")
-        else:
-            lines.append(f"- **{title}**")
-        items = [DETAIL_SEPARATOR.join(_markdown_field(field) for field in entry.summary)] if entry.summary else []
-        items.extend(_markdown_field(field) for field in entry.details)
-        if entry.unavailable:
-            items.append(UNAVAILABLE_EVIDENCE)
-        lines.extend(_markdown_sub_item(item) for item in items)
-    return "\n".join(lines)
+def _markdown_step(step: FindingReportStepView) -> str:
+    text = _markdown_inline(step.text)
+    return f"{text} ({_markdown_inline(step.note)})" if step.note else text
 
 
 def _markdown_sub_item(text: str) -> str:
@@ -139,6 +187,16 @@ def _markdown_inline(value: str) -> str:
         str: The text on one line, with Markdown and HTML syntax characters escaped.
     """
     return _MARKDOWN_SPECIAL.sub(r"\\\g<0>", re.sub(r"\n+", " ", plain_text(value)))
+
+
+def _markdown_text(value: str) -> str:
+    """
+    Keep text's lines and paragraphs as a block of its own, without letting any line start Markdown or HTML syntax.
+
+    Returns:
+        str: Escaped lines, joined by hard line breaks, with one blank line between paragraphs.
+    """
+    return _MARKDOWN_BLOCK_MARKER.sub(r"\1\\", _markdown_prose(value))
 
 
 def _markdown_prose(value: str) -> str:

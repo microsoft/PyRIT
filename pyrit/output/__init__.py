@@ -12,6 +12,8 @@ This module provides:
 - **Convenience functions** (e.g., ``output_attack_async``)
 - **Finding reports**: ``build_finding_selection_async`` gathers an Operation's findings, and ``build_finding_report``
   lays them out for a printer
+- **Work-item publishers** (`WorkItemPublisher`), which create one item per finding in a tracker, with a shared
+  `WorkItemFieldMap`; whole documents go through sinks
 
 File names indicate output format (pretty.py = ANSI-colored, markdown.py = Markdown).
 Abstract methods inside each printer determine the data source (memory, REST, fixtures).
@@ -43,10 +45,35 @@ if TYPE_CHECKING:
         output_scorer_selection_report_async,
     )
     from pyrit.output.sink import FileSink, IPythonMarkdownSink, OutputFormat, Sink, StdoutSink, get_default_sink
+    from pyrit.output.work_item_publisher.base import WorkItemPublisher
+    from pyrit.output.work_item_publisher.errors import (
+        WorkItemPublishCreateError,
+        WorkItemPublishDeadlineError,
+        WorkItemPublishDestinationError,
+        WorkItemPublisherConfigurationError,
+        WorkItemPublishError,
+        WorkItemPublisherUnavailableError,
+        WorkItemPublishPlanChangedError,
+        WorkItemPublishValidationError,
+    )
+    from pyrit.output.work_item_publisher.mapping import (
+        DestinationField,
+        FieldKind,
+        WorkItemContent,
+        WorkItemFieldMap,
+        WorkItemFieldValue,
+    )
+    from pyrit.output.work_item_publisher.plan import (
+        WorkItemPublishPlan,
+        WorkItemPublishPlanItem,
+        plan_work_item_publish,
+    )
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "build_finding_report": "pyrit.output.finding_report.report",
     "build_finding_selection_async": "pyrit.output.finding_report.selection",
+    "DestinationField": "pyrit.output.work_item_publisher.mapping",
+    "FieldKind": "pyrit.output.work_item_publisher.mapping",
     "FileSink": "pyrit.output.sink",
     "FindingSelection": "pyrit.output.finding_report.report",
     "FindingSelectionNotFoundError": "pyrit.output.finding_report.selection",
@@ -65,9 +92,24 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "output_score_async": "pyrit.output.helpers",
     "output_scorer_async": "pyrit.output.helpers",
     "output_scorer_selection_report_async": "pyrit.output.helpers",
+    "plan_work_item_publish": "pyrit.output.work_item_publisher.plan",
     "PrinterBase": "pyrit.output.base",
     "Sink": "pyrit.output.sink",
     "StdoutSink": "pyrit.output.sink",
+    "WorkItemContent": "pyrit.output.work_item_publisher.mapping",
+    "WorkItemFieldMap": "pyrit.output.work_item_publisher.mapping",
+    "WorkItemFieldValue": "pyrit.output.work_item_publisher.mapping",
+    "WorkItemPublishCreateError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishDeadlineError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishDestinationError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublisher": "pyrit.output.work_item_publisher.base",
+    "WorkItemPublisherConfigurationError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublisherUnavailableError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishPlan": "pyrit.output.work_item_publisher.plan",
+    "WorkItemPublishPlanChangedError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishPlanItem": "pyrit.output.work_item_publisher.plan",
+    "WorkItemPublishValidationError": "pyrit.output.work_item_publisher.errors",
 }
 
 __all__ = list(_LAZY_EXPORTS)
