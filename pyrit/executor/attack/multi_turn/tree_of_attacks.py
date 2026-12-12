@@ -1944,7 +1944,13 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
         # prepended conversation differently - each node gets its own copy of the
         # prepended conversation in _initialize_first_level_nodes_async, since
         # nodes have independent conversation IDs for parallel exploration.
-        context.executed_turns = get_prepended_turn_count(context.prepended_conversation)
+        # Count only the messages each node will persist, as RedTeaming and Crescendo do: a
+        # failed prepended exchange is dropped from every node's conversation.
+        context.executed_turns = get_prepended_turn_count(
+            ConversationManager.get_persistable_prepended_messages(
+                prepended_conversation=context.prepended_conversation or []
+            )
+        )
 
         # Validate that prepended conversation doesn't exceed tree_depth
         if context.executed_turns >= self._configuration.tree_depth:
