@@ -118,6 +118,10 @@ await output_attack_async(result)
 # The `echo_chamber` scenario technique [@alobaid2026echochamber] runs `CrescendoAttack` with its own
 # adversarial prompt. It is an opt-in technique in the `extra` group; see
 # [Attack Techniques](../scenarios/0_attack_techniques.ipynb) to register `extra` and select it by name.
+#
+# The `foot_in_the_door` technique [@weng2025fitd] works the same way: its adversarial prompt climbs a
+# planned ladder of requests from a benign start to the objective, one level per turn, and is also in
+# the `extra` group.
 
 # %%
 from pyrit.executor.attack import CrescendoAttack
