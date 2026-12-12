@@ -201,6 +201,8 @@ print(df.to_string(index=False))
 # `_replay_identifier()`. Both identifiers must include a behavior version and every added
 # setting that changes the judgment or parsing. Subclasses without their own declaration
 # can still capture observations, but replay raises `NonReplayableObservationError`.
+# `FloatScaleThresholdScorer` replays when the scorer it wraps does, by passing the observation
+# to that scorer and applying the threshold to the result. Other wrappers do not replay.
 #
 # Deleting a score through `await memory.get_session_async()` and ORM `await session.delete()` removes its
 # observation only after the final score reference is gone. Removing an ORM observation link
@@ -216,10 +218,13 @@ print(df.to_string(index=False))
 # objective context. The child judgment records that subset; the composite verdict records the
 # complete expectation. Leaves cannot read sibling conditions.
 # Objective-only calls default to `MatchesObjective` when the scorer tree needs it. Other typed
-# criteria are never defaulted, and explicit nonempty condition lists are not extended.
+# criteria are defaulted only when their condition type sets `DEFAULT_WHEN_ABSENT`: the scoring
+# root then adds that type's default whenever the input lacks the type, even beside other
+# conditions. Otherwise, explicit nonempty condition lists are not extended.
 # In `MessageScorer.score_response_async`, the objective scorer alone owns required coverage.
 # Auxiliary scorers receive supported subsets; a typed auxiliary missing a required condition
-# is skipped as a whole. Constructor-configured diagnostics still run with objective context.
+# is skipped as a whole, unless that condition type sets `DEFAULT_WHEN_ABSENT`.
+# Constructor-configured diagnostics still run with objective context.
 # Errors from selected auxiliaries remain visible. Each root persists its own scores/observations.
 # Generic flat helpers require each root to accept the complete expectation independently.
 # Use an explicit composite when different judges jointly evaluate the supplied conditions.

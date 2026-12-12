@@ -64,6 +64,15 @@ def test_condition_subclass_requires_matching_literal_default():
             condition_type: Literal["expected"] = "different"  # type: ignore[assignment]
 
 
+def test_a_default_condition_needs_a_default_for_every_field():
+    with pytest.raises(TypeError, match="every field needs a default"):
+
+        class _RequiredFieldDefaultCondition(Condition):
+            DEFAULT_WHEN_ABSENT = True
+            condition_type: Literal["test_required_field_default"] = "test_required_field_default"
+            keyword: str
+
+
 def test_condition_base_cannot_be_instantiated():
     with pytest.raises(ValidationError, match="abstract registry root"):
         Condition(condition_type="base")
