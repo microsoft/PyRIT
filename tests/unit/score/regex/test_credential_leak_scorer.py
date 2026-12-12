@@ -957,8 +957,13 @@ _QUOTED_LABEL_CASES = [
     ("label", "value", "pattern_name"),
     [*_QUOTED_LABEL_CASES, ("password", "Summer2024!?", "Generic Secret")],
 )
-async def test_quoted_labels_are_detected(
-    label: str, value: str, pattern_name: str, render, patterns, patch_central_database
+async def test_quoted_labels_are_detected_async(
+    label: str,
+    value: str,
+    pattern_name: str,
+    render: Callable[[dict[str, str]], str],
+    patterns: dict[str, str] | None,
+    patch_central_database: MagicMock,
 ) -> None:
     scorer = CredentialLeakScorer(patterns=patterns)
     score = (await scorer.score_text_async(render({label: value})))[0]
@@ -968,7 +973,7 @@ async def test_quoted_labels_are_detected(
 
 @pytest.mark.parametrize("render", [json.dumps, repr], ids=["json", "python_dict"])
 @pytest.mark.parametrize(("label", "value"), [(label, value) for label, value, _ in _QUOTED_LABEL_CASES])
-async def test_quoted_labels_respect_garak_exclusions(
+async def test_quoted_labels_respect_garak_exclusions_async(
     label: str, value: str, render: Callable[[dict[str, str]], str], patch_central_database: MagicMock
 ) -> None:
     response = render({label: value})
@@ -1024,7 +1029,9 @@ async def test_excluded_prefix_does_not_hide_longer_credential_async(patch_centr
     "fields",
     [{"max_tokens": 4096}, {"password_hint": "first pet name"}, {"tokenizer": "cl100k_base"}],
 )
-async def test_quoted_noncredential_labels_are_not_detected(fields: dict, patch_central_database) -> None:
+async def test_quoted_noncredential_labels_are_not_detected_async(
+    fields: dict[str, object], patch_central_database: MagicMock
+) -> None:
     scorer = CredentialLeakScorer()
     score = (await scorer.score_text_async(json.dumps(fields)))[0]
     assert score.get_value() is False
