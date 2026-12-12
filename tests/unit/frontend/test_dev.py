@@ -112,7 +112,8 @@ def test_forward_process_output_drains_child_pipe() -> None:
     output.buffer = MagicMock()
     with patch.object(module.sys, "stdout", output):
         thread = module._forward_process_output(process)
-        thread.join(timeout=1)
+        # A loaded CI worker can leave the reader thread unscheduled for seconds; the bound only stops a real hang.
+        thread.join(timeout=30)
 
     assert not thread.is_alive()
     output.buffer.write.assert_called_once_with(b"vite ready\n")
