@@ -625,6 +625,26 @@ class TestJailbreakAttackGeneration:
         assert scenario.params["trials_per_objective"] == 3
         assert scenario.params["num_jailbreak_attempts"] is None
 
+    async def test_deprecated_single_attempt_gives_way_to_trials(
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
+    ):
+        # One attempt was the old default, so presets and earlier runs' parameters still carry it.
+        with _patch_seed_groups(mock_memory_seed_groups):
+            scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+            with pytest.warns(DeprecationWarning, match="num_jailbreak_attempts"):
+                scenario.set_params_from_args(
+                    args=_default_args(
+                        mock_objective_target,
+                        jailbreak_names=["aim.yaml"],
+                        num_jailbreak_attempts=1,
+                        trials_per_objective=3,
+                    )
+                )
+            assert scenario.params["trials_per_objective"] == 3
+            assert scenario.params["num_jailbreak_attempts"] is None
+            await scenario.initialize_async()
+            assert [a.trial_index for a in scenario._atomic_attacks] == [1, 2, 3]
+
 
 @pytest.mark.usefixtures(*FIXTURES)
 class TestJailbreakSystemPromptDelivery:

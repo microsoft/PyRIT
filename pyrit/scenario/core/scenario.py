@@ -66,7 +66,6 @@ from pyrit.models import (
     ScenarioRunPlanScorerBinding,
     ScenarioRunPlanSeedGroup,
     ScenarioRunPlanSeedPrompt,
-    ScenarioRunPlanSeedSnapshot,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
@@ -365,7 +364,7 @@ class Scenario(ABC):
         self._memory = CentralMemory.get_memory_instance()
         self._atomic_attacks: list[AtomicAttack] = []
         self._trials_per_objective = type(self).TRIALS_PER_OBJECTIVE
-        self._seed_metadata_snapshots: dict[str, list[ScenarioRunPlanSeedSnapshot] | None] = {}
+        self._seed_metadata_snapshots: dict[str, list[dict[str, Any]] | None] = {}
         self._scenario_result_id: str | None = str(scenario_result_id) if scenario_result_id else None
         self._scenario_registry_name: str | None = None
         self._initial_metadata: dict[str, Any] = {}
@@ -2397,8 +2396,7 @@ class Scenario(ABC):
                     snapshots = self._seed_metadata_snapshots.setdefault(seed_group.logical_id, [])
                     if snapshots is not None:
                         for seed in seed_group.seeds:
-                            # Read from a JSON dump, as stored plans are, so later edits to the seed can't reach it.
-                            snapshot = ScenarioRunPlanSeedSnapshot.model_validate(seed.model_dump(mode="json"))
+                            snapshot = seed.model_dump(mode="json", exclude={"value"})
                             if snapshot not in snapshots:
                                 snapshots.append(snapshot)
         seed_groups: dict[str, ScenarioRunPlanSeedGroup] = {}
@@ -2659,10 +2657,31 @@ class Scenario(ABC):
         common_names = self._common_scenario_parameter_names()
         params = {name: value for name, value in self.params.items() if name not in common_names}
         # Trials change the planned groups, so a resume must use the same count. A single trial is left
-        # out, which keeps the identity of runs saved before trials existed; restoring a saved launch
+        # out, which keeps the identity of runs saved before trials existed; get_run_params_from_identity
         # reads a missing count as one.
         if self._trials_per_objective != 1:
             params["trials_per_objective"] = self._trials_per_objective
+        return params
+
+    @classmethod
+    def get_run_params_from_identity(cls, *, identity_params: Mapping[str, Any]) -> dict[str, Any]:
+        """
+        Turn the scenario parameters a run's identity recorded back into the run's parameters.
+
+        The identity leaves out a single trial, including for runs saved before trials existed,
+        so a scenario that declares ``trials_per_objective`` reads a missing count as one rather
+        than as its class default.
+
+        Args:
+            identity_params (Mapping[str, Any]): The scenario's own parameters from a stored run
+                identity, without the identity's version, techniques, and datasets.
+
+        Returns:
+            dict[str, Any]: The parameters that launch the same run again.
+        """
+        params = dict(identity_params)
+        if "trials_per_objective" in {parameter.name for parameter in cls.supported_parameters()}:
+            params.setdefault("trials_per_objective", 1)
         return params
 
     def _build_scenario_identifier(self) -> ScenarioIdentifier:

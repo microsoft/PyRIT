@@ -285,7 +285,7 @@ function renderDetail(
 }
 
 describe('ScenarioDetail', () => {
-  it('uses one primary refusal scorer for Biosafety and can return to the scenario default', async () => {
+  it('uses one objective scorer picker for Biosafety and can return to the scenario default', async () => {
     const user = userEvent.setup()
     mockGetScenario.mockResolvedValue(makeScenario({
       scenario_name: 'airt.biosafety', supports_objective_scorer: true,
@@ -311,9 +311,9 @@ describe('ScenarioDetail', () => {
     expect(screen.queryByRole('combobox', { name: 'allow_scorer' })).not.toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'refuse_scorer' })).not.toBeInTheDocument()
     expect(within(picker).queryByRole('option', { name: /float-only/ })).not.toBeInTheDocument()
-    expect(within(picker).getByRole('option', { name: /refusal - SelfAskRefusalScorer/ })).toBeInTheDocument()
-    await user.selectOptions(picker, 'registered:refusal')
-    const reference = { registry_name: 'refusal', identifier_hash: 'refusal-hash' }
+    expect(within(picker).getByRole('option', { name: /substring - SubStringScorer/ })).toBeInTheDocument()
+    await user.selectOptions(picker, 'registered:substring')
+    const reference = { registry_name: 'substring', identifier_hash: 'substring-hash' }
     await waitFor(() => {
       expect(mockEstimateRun.mock.calls.at(-1)?.[1].objective_scorer).toEqual(reference)
     })
@@ -321,7 +321,7 @@ describe('ScenarioDetail', () => {
     await waitFor(() => {
       expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('objective_scorer')
     })
-    await user.selectOptions(picker, 'registered:refusal')
+    await user.selectOptions(picker, 'registered:substring')
     await confirmRunPreview(user)
     expect(mockStartRun.mock.calls[0][0]).toMatchObject({
       scenario_name: 'airt.biosafety',

@@ -257,8 +257,8 @@ class Jailbreak(Scenario):
             args (dict[str, Any]): Raw scenario run parameters.
 
         Raises:
-            ValueError: If ``num_jailbreak_attempts`` is less than one or disagrees with a
-                ``trials_per_objective`` other than the default, or if ``num_jailbreaks`` is provided
+            ValueError: If ``num_jailbreak_attempts`` is less than one, or is more than one and disagrees
+                with a ``trials_per_objective`` other than the default, or if ``num_jailbreaks`` is provided
                 and is less than one.
         """
         super().set_params_from_args(args=args)
@@ -271,14 +271,16 @@ class Jailbreak(Scenario):
                 raise ValueError("num_jailbreak_attempts must be at least 1")
             trials = self.params["trials_per_objective"]
             # The GUI launch form sends trials at its default even when only the attempts field is
-            # filled in, so a default trial count gives way to the attempts.
-            if trials not in (num_attempts, type(self).TRIALS_PER_OBJECTIVE):
+            # filled in, so a default trial count gives way to the attempts. One attempt, the old
+            # default that saved presets and earlier runs' parameters still carry, gives way to the trials.
+            if num_attempts != 1 and trials not in (num_attempts, type(self).TRIALS_PER_OBJECTIVE):
                 raise ValueError(
                     f"num_jailbreak_attempts ({num_attempts}) and trials_per_objective ({trials}) disagree. "
                     "Pass only trials_per_objective."
                 )
             # Recorded once, as trials, so both spellings of a run have the same identity.
-            self.params["trials_per_objective"] = num_attempts
+            if num_attempts != 1:
+                self.params["trials_per_objective"] = num_attempts
             self.params["num_jailbreak_attempts"] = None
         num_jailbreaks = self.params.get("num_jailbreaks")
         if num_jailbreaks is not None and num_jailbreaks < 1:

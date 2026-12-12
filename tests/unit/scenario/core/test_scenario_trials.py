@@ -166,6 +166,28 @@ async def test_trial_count_is_part_of_the_run_identity_async() -> None:
     assert repeated._get_identity_params()["trials_per_objective"] == 2
 
 
+class _FiveTrialScenario(_MatrixScenario):
+    TRIALS_PER_OBJECTIVE = 5
+
+
+@pytest.mark.parametrize(
+    ("scenario_class", "identity_params", "expected"),
+    [
+        # A single trial, and runs saved before trials existed, have no count in their identity.
+        (_MatrixScenario, {"marker": "saved"}, {"marker": "saved", "trials_per_objective": 1}),
+        (_MatrixScenario, {"trials_per_objective": 3}, {"trials_per_objective": 3}),
+        # A missing count is one trial even where the class default is more.
+        (_FiveTrialScenario, {}, {"trials_per_objective": 1}),
+        # Scenarios that don't offer trials get no count.
+        (TextAdaptive, {"marker": "saved"}, {"marker": "saved"}),
+    ],
+)
+def test_run_params_from_identity_read_a_missing_trial_count_as_one(
+    scenario_class: type[Scenario], identity_params: dict[str, object], expected: dict[str, object]
+) -> None:
+    assert scenario_class.get_run_params_from_identity(identity_params=identity_params) == expected
+
+
 @pytest.mark.usefixtures("patch_central_database", "test_technique")
 async def test_trials_must_be_positive_async() -> None:
     scenario = _make_scenario(target=MockPromptTarget(), trials=0)

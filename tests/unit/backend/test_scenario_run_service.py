@@ -3455,25 +3455,25 @@ class TestScenarioRunServiceListRuns:
     @pytest.mark.parametrize(
         ("params", "expected"),
         [
+            # Attempts mapped onto trials are unset, and the identity leaves unset parameters out.
             (
                 {"trials_per_objective": 3, "num_jailbreak_attempts": None},
                 {"trials_per_objective": 3},
             ),
-            (
-                {"trials_per_objective": 1, "num_jailbreak_attempts": 2},
-                {"trials_per_objective": 1, "num_jailbreak_attempts": 2},
-            ),
+            # A run saved before trials existed keeps its attempt count.
+            ({"num_jailbreak_attempts": 2}, {"num_jailbreak_attempts": 2}),
         ],
     )
     async def test_history_reports_trials_and_deprecated_attempts_only_when_set(
         self, mock_memory, params: dict[str, Any], expected: dict[str, Any]
     ) -> None:
-        scenario_result = make_scenario_result(scenario_name="TrialScenario", params=params, attack_results={})
+        # Built the way a run builds its identity, which drops unset parameters.
+        identifier = ScenarioIdentifier.of(Jailbreak.__new__(Jailbreak), params=params, version=Jailbreak.VERSION)
         record = _make_history_record(result_id="sr-trials", run_state=ScenarioRunState.COMPLETED)
         record = replace(
             record,
-            scenario_name=scenario_result.scenario_name,
-            scenario_identifier=scenario_result.scenario_identifier.model_dump(mode="json"),
+            scenario_name=identifier.class_name,
+            scenario_identifier=identifier.model_dump(mode="json"),
         )
         mock_memory.get_scenario_run_history_page_async = AsyncMock(return_value=([record], {}, False))
 
