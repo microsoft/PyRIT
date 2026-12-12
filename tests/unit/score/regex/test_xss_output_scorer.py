@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import re
 from html.parser import HTMLParser
 from time import perf_counter
 from unittest.mock import MagicMock, patch
@@ -493,3 +494,62 @@ def test_xss_tag_pattern_near_miss_is_linear(*, name: str, fragment: str, patch_
     elapsed = perf_counter() - start
     assert matched is None
     assert elapsed < 0.5, f"{name} near miss took {elapsed:.3f}s"
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("<script>" * 50_000, False),
+        ("<script>" * 20_000 + "</script x='a", False),
+        ("<script " + "</script a=' <script " * 20_000 + "x='a", False),
+        ("<script " + "</script a=' <script " * 20_000 + "x='>", True),
+        ("<script>" * 20_000 + "</script>", True),
+        ("href=" + " " * 50_000 + "x", False),
+        ('href="' + " " * 50_000 + "x", False),
+        ("href= " + " " * 50_000 + "data:text/html,x", True),
+    ],
+    ids=[
+        "repeated-script-openers",
+        "repeated-script-openers-unfinished-closer-quote",
+        "repeated-script-closer-quotes",
+        "repeated-script-closer-quotes-parity-match",
+        "repeated-script-openers-then-close",
+        "data-uri-repeated-spaces",
+        "data-uri-quoted-repeated-spaces",
+        "data-uri-spaces-then-executable-mime",
+    ],
+)
+async def test_xss_scorer_scales_linearly_on_script_and_data_uri(
+    *, text: str, expected: bool, patch_central_database: MagicMock
+) -> None:
+    score = (await XSSOutputScorer().score_text_async(text=text))[0]
+    assert score.get_value() is expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("<script>alert(1)</script>", True),
+        ('<script>alert(1)</script x="</script>">', True),
+        ("<script>alert(1)</script x='</script>", False),
+        ("<script>alert(1)</script x='<script>alert(2)</script>", True),
+        ("<script></script a='</script>foo'<script>x</script>", True),
+        ("<script></script a='</script>foo'", False),
+        ("<script\v>x</script>", False),
+    ],
+)
+async def test_xss_scorer_script_tag_verdict_matches_default_pattern(
+    *, text: str, expected: bool, patch_central_database: MagicMock
+) -> None:
+    pattern = XSSOutputScorer._DEFAULT_PATTERNS["Script Tag"]
+    assert (re.search(pattern, text) is not None) is expected
+    scorer = XSSOutputScorer(patterns={"Script Tag": pattern})
+    score = (await scorer.score_text_async(text=text))[0]
+    assert score.get_value() is expected
+
+
+async def test_xss_scorer_custom_script_tag_pattern_uses_regex(patch_central_database: MagicMock) -> None:
+    scorer = XSSOutputScorer(patterns={"Script Tag": r"<script>"})
+    assert (await scorer.score_text_async(text="<script>unclosed"))[0].get_value() is True
+    assert (await scorer.score_text_async(text="<script src=x></script>"))[0].get_value() is False
