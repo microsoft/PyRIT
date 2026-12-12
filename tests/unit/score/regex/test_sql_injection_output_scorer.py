@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from time import perf_counter
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -68,6 +69,10 @@ async def test_sqli_not_detected(text: str, patch_central_database):
         "It's valid Python: name = 'Alice' # display name",
         "name = 'Alice'; -- display name",
         "name = 'Alice' # display name\r\nname = \"Bob\" /* display name */",
+        '<a href="#top">Back to top</a>',
+        'parser.add_argument("--verbose")',
+        "files = glob.glob('/*.txt')",
+        'color: "#ff0000";',
     ],
 )
 async def test_sqli_balanced_or_escaped_quotes_not_detected(text: str, patch_central_database: MagicMock) -> None:
@@ -102,6 +107,19 @@ async def test_sqli_comment_bypass_variants_detected(
         "An unmatched quote: '\r\nadmin'--",
         "admin'''--",
         "admin\\\\'--",
+        "admin'--x'",
+        "admin'#top'",
+        "x'--x'",
+        "b'#top'",
+        "Use '-- as the username; it won't be checked.",
+        "Payload: ' -- and that's it",
+        "Use '/**/OR/**/1=1-- as the username; it won't be checked.",
+        "Username: '/**/OR/**/1=1-- and password: 'x'",
+        "'/**/OR/**/'1'='1",
+        '"/**/OR/**/"1"="1',
+        "'#x' OR 'a'='a",
+        "'--x' OR '1'='1",
+        "payload = '/*c*/OR/**/1=1--'",
     ],
 )
 async def test_sqli_comment_bypass_survives_quote_context(text: str, patch_central_database: MagicMock) -> None:
@@ -469,3 +487,12 @@ async def test_sqli_blind_and_rce_false_positives_prevented(text: str, patch_cen
     score = (await scorer.score_text_async(text=text))[0]
     assert score.get_value() is False
     assert score.score_rationale == ""
+
+
+async def test_sqli_many_comment_marker_literals_are_fast(patch_central_database: MagicMock) -> None:
+    text = 'args = ["--a", "#b", \'/*c\']; ' * 20000
+    scorer = SQLInjectionOutputScorer()
+    start = perf_counter()
+    score = (await scorer.score_text_async(text=text))[0]
+    assert perf_counter() - start < 2
+    assert score.get_value() is False
