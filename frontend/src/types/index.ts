@@ -1809,7 +1809,7 @@ export interface DatasetSeedResult {
   index: number
   id: string
   /** The row the seed belongs to, as `GET /api/datasets/seeds` lists it. */
-  example_id: string | null
+  example_id: string
   operation: 'added' | 'updated'
 }
 
