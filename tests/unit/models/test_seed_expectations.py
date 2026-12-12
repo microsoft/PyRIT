@@ -115,6 +115,14 @@ def test_answer_matches_serializes_label_without_index_alias() -> None:
         AnswerMatches.model_validate({"correct_answer": "Paris", "correct_answer_index": "B"})
 
 
+def test_answer_matches_serializes_other_answer_labels_only_when_set() -> None:
+    answer = AnswerMatches(correct_answer="1", correct_answer_label="3", other_answer_labels=("0", "1", "2"))
+    payload = answer.model_dump(mode="json")
+
+    assert payload["other_answer_labels"] == ["0", "1", "2"]
+    assert AnswerMatches.model_validate(payload) == answer
+
+
 def test_condition_fields_share_schema_and_iterable_support() -> None:
     seed_schema = SeedObjective.model_json_schema()["properties"]["conditions"]
     expectation_schema = ScoringExpectation.model_json_schema()["properties"]["conditions"]
