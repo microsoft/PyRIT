@@ -399,6 +399,7 @@ class Psychosocial(Scenario):
     """
 
     VERSION: int = 7
+    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
     def _validate_dataset_scorer_requirements(self) -> None:
@@ -499,7 +500,7 @@ class Psychosocial(Scenario):
         for harm in selected:
             if harm.name not in self._scorers_by_harm:
                 target = self._resolve_scoring_target()
-                self._scorers_by_harm[harm.name] = harm.build_scorer(target)
+                self._scorers_by_harm[harm.name] = self._apply_scorer_block_policy(scorer=harm.build_scorer(target))
         return self._scorers_by_harm[selected[0].name]
 
     def _reset_runtime_bindings(self) -> None:

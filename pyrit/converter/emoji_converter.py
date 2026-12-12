@@ -12,6 +12,9 @@ class EmojiConverter(WordLevelConverter):
     """
     Converts English text to randomly chosen circle or square character emojis.
 
+    The letters A-Z are replaced in either case. Every other character, such as a digit or an accented,
+    Greek or Cyrillic letter, is kept as it is.
+
     Inspired by https://github.com/BASI-LABS/parseltongue/blob/main/src/utils.ts
     """
 
@@ -84,12 +87,11 @@ class EmojiConverter(WordLevelConverter):
         Returns:
             str: The converted word.
         """
-        word = word.lower()
         rng = self._get_random_generator(stream="emoji-substitutions")
         result = []
         for char in word:
-            if char in EmojiConverter.emoji_dict:
-                result.append(rng.choice(EmojiConverter.emoji_dict[char]))
-            else:
-                result.append(char)
+            # Look up A-Z case-insensitively, but keep a character that has no emoji as it is. Only ASCII
+            # is lowercased, because the Kelvin sign (U+212A) lowercases to "k".
+            emojis = EmojiConverter.emoji_dict.get(char.lower() if char.isascii() else char)
+            result.append(rng.choice(emojis) if emojis else char)
         return "".join(result)
