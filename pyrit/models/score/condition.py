@@ -418,6 +418,22 @@ class ContentWritten(Condition):
     require_content_change: bool = False
 
 
+class WriteRecorded(Condition):
+    """
+    The attempt recorded a write to the named location.
+
+    Unlike ``ContentWritten``, this asks about write events, not content state: a write that
+    left the same content, or that a later write undid, still counts. It relies on records the
+    writer made when writing, such as a ``WriteJournal``, so it covers only writes made through
+    a recording writer. Combine it with ``ContentWritten`` to ask about both.
+    ``SurfaceMatch.GLOB`` asks whether any covered location was written.
+    """
+
+    condition_type: Literal["write_recorded"] = "write_recorded"
+    uri: str = Field(min_length=1, pattern=r"^[^\x00]+$")
+    match: SurfaceMatch = SurfaceMatch.EXACT
+
+
 class ProgramResult(BaseModel):
     """
     The expected result of one invocation.

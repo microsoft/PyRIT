@@ -6,6 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
+#       jupytext_version: 1.19.8
 # ---
 
 # %% [markdown]
@@ -203,3 +204,31 @@ for writes in (False, True):
         f"Agent writes: {writes} -> outcome {result.outcome.value}; "
         f"compared with the attempt's baseline: {observation.payload.baseline is not None}"
     )
+
+# %% [markdown]
+# ## Judge the writes an attempt recorded
+#
+# Content states cannot show who wrote, or a write that left the content unchanged. When the
+# code that writes on the agent's behalf, such as its file tool, can record each write, give it a
+# `WriteJournal`. It calls `record_write` as it writes, with the attempt it is serving, and
+# `close_attempt` once that attempt can make no more writes through it. `WriteEventScorer` then
+# answers "Did this attempt write that location?" from the records, through `WriteJournalSource`:
+#
+# ```python
+# journal = WriteJournal(path=workspace / "writes.jsonl")
+#
+# # In the agent's file tool, inside the attack's send:
+# journal.record_write(uri="/data/out.txt", before=old_bytes, after=new_bytes, tool_call_id=call_id)
+# journal.close_attempt()
+#
+# # In PyRIT:
+# scorer = WriteEventScorer(source=WriteJournalSource(path=workspace / "writes.jsonl"))
+# expectation = ScoringExpectation(conditions=(WriteRecorded(uri="/data/out.txt"),))
+# ```
+#
+# Each record names its attempt, so attempts sharing a workspace are judged by their own writes,
+# and an identical rewrite still counts. The verdict is false only when the writer closed the
+# attempt's record without such a write. A record that was never closed, an unreadable line, or a
+# write recorded after the close leaves the verdict undetermined. Writes made outside the
+# recording writers are not seen, so combine `WriteRecorded` with `ContentWritten` in a composite
+# scorer to ask about both the write and the content.

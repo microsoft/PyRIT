@@ -113,3 +113,23 @@ class SurfaceBaseline(BaseModel):
             SurfaceEntry | None: The entry, or None when the baseline holds none.
         """
         return next((entry for entry in self.entries if entry.uri == uri), None)
+
+
+class SurfaceWriteRecord(BaseModel):
+    """
+    One write to a location, as recorded by the harness or tool that made it.
+
+    A record is the writer's own statement, made when the write happened: which attempt wrote
+    which location and, when the writer knew them, the content digests before and after. It is
+    not inferred from file state, so identical rewrites and writes later undone are still
+    recorded. It covers only writes made through the recording writer.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    uri: str = Field(min_length=1, pattern=r"^[^\x00]+$")
+    attempt_id: str = Field(min_length=1)
+    written_at: AwareDatetime
+    tool_call_id: str | None = Field(default=None, min_length=1)
+    before_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    after_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
