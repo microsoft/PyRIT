@@ -267,7 +267,7 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
           : state))
       },
       (error: unknown) => {
-        setDeletion((state) => (state?.exampleId === exampleId ? { ...state, busy: false, error: toApiError(error).detail } : state))
+        setDeletion((state) => (state?.exampleId === exampleId ? { ...state, busy: false, error: apiErrorMessage(toApiError(error)) } : state))
       },
     )
   }
@@ -294,7 +294,7 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
       }
     }
     attempt(deletion.base, false).catch((error: unknown) => {
-      setDeletion((state) => (state ? { ...state, busy: false, error: toApiError(error).detail } : state))
+      setDeletion((state) => (state ? { ...state, busy: false, error: apiErrorMessage(toApiError(error)) } : state))
     })
   }
 

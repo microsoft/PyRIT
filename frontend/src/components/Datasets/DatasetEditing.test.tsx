@@ -54,7 +54,7 @@ function row(exampleId: string, members: SeedRecord[], preview: string): StoredR
     members,
     summary: {
       example_id: exampleId, name: null, preview, preview_truncated: false, preview_seed_id: members[0]?.id ?? null,
-      preview_media: [], modalities: ['text'], seed_types: [...new Set(members.map((item) => item.seed_type))],
+      preview_seed_type: members[0]?.seed_type ?? null, preview_media: [], modalities: ['text'], seed_types: [...new Set(members.map((item) => item.seed_type))],
       piece_count: members.length, objective_count: members.filter((item) => item.seed_type === 'objective').length,
       attached_prompts: members.length - 1, harm_categories: ['hate'], has_unlabeled_harm: false,
     },
@@ -749,6 +749,25 @@ describe('editing a dataset on its page', () => {
     // Once the delete answers, Cancel closes the dialog again.
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => { expect(screen.queryByRole('dialog', { name: 'Delete from dataset?' })).not.toBeInTheDocument() })
+  })
+
+  it('shows why PyRIT refused a delete', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    const reason = 'Deletion must include the whole decomposition tree; select every objective in the tree (for example, by dataset_name). No seeds were deleted.'
+    answerPosts({
+      reject: apiError(422, {
+        detail: 'Request validation failed',
+        errors: [{ field: 'body.manifest.delete_seed_ids', message: reason }],
+      }),
+    })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'More actions for Write a threat' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Delete…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete from dataset?' })
+    await waitFor(() => { expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled() })
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    expect(await within(dialog).findByText(`Request validation failed: manifest.delete_seed_ids: ${reason}`)).toBeInTheDocument()
   })
 
   it.each([
