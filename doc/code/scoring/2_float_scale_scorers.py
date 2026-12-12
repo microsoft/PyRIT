@@ -427,3 +427,8 @@ print(f"rationale: {scored.score_rationale}")
 #   scores the resulting transcript.
 # - **`VideoFloatScaleScorer`** — samples frames from a `video_path` response and aggregates their
 #   per-category float scores (`MAX` by default); an optional audio scorer is folded in.
+#
+# ## Multi-turn trajectory scorers
+#
+# - **`DecayDeltaScorer`** — wraps an underlying float-scale scorer to measure the turn-over-turn
+#   rate of change across multi-turn interactions with optional exponential decay weighting.
