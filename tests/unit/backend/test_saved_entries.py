@@ -425,11 +425,23 @@ async def test_a_failed_file_that_changed_since_it_was_listed_isnt_deleted(tmp_p
     runtime = _runtime()
     runtime.restore_failures = await _restore(tmp_path)
 
-    with pytest.raises(RegistryEntryChangedError):
+    # The version came from the runtime's list, which only an apply or a restart builds again.
+    with pytest.raises(RegistryEntryChangedError, match="changed since PyRIT listed it. Reinitialize PyRIT or restart"):
         await _delete_unrestored(tmp_path, runtime, "ghost", version="0" * 64)
 
     assert (tmp_path / "converters" / "ghost.json").exists()
     assert [failure.name for failure in runtime.restore_failures] == ["ghost"]
+
+
+async def test_a_listed_failure_whose_file_is_already_gone_is_deleted_as_asked(tmp_path: Path) -> None:
+    path = _write(tmp_path, CONVERTERS, "ghost", {"class_module": "nowhere", "class_name": "Nope"})
+    runtime = _runtime()
+    runtime.restore_failures = await _restore(tmp_path)
+    path.unlink()
+
+    assert await _delete_unrestored(tmp_path, runtime, "ghost", version=runtime.restore_failures[0].version)
+
+    assert runtime.restore_failures == []
 
 
 @pytest.mark.parametrize(

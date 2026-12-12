@@ -301,10 +301,11 @@ route that answers while the runtime isn't ready (**403** for anyone else; in lo
 - `DELETE /api/saved-entries/{kind}/{name}?expected_version=<version>` - Delete the file of an entry listed in
   `restore_failures` of `GET /api/config/runtime`, where `kind` is `targets`, `converters`, `scorers`, or
   `techniques`, and take it off that list; a registered entry with the same name stays. Send the listed `version`,
-  and leave it out only for a file that couldn't be read, such as a broken link, which is listed without one. **404**
-  when the runtime doesn't list it, **409** when the file changed since (typed as above) or another saved entry names
-  it, and **503** when storage can't be read or written or the runtime is starting. Apply the configuration or restart
-  the backend to finish recovering.
+  and leave it out only for a file that couldn't be read, such as a broken link, which is listed without one. **204**
+  also when the file was already gone. **404** when the runtime doesn't list it, **409** when the file changed since
+  it was listed (typed as above; apply the configuration or restart the backend to list it again) or another saved
+  entry names it, and **503** when storage can't be read or written or the runtime is starting. Apply the
+  configuration or restart the backend to finish recovering.
 
 ### Scenario dataset preparation
 

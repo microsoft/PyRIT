@@ -58,6 +58,8 @@ class RuntimeLifecycle:
         self.outcome = "starting"
         self.message = ""
         self.restore_failures: list[RestoreFailure] = []
+        # What recovers from a failed restore, which the message names while failures are deleted.
+        self._restore_next_step = "restart the backend"
         self.restore_ignored: list[IgnoredRecipeFile] = []
         self.operations: set[asyncio.Task[None]] = set()
         self.management_operations: set[asyncio.Task[None]] = set()
@@ -176,7 +178,7 @@ class RuntimeLifecycle:
         if not report.failures:
             return True
         self.state, self.outcome = "failed", "restore-failed"
-        next_step = (
+        self._restore_next_step = (
             "apply the configuration or restart the backend"
             if config.enable_live_reinitialization and self.topology_supported
             else "restart the backend"
@@ -185,14 +187,10 @@ class RuntimeLifecycle:
         if unread:
             self.message = (
                 f"The saved {' and '.join(unread)} couldn't be read, so no saved entries were restored. "
-                f"Check that the backend can read registry_recipes_source, then {next_step}."
+                f"Check that the backend can read registry_recipes_source, then {self._restore_next_step}."
             )
         else:
-            count = len(report.failures)
-            self.message = (
-                f"{count} saved registry {'entry' if count == 1 else 'entries'} couldn't be restored. "
-                f"Fix or delete the files named in the server log or GET /api/config/runtime, then {next_step}."
-            )
+            self.message = self._restore_failed_message()
         logger.error("PyRIT isn't ready: %s", self.message)
         return False
 
@@ -342,6 +340,26 @@ class RuntimeLifecycle:
         self.restore_failures = [
             failure for failure in self.restore_failures if (failure.kind, failure.name) != (ref.kind, ref.name)
         ]
+        if self.outcome == "restore-failed" and all(failure.name is not None for failure in self.restore_failures):
+            self.message = self._restore_failed_message()
+
+    def _restore_failed_message(self) -> str:
+        """
+        Say how many saved entries couldn't be restored and what recovers, or that they're all deleted.
+
+        Returns:
+            str: The runtime message.
+        """
+        count = len(self.restore_failures)
+        if not count:
+            return (
+                "The saved registry entries that couldn't be restored were deleted. "
+                f"{self._restore_next_step.capitalize()} to finish recovering."
+            )
+        return (
+            f"{count} saved registry {'entry' if count == 1 else 'entries'} couldn't be restored. Fix or delete the "
+            f"files named in the server log or GET /api/config/runtime, then {self._restore_next_step}."
+        )
 
     def _has_active_work(self) -> bool:
         """Return whether any admitted or background runtime operation remains."""
