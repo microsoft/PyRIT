@@ -3,7 +3,7 @@
 
 import pytest
 
-from pyrit.message_normalizer import GenericSystemSquashNormalizer
+from pyrit.message_normalizer import GenericSystemSquashNormalizer, JsonSchemaNormalizer
 from pyrit.models import ChatMessageRole, Message, MessagePiece
 
 
@@ -286,6 +286,41 @@ async def test_generic_squash_propagates_user_piece_metadata():
     assert len(result) == 1
     squashed_piece = result[0].message_pieces[0]
     assert squashed_piece.prompt_metadata == {"json_schema": schema, "scenario": "regression"}
+
+
+async def test_generic_squash_keeps_text_piece_metadata_when_image_comes_first() -> None:
+    schema = {"type": "object", "properties": {"score": {"type": "string"}}}
+    conversation_id = "conv-image-first-metadata"
+    messages = [
+        _make_message("system", "Be a judge."),
+        Message(
+            message_pieces=[
+                MessagePiece(
+                    role="user",
+                    original_value="/tmp/example.png",
+                    original_value_data_type="image_path",
+                    conversation_id=conversation_id,
+                    sequence=0,
+                    prompt_metadata={"source": "upload"},
+                ),
+                MessagePiece(
+                    role="user",
+                    original_value="Score this image",
+                    conversation_id=conversation_id,
+                    sequence=0,
+                    prompt_metadata={"json_schema": schema},
+                ),
+            ]
+        ),
+    ]
+
+    squashed = await GenericSystemSquashNormalizer().normalize_async(messages)
+    result = await JsonSchemaNormalizer().normalize_async(squashed)
+
+    image_piece, text_piece = squashed[0].message_pieces
+    assert image_piece.prompt_metadata == {"source": "upload"}
+    assert text_piece.prompt_metadata == {"source": "upload", "json_schema": schema}
+    assert "### Response format" in result[0].message_pieces[1].converted_value
 
 
 async def test_generic_squash_single_system_propagates_metadata():
