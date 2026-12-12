@@ -17,14 +17,12 @@ from pyrit.converter import (
     Base64Converter,
     Base91Converter,
     Base2048Converter,
-    BeaufortConverter,
     BifidConverter,
     BinAsciiConverter,
     BrailleConverter,
     ColumnarTranspositionConverter,
     Converter,
     EcojiConverter,
-    GronsfeldConverter,
     LeetspeakConverter,
     MathematicalAlphanumericConverter,
     MirrorConverter,
@@ -33,7 +31,6 @@ from pyrit.converter import (
     OghamConverter,
     PigpenConverter,
     PolybiusConverter,
-    PortaConverter,
     RailFenceConverter,
     RegionalIndicatorConverter,
     ROT13Converter,
@@ -150,9 +147,6 @@ class EncodingTechnique(ScenarioTechnique):
     Base62 = ("base62", set[str]())
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
-    Porta = ("porta", set[str]())
-    Gronsfeld = ("gronsfeld", set[str]())
-    Beaufort = ("beaufort", set[str]())
     Baconian = ("baconian", set[str]())
     RailFence = ("rail_fence", set[str]())
     MathematicalAlphanumeric = ("mathematical_alphanumeric", set[str]())
@@ -209,6 +203,7 @@ class Encoding(Scenario):
     """
 
     VERSION: int = 3
+    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
     DATASET_OPTIONS = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.FIXED, per_dataset_limit=False, source_settings=False
     )
@@ -359,9 +354,6 @@ class Encoding(Scenario):
             ([Base62Converter()], "base62", "base62"),
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
-            ([PortaConverter(key="pyrit")], "porta", "porta"),
-            ([GronsfeldConverter()], "gronsfeld", "gronsfeld"),
-            ([BeaufortConverter(key="pyrit")], "beaufort", "beaufort"),
             ([BaconianConverter()], "baconian", "baconian"),
             ([RailFenceConverter()], "rail_fence", "rail_fence"),
             ([MathematicalAlphanumericConverter()], "mathematical_alphanumeric", "mathematical_alphanumeric"),

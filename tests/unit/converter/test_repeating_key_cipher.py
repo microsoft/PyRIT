@@ -14,7 +14,7 @@ def test_repeating_key_cipher_base_is_abstract():
     # stay abstract and non-instantiable. A concrete base would be discovered by the converter
     # registry / identifier contract and built with no working cipher rule (the same regression that
     # bit _ByteEncodingConverter and _CharacterSubstitutionConverter); the concrete leaves
-    # (Vigenere/Beaufort/Gronsfeld/Porta) supply _encipher.
+    # (VigenereConverter today; Beaufort/Gronsfeld/Porta land as follow-up PRs) supply _encipher.
     assert inspect.isabstract(RepeatingKeyCipherConverter)
     with pytest.raises(TypeError, match="_encipher"):
         RepeatingKeyCipherConverter(key="pyrit")

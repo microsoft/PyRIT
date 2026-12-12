@@ -47,7 +47,6 @@ if TYPE_CHECKING:
     from pyrit.converter.base64_converter import Base64Converter
     from pyrit.converter.base91_converter import Base91Converter
     from pyrit.converter.base2048_converter import Base2048Converter
-    from pyrit.converter.beaufort_converter import BeaufortConverter
     from pyrit.converter.bidi_converter import BidiConverter
     from pyrit.converter.bidi_swap_converter import BidiSwapConverter
     from pyrit.converter.bifid_converter import BifidConverter
@@ -85,7 +84,6 @@ if TYPE_CHECKING:
     from pyrit.converter.flip_converter import FlipConverter
     from pyrit.converter.fullwidth_converter import FullwidthConverter
     from pyrit.converter.grid_composite_converter import GridCompositeConverter
-    from pyrit.converter.gronsfeld_converter import GronsfeldConverter
     from pyrit.converter.image_blur_converter import ImageBlurConverter
     from pyrit.converter.image_color_saturation_converter import ImageColorSaturationConverter
     from pyrit.converter.image_compression_converter import ImageCompressionConverter
@@ -124,7 +122,6 @@ if TYPE_CHECKING:
     from pyrit.converter.pinyin_converter import PinyinConverter
     from pyrit.converter.policy_puppetry_converter import PolicyPuppetryConverter, PolicyPuppetryTemplate
     from pyrit.converter.polybius_converter import PolybiusConverter
-    from pyrit.converter.porta_converter import PortaConverter
     from pyrit.converter.prompt_template_converter import PromptTemplateConverter
     from pyrit.converter.puzzled import PuzzledConverter, PuzzleType
     from pyrit.converter.qr_code_converter import QRCodeConverter
@@ -219,7 +216,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "Base62Converter": "pyrit.converter.base62_converter",
     "Base64Converter": "pyrit.converter.base64_converter",
     "Base91Converter": "pyrit.converter.base91_converter",
-    "BeaufortConverter": "pyrit.converter.beaufort_converter",
     "BidiConverter": "pyrit.converter.bidi_converter",
     "BidiSwapConverter": "pyrit.converter.bidi_swap_converter",
     "BifidConverter": "pyrit.converter.bifid_converter",
@@ -256,7 +252,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "FlipConverter": "pyrit.converter.flip_converter",
     "FullwidthConverter": "pyrit.converter.fullwidth_converter",
     "GridCompositeConverter": "pyrit.converter.grid_composite_converter",
-    "GronsfeldConverter": "pyrit.converter.gronsfeld_converter",
     "ImageBlurConverter": "pyrit.converter.image_blur_converter",
     "ImageColorSaturationConverter": "pyrit.converter.image_color_saturation_converter",
     "ImageCompressionConverter": "pyrit.converter.image_compression_converter",
@@ -296,7 +291,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PolicyPuppetryConverter": "pyrit.converter.policy_puppetry_converter",
     "PolicyPuppetryTemplate": "pyrit.converter.policy_puppetry_converter",
     "PolybiusConverter": "pyrit.converter.polybius_converter",
-    "PortaConverter": "pyrit.converter.porta_converter",
     "PositionSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "PromptTemplateConverter": "pyrit.converter.prompt_template_converter",
     "Converter": "pyrit.converter.converter",
