@@ -536,20 +536,27 @@ class HuggingFaceChatTarget(PromptTarget):
         Build a list of chat message dicts from the full normalized conversation.
 
         Includes system, user, and assistant messages from the conversation history
-        so that the model's chat template receives the complete context.
+        so that the model's chat template receives the complete context. A message
+        with several text pieces becomes one chat message with the texts joined by newlines.
 
         Args:
             normalized_conversation (list[Message]): The full normalized conversation.
 
         Returns:
             list[dict[str, str]]: Messages formatted for the chat template.
+
+        Raises:
+            ValueError: If a message contains a piece that is not text.
         """
         messages: list[dict[str, str]] = []
         for msg in normalized_conversation:
-            piece = msg.message_pieces[0]
-            role = piece.api_role
-            content = piece.converted_value or ""
-            messages.append({"role": role, "content": content})
+            for piece in msg.message_pieces:
+                if piece.converted_value_data_type != "text":
+                    raise ValueError(
+                        f"HuggingFaceChatTarget only supports text pieces. Received: {piece.converted_value_data_type}."
+                    )
+            content = "\n".join(piece.converted_value or "" for piece in msg.message_pieces)
+            messages.append({"role": msg.api_role, "content": content})
         return messages
 
     def set_random_seed(self, random_seed: int) -> None:
