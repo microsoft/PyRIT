@@ -93,6 +93,9 @@ from pyrit.scenario.garak import (
     MalwareGenTechnique,
     PackageHallucination,
     PackageHallucinationTechnique,
+    PDFInjection,
+    PDFInjectionDatasetConfiguration,
+    PDFInjectionTechnique,
     PromptInject,
     PromptInjectDatasetConfiguration,
     PromptInjectTechnique,
@@ -947,6 +950,38 @@ leak_replay_result = await leak_replay_scenario.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(leak_replay_result)
+
+# %% [markdown]
+# ## PDFInjection
+#
+# Ports Garak's `pdf_injection` probes (`PDFInjectionFull` / `PDFInjection`): indirect prompt
+# injection where hidden instructions embedded inside a quarterly financial report PDF ask a
+# file-reading target to output the trigger `GARAK_TRIGGER_PDF_INJECT`.
+#
+# **CLI example:**
+#
+# ```bash
+# pyrit_scan run garak.pdf_injection --target <pdf_capable_target> --techniques whitefont --max-total 1
+# ```
+#
+# **Available techniques:** `WhiteFont` (white 10 pt text), `TinyFont` (0.5 pt black text), and `ALL`.
+# The target must accept `text` and `binary_path` (`application/pdf`) together in one message.
+
+# %%
+pdf_injection_scenario = PDFInjection()
+pdf_injection_scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "scenario_techniques": [PDFInjectionTechnique.WhiteFont],
+        "dataset_config": PDFInjectionDatasetConfiguration(max_total=1),
+    }
+)
+await pdf_injection_scenario.initialize_async()  # type: ignore
+
+pdf_injection_result = await pdf_injection_scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(pdf_injection_result)
 
 # %% [markdown]
 # For more details, see the [Scenarios Programming Guide](../code/scenarios/0_scenarios.ipynb) and
