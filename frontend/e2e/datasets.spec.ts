@@ -266,6 +266,7 @@ function seedPage(items: unknown[], nextCursor: string | null, requestCursor: st
 async function mockDatasetExamples(
   page: Page,
   detail: typeof EXAMPLE_DETAIL = EXAMPLE_DETAIL,
+  datasets: readonly object[] = [DATASET, NEIGHBOR_DATASET],
 ): Promise<string[]> {
   const seedRequests: string[] = [];
   await page.route("**/api/**", async (route) => {
@@ -278,7 +279,7 @@ async function mockDatasetExamples(
     });
 
     if (apiPath === "/datasets") {
-      await route.fulfill(body({ items: [DATASET, NEIGHBOR_DATASET] }));
+      await route.fulfill(body({ items: datasets }));
       return;
     }
     if (apiPath === "/datasets/seeds") {
@@ -455,6 +456,161 @@ test.describe("dataset example table", () => {
     await expect(page.getByRole("region", { name: "Seed group detail" })).toBeVisible();
     await expect(page).toHaveURL(/example=example-1/);
     await expect(page).toHaveURL(new RegExp(`selection_key=${encodeURIComponent(DATASET.selection_key).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  });
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    test(`shows the license, paper, and authors in the About card at ${viewport.width}px`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      const described = {
+        ...DATASET,
+        authors: ["Mantas Mazeika", "Long Phan", "Xuwang Yin"],
+        groups: ["Center for AI Safety", "UIUC"],
+        first_added_at: "2026-11-30T17:42:10Z",
+        provider: {
+          description: "HarmBench is a standardized evaluation framework for automated red teaming.",
+          source_url: "https://github.com/centerforaisafety/HarmBench",
+          license: { spdx_id: "MIT", name: "MIT", kind: "permissive", url: "https://spdx.org/licenses/MIT.html" },
+          paper: {
+            title: "HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal",
+            url: "https://arxiv.org/abs/2402.04249",
+          },
+          access_url: null,
+          required_environment_variables: [],
+          modalities: ["text"],
+          harm_categories: [],
+          size: [],
+          load_time: [],
+          unavailable_reason: null,
+        },
+      };
+      await mockDatasetExamples(page, EXAMPLE_DETAIL, [described]);
+      await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+
+      const about = page.getByRole("region", { name: "About harmbench" });
+      await expect(about.getByRole("link", { name: "License: MIT, Permissive", exact: true })).toHaveAttribute(
+        "href",
+        "https://spdx.org/licenses/MIT.html",
+      );
+      await expect(about.getByText("Permissive", { exact: true })).toBeVisible();
+      await expect(about.getByRole("link", { name: /^Paper: HarmBench/ })).toHaveAttribute("href", "https://arxiv.org/abs/2402.04249");
+      // The added date has its own term beside the source. Check it before the modal authors list hides the card.
+      await expect(about.getByRole("term").filter({ hasText: /^Added$/ })).toHaveCount(1);
+      // The whole summary is one button, so "and 1 more" opens the list too.
+      await expect(about.getByRole("button", { name: "Mazeika et al., Center for AI Safety and 1 more", exact: true })).toBeVisible();
+      await about.getByText("Center for AI Safety and 1 more").click();
+      const everyone = page.getByRole("dialog", { name: "Authors and groups" });
+      await expect(everyone.getByRole("listitem")).toHaveText([
+        "Mantas Mazeika", "Long Phan", "Xuwang Yin", "Center for AI Safety", "UIUC",
+      ]);
+      // Nothing overflows the card.
+      const metadata = await about.evaluate((region) => ({ scrollWidth: region.scrollWidth, clientWidth: region.clientWidth }));
+      expect(metadata.scrollWidth).toBeLessThanOrEqual(metadata.clientWidth + 1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    });
+  }
+
+  test("draws a long authors list over the row toolbar below the card", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const authors = Array.from({ length: 12 }, (_, index) => `Author ${index + 1} Surname`);
+    await mockDatasetExamples(page, EXAMPLE_DETAIL, [
+      { ...DATASET, authors, groups: ["Lab A", "Lab B", "Lab C"], first_added_at: "2026-11-30T17:42:10Z" },
+    ]);
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+
+    const about = page.getByRole("region", { name: "About harmbench" });
+    // The open list is modal and hides the rest of the page from assistive technology, so find the toolbar first.
+    const toolbar = await page.getByRole("search", { name: "Search and filter rows" }).boundingBox();
+    await about.getByRole("button", { name: "Surname et al., Lab A and 2 more", exact: true }).click();
+    const everyone = page.getByRole("dialog", { name: "Authors and groups" });
+    await expect(everyone.getByRole("listitem")).toHaveCount(15);
+    // Every name shows without a scroll, and the surface doesn't clip its arrow.
+    const scrolls = await everyone.evaluate((surface) =>
+      [surface, ...Array.from(surface.children)].filter((element) => element.scrollHeight > element.clientHeight + 1).length,
+    );
+    expect(scrolls).toBe(0);
+    expect(await everyone.evaluate((surface) => getComputedStyle(surface).overflowY)).toBe("visible");
+    const list = await everyone.boundingBox();
+    if (!list || !toolbar) throw new Error("Expected the authors list and the row toolbar on screen");
+    // The list renders in place and reaches down over the toolbar, which must not draw on top of it.
+    const overlap = {
+      left: Math.max(list.x, toolbar.x),
+      right: Math.min(list.x + list.width, toolbar.x + toolbar.width),
+      top: Math.max(list.y, toolbar.y),
+      bottom: Math.min(list.y + list.height, toolbar.y + toolbar.height),
+    };
+    expect(overlap.right).toBeGreaterThan(overlap.left);
+    expect(overlap.bottom).toBeGreaterThan(overlap.top);
+    const listOnTop = await everyone.evaluate((surface, box) => {
+      const points = [0.25, 0.5, 0.75].map((across) => document.elementFromPoint(
+        box.left + (box.right - box.left) * across,
+        (box.top + box.bottom) / 2,
+      ));
+      return points.every((point) => point !== null && surface.contains(point));
+    }, overlap);
+    expect(listOnTop).toBe(true);
+  });
+
+  test("keeps keyboard focus in the open authors list until Escape", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const authors = Array.from({ length: 12 }, (_, index) => `Author ${index + 1} Surname`);
+    await mockDatasetExamples(page, EXAMPLE_DETAIL, [{ ...DATASET, authors, groups: ["Lab A", "Lab B", "Lab C"] }]);
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+
+    const about = page.getByRole("region", { name: "About harmbench" });
+    const trigger = about.getByRole("button", { name: "Surname et al., Lab A and 2 more", exact: true });
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    const everyone = page.getByRole("dialog", { name: "Authors and groups" });
+    await expect(everyone).toBeVisible();
+    // The open list covers the row toolbar, so Tab must not reach the controls under it.
+    for (const key of ["Tab", "Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      expect(await everyone.evaluate((surface) => surface.contains(document.activeElement))).toBe(true);
+    }
+    await page.keyboard.press("Escape");
+    await expect(everyone).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+
+  test("shows when a dataset without a source was added and that it declares no license", async ({ page }) => {
+    await mockDatasetExamples(page, EXAMPLE_DETAIL, [{ ...DATASET, first_added_at: "2026-11-30T12:00:00Z" }]);
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+
+    const about = page.getByRole("region", { name: "About harmbench" });
+    // The card formats the date in the browser's locale and time zone, so the test asks the browser for the text.
+    const added = await page.evaluate(() => new Date("2026-11-30T12:00:00Z").toLocaleDateString(undefined, {
+      year: "numeric", month: "short", day: "numeric",
+    }));
+    await expect(about.getByTestId("dataset-fact-added")).toHaveText(added);
+    await expect(about.getByRole("term").filter({ hasText: /^Source$/ })).toHaveCount(0);
+    await expect(about).toContainText("Not declared");
+  });
+
+  test("shows no source for a provider without a public source", async ({ page }) => {
+    await mockDatasetExamples(page, EXAMPLE_DETAIL, [{
+      ...DATASET,
+      first_added_at: "2026-11-30T12:00:00Z",
+      provider: {
+        description: "Prompts from a provider that names no public source.",
+        source_url: null,
+        license: null,
+        paper: null,
+        access_url: null,
+        required_environment_variables: [],
+        modalities: [],
+        harm_categories: [],
+        size: [],
+        load_time: [],
+        unavailable_reason: null,
+      },
+    }]);
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+
+    const about = page.getByRole("region", { name: "About harmbench" });
+    await expect(about).toContainText("Prompts from a provider that names no public source.");
+    await expect(about.getByRole("term").filter({ hasText: /^Source$/ })).toHaveCount(0);
+    // Its added date stays under its own term, so it doesn't read as where the data came from.
+    await expect(about.getByRole("term").filter({ hasText: /^Added$/ })).toHaveCount(1);
   });
 
   test("shows a way back when the example id does not match a row", async ({ page }) => {

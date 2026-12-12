@@ -4,6 +4,7 @@
 import json
 import tempfile
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -26,6 +27,8 @@ from pyrit.models import (
     AnswerMatches,
     DatasetExampleReference,
     DatasetExampleSelection,
+    DatasetLicense,
+    DatasetPaper,
     MatchesObjective,
     PromptDataType,
     Seed,
@@ -469,6 +472,37 @@ async def test_load_dataset_stores_a_missing_provider_dataset_once_async(client:
     # The page shows the loaded dataset at once, so its attached prompts are counted.
     assert body["attached_prompts"] == 0
     provider.fetch_dataset_async.assert_awaited_once()
+
+
+async def test_one_dataset_lists_its_authors_license_and_paper_async(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    first = datetime(2026, 11, 1, 12, tzinfo=UTC)
+    await _store(
+        sqlite_instance,
+        _prompt("later", authors=["Mantas Mazeika", "Long Phan"], groups=["CAIS"], date_added=first + timedelta(1)),
+        _prompt("first", authors=["Ada First"], date_added=first),
+    )
+    descriptor = SeedDatasetDescriptor(
+        name=DATASET,
+        license=DatasetLicense.from_spdx("MIT"),
+        paper=DatasetPaper(url="https://arxiv.org/abs/2402.04249", title="HarmBench"),
+    )
+    with patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", return_value={DATASET: descriptor}):
+        [catalog_entry] = (await client.get("/api/datasets")).json()["items"]
+        [dataset] = (await client.get("/api/datasets", params={"selection_key": NAMED})).json()["items"]
+
+    assert (dataset["authors"], dataset["groups"]) == (["Ada First", "Mantas Mazeika", "Long Phan"], ["CAIS"])
+    assert datetime.fromisoformat(dataset["first_added_at"]) == first
+    assert [catalog_entry[key] for key in ("authors", "groups", "first_added_at")] == [None, None, None]
+    assert dataset["provider"]["license"] == {
+        "spdx_id": "MIT",
+        "name": "MIT",
+        "kind": "permissive",
+        "url": "https://spdx.org/licenses/MIT.html",
+    }
+    assert dataset["provider"]["paper"] == {"url": "https://arxiv.org/abs/2402.04249", "title": "HarmBench"}
+    assert "license_url" not in dataset["provider"]
 
 
 async def test_list_datasets_lists_nothing_for_a_malformed_selection_key_async(client: AsyncClient) -> None:
