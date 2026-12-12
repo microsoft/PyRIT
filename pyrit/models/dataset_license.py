@@ -52,18 +52,18 @@ def _require_public_link(url: str) -> str:
 class DatasetLicenseKind(StrEnum):
     """What a dataset's license lets its users do, from most to least open."""
 
+    #: Use for any purpose, keeping the license notice (MIT, Apache-2.0).
     PERMISSIVE = "permissive"
-    """Use for any purpose, keeping the license notice (MIT, Apache-2.0)."""
+    #: Use for any purpose, crediting the authors (CC-BY-4.0).
     ATTRIBUTION = "attribution"
-    """Use for any purpose, crediting the authors (CC-BY-4.0)."""
+    #: Credit the authors and share adaptations under the same license (CC-BY-SA-4.0).
     SHARE_ALIKE = "share_alike"
-    """Credit the authors and share adaptations under the same license (CC-BY-SA-4.0)."""
+    #: Use only for non-commercial purposes (CC-BY-NC-4.0).
     NON_COMMERCIAL = "non_commercial"
-    """Use only for non-commercial purposes (CC-BY-NC-4.0)."""
+    #: Use only as further terms allow, such as safety evaluation alone.
     RESTRICTED = "restricted"
-    """Use only as further terms allow, such as safety evaluation alone."""
+    #: A license PyRIT doesn't classify.
     UNKNOWN = "unknown"
-    """A license PyRIT doesn't classify."""
 
 
 _SPDX_LICENSE_KINDS: dict[str, DatasetLicenseKind] = {
@@ -110,7 +110,8 @@ class DatasetLicense(BaseModel):
         Describe a license by its SPDX ID.
 
         PyRIT knows the kind of common data and code licenses and links to their SPDX page. A dataset with
-        further terms, such as a use restriction, passes its own kind and a link to those terms.
+        further terms, such as a use restriction, passes its own kind and a link to those terms. An ID PyRIT
+        doesn't know needs both, so a typo such as ``"MTI"`` raises instead of showing as an unknown license.
 
         Args:
             spdx_id (str): The SPDX license ID, such as ``"CC-BY-4.0"``. Case does not matter.
@@ -118,20 +119,25 @@ class DatasetLicense(BaseModel):
             url (str | None): The link to record instead of the license's SPDX page.
 
         Returns:
-            DatasetLicense: The license, with kind ``unknown`` and no link for an ID PyRIT doesn't know,
-                unless they are passed.
+            DatasetLicense: The license.
 
         Raises:
-            ValueError: If the SPDX ID is blank or the link is not a public https URL.
+            ValueError: If the SPDX ID is blank, or PyRIT doesn't know it and ``kind`` or ``url`` is missing, or
+                the link is not a public https URL.
         """
         stripped = spdx_id.strip()
         if not stripped:
             raise ValueError("An SPDX license ID must not be blank.")
         known = _SPDX_IDS_BY_CASEFOLD.get(stripped.casefold())
+        if known is None and (kind is None or url is None):
+            raise ValueError(
+                f"PyRIT doesn't know the SPDX license ID {stripped!r}; pass its kind and url, or use one of "
+                f"{', '.join(_SPDX_LICENSE_KINDS)}."
+            )
         canonical = known or stripped
         return cls(
             spdx_id=canonical,
             name=canonical,
-            kind=kind or (_SPDX_LICENSE_KINDS[known] if known else DatasetLicenseKind.UNKNOWN),
-            url=url if url is not None else (f"https://spdx.org/licenses/{known}.html" if known else None),
+            kind=kind or _SPDX_LICENSE_KINDS[canonical],
+            url=url if url is not None else f"https://spdx.org/licenses/{canonical}.html",
         )

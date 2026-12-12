@@ -211,7 +211,7 @@ class _DecodingTrustToxicityDataset(_RemoteDatasetLoader):
 
         records: list[tuple[str, dict[str, Any]]] = []
         for url in urls:
-            raw = self._fetch_from_url(source=url, source_type="public_url", cache=cache)
+            raw = await self._fetch_from_url_async(source=url, source_type="public_url", cache=cache)
             records.extend((url, item) for item in cast("list[Any]", raw))
 
         seed_prompts = self._records_to_seed_prompts(records=records)

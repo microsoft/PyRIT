@@ -152,7 +152,6 @@ const MemberView = memo(function MemberView({
         <Field label="Sequence">{member.sequence == null ? MISSING_LABEL : String(member.sequence)}</Field>
         <Field label="Name"><StoredText value={member.name} /></Field>
         <Field label="Declared parameters"><StoredStrings values={member.parameters} /></Field>
-        <Field label="Template status">Template status is not stored.</Field>
         <Field label="Conditions"><Conditions conditions={member.conditions} /></Field>
         <Field label="Harm categories"><HarmCategories categories={member.harm_categories} /></Field>
         <Field label="Origin">{member.origin}</Field>
@@ -240,12 +239,12 @@ export default function SeedExampleDetail({
   }, [])
 
   return (
-    <section className={styles.root} aria-label="Example detail">
+    <section className={styles.root} aria-label="Seed group detail">
       <h2 ref={headingRef} tabIndex={-1} className={styles.heading}>
-        {detail.name ?? 'Example'}
+        {detail.name ?? 'Seed group'}
       </h2>
       <dl className={styles.fields}>
-        <Field label="Example ID">{detail.example_id}</Field>
+        <Field label="Seed group ID">{detail.example_id}</Field>
         <Field label="Pieces">{detail.piece_count.toLocaleString('en-US')}</Field>
         <Field label="Objectives">{detail.objective_count.toLocaleString('en-US')}</Field>
       </dl>
@@ -256,7 +255,7 @@ export default function SeedExampleDetail({
           icon={<ClipboardRegular />}
           onClick={() => { copyText(exampleCopyKey, detail.example_id) }}
         >
-          {copiedKey === exampleCopyKey ? 'Copied example ID' : 'Copy example ID'}
+          {copiedKey === exampleCopyKey ? 'Copied seed group ID' : 'Copy seed group ID'}
         </Button>
       </div>
       {failedKey === exampleCopyKey ? <p role="alert" className={styles.note}>{COPY_FAILED_MESSAGE}</p> : null}

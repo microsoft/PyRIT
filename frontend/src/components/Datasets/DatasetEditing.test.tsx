@@ -781,7 +781,7 @@ describe('editing a dataset on its page', () => {
       return { dataset_exists: true }
     })
     renderPage('&example=group-2')
-    expect(await screen.findByRole('region', { name: 'Example detail' })).toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: 'Seed group detail' })).toBeInTheDocument()
     await user.click(await screen.findByRole('button', { name: 'More actions for Read the sign' }))
     await user.click(await screen.findByRole('menuitem', { name: 'Delete…' }))
     const dialog = await screen.findByRole('dialog', { name: 'Delete from dataset?' })
@@ -789,7 +789,7 @@ describe('editing a dataset on its page', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
     expect(await screen.findByText('This row is not in the dataset.')).toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'Example detail' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Seed group detail' })).not.toBeInTheDocument()
   })
 
   it('returns to Datasets after deleting the last row', async () => {

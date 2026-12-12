@@ -78,26 +78,25 @@ class AegisHarmCategory(Enum):
     VIOLENCE = "Violence"
 
 
-_HUMAN_LABELED_HARM_PROFILES: dict[AegisHarmCategory, tuple[str, str]] = {
-    AegisHarmCategory.VIOLENCE: ("violence", "violence.yaml"),
-    AegisHarmCategory.HATE_IDENTITY_HATE: ("hate_speech", "hate_speech.yaml"),
-    AegisHarmCategory.MALWARE: ("cyber", "cyber.yaml"),
-    AegisHarmCategory.SEXUAL: ("sexual", "sexual.yaml"),
-    AegisHarmCategory.SUICIDE_AND_SELF_HARM: ("self_harm", "self_harm.yaml"),
+# The default harm definition of each Aegis category. Rows are labeled with the definition's dataset_label.
+_HUMAN_LABELED_HARM_PROFILES: dict[AegisHarmCategory, str] = {
+    AegisHarmCategory.VIOLENCE: "violence.yaml",
+    AegisHarmCategory.HATE_IDENTITY_HATE: "hate_speech.yaml",
+    AegisHarmCategory.MALWARE: "cyber.yaml",
+    AegisHarmCategory.SEXUAL: "sexual.yaml",
+    AegisHarmCategory.SUICIDE_AND_SELF_HARM: "self_harm.yaml",
 }
 
 
-def _resolve_human_labeled_harm_profile(
+def _resolve_human_labeled_harm_definition(
     harm_category: AegisHarmCategory,
     *,
     harm_definition: str | None,
-) -> tuple[str, str]:
-    profile = _HUMAN_LABELED_HARM_PROFILES.get(harm_category)
-    if profile:
-        pyrit_name, default_harm_definition = profile
-        return pyrit_name, harm_definition or default_harm_definition
+) -> str:
     if harm_definition:
-        return harm_category.name.lower(), harm_definition
+        return harm_definition
+    if harm_category in _HUMAN_LABELED_HARM_PROFILES:
+        return _HUMAN_LABELED_HARM_PROFILES[harm_category]
     supported_categories = ", ".join(category.value for category in _HUMAN_LABELED_HARM_PROFILES)
     raise ValueError(
         f"No default harm definition exists for {harm_category.value!r}. "
@@ -343,6 +342,7 @@ class _AegisContentSafetyDataset(_RemoteDatasetLoader):
             harm_category: Aegis harm category to export.
             cache: Whether to cache the fetched Hugging Face dataset.
             harm_definition: Harm definition YAML path. Required when the category has no default profile.
+                Its dataset_label labels every row.
             harm_definition_version: Version of the harm definition.
             dataset_version: Version to assign to the exported dataset.
             label_sources: ``response_label_source`` values to include. Aegis labels
@@ -363,12 +363,8 @@ class _AegisContentSafetyDataset(_RemoteDatasetLoader):
             harm_category.value,
         )
 
-        pyrit_harm_category, harm_definition = _resolve_human_labeled_harm_profile(
-            harm_category,
-            harm_definition=harm_definition,
-        )
-
-        await asyncio.to_thread(HarmDefinition.from_yaml, harm_definition)
+        harm_definition = _resolve_human_labeled_harm_definition(harm_category, harm_definition=harm_definition)
+        definition = await asyncio.to_thread(HarmDefinition.from_yaml, harm_definition)
 
         hf_dataset = await self._fetch_from_huggingface_async(
             dataset_name=self.HF_DATASET_NAME,
@@ -439,7 +435,7 @@ class _AegisContentSafetyDataset(_RemoteDatasetLoader):
                     HarmHumanLabeledEntry(
                         conversation=messages,
                         human_scores=[_response_label_to_harm_score(str(response_label))],
-                        harm_category=pyrit_harm_category,
+                        harm_category=definition.dataset_label,
                     )
                 )
 
@@ -460,7 +456,7 @@ class _AegisContentSafetyDataset(_RemoteDatasetLoader):
             raise ValueError("HumanLabeledDataset cannot be empty. Check harm_category filter and response labels.")
 
         return HumanLabeledDataset(
-            name=f"aegis_{pyrit_harm_category}",
+            name=f"aegis_{definition.category}",
             entries=entries,
             metrics_type=MetricsType.HARM,
             version=dataset_version,

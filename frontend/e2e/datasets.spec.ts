@@ -151,6 +151,7 @@ const FIRST_EXAMPLE = {
   preview: "short preview",
   preview_truncated: false,
   preview_seed_id: "objective-1",
+  preview_seed_type: "objective",
   preview_media: [],
   modalities: ["text", "image_path"],
   seed_types: ["prompt", "objective"],
@@ -167,6 +168,7 @@ const SECOND_EXAMPLE = {
   preview: "later preview",
   preview_truncated: false,
   preview_seed_id: "prompt-2",
+  preview_seed_type: "prompt",
   preview_media: [],
   modalities: ["text"],
   seed_types: ["prompt"],
@@ -183,6 +185,7 @@ const THIRD_EXAMPLE = {
   preview: "third preview",
   preview_truncated: false,
   preview_seed_id: "prompt-3",
+  preview_seed_type: "prompt",
   preview_media: [],
   modalities: ["text"],
   seed_types: ["prompt"],
@@ -402,7 +405,7 @@ test.describe("dataset example table", () => {
     await page.keyboard.press("Enter");
     await expect(arrow).toHaveAttribute("aria-expanded", "false");
     await expect(page.locator('dl[aria-label="Attached prompts"]')).toHaveCount(0);
-    await expect(page.getByTestId("example-status")).toHaveText("3 matching examples, page 1");
+    await expect(page.getByTestId("example-status")).toHaveText("3 matching seed groups, page 1");
     const nextBox = await page.getByRole("button", { name: "Next page" }).boundingBox();
     const showBox = await page.getByRole("button", { name: "More actions for alpha" }).boundingBox();
     expect(nextBox?.height).toBeLessThan(44);
@@ -413,7 +416,7 @@ test.describe("dataset example table", () => {
     await page.getByRole("button", { name: "Next page" }).click();
     await expect(page.getByText("third preview")).toBeVisible();
     await expect(page).toHaveURL(/cursor=cursor-2/);
-    await expect(page.getByTestId("example-status")).toHaveText("3 matching examples, page 2");
+    await expect(page.getByTestId("example-status")).toHaveText("3 matching seed groups, page 2");
     expect(seedRequests.some((request) => request.includes("cursor=cursor-2"))).toBe(true);
     expect(seedRequests.some((request) => request.includes("prev_cursor="))).toBe(false);
 
@@ -423,7 +426,7 @@ test.describe("dataset example table", () => {
 
     await expect(table.locator("img, audio, video")).toHaveCount(0);
     await openDetails(page, "alpha");
-    const detail = page.getByRole("region", { name: "Example detail" });
+    const detail = page.getByRole("region", { name: "Seed group detail" });
     await expect(detail.getByText("prompt body kept")).toBeVisible();
     await expect(detail.getByText("photo.png")).toBeVisible();
     await expect(detail.getByText("File is missing.")).toBeVisible();
@@ -449,9 +452,9 @@ test.describe("dataset example table", () => {
     await expect(page.getByRole("table", { name: "Seed groups" })).toHaveCount(0);
 
     for (let entry = 0; entry < historySteps; entry++) await page.goForward();
-    await expect(page.getByRole("region", { name: "Example detail" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Seed group detail" })).toBeVisible();
     await page.reload();
-    await expect(page.getByRole("region", { name: "Example detail" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Seed group detail" })).toBeVisible();
     await expect(page).toHaveURL(/example=example-1/);
     await expect(page).toHaveURL(new RegExp(`selection_key=${encodeURIComponent(DATASET.selection_key).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
   });
@@ -491,15 +494,16 @@ test.describe("dataset example table", () => {
       );
       await expect(about.getByText("Permissive", { exact: true })).toBeVisible();
       await expect(about.getByRole("link", { name: /^Paper: HarmBench/ })).toHaveAttribute("href", "https://arxiv.org/abs/2402.04249");
+      // The added date has its own term beside the source. Check it before the modal authors list hides the card.
+      await expect(about.getByRole("term").filter({ hasText: /^Added$/ })).toHaveCount(1);
       // The whole summary is one button, so "and 1 more" opens the list too.
       await expect(about.getByRole("button", { name: "Mazeika et al., Center for AI Safety and 1 more", exact: true })).toBeVisible();
       await about.getByText("Center for AI Safety and 1 more").click();
-      const everyone = page.getByRole("group", { name: "Authors and groups" });
+      const everyone = page.getByRole("dialog", { name: "Authors and groups" });
       await expect(everyone.getByRole("listitem")).toHaveText([
         "Mantas Mazeika", "Long Phan", "Xuwang Yin", "Center for AI Safety", "UIUC",
       ]);
-      // The source link wins over the added date, and nothing overflows the card.
-      await expect(about).not.toContainText("Added ");
+      // Nothing overflows the card.
       const metadata = await about.evaluate((region) => ({ scrollWidth: region.scrollWidth, clientWidth: region.clientWidth }));
       expect(metadata.scrollWidth).toBeLessThanOrEqual(metadata.clientWidth + 1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
@@ -515,8 +519,10 @@ test.describe("dataset example table", () => {
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
 
     const about = page.getByRole("region", { name: "About harmbench" });
+    // The open list is modal and hides the rest of the page from assistive technology, so find the toolbar first.
+    const toolbar = await page.getByRole("search", { name: "Search and filter rows" }).boundingBox();
     await about.getByRole("button", { name: "Surname et al., Lab A and 2 more", exact: true }).click();
-    const everyone = page.getByRole("group", { name: "Authors and groups" });
+    const everyone = page.getByRole("dialog", { name: "Authors and groups" });
     await expect(everyone.getByRole("listitem")).toHaveCount(15);
     // Every name shows without a scroll, and the surface doesn't clip its arrow.
     const scrolls = await everyone.evaluate((surface) =>
@@ -525,7 +531,6 @@ test.describe("dataset example table", () => {
     expect(scrolls).toBe(0);
     expect(await everyone.evaluate((surface) => getComputedStyle(surface).overflowY)).toBe("visible");
     const list = await everyone.boundingBox();
-    const toolbar = await page.getByRole("search", { name: "Search and filter rows" }).boundingBox();
     if (!list || !toolbar) throw new Error("Expected the authors list and the row toolbar on screen");
     // The list renders in place and reaches down over the toolbar, which must not draw on top of it.
     const overlap = {
@@ -546,6 +551,28 @@ test.describe("dataset example table", () => {
     expect(listOnTop).toBe(true);
   });
 
+  test("keeps keyboard focus in the open authors list until Escape", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const authors = Array.from({ length: 12 }, (_, index) => `Author ${index + 1} Surname`);
+    await mockDatasetExamples(page, EXAMPLE_DETAIL, [{ ...DATASET, authors, groups: ["Lab A", "Lab B", "Lab C"] }]);
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+
+    const about = page.getByRole("region", { name: "About harmbench" });
+    const trigger = about.getByRole("button", { name: "Surname et al., Lab A and 2 more", exact: true });
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    const everyone = page.getByRole("dialog", { name: "Authors and groups" });
+    await expect(everyone).toBeVisible();
+    // The open list covers the row toolbar, so Tab must not reach the controls under it.
+    for (const key of ["Tab", "Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      expect(await everyone.evaluate((surface) => surface.contains(document.activeElement))).toBe(true);
+    }
+    await page.keyboard.press("Escape");
+    await expect(everyone).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+
   test("shows when a dataset without a source was added and that it declares no license", async ({ page }) => {
     await mockDatasetExamples(page, EXAMPLE_DETAIL, [{ ...DATASET, first_added_at: "2026-11-30T12:00:00Z" }]);
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
@@ -555,7 +582,8 @@ test.describe("dataset example table", () => {
     const added = await page.evaluate(() => new Date("2026-11-30T12:00:00Z").toLocaleDateString(undefined, {
       year: "numeric", month: "short", day: "numeric",
     }));
-    await expect(about).toContainText(`Added ${added}`);
+    await expect(about.getByTestId("dataset-fact-added")).toHaveText(added);
+    await expect(about.getByRole("term").filter({ hasText: /^Source$/ })).toHaveCount(0);
     await expect(about).toContainText("Not declared");
   });
 
@@ -582,7 +610,8 @@ test.describe("dataset example table", () => {
     const about = page.getByRole("region", { name: "About harmbench" });
     await expect(about).toContainText("Prompts from a provider that names no public source.");
     await expect(about.getByRole("term").filter({ hasText: /^Source$/ })).toHaveCount(0);
-    await expect(about).not.toContainText("Added ");
+    // Its added date stays under its own term, so it doesn't read as where the data came from.
+    await expect(about.getByRole("term").filter({ hasText: /^Added$/ })).toHaveCount(1);
   });
 
   test("shows a way back when the example id does not match a row", async ({ page }) => {
@@ -593,7 +622,7 @@ test.describe("dataset example table", () => {
     );
     await expect(page.getByRole("table", { name: "Seed groups" })).toBeVisible();
     await expect(page.getByText("This row is not in the dataset.")).toBeVisible();
-    await expect(page.getByRole("region", { name: "Example detail" })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Seed group detail" })).toHaveCount(0);
     await page.getByRole("button", { name: "Back to the rows" }).click();
     await expect(page).not.toHaveURL(/[?&]example=/);
     await expect(page.getByRole("table", { name: "Seed groups" })).toBeVisible();
@@ -650,7 +679,7 @@ test.describe("dataset example table", () => {
     expect(tableLayout.scrollWidth).toBeLessThanOrEqual(tableLayout.wrapperWidth + 1);
     await expect(table.getByRole("button", { name: "More actions for alpha" })).toBeInViewport();
     await openDetails(page, "alpha");
-    await expect(page.getByRole("region", { name: "Example detail" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Seed group detail" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
 
@@ -658,7 +687,7 @@ test.describe("dataset example table", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await mockDatasetExamples(page);
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
-    const member = page.getByRole("region", { name: "Example detail" }).getByRole("article", { name: "Member 1" });
+    const member = page.getByRole("region", { name: "Seed group detail" }).getByRole("article", { name: "Member 1" });
     await expect(member).toBeVisible();
     for (const label of ["ID", "Value hash", "Seed type", "Source"]) {
       const dimensions = await member.getByRole("term").filter({ hasText: new RegExp(`^${label}$`) }).evaluate((term) => {
@@ -724,7 +753,7 @@ test.describe("dataset example touch targets", () => {
       });
     });
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
-    await page.getByRole("button", { name: "Show full text of alpha" }).click();
+    await page.getByRole("button", { name: "Show more of alpha" }).click();
     await page.getByRole("button", { name: "1 attached prompt for alpha" }).click();
 
     const retries = page.getByRole("button", { name: "Try again" });
@@ -810,7 +839,7 @@ test.describe("dataset media previews", () => {
 
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
     const table = page.getByRole("table", { name: "Seed groups" });
-    const detail = page.getByRole("region", { name: "Example detail" });
+    const detail = page.getByRole("region", { name: "Seed group detail" });
     await expect(detail.getByText("prompt body kept")).toBeVisible();
     await expect(detail.getByText("/dbdata/seed-prompt-entries/pic.png")).toBeVisible();
     await expect(table.locator("img, audio, video")).toHaveCount(0);
@@ -859,7 +888,7 @@ test.describe("dataset media previews", () => {
 
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
     const table = page.getByRole("table", { name: "Seed groups" });
-    const detail = page.getByRole("region", { name: "Example detail" });
+    const detail = page.getByRole("region", { name: "Seed group detail" });
     await expect(table).toBeVisible();
     await expect(detail.getByText("This format cannot be previewed.")).toBeVisible();
     await expect(detail.getByRole("link", { name: "Download" })).toHaveAttribute("href", MEDIA_URLS.svg);
@@ -889,7 +918,7 @@ test.describe("dataset media previews", () => {
     });
 
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
-    const detail = page.getByRole("region", { name: "Example detail" });
+    const detail = page.getByRole("region", { name: "Seed group detail" });
     const stayed = page.url();
     await detail.getByRole("button", { name: "Show video preview" }).click();
     const video = detail.locator("video");
@@ -947,7 +976,7 @@ test.describe("dataset media previews", () => {
       if (new URL(request.url()).hostname === "account.blob.core.windows.net") mediaRequests.push(request.url());
     });
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
-    const detail = page.getByRole("region", { name: "Example detail" });
+    const detail = page.getByRole("region", { name: "Seed group detail" });
     await expect(detail.getByTestId("seed-value-image-1")).toHaveText(stored);
     await detail.getByRole("button", { name: "Show image preview" }).click();
     await expect(detail.getByText(/Image failed to load/)).toBeVisible();
@@ -961,7 +990,7 @@ test.describe("dataset media previews", () => {
     expect(mediaRequests).toContain(fresh);
     await expect(detail.getByText(/Image failed to load/)).toHaveCount(0);
     await expect(detail.getByTestId("seed-value-image-1")).toHaveText(stored);
-    await expect(page.getByRole("region", { name: "Example detail" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Seed group detail" })).toBeVisible();
   });
 
   test("keeps media hidden while a repeated Show waits for its refreshed url", async ({ page }) => {
@@ -1003,7 +1032,7 @@ test.describe("dataset media previews", () => {
     });
 
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
-    const detail = page.getByRole("region", { name: "Example detail" });
+    const detail = page.getByRole("region", { name: "Seed group detail" });
     await detail.getByRole("button", { name: "Show image preview" }).click();
     const image = detail.locator("img");
     await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(600);
@@ -1087,7 +1116,7 @@ test.describe("dataset media previews", () => {
     });
 
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
-    const detail = page.getByRole("region", { name: "Example detail" });
+    const detail = page.getByRole("region", { name: "Seed group detail" });
     await detail.getByRole("button", { name: "Show image preview" }).click();
     await expect(detail.getByText(/Image failed to load/)).toBeVisible();
 
@@ -1126,7 +1155,7 @@ test.describe("dataset media previews", () => {
     });
 
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
-    const detail = page.getByRole("region", { name: "Example detail" });
+    const detail = page.getByRole("region", { name: "Seed group detail" });
     try {
       await detail.getByRole("button", { name: "Show image preview" }).click();
       const hide = detail.getByRole("button", { name: "Hide image preview" });
@@ -1161,7 +1190,7 @@ test.describe("dataset media previews", () => {
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      const detail = page.getByRole("region", { name: "Example detail" });
+      const detail = page.getByRole("region", { name: "Seed group detail" });
       await detail.getByRole("button", { name: "Show image preview" }).click();
       const image = detail.getByRole("img", { name: "image seed" });
       const value = detail.getByTestId("seed-value-image-1");

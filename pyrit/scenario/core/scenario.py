@@ -156,6 +156,10 @@ logger = logging.getLogger(__name__)
 _RESERVED_SCENARIO_PARAM_NAMES: frozenset[str] = frozenset({"version"})
 
 
+class ObjectiveScorerRequirementError(ValueError):
+    """The configured objective scorer cannot serve an evaluation the scenario or a dataset requires."""
+
+
 class BaselineAttackPolicy(Enum):
     """
     Declares how a scenario type treats the default baseline atomic attack.
@@ -206,9 +210,11 @@ class Scenario(ABC):
     INCOMPATIBLE_TECHNIQUE_POLICY: ClassVar[IncompatibleTechniquePolicy] = IncompatibleTechniquePolicy.SKIP
 
     #: Whether LLM-backed scorers constructed by ``_get_default_objective_scorer`` raise
-    #: when their own target blocks a scoring request. Subclasses may disable this when
-    #: an unavailable verdict is an expected result rather than a scenario error.
-    RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = True
+    #: when their own target blocks a scoring request. By default a blocked judgment is an
+    #: undetermined verdict that keeps the provider's reason, so the objective completes
+    #: instead of erroring. Subclasses may enable this when a blocked judgment should be a
+    #: scenario error.
+    RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
 
     #: Whether the scenario accepts a ``CompatibleScorers`` pool as its objective scorer, selects
     #: from it per attack population, and checks ``DatasetSource.scorer_requirements``. Unmigrated
@@ -357,6 +363,7 @@ class Scenario(ABC):
         self._name = name if name else type(self).__name__
         self._memory = CentralMemory.get_memory_instance()
         self._atomic_attacks: list[AtomicAttack] = []
+        self._seed_metadata_snapshots: dict[str, list[dict[str, Any]] | None] = {}
         self._scenario_result_id: str | None = str(scenario_result_id) if scenario_result_id else None
         self._scenario_registry_name: str | None = None
         self._initial_metadata: dict[str, Any] = {}
@@ -851,6 +858,10 @@ class Scenario(ABC):
 
     USES_DATASET_SIZE_LIMIT: ClassVar[bool] = True
 
+    #: False when initialization reads named datasets or a private configuration instead of
+    #: the attack groups on ``dataset_config``.
+    SUPPORTS_EXACT_EXAMPLE_SELECTION: ClassVar[bool] = True
+
     @final
     async def get_run_size_estimate_async(self, *, target_is_configured: bool = False) -> ScenarioRunSizeEstimate:
         """
@@ -882,7 +893,9 @@ class Scenario(ABC):
         ``set_params_from_args`` should be called first for a request-specific
         estimate. Omitted values use the same declared defaults, aggregate
         expansion, dataset limits, and baseline policy as ``initialize_async``.
-        Dataset contents are not read. The initialized run plan supplies exact counts.
+        Named-dataset contents are not read. An exact example selection reports its
+        already resolved count and does not build seeds. The initialized run plan
+        supplies exact counts for every other population.
 
         Args:
             target_is_configured: Whether a concrete objective target has been resolved.
@@ -897,9 +910,10 @@ class Scenario(ABC):
         self._resolve_runtime_configuration(require_objective_target=False)
         if target_is_configured and self._objective_target is None:
             raise ValueError("target_is_configured requires a resolved objective_target")
-        budget = self._get_run_size_budget()
+        exact_population = self._dataset_config.has_exact_population
+        budget = self._dataset_config.get_size_budget() if exact_population else self._get_run_size_budget()
         cap = self._dataset_config.max_total
-        if cap != "all" and isinstance(budget, BoundedDatasetSize):
+        if not exact_population and cap != "all" and isinstance(budget, BoundedDatasetSize):
             budget = BoundedDatasetSize(value=min(cap, budget.value))
         dataset_limit = self._get_dataset_limit_input()
         if isinstance(budget, IndeterminateDatasetSize):
@@ -920,6 +934,12 @@ class Scenario(ABC):
         values["dataset_size"] = budget
         values["dataset_limit"] = dataset_limit
         if estimate.status is ScenarioRunSizeEstimateStatus.Unavailable:
+            return ScenarioRunSizeEstimate.model_validate(values)
+        if exact_population:
+            values["note"] = (
+                "Count is the resolved example count times the scenario's current technique and baseline policy. "
+                + (estimate.note or "")
+            )
             return ScenarioRunSizeEstimate.model_validate(values)
         if estimate.status is ScenarioRunSizeEstimateStatus.Exact:
             values["status"] = ScenarioRunSizeEstimateStatus.Approximate
@@ -1608,9 +1628,9 @@ class Scenario(ABC):
         an unbound candidate. Both fail here, before any dataset is read.
 
         Raises:
-            ValueError: If an evaluation the scenario or a dataset requires has no bound candidate,
-                if a dataset requires no evaluation and every candidate is bound, or if the scenario
-                and a dataset require different evaluations.
+            ObjectiveScorerRequirementError: If an evaluation the scenario or a dataset requires has no bound
+                candidate, or if a dataset requires no evaluation and every candidate is bound.
+            ValueError: If the scenario and a dataset require different evaluations.
         """
         if not type(self).SUPPORTS_OBJECTIVE_SCORER_POOL:
             return
@@ -1625,7 +1645,7 @@ class Scenario(ABC):
                 if name not in dataset_requirements or dataset_requirements[name].evaluation is None
             )
             if undeclared:
-                raise ValueError(
+                raise ObjectiveScorerRequirementError(
                     "Every objective scorer candidate is bound to an evaluation, but these datasets require none: "
                     f"{', '.join(repr(name) for name in undeclared)}. Declare scorer_requirements on them, or add "
                     "a candidate without an evaluation."
@@ -1643,12 +1663,12 @@ class Scenario(ABC):
             return
         required = "; ".join(f"{key!r} (required by {', '.join(names)})" for key, names in sorted(missing.items()))
         if pool is None:
-            raise ValueError(
+            raise ObjectiveScorerRequirementError(
                 f"A single objective scorer is not bound to any evaluation, but these are required: {required}. "
                 "Pass a CompatibleScorers pool with a ScorerCandidate bound to each."
             )
         known = ", ".join(repr(key) for key in sorted(available)) or "none"
-        raise ValueError(
+        raise ObjectiveScorerRequirementError(
             f"No objective scorer candidate is bound to these required evaluations: {required}. "
             f"Evaluations in the pool: {known}. Check the key for a typo, or add a candidate bound to it."
         )
@@ -1673,6 +1693,27 @@ class Scenario(ABC):
         if local_factory is not None:
             factories[local_factory.name] = local_factory
         return factories
+
+    def _get_selected_technique_factories(self) -> dict[str, "AttackTechniqueFactory"]:
+        """
+        Return the factory this scenario runs for each selected concrete technique.
+
+        Resolves the selection from ``params`` with ``_resolve_scenario_techniques`` and
+        looks each technique up in ``_get_readiness_factories``, the same view readiness
+        and execution use. A scenario's own precedence therefore applies, for example
+        registered factories over catalog defaults in ``AdaptiveScenario``, scenario-local
+        factories, and a run-local edit. Techniques without a factory are omitted.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: Factories keyed by technique name, in selection order.
+        """
+        factories = self._get_readiness_factories()
+        selected = self._resolve_scenario_techniques(scenario_techniques=self.params.get("scenario_techniques"))
+        return {
+            technique.value: factory
+            for technique in selected
+            if (factory := factories.get(technique.value)) is not None
+        }
 
     @staticmethod
     def _get_target_requirements(factory: "AttackTechniqueFactory") -> "TechniqueRequirements":
@@ -2155,7 +2196,14 @@ class Scenario(ABC):
             stored_run_plan=stored_plan,
             is_resume=is_resume,
         )
-        with override_default_adversarial_target(self._resolved_adversarial_target):
+        with (
+            override_default_adversarial_target(self._resolved_adversarial_target),
+            self._dataset_config._attack_building_scope(
+                planned_groups=[group for groups in seed_groups_by_dataset.values() for group in groups]
+                if stored_result is not None
+                else None
+            ),
+        ):
             self._atomic_attacks = await self._build_atomic_attacks_async(context=context)
         if context.scenario_techniques and not any(
             atomic.group_kind is not ScenarioRunPlanGroupKind.BASELINE for atomic in self._atomic_attacks
@@ -2259,6 +2307,15 @@ class Scenario(ABC):
         Returns:
             ScenarioRunPlan: The versioned run plan.
         """
+        if not self._seed_metadata_snapshots:
+            for atomic_attack in self._atomic_attacks:
+                for seed_group in self._get_planned_seed_groups(atomic_attack=atomic_attack):
+                    snapshots = self._seed_metadata_snapshots.setdefault(seed_group.logical_id, [])
+                    if snapshots is not None:
+                        for seed in seed_group.seeds:
+                            snapshot = seed.model_dump(mode="json", exclude={"value"})
+                            if snapshot not in snapshots:
+                                snapshots.append(snapshot)
         seed_groups: dict[str, ScenarioRunPlanSeedGroup] = {}
         atomic_groups: list[ScenarioRunPlanAtomicGroup] = []
         for atomic_attack in self._atomic_attacks:
@@ -2285,6 +2342,7 @@ class Scenario(ABC):
                         id=seed_group_id,
                         objective_sha256=to_sha256(seed_group.objective.value),
                         objective=seed_group.objective.value,
+                        seed_metadata=self._seed_metadata_snapshots[seed_group_id],
                         prompts=[
                             ScenarioRunPlanSeedPrompt(
                                 value=prompt.value,
@@ -2473,6 +2531,7 @@ class Scenario(ABC):
         Raises:
             ValueError: If a planned atomic group is missing or rebuilds different seed groups.
         """
+        self._seed_metadata_snapshots = {group.id: group.seed_metadata for group in stored_plan.seed_groups}
         current_by_id = {
             self._get_atomic_group_id(atomic_attack=atomic_attack): atomic_attack
             for atomic_attack in self._atomic_attacks

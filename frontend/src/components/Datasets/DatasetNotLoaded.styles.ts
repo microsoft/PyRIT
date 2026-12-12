@@ -25,6 +25,10 @@ export const useDatasetNotLoadedStyles = makeStyles({
     maxWidth: '70ch',
     overflowWrap: 'anywhere',
   },
+  // A provider's error can be one long token, such as a URL, so it breaks anywhere to stay inside the card.
+  errorBody: {
+    overflowWrap: 'anywhere',
+  },
   touchTarget: {
     ...mobileTouchTarget,
   },

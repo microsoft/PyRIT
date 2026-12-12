@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 from pyrit.models import ComponentIdentifier, MessagePiece, PiiDetectionMetadata, Score, ScoringExpectation, config_hash
+from pyrit.models.harm_category import HarmCategory
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.true_false.true_false_score_aggregator import (
     TrueFalseAggregatorFunc,
@@ -402,7 +403,7 @@ class PresidioPiiScorer(MessageTrueFalseScorer):
                 score_value_description="True if any requested PII entity was detected, else False.",
                 score_metadata=metadata,
                 score_type="true_false",
-                score_category=["pii"],
+                score_category=[HarmCategory.PPI.name],
                 score_rationale=f"Detected: {', '.join(sorted(entity_counts.keys()))}" if detected else "",
                 scorer_class_identifier=self.get_identifier(),
                 message_piece_id=message_piece.id,

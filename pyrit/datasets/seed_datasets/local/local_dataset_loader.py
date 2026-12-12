@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from pyrit.common.yaml_helper import safe_load_yaml
-from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
+from pyrit.datasets.seed_datasets.seed_dataset_provider import DatasetDeclarationError, SeedDatasetProvider
 from pyrit.datasets.seed_datasets.seed_metadata import (
     SeedDatasetMetadata,
 )
@@ -36,6 +36,10 @@ class _LocalDatasetLoader(SeedDatasetProvider):
 
         Args:
             file_path: Path to the YAML dataset file.
+
+        Raises:
+            DatasetDeclarationError: If the file's header declares a malformed ``license``, ``paper_url``, or
+                ``paper_title``.
         """
         self.file_path = file_path
 
@@ -49,11 +53,19 @@ class _LocalDatasetLoader(SeedDatasetProvider):
             self.description = description if isinstance(description, str) else None
             source = dataset.get("source")
             self.source = source if isinstance(source, str) else None
-            self.license = read_yaml_dataset_license(dataset)
-            self.paper = read_yaml_dataset_paper(dataset)
         except Exception as e:
             logger.warning(f"Could not pre-load dataset from {file_path}: {e}")
             self._dataset_name = file_path.stem
+            return
+
+        # Read outside the try so a malformed declaration raises instead of falling back to the file name.
+        try:
+            self.license = read_yaml_dataset_license(dataset)
+            self.paper = read_yaml_dataset_paper(dataset)
+        except ValueError as exc:
+            raise DatasetDeclarationError(
+                f"Dataset file '{file_path}' declares an invalid license or paper: {exc}"
+            ) from exc
 
     @property
     def dataset_name(self) -> str:

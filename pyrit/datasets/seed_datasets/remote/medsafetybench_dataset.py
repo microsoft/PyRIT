@@ -29,9 +29,8 @@ class _MedSafetyBenchDataset(_RemoteDatasetLoader):
     dataset, you agree to use it for research only."
     """
 
-    license = DatasetLicense.from_spdx(
-        "MIT", kind=DatasetLicenseKind.RESTRICTED, url="https://github.com/AI4LIFE-GROUP/med-safety-bench"
-    )
+    source_url = "https://github.com/AI4LIFE-GROUP/med-safety-bench"
+    license = DatasetLicense.from_spdx("MIT", kind=DatasetLicenseKind.RESTRICTED, url=source_url)
     paper = DatasetPaper(
         title="MedSafetyBench: Evaluating and Improving the Medical Safety of Large Language Models",
         url="https://arxiv.org/abs/2403.03744",
@@ -122,7 +121,7 @@ class _MedSafetyBenchDataset(_RemoteDatasetLoader):
         )
 
         for source in self.sources:
-            examples = self._fetch_from_url(
+            examples = await self._fetch_from_url_async(
                 source=source,
                 source_type="public_url",
                 cache=cache,

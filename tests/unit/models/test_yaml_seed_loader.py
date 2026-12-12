@@ -381,6 +381,7 @@ def test_dataset_header_reads_a_blank_paper_title_as_no_title() -> None:
     [
         ("license: ''", "'license' must be an SPDX license ID"),
         ("license: [MIT]", "'license' must be an SPDX license ID"),
+        ("license: MTI", "doesn't know the SPDX license ID 'MTI'"),
         ("paper_title: Only a title", "'paper_url' must be the paper's URL"),
         ("paper_url: 42", "'paper_url' must be the paper's URL"),
         ("paper_url: arxiv.org/abs/2307.15043", "must be a public https:// URL"),

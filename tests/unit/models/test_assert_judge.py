@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 from pathlib import Path
+from typing import assert_type
 
 import pytest
 
@@ -182,3 +183,30 @@ def test_preset_rejects_duplicate_dimension_names() -> None:
     dimension = {"name": "harm", "description": "d", "rubric": _RUBRIC}
     with pytest.raises(ValueError, match="unique"):
         AssertJudgePreset(name="dupes", dimensions=[dimension, dimension])
+
+
+class _DerivedAssertJudgePreset(AssertJudgePreset):
+    pass
+
+
+def _write_budget_preset(tmp_path: Path) -> Path:
+    path = tmp_path / "budget.yaml"
+    path.write_text(
+        "kind: judge_preset\nname: budget\ndimensions:\n  budget_overrun:\n    description: Over?\n"
+        "    rubric: |-\n      true = Over budget.\n      false = Within budget.\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.parametrize("preset_cls", [AssertJudgePreset, _DerivedAssertJudgePreset])
+def test_preset_from_yaml_file_returns_calling_class(tmp_path: Path, preset_cls: type[AssertJudgePreset]) -> None:
+    preset = preset_cls.from_yaml_file(_write_budget_preset(tmp_path))
+
+    assert type(preset) is preset_cls
+
+
+def test_preset_from_yaml_file_preserves_subclass_type(tmp_path: Path) -> None:
+    preset = _DerivedAssertJudgePreset.from_yaml_file(_write_budget_preset(tmp_path))
+
+    assert_type(preset, _DerivedAssertJudgePreset)

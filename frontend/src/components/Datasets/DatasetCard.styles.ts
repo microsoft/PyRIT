@@ -1,6 +1,6 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { MINIMUM_TOUCH_TARGET_SIZE, NARROW_VIEWPORT_QUERY, TOUCH_INPUT_QUERY } from '@/styles/touchTargets'
+import { MINIMUM_TOUCH_TARGET_SIZE, TOUCH_INPUT_QUERY } from '@/styles/touchTargets'
 
 export const useDatasetCardStyles = makeStyles({
   card: {
@@ -69,18 +69,13 @@ export const useDatasetCardStyles = makeStyles({
   },
   descriptionPreview: {
     display: '-webkit-box',
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- Required alongside WebkitLineClamp for multi-line ellipsis.
     WebkitBoxOrient: 'vertical',
     WebkitLineClamp: 3,
     overflow: 'hidden',
   },
   counts: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-    gap: tokens.spacingHorizontalS,
     margin: 0,
-    [NARROW_VIEWPORT_QUERY]: {
-      gridTemplateColumns: 'minmax(0, 1fr)',
-    },
   },
   count: {
     display: 'flex',
@@ -116,7 +111,7 @@ export const useDatasetCardStyles = makeStyles({
     padding: 0,
     margin: '-1px',
     overflow: 'hidden',
-    clip: 'rect(0, 0, 0, 0)',
+    clipPath: 'inset(50%)',
     whiteSpace: 'nowrap',
     border: 0,
   },

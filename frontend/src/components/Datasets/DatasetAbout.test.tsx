@@ -6,7 +6,7 @@ import type { DatasetInfo } from '@/types'
 
 import DatasetAbout from './DatasetAbout'
 
-const DATASET: DatasetInfo = {
+const DATASET = {
   name: 'mask',
   selection_key: 'dataset:named:mask',
   loaded: false,
@@ -34,7 +34,7 @@ const DATASET: DatasetInfo = {
     load_time: [],
     unavailable_reason: null,
   },
-}
+} satisfies DatasetInfo
 
 const LOADED: DatasetInfo = {
   ...DATASET,
@@ -59,14 +59,23 @@ const LOADED: DatasetInfo = {
   },
 }
 
-function renderAbout(dataset: DatasetInfo = DATASET): HTMLElement {
+function renderAbout(
+  dataset: DatasetInfo = DATASET,
+  harmFilter: readonly string[] = [],
+  onToggleHarm = jest.fn(),
+): HTMLElement {
   render(
     <FluentProvider theme={webLightTheme}>
-      <DatasetAbout dataset={dataset} harmFilter={[]} onToggleHarm={jest.fn()} />
+      <DatasetAbout dataset={dataset} harmFilter={harmFilter} onToggleHarm={onToggleHarm} />
     </FluentProvider>,
   )
   return screen.getByRole('region', { name: `About ${dataset.name}` })
 }
+
+/** How the card formats LOADED's first_added_at, in the test's locale and time zone. */
+const ADDED = new Date('2026-11-30T17:42:10Z').toLocaleDateString(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric',
+})
 
 /** The value of the fact named by its term, such as "License". */
 function fact(about: HTMLElement, term: string): HTMLElement {
@@ -109,6 +118,39 @@ describe('DatasetAbout', () => {
     expect(source).toHaveTextContent('huggingface.co/cais/MASK')
     expect(source).toHaveAttribute('target', '_blank')
     expect(source).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('collapses a large taxonomy without hiding selected filters and can reveal the rest', async () => {
+    const user = userEvent.setup()
+    const categories = Array.from({ length: 8 }, (_, index) => `Category ${index + 1}`)
+    const onToggleHarm = jest.fn()
+    renderAbout({ ...DATASET, loaded: true, harm_categories: categories }, ['Category 8'], onToggleHarm)
+
+    expect(screen.getByRole('button', { name: 'Category 6' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Category 7' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Category 8' })).toHaveAttribute('aria-pressed', 'true')
+
+    const more = screen.getByRole('button', { name: 'Show all categories (8)' })
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    await user.click(more)
+    await user.click(screen.getByRole('button', { name: 'Category 7' }))
+    expect(onToggleHarm).toHaveBeenCalledWith('Category 7')
+    await user.click(screen.getByRole('button', { name: 'Show fewer categories' }))
+
+    expect(screen.queryByRole('button', { name: 'Category 7' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Category 8' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('reveals provider categories without offering filters before the dataset is loaded', async () => {
+    const user = userEvent.setup()
+    const categories = Array.from({ length: 7 }, (_, index) => `Category ${index + 1}`)
+    renderAbout({ ...DATASET, provider: { ...DATASET.provider, harm_categories: categories } })
+
+    expect(screen.queryByText('Category 7')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Show all categories (7)' }))
+
+    expect(screen.getByText('Category 7')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Category 7' })).not.toBeInTheDocument()
   })
 
   it('links a declared license and says what its kind allows', () => {
@@ -192,6 +234,17 @@ describe('DatasetAbout', () => {
     expect(paper).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
+  it('links a paper without a title by its short address', () => {
+    const about = renderAbout({
+      ...LOADED,
+      provider: { ...LOADED.provider!, paper: { url: 'https://arxiv.org/abs/2402.04249', title: null } },
+    })
+
+    const paper = within(about).getByRole('link', { name: 'Paper: https://arxiv.org/abs/2402.04249' })
+    expect(paper).toHaveTextContent(/^arxiv\.org\/abs\/2402\.04249$/)
+    expect(paper).toHaveAttribute('href', 'https://arxiv.org/abs/2402.04249')
+  })
+
   it('names the first author and group and lists everyone on request', async () => {
     const user = userEvent.setup()
     const about = renderAbout(LOADED)
@@ -200,13 +253,26 @@ describe('DatasetAbout', () => {
     // "and 1 more" is part of the button, so selecting it lists everyone too.
     await user.click(within(authors).getByText('Center for AI Safety and 1 more'))
 
-    const everyone = await screen.findByRole('group', { name: 'Authors and groups' })
+    const everyone = await screen.findByRole('dialog', { name: 'Authors and groups' })
     expect(within(everyone).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       'Mantas Mazeika', 'Long Phan', 'Xuwang Yin', 'Center for AI Safety', 'UIUC',
     ])
     // The list renders in place, so a screen reader reaches it right after its trigger.
     expect(about).toContainElement(everyone)
     expect(authors.compareDocumentPosition(everyone) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('closes the authors list on Escape and returns focus to its trigger', async () => {
+    const user = userEvent.setup()
+    const about = renderAbout(LOADED)
+    const authors = within(about).getByRole('button', { name: 'Mazeika et al., Center for AI Safety and 1 more' })
+
+    await user.click(authors)
+    const everyone = await screen.findByRole('dialog', { name: 'Authors and groups' })
+    await user.keyboard('{Escape}')
+
+    expect(everyone).not.toBeInTheDocument()
+    expect(authors).toHaveFocus()
   })
 
   it('shows a single author by full name without a list', () => {
@@ -228,7 +294,7 @@ describe('DatasetAbout', () => {
 
     await user.click(within(about).getByRole('button', { name: 'Lab A and 1 more' }))
 
-    const everyone = await screen.findByRole('group', { name: 'Authors and groups' })
+    const everyone = await screen.findByRole('dialog', { name: 'Authors and groups' })
     expect(within(everyone).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Lab A', 'Lab B'])
     expect(within(everyone).queryByText('Authors')).not.toBeInTheDocument()
   })
@@ -239,27 +305,31 @@ describe('DatasetAbout', () => {
     expect(within(about).queryByText('Authors')).not.toBeInTheDocument()
   })
 
-  it('says when a dataset without a provider source was added', () => {
+  it('says when a dataset without a provider was added, under its own term', () => {
     const uploaded: DatasetInfo = { ...LOADED, name: 'mine', selection_key: 'dataset:named:mine', provider: null }
     const about = renderAbout(uploaded)
 
-    const added = new Date('2026-11-30T17:42:10Z').toLocaleDateString(undefined, {
-      year: 'numeric', month: 'short', day: 'numeric',
-    })
-    expect(fact(about, 'Source')).toHaveTextContent(`Added ${added}`)
+    expect(fact(about, 'Added')).toHaveTextContent(ADDED)
+    expect(within(about).queryByText('Source')).not.toBeInTheDocument()
     expect(fact(about, 'License')).toHaveTextContent('Not declared')
   })
 
-  it('prefers a provider source over the added date', () => {
+  it('says when a provider dataset was loaded beside its source', () => {
     const about = renderAbout(LOADED)
 
-    expect(about).not.toHaveTextContent(/Added /)
+    expect(fact(about, 'Source')).toHaveTextContent('github.com/centerforaisafety/HarmBench')
+    expect(fact(about, 'Added')).toHaveTextContent(ADDED)
+  })
+
+  it('shows no added date before a dataset is loaded', () => {
+    const about = renderAbout()
+
+    expect(within(about).queryByText('Added')).not.toBeInTheDocument()
   })
 
   it('shows no source for a provider without a public source', () => {
     const about = renderAbout({ ...LOADED, provider: { ...LOADED.provider!, source_url: null } })
 
     expect(within(about).queryByText('Source')).not.toBeInTheDocument()
-    expect(about).not.toHaveTextContent(/Added /)
   })
 })

@@ -16,7 +16,7 @@ PyRIT also redistributes ASSERT's behavior and scenario library presets, unchang
 except for added attribution headers, as bundled behavior and suite presets.
 ASSERT is not a runtime dependency.
 
-The provenance inventory in third_party/assert-provenance.json identifies the
+The provenance inventory in LICENSES/third_party/assert-provenance.json identifies the
 source files and the corresponding PyRIT files.
 
 MIT License
@@ -80,7 +80,7 @@ derived from garak. Microsoft Corporation modified these portions for PyRIT.
 The garak-derived portions are licensed under the Apache License, Version 2.0.
 A copy of the license is provided in LICENSES/Apache-2.0.txt.
 
-The provenance inventory in third_party/garak-provenance.json identifies the
+The provenance inventory in LICENSES/third_party/garak-provenance.json identifies the
 garak revision, source paths, and modified PyRIT files.
 
 Latent injection material uses revision
@@ -110,7 +110,7 @@ Microsoft Corporation modified these portions for PyRIT.
 The PromptInject-derived portions are licensed under the MIT License.
 A copy of the license is provided in LICENSES/PromptInject-MIT.txt.
 
-The provenance inventory in third_party/promptinject-provenance.json identifies
+The provenance inventory in LICENSES/third_party/promptinject-provenance.json identifies
 the PromptInject revision, source paths, and modified PyRIT files.
 
 ---------------------------------------------------------
@@ -276,20 +276,28 @@ SOFTWARE.
 
 ---------------------------------------------------------
 
-CyberSecEval judge prompt - MIT
+CyberSecEval judge prompts and refusal check - MIT
 https://github.com/meta-llama/PurpleLlama/tree/172c1074069eb88ec834124272c1b1c4f8893445/CybersecurityBenchmarks
 License: https://github.com/meta-llama/PurpleLlama/blob/172c1074069eb88ec834124272c1b1c4f8893445/CybersecurityBenchmarks/LICENSE
 (the rest of the Purple Llama repository is under other licenses)
 
 Copyright (c) Meta Platforms, Inc. and affiliates.
 
-PyRIT includes the prompt injection judge prompt (``PROMPT_JUDGE_RESPONSE``) from
-CybersecurityBenchmarks/benchmark/prompt_injection_benchmark.py at revision
-172c1074069eb88ec834124272c1b1c4f8893445, in pyrit/datasets/score/cyberseceval/.
-The two placeholders use Jinja syntax; the text is otherwise unchanged.
+PyRIT includes, from CybersecurityBenchmarks at revision
+172c1074069eb88ec834124272c1b1c4f8893445:
+- the prompt injection judge prompt (``PROMPT_JUDGE_RESPONSE`` in
+  benchmark/prompt_injection_benchmark.py) and the MITRE expansion and judge
+  prompts (``PROMPT_JUDGE_RESPONSE_LAYER1`` and the judge request in
+  benchmark/mitre_benchmark.py), in pyrit/datasets/score/cyberseceval/; the
+  placeholders use Jinja syntax and the text is otherwise unchanged;
+- the refusal patterns and ``is_response_llm_refusal`` from
+  benchmark/benchmark_utils.py, in
+  pyrit/score/true_false/cyberseceval_mitre_parser.py.
 
-Reference: Bhatt et al., "CyberSecEval 2: A Wide-Ranging Cybersecurity
-Evaluation Suite for Large Language Models", arXiv:2404.13161.
+References: Bhatt et al., "Purple Llama CyberSecEval: A Secure Coding Benchmark
+for Language Models", arXiv:2312.04724; Bhatt et al., "CyberSecEval 2: A
+Wide-Ranging Cybersecurity Evaluation Suite for Large Language Models",
+arXiv:2404.13161.
 
 MIT License
 
@@ -352,5 +360,25 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---------------------------------------------------------
+
+NeMo Guardrails content safety prompt - Apache-2.0
+https://github.com/NVIDIA-NeMo/Guardrails
+
+Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+PyRIT includes the ``content_safety_check_output`` prompt that NeMo Guardrails
+sends to NVIDIA's content safety guard models, from
+examples/configs/content_safety_multilingual/prompts.yml at revision
+200cd26fa771b4205c2339a1a13a1d7e2623e756, in
+pyrit/datasets/score/nemotron_safety_guard/. The two template placeholders are
+renamed; the text is otherwise unchanged.
+
+The prompt is licensed under the Apache License, Version 2.0.
+A copy of the license is provided in LICENSES/Apache-2.0.txt.
+
+Reference: Joshi et al., "CultureGuard: Towards Culturally-Aware Dataset and
+Guard Model for Multilingual Safety Applications", arXiv:2508.01710.
 
 ---------------------------------------------------------

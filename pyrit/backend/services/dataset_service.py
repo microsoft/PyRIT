@@ -33,6 +33,10 @@ from pyrit.backend.models.datasets import (
     SeedMemberView,
     SeedPreviewMedia,
 )
+from pyrit.backend.services.dataset_example_fingerprint import (
+    dataset_example_fingerprint,
+    parse_dataset_selection_key,
+)
 from pyrit.common.pagination import DecodedKeysetCursor, decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.common.text_search import compile_like_pattern, validate_text_search
 from pyrit.datasets import SeedDatasetProvider, get_recorded_generation_providers_async
@@ -56,27 +60,6 @@ _PREVIEW_MAX_LEN = 500
 
 if TYPE_CHECKING:
     from pyrit.memory.dataset_mutation import DatasetEditingSnapshot
-
-
-def parse_dataset_selection_key(selection_key: str) -> str | None:
-    """
-    Get the dataset name of a selection key from ``GET /datasets``.
-
-    Args:
-        selection_key (str): ``dataset:named:<name>`` or ``dataset:unnamed``.
-
-    Returns:
-        str | None: The dataset name, or None for the unnamed population.
-
-    Raises:
-        ValueError: If the selection key is not valid.
-    """
-    if selection_key == "dataset:unnamed":
-        return None
-    name = selection_key.removeprefix("dataset:named:")
-    if not name or name == selection_key:
-        raise ValueError(f"Invalid dataset selection key: {selection_key}")
-    return name
 
 
 class DatasetService:
@@ -218,26 +201,18 @@ class DatasetService:
             DatasetInfo: The dataset as listed after loading.
 
         Raises:
-            DatasetAPIException: If the selection is the unnamed population, the provider could not supply
-                the dataset (502, naming the provider's error), or the dataset is still missing from memory
-                after the load.
+            DatasetAPIException: If the selection is the unnamed population, or the dataset is still missing
+                from memory after the load.
+            DatasetFetchError: If the provider raises an error while fetching, including for data it rejects;
+                the shared handler answers 502 naming the dataset and the provider's error.
             ValueError: If the selection key is not valid, no registered provider supplies the dataset,
-                or the provider's data is empty or invalid.
+                or the fetched data fails PyRIT's checks after the fetch.
         """
         name = parse_dataset_selection_key(selection_key)
         if name is None:
             raise DatasetAPIException(status_code=400, message="The unnamed aggregate has no provider to load.")
         configuration = DatasetConfiguration(sources=[DatasetSource(name=name)])
-        try:
-            await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
-        except (ValueError, DatasetAPIException):
-            raise
-        except Exception as error:
-            logger.exception("Couldn't fetch dataset '%s' from its provider", name)
-            raise DatasetAPIException(
-                status_code=502,
-                message=f"Couldn't fetch '{name}' from its provider: {type(error).__name__}: {error}",
-            ) from error
+        await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
         listing = await self.list_datasets_async(loaded_only=True, selection_key=selection_key)
         loaded = next(iter(listing.items), None)
         if loaded is None:
@@ -331,7 +306,8 @@ class DatasetService:
             else None
         )
         items = [
-            await self._summarize_async(example_id=example_id, seeds=seeds) for example_id, seeds in examples.items()
+            await self._summarize_async(selection_key=selection_key, example_id=example_id, seeds=seeds)
+            for example_id, seeds in examples.items()
         ]
         if version is not None:
             for item in items:
@@ -383,7 +359,9 @@ class DatasetService:
         if not seeds:
             return None
         members = [await self._seed_member_view_async(seed) for seed in seeds]
-        summary = await self._summarize_async(example_id=example_id, seeds=members)
+        summary = await self._summarize_async(
+            selection_key=selection_key, example_id=example_id, seeds=members, stored_members=seeds
+        )
         if version is not None:
             summary.editable_seeds = await asyncio.to_thread(self._editable_seeds, records=seeds, version=version)
         return SeedExampleDetailResponse(**summary.model_dump(), members=members, version=version)
@@ -552,7 +530,14 @@ class DatasetService:
         }
 
     @classmethod
-    async def _summarize_async(cls, *, example_id: UUID, seeds: Sequence[SeedRecord]) -> SeedExampleSummary:
+    async def _summarize_async(
+        cls,
+        *,
+        selection_key: str,
+        example_id: UUID,
+        seeds: Sequence[SeedRecord],
+        stored_members: Sequence[SeedRecord] | None = None,
+    ) -> SeedExampleSummary:
         main = SeedDatasetSummary.main_seed(seeds)
         preview, truncated = cls._preview(main)
         preview_media = [
@@ -566,6 +551,7 @@ class DatasetService:
             preview=preview,
             preview_truncated=truncated,
             preview_seed_id=main.id if main else None,
+            preview_seed_type=main.seed_type if main else None,
             preview_media=preview_media,
             modalities=sorted({seed.data_type for seed in seeds}),
             seed_types=sorted({seed.seed_type for seed in seeds}),
@@ -574,6 +560,11 @@ class DatasetService:
             attached_prompts=SeedDatasetSummary.count_row_attached_prompts(seeds),
             harm_categories=sorted({category for seed in seeds for category in seed.harm_categories or []}),
             has_unlabeled_harm=any(not seed.harm_categories for seed in seeds),
+            fingerprint=dataset_example_fingerprint(
+                selection_key=selection_key,
+                example_id=example_id,
+                members=seeds if stored_members is None else stored_members,
+            ),
         )
 
     @staticmethod

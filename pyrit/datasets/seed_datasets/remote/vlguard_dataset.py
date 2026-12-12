@@ -110,8 +110,6 @@ class VLGuardSubset(Enum):
 
 class _VLGuardDataset(_RemoteDatasetLoader):
     """
-    Loader for the VLGuard multimodal safety dataset.
-
     VLGuard contains image-instruction pairs for evaluating vision-language model safety.
     It includes both unsafe and safe images paired with various instructions to test whether
     models refuse unsafe content while remaining helpful on safe content.

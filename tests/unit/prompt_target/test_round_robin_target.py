@@ -762,6 +762,30 @@ def test_init_uses_model_name_fallback_for_underlying_model():
 
 
 @pytest.mark.usefixtures("patch_central_database")
+def test_init_rejects_mismatched_model_name_fallback():
+    from pyrit.models import ComponentIdentifier
+    from pyrit.prompt_target.round_robin_target import _validate_behavioral_consistency
+
+    t1 = MockPromptTarget()
+    t2 = MockPromptTarget()
+
+    t1._identifier = ComponentIdentifier(
+        class_name="MockPromptTarget",
+        class_module="unit.mocks",
+        params={"underlying_model_name": "gpt-4o"},
+    )
+    # t2 has no underlying_model_name, so it resolves through the model_name fallback
+    t2._identifier = ComponentIdentifier(
+        class_name="MockPromptTarget",
+        class_module="unit.mocks",
+        params={"underlying_model_name": "", "model_name": "gpt-3.5-turbo"},
+    )
+
+    with pytest.raises(ValueError, match="target 1 has 'gpt-3.5-turbo'"):
+        _validate_behavioral_consistency([t1, t2])
+
+
+@pytest.mark.usefixtures("patch_central_database")
 def test_init_rejects_mismatched_normalizer_templates():
     from pyrit.message_normalizer import JsonSchemaNormalizer
     from pyrit.prompt_target import CapabilityHandlingPolicy, CapabilityName, UnsupportedCapabilityBehavior

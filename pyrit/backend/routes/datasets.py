@@ -187,11 +187,16 @@ async def list_datasets(  # pyrit-async-suffix-exempt
     responses={
         400: {
             "model": ProblemDetail,
-            "description": "Invalid selection key, no registered provider for it, or empty or invalid provider data",
+            "description": (
+                "Invalid selection key, no registered provider for it, or fetched data that fails PyRIT's checks"
+            ),
         },
         502: {
             "model": ProblemDetail,
-            "description": "The provider could not supply the dataset, or it was missing from memory after loading",
+            "description": (
+                "The provider raised an error while fetching, such as an unreachable source or data it rejects, "
+                "or the dataset was missing from memory after loading"
+            ),
         },
     },
 )

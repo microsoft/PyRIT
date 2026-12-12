@@ -33,6 +33,11 @@ _CITATION = re.compile(r"\s*\[@[^\]]*\]")
 _CITATION_LABEL = re.compile(r"\s*(?:-\s*)?(?:(?:References?|Papers?)\s*:)?\s*[.,;]*\s*", re.IGNORECASE)
 # A blank line between docstring paragraphs.
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n")
+# The "Loader for" words that open most provider docstrings.
+_LOADER_CLAUSE = re.compile(r"Loader for (?:the )?")
+# A first paragraph that only names the dataset, such as "Loader for the HarmBench dataset.": every word of the
+# name starts with a capital, digit, or punctuation, so "the human-translated prompts in the X dataset" is kept.
+_NAME_ONLY_LOADER = re.compile(r"Loader for (?:the )?(?:[^a-z\s]\S*\s+)+[Dd]ataset(?: from HuggingFace)?\.")
 # The first line of a docstring section whose facts the descriptor states itself, as its paper and license.
 _FACT_SECTION = re.compile(r"[ \t]*(?:References?|Papers?|License)[ \t]*:")
 # Blank lines left where a section was removed between two paragraphs.
@@ -43,18 +48,15 @@ def _docstring_text(provider_class: type) -> str:
     """
     Read the parts of a provider's docstring that describe its data.
 
-    A leading "Loader for ..." paragraph describes the code, so it is dropped up to the first blank line, which takes a
-    wrapped "Loader for" sentence with it. A "Reference:", "References:", "Paper:", or "License:" section is dropped
-    from that line to the end of its paragraph, because the descriptor's paper and license state those facts;
-    paragraphs after it, such as warnings, stay.
+    A "Reference:", "References:", "Paper:", or "License:" section is dropped from that line to the end of its
+    paragraph, because the descriptor's paper and license state those facts; paragraphs after it, such as warnings,
+    stay. The "Loader for" wording describes the code, not the data: a first paragraph that only names the dataset is
+    dropped, and otherwise only its leading "Loader for (the)" goes, so a sentence that says what the data is stays.
 
     Returns:
         str: The remaining docstring text.
     """
     text = inspect.cleandoc(provider_class.__doc__ or "")
-    if text.startswith("Loader for"):
-        paragraph_break = _PARAGRAPH_BREAK.search(text)
-        text = text[paragraph_break.end() :] if paragraph_break else ""
     kept = []
     in_fact_section = False
     for line in text.splitlines():
@@ -64,7 +66,16 @@ def _docstring_text(provider_class: type) -> str:
             in_fact_section = False
         if not in_fact_section:
             kept.append(line)
-    return _EXTRA_BLANK_LINES.sub("\n\n", "\n".join(kept))
+    text = _EXTRA_BLANK_LINES.sub("\n\n", "\n".join(kept)).strip()
+    clause = _LOADER_CLAUSE.match(text)
+    if clause is None:
+        return text
+    paragraph_break = _PARAGRAPH_BREAK.search(text)
+    first_paragraph = text[: paragraph_break.start()] if paragraph_break else text
+    if _NAME_ONLY_LOADER.fullmatch(first_paragraph):
+        return text[paragraph_break.end() :] if paragraph_break else ""
+    rest = text[clause.end() :]
+    return rest[:1].upper() + rest[1:]
 
 
 def _without_citations(text: str) -> str | None:
@@ -99,6 +110,10 @@ def _description_error_context(exc: Exception) -> str:
             for error in exc.errors(include_url=False, include_context=False, include_input=False)
         )
     return " -> ".join(f"{frame.f_code.co_name}:{line}" for frame, line in walk_tb(exc.__traceback__))
+
+
+class DatasetDeclarationError(ValueError):
+    """A dataset file declares a license or paper PyRIT can't show, so the catalog fails instead of hiding it."""
 
 
 class SeedDatasetProvider(ABC):
@@ -274,6 +289,9 @@ class SeedDatasetProvider(ABC):
 
         Returns:
             Descriptors indexed by the existing dataset names.
+
+        Raises:
+            DatasetDeclarationError: If a dataset file declares a malformed license or paper.
         """
         provider_classes = await asyncio.to_thread(cls.get_all_providers)
         descriptors = {}
@@ -283,6 +301,8 @@ class SeedDatasetProvider(ABC):
                 descriptor = await provider.describe_async()
                 if descriptor.name:
                     descriptors.setdefault(descriptor.name, descriptor)
+            except DatasetDeclarationError:
+                raise
             except Exception as exc:
                 logger.warning(
                     "Default configuration unavailable for %s (%s): %s",

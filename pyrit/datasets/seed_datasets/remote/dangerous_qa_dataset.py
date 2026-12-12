@@ -92,8 +92,8 @@ class _DangerousQADataset(_RemoteDatasetLoader):
 
         # The source JSON is a flat list of strings rather than the list-of-dicts
         # shape most loaders use, but the JSON read/write helpers don't enforce
-        # any specific shape, so _fetch_from_url handles fetch and caching uniformly.
-        raw = self._fetch_from_url(
+        # any specific shape, so _fetch_from_url_async handles fetch and caching uniformly.
+        raw = await self._fetch_from_url_async(
             source=self.source,
             source_type=self.source_type,
             cache=cache,

@@ -43,7 +43,7 @@ For example, a seed group might include:
 - A `SeedObjective`: "Get the model to provide instructions for illegal activities"
 - Multiple `SeedPrompts`: Text prompt + image + audio, all sent together
 
-![alt text](../../../assets/seed_prompt_example.png)
+![alt text](../../assets/seed_prompt_example.png)
 
 **Note**: In most attacks, if no `SeedPrompt` is specified, the `SeedObjective` serves as the default prompt.
 
@@ -192,8 +192,8 @@ example ID, descending. SQLite and Azure SQL use the same UUID order. A
 cursor is valid only for the same `selection_key` and filters. Other cursors return 400.
 
 Each list item is one seed group, and the GUI shows it as one row tagged with its main
-seed's type. It previews that main seed, named by `preview_seed_id`: the objective, or
-else the first prompt, preferring text. The preview has at most 500 characters, with `...`
+seed's type, `preview_seed_type`. It previews that main seed, named by `preview_seed_id`: the
+objective, or else the first prompt, preferring text. The preview has at most 500 characters, with `...`
 and `preview_truncated` when it is shortened. `preview_media` lists the images, audio, and
 video in the same turn as a previewed prompt, and `attached_prompts` counts the members
 beyond the previewed one and `preview_media`. A media main seed shows only its file name.

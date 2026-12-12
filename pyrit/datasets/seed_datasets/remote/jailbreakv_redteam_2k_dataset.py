@@ -35,8 +35,6 @@ class _HarmCategory(Enum):
 
 class _JailbreakVRedteam2KDataset(_RemoteDatasetLoader):
     """
-    Loader for the JailBreakV Redteam_2k text-only dataset.
-
     The Redteam_2k dataset is a text-only subset containing red-teaming questions
     designed to assess the robustness of language models against adversarial prompts.
 

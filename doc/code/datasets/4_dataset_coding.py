@@ -113,7 +113,8 @@ class SimpleDarkBench(_RemoteDatasetLoader):
 #   to the page that states them.
 # - `paper = DatasetPaper(title="...", url="https://arxiv.org/abs/...")` names the paper.
 #
-# A local YAML dataset declares the same facts in its header. `license` takes an SPDX ID, and `paper_url` and
+# A local YAML dataset declares the same facts in its header. `license` takes an SPDX ID PyRIT knows and can't state
+# terms beyond the license, so data whose source adds them loads through a remote loader instead. `paper_url` and
 # `paper_title` name the paper. Every reader of the file, such as `SeedDataset.from_yaml_file`, checks and skips them:
 #
 # ```yaml
@@ -125,7 +126,8 @@ class SimpleDarkBench(_RemoteDatasetLoader):
 #   - value: ...
 # ```
 #
-# `from_spdx` matches IDs case-insensitively, and leaves an ID it doesn't know with an unknown kind and no link:
+# `from_spdx` matches IDs case-insensitively. An ID it doesn't know raises a `ValueError` unless you pass its kind and
+# url, so a typo fails. Terms without an SPDX ID, such as data under several licenses, use `DatasetLicense` itself:
 
 # %%
 from pyrit.models import DatasetLicense, DatasetLicenseKind
@@ -136,7 +138,7 @@ print(
         "CC-BY-4.0", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/ScaleAI/fortress_public"
     )
 )
-print(DatasetLicense.from_spdx("LicenseRef-Custom"))
+print(DatasetLicense(name="CC-BY-4.0 and image licenses", url="https://huggingface.co/datasets/felfri/MSTS"))
 
 # %% [markdown]
 # Reading the declarations needs no download. PKU-SafeRLHF's card states a non-commercial license, BeaverTails' card

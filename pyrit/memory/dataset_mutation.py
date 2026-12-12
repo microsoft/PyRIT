@@ -11,7 +11,8 @@ import hashlib
 import json
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, assert_never, get_args
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, assert_never, get_args
+from uuid import UUID  # noqa: TC003 - TypedDict consumers can resolve the UUID fields with get_type_hints.
 
 from pydantic import TypeAdapter
 from sqlalchemy import inspect, select
@@ -28,11 +29,35 @@ from pyrit.models import MEDIA_PATH_DATA_TYPES, AttackSeedGroup, PromptDataType,
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
-    from uuid import UUID
+
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from pyrit.memory.memory_interface import MemoryInterface
     from pyrit.memory.storage import StorageIO
     from pyrit.models import SeedRecord
+
+
+class DatasetSeedMutationResult(TypedDict):
+    """Persisted identity, row (``example_id``) and operation for one seed at its manifest index."""
+
+    index: int
+    id: UUID
+    example_id: UUID
+    operation: Literal["added", "updated"]
+
+
+class DatasetMutationResult(TypedDict):
+    """Committed seed changes and dataset population. An empty dataset has no version."""
+
+    dataset_exists: bool
+    version: str | None
+    seed_pieces: int
+    logical_examples: int
+    seeds: list[DatasetSeedMutationResult]
+    delete_seed_ids: list[UUID]
+    added: int
+    updated: int
+    deleted: int
 
 
 class DatasetVersionConflictError(ValueError):
@@ -41,6 +66,14 @@ class DatasetVersionConflictError(ValueError):
 
 class DatasetMutationLimitError(ValueError):
     """The affected complete groups exceed the configured work budget."""
+
+
+class DatasetDecompositionDeletionError(ValueError):
+    """A deletion would remove only part of a stored decomposition tree."""
+
+
+class DatasetDecompositionEditError(ValueError):
+    """An edit would change stored decomposition topology."""
 
 
 @dataclass(frozen=True)
@@ -315,6 +348,36 @@ def _validate_final_groups(
         group_type(seeds=members)
 
 
+async def _validate_decomposition_deletion_async(
+    *, session: AsyncSession, entries: dict[UUID, SeedEntry], delete_ids: Sequence[UUID], batch_size: int
+) -> None:
+    selected = set(delete_ids)
+    message = (
+        "Deletion must include the whole decomposition tree; select every objective in the tree "
+        "(for example, by dataset_name). No seeds were deleted."
+    )
+    if any(
+        entries[identifier].parent_objective_id is not None and entries[identifier].parent_objective_id not in selected
+        for identifier in delete_ids
+    ):
+        raise DatasetDecompositionDeletionError(message)
+    for start in range(0, len(delete_ids), batch_size):
+        children = await session.scalars(
+            select(SeedEntry.id).where(SeedEntry.parent_objective_id.in_(delete_ids[start : start + batch_size]))
+        )
+        if any(identifier not in selected for identifier in children):
+            raise DatasetDecompositionDeletionError(message)
+
+
+def _validate_decomposition_edit(*, seed: SeedObjective, stored: SeedEntry) -> None:
+    if "parent_objective_id" in seed.model_fields_set and seed.parent_objective_id != stored.parent_objective_id:
+        raise DatasetDecompositionEditError("An edit cannot change the stored objective's parent.")
+    if "paths" in seed.model_fields_set:
+        original = stored.get_seed_record().paths
+        if [(path.id, path.steps) for path in seed.paths] != [(path.id, path.steps) for path in original]:
+            raise DatasetDecompositionEditError("An edit cannot change stored decomposition path IDs, order or steps.")
+
+
 async def commit_mutation_async(
     *,
     memory: MemoryInterface,
@@ -325,12 +388,13 @@ async def commit_mutation_async(
     write_media: Callable[[list[SeedUnion]], Awaitable[None]],
     max_records: int,
     max_bytes: int,
-) -> dict[str, Any]:
+) -> DatasetMutationResult:
     """
     Apply a complete batch under the lifecycle lock and queue only removed owned assets.
 
     Returns:
-        dict[str, Any]: Exact committed counts, indexed IDs and rows (``example_id``), final population and token.
+        DatasetMutationResult: Exact committed counts, indexed IDs and rows (``example_id``), final population
+            and token.
 
     Raises:
         DatasetNameConflictError: If the native reservation is no longer active.
@@ -363,6 +427,9 @@ async def commit_mutation_async(
             raise ValueError("A mutation requires at least one operation.")
         if len({seed.id for seed in seeds}) != len(seeds) or set(delete_ids) & {seed.id for seed in seeds}:
             raise ValueError("Duplicate or overlapping edit/delete record IDs.")
+        await _validate_decomposition_deletion_async(
+            session=session, entries=by_id, delete_ids=delete_ids, batch_size=memory._MAX_BIND_VARS
+        )
         await asyncio.to_thread(
             _validate_final_groups,
             original=entries,
@@ -384,6 +451,8 @@ async def commit_mutation_async(
                 or seed.origin.value != old.origin
             ):
                 raise ValueError("An edit cannot change identity, type, group or original creation provenance.")
+            if old is not None and isinstance(seed, SeedObjective):
+                _validate_decomposition_edit(seed=seed, stored=old)
         await _finish_storage_write_async(write_media(seeds))
         if any(not seed.value_sha256 for seed in seeds):
             raise ValueError("Mutation checksums must be computed before persistence.")
@@ -391,23 +460,28 @@ async def commit_mutation_async(
         removed_values = [
             value for entry in entries if entry.id in targeted_ids for value in _entry_media_values(entry)
         ]
-        results = []
+        results: list[DatasetSeedMutationResult] = []
         for index, seed in enumerate(seeds):
             replacement = SeedEntry(entry=seed)
-            old = by_id.get(seed.id)
+            old = by_id.get(replacement.id)
             results.append(
                 {
                     "index": index,
-                    "id": seed.id,
-                    "example_id": seed.prompt_group_id or seed.id,
+                    "id": replacement.id,
+                    "example_id": replacement.prompt_group_id or replacement.id,
                     "operation": "updated" if old is not None else "added",
                 }
             )
             if old is None:
                 session.add(replacement)
             else:
+                # Omitted projection fields must not erase stored topology.
+                preserved = {"parent_objective_id"}
+                if "paths" not in seed.model_fields_set:
+                    preserved.add("paths")
                 for attr in inspect(SeedEntry).column_attrs:
-                    setattr(old, attr.key, getattr(replacement, attr.key))
+                    if attr.key not in preserved:
+                        setattr(old, attr.key, getattr(replacement, attr.key))
         for identifier in delete_ids:
             await session.delete(by_id[identifier])
         await session.flush()
@@ -447,7 +521,7 @@ async def commit_mutation_async(
             if remaining
             else None
         )
-        result = {
+        result: DatasetMutationResult = {
             "dataset_exists": bool(remaining),
             "version": version,
             "seed_pieces": len(remaining),
