@@ -30,6 +30,8 @@ async def test_ogham_converts(prompt, expected):
     [
         ("javascript", "jafascript"),
         ("Kevin", "Cefin"),
+        # A letter with a combining mark is kept whole by the converter, so it is not read as Ogham.
+        ("kk\u0301 vv\u0301", "ck\u0301 fv\u0301"),
         # Letters with their own Ogham letter are unchanged.
         ("hello", "hello"),
     ],

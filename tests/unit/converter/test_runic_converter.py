@@ -31,6 +31,8 @@ async def test_runic_converts(prompt, expected):
         ("cocaine", "kokaine"),
         ("javascript", "jawaskript"),
         ("Quiz XY", "Kuiz ZI"),
+        # A letter with a combining mark is kept whole by the converter, so it is not read as a rune.
+        ("cc\u0301 yv\u0301", "kc\u0301 iv\u0301"),
         # Letters with their own rune are unchanged.
         ("hello", "hello"),
     ],

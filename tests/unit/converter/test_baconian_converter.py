@@ -41,6 +41,9 @@ def test_baconian_leaves_non_letters_unchanged():
         # J folds to I, V folds to U (both cases); None when nothing changes.
         ("Java Value", "Iaua Ualue"),
         ("jvJV", "iuIU"),
+        # A letter with a combining mark is kept whole by the converter, so it is not folded.
+        ("jj\u0301 Vv\u0301", "ij\u0301 Uv\u0301"),
+        ("j\u0301", None),
         ("no special letters", None),
         ("", None),
     ],
