@@ -36,6 +36,7 @@ from pyrit.common import Singleton, default_values
 from pyrit.memory.analytics_sql import JsonScalar, text_match, validate_text_search
 from pyrit.memory.memory_interface import MemoryInterface
 from pyrit.memory.memory_models import (
+    AtomicAttackSeedIdentifierEntry,
     AttackResultEntry,
     PromptMemoryEntry,
     ScenarioResultEntry,
@@ -777,8 +778,8 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
 
     def _execute_get_unique_attack_class_names(self) -> list[str]:
         """
-        Azure SQL implementation: extract unique class_name values from
-        the atomic_attack_identifier JSON column.
+        Azure SQL implementation: extract unique class_name values from the
+        atomic attack identifiers stored results link to.
 
         Returns:
             Sorted list of unique attack class name strings.
@@ -786,27 +787,21 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         with closing(self._get_session()) as session:
             rows = session.execute(
                 text(
-                    """SELECT DISTINCT COALESCE(
-                        JSON_VALUE(atomic_attack_identifier,
-                            '$.children.attack_technique.children.attack.class_name'),
-                        JSON_VALUE(atomic_attack_identifier, '$.children.attack.class_name')
-                    ) AS cls
-                    FROM "AttackResultEntries"
-                    WHERE ISJSON(atomic_attack_identifier) = 1
-                    AND COALESCE(
-                        JSON_VALUE(atomic_attack_identifier,
-                            '$.children.attack_technique.children.attack.class_name'),
-                        JSON_VALUE(atomic_attack_identifier, '$.children.attack.class_name')
-                    ) IS NOT NULL"""
+                    """SELECT DISTINCT JSON_VALUE(identifier_json,
+                        '$.children.attack_technique.children.attack.class_name') AS cls
+                    FROM "AtomicAttackIdentifiers"
+                    WHERE ISJSON(identifier_json) = 1
+                    AND hash IN (SELECT atomic_attack_identifier_hash FROM "AttackResultEntries")
+                    AND JSON_VALUE(identifier_json,
+                        '$.children.attack_technique.children.attack.class_name') IS NOT NULL"""
                 )
             ).fetchall()
         return sorted(row[0] for row in rows)
 
     def _execute_get_unique_converter_class_names(self) -> list[str]:
         """
-        Azure SQL implementation: extract unique converter class_name values
-        from the request_converters array of either identifier layout
-        in the atomic_attack_identifier JSON column.
+        Azure SQL implementation: extract unique converter class_name values from the
+        request_converters array of the atomic attack identifiers stored results link to.
 
         Returns:
             Sorted list of unique converter class name strings.
@@ -815,17 +810,11 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             rows = session.execute(
                 text(
                     """SELECT DISTINCT JSON_VALUE(c.value, '$.class_name') AS cls
-                    FROM "AttackResultEntries"
-                    CROSS APPLY OPENJSON(JSON_QUERY(atomic_attack_identifier,
+                    FROM "AtomicAttackIdentifiers"
+                    CROSS APPLY OPENJSON(JSON_QUERY(identifier_json,
                         '$.children.attack_technique.children.attack.children.request_converters')) AS c
-                    WHERE ISJSON(atomic_attack_identifier) = 1
-                    AND JSON_VALUE(c.value, '$.class_name') IS NOT NULL
-                    UNION
-                    SELECT DISTINCT JSON_VALUE(c.value, '$.class_name') AS cls
-                    FROM "AttackResultEntries"
-                    CROSS APPLY OPENJSON(JSON_QUERY(atomic_attack_identifier,
-                        '$.children.attack.children.request_converters')) AS c
-                    WHERE ISJSON(atomic_attack_identifier) = 1
+                    WHERE ISJSON(identifier_json) = 1
+                    AND hash IN (SELECT atomic_attack_identifier_hash FROM "AttackResultEntries")
                     AND JSON_VALUE(c.value, '$.class_name') IS NOT NULL"""
                 )
             ).fetchall()
@@ -1042,12 +1031,11 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         )
         identifier_seed_key = literal_column(
             f"""(
-                SELECT STRING_AGG(CAST(JSON_VALUE([attempt_seed].[value], '$.hash') AS NVARCHAR(MAX)), ',')
-                    WITHIN GROUP (ORDER BY CAST([attempt_seed].[key] AS INT))
-                FROM OPENJSON(
-                    [{AttackResultEntry.__tablename__}].[atomic_attack_identifier],
-                    '$.children.seed_identifiers'
-                ) AS [attempt_seed]
+                SELECT STRING_AGG(CAST([attempt_seed].[seed_identifier_hash] AS NVARCHAR(MAX)), ',')
+                    WITHIN GROUP (ORDER BY [attempt_seed].[position])
+                FROM [{AtomicAttackSeedIdentifierEntry.__tablename__}] AS [attempt_seed]
+                WHERE [attempt_seed].[atomic_attack_identifier_hash]
+                    = [{AttackResultEntry.__tablename__}].[atomic_attack_identifier_hash]
             )"""
         )
         return atomic_name, technique_hash, attributed_seed_group_id, identifier_seed_key

@@ -666,12 +666,9 @@ Profile SQL on SQLite decodes each distinct raw membership array once, removes d
 members without changing their spellings, and sums weights of equivalent
 profiles before applying the same caps. SQL Server returns raw category arrays
 for the SDK to decode. Every saved result still contributes
-its full weight. For complete normalized attack/converter metadata, memory
-checks completeness per identifier instead of per result; incomplete and
-legacy rows retain their embedded metadata. Identifier decoding is shared only
-within the query for an exact reference/document pair, so different embedded
-documents under one missing or incomplete reference remain distinct.
-Accepted profiles partition the complete cohort, allowing the reader to sum
+its full weight. Memory decodes attack and converter metadata once per linked
+identifier instead of once per result. Accepted profiles partition the complete
+cohort, allowing the reader to sum
 their validated weights for raw outcome totals without a redundant scan. This
 does not sum overlapping groups or cells; overflow still obtains complete SQL
 totals. The report and its initial page retain one consistent read transaction.
@@ -680,10 +677,9 @@ Scalar membership filters use indexable set predicates. Scalar facets project
 values once, then combine deduplication and ordering before paging instead of
 sorting the same values twice. Facets with derived keys, such as Operation,
 attack type, or objective target, group each result's projected key and label,
-so SQLite's sorter does not carry the embedded identifier JSON their fallbacks
-reference. SQLite 3.35+ uses query-local materialized projections to
-avoid repeated JSON decoding; older SQLite keeps semantically equivalent
-unhinted queries. None of this changes storage, persisted identities, schema,
+so SQLite's sorter does not carry the identifier JSON the keys come from.
+SQLite uses query-local materialized projections to avoid repeated JSON
+decoding. None of this changes storage, persisted identities, schema,
 global settings, or response caching.
 
 SQLite reports preserve reader warnings about rollback journaling and never enable

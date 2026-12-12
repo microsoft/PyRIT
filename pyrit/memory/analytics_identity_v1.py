@@ -101,7 +101,25 @@ class ObjectiveTargetAnalyticsIdentityV1:
         if not document:
             return None
         atomic = ComponentIdentifier.model_validate(document)
-        technique = atomic.get_child("attack_technique")
-        attack = technique.get_child("attack") if technique is not None else atomic.get_child("attack")
+        legacy_attack = atomic.get_child("attack") if atomic.get_child("attack_technique") is None else None
+        if legacy_attack is not None:
+            # Revision 901e6c7bf9d4 backfills rows saved before f2c6a8e0b419 nested the attack.
+            target = legacy_attack.get_child("objective_target")
+            return cls.hash(identifier=target) if target is not None else None
+        return cls.from_atomic_identifier(identifier=atomic)
+
+    @classmethod
+    def from_atomic_identifier(cls, *, identifier: ComponentIdentifier | None) -> str | None:
+        """
+        Resolve the objective target an atomic attack's technique recorded.
+
+        Args:
+            identifier (ComponentIdentifier | None): The atomic attack identifier.
+
+        Returns:
+            str | None: The v1 evaluation hash, or None if no objective target was recorded.
+        """
+        technique = identifier.get_child("attack_technique") if identifier is not None else None
+        attack = technique.get_child("attack") if technique is not None else None
         target = attack.get_child("objective_target") if attack is not None else None
         return cls.hash(identifier=target) if target is not None else None

@@ -391,11 +391,7 @@ def _objective_target_hash(result: AttackResult) -> str | None:
     Returns:
         str | None: Target identity hash, if the result records an objective target.
     """
-    identifier = result.atomic_attack_identifier
-    if identifier is None:
-        return None
-    technique = identifier.get_child("attack_technique")
-    attack = technique.get_child("attack") if technique is not None else identifier.get_child("attack")
+    attack = result.get_attack_strategy_identifier()
     target = attack.get_child("objective_target") if attack is not None else None
     return target.hash if target is not None else None
 

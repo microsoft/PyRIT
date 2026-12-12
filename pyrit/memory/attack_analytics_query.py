@@ -8,7 +8,7 @@ The aggregation pipeline has four grains: one row per saved result, optional
 weighted facts sharing identifier references, pre-counted metadata profiles, and
 deduplicated dimension memberships. Only then are weights summed into groups or
 cells. Expanding arrays earlier would multiply counts for repeated converters or
-harm categories. ``_group_compiler`` describes the indexed/legacy fact split.
+harm categories. ``_group_compiler`` describes the weighted facts.
 
 SQL returns bounded chart/page projections, but the database still considers the
 entire filtered cohort. The optional compact profile query instead transfers a
@@ -19,7 +19,6 @@ No statement joins scores, messages, or conversation histories.
 from __future__ import annotations
 
 import json
-import sqlite3
 from dataclasses import dataclass
 from datetime import UTC
 from typing import TYPE_CHECKING, Any, ClassVar, assert_never
@@ -156,9 +155,8 @@ class AttackAnalyticsQueryCompiler:
             dialect (str): ``sqlite`` or ``mssql``; controls JSON types and key collation.
             filters (AttackAnalyticsFilters): Validated cohort selection. A weighted
                 continuation receives empty filters because its input is already filtered.
-            root (CTE | None): Internal compacted facts with ``analytics_weight`` and a
-                resolved identifier hash. None selects the saved-result table and its
-                indexed computed hash, including canonical hashes saved only in JSON.
+            root (CTE | None): Internal compacted facts with ``analytics_weight`` and an
+                identifier hash. None selects the saved-result table and its indexed hash.
             label_columns (dict[str, str] | None): Literal label keys already projected
                 into compacted facts, avoiding retention of the entire labels document.
 
@@ -170,11 +168,7 @@ class AttackAnalyticsQueryCompiler:
         self.dialect = dialect
         self.filters = filters
         self.root = root if root is not None else AttackResultEntry.__table__.alias("analytics_results")
-        self._atomic_hash = (
-            self.root.c.atomic_attack_identifier_hash
-            if root is not None
-            else self.root.c.resolved_atomic_attack_identifier_hash
-        )
+        self._atomic_hash = self.root.c.atomic_attack_identifier_hash
         self._label_columns = label_columns or {}
         self._from: FromClause = self.root
         self._sources: dict[str, _Source] = {}
@@ -184,9 +178,7 @@ class AttackAnalyticsQueryCompiler:
         self.technique = AttackTechniqueIdentifierEntry.__table__.alias("analytics_technique")
         self.attack = AttackIdentifierEntry.__table__.alias("analytics_attack")
         self.target = TargetIdentifierEntry.__table__.alias("analytics_target")
-        self._converter_arrays: dict[
-            AttackAnalyticsConverterDirection, tuple[ColumnElement[Any], ColumnElement[Any]]
-        ] = {}
+        self._converter_arrays: dict[AttackAnalyticsConverterDirection, ColumnElement[Any]] = {}
         self._filter_projections: dict[int, ColumnElement[Any]] = {}
 
     def totals(self) -> Select[*tuple[Any, ...]]:
@@ -323,10 +315,8 @@ class AttackAnalyticsQueryCompiler:
 
     def _compact_profile_inputs(self, dimensions: list[AttackAnalyticsDimension]) -> CTE:
         """
-        Resolve identifier metadata once per distinct saved reference/document pair.
+        Resolve identifier metadata once per distinct saved identifier reference.
 
-        Retain the document in the join key: missing or incomplete normalized
-        identifiers may carry different embedded metadata under the same hash.
         Only the metadata is shared within this statement; fact weights and
         result-level axes still contribute independently to the grouped profiles.
 
@@ -335,8 +325,7 @@ class AttackAnalyticsQueryCompiler:
         """
         if "analytics_weight" not in self.root.c:
             return self._profiles([self._source(dimension) for dimension in dimensions])
-        keys = ("atomic_attack_identifier_hash", "atomic_attack_identifier")
-        identifiers = select(*(self.root.c[key] for key in keys)).distinct().cte("profile_identifier_sources")
+        identifiers = select(self._atomic_hash).distinct().cte("profile_identifier_sources")
         lookup = AttackAnalyticsQueryCompiler(dialect=self.dialect, filters=AttackAnalyticsFilters(), root=identifiers)
         sources = [
             self._source(dimension)
@@ -352,7 +341,7 @@ class AttackAnalyticsQueryCompiler:
                     values.append(source.label.label(f"display{index}"))
         resolved = self._materialize_sqlite(select(*values).select_from(lookup._from).cte("profile_identifier_values"))
         self._from = self.root.join(
-            resolved, and_(*(resolved.c[key].is_not_distinct_from(self.root.c[key]) for key in keys))
+            resolved, resolved.c.atomic_attack_identifier_hash.is_not_distinct_from(self._atomic_hash)
         )
         projected = [
             source
@@ -703,16 +692,12 @@ class AttackAnalyticsQueryCompiler:
     @staticmethod
     def _materialize_sqlite(values: CTE) -> CTE:
         """
-        Evaluate reused JSON projections once on SQLite versions with optimization fences.
+        Evaluate reused JSON projections once on SQLite.
 
         Returns:
-            CTE: A query-local materialized projection, or identical unhinted SQL for older SQLite.
+            CTE: A query-local materialized projection; other dialects ignore the hint.
         """
-        return (
-            values.prefix_with("MATERIALIZED", dialect="sqlite")
-            if sqlite3.sqlite_version_info >= (3, 35, 0)
-            else values
-        )
+        return values.prefix_with("MATERIALIZED", dialect="sqlite")
 
     def _likely_sqlite(self, condition: ColumnElement[bool]) -> ColumnElement[bool]:
         """
@@ -811,7 +796,7 @@ class AttackAnalyticsQueryCompiler:
             self._sources[key] = self._create_source(dimension=dimension)
         return self._sources[key]
 
-    def _create_source(self, *, dimension: AttackAnalyticsDimension, embedded: bool = True) -> _Source:
+    def _create_source(self, *, dimension: AttackAnalyticsDimension) -> _Source:
         """
         Map a validated dimension to its stored key, display text, and membership rules.
 
@@ -823,7 +808,6 @@ class AttackAnalyticsQueryCompiler:
 
         Args:
             dimension (AttackAnalyticsDimension): Metadata axis to resolve.
-            embedded (bool): Include fallbacks from the saved result's identifier JSON.
 
         Returns:
             _Source: A scalar or JSON-array projection. Looking it up may extend
@@ -853,9 +837,9 @@ class AttackAnalyticsQueryCompiler:
             return _Source(value=value, label=func.coalesce(scenario.c.scenario_name, value))
         self._ensure_identifiers()
         if name is AttackAnalyticsDimensionName.CONVERTER_TYPE:
-            return self._converter_source(direction=dimension.converter_direction, embedded=embedded)
+            return self._converter_source(direction=dimension.converter_direction)
         if name is AttackAnalyticsDimensionName.ATTACK_TYPE:
-            value = func.coalesce(self.attack.c.class_name, self._attack_property(path="class_name", embedded=embedded))
+            value = func.coalesce(self.attack.c.class_name, self._attack_property(path="class_name"))
             return _Source(value=value, label=value, insensitive=True)
         if name is AttackAnalyticsDimensionName.OBJECTIVE_TARGET:
             value = self.root.c.objective_target_eval_hash_v1
@@ -863,9 +847,9 @@ class AttackAnalyticsQueryCompiler:
             # the SDK's short-hash suffix makes the label readable without endpoint details.
             label = func.coalesce(
                 func.nullif(UnicodeStrip(self.target.c.model_name), ""),
-                func.nullif(UnicodeStrip(self._target_property(path="params.model_name", embedded=embedded)), ""),
+                func.nullif(UnicodeStrip(self._target_property(path="params.model_name")), ""),
                 self.target.c.class_name,
-                self._target_property(path="class_name", embedded=embedded),
+                self._target_property(path="class_name"),
                 value,
             )
             return _Source(value=value, label=label)
@@ -879,8 +863,8 @@ class AttackAnalyticsQueryCompiler:
         value = func.coalesce(
             self.target.c.model_name,
             self.target.c.underlying_model_name,
-            self._target_property(path="params.model_name", embedded=embedded),
-            self._target_property(path="params.underlying_model_name", embedded=embedded),
+            self._target_property(path="params.model_name"),
+            self._target_property(path="params.underlying_model_name"),
         )
         return _Source(value=value, label=value)
 
@@ -920,9 +904,9 @@ class AttackAnalyticsQueryCompiler:
         """
         Attach the normalized identifier chain using outer, one-to-one hash joins.
 
-        Missing projections must not remove a saved result from the cohort. JSON
-        fallbacks resolve its metadata later. These aliases belong to this root,
-        including when the root is already weighted facts rather than result rows.
+        Missing projections must not remove a saved result from the cohort; its
+        metadata is then missing. These aliases belong to this root, including
+        when the root is already weighted facts rather than result rows.
         """
         if self._identifiers_ready:
             return
@@ -952,57 +936,35 @@ class AttackAnalyticsQueryCompiler:
             else_=JsonScalar(document, f"$.{path[: -len('class_name')]}__type__"),
         )
 
-    def _attack_property(self, *, path: str, embedded: bool = True) -> ColumnElement[Any]:
+    def _attack_property(self, *, path: str) -> ColumnElement[Any]:
         """
-        Resolve an attack scalar across normalized and historical identifier layouts.
+        Resolve an attack scalar from its normalized identifier JSON.
 
         Args:
             path (str): Internal property path relative to the attack identifier.
-            embedded (bool): Include both historical saved-result layouts.
 
         Returns:
-            ColumnElement[Any]: The first non-NULL value from normalized identifier JSON,
-                the technique-wrapped legacy layout, or the older direct attack child.
-                A real blank string is not replaced by a fallback.
+            ColumnElement[Any]: The value, or NULL when the attack identifier lacks it.
         """
-        properties = [self._identifier_property(document=self.attack.c.identifier_json, path=path)]
-        if embedded:
-            properties.extend(
-                [
-                    self._identifier_property(
-                        document=self.root.c.atomic_attack_identifier,
-                        path=f"children.attack_technique.children.attack.{path}",
-                    ),
-                    self._identifier_property(
-                        document=self.root.c.atomic_attack_identifier, path=f"children.attack.{path}"
-                    ),
-                ]
-            )
-        return func.coalesce(*properties) if embedded else properties[0]
+        return self._identifier_property(document=self.attack.c.identifier_json, path=path)
 
-    def _target_property(self, *, path: str, embedded: bool = True) -> ColumnElement[Any]:
+    def _target_property(self, *, path: str) -> ColumnElement[Any]:
         """
         Read promoted target properties and their older ``params`` representation.
 
         Returns:
-            ColumnElement[Any]: A target scalar, preferring normalized JSON and then
-                the embedded objective-target child in either historical attack layout.
+            ColumnElement[Any]: A target scalar, preferring the target identifier's JSON
+                and then the objective-target child of the attack identifier's JSON.
         """
         canonical_path = path.removeprefix("params.")
-        properties = [
+        return func.coalesce(
             self._identifier_property(document=self.target.c.identifier_json, path=canonical_path),
             self._identifier_property(document=self.target.c.identifier_json, path=path),
-        ]
-        if embedded:
-            properties.extend(
-                [
-                    self._attack_property(path=f"children.objective_target.{canonical_path}"),
-                    self._attack_property(path=f"children.objective_target.{path}"),
-                ]
-            )
-        return func.coalesce(*properties)
+            self._attack_property(path=f"children.objective_target.{canonical_path}"),
+            self._attack_property(path=f"children.objective_target.{path}"),
+        )
 
-    def _converter_source(self, *, direction: AttackAnalyticsConverterDirection, embedded: bool = True) -> _Source:
+    def _converter_source(self, *, direction: AttackAnalyticsConverterDirection) -> _Source:
         """
         Collapse converter edges to one JSON array per attack before joining results.
 
@@ -1018,7 +980,6 @@ class AttackAnalyticsQueryCompiler:
         Args:
             direction (AttackAnalyticsConverterDirection): Request or response pipeline;
                 each has independent edges, aliases, and fallback properties.
-            embedded (bool): Include the saved result's converter list.
 
         Returns:
             _Source: An array of normalized names or legacy converter objects. These
@@ -1079,20 +1040,8 @@ class AttackAnalyticsQueryCompiler:
             recorded_without_converters = case(
                 (self.attack.c.hash.isnot(None), literal("[]", UnicodeText())), else_=null()
             )
-            self._converter_arrays[direction] = (
-                func.coalesce(
-                    retained,
-                    JsonContainer(
-                        self.root.c.atomic_attack_identifier,
-                        f"$.children.attack_technique.children.attack.{path}",
-                    ),
-                    JsonContainer(self.root.c.atomic_attack_identifier, f"$.children.attack.{path}"),
-                    arrays.c.names,
-                    recorded_without_converters,
-                ),
-                func.coalesce(retained, arrays.c.names, recorded_without_converters),
-            )
-        value = self._converter_arrays[direction][0 if embedded else 1]
+            self._converter_arrays[direction] = func.coalesce(retained, arrays.c.names, recorded_without_converters)
+        value = self._converter_arrays[direction]
         return _Source(value=value, label=value, array=True, converters=True, insensitive=True)
 
     def _conditions(self) -> list[ColumnElement[bool]]:
@@ -1341,70 +1290,17 @@ class AttackAnalyticsQueryCompiler:
             projected.c.get(value.key, value) if value.key is not None else value for value in values
         ]
 
-    def _same_metadata(self, *, original: ColumnElement[Any], compacted: ColumnElement[Any]) -> ColumnElement[bool]:
-        """
-        Compare nullable metadata without discarding rows on SQL UNKNOWN.
-
-        Returns:
-            ColumnElement[bool]: True only when the raw key or label survives compaction.
-        """
-        return or_(
-            and_(original.is_(None), compacted.is_(None)),
-            and_(
-                original.isnot(None),
-                compacted.isnot(None),
-                self._collate(original) == self._collate(compacted),
-            ),
-        )
-
-    def _complete_identifier_source(self, *, dimension: AttackAnalyticsDimension) -> ColumnElement[bool]:
-        """
-        Check that removing a result's embedded identifier preserves this axis.
-
-        Returns:
-            ColumnElement[bool]: A completeness predicate for the requested axis.
-        """
-        if dimension.name is AttackAnalyticsDimensionName.CONVERTER_TYPE:
-            self._ensure_identifiers()
-            path = f"children.{dimension.converter_direction.value}_converters"
-            retained = JsonContainer(self.attack.c.identifier_json, f"$.{path}")
-            wrapped = JsonContainer(
-                self.root.c.atomic_attack_identifier, f"$.children.attack_technique.children.attack.{path}"
-            )
-            direct = JsonContainer(self.root.c.atomic_attack_identifier, f"$.children.attack.{path}")
-            return or_(retained.isnot(None), and_(wrapped.is_(None), direct.is_(None)))
-        original = self._create_source(dimension=dimension)
-        compacted = self._create_source(dimension=dimension, embedded=False)
-        checks = [self._same_metadata(original=original.value, compacted=compacted.value)]
-        if original.value is not original.label:
-            checks.append(self._same_metadata(original=original.label, compacted=compacted.label))
-        return and_(*checks)
-
     def _group_compiler(self, dimensions: list[AttackAnalyticsDimension]) -> AttackAnalyticsQueryCompiler:
         """
         Compact filtered result rows before resolving repeated identifier metadata.
 
         The input grain is one saved result ID. Apply all cohort filters first,
-        then build ``analytics_facts`` at the grain of resolved atomic hash,
+        then build ``analytics_facts`` at the grain of atomic identifier hash,
         outcome, and only the result-level values needed by the requested axes,
         including the persisted v1 target evaluation key when selected.
         ``analytics_weight`` counts the result IDs represented by each fact; later
-        stages must sum that weight, never count fact rows.
-
-        Three disjoint UNION ALL branches preserve both speed and legacy metadata:
-
-        * Identifier chains whose requested metadata is unchanged without
-          embedded JSON use indexed result columns and project NULL.
-        * Missing hashes retain their embedded identifier JSON.
-        * Non-NULL hashes whose normalized chain is incomplete also retain JSON.
-
-        "Complete" means every requested identifier key and display label survives
-        removal of embedded JSON. Converter lists must be retained on the attack
-        row or absent from the result; edges alone can omit hashless legacy members.
-        Promoted columns and retained JSON can each supply normalized metadata.
-        Legacy facts also group by their retained document, so unrelated missing
-        or unresolved identifiers cannot collapse into one metadata value.
-        Text retains binary collation; native scenario and Operation UUIDs do not take collation.
+        stages must sum that weight, never count fact rows. Text retains binary
+        collation; native scenario and Operation UUIDs do not take collation.
 
         The continuation compiler receives no filters: its root is already the
         filtered cohort, and columns needed only for filtering were deliberately
@@ -1425,33 +1321,9 @@ class AttackAnalyticsQueryCompiler:
             return self
         base = AttackAnalyticsQueryCompiler(dialect=self.dialect, filters=self.filters)
         conditions = base._conditions()
-        valid_atomic = (
-            select(AtomicAttackIdentifierEntry.hash)
-            .join(
-                AttackTechniqueIdentifierEntry,
-                AttackTechniqueIdentifierEntry.hash == AtomicAttackIdentifierEntry.attack_technique_identifier_hash,
-            )
-            .join(
-                AttackIdentifierEntry,
-                AttackIdentifierEntry.hash == AttackTechniqueIdentifierEntry.attack_identifier_hash,
-            )
-        )
-        if any(
-            dimension.name
-            in {
-                AttackAnalyticsDimensionName.OBJECTIVE_TARGET,
-                AttackAnalyticsDimensionName.MODEL,
-            }
-            for dimension in dimensions
-        ):
-            valid_atomic = valid_atomic.join(
-                TargetIdentifierEntry,
-                TargetIdentifierEntry.hash == AttackIdentifierEntry.objective_target_hash,
-            )
         values: dict[str, ColumnElement[Any]] = {
             "atomic_attack_identifier_hash": base._atomic_hash,
             "outcome": base.root.c.outcome,
-            "atomic_attack_identifier": cast(null(), UnicodeText()),
         }
         label_columns: dict[str, str] = {}
         for index, dimension in enumerate(dimensions):
@@ -1475,63 +1347,18 @@ class AttackAnalyticsQueryCompiler:
                 name: value if isinstance(value.type, CustomUUID) else self._collate(value)
                 for name, value in values.items()
             }
-        identifier_dimensions = [dimension for dimension in dimensions if dimension.name in self._IDENTIFIER_DIMENSIONS]
-        if all(
-            dimension.name in {AttackAnalyticsDimensionName.ATTACK_TYPE, AttackAnalyticsDimensionName.CONVERTER_TYPE}
-            for dimension in identifier_dimensions
-        ):
-            # These normalized values always win over embedded JSON. Resolve
-            # completeness once per identifier, not again for every saved result;
-            # other rows keep their embedded JSON in the legacy branches.
-            for dimension in identifier_dimensions:
-                valid_atomic = valid_atomic.where(
-                    AttackIdentifierEntry.class_name.isnot(None)
-                    if dimension.name is AttackAnalyticsDimensionName.ATTACK_TYPE
-                    else JsonContainer(
-                        AttackIdentifierEntry.identifier_json,
-                        f"$.children.{dimension.converter_direction.value}_converters",
-                    ).isnot(None)
-                )
-            complete = base._atomic_hash.in_(valid_atomic)
-        else:
-            complete = and_(
-                base._atomic_hash.in_(valid_atomic),
-                *[base._complete_identifier_source(dimension=dimension) for dimension in identifier_dimensions],
-            )
-        modern_origin, modern_values = self._grouping_projection(
+        origin, fact_values = self._grouping_projection(
             origin=base._from,
             values=[expression.label(name) for name, expression in values.items()],
-            name="modern_fact_values",
+            name="fact_values",
         )
-        modern = (
-            select(
-                *modern_values,
-                func.count().label("analytics_weight"),
-            )
-            .select_from(modern_origin)
-            .where(*conditions, complete)
-            .group_by(*[value for value in modern_values if value.key != "atomic_attack_identifier"])
-        )
-        values["atomic_attack_identifier"] = self._grouping_text(base.root.c.atomic_attack_identifier)
-        legacy_origin, legacy_values = self._grouping_projection(
-            origin=base._from,
-            values=[expression.label(name) for name, expression in values.items()],
-            name="legacy_fact_values",
-        )
-        legacy = (
-            select(
-                *legacy_values,
-                func.count().label("analytics_weight"),
-            )
-            .select_from(legacy_origin)
+        facts = (
+            select(*fact_values, func.count().label("analytics_weight"))
+            .select_from(origin)
             .where(*conditions)
-            .group_by(*legacy_values)
+            .group_by(*fact_values)
+            .cte("analytics_facts")
         )
-        facts = union_all(
-            modern,
-            legacy.where(base._atomic_hash.is_(None)),
-            legacy.where(base._atomic_hash.isnot(None), ~complete),
-        ).cte("analytics_facts")
         return AttackAnalyticsQueryCompiler(
             dialect=self.dialect, filters=AttackAnalyticsFilters(), root=facts, label_columns=label_columns
         )
@@ -1577,7 +1404,7 @@ class AttackAnalyticsQueryCompiler:
 
     def _grouping_text(self, value: ColumnElement[Any]) -> ColumnElement[Any]:
         """
-        Preserve exact metadata through text-based profile and legacy-document grouping.
+        Preserve exact metadata through text-based profile grouping.
 
         SQL Server's default collation can otherwise merge differently cased
         model names, labels, or JSON documents before typed keys are constructed.

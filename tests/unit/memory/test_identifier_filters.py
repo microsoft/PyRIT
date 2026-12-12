@@ -3,7 +3,8 @@
 
 import pytest
 
-from pyrit.memory import AttackResultEntry, MemoryInterface
+from pyrit.memory import MemoryInterface
+from pyrit.memory.memory_models import AtomicAttackIdentifierEntry
 from pyrit.models import IdentifierFilter, IdentifierType
 
 
@@ -53,6 +54,6 @@ def test_build_identifier_filter_conditions_unsupported_type_raises(sqlite_insta
     with pytest.raises(ValueError, match="does not support identifier type"):
         sqlite_instance._build_identifier_filter_conditions(
             identifier_filters=filters,
-            identifier_column_map={IdentifierType.ATTACK: AttackResultEntry.atomic_attack_identifier},
+            identifier_column_map={IdentifierType.ATTACK: AtomicAttackIdentifierEntry.identifier_json},
             caller="test_caller",
         )

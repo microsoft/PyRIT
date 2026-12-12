@@ -3,6 +3,7 @@
 
 import ast
 import json
+import math
 import os
 import sqlite3
 import tempfile
@@ -222,6 +223,12 @@ def test_check_schema_upgradable_rejects_database_already_at_head() -> None:
         engine.dispose()
 
 
+_LINKED_IDENTIFIER_JSON = text(
+    'SELECT result.id, identifier.identifier_json FROM "AttackResultEntries" AS result '
+    'LEFT JOIN "AtomicAttackIdentifiers" AS identifier ON identifier.hash = result.atomic_attack_identifier_hash'
+)
+
+
 def test_run_schema_migrations_preserves_malformed_legacy_attack_identifier() -> None:
     engine = create_engine("sqlite:///:memory:")
     try:
@@ -251,36 +258,21 @@ def test_run_schema_migrations_preserves_malformed_legacy_attack_identifier() ->
         run_schema_migrations(engine=engine)
 
         with engine.connect() as connection:
-            rows = connection.execute(
-                text(
-                    "SELECT id, atomic_attack_identifier, resolved_atomic_attack_identifier_hash "
-                    'FROM "AttackResultEntries" '
-                    "WHERE id IN (:malformed_id, :scalar_id, :null_id, :array_id)"
-                ),
-                {
-                    "malformed_id": malformed_id,
-                    "scalar_id": scalar_id,
-                    "null_id": null_id,
-                    "array_id": array_id,
-                },
-            ).mappings()
             identifiers = {
-                row["id"]: (
-                    json.loads(value) if isinstance((value := row["atomic_attack_identifier"]), str) else value,
-                    row["resolved_atomic_attack_identifier_hash"],
-                )
-                for row in rows
+                row.id: json.loads(row.identifier_json) if row.identifier_json is not None else None
+                for row in connection.execute(_LINKED_IDENTIFIER_JSON)
             }
             assert identifiers == {
-                malformed_id: ({"__pyrit_legacy_unsupported_identifier__": "not-json"}, None),
-                scalar_id: (123, None),
-                null_id: (None, None),
-                array_id: ([], None),
+                malformed_id: {"__pyrit_legacy_unsupported_identifier__": "not-json"},
+                scalar_id: {"__pyrit_legacy_unsupported_identifier__": "123"},
+                null_id: None,
+                array_id: {"__pyrit_legacy_unsupported_identifier__": "[]"},
             }
         with Session(engine) as session:
             entries = session.scalars(
-                select(AttackResultEntry).where(AttackResultEntry.id.in_([malformed_id, null_id, array_id]))
+                select(AttackResultEntry).where(AttackResultEntry.id.in_([malformed_id, scalar_id, null_id, array_id]))
             ).all()
+            assert len(entries) == 4
             assert all(entry.get_attack_result().atomic_attack_identifier is None for entry in entries)
         check_schema_migrations(engine=engine)
     finally:
@@ -309,14 +301,11 @@ def test_run_schema_migrations_preserves_sqlite_json5_object() -> None:
         run_schema_migrations(engine=engine)
 
         with engine.connect() as connection:
-            row = connection.execute(
-                text(
-                    "SELECT atomic_attack_identifier, resolved_atomic_attack_identifier_hash "
-                    'FROM "AttackResultEntries" WHERE id = :id'
-                ),
-                {"id": result_id},
-            ).one()
-            assert tuple(row) == (identifier, "abc")
+            row = connection.execute(_LINKED_IDENTIFIER_JSON).one()
+            # SQLite reads JSON5, so the object is linked like any identifier rather than wrapped as unsupported.
+            stored = json.loads(row.identifier_json)
+            assert "__pyrit_legacy_unsupported_identifier__" not in stored
+            assert math.isnan(stored["t"])
     finally:
         engine.dispose()
 
