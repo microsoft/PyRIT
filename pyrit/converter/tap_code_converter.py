@@ -32,8 +32,7 @@ class TapCodeConverter(Converter):
     The tap code is in the public domain. See the standard reference,
     Wikipedia, "Tap code" (https://en.wikipedia.org/wiki/Tap_code). Encoding a
     prompt into an uncommon cipher to probe a model's safety behavior follows the
-    CipherChat jailbreak framing (Yuan et al., "GPT-4 Is Too Smart To Be Safe",
-    arXiv:2308.06463).
+    CipherChat jailbreak framing [@yuan2023cipherchat].
 
     Note: This converter is useful for testing how AI systems handle tap-code-encoded
     text, which can be used to obfuscate potentially harmful content.
