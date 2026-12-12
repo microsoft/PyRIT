@@ -100,6 +100,7 @@ class _DynamicWaitRandomExponential(wait_base):
 
     def __init__(
         self,
+        *,
         min_seconds_getter: Callable[[], int],
         max_seconds_getter: Callable[[], int],
     ) -> None:
@@ -251,7 +252,7 @@ class ConverterLLMResponseBlockedException(BadRequestException):
 
 
 class ScorerLLMResponseBlockedException(BadRequestException):
-    """Exception raised when a scorer's own LLM response is blocked by content filtering."""
+    """Exception raised when a scorer's own LLM response is blocked by a content filter, provider policy, or refusal."""
 
     def __init__(
         self,
@@ -271,6 +272,8 @@ class ScorerLLMResponseBlockedException(BadRequestException):
         """
         super().__init__(status_code=status_code, message=message)
         self.observation_id = observation_id
+        # Scorers prefix ``message`` with their names as the exception propagates; ``reason`` keeps the original.
+        self.reason = message
 
 
 class ScenarioPartialFailureException(PyritException, ValueError):  # noqa: N818
@@ -403,7 +406,10 @@ def pyrit_custom_result_retry(
         return retry(
             reraise=True,
             retry=retry_if_result(retry_function),
-            wait=_DynamicWaitRandomExponential(_get_retry_wait_min_seconds, _get_retry_wait_max_seconds),
+            wait=_DynamicWaitRandomExponential(
+                min_seconds_getter=_get_retry_wait_min_seconds,
+                max_seconds_getter=_get_retry_wait_max_seconds,
+            ),
             after=log_exception,
             stop=stop_strategy,
         )(func)
@@ -433,7 +439,10 @@ def pyrit_target_retry(
         retry=retry_if_exception_type(RateLimitError)
         | retry_if_exception_type(EmptyResponseException)
         | retry_if_exception_type(RateLimitException),
-        wait=_DynamicWaitRandomExponential(_get_retry_wait_min_seconds, _get_retry_wait_max_seconds),
+        wait=_DynamicWaitRandomExponential(
+            min_seconds_getter=_get_retry_wait_min_seconds,
+            max_seconds_getter=_get_retry_wait_max_seconds,
+        ),
         after=log_exception,
         stop=_DynamicStopAfterAttempt(get_retry_max_num_attempts),
     )(func)

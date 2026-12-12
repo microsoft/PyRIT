@@ -16,6 +16,7 @@ from treelib.tree import Tree
 from pyrit.common import REQUIRED_VALUE, apply_defaults, combine_dict, print_deprecation_message
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.exceptions import (
+    AdversarialChatResponseBlockedException,
     ComponentRole,
     InvalidJsonException,
     execution_context,
@@ -37,6 +38,10 @@ from pyrit.executor.attack.core.attack_config import (
     AttackAdversarialConfig,
     AttackConverterConfig,
     AttackScoringConfig,
+)
+from pyrit.executor.attack.core.attack_preparation import (
+    AttackPreparationFailure,
+    AttackPreparationFailureKind,
 )
 from pyrit.executor.attack.core.attack_scoring import score_attack_response_async
 from pyrit.executor.attack.core.attack_strategy import AttackStrategy, attack_outcome_from_score
@@ -280,6 +285,9 @@ class TAPAttackContext(MultiTurnAttackContext[Any]):
     # Errors from branches that failed to execute, in the order they happened
     node_errors: list[str] = field(default_factory=list)
 
+    # Refusals and blocks from the adversarial chat that pruned branches before they reached the objective target
+    adversarial_chat_blocks: list[AdversarialChatResponseBlockedException] = field(default_factory=list)
+
     # Visualization parent for first-level nodes in this execution
     visualization_root_id: str = "root"
 
@@ -505,6 +513,7 @@ class _TreeOfAttacksNode:
         self.last_prompt_sent: str | None = None
         self.last_response: Message | None = None
         self.error_message: str | None = None
+        self.adversarial_chat_block: AdversarialChatResponseBlockedException | None = None
         self._prepended_history_send_context: PrependedHistorySendContext | None = None
         # Context from prepended conversation (for adversarial chat system prompt)
         self._conversation_context: str | None = None
@@ -597,7 +606,9 @@ class _TreeOfAttacksNode:
         4. Score the response with all configured scorers.
 
         All errors are handled gracefully - JSON parsing errors and unexpected exceptions are
-        caught and stored in the node's error_message attribute rather than being raised.
+        caught and stored in the node's error_message attribute rather than being raised. A refusal
+        or block from the adversarial chat is not an execution error, so it is stored in
+        adversarial_chat_block instead.
 
         Args:
             objective (str): The attack objective describing what the attacker wants to achieve.
@@ -612,6 +623,7 @@ class _TreeOfAttacksNode:
             - `completed`: `True` if execution finished successfully
             - `off_topic`: `True` if the prompt was deemed off-topic after all retries
             - `error_message`: Set if an error occurred during execution
+            - `adversarial_chat_block`: Set if the adversarial chat refused or was blocked
         """
         self._reset_turn_outcome()
 
@@ -639,6 +651,8 @@ class _TreeOfAttacksNode:
             # Mark execution as successful
             self._mark_execution_complete()
 
+        except AdversarialChatResponseBlockedException as e:
+            self._handle_adversarial_chat_block(e)
         except InvalidJsonException as e:
             self._handle_json_error(e)
         except Exception as e:
@@ -757,6 +771,7 @@ class _TreeOfAttacksNode:
         self.auxiliary_scores = {}
         self.last_prompt_sent = None
         self.error_message = None
+        self.adversarial_chat_block = None
 
     async def _send_initial_prompt_to_target_async(self) -> Message:
         """
@@ -935,6 +950,23 @@ class _TreeOfAttacksNode:
         self.completed = True
         score_str = normalize_score_to_float(self.objective_score) if self.objective_score else "N/A"
         logger.info(f"Node {self.node_id}: Completed with objective score {score_str}")
+
+    def _handle_adversarial_chat_block(self, error: AdversarialChatResponseBlockedException) -> None:
+        """
+        Handle a refusal or block from the adversarial chat.
+
+        The adversarial chat produced no attack prompt, so the branch is pruned before it reaches the
+        objective target. This is kept apart from execution errors because it says nothing about the
+        objective target or the infrastructure.
+
+        Args:
+            error (AdversarialChatResponseBlockedException): The adversarial chat's refusal or block.
+
+        Side Effects:
+            - Sets self.adversarial_chat_block to the refusal or block
+        """
+        logger.info(f"Node {self.node_id}: Adversarial chat refused or was blocked, pruning the branch: {error}")
+        self.adversarial_chat_block = error
 
     def _handle_json_error(self, error: InvalidJsonException) -> None:
         """
@@ -1613,6 +1645,7 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
     ADVERSARIAL_PROMPT_REQUIREMENTS = AdversarialPromptRequirements(
         default_system_prompt_path=DEFAULT_ADVERSARIAL_SYSTEM_PROMPT_PATH,
         system_prompt_parameters=("desired_prefix",),
+        system_prompt_variables=("objective", "desired_prefix", "conversation_context"),
     )
 
     @classmethod
@@ -1728,10 +1761,8 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
         requirements = self.get_adversarial_prompt_requirements()
         self._resolved_adversarial = _AdversarialConversationManager.resolve_config(
             config=attack_adversarial_config,
-            default_system_prompt_path=requirements.default_system_prompt_path,
-            system_prompt_required_parameters=list(requirements.system_prompt_parameters),
+            requirements=requirements,
             system_prompt_error_message="Adversarial seed prompt must have a desired_prefix",
-            resolve_user_messages=requirements.accepts_user_messages,
         )
         self._adversarial_chat_system_seed_prompt = self._resolved_adversarial.system_prompt
         self._load_adversarial_prompts()
@@ -2204,6 +2235,8 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
 
                 if node.error_message:
                     context.node_errors.append(node.error_message)
+                if node.adversarial_chat_block:
+                    context.adversarial_chat_blocks.append(node.adversarial_chat_block)
 
                 # Track off-topic or incomplete nodes as pruned conversations
                 if node.off_topic or not node.completed:
@@ -2502,8 +2535,9 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
         Create the result for an attack that did not achieve its objective.
 
         Returns an `ERROR` result when no response was ever scored and at least one branch
-        failed to execute, an `UNDETERMINED` result when nothing was scored because every
-        branch went off-topic or when the best score carries no verdict, and a `FAILURE`
+        failed to execute, an `UNDETERMINED` result when no response was scored because the
+        adversarial chat refused or was blocked, when nothing was scored because every
+        branch went off-topic, or when the best score carries no verdict, and a `FAILURE`
         result otherwise. The outcome reason includes the best score
         achieved for diagnostic purposes. Delegates to `_create_attack_result_async` for
         common result construction logic.
@@ -2535,6 +2569,20 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
             # class is not recoverable here; surface the stored kind as the error type.
             error_kind, separator, _ = last_error.partition(":")
             result.error_type = error_kind if separator else None
+            return result
+
+        if best_score is None and context.adversarial_chat_blocks:
+            # No branch reached the objective target, so nothing was measured. As in RedTeamingAttack, that is
+            # UNDETERMINED with a preparation marker, which makes resume re-run the objective.
+            blocked = context.adversarial_chat_blocks[-1]
+            kind = AttackPreparationFailureKind.from_exception(blocked)
+            preparation_failure = AttackPreparationFailure(
+                kind=kind, reason=f"{kind.default_reason} Details: {blocked}"
+            )
+            result = await self._create_attack_result_async(
+                context=context, outcome=AttackOutcome.UNDETERMINED, outcome_reason=preparation_failure.reason
+            )
+            result.metadata.update(preparation_failure.to_metadata())
             return result
 
         if best_score is None:

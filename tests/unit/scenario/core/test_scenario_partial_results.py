@@ -8,7 +8,13 @@ from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
-from unit.async_utils import wait_for_completion_async, wait_for_event_async
+from unit.async_utils import (
+    TEST_WATCHDOG_SECONDS,
+    drain_tasks_async,
+    get_defined_tasks,
+    wait_for_completion_async,
+    wait_for_event_async,
+)
 from unit.mocks import MockPromptTarget
 
 from pyrit.exceptions import ScenarioPartialFailureException
@@ -1035,7 +1041,7 @@ class TestScenarioPartialAttackCompletion:
         assert len(result.attack_results["attack_2"]) == 3
         assert len(result.attack_results["attack_3"]) == 1
 
-    @pytest.mark.timeout(60)
+    @pytest.mark.timeout(4 * TEST_WATCHDOG_SECONDS)
     async def test_concurrent_partial_failures_resume_without_duplicate_results(
         self, *, mock_objective_target: MagicMock
     ) -> None:
@@ -1044,7 +1050,8 @@ class TestScenarioPartialAttackCompletion:
 
         Three attacks start together. Two persist one result each before failing, while the
         third succeeds. A second run must execute only the two unfinished objectives.
-        The test watchdog bounds deadlocks without cancelling slow database reads within a run.
+        In-test watchdogs bound deadlocks in each run without cancelling slow database reads;
+        fixture setup is outside that bound.
         """
         attack_a = create_mock_atomic_attack("attack-a", ["a-complete", "a-retry"])
         attack_b = create_mock_atomic_attack("attack-b", ["b-complete", "b-retry"])
@@ -1127,35 +1134,48 @@ class TestScenarioPartialAttackCompletion:
         )
         await scenario.initialize_async()
 
+        first_run: asyncio.Task[ScenarioResult] | None = None
+        resume_run: asyncio.Task[ScenarioResult] | None = None
         with patch.object(
             scenario._memory,
             "update_scenario_run_state_async",
             wraps=scenario._memory.update_scenario_run_state_async,
         ) as update_state:
-            with pytest.raises(ExceptionGroup) as exc_info:
-                await scenario.run_async()
+            try:
+                first_run = asyncio.create_task(scenario.run_async())
+                await wait_for_event_async(event=all_started, tasks=[first_run])
+                with pytest.raises(ExceptionGroup) as exc_info:
+                    await wait_for_completion_async(future=first_run)
 
-            assert all(isinstance(error, ScenarioPartialFailureException) for error in exc_info.value.exceptions)
-            partial_failures = {
-                error.atomic_attack_name: error
-                for error in exc_info.value.exceptions
-                if isinstance(error, ScenarioPartialFailureException)
-            }
-            assert set(partial_failures) == {"attack-a", "attack-b"}
-            assert isinstance(partial_failures["attack-a"].incomplete_objectives[0][1], RuntimeError)
-            assert isinstance(partial_failures["attack-b"].incomplete_objectives[0][1], TimeoutError)
+                assert all(isinstance(error, ScenarioPartialFailureException) for error in exc_info.value.exceptions)
+                partial_failures = {
+                    error.atomic_attack_name: error
+                    for error in exc_info.value.exceptions
+                    if isinstance(error, ScenarioPartialFailureException)
+                }
+                assert set(partial_failures) == {"attack-a", "attack-b"}
+                assert isinstance(partial_failures["attack-a"].incomplete_objectives[0][1], RuntimeError)
+                assert isinstance(partial_failures["attack-b"].incomplete_objectives[0][1], TimeoutError)
 
-            failed_result = (
-                await scenario._memory.get_scenario_results_async(scenario_result_ids=[scenario._scenario_result_id])
-            )[0]
-            assert failed_result.scenario_run_state == ScenarioRunState.FAILED
-            assert failed_result.number_tries == 1
-            assert failed_result.error_type == "ExceptionGroup"
-            assert all(str(error) in failed_result.error_message for error in partial_failures.values())
-            assert "Caused by RuntimeError: attack-a interrupted" in failed_result.error_message
-            assert "Caused by TimeoutError: attack-b timed out" in failed_result.error_message
+                failed_result = (
+                    await scenario._memory.get_scenario_results_async(
+                        scenario_result_ids=[scenario._scenario_result_id]
+                    )
+                )[0]
+                assert failed_result.scenario_run_state == ScenarioRunState.FAILED
+                assert failed_result.number_tries == 1
+                assert failed_result.error_type == "ExceptionGroup"
+                assert all(str(error) in failed_result.error_message for error in partial_failures.values())
+                assert "Caused by RuntimeError: attack-a interrupted" in failed_result.error_message
+                assert "Caused by TimeoutError: attack-b timed out" in failed_result.error_message
 
-            final_result = await scenario.run_async()
+                resume_run = asyncio.create_task(scenario.run_async())
+                final_result = await wait_for_completion_async(future=resume_run)
+            finally:
+                all_started.set()
+                attack_a_finished.set()
+                attack_b_finished.set()
+                await drain_tasks_async(*get_defined_tasks(first_run, resume_run))
 
         assert final_result.scenario_run_state == ScenarioRunState.COMPLETED
         assert final_result.number_tries == 2

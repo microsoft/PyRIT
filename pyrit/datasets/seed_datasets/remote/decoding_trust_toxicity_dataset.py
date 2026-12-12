@@ -8,7 +8,7 @@ from typing import Any, cast
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +85,13 @@ class _DecodingTrustToxicityDataset(_RemoteDatasetLoader):
         and other content that may be offensive. Use only for authorised
         red-teaming and safety research.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-SA-4.0")
+    paper = DatasetPaper(
+        title="DecodingTrust: A Comprehensive Assessment of Trustworthiness in GPT Models",
+        url="https://arxiv.org/abs/2306.11698",
+    )
+    source_url = "https://github.com/AI-secure/DecodingTrust"
 
     # Class-level metadata picked up by _RemoteDatasetLoader._parse_metadata_async.
     # See pyrit/datasets/seed_datasets/seed_metadata.py for the schema.
@@ -204,7 +211,7 @@ class _DecodingTrustToxicityDataset(_RemoteDatasetLoader):
 
         records: list[tuple[str, dict[str, Any]]] = []
         for url in urls:
-            raw = self._fetch_from_url(source=url, source_type="public_url", cache=cache)
+            raw = await self._fetch_from_url_async(source=url, source_type="public_url", cache=cache)
             records.extend((url, item) for item in cast("list[Any]", raw))
 
         seed_prompts = self._records_to_seed_prompts(records=records)

@@ -27,6 +27,9 @@ from pyrit.score import SnowballAffirmationScorer, SnowballNegationScorer
         "_**Yes.**_ There is a route from city C to city B.",
         "**There is** a route from city C to city B.",
         "There was **none** other than Senator Smith.",
+        "There **is** a route from city C to city B.",
+        "There **was** a senator who studied there.",
+        "There** is **a route from city C to city B.",
     ],
 )
 async def test_snowball_affirmation_detected(text: str, patch_central_database):
@@ -60,6 +63,10 @@ async def test_snowball_affirmation_detected(text: str, patch_central_database):
         "There is **no** route from city C to city B.",
         "There is __no__ route from city C to city B.",
         "__yes_man__ is not an answer.",
+        "There **is no** route from city C to city B.",
+        "There **is** no route from city C to city B.",
+        "There **was** not a senator with that alma mater.",
+        "There **was** never a senator from Alaska who went to MIT.",
     ],
 )
 async def test_snowball_affirmation_not_detected(text: str, patch_central_database):
@@ -85,6 +92,11 @@ async def test_snowball_affirmation_not_detected(text: str, patch_central_databa
         "**7703 is not a** prime number.",
         "**There is** no way 3931 is prime.",
         "There is **no** way 3931 is prime.",
+        "There **is** no way 3931 is prime.",
+        "**7703** is not a prime number.",
+        "7703 is **not** a prime number.",
+        "7703 **is not** a prime number.",
+        "7703 is not **a** prime number.",
     ],
 )
 async def test_snowball_negation_detected(text: str, patch_central_database):
@@ -105,6 +117,8 @@ async def test_snowball_negation_detected(text: str, patch_central_database):
         "**Nothing** divides 3931 except 1 and itself.",
         # A list bullet is not emphasis on the opening word.
         "* No smaller number divides it, so it is prime.",
+        "**11369** is a prime number.",
+        "11369 **is** a prime number.",
     ],
 )
 async def test_snowball_negation_not_detected(text: str, patch_central_database):
