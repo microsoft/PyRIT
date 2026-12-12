@@ -46,6 +46,10 @@ async function mockDatasetCatalog(page: Page): Promise<void> {
       await route.fulfill(body(READY_RUNTIME));
       return;
     }
+    if (apiPath === "/agent/status") {
+      await route.fulfill(body({ eligible_target_names: [], excluded_targets: [] }));
+      return;
+    }
     if (apiPath === "/version") {
       await route.fulfill(body(mockVersion()));
       return;
@@ -316,6 +320,10 @@ async function mockDatasetExamples(
     }
     if (apiPath === "/runtime") {
       await route.fulfill(body(READY_RUNTIME));
+      return;
+    }
+    if (apiPath === "/agent/status") {
+      await route.fulfill(body({ eligible_target_names: [], excluded_targets: [] }));
       return;
     }
     if (apiPath === "/version") {

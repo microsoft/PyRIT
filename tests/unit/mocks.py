@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
+import json
 import os
 import shutil
 import tempfile
@@ -22,6 +24,7 @@ from pyrit.models import (
     AttackResult,
     AttackResultRole,
     ComponentIdentifier,
+    CoPyRITAgentConversation,
     Message,
     MessagePiece,
     ScenarioIdentifier,
@@ -40,7 +43,22 @@ from pyrit.models import (
 )
 from pyrit.models.catalog import ScenarioRunSummary
 from pyrit.prompt_normalizer import PromptNormalizer
-from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration, limit_requests_per_minute
+from pyrit.prompt_target import (
+    PromptTarget,
+    TargetCapabilities,
+    TargetConfiguration,
+    Tool,
+    ToolProvider,
+    collect_tools_async,
+    limit_requests_per_minute,
+)
+from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
+from pyrit.prompt_target.common.tool_loop import (
+    PendingToolCall,
+    ToolDispatchResult,
+    dispatch_tool_call_async,
+    run_tool_loop_async,
+)
 from pyrit.scenario import ScenarioTechnique, TechniqueRequirements
 
 T = TypeVar("T")
@@ -571,6 +589,131 @@ class MockPromptTarget(PromptTarget):
         """
         Validates the provided message
         """
+
+
+class MockAgentTarget(MockPromptTarget):
+    """
+    An eligible agent target that records each conversation it receives and can hold, fail, or script its reply.
+
+    A copy made by the registry records into, and replies as, the target it was copied from. With ``calls``, a
+    send runs them through its tool providers in the shared tool loop, one call per round, before it holds, then
+    replies after their calls and results. Each copy records itself in ``released`` when it's released.
+    """
+
+    RUNS_TOOLS_LOCALLY = True
+
+    def __init__(
+        self,
+        *,
+        tools: Sequence[Tool] | None = None,
+        tool_providers: Sequence[ToolProvider] | None = None,
+        execute_tools: bool = True,
+        max_tool_rounds: int = 10,
+        extra_body_parameters: dict[str, Any] | None = None,
+        model_name: str = "",
+        underlying_model: str | None = None,
+    ) -> None:
+        super().__init__(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    supports_multi_turn=True,
+                    supports_system_prompt=True,
+                    input_modalities=frozenset({frozenset({"text"})}) | TOOL_CALL_INPUT_MODALITIES,
+                )
+            )
+        )
+        self._model_name = model_name
+        self._underlying_model = underlying_model
+        self.tool_providers = list(tool_providers or [])
+        self.max_tool_rounds = max_tool_rounds
+        self.received: list[list[Message]] = []
+        self.entered = asyncio.Event()
+        self.hold: asyncio.Event | None = None
+        self.error: Exception | None = None
+        self.respond: Callable[[MessagePiece], list[Message]] | None = None
+        self.calls: list[tuple[str, dict[str, object]]] = []
+        self.released: list[MockAgentTarget] = []
+        self._source = self
+
+    def get_reconstruction_parameters(self) -> dict[str, object]:
+        return {}
+
+    def attach_reconstruction_source(self, source: object) -> None:
+        super().attach_reconstruction_source(source)
+        if isinstance(source, MockAgentTarget):
+            self._source = source._source
+
+    async def cleanup_target_async(self) -> None:
+        self._source.released.append(self)
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        source = self._source
+        source.received.append(normalized_conversation)
+        request = normalized_conversation[-1].get_piece()
+        scripted_calls = (
+            {"type": "function_call", "call_id": f"call_{index}", "name": name, "arguments": json.dumps(arguments)}
+            for index, (name, arguments) in enumerate(source.calls, start=1)
+        )
+
+        async def send_async(working: Sequence[Message]) -> Message:
+            call = next(scripted_calls, None)
+            if call is not None:
+                return MessagePiece(
+                    role="assistant",
+                    conversation_id=request.conversation_id,
+                    original_value=json.dumps(call),
+                    original_value_data_type="function_call",
+                ).to_message()
+            source.entered.set()
+            if source.hold is not None:
+                await source.hold.wait()
+            if source.error is not None:
+                raise source.error
+            reply = f"Reply {len(source.received)}"
+            return MessagePiece(
+                role="assistant", conversation_id=request.conversation_id, original_value=reply
+            ).to_message()
+
+        responses = await run_tool_loop_async(
+            conversation=normalized_conversation,
+            request_piece=request,
+            send_async=send_async,
+            find_calls=self._find_calls,
+            dispatch_async=self._dispatch_async,
+            max_tool_rounds=self.max_tool_rounds,
+        )
+        if source.respond is not None:
+            return [*responses[:-1], *source.respond(request)]
+        return responses
+
+    async def _dispatch_async(self, call: PendingToolCall) -> ToolDispatchResult:
+        async def resolve_tools_async() -> tuple[Sequence[Tool], dict[str, Any]]:
+            return await collect_tools_async(providers=self.tool_providers), {}
+
+        return await dispatch_tool_call_async(call=call, resolve_tools_async=resolve_tools_async)
+
+    @staticmethod
+    def _find_calls(response: Message) -> list[PendingToolCall]:
+        sections = [
+            json.loads(piece.converted_value)
+            for piece in response.message_pieces
+            if piece.converted_value_data_type == "function_call"
+        ]
+        return [
+            PendingToolCall(
+                call_id=section["call_id"], name=section["name"], arguments=section["arguments"], section=section
+            )
+            for section in sections
+        ]
+
+
+async def save_agent_conversation_async(
+    *, memory: MemoryInterface, conversation: CoPyRITAgentConversation, messages: Sequence[Message]
+) -> None:
+    """Save an agent conversation as the agent service does: its messages, then its header."""
+    for message in messages:
+        await memory.add_message_to_memory_async(request=message)
+    await memory.add_copyrit_agent_conversation_async(conversation=conversation)
 
 
 async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:

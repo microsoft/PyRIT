@@ -6,6 +6,12 @@ import { compatibility, COMPATIBILITY_HEADER } from './compatibility'
 import { getGraphScopes } from '../auth/msalConfig'
 import { MAX_SEED_SEARCH_LENGTH } from './seedSearch'
 import type {
+  AgentConversationListResponse,
+  AgentConversationResponse,
+  AgentProposalStart,
+  AgentStatus,
+  AgentTurnRequest,
+  AgentTurnStarted,
   ApplyChatScorerRequest,
   ApplyChatScorerResponse,
   AssertPolicyMetrics,
@@ -138,6 +144,8 @@ import type {
 } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api'
+// The longest the server waits for a running send or agent turn to end before answering a progress read.
+const PROGRESS_WAIT_MS = 1_000
 /** Loading datasets from their providers can take minutes, for a scan's datasets or for one dataset. */
 const DATASET_LOAD_TIMEOUT_MS = 300_000
 
@@ -473,6 +481,59 @@ export const runtimeApi = {
   },
 }
 
+export const agentApi = {
+  getStatus: async (): Promise<AgentStatus> => {
+    return (await apiClient.get<AgentStatus>('/agent/status')).data
+  },
+
+  startConversation: async (request: AgentTurnRequest): Promise<AgentTurnStarted> => {
+    return (await apiClient.post<AgentTurnStarted>('/agent/conversations', request)).data
+  },
+
+  startTurn: async (conversationId: string, request: AgentTurnRequest): Promise<AgentTurnStarted> => {
+    return (await apiClient.post<AgentTurnStarted>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/turns`, request,
+    )).data
+  },
+
+  /** Lists conversations of any of `operators`, or everyone's when there are none; a cursor works only with its operators. */
+  listConversations: async ({ operators, limit, cursor }: {
+    readonly operators?: readonly string[]
+    readonly limit?: number
+    readonly cursor?: string
+  } = {}): Promise<AgentConversationListResponse> => {
+    const response = await apiClient.get<AgentConversationListResponse>('/agent/conversations', {
+      params: { operator: operators, limit, cursor },
+      paramsSerializer: { indexes: null },
+    })
+    return response.data
+  },
+
+  /** Reads messages after `after` (all when null), waiting up to `waitMs` for a running turn to end; 0 answers at once. */
+  getConversation: async (
+    conversationId: string, after: number | null, signal?: AbortSignal, waitMs: number = PROGRESS_WAIT_MS,
+  ): Promise<AgentConversationResponse> => {
+    const response = await apiClient.get<AgentConversationResponse>(`/agent/conversations/${encodeURIComponent(conversationId)}`, withConfig({
+      params: after === null ? { wait_ms: waitMs } : { after, wait_ms: waitMs }, signal,
+    }))
+    return response.data
+  },
+
+  stopTurn: async (conversationId: string, turnId: string): Promise<void> => {
+    await apiClient.post(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/stop`,
+    )
+  },
+
+  /** Starts the scan the agent proposed, as the caller; the backend starts the request it saved. */
+  startProposal: async (conversationId: string, proposalId: string): Promise<AgentProposalStart> => {
+    const response = await apiClient.post<AgentProposalStart>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/proposals/${encodeURIComponent(proposalId)}/start`,
+    )
+    return response.data
+  },
+}
+
 export const targetsApi = {
   detectCapabilities: async (target: TargetInstance): Promise<TargetInstance> => {
     const response = await apiClient.post<TargetInstance>(
@@ -684,7 +745,7 @@ export const attacksApi = {
   ): Promise<MessageSendStatus> => {
     const response = await apiClient.get<MessageSendStatus>(
       `/attacks/${encodeURIComponent(attackResultId)}/message-sends/${encodeURIComponent(sendId)}`,
-      withConfig({ params: { wait_ms: 1000 }, signal }),
+      withConfig({ params: { wait_ms: PROGRESS_WAIT_MS }, signal }),
     )
     return response.data
   },
@@ -790,7 +851,7 @@ export const scorersApi = {
 
 export const labelsApi = {
   getLabels: async (
-    source: 'attacks' | 'scenarios' = 'attacks',
+    source: 'attacks' | 'scenarios' | 'agent_conversations' = 'attacks',
     filters?: {
       operator?: string[]
       operation?: string[]

@@ -676,13 +676,9 @@ class AttackService:
         Returns:
             The stored attack and conversation, or None if no saved chat owns the ID.
         """
-        conversation = await self._memory.get_conversation_metadata_async(conversation_id=conversation_id)
-        attack_result_id = conversation.attack_result_id if conversation else None
+        attack_result_id = await self._conversation_attack_id_async(conversation_id=conversation_id)
         if attack_result_id is None:
-            legacy_attack = await self._memory.get_attack_result_for_conversation_async(conversation_id=conversation_id)
-            if legacy_attack is None:
-                return None
-            attack_result_id = legacy_attack.attack_result_id
+            return None
         attack = await self.get_attack_async(attack_result_id=attack_result_id)
         if attack is None or attack.in_progress or conversation_id not in attack.get_active_conversation_ids():
             return None
@@ -692,6 +688,36 @@ class AttackService:
         if messages is None:
             return None
         return AddMessageResponse(attack=attack, messages=messages)
+
+    async def conversation_belongs_to_attack_async(self, *, conversation_id: str) -> bool:
+        """
+        Return whether a conversation belongs to an attack, saved or still running in a scan.
+
+        Conversations outside any attack, such as a Co-PyRIT agent conversation, can hold content that only their
+        owner may read, so they can't be copied into an attack or scan.
+
+        Args:
+            conversation_id (str): The conversation.
+
+        Returns:
+            bool: Whether an attack shows the conversation as its main or a branched conversation.
+        """
+        attack_result_id = await self._conversation_attack_id_async(conversation_id=conversation_id)
+        attack = None if attack_result_id is None else await self._read_attack_async(attack_result_id=attack_result_id)
+        return attack is not None and conversation_id in attack.result.get_active_conversation_ids()
+
+    async def _conversation_attack_id_async(self, *, conversation_id: str) -> str | None:
+        """
+        Return the ID of the attack a conversation names in its metadata or, for older rows, the attack that lists it.
+
+        Returns:
+            str | None: The attack result ID, or None when neither names one.
+        """
+        conversation = await self._memory.get_conversation_metadata_async(conversation_id=conversation_id)
+        if conversation is not None and conversation.attack_result_id is not None:
+            return conversation.attack_result_id
+        legacy_attack = await self._memory.get_attack_result_for_conversation_async(conversation_id=conversation_id)
+        return None if legacy_attack is None else legacy_attack.attack_result_id
 
     async def create_attack_async(self, *, request: CreateAttackRequest) -> CreateAttackResponse:
         """
@@ -729,6 +755,8 @@ class AttackService:
         if (request.source_conversation_id is None) != (request.cutoff_index is None):
             raise ValueError("Both source_conversation_id and cutoff_index must be provided together")
         if request.source_conversation_id is not None and request.cutoff_index is not None:
+            if not await self.conversation_belongs_to_attack_async(conversation_id=str(request.source_conversation_id)):
+                raise ValueError(f"Conversation '{request.source_conversation_id}' is not part of an attack")
             conversation, copied = await self._prepare_conversation_up_to_async(
                 source_conversation_id=request.source_conversation_id,
                 cutoff_index=request.cutoff_index,

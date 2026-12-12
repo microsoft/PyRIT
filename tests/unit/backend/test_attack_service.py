@@ -1030,6 +1030,11 @@ class TestCreateAttack:
         await sqlite_instance.add_message_to_memory_async(
             request=MessagePiece(role="user", original_value="history", conversation_id=source_id).to_message()
         )
+        await sqlite_instance.add_attack_results_to_memory_async(
+            attack_results=[
+                AttackResult(attack_result_id=source_owner, conversation_id=source_id, objective="Source objective")
+            ]
+        )
         with patch("pyrit.backend.services.attack_service.get_target_service") as targets:
             targets.return_value.get_target_async = AsyncMock(return_value=target_object_to_instance("target", target))
             targets.return_value.get_target_object.return_value = target

@@ -438,6 +438,168 @@ export interface TargetPreferences {
 /** A saved Operation, or a name kept from before Operations were saved records. */
 export type OperationSelection = { readonly id: string } | { readonly name: string }
 
+/** Agent pane settings kept across refreshes. The draft is never saved. */
+export interface AgentPanePreferences {
+  readonly open: boolean
+  readonly width: number
+  readonly target: TargetReference | null
+  /** The open conversation, reopened after a refresh; null for a new one. */
+  readonly conversationId: string | null
+}
+
+export interface ExcludedAgentTarget {
+  readonly name: string
+  readonly reason: string
+}
+
+export interface AgentStatus {
+  readonly eligible_target_names: string[]
+  readonly excluded_targets: ExcludedAgentTarget[]
+}
+
+/**
+ * The attack, scan, or other page the operator is viewing. Attack and scan IDs are UUIDs; a page
+ * name is its navigation label. The agent gets only this and reads the record through lookups.
+ */
+export type AgentPageReference =
+  | { readonly kind: 'attack' | 'scan'; readonly id: string }
+  | { readonly kind: 'page'; readonly name: string }
+
+export interface AgentTurnRequest {
+  readonly message: string
+  readonly agent_target_registry_name: string
+  /** The labels bar's operator label, shown on a new conversation; the backend ignores it with sign-in. */
+  readonly operator: string | null
+  /** Left out when the operator removed it or the page has none. */
+  readonly page_reference?: AgentPageReference
+}
+
+export interface AgentTurnStarted {
+  readonly conversation_id: string
+  readonly turn_id: string
+}
+
+export interface AgentConversationSummary {
+  readonly id: string
+  readonly title: string
+  readonly operator: string | null
+  readonly created_at: string
+  readonly updated_at: string
+}
+
+/** A turn that's running, or how the last turn ended without a reply. */
+export type AgentLastState = 'responding' | AgentTurnOutcome
+
+export interface AgentConversationListItem extends AgentConversationSummary {
+  /** Null after a normal reply. */
+  readonly last_state: AgentLastState | null
+}
+
+/** A page of agent conversations, most recently updated first. */
+export interface AgentConversationListResponse {
+  readonly items: AgentConversationListItem[]
+  readonly pagination: PaginationInfo
+}
+
+export interface AgentLookup {
+  readonly name: string
+  readonly arguments: Record<string, unknown>
+  /** Whether the call didn't run, or ran and reported an error. */
+  readonly failed: boolean
+}
+
+/** A scan the agent proposed, which runs only when the conversation's owner starts it. */
+export interface AgentScanProposal {
+  readonly id: string
+  /** The `start_scenario_run` request body the agent proposed. */
+  readonly request: Record<string, unknown>
+  /** The proposal's latest start record, which says how its start went; null before any Start. */
+  readonly start: AgentProposalStart | null
+}
+
+/** A record of the operator pressing Start on a proposal; a proposal's latest record says how its start went. */
+export interface AgentProposalStart {
+  readonly proposal_id: string
+  /** `starting` until the scan's start is confirmed; a proposal left `starting` may have started a scan. */
+  readonly status: 'starting' | 'started' | 'refused'
+  readonly scenario_result_id: string | null
+  /** For a refused start, why the scan route refused it; null for readers other than the owner. */
+  readonly detail?: string | null
+}
+
+/** Why a Start on a proposal failed, and whether the proposal can be started again. */
+export interface AgentProposalStartFailure {
+  readonly detail: string
+  /** A scan may have started, so Start isn't offered again. */
+  readonly final: boolean
+}
+
+/** Starts a scan the agent proposed, as the caller; resolves to why it failed, or null once it started. */
+export type StartAgentProposal = (proposalId: string) => Promise<AgentProposalStartFailure | null>
+
+/** How an agent turn ended without a reply. */
+export type AgentTurnOutcome = 'stopped' | 'failed' | 'interrupted'
+
+/** What a saved agent message means for the conversation, beyond its pieces. */
+export interface AgentMessageDetails {
+  /** The message's `turn_number`. */
+  readonly sequence: number
+  /** For the operator's message, the turn's agent target. */
+  readonly target_registry_name: string | null
+  /** For a turn end, how the turn ended. */
+  readonly turn_end: AgentTurnOutcome | null
+  /** Whether this operator message follows one cut off without a reply or a saved turn end, as after a crash. */
+  readonly follows_unanswered: boolean
+  /** The tool calls the message holds, in order. */
+  readonly lookups: AgentLookup[]
+  /** The scans the agent proposed, for the tool results the message holds. */
+  readonly proposals: AgentScanProposal[]
+  /** For the record of the operator pressing Start on a proposal, which shows no text of its own. */
+  readonly proposal_start: AgentProposalStart | null
+}
+
+export interface ActiveAgentTurn {
+  readonly id: string
+  readonly target_registry_name: string
+  /** The lookups the turn has finished so far, oldest first; absent until the backend reports them. */
+  readonly lookups?: AgentLookup[]
+}
+
+export interface AgentConversationResponse {
+  readonly conversation: AgentConversationSummary
+  readonly messages: BackendMessage[]
+  /**
+   * One per message in `messages`, in order, after those of earlier messages that hold proposals, since a later
+   * start changes a proposal's `start`.
+   */
+  readonly message_details: AgentMessageDetails[]
+  readonly active_turn: ActiveAgentTurn | null
+  /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
+  readonly interrupted: boolean
+  /** Whether the caller owns the conversation, so can send and stop. */
+  readonly can_continue: boolean
+}
+
+export type AgentConversationItem = { readonly key: string } & (
+  | { readonly kind: 'operator' | 'reply' | 'targetSwitch'; readonly text: string }
+  | {
+      /** A turn that ended without a reply; the outcome is null for an error reply the backend didn't classify. */
+      readonly kind: 'turnEnd'
+      readonly text: string
+      readonly outcome: AgentTurnOutcome | null
+    }
+  | {
+      /** All of one turn's tool calls, saved or still running, shown as one summary. */
+      readonly kind: 'lookups'
+      readonly lookups: readonly AgentLookup[]
+    }
+  | {
+      /** A scan the agent proposed, after its turn. */
+      readonly kind: 'proposal'
+      readonly proposal: AgentScanProposal
+    }
+)
+
 export interface UserPreferences {
   readonly targets: Pick<TargetPreferences, 'adversarial'>
   readonly lastUsedTargets?: TargetPreferences
@@ -450,6 +612,7 @@ export interface UserPreferences {
   readonly chatMarkdown: boolean
   readonly chatScorer?: RegisteredComponentReference | null | undefined
   readonly sidebarExpanded?: boolean
+  readonly agentPane?: AgentPanePreferences
 }
 
 export interface RegisteredComponentReference {

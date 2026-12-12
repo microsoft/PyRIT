@@ -43,6 +43,7 @@ from pyrit.prompt_target import (
     discover_target_capabilities_async,
     tool,
 )
+from pyrit.prompt_target.common.target_send_context import ProvidedHistorySendContext
 
 
 def fake_construct_response_from_request(request, response_text_pieces):
@@ -2448,6 +2449,26 @@ class TestOpenAIChatToolLoop:
         assert executions == ["SF"]
         plain = _tool_target(model_name="my-gpt4o-deployment").capabilities
         assert target.capabilities == plain.model_copy(update={"supports_function_tools": True})
+
+    async def test_tool_rounds_reach_the_send_context_before_a_failed_completion_raises_async(
+        self, weather_tool: tuple[FunctionTool, list[str]]
+    ) -> None:
+        configured, executions = weather_tool
+        target = _tool_target(tools=[configured])
+        target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[_weather_completion("SF"), _weather_completion("NY"), RuntimeError("down")]
+        )
+        message = MessagePiece(role="user", original_value="Weather?", conversation_id="loop").to_message()
+        context = ProvidedHistorySendContext(conversation_id="loop", history=[])
+
+        with pytest.raises(RuntimeError, match="down"):
+            await target.send_prompt_async(message=message, send_context=context)
+
+        assert executions == ["SF", "NY"]
+        recorded = context.tool_round_messages
+        assert [m.api_role for m in recorded] == ["assistant", "tool", "assistant", "tool"]
+        assert [json.loads(m.get_value())["call_id"] for m in recorded[1::2]] == ["call-SF", "call-NY"]
+        target.validate_tool_history(recorded)
 
     async def test_retried_completion_does_not_rerun_tools_async(
         self, weather_tool: tuple[FunctionTool, list[str]]

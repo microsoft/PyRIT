@@ -22,6 +22,17 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
+    from pyrit.models.agent_conversation import (
+        CoPyRITAgentConversation,
+        CoPyRITAgentLookup,
+        CoPyRITAgentMessageContext,
+        CoPyRITAgentMessageDetails,
+        CoPyRITAgentTurnEnd,
+        CoPyRITAgentTurnOutcome,
+        CoPyRITPageReference,
+        CoPyRITProposalStart,
+        CoPyRITScanProposal,
+    )
     from pyrit.models.analytics import (
         AttackAnalyticsCell,
         AttackAnalyticsConverterDirection,
@@ -454,6 +465,15 @@ if TYPE_CHECKING:
 _LAZY_EXPORTS: dict[str, str] = {
     "GCGSeedMetadata": "pyrit.models.seeds",
     "AdversarialPrompts": "pyrit.models.seeds.adversarial_prompts",
+    "CoPyRITAgentConversation": "pyrit.models.agent_conversation",
+    "CoPyRITAgentLookup": "pyrit.models.agent_conversation",
+    "CoPyRITAgentMessageContext": "pyrit.models.agent_conversation",
+    "CoPyRITAgentMessageDetails": "pyrit.models.agent_conversation",
+    "CoPyRITAgentTurnEnd": "pyrit.models.agent_conversation",
+    "CoPyRITAgentTurnOutcome": "pyrit.models.agent_conversation",
+    "CoPyRITPageReference": "pyrit.models.agent_conversation",
+    "CoPyRITProposalStart": "pyrit.models.agent_conversation",
+    "CoPyRITScanProposal": "pyrit.models.agent_conversation",
     "AssertBehaviorCategory": "pyrit.models.seeds.assert_generation",
     "AssertBehaviorDefinition": "pyrit.models.seeds.assert_generation",
     "AssertBehaviorPreset": "pyrit.models.seeds.assert_generation",

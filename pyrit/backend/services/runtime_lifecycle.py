@@ -24,6 +24,7 @@ from pyrit.backend.services.scenario_run_service import get_scenario_run_service
 from pyrit.backend.services.scenario_suite_execution_service import peek_scenario_suite_execution_service
 from pyrit.backend.services.service_lifecycle import (
     close_services_async,
+    has_active_agent_turns,
     has_active_analytics_work,
     has_active_manual_sends,
     outstanding_estimates,
@@ -345,6 +346,7 @@ class RuntimeLifecycle:
             or outstanding_estimates()
             or has_active_manual_sends()
             or has_active_analytics_work()
+            or has_active_agent_turns()
         )
 
     async def shutdown_async(self) -> None:

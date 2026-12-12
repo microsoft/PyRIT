@@ -21,6 +21,7 @@ jest.mock("./compatibility", () => {
 
 import {
   apiClient,
+  agentApi,
   authApi,
   healthApi,
   mediaApi,
@@ -251,6 +252,54 @@ describe("api service", () => {
       expect(apiClient.get).toHaveBeenCalledWith("/prompt-generations/from-dataset", {
         params: { selection_key: "dataset:named:x&y" },
         signal: controller.signal,
+      });
+    });
+  });
+
+  describe("agentApi", () => {
+    it("should start turns, read with a bounded wait after a sequence, and stop a turn", async () => {
+      const started = { conversation_id: "c/1", turn_id: "t/1" };
+      const request = { message: "Hello", agent_target_registry_name: "agent", operator: "alice" };
+      const controller = new AbortController();
+      (apiClient.post as jest.Mock).mockResolvedValue({ data: started });
+      (apiClient.get as jest.Mock).mockResolvedValue({ data: { messages: [] } });
+
+      expect(await agentApi.startConversation(request)).toEqual(started);
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations", request);
+      expect(await agentApi.startTurn("c/1", request)).toEqual(started);
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/turns", request);
+      await agentApi.getConversation("c/1", null, controller.signal);
+      expect(apiClient.get).toHaveBeenLastCalledWith("/agent/conversations/c%2F1", {
+        params: { wait_ms: 1000 }, signal: controller.signal,
+      });
+      await agentApi.getConversation("c/1", 0);
+      expect(apiClient.get).toHaveBeenLastCalledWith("/agent/conversations/c%2F1", {
+        params: { after: 0, wait_ms: 1000 }, signal: undefined,
+      });
+      await agentApi.getConversation("c/1", null, undefined, 0);
+      expect(apiClient.get).toHaveBeenLastCalledWith("/agent/conversations/c%2F1", {
+        params: { wait_ms: 0 }, signal: undefined,
+      });
+      await agentApi.stopTurn("c/1", "t/1");
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/turns/t%2F1/stop");
+    });
+
+    it("should start a proposal by its conversation and ID, without a body", async () => {
+      const started = { proposal_id: "p/1", scenario_result_id: "s1" };
+      (apiClient.post as jest.Mock).mockResolvedValueOnce({ data: started });
+
+      expect(await agentApi.startProposal("c/1", "p/1")).toEqual(started);
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/proposals/p%2F1/start");
+    });
+
+    it("should list conversations with one operator parameter per operator", async () => {
+      const response = { items: [], pagination: { limit: 50, has_more: false } };
+      (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: response });
+
+      expect(await agentApi.listConversations({ operators: ["alice", "bob"], limit: 50, cursor: "next" })).toEqual(response);
+      expect(apiClient.get).toHaveBeenLastCalledWith("/agent/conversations", {
+        params: { operator: ["alice", "bob"], limit: 50, cursor: "next" },
+        paramsSerializer: { indexes: null },
       });
     });
   });

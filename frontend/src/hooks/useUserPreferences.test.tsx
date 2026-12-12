@@ -29,6 +29,12 @@ const chosenPreferences: UserPreferences = {
   chatMarkdown: true,
   chatScorer: { registry_name: 'judge', identifier_hash: 'full-identity' },
   sidebarExpanded: false,
+  agentPane: {
+    open: true,
+    width: 520,
+    target: { registryName: 'agent', identifierHash: 'agent-hash' },
+    conversationId: 'agent-conversation',
+  },
 }
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -79,6 +85,7 @@ describe('useUserPreferences', () => {
       result.current.updatePreferences((current) => ({ ...current, chatMarkdown: true }))
       result.current.updatePreferences((current) => ({ ...current, chatScorer: chosenPreferences.chatScorer }))
       result.current.updatePreferences((current) => ({ ...current, sidebarExpanded: false }))
+      result.current.updatePreferences((current) => ({ ...current, agentPane: chosenPreferences.agentPane }))
     })
     expect(readUserPreferences('tenant:alice')).toEqual({
       ...chosenPreferences,
@@ -254,6 +261,7 @@ describe('useUserPreferences', () => {
       chatScorer: undefined,
       sidebarExpanded: undefined,
       lastUsedTargets: undefined,
+      agentPane: undefined,
     })
   })
 
@@ -284,6 +292,7 @@ describe('useUserPreferences', () => {
       chatScorer: undefined,
       sidebarExpanded: undefined,
       lastUsedTargets: undefined,
+      agentPane: undefined,
     })
     writeUserPreferences('local', DEFAULT_USER_PREFERENCES)
     expect(readUserPreferences('local')).toEqual(DEFAULT_USER_PREFERENCES)
@@ -302,6 +311,11 @@ describe('useUserPreferences', () => {
     JSON.stringify({ ...chosenPreferences, hiddenTargetRegistryNames: [5] }),
     JSON.stringify({ ...chosenPreferences, operation: { id: '' } }),
     JSON.stringify({ ...chosenPreferences, operation: { id: 'saved', name: 'both' } }),
+    JSON.stringify({ ...chosenPreferences, agentPane: { ...chosenPreferences.agentPane, width: 239 } }),
+    JSON.stringify({ ...chosenPreferences, agentPane: { ...chosenPreferences.agentPane, width: null } }),
+    JSON.stringify({ ...chosenPreferences, agentPane: { ...chosenPreferences.agentPane, open: 'true' } }),
+    JSON.stringify({ ...chosenPreferences, agentPane: { ...chosenPreferences.agentPane, target: { registryName: 'no-hash' } } }),
+    JSON.stringify({ ...chosenPreferences, agentPane: [] }),
   ])('reports invalid stored preferences instead of silently accepting them: %s', (stored: string) => {
     window.localStorage.setItem('pyrit.userPreferences.v1.tenant:alice', stored)
     const { result } = renderHook(() => useUserPreferences(), { wrapper })
@@ -310,6 +324,24 @@ describe('useUserPreferences', () => {
     act(() => result.current.updatePreferences(() => chosenPreferences))
     expect(result.current.error).toBeNull()
     expect(readUserPreferences('tenant:alice')).toEqual(chosenPreferences)
+  })
+
+  it.each([
+    ['none', null],
+    ['missing, as saved before it was remembered', undefined],
+    ['not a string', 42],
+    ['empty', ''],
+  ])('keeps the other agent pane settings when its saved conversation is %s', (_case: string, conversationId: unknown) => {
+    window.localStorage.setItem('pyrit.userPreferences.v1.tenant:alice', JSON.stringify({
+      ...chosenPreferences, agentPane: { ...chosenPreferences.agentPane, conversationId },
+    }))
+
+    const { result } = renderHook(() => useUserPreferences(), { wrapper })
+
+    expect(result.current.error).toBeNull()
+    expect(result.current.preferences).toEqual({
+      ...chosenPreferences, agentPane: { ...chosenPreferences.agentPane, conversationId: null },
+    })
   })
 
   it('reports unavailable storage and keeps edits in memory', async () => {

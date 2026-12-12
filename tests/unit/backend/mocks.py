@@ -4,12 +4,15 @@
 """Shared attack and finding helpers for backend service tests."""
 
 import asyncio
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+import json
+from collections.abc import AsyncGenerator, Callable, Collection, Generator, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
-from unittest.mock import MagicMock
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 from pyrit.backend.models.message_sends import MessageSendState, MessageSendStatus
+from pyrit.backend.rest_tools import RestOperation
 from pyrit.backend.services.message_send_service import MessageSendService
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
@@ -19,6 +22,7 @@ from pyrit.models import (
     CapabilityName,
     ComponentIdentifier,
     Finding,
+    Message,
 )
 from pyrit.prompt_target import PromptTarget
 from unit.async_utils import TEST_WATCHDOG_SECONDS
@@ -29,6 +33,62 @@ async def read_finding_async(*, memory: MemoryInterface, finding: Finding) -> Fi
     stored = await memory.get_finding_async(operation_id=finding.operation_id, finding_id=finding.id)
     assert stored is not None
     return stored
+
+
+@contextmanager
+def failing_saves(
+    memory: MemoryInterface, *, when: Callable[[Message], bool], error: Exception
+) -> Generator[None, None, None]:
+    """Make saving a message ``when`` matches raise ``error``; other messages save as usual."""
+    save_async = memory.add_message_to_memory_async
+
+    async def save_or_fail_async(*, request: Message) -> None:
+        if when(request):
+            raise error
+        await save_async(request=request)
+
+    with patch.object(memory, "add_message_to_memory_async", save_or_fail_async):
+        yield
+
+
+class MockRestToolset:
+    """
+    Stands in for ``RestToolset``: answers each offered operation with a fixed result and records every call.
+
+    With ``hold``, each call waits for it after being recorded, and sets ``entered``.
+    """
+
+    def __init__(self, *, results: Mapping[str, object] | None = None, failing: Collection[str] = ()) -> None:
+        self.results = dict(results or {})
+        self.failing = set(failing)
+        self.calls: list[tuple[str, dict[str, Any], str | None]] = []
+        self.entered = asyncio.Event()
+        self.hold: asyncio.Event | None = None
+
+    @property
+    def operations(self) -> list[RestOperation]:
+        return [
+            RestOperation(
+                name=name,
+                method="get",
+                path=f"/api/{name}",
+                description=f"Call {name}.",
+                path_parameters=(),
+                query_parameters=(),
+                has_body=False,
+                input_schema={"type": "object", "properties": {}},
+            )
+            for name in self.results
+        ]
+
+    async def call_async(
+        self, *, name: str, arguments: Mapping[str, Any], authorization: str | None
+    ) -> tuple[str, bool]:
+        self.calls.append((name, dict(arguments), authorization))
+        self.entered.set()
+        if self.hold is not None:
+            await self.hold.wait()
+        return json.dumps(self.results[name]), name in self.failing
 
 
 async def _settle_send_async(

@@ -148,6 +148,14 @@ A conversation belongs to one attack execution. Registering a conversation that 
 
 During execution the ID is available as `AttackContext.attack_result_id`, and `get_current_attack_result_id()` from `pyrit.common.attack_result_scope` returns it to any code running within the attack, including targets, scorers and converters. Manual sends establish the same scope with their existing attack result ID. A custom target can read it before it sends and pass it to the system under test, which can then tag the files, logs or traces it writes for that attack.
 
+## Agent Conversations
+
+[`CoPyRITAgentConversation`](../../../pyrit/models/agent_conversation.py) is the header of a conversation with Co-PyRIT's agent: its `id`, `operator`, the `owner_principal` allowed to continue it, a `title`, and `created_at` and `updated_at` times. Headers are stored in the `AgentConversationEntries` table, and `add_copyrit_agent_conversation_async` also registers the conversation in `Conversations`, without an attack. Use `add_copyrit_agent_conversation_async`, `mark_copyrit_agent_conversation_updated_async`, `get_copyrit_agent_conversation_async`, and `get_copyrit_agent_conversations_async` to work with them.
+
+The conversation's messages are ordinary `Message` objects in `PromptMemoryEntries`, with the header's ID as their conversation ID. They are saved with `add_message_to_memory_async` and read with `get_message_pieces_async(conversation_id=...)`. The conversation belongs to no attack execution, so attack history, attack analytics, and a `BatchScorer` run with labels leave it out. Readers of every piece, such as `ConversationAnalytics` or a `BatchScorer` run with only a time window, include it, as they include judge and adversarial conversations.
+
+An operator's message records the agent target it was sent to and the page the operator was viewing in `prompt_metadata`, under `pyrit_copyrit_message`. A turn that ended without a reply records how it ended under `pyrit_copyrit_turn_end`, and each record of the operator pressing Start on the agent's proposal names the proposal and how the start went under `pyrit_copyrit_proposal_start`. `CoPyRITAgentMessageContext`, `CoPyRITAgentTurnEnd`, and `CoPyRITProposalStart` write and read these values; a missing value, or one this version doesn't recognize, reads as unset.
+
 (componentidentifiers)=
 ## ComponentIdentifiers
 

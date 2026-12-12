@@ -234,6 +234,7 @@ jest.mock('@/services/api', () => ({
         .DEFAULT_FINDING_FIELDS_FIXTURE,
     ),
   },
+  agentApi: { getStatus: jest.fn(() => new Promise(() => {})) },
   datasetsApi: {
     listDatasets: jest.fn().mockResolvedValue({ items: [{
       name: 'Example dataset', selection_key: 'example-dataset',

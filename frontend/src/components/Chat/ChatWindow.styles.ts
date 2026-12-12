@@ -45,6 +45,7 @@ export const useChatWindowStyles = makeStyles({
     },
   },
   root: {
+    position: 'relative',
     display: 'flex',
     height: '100%',
     width: '100%',
@@ -102,7 +103,7 @@ export const useChatWindowStyles = makeStyles({
   narrowConversationDrawer: {
     width: '320px',
     minWidth: 0,
-    maxWidth: '100vw',
+    maxWidth: '100%',
   },
   ribbon: {
     minHeight: '48px',

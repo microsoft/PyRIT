@@ -59,6 +59,7 @@ from pyrit.models import (
     ConversationRetry,
     ConversationType,
     ConverterIdentifier,
+    CoPyRITAgentConversation,
     DecompositionPath,
     EvaluationIdentifier,
     Finding,
@@ -588,6 +589,48 @@ class FindingEvidenceEntry(Base):
             attack_result_id=self.attack_result_id,
             attached_at=self.attached_at,
         )
+
+
+class AgentConversationEntry(Base):
+    """
+    A saved Co-PyRIT agent conversation's header. Its messages are ``PromptMemoryEntry`` rows with its ID as their
+    conversation ID.
+    """
+
+    __tablename__ = "AgentConversationEntries"
+    __table_args__ = (
+        # Serve the conversation list's operator filter and recency order, as attacks page by operator.
+        Index("ix_AgentConversationEntries_operator_updated_at_id", "operator", "updated_at", "id"),
+        Index("ix_AgentConversationEntries_updated_at_id", "updated_at", "id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    operator: Mapped[str | None] = mapped_column(Unicode(128), nullable=True)
+    owner_principal: Mapped[str | None] = mapped_column(Unicode(128), nullable=True)
+    title: Mapped[str] = mapped_column(Unicode(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    pyrit_version: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    def __init__(self, conversation: CoPyRITAgentConversation) -> None:
+        """Store a validated conversation header."""
+        validated = CoPyRITAgentConversation.model_validate(conversation.model_dump())
+        self.id = validated.id
+        self.operator = validated.operator
+        self.owner_principal = validated.owner_principal
+        self.title = validated.title
+        self.created_at = validated.created_at.astimezone(UTC)
+        self.updated_at = validated.updated_at.astimezone(UTC)
+        self.pyrit_version = pyrit.__version__
+
+    def get_copyrit_agent_conversation(self) -> CoPyRITAgentConversation:
+        """
+        Rebuild the conversation header.
+
+        Returns:
+            CoPyRITAgentConversation: The stored header.
+        """
+        return CoPyRITAgentConversation.model_validate(self, from_attributes=True)
 
 
 class PromptMemoryEntry(Base):

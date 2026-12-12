@@ -852,6 +852,7 @@ class ScenarioRunService:
             if self._stopping:
                 raise RuntimeError("Scenario run scheduling is stopping.")
             request = await self._validate_run_operation_async(request=request)
+            await self._validate_prepended_conversation_async(request=request)
             resumed_from_cancelled = await self._is_run_cancelled_async(scenario_result_id=request.scenario_result_id)
             if request.scenario_result_id:
                 self._preparing_run_ids.add(request.scenario_result_id)
@@ -1008,6 +1009,21 @@ class ScenarioRunService:
                 error_message="The start request was cancelled before the scenario was admitted to the scheduler.",
             )
         logger.warning("Abandoned scenario preparation completed after the request was cancelled.")
+
+    async def _validate_prepended_conversation_async(self, *, request: RunScenarioRequest) -> None:
+        """
+        Accept a conversation to copy into the scan as history only when it belongs to an attack.
+
+        Raises:
+            ValueError: If ``prepended_conversation_id`` names a conversation outside any attack.
+        """
+        from pyrit.backend.services.attack_service import get_attack_service
+
+        conversation_id = (request.scenario_params or {}).get("prepended_conversation_id")
+        if not isinstance(conversation_id, str) or not conversation_id.strip():
+            return
+        if not await get_attack_service().conversation_belongs_to_attack_async(conversation_id=conversation_id):
+            raise ValueError(f"Prepended conversation '{conversation_id}' is not part of an attack")
 
     async def _validate_run_operation_async(self, *, request: RunScenarioRequest) -> RunScenarioRequest:
         """

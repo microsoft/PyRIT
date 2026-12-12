@@ -103,6 +103,7 @@ if TYPE_CHECKING:
     from pyrit.memory.memory_embedding import MemoryEmbedding
 
 from pyrit.memory.memory_models import (
+    AgentConversationEntry,
     AtomicAttackIdentifierEntry,
     AttackIdentifierEntry,
     AttackResultEntry,
@@ -162,6 +163,7 @@ from pyrit.models import (
     ConversationStats,
     ConversationType,
     ConverterIdentifier,
+    CoPyRITAgentConversation,
     DecompositionPath,
     Finding,
     FindingCreate,
@@ -203,6 +205,7 @@ from pyrit.models import (
     SeedUnion,
     TargetIdentifier,
     group_conversation_message_pieces_by_sequence,
+    group_message_pieces_into_conversations,
     sort_message_pieces,
 )
 from pyrit.models.operation import operation_name_key
@@ -2117,6 +2120,114 @@ class MemoryInterface(abc.ABC):
     def _sub_finding_order() -> "tuple[ColumnElement[Any], ...]":
         # A decomposition is usually written step by step, so a parent's sub-findings read oldest first.
         return FindingEntry.created_at.asc(), FindingEntry.id.asc()
+
+    async def add_copyrit_agent_conversation_async(self, *, conversation: CoPyRITAgentConversation) -> None:
+        """
+        Save a new Co-PyRIT agent conversation's header, and register its conversation outside any attack.
+
+        Its messages are saved with ``add_message_to_memory_async`` under the conversation's ID. Save the first one
+        before the header, so no conversation is listed without one.
+        """
+        async with await self.get_session_async() as session, session.begin():
+            session.add(AgentConversationEntry(conversation))
+            session.add(ConversationEntry(conversation=Conversation(conversation_id=str(conversation.id))))
+
+    async def mark_copyrit_agent_conversation_updated_async(self, *, conversation_id: uuid.UUID) -> None:
+        """
+        Mark a saved Co-PyRIT agent conversation updated now, as messages are added to it.
+
+        Raises:
+            LookupError: If the conversation does not exist.
+        """
+        async with await self.get_session_async() as session, session.begin():
+            header = await session.get(AgentConversationEntry, conversation_id)
+            if header is None:
+                raise LookupError(f"Agent conversation {conversation_id} not found")
+            header.updated_at = datetime.now(UTC)
+
+    async def get_copyrit_agent_conversation_async(
+        self, *, conversation_id: uuid.UUID
+    ) -> CoPyRITAgentConversation | None:
+        """
+        Read a Co-PyRIT agent conversation's header.
+
+        Returns:
+            CoPyRITAgentConversation | None: The header, or None when the conversation does not exist.
+        """
+        async with await self.get_session_async() as session:
+            entry = await session.get(AgentConversationEntry, conversation_id)
+            return None if entry is None else entry.get_copyrit_agent_conversation()
+
+    async def get_copyrit_agent_conversations_async(
+        self, *, operators: Sequence[str] | None = None, after: DecodedKeysetCursor | None = None, limit: int
+    ) -> list[tuple[CoPyRITAgentConversation, Message | None]]:
+        """
+        Read a page of Co-PyRIT agent conversation headers, most recently updated first, each with its last message.
+
+        Args:
+            operators (Sequence[str] | None): Only conversations labeled with one of these operators. None or an
+                empty sequence lists every conversation.
+            after (DecodedKeysetCursor | None): Only conversations ordered after this ``updated_at`` and ID.
+            limit (int): The most conversations to return.
+
+        Returns:
+            list[tuple[CoPyRITAgentConversation, Message | None]]: Each header with the pieces at its highest
+                sequence in ``PromptMemoryEntries``.
+        """
+        header = AgentConversationEntry
+        statement = select(header)
+        if operators:
+            statement = statement.where(header.operator.in_(operators))
+        if after is not None:
+            anchor_id = uuid.UUID(after.identifier)
+            statement = statement.where(
+                or_(
+                    header.updated_at < after.timestamp,
+                    and_(header.updated_at == after.timestamp, header.id < anchor_id),
+                )
+            )
+        statement = statement.order_by(header.updated_at.desc(), header.id.desc()).limit(limit)
+        async with await self.get_session_async() as session:
+            conversations = [
+                entry.get_copyrit_agent_conversation() for entry in (await session.scalars(statement)).all()
+            ]
+            last_messages: dict[str, Message] = {}
+            if conversations:
+                last = (
+                    select(PromptMemoryEntry.conversation_id, func.max(PromptMemoryEntry.sequence).label("sequence"))
+                    .where(
+                        PromptMemoryEntry.conversation_id.in_([str(conversation.id) for conversation in conversations])
+                    )
+                    .group_by(PromptMemoryEntry.conversation_id)
+                    .subquery()
+                )
+                last_pieces = select(PromptMemoryEntry).join(
+                    last,
+                    and_(
+                        PromptMemoryEntry.conversation_id == last.c.conversation_id,
+                        PromptMemoryEntry.sequence == last.c.sequence,
+                    ),
+                )
+                pieces = sort_message_pieces(
+                    message_pieces=[entry.get_message_piece() for entry in (await session.scalars(last_pieces)).all()]
+                )
+                last_messages = {
+                    messages[-1].conversation_id: messages[-1]
+                    for messages in group_message_pieces_into_conversations(pieces)
+                }
+        return [(conversation, last_messages.get(str(conversation.id))) for conversation in conversations]
+
+    async def get_copyrit_agent_conversation_operators_async(self) -> list[str]:
+        """
+        Read the operator labels of saved Co-PyRIT agent conversations.
+
+        Returns:
+            list[str]: Each operator once, sorted.
+        """
+        header = AgentConversationEntry
+        statement = select(header.operator).where(header.operator.is_not(None)).distinct().order_by(header.operator)
+        async with await self.get_session_async() as session:
+            return [operator for operator in (await session.scalars(statement)).all() if operator is not None]
 
     def _uses_legacy_memory_override(self) -> bool:
         return any(
@@ -7818,7 +7929,8 @@ class MemoryInterface(abc.ABC):
         conversation and message insertion invariants. A supplied source must still be an
         active objective conversation when the transaction acquires the attack's write lock.
         Supply ``new_attack`` to create the attack in the same transaction. An optional
-        request fingerprint makes retries with the same conversation IDs idempotent.
+        request fingerprint makes retries with the same conversation IDs idempotent. A prepared
+        conversation that isn't a replacement must not be registered outside an attack.
 
         Returns:
             bool: True for an insert; False for an identical retry or a missing destination.
@@ -7826,7 +7938,8 @@ class MemoryInterface(abc.ABC):
         Raises:
             ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
                 ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
-            AttackStateConflictError: An expected field or creation identity changed.
+            AttackStateConflictError: An expected field or creation identity changed, or a prepared
+                conversation ID is already in use.
             IntegrityError: If persistence fails; the complete preparation is rolled back.
         """
         conversation_ids = [conversation.conversation_id for conversation in conversations]
@@ -7897,11 +8010,13 @@ class MemoryInterface(abc.ABC):
                         conversation=source_conversation.model_copy(update={"attack_result_id": attack_result_id}),
                     )
                 for conversation in conversations:
-                    if (
-                        request_fingerprint
-                        and conversation.conversation_id not in replacements
-                        and session.get(ConversationEntry, conversation.conversation_id) is not None
-                    ):
+                    registered = (
+                        None
+                        if conversation.conversation_id in replacements
+                        else session.get(ConversationEntry, conversation.conversation_id)
+                    )
+                    # An unowned conversation, such as an agent conversation, is never claimed by a branch.
+                    if registered is not None and (request_fingerprint or registered.attack_result_id is None):
                         raise AttackStateConflictError("The creation identity is already in use")
                     self._insert_conversation_in_session(
                         session=session,
@@ -12932,7 +13047,8 @@ class MemoryInterface(abc.ABC):
         conversation and message insertion invariants. A supplied source must still be an
         active objective conversation when the transaction acquires the attack's write lock.
         Supply ``new_attack`` to create the attack in the same transaction. An optional
-        request fingerprint makes retries with the same conversation IDs idempotent.
+        request fingerprint makes retries with the same conversation IDs idempotent. A prepared
+        conversation that isn't a replacement must not be registered outside an attack.
 
         Returns:
             bool: True for an insert; False for an identical retry or a missing destination.
@@ -12940,7 +13056,8 @@ class MemoryInterface(abc.ABC):
         Raises:
             ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
                 ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
-            AttackStateConflictError: An expected field or creation identity changed.
+            AttackStateConflictError: An expected field or creation identity changed, or a prepared
+                conversation ID is already in use.
             SQLAlchemyError: If persistence fails; the complete preparation is rolled back.
         """
         return await self._run_database_operation_async(

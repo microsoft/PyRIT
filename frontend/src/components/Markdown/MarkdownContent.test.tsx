@@ -9,6 +9,7 @@ function TestWrapper({ children }: { children: React.ReactNode }) {
 }
 
 const RAW_IMAGE_HTML = ['<', 'img src=x onerror="alert(1)">'].join('')
+const appLink = (href: string): string | null => (href === '/attack/chat/a1' ? href : null)
 
 describe('MarkdownContent', () => {
   it('renders bold text as a <strong> element', () => {
@@ -91,5 +92,22 @@ describe('MarkdownContent', () => {
     expect(link).toHaveAttribute('href', 'https://example.com/cat.png')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  // AgentPane.test.tsx's "Links in replies" covers the same-tab links the Agent pane opens.
+  it.each([
+    ['an app path without an in-app link resolver', '[attack](/attack/chat/a1)', undefined],
+    ['every link the resolver refuses', '[docs](https://example.com) and [config](/config)', appLink],
+    ['an inline image even when the resolver maps its URL', '![attack](/attack/chat/a1)', appLink],
+  ])('keeps %s a new-tab link', (_case: string, content: string, resolver?: (href: string) => string | null) => {
+    render(
+      <TestWrapper>
+        <MarkdownContent content={content} appLink={resolver} />
+      </TestWrapper>,
+    )
+    for (const link of screen.getAllByRole('link')) {
+      expect(link).toHaveAttribute('target', '_blank')
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    }
   })
 })

@@ -7,8 +7,10 @@ These tests verify that conversation history is correctly maintained across
 multiple function calls, which is critical for the Responses API.
 """
 
+import asyncio
 import json
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,6 +23,7 @@ from pyrit.models import (
     MessagePiece,
     RequestGenerationConfig,
     RequestGenerationInfo,
+    RequestTraceContext,
     ToolExecutionMetadata,
     ToolLoopStop,
     ToolLoopStopReason,
@@ -28,6 +31,7 @@ from pyrit.models import (
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import FunctionTool, OpenAIResponseTarget, ToolInfrastructureError, ToolInputError
 from pyrit.prompt_target.common.target_history import filter_non_replayable_messages
+from pyrit.prompt_target.common.target_send_context import ProvidedHistorySendContext
 
 
 @pytest.fixture
@@ -732,6 +736,23 @@ async def test_tool_infrastructure_error_ends_the_turn_with_every_call_answered_
     assert filter_non_replayable_messages(messages=result) == result[:-1]
 
 
+def _recording_send(
+    tool: Callable[..., Awaitable[str]],
+) -> tuple[OpenAIResponseTarget, Message, ProvidedHistorySendContext]:
+    target = OpenAIResponseTarget(
+        model_name="gpt-4", endpoint="https://mock.azure.com", api_key="k", tools=[FunctionTool(function=tool)]
+    )
+    message = MessagePiece(role="user", original_value="Go", conversation_id="loop").to_message()
+    return target, message, ProvidedHistorySendContext(conversation_id="loop", history=[])
+
+
+def _round(*calls: tuple[str, str]) -> MagicMock:
+    response = create_mock_function_call_response(calls[0][0], "lookup_async", {"key": calls[0][1]})
+    for call_id, key in calls[1:]:
+        response.output.extend(create_mock_function_call_response(call_id, "lookup_async", {"key": key}).output)
+    return response
+
+
 @pytest.mark.parametrize("failing_request", [0, 1], ids=["first", "after-a-tool-round"])
 async def test_a_failed_model_request_raises_for_the_caller_to_retry_async(
     patch_central_database, failing_request: int
@@ -739,13 +760,88 @@ async def test_a_failed_model_request_raises_for_the_caller_to_retry_async(
     async def lookup(*, key: str) -> str:
         return key
 
-    target = OpenAIResponseTarget(
-        model_name="gpt-4", endpoint="https://mock.azure.com", api_key="k", tools=[FunctionTool(function=lookup)]
-    )
+    target, message, context = _recording_send(lookup)
     replies: list[object] = [create_mock_function_call_response("call_1", "lookup", {"key": "a"})][:failing_request]
     replies.append(RuntimeError("down"))
     with (
         patch.object(target._async_client.responses, "create", new_callable=AsyncMock, side_effect=replies),
         pytest.raises(Exception, match="down"),
     ):
-        await target.send_prompt_async(message=MessagePiece(role="user", original_value="Go").to_message())
+        await target.send_prompt_async(message=message, send_context=context)
+
+    recorded = context.tool_round_messages
+    assert [m.api_role for m in recorded] == ["assistant", "tool"][: 2 * failing_request]
+    assert _call_outputs(recorded) == [("call_1", "a", True)][:failing_request]
+    # A failed send never returns these responses, so they must be recorded without the request metadata they copied.
+    assert all(
+        RequestTraceContext.REQUEST_METADATA_KEY not in piece.prompt_metadata
+        for recorded_message in recorded
+        for piece in recorded_message.message_pieces
+    )
+
+
+async def test_each_tool_round_reaches_the_send_context_as_it_finishes_async(patch_central_database) -> None:
+    async def lookup_async(*, key: str) -> str:
+        return key
+
+    target, message, context = _recording_send(lookup_async)
+    replies = iter(
+        [_round(("call_a", "a")), _round(("call_b", "b"), ("call_c", "c")), create_mock_text_response("Done.")]
+    )
+    recorded_before_each_request: list[int] = []
+
+    async def create_async(**_: object) -> MagicMock:
+        recorded_before_each_request.append(len(context.tool_round_messages))
+        return next(replies)
+
+    with patch.object(target._async_client.responses, "create", new_callable=AsyncMock, side_effect=create_async):
+        result = await target.send_prompt_async(message=message, send_context=context)
+
+    assert recorded_before_each_request == [0, 2, 5]
+    assert [returned.api_role for returned in result] == ["assistant", "tool", "assistant", "tool", "tool", "assistant"]
+    assert result[-1].get_value() == "Done."
+    recorded = context.tool_round_messages
+    assert all(recorded_message is returned for recorded_message, returned in zip(recorded, result[:-1], strict=True))
+
+
+@pytest.mark.parametrize("ending", ["cancelled", "tool_error"])
+async def test_a_turn_ended_mid_round_records_the_round_with_unfinished_calls_answered_async(
+    *, patch_central_database: None, ending: str
+) -> None:
+    executed: list[str] = []
+    stuck = asyncio.Event()
+
+    async def lookup_async(*, key: str) -> str:
+        executed.append(key)
+        if key == "stuck":
+            if ending == "tool_error":
+                raise RuntimeError("the lookup broke")
+            stuck.set()
+            await asyncio.Event().wait()
+        return key
+
+    target, message, context = _recording_send(lookup_async)
+    stuck_round = _round(("call_done", "done"), ("call_stuck", "stuck"), ("call_skipped", "skipped"))
+    replies = [_round(("call_ok", "ok")), stuck_round]
+
+    with patch.object(target._async_client.responses, "create", new_callable=AsyncMock, side_effect=replies):
+        send = asyncio.create_task(target.send_prompt_async(message=message, send_context=context))
+        if ending == "cancelled":
+            await stuck.wait()
+            send.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await send
+        else:
+            with pytest.raises(RuntimeError, match="the lookup broke"):
+                await send
+
+    assert executed == ["ok", "done", "stuck"]
+    recorded = context.tool_round_messages
+    assert [m.api_role for m in recorded] == ["assistant", "tool", "assistant", "tool", "tool", "tool"]
+    assert _call_outputs(recorded) == [
+        ("call_ok", "ok", True),
+        ("call_done", "done", True),
+        ("call_stuck", {"error": "turn_ended", "message": "The turn ended before this call finished."}, True),
+        ("call_skipped", {"error": "turn_ended", "message": "The turn ended before this call ran."}, False),
+    ]
+    target.validate_tool_history(recorded)
