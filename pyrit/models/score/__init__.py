@@ -56,6 +56,7 @@ if TYPE_CHECKING:
         Acquisition,
         ConversationObservationPayload,
         ExecutionTraceObservationPayload,
+        FeatureResultsObservationPayload,
         Observation,
         ObservationPayload,
         ProgramExecutionObservationPayload,
@@ -64,6 +65,7 @@ if TYPE_CHECKING:
         ToolEventsObservationPayload,
     )
     from pyrit.models.score.pii_detection_metadata import PiiDetectionMetadata
+    from pyrit.models.score.saved_execution_record import SavedExecutionRecord
     from pyrit.models.score.scorable import (
         ContentEntryScorable,
         ContentScorable,
@@ -137,6 +139,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "NemotronSafetyGuardVerdicts": "pyrit.models.score.nemotron_safety_guard_verdicts",
     "ExecutionStepKind": "pyrit.models.score.trace",
     "ExecutionTraceObservationPayload": "pyrit.models.score.observation",
+    "FeatureResultsObservationPayload": "pyrit.models.score.observation",
     "ScorerTargetResponsePayload": "pyrit.models.score.observation",
     "MatchesObjective": "pyrit.models.score.condition",
     "Refuses": "pyrit.models.score.condition",
@@ -145,6 +148,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "Observation": "pyrit.models.score.observation",
     "ObservationPayload": "pyrit.models.score.observation",
     "PiiDetectionMetadata": "pyrit.models.score.pii_detection_metadata",
+    "SavedExecutionRecord": "pyrit.models.score.saved_execution_record",
     "Scorable": "pyrit.models.score.scorable",
     "ScorableUnion": "pyrit.models.score.scorable",
     "Score": "pyrit.models.score.score",

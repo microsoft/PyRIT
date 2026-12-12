@@ -91,6 +91,7 @@ from pyrit.models import (
     TargetIdentifier,
     scorable_from_dict,
 )
+from pyrit.models.code_execution import STORED_ROW_CONTEXT_KEY
 from pyrit.models.operation import operation_name_key
 from pyrit.models.results.attack_result import normalize_legacy_attack_attribution
 from pyrit.models.seeds.seed_record import _build_seed
@@ -1561,6 +1562,9 @@ class ObservationEntry(Base):
         """
         Reconstruct the canonical observation model.
 
+        Validation runs with ``STORED_ROW_CONTEXT_KEY`` set, so payload records that tolerate a stored row drop
+        the fields a newer PyRIT added. Other payloads ignore it and stay strict.
+
         Returns:
             Observation: The reconstructed observation.
 
@@ -1580,7 +1584,8 @@ class ObservationEntry(Base):
                 "scorable": self.scorable,
                 "payload": self.payload,
                 "metadata": self.metadata_json or {},
-            }
+            },
+            context={STORED_ROW_CONTEXT_KEY: True},
         )
 
 
