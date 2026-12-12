@@ -212,11 +212,11 @@ async def _refuse_named_async(*, kind: RegistryRecipeKind, name: str, source: st
 
 def _put_back(*, kind: RegistryRecipeKind, entry: RegistryEntry[Any] | None) -> None:
     """
-    Register a removed saved entry again, after its recipe couldn't be deleted or replaced.
+    Register a removed saved entry again, after its recipe couldn't be deleted.
 
     Creating an entry that isn't saved doesn't take the saved entry lock, so another entry can take the name while
-    storage is written. The caller still reports why the recipe wasn't deleted or replaced, and the saved entry comes
-    back from its recipe at the next start or configuration apply.
+    storage is written. The caller still reports why the recipe wasn't deleted, and the saved entry comes back from its
+    recipe at the next start or configuration apply.
     """
     if entry is None:
         return
