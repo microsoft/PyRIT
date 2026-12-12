@@ -66,22 +66,22 @@ from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALIT
 from pyrit.registry import (
     NotSaveableError,
     RegistryEntry,
-    SavedEntryConflictError,
     SavedEntryReplacement,
     TargetRegistry,
     allows_credential_updates,
+    check_saved_name_available,
     creator_metadata,
     credential_update_metadata,
     get_class_saveability,
     is_private_entry,
     prepare_saved_params_async,
     record_private_references,
+    register_saved_entry,
     save_then_register_async,
 )
 from pyrit.registry.instance_registry import (
     PRIVATE_METADATA_KEY,
     SAVED_ENTRY_METADATA_KEY,
-    RegistryNameTakenError,
     registry_entry_origin,
 )
 from pyrit.registry.registry_recipe_rules import SavedEntryRefusedError, resolve_listed_credential
@@ -687,12 +687,12 @@ class TargetService:
         target_registry_name = request.name
         if request.register_instance:
             assert target_registry_name is not None  # the request requires a name to register a target
-            try:
+            if request.persist:
+                check_saved_name_available(
+                    instances=self._registry.instances, name=target_registry_name, replacing=replacing
+                )
+            else:
                 self._registry.instances.validate_name_available(target_registry_name)
-            except RegistryNameTakenError as error:
-                if request.persist:
-                    raise SavedEntryConflictError(str(error)) from error
-                raise
         if (
             request.source
             and type(
@@ -761,6 +761,48 @@ class TargetService:
             # An edit of an entry that isn't running only rewrote its file, so nothing holds what was built to check it.
             await release_component_async(target_obj)
         return target
+
+    async def build_target_async(
+        self,
+        *,
+        request: CreateTargetRequest,
+        upload_directory: str | None = None,
+        is_admin: bool = False,
+        server_credentials: Sequence[ServerCredential] = (),
+    ) -> PromptTarget:
+        """
+        Build the target a create request describes, with the checks creating it runs, without naming or registering it.
+
+        An edit builds the saved targets that name the entry it changes this way, as restore builds them, to check
+        that they still can be. The caller owns the target and releases it.
+
+        Args:
+            request (CreateTargetRequest): The target to build.
+            upload_directory (str | None): The folder this server lets targets upload files from, or None. Defaults
+                to None.
+            is_admin (bool): Whether to build it as an administrator, which some settings take. Defaults to False.
+            server_credentials (Sequence[ServerCredential]): The server credentials an administrator lets targets
+                use. Defaults to none.
+
+        Returns:
+            PromptTarget: The built target.
+
+        Raises:
+            ValueError: If creating the target would refuse its type, parameters, auth mode, or server credential.
+            PermissionError: If creating the target needs administrator access.
+        """
+        target_cls, params = await self._requested_params_async(
+            request=request, source=None, upload_directory=upload_directory, is_admin=is_admin
+        )
+        listed = self._listed_credential(
+            request=request, target_cls=target_cls, params=params, server_credentials=server_credentials
+        )
+        return await self._registry.create_instance_async(
+            name=request.type,
+            params={**params, listed[0]: listed[1]} if listed is not None else params,
+            external_input=True,
+            allowed_path_params=self._allowed_path_params(target_cls=target_cls),
+        )
 
     async def check_saveability_async(
         self,
@@ -1078,11 +1120,16 @@ class TargetService:
                 server_credential=server_credential,
                 owner=owner,
             ),
-            register=lambda metadata: self._registry.instances.register(
-                target_obj, name=name, metadata={**creator, **metadata}
+            register=lambda metadata: register_saved_entry(
+                instances=self._registry.instances,
+                instance=target_obj,
+                name=name,
+                metadata={**creator, **metadata},
+                replacing=replacing,
             ),
             source=recipes_source,
             replacing=replacing,
+            instance=target_obj,
         )
         return target
 

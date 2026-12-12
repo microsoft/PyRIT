@@ -43,16 +43,21 @@ class RuntimeAdmissionMiddleware:
         ):
             await self.app(scope, receive, send)
             return
-        management = path == "/api/config" or path.startswith(
-            ("/api/config/", "/api/initializers", "/api/saved-entries/")
-        )
+        saved_entries = path.startswith("/api/saved-entries/")
+        management = path == "/api/config" or path.startswith(("/api/config/", "/api/initializers")) or saved_entries
         apply_route = path.startswith("/api/config/runtime")
-        write = management and scope["method"] not in ("GET", "HEAD", "OPTIONS") and not apply_route
+        changes = scope["method"] not in ("GET", "HEAD", "OPTIONS")
+        applying = runtime.apply_task is not None and not runtime.apply_task.done()
+        # Saved-entry writes take turns on the saved-entry lock, so they neither hold nor wait for the edit lock.
+        write = management and changes and not apply_route and not saved_entries
         if (
             runtime.is_stopping
-            or (write and (runtime.edit_lock.locked() or (runtime.apply_task and not runtime.apply_task.done())))
+            or (write and (runtime.edit_lock.locked() or applying))
+            or (saved_entries and changes and applying)
             or (path.startswith("/api/initializers") and runtime.edit_lock.locked())
-            or (path.startswith(("/api/initializers", "/api/saved-entries/")) and runtime.state == "initializing")
+            or (path.startswith("/api/initializers") and runtime.state == "initializing")
+            # Only a configuration that loaded names where saved entries are stored.
+            or (saved_entries and runtime.state not in ("ready", "failed"))
             or (not management and runtime.state != "ready")
         ):
             await JSONResponse(

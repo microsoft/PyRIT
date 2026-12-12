@@ -8,6 +8,7 @@ import threading
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -19,7 +20,7 @@ from pyrit.backend.models.techniques import CreateTechniqueRequest
 from pyrit.backend.services import ConverterService, TargetService, get_converter_service, get_target_service
 from pyrit.backend.services.component_lifecycle import release_component_async
 from pyrit.backend.services.saved_entry_edit import (
-    SavedEntryRequestError,
+    SavedEntryNotFoundError,
     get_saved_entry_async,
     update_saved_entry_async,
 )
@@ -44,12 +45,15 @@ from pyrit.registry import (
     NotSaveableError,
     RegistryEntryChangedError,
     SavedEntryConflictError,
+    SavedEntryEditError,
     SavedEntryReplacement,
+    SavedEntryStorageError,
     SavedEntryUnusableError,
     ScorerRegistry,
     TargetRegistry,
     save_then_register_async,
 )
+from pyrit.registry.file_document_storage import DocumentStorageUnavailableError
 from pyrit.registry.instance_registry import (
     RegistryNameTakenError,
     registration_origin,
@@ -64,6 +68,7 @@ from unit.mocks import MockPromptTarget
 ADA = SavedEntryOwner(oid="00000000-0000-0000-0000-000000000001", name="Ada")
 BEN_OID = "00000000-0000-0000-0000-000000000002"
 CONVERTERS, TARGETS = RegistryRecipeKind.CONVERTERS, RegistryRecipeKind.TARGETS
+SCORERS, TECHNIQUES = RegistryRecipeKind.SCORERS, RegistryRecipeKind.TECHNIQUES
 _CONTOSO = ServerCredential(name="contoso", env_var="CONTOSO_TEST_KEY", endpoint="https://api.contoso.com/v1")
 _CONTOSO_EU = ServerCredential(
     name="contoso_eu", env_var="CONTOSO_EU_TEST_KEY", endpoint="https://eu.api.contoso.com/v1"
@@ -104,6 +109,14 @@ def _write(root: Path, kind: RegistryRecipeKind, name: str, document: dict[str, 
     path = _file(root, kind, name)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(document if isinstance(document, str) else json.dumps(document), encoding="utf-8")
+
+
+def _saved_chat(**params: Any) -> dict[str, Any]:
+    return {**_SAVED_CHAT, "params": {**_SAVED_CHAT["params"], **params}}
+
+
+def _unavailable(root: Path) -> DocumentStorageUnavailableError:
+    return DocumentStorageUnavailableError(label="registry recipes", source=str(root), reason="storage is down")
 
 
 async def _restore(root: Path) -> RegistryRestoreReport:
@@ -162,8 +175,18 @@ async def _save_listed_chat(root: Path) -> None:
     )
 
 
-async def _read(root: Path, kind: RegistryRecipeKind, name: str) -> Any:
-    return await get_saved_entry_async(kind=kind, name=name, recipes_source=str(root))
+async def _save_scorer(root: Path, name: str, *, type_name: str, params: dict[str, Any]) -> None:
+    await ScorerService().create_scorer_async(
+        request=CreateScorerRequest(name=name, type=type_name, params=params, persist=True),
+        owner=ADA,
+        recipes_source=str(root),
+    )
+
+
+async def _read(root: Path, kind: RegistryRecipeKind, name: str, *, running_only: bool = False) -> Any:
+    """Read a saved entry as the API answers, so its recipe can be sent back changed."""
+    details = await get_saved_entry_async(kind=kind, name=name, recipes_source=str(root), running_only=running_only)
+    return SimpleNamespace(**details.model_dump(mode="json"))
 
 
 async def _edit(
@@ -175,21 +198,25 @@ async def _edit(
     recipe: dict[str, Any],
     is_admin: bool = True,
     server_credentials: tuple[ServerCredential, ...] = (),
+    running_only: bool = True,
 ) -> Any:
-    return await update_saved_entry_async(
+    """Change a saved entry as the API does: a running one through its kind's route unless ``running_only`` is off."""
+    edited = await update_saved_entry_async(
         kind=kind,
         name=name,
         request=UpdateSavedEntryRequest(expected_version=version, recipe=recipe),
         recipes_source=str(root),
         is_admin=is_admin,
         server_credentials=server_credentials,
+        running_only=running_only,
     )
+    return SimpleNamespace(**edited.model_dump(mode="json"))
 
 
 async def test_anyone_signed_in_changes_a_saved_converter_and_a_restart_keeps_the_change(tmp_path: Path) -> None:
     await _save_replace(tmp_path)
     old = ConverterRegistry.get_registry_singleton().instances.get("cat_replace")
-    details = await _read(tmp_path, CONVERTERS, "cat_replace")
+    details = await _read(tmp_path, CONVERTERS, "cat_replace", running_only=True)
     assert details.recipe == {
         "schema_version": 1,
         "class_module": "pyrit.converter.search_replace_converter",
@@ -203,6 +230,7 @@ async def test_anyone_signed_in_changes_a_saved_converter_and_a_restart_keeps_th
         "cat_replace",
         version=details.version,
         recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
+        is_admin=False,
     )
 
     content = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
@@ -246,10 +274,7 @@ async def test_anyone_signed_in_changes_a_saved_target_and_who_saved_it_stays_in
     assert target._model_name == "gpt-4o-mini"  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize("send_source", [True, False])
-async def test_anyone_signed_in_changes_a_saved_copy_and_a_restart_rebuilds_it_from_its_source(
-    tmp_path: Path, send_source: bool
-) -> None:
+async def test_anyone_signed_in_changes_a_saved_copy_and_a_restart_rebuilds_it_from_its_source(tmp_path: Path) -> None:
     await _save_copy(tmp_path)
     details = await _read(tmp_path, CONVERTERS, "bird_replace")
     assert details.recipe == {
@@ -259,11 +284,14 @@ async def test_anyone_signed_in_changes_a_saved_copy_and_a_restart_rebuilds_it_f
         "params": {"replace": "bird"},
         "source": "startup_replace",
     }
-    recipe = {**details.recipe, "params": {"replace": "fish"}}
-    if not send_source:
-        del recipe["source"]
 
-    edited = await _edit(tmp_path, CONVERTERS, "bird_replace", version=details.version, recipe=recipe)
+    edited = await _edit(
+        tmp_path,
+        CONVERTERS,
+        "bird_replace",
+        version=details.version,
+        recipe={**details.recipe, "params": {"replace": "fish"}},
+    )
 
     assert json.loads(_file(tmp_path, CONVERTERS, "bird_replace").read_text()) == {
         "schema_version": 1,
@@ -283,6 +311,7 @@ async def test_anyone_signed_in_changes_a_saved_copy_and_a_restart_rebuilds_it_f
     assert restored.get_identifier().params["replace_list"] == ["fish"]
 
 
+# Leaving the source out replaces the recipe with one that copies nothing, which changes it too.
 @pytest.mark.parametrize("source", ["other_replace", None])
 async def test_a_saved_copy_keeps_the_converter_it_copies(tmp_path: Path, source: str | None) -> None:
     await _save_copy(tmp_path)
@@ -293,7 +322,7 @@ async def test_a_saved_copy_keeps_the_converter_it_copies(tmp_path: Path, source
     details = await _read(tmp_path, CONVERTERS, "bird_replace")
     before = _file(tmp_path, CONVERTERS, "bird_replace").read_bytes()
 
-    with pytest.raises(SavedEntryRequestError) as refusal:
+    with pytest.raises(SavedEntryEditError) as refusal:
         await _edit(
             tmp_path,
             CONVERTERS,
@@ -302,7 +331,7 @@ async def test_a_saved_copy_keeps_the_converter_it_copies(tmp_path: Path, source
             recipe={**details.recipe, "source": source, "params": {"pattern": "cat", "replace": "fish"}},
         )
 
-    assert str(refusal.value) == "A saved converter's source can't change. Delete it and save a new one instead."
+    assert str(refusal.value) == "The converter a saved copy copies can't change. Delete it and save a new one instead."
     assert _file(tmp_path, CONVERTERS, "bird_replace").read_bytes() == before
     assert instances.get("bird_replace") is old
 
@@ -324,25 +353,26 @@ async def test_a_saved_copy_whose_converter_isnt_registered_cant_change(tmp_path
             "bird_replace",
             version=details.version,
             recipe={**details.recipe, "params": {"replace": "fish"}},
+            running_only=False,
         )
 
     assert _file(tmp_path, CONVERTERS, "bird_replace").read_bytes() == before
     assert ConverterRegistry.get_registry_singleton().instances.get("bird_replace") is None
 
 
-@pytest.mark.parametrize("send_credential", [True, False])
-async def test_anyone_signed_in_changes_a_saved_target_that_uses_a_server_credential(
-    tmp_path: Path, send_credential: bool
-) -> None:
+async def test_anyone_signed_in_changes_a_saved_target_that_uses_a_server_credential(tmp_path: Path) -> None:
     with patch.dict("os.environ", {"CONTOSO_TEST_KEY": "listed-key"}):
         await _save_listed_chat(tmp_path)
         details = await _read(tmp_path, TARGETS, "contoso_chat")
-        recipe = {**details.recipe, "params": {**details.recipe["params"], "model_name": "gpt-4.1"}}
-        if not send_credential:
-            del recipe["server_credential"]
 
         await _edit(
-            tmp_path, TARGETS, "contoso_chat", version=details.version, recipe=recipe, server_credentials=(_CONTOSO,)
+            tmp_path,
+            TARGETS,
+            "contoso_chat",
+            version=details.version,
+            recipe={**details.recipe, "params": {**details.recipe["params"], "model_name": "gpt-4.1"}},
+            is_admin=False,
+            server_credentials=(_CONTOSO,),
         )
 
     assert json.loads(_file(tmp_path, TARGETS, "contoso_chat").read_text()) == {
@@ -382,6 +412,7 @@ async def test_a_saved_target_changes_to_another_listed_server_credential(tmp_pa
     assert target._api_key == "eu-key"  # type: ignore[attr-defined]
 
 
+# Leaving the server credential out replaces the recipe with one that names none.
 @pytest.mark.parametrize(
     ("change", "credentials", "error", "message"),
     [
@@ -424,14 +455,66 @@ async def test_a_server_credential_an_edit_cant_use_leaves_the_saved_target_as_i
     assert instances.get("contoso_chat") is old
 
 
-async def test_a_saved_scorer_and_technique_change_through_their_create_checks(tmp_path: Path) -> None:
-    await ScorerService().create_scorer_async(
-        request=CreateScorerRequest(
-            name="leak", type="SubStringScorer", params={"substring": "secret", "categories": ["leak"]}, persist=True
-        ),
-        owner=ADA,
-        recipes_source=str(tmp_path),
+async def test_a_non_administrator_cant_edit_in_a_setting_only_an_administrator_can_use(tmp_path: Path) -> None:
+    # Restore builds it as an administrator would, so it signs in with this server's identity.
+    _write(
+        tmp_path,
+        TARGETS,
+        "blob",
+        {
+            "schema_version": 1,
+            "class_module": "pyrit.prompt_target.azure_blob_storage_target",
+            "class_name": "AzureBlobStorageTarget",
+            "auth_mode": "identity",
+            "params": {"container_url": "https://test.blob.core.windows.net/test"},
+            "owner": {"oid": ADA.oid, "name": "Ada"},
+        },
     )
+    assert (await _restore(tmp_path)).failures == []
+    instances = TargetRegistry.get_registry_singleton().instances
+    old = instances.get("blob")
+    details = await _read(tmp_path, TARGETS, "blob")
+    before = _file(tmp_path, TARGETS, "blob").read_bytes()
+
+    with pytest.raises(PermissionError):
+        await _edit(
+            tmp_path,
+            TARGETS,
+            "blob",
+            version=details.version,
+            recipe={**details.recipe, "params": {"container_url": "https://test.blob.core.windows.net/other"}},
+            is_admin=False,
+        )
+
+    assert _file(tmp_path, TARGETS, "blob").read_bytes() == before
+    assert instances.get("blob") is old
+
+
+async def test_anyone_signed_in_changes_a_saved_scorer_and_the_running_one_uses_the_change(tmp_path: Path) -> None:
+    await _save_scorer(
+        tmp_path, "leak", type_name="SubStringScorer", params={"substring": "secret", "categories": ["leak"]}
+    )
+    instances = ScorerRegistry.get_registry_singleton().instances
+    old = instances.get("leak")
+    details = await _read(tmp_path, SCORERS, "leak")
+
+    await _edit(
+        tmp_path,
+        SCORERS,
+        "leak",
+        version=details.version,
+        recipe={**details.recipe, "params": {"substring": "password", "categories": ["leak"]}},
+        is_admin=False,
+    )
+
+    saved = json.loads(_file(tmp_path, SCORERS, "leak").read_text())
+    assert saved["params"]["substring"] == "password"
+    scorer = instances.get("leak")
+    assert scorer is not old
+    assert scorer.get_identifier().params["substring"] == "password"
+
+
+async def test_anyone_signed_in_changes_a_saved_technique_and_the_running_one_uses_the_change(tmp_path: Path) -> None:
     AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
     await TechniqueService().create_async(
         request=CreateTechniqueRequest(
@@ -440,32 +523,26 @@ async def test_a_saved_scorer_and_technique_change_through_their_create_checks(t
         owner=ADA,
         recipes_source=str(tmp_path),
     )
-    scorer = await _read(tmp_path, RegistryRecipeKind.SCORERS, "leak")
-    technique = await _read(tmp_path, RegistryRecipeKind.TECHNIQUES, "patient_send")
+    instances = AttackTechniqueRegistry.get_registry_singleton().instances
+    old = instances.get("patient_send")
+    details = await _read(tmp_path, TECHNIQUES, "patient_send")
 
     await _edit(
         tmp_path,
-        RegistryRecipeKind.SCORERS,
-        "leak",
-        version=scorer.version,
-        recipe={**scorer.recipe, "params": {"substring": "password", "categories": ["leak"]}},
-    )
-    await _edit(
-        tmp_path,
-        RegistryRecipeKind.TECHNIQUES,
+        TECHNIQUES,
         "patient_send",
-        version=technique.version,
-        recipe={**technique.recipe, "params": {"max_attempts_on_failure": 3}, "tags": ["patient"]},
+        version=details.version,
+        recipe={**details.recipe, "params": {"max_attempts_on_failure": 3}, "tags": ["patient"]},
+        is_admin=False,
     )
 
-    assert json.loads(_file(tmp_path, RegistryRecipeKind.SCORERS, "leak").read_text())["params"]["substring"] == (
-        "password"
-    )
-    saved = json.loads(_file(tmp_path, RegistryRecipeKind.TECHNIQUES, "patient_send").read_text())
+    saved = json.loads(_file(tmp_path, TECHNIQUES, "patient_send").read_text())
     assert (saved["params"], saved["tags"]) == ({"max_attempts_on_failure": 3}, ["patient"])
-    entry = AttackTechniqueRegistry.get_registry_singleton().instances.get_entry("patient_send")
+    entry = instances.get_entry("patient_send")
     assert entry is not None
+    assert entry.instance is not old
     assert entry.tags == {"patient": ""}
+    assert registry_entry_origin(entry.metadata) is RegistryEntryOrigin.SAVED
 
 
 async def test_a_saved_technique_keeps_its_attack_type(tmp_path: Path) -> None:
@@ -475,19 +552,23 @@ async def test_a_saved_technique_keeps_its_attack_type(tmp_path: Path) -> None:
         owner=ADA,
         recipes_source=str(tmp_path),
     )
-    details = await _read(tmp_path, RegistryRecipeKind.TECHNIQUES, "patient_send")
+    instances = AttackTechniqueRegistry.get_registry_singleton().instances
+    old = instances.get("patient_send")
+    details = await _read(tmp_path, TECHNIQUES, "patient_send")
+    before = _file(tmp_path, TECHNIQUES, "patient_send").read_bytes()
 
-    with pytest.raises(SavedEntryRequestError) as refusal:
+    with pytest.raises(SavedEntryEditError) as refusal:
         await _edit(
             tmp_path,
-            RegistryRecipeKind.TECHNIQUES,
+            TECHNIQUES,
             "patient_send",
             version=details.version,
             recipe={**details.recipe, "type": "CrescendoAttack"},
         )
 
     assert str(refusal.value) == "A saved technique's attack type can't change. Delete it and save a new one instead."
-    assert AttackTechniqueRegistry.get_registry_singleton().instances.get("patient_send") is not None
+    assert _file(tmp_path, TECHNIQUES, "patient_send").read_bytes() == before
+    assert instances.get("patient_send") is old
 
 
 async def test_replacing_a_saved_entry_needs_the_lock_an_edit_holds(tmp_path: Path) -> None:
@@ -501,7 +582,7 @@ async def test_replacing_a_saved_entry_needs_the_lock_an_edit_holds(tmp_path: Pa
             recipe=recipe,
             register=register,
             source=str(tmp_path),
-            replacing=SavedEntryReplacement(version="v1", previous=recipe, running=True),
+            replacing=SavedEntryReplacement(version="v1", previous=recipe),
         )
 
     register.assert_not_called()
@@ -527,24 +608,87 @@ async def test_an_edit_needs_the_version_it_read_and_anyone_signed_in_can_make_i
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"class_name": "ROT13Converter"}, "A saved converter's class can't change."),
-        ({"owner": {"oid": BEN_OID, "name": "Ben"}}, "Who saved a saved converter can't change"),
-        ({"source": "other"}, "A saved converter's source can't change."),
-        ({"auth_mode": "identity"}, "Only the params of a saved converter"),
-        ({"params": None}, "A saved converter's params must be an object."),
+        (
+            {"class_name": "ROT13Converter", "params": {}},
+            "A saved converter's class can't change. Delete it and save a new one instead.",
+        ),
+        ({"owner": {"oid": BEN_OID, "name": "Ben"}}, "Who saved a saved converter can't change."),
     ],
 )
-async def test_an_edit_keeps_the_class_and_holds_only_what_a_saved_entry_can(
+async def test_an_edit_keeps_the_class_and_who_saved_the_entry(
     tmp_path: Path, change: dict[str, Any], message: str
 ) -> None:
     await _save_replace(tmp_path)
+    instances = ConverterRegistry.get_registry_singleton().instances
+    old = instances.get("cat_replace")
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
+    before = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
 
-    with pytest.raises(SavedEntryRequestError) as refusal:
+    with pytest.raises(SavedEntryEditError) as refusal:
         await _edit(tmp_path, CONVERTERS, "cat_replace", version=details.version, recipe={**details.recipe, **change})
 
-    assert str(refusal.value).startswith(message)
-    assert ConverterRegistry.get_registry_singleton().instances.get("cat_replace") is not None
+    assert str(refusal.value) == message
+    assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
+    assert instances.get("cat_replace") is old
+
+
+async def test_an_edit_doesnt_bind_a_saved_entry_to_a_pyrit_class_in_place_of_one_from_outside_pyrit(
+    tmp_path: Path,
+) -> None:
+    _write(
+        tmp_path,
+        CONVERTERS,
+        "cat_replace",
+        {
+            "class_module": "contoso.converters",
+            "class_name": "SearchReplaceConverter",
+            "params": {"pattern": "cat", "replace": "dog"},
+            "owner": {"oid": ADA.oid, "name": "Ada"},
+        },
+    )
+    failures = (await _restore(tmp_path)).failures
+    assert [failure.reason for failure in failures] == [RestoreFailureReason.MODULE_MISMATCH]
+    details = await _read(tmp_path, CONVERTERS, "cat_replace")
+    before = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
+
+    with pytest.raises(SavedEntryEditError, match="^A saved converter's class can't change."):
+        await _edit(
+            tmp_path,
+            CONVERTERS,
+            "cat_replace",
+            version=details.version,
+            recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
+            running_only=False,
+        )
+
+    assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
+
+
+async def test_an_edit_of_a_class_that_moved_within_pyrit_saves_where_it_is_now(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        CONVERTERS,
+        "cat_replace",
+        {
+            "class_module": "pyrit.converter.old_search_replace_converter",
+            "class_name": "SearchReplaceConverter",
+            "params": {"pattern": "cat", "replace": "dog"},
+            "owner": {"oid": ADA.oid, "name": "Ada"},
+        },
+    )
+    assert (await _restore(tmp_path)).failures == []
+    details = await _read(tmp_path, CONVERTERS, "cat_replace")
+
+    await _edit(
+        tmp_path,
+        CONVERTERS,
+        "cat_replace",
+        version=details.version,
+        recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
+    )
+
+    saved = json.loads(_file(tmp_path, CONVERTERS, "cat_replace").read_text())
+    assert (saved["class_module"], saved["params"]["replace"]) == ("pyrit.converter.search_replace_converter", "bird")
 
 
 async def test_settings_a_new_entry_couldnt_save_leave_the_saved_one_as_it_was(tmp_path: Path) -> None:
@@ -605,65 +749,91 @@ async def test_an_entry_that_holds_the_edited_one_keeps_the_old_object_until_a_r
     cleanup.assert_not_awaited()
 
 
-@pytest.mark.parametrize("change", [{"name": "other_send"}, {"persist": False}])
-async def test_a_saved_technique_keeps_its_name_and_stays_saved(tmp_path: Path, change: dict[str, Any]) -> None:
-    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
-    await TechniqueService().create_async(
-        request=CreateTechniqueRequest(name="patient_send", type="PromptSendingAttack", persist=True),
-        owner=ADA,
-        recipes_source=str(tmp_path),
+@pytest.mark.parametrize(
+    ("wraps", "message"),
+    [
+        (
+            "inv_b",
+            (
+                "Saved scorer 'inv_a' would use itself through saved scorer 'inv_b', and restore can't build saved "
+                "entries that use each other in a loop."
+            ),
+        ),
+        (
+            "inv_a",
+            (
+                "Saved scorer 'inv_a' would use itself, and restore can't build saved entries that use each other "
+                "in a loop."
+            ),
+        ),
+    ],
+)
+async def test_an_edit_that_makes_saved_entries_use_each_other_in_a_loop_is_refused(
+    tmp_path: Path, wraps: str, message: str
+) -> None:
+    await _save_scorer(
+        tmp_path, "leak", type_name="SubStringScorer", params={"substring": "secret", "categories": ["leak"]}
     )
-    details = await _read(tmp_path, RegistryRecipeKind.TECHNIQUES, "patient_send")
+    await _save_scorer(tmp_path, "inv_a", type_name="TrueFalseInverterScorer", params={"scorer": "leak"})
+    await _save_scorer(tmp_path, "inv_b", type_name="TrueFalseInverterScorer", params={"scorer": "inv_a"})
+    instances = ScorerRegistry.get_registry_singleton().instances
+    old = instances.get("inv_a")
+    details = await _read(tmp_path, SCORERS, "inv_a")
+    before = _file(tmp_path, SCORERS, "inv_a").read_bytes()
 
-    with pytest.raises(SavedEntryRequestError) as refusal:
+    with pytest.raises(SavedEntryConflictError) as refusal:
         await _edit(
-            tmp_path,
-            RegistryRecipeKind.TECHNIQUES,
-            "patient_send",
-            version=details.version,
-            recipe={**details.recipe, **change},
+            tmp_path, SCORERS, "inv_a", version=details.version, recipe={**details.recipe, "params": {"scorer": wraps}}
         )
 
-    assert str(refusal.value) == (
-        "A saved technique keeps its name and stays saved. Delete it and save a new one instead."
+    assert str(refusal.value) == message
+    assert refusal.value.field is None
+    assert _file(tmp_path, SCORERS, "inv_a").read_bytes() == before
+    assert instances.get("inv_a") is old
+
+
+async def test_an_edit_that_a_saved_entry_using_it_couldnt_be_built_with_is_refused(tmp_path: Path) -> None:
+    _write(tmp_path, TARGETS, "chat_east", _saved_chat(temperature=0.5))
+    _write(tmp_path, TARGETS, "chat_west", _saved_chat(temperature=0.5))
+    _write(
+        tmp_path,
+        TARGETS,
+        "chat_pool",
+        {
+            "class_module": "pyrit.prompt_target.round_robin_target",
+            "class_name": "RoundRobinTarget",
+            "params": {"targets": ["chat_east", "chat_west"]},
+            "owner": {"oid": ADA.oid, "name": "Ada"},
+        },
     )
-    assert AttackTechniqueRegistry.get_registry_singleton().instances.get("patient_send") is not None
-
-
-async def test_a_saved_target_needs_its_params_as_an_object(tmp_path: Path) -> None:
-    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
     assert (await _restore(tmp_path)).failures == []
-    details = await _read(tmp_path, TARGETS, "saved_chat")
+    instances = TargetRegistry.get_registry_singleton().instances
+    east, pool = instances.get("chat_east"), instances.get("chat_pool")
+    details = await _read(tmp_path, TARGETS, "chat_east")
+    before = _file(tmp_path, TARGETS, "chat_east").read_bytes()
 
-    with pytest.raises(SavedEntryRequestError) as refusal:
-        await _edit(tmp_path, TARGETS, "saved_chat", version=details.version, recipe={**details.recipe, "params": None})
-
-    assert str(refusal.value) == "A saved target's params must be an object."
-    assert TargetRegistry.get_registry_singleton().instances.get("saved_chat") is not None
-
-
-async def test_the_old_entry_isnt_closed_so_work_that_resolved_it_keeps_using_it(tmp_path: Path) -> None:
-    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
-    assert (await _restore(tmp_path)).failures == []
-    old = TargetRegistry.get_registry_singleton().instances.get("saved_chat")
-    details = await _read(tmp_path, TARGETS, "saved_chat")
-
-    with patch.object(old, "cleanup_target_async", AsyncMock()) as cleanup:
+    # A round robin needs its targets to answer alike, so the next restore couldn't build the pool.
+    with pytest.raises(SavedEntryConflictError) as refusal:
         await _edit(
             tmp_path,
             TARGETS,
-            "saved_chat",
+            "chat_east",
             version=details.version,
-            recipe={**details.recipe, "params": {**details.recipe["params"], "model_name": "gpt-4o-mini"}},
+            recipe={**details.recipe, "params": {**details.recipe["params"], "temperature": 0.9}},
         )
 
-    assert TargetRegistry.get_registry_singleton().instances.get("saved_chat") is not old
-    cleanup.assert_not_awaited()
+    assert str(refusal.value).startswith(
+        "Saved target 'chat_east' can't change this way: saved target 'chat_pool' uses it and couldn't be built "
+        "with the new settings ("
+    )
+    assert _file(tmp_path, TARGETS, "chat_east").read_bytes() == before
+    assert (instances.get("chat_east"), instances.get("chat_pool")) == (east, pool)
+    TargetRegistry.reset_registry_singleton()
+    assert (await _restore(tmp_path)).failures == []
 
 
 async def test_an_edit_that_fixes_an_entry_that_failed_to_restore_only_saves_it(tmp_path: Path) -> None:
-    broken = {**_SAVED_CHAT, "params": {**_SAVED_CHAT["params"], "endpoint": "https://api.example.test/v1"}}
-    _write(tmp_path, TARGETS, "saved_chat", broken)
+    _write(tmp_path, TARGETS, "saved_chat", _saved_chat(endpoint="https://api.example.test/v1"))
     assert [failure.name for failure in (await _restore(tmp_path)).failures] == ["saved_chat"]
     instances = TargetRegistry.get_registry_singleton().instances
     details = await _read(tmp_path, TARGETS, "saved_chat")
@@ -676,6 +846,7 @@ async def test_an_edit_that_fixes_an_entry_that_failed_to_restore_only_saves_it(
             "saved_chat",
             version=details.version,
             recipe={**details.recipe, "params": _SAVED_CHAT["params"]},
+            running_only=False,
         )
 
     assert edited.running is False
@@ -689,15 +860,14 @@ async def test_an_edit_that_fixes_an_entry_that_failed_to_restore_only_saves_it(
 
 
 async def test_an_edit_that_doesnt_fix_an_entry_that_failed_to_restore_leaves_its_file(tmp_path: Path) -> None:
-    broken = {**_SAVED_CHAT, "params": {**_SAVED_CHAT["params"], "endpoint": "https://api.example.test/v1"}}
-    _write(tmp_path, TARGETS, "saved_chat", broken)
+    _write(tmp_path, TARGETS, "saved_chat", _saved_chat(endpoint="https://api.example.test/v1"))
     assert len((await _restore(tmp_path)).failures) == 1
     instances = TargetRegistry.get_registry_singleton().instances
     details = await _read(tmp_path, TARGETS, "saved_chat")
     before = _file(tmp_path, TARGETS, "saved_chat").read_bytes()
 
     with pytest.raises(ValueError):
-        await _edit(tmp_path, TARGETS, "saved_chat", version=details.version, recipe=details.recipe)
+        await _edit(tmp_path, TARGETS, "saved_chat", version=details.version, recipe=details.recipe, running_only=False)
 
     assert instances.get("saved_chat") is None
     assert _file(tmp_path, TARGETS, "saved_chat").read_bytes() == before
@@ -736,20 +906,26 @@ async def test_a_file_rewritten_after_the_edit_read_it_isnt_overwritten(tmp_path
     [
         (TARGETS, {"class_module": "pyrit.prompt_target.gone", "class_name": "GoneTarget", "params": {}}),
         (CONVERTERS, {"class_module": "pyrit.converter.gone", "class_name": "GoneConverter", "params": {}}),
-        (RegistryRecipeKind.SCORERS, {"class_module": "pyrit.score.gone", "class_name": "GoneScorer", "params": {}}),
-        (RegistryRecipeKind.TECHNIQUES, {"type": "GoneAttack", "params": {}}),
+        (SCORERS, {"class_module": "pyrit.score.gone", "class_name": "GoneScorer", "params": {}}),
+        (TECHNIQUES, {"type": "GoneAttack", "params": {}}),
     ],
 )
 async def test_a_saved_entry_whose_class_is_gone_cant_be_changed(
     tmp_path: Path, kind: RegistryRecipeKind, document: dict[str, Any]
 ) -> None:
     _write(tmp_path, kind, "gone", {**document, "owner": {"oid": ADA.oid, "name": "Ada"}})
-    details = await _read(tmp_path, kind, "gone")
     before = _file(tmp_path, kind, "gone").read_bytes()
+
+    # Its class can't be checked for a credential, so its settings aren't shown.
+    details = await _read(tmp_path, kind, "gone")
+    assert (details.problem, details.recipe) == (RestoreFailureReason.UNKNOWN_CLASS, None)
+    assert details.version == hashlib.sha256(before).hexdigest()
 
     # A plain ValueError is a 400 that names the class, rather than a server error.
     with pytest.raises(ValueError) as refusal:
-        await _edit(tmp_path, kind, "gone", version=details.version, recipe={**details.recipe, "params": {"a": 1}})
+        await _edit(
+            tmp_path, kind, "gone", version=details.version, recipe={**document, "params": {"a": 1}}, running_only=False
+        )
 
     assert "Gone" in str(refusal.value)
     assert _file(tmp_path, kind, "gone").read_bytes() == before
@@ -757,15 +933,52 @@ async def test_a_saved_entry_whose_class_is_gone_cant_be_changed(
 
 async def test_a_file_that_cant_be_read_cant_be_changed(tmp_path: Path) -> None:
     _write(tmp_path, CONVERTERS, "broken", "not json")
+
     details = await _read(tmp_path, CONVERTERS, "broken")
+    assert (details.problem, details.recipe) == (RestoreFailureReason.INVALID_RECIPE, None)
 
     with pytest.raises(SavedEntryUnusableError) as refusal:
-        await _edit(tmp_path, CONVERTERS, "broken", version=details.version, recipe={})
+        await _edit(
+            tmp_path,
+            CONVERTERS,
+            "broken",
+            version=details.version,
+            recipe={
+                "class_module": "pyrit.converter.search_replace_converter",
+                "class_name": "SearchReplaceConverter",
+                "params": {"pattern": "cat", "replace": "dog"},
+            },
+            running_only=False,
+        )
 
     assert "can't be read or isn't a valid entry, so it can't be changed" in str(refusal.value)
+    assert _file(tmp_path, CONVERTERS, "broken").read_text() == "not json"
 
 
-async def test_a_name_a_startup_entry_took_cant_be_edited_into_coming_back(tmp_path: Path) -> None:
+@pytest.mark.parametrize("running_only", [False, True])
+async def test_a_name_without_a_saved_entry_isnt_found(tmp_path: Path, running_only: bool) -> None:
+    await _save_replace(tmp_path)
+    recipe = {"class_module": "pyrit.converter.rot13_converter", "class_name": "ROT13Converter", "params": {}}
+
+    with pytest.raises(SavedEntryNotFoundError, match="^No saved converter is named 'missing'.$"):
+        await _read(tmp_path, CONVERTERS, "missing", running_only=running_only)
+    with pytest.raises(SavedEntryNotFoundError, match="^No saved converter is named 'missing'.$"):
+        await _edit(tmp_path, CONVERTERS, "missing", version="v1", recipe=recipe, running_only=running_only)
+
+    assert not _file(tmp_path, CONVERTERS, "missing").exists()
+    assert ConverterRegistry.get_registry_singleton().instances.get("missing") is None
+
+
+@pytest.mark.parametrize(
+    ("running_only", "message"),
+    [
+        (True, "^Converter 'cat_replace' isn't a saved converter, so it can't be changed this way.$"),
+        (False, "already exists"),
+    ],
+)
+async def test_a_name_a_startup_entry_took_cant_be_edited_into_coming_back(
+    tmp_path: Path, running_only: bool, message: str
+) -> None:
     await _save_replace(tmp_path)
     ConverterRegistry.reset_registry_singleton()
     instances = ConverterRegistry.get_registry_singleton().instances
@@ -775,50 +988,57 @@ async def test_a_name_a_startup_entry_took_cant_be_edited_into_coming_back(tmp_p
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
     before = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
 
-    with pytest.raises(SavedEntryConflictError):
+    with pytest.raises(SavedEntryConflictError, match=message):
         await _edit(
             tmp_path,
             CONVERTERS,
             "cat_replace",
             version=details.version,
             recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
+            running_only=running_only,
         )
 
     assert instances.get("cat_replace") is startup
     assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
 
 
-async def test_an_edit_of_an_entry_whose_name_a_startup_entry_took_leaves_the_startup_entry(tmp_path: Path) -> None:
+async def test_an_edit_cant_save_under_the_name_of_a_deleted_startup_entry(tmp_path: Path) -> None:
     await _save_replace(tmp_path)
     ConverterRegistry.reset_registry_singleton()
     instances = ConverterRegistry.get_registry_singleton().instances
-    startup = SearchReplaceConverter(pattern="fish", replace="dog")
     with registration_origin(RegistryEntryOrigin.CONFIGURATION):
-        instances.register(startup, name="cat_replace")
-    failures = (await _restore(tmp_path)).failures
-    assert [failure.reason for failure in failures] == [RestoreFailureReason.NAME_CLASH]
+        instances.register(SearchReplaceConverter(pattern="fish", replace="dog"), name="cat_replace")
+    # Deleting the startup converter keeps its name, as it comes back under it at the next start.
+    instances.unregister("cat_replace")
+    instances.reserve_for_startup_entry("cat_replace")
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
+    before = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
 
-    with pytest.raises(SavedEntryConflictError, match="already exists"):
+    with pytest.raises(SavedEntryConflictError, match="^The startup converter 'cat_replace' was deleted, and it comes"):
         await _edit(
             tmp_path,
             CONVERTERS,
             "cat_replace",
             version=details.version,
             recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
+            running_only=False,
         )
 
-    assert instances.get("cat_replace") is startup
+    assert instances.get("cat_replace") is None
+    assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
 
 
 @pytest.mark.parametrize(
     ("error", "raised"),
     [
-        (RegistryNameTakenError("Instance 'cat_replace' already exists"), SavedEntryConflictError),
+        (
+            RegistryNameTakenError("'cat_replace' was replaced or removed while it was being changed."),
+            SavedEntryConflictError,
+        ),
         (ValueError("refused"), ValueError),
     ],
 )
-async def test_a_new_entry_that_cant_be_registered_puts_the_old_file_and_entry_back(
+async def test_a_new_entry_that_cant_replace_the_running_one_puts_the_old_file_back(
     tmp_path: Path, error: Exception, raised: type[Exception]
 ) -> None:
     await _save_replace(tmp_path)
@@ -826,14 +1046,8 @@ async def test_a_new_entry_that_cant_be_registered_puts_the_old_file_and_entry_b
     old = instances.get("cat_replace")
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
     before = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
-    register = type(instances).register
 
-    def refuse_the_new_one(registry: Any, instance: Any, **kwargs: Any) -> None:
-        if instance is not old:
-            raise error
-        register(registry, instance, **kwargs)
-
-    with patch.object(type(instances), "register", refuse_the_new_one):
+    with patch.object(type(instances), "replace_expected", side_effect=error):
         with pytest.raises(raised) as refusal:
             await _edit(
                 tmp_path,
@@ -844,29 +1058,64 @@ async def test_a_new_entry_that_cant_be_registered_puts_the_old_file_and_entry_b
             )
 
     assert type(refusal.value) is raised
+    assert str(refusal.value) == str(error)
     assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
     assert instances.get("cat_replace") is old
 
 
-async def test_a_name_taken_while_the_edit_was_saved_keeps_the_newcomer_and_the_error(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_the_running_entry_stays_registered_until_the_rebuilt_one_replaces_it(tmp_path: Path) -> None:
     await _save_replace(tmp_path)
     instances = ConverterRegistry.get_registry_singleton().instances
+    old = instances.get("cat_replace")
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
-    before = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
-    newcomer = SearchReplaceConverter(pattern="cat", replace="fish")
+    loop = asyncio.get_running_loop()
     replace_recipe = RegistryRecipeStorage.replace_recipe
+    found: list[object] = []
+    refusals: list[Exception] = []
 
-    def take_the_name_then_write(storage: RegistryRecipeStorage, **kwargs: Any) -> str:
-        if instances.get_entry("cat_replace") is None:
-            # Creating a converter that isn't saved doesn't wait for the saved entry lock.
-            with registration_origin(RegistryEntryOrigin.TEMPORARY):
-                instances.register(newcomer, name="cat_replace")
+    async def create_unsaved_async() -> None:
+        await ConverterService().create_converter_async(
+            request=CreateConverterRequest(
+                name="cat_replace", type="SearchReplaceConverter", params={"pattern": "cat", "replace": "fish"}
+            )
+        )
+
+    def look_up_then_write(storage: RegistryRecipeStorage, **kwargs: Any) -> str:
+        found.append(instances.get("cat_replace"))
+        # Another request creates a converter that isn't saved, which doesn't wait for the saved entry lock.
+        try:
+            asyncio.run_coroutine_threadsafe(create_unsaved_async(), loop).result(TEST_WATCHDOG_SECONDS)
+        except Exception as error:
+            refusals.append(error)
         return replace_recipe(storage, **kwargs)
 
-    with patch.object(RegistryRecipeStorage, "replace_recipe", take_the_name_then_write):
-        with pytest.raises(SavedEntryConflictError, match="already exists"):
+    with patch.object(RegistryRecipeStorage, "replace_recipe", look_up_then_write):
+        await _edit(
+            tmp_path,
+            CONVERTERS,
+            "cat_replace",
+            version=details.version,
+            recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
+        )
+
+    assert found == [old]
+    assert len(refusals) == 1
+    assert "already exists" in str(refusals[0])
+    entry = instances.get_entry("cat_replace")
+    assert entry is not None
+    assert entry.instance.get_identifier().params["replace_list"] == ["bird"]
+    assert registry_entry_origin(entry.metadata) is RegistryEntryOrigin.SAVED
+
+
+async def test_a_write_that_fails_leaves_the_file_and_the_running_entry_as_they_were(tmp_path: Path) -> None:
+    await _save_replace(tmp_path)
+    instances = ConverterRegistry.get_registry_singleton().instances
+    old = instances.get("cat_replace")
+    details = await _read(tmp_path, CONVERTERS, "cat_replace")
+    before = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
+
+    with patch.object(RegistryRecipeStorage, "replace_recipe", side_effect=_unavailable(tmp_path)):
+        with pytest.raises(SavedEntryStorageError, match="^Saved converters can't be written right now.$"):
             await _edit(
                 tmp_path,
                 CONVERTERS,
@@ -875,9 +1124,110 @@ async def test_a_name_taken_while_the_edit_was_saved_keeps_the_newcomer_and_the_
                 recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
             )
 
-    assert instances.get("cat_replace") is newcomer
     assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
-    assert "comes back from its saved file at the next start" in caplog.text
+    assert instances.get("cat_replace") is old
+
+
+async def test_new_settings_that_couldnt_replace_the_running_entry_or_be_taken_back_say_they_are_saved(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _save_replace(tmp_path)
+    instances = ConverterRegistry.get_registry_singleton().instances
+    old = instances.get("cat_replace")
+    details = await _read(tmp_path, CONVERTERS, "cat_replace")
+    replace_recipe = RegistryRecipeStorage.replace_recipe
+    writes: list[str] = []
+
+    def write_then_fail(storage: RegistryRecipeStorage, **kwargs: Any) -> str:
+        writes.append(kwargs["recipe"].params["replace"])
+        if len(writes) > 1:
+            raise _unavailable(tmp_path)
+        return replace_recipe(storage, **kwargs)
+
+    with (
+        patch.object(type(instances), "replace_expected", side_effect=ValueError("refused")),
+        patch.object(RegistryRecipeStorage, "replace_recipe", write_then_fail),
+    ):
+        with pytest.raises(SavedEntryConflictError) as refusal:
+            await _edit(
+                tmp_path,
+                CONVERTERS,
+                "cat_replace",
+                version=details.version,
+                recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
+            )
+
+    message = (
+        "Saved converter 'cat_replace' has the new settings, but they couldn't replace the running converter "
+        "(refused). Its old settings run until the next start or configuration apply."
+    )
+    assert str(refusal.value) == message
+    assert writes == ["bird", "dog"]
+    assert json.loads(_file(tmp_path, CONVERTERS, "cat_replace").read_text())["params"]["replace"] == "bird"
+    assert instances.get("cat_replace") is old
+    assert f"{message} Its old settings couldn't be written back to" in caplog.text
+
+
+async def test_a_finished_edit_is_described_from_what_it_wrote(tmp_path: Path) -> None:
+    await _save_replace(tmp_path)
+    details = await _read(tmp_path, CONVERTERS, "cat_replace")
+    read_recipe, replace_recipe = RegistryRecipeStorage.read_recipe, RegistryRecipeStorage.replace_recipe
+    written = threading.Event()
+
+    def write(storage: RegistryRecipeStorage, **kwargs: Any) -> str:
+        version = replace_recipe(storage, **kwargs)
+        written.set()
+        return version
+
+    def read(storage: RegistryRecipeStorage, name: str) -> Any:
+        if written.is_set():
+            raise _unavailable(tmp_path)
+        return read_recipe(storage, name)
+
+    with (
+        patch.object(RegistryRecipeStorage, "replace_recipe", write),
+        patch.object(RegistryRecipeStorage, "read_recipe", read),
+    ):
+        edited = await _edit(
+            tmp_path,
+            CONVERTERS,
+            "cat_replace",
+            version=details.version,
+            recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
+        )
+
+    content = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
+    assert edited.version == hashlib.sha256(content).hexdigest()
+    assert edited.recipe == {**details.recipe, "params": {"pattern": "cat", "replace": "bird"}}
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"api_key": "sk-secret"},
+        {"endpoint": "https://contoso.openai.azure.com/openai/v1?sig=secret"},
+        {"headers": '{"Authorization": "Bearer secret"}'},
+    ],
+)
+async def test_a_saved_file_that_holds_a_credential_is_described_without_its_settings(
+    tmp_path: Path, held: dict[str, Any]
+) -> None:
+    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
+    assert (await _restore(tmp_path)).failures == []
+    # Someone with access to the storage writes a credential into the file of a running target.
+    _write(tmp_path, TARGETS, "saved_chat", _saved_chat(**held))
+    content = _file(tmp_path, TARGETS, "saved_chat").read_bytes()
+
+    details = await _read(tmp_path, TARGETS, "saved_chat", running_only=True)
+
+    assert (details.problem, details.recipe) == (RestoreFailureReason.UNSUPPORTED_CREDENTIAL, None)
+    assert "secret" not in json.dumps(vars(details))
+    # The version is kept, so the file can still be replaced with settings that hold none.
+    assert details.version == hashlib.sha256(content).hexdigest()
+    recipe = {key: value for key, value in _SAVED_CHAT.items() if key != "owner"}
+    await _edit(tmp_path, TARGETS, "saved_chat", version=details.version, recipe=recipe)
+    saved = json.loads(_file(tmp_path, TARGETS, "saved_chat").read_text())
+    assert (saved["params"], saved["owner"]) == (_SAVED_CHAT["params"], _SAVED_CHAT["owner"])
 
 
 async def test_a_cancelled_edit_keeps_the_new_entry_it_finished_saving(tmp_path: Path) -> None:

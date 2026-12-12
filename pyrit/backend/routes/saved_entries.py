@@ -2,12 +2,12 @@
 # Licensed under the MIT license.
 
 """
-Saved targets, converters, scorers, and techniques, addressed by their stored files.
+Saved targets, converters, scorers, and techniques that failed to restore, addressed by their stored files.
 
-Anyone signed in can read and change a saved entry, as anyone can save one. Only an administrator can delete a file
-that failed to restore here; delete an entry that was restored through its kind's own route, such as
-``DELETE /api/converters/{id}``. These routes answer while the runtime isn't ready, so a file that keeps it from
-starting can be fixed or deleted.
+A saved file that couldn't be restored keeps the runtime from becoming ready, so an administrator reads, fixes, or
+deletes it here, by the name the runtime lists in ``restore_failures``. These routes answer while the runtime isn't
+ready, and only for listed names. Read, change, or delete an entry that was restored through its kind's own route,
+such as ``GET /api/converters/{id}/recipe``, ``PUT /api/converters/{id}``, and ``DELETE /api/converters/{id}``.
 """
 
 from typing import Annotated
@@ -15,131 +15,91 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from fastapi.responses import JSONResponse
 
-from pyrit.backend.middleware.auth import has_admin_access, require_admin
+from pyrit.backend.middleware.auth import require_admin
 from pyrit.backend.models import ProblemDetail
-from pyrit.backend.models.common import ENTRY_CHANGED_PROBLEM_TYPE, NotSaveableProblemDetail
 from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
-from pyrit.backend.routes.common import NOT_SAVEABLE_PROBLEM_TYPE, delete_refusals_as_http, not_saveable_response
-from pyrit.backend.services.saved_entries import delete_unrestored_entry_async
-from pyrit.backend.services.saved_entry_edit import (
-    SavedEntryNotFoundError,
-    SavedEntryRequestError,
-    get_saved_entry_async,
-    update_saved_entry_async,
+from pyrit.backend.routes.common import (
+    SAVED_RECIPE_RESPONSES,
+    UPDATE_SAVED_ENTRY_RESPONSES,
+    delete_refusals_as_http,
+    read_saved_entry_async,
+    saved_entries_source,
+    update_saved_entry_route_async,
 )
+from pyrit.backend.services.saved_entries import delete_unrestored_entry_async
 from pyrit.models import REGISTRY_NAME_PATTERN
 from pyrit.models.catalog import RegistryRecipeKind
-from pyrit.registry import (
-    NotSaveableError,
-    SavedEntryConflictError,
-    SavedEntryStorageError,
-    SavedEntryUnusableError,
-)
 
-router = APIRouter(prefix="/saved-entries", tags=["saved-entries"])
+# Only administrators see the list of entries that failed to restore, so only they read, fix, or delete them here.
+router = APIRouter(
+    prefix="/saved-entries",
+    tags=["saved-entries"],
+    dependencies=[Depends(require_admin)],
+    responses={403: {"model": ProblemDetail, "description": "Only an administrator can use these routes"}},
+)
 
 SavedEntryName = Annotated[str, Path(pattern=REGISTRY_NAME_PATTERN, description="The saved entry's name")]
 
 
-def _recipes_source(request: Request) -> str | None:
-    source = getattr(request.app.state, "registry_recipes_source", None)
-    return source if isinstance(source, str) else None
+def _refuse_unlisted(*, request: Request, kind: RegistryRecipeKind, name: str, use: str) -> None:
+    """
+    Refuse a name the runtime doesn't list as failed to restore.
+
+    Raises:
+        HTTPException: 404, pointing to the kind's own route.
+    """
+    runtime = getattr(request.app.state, "runtime_lifecycle", None)
+    if runtime is not None and any(
+        (failure.kind, failure.name) == (kind, name) for failure in runtime.restore_failures
+    ):
+        return
+    singular = kind.value.removesuffix("s")
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail=f"No saved {singular} named '{name}' is listed as failed to restore. {use} one that was restored "
+        f"through /api/{kind.value}/{name}.",
+    )
 
 
-@router.get(
-    "/{kind}/{name}",
-    response_model=SavedEntryResponse,
-    responses={
-        404: {"model": ProblemDetail, "description": "No saved entry of the kind has the name"},
-        503: {"model": ProblemDetail, "description": "Saved entries can't be read right now"},
-    },
-)
+@router.get("/{kind}/{name}", response_model=SavedEntryResponse, responses=SAVED_RECIPE_RESPONSES)
 async def get_saved_entry(  # pyrit-async-suffix-exempt
     *, kind: RegistryRecipeKind, name: SavedEntryName, request: Request
 ) -> SavedEntryResponse:
     """
-    Get a saved entry's file version and what it saves, to change it.
+    Get the file version, problem, and recipe of an entry that failed to restore, to fix it.
 
     Returns:
         SavedEntryResponse: The file's description.
 
     Raises:
-        HTTPException: 404 if no saved entry of the kind has the name, 503 if storage can't be read.
+        HTTPException: 404 if the runtime doesn't list it or no saved entry of the kind has the name, 503 if storage
+            can't be read.
     """
-    try:
-        return await get_saved_entry_async(kind=kind, name=name, recipes_source=_recipes_source(request))
-    except SavedEntryNotFoundError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
-    except SavedEntryStorageError as e:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
+    _refuse_unlisted(request=request, kind=kind, name=name, use="Read")
+    return await read_saved_entry_async(kind=kind, name=name, request=request, running_only=False)
 
 
-@router.put(
-    "/{kind}/{name}",
-    response_model=SavedEntryUpdateResponse,
-    responses={
-        400: {
-            "model": NotSaveableProblemDetail,
-            "description": f"Invalid settings, or (type {NOT_SAVEABLE_PROBLEM_TYPE}) settings that can't be saved",
-        },
-        403: {"model": ProblemDetail, "description": "The new settings need an administrator, as for a new entry"},
-        404: {"model": ProblemDetail, "description": "No saved entry of the kind has the name"},
-        409: {
-            "model": ProblemDetail,
-            "description": f"It changed since it was read (type {ENTRY_CHANGED_PROBLEM_TYPE}), can't be read, or the "
-            "new settings conflict with another entry",
-        },
-        422: {"model": ProblemDetail, "description": "The recipe changes the class or attack type, or isn't valid"},
-        503: {"model": ProblemDetail, "description": "Saved entries can't be read or written right now"},
-    },
-)
+@router.put("/{kind}/{name}", response_model=SavedEntryUpdateResponse, responses=UPDATE_SAVED_ENTRY_RESPONSES)
 async def update_saved_entry(  # pyrit-async-suffix-exempt
     *, kind: RegistryRecipeKind, name: SavedEntryName, body: UpdateSavedEntryRequest, request: Request
 ) -> SavedEntryUpdateResponse | JSONResponse:
     """
-    Change a saved entry's settings: send back the recipe GET returned, changed, with its version.
+    Fix the file of an entry that failed to restore: send the recipe GET returned, changed, with its version.
 
-    The entry is rebuilt through the API that creates one, so the same checks apply. Its name, its class or attack
-    type, and who saved it stay the same.
+    The entry is built through the API that creates one, so the same checks apply, then only saved; the next apply
+    or restart restores it. Its name, its class or attack type, and who saved it stay the same.
 
     Returns:
-        SavedEntryUpdateResponse | JSONResponse: The saved file after the edit, or a not-saveable problem response.
-
-    Raises:
-        HTTPException: 400, 403, 404, 409, 422, or 503, with the reason.
+        SavedEntryUpdateResponse | JSONResponse: The recipe as written, or a not-saveable problem response.
     """
-    try:
-        return await update_saved_entry_async(
-            kind=kind,
-            name=name,
-            request=body,
-            recipes_source=_recipes_source(request),
-            is_admin=has_admin_access(request),
-            server_credentials=getattr(request.app.state, "server_credentials", ()),
-        )
-    except SavedEntryNotFoundError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
-    # A file that changed since it was read is left to the app's handler, which answers with a typed 409.
-    except (SavedEntryUnusableError, SavedEntryConflictError) as e:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
-    except SavedEntryRequestError as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
-    except NotSaveableError as e:
-        return not_saveable_response(error=e, request=request)
-    except SavedEntryStorageError as e:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
-    except PermissionError as e:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    _refuse_unlisted(request=request, kind=kind, name=name, use="Change")
+    return await update_saved_entry_route_async(kind=kind, name=name, body=body, request=request, running_only=False)
 
 
 @router.delete(
     "/{kind}/{name}",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(require_admin)],
     responses={
-        403: {"model": ProblemDetail, "description": "Only an administrator can delete it"},
         404: {
             "model": ProblemDetail,
             "description": "The runtime doesn't list it among the entries that failed to restore",
@@ -173,7 +133,7 @@ async def delete_unrestored_entry(  # pyrit-async-suffix-exempt
             kind=kind,
             name=name,
             expected_version=expected_version,
-            recipes_source=_recipes_source(request),
+            recipes_source=saved_entries_source(request),
             runtime=getattr(request.app.state, "runtime_lifecycle", None),
         )
     if not deleted:

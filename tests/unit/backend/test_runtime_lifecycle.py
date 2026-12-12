@@ -1745,7 +1745,7 @@ async def test_an_edit_that_fixes_an_entry_that_couldnt_be_restored_comes_back_o
     assert runtime.state == "failed"
     # The fixture skips the management setup that names the storage source.
     runtime.app.state.registry_recipes_source = str(recipes)
-    # Changing a saved entry takes an administrator.
+    # Only an administrator sees the entries that failed to restore, so only one fixes them.
     runtime.app.state.authentication_policy = AuthenticationPolicy(mode="local", allow_unauthenticated_admin=True)
     runtime.app.include_router(saved_entries.router, prefix="/api")
 

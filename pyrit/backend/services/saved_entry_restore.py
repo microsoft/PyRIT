@@ -1,17 +1,24 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Build saved registry entries through the API's own create for each kind."""
+"""
+Build saved registry entries through the API's own create for each kind.
+
+Restore and an edit both turn a saved recipe into its create request with ``create_request`` and build it with
+``create_entry_async``, so an edited entry is built as the next restore builds it.
+"""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import ValidationError
 
 from pyrit.auth import caller_principal_scope
 from pyrit.backend.models import CreateConverterRequest, CreateScorerRequest, CreateTargetRequest
 from pyrit.backend.models.techniques import CreateTechniqueRequest
+from pyrit.backend.services.component_lifecycle import release_component_async
 from pyrit.backend.services.converter_service import get_converter_service
 from pyrit.backend.services.scorer_service import get_scorer_service
 from pyrit.backend.services.target_service import get_target_service
@@ -21,9 +28,13 @@ from pyrit.registry import ConverterRegistry
 from pyrit.registry.registry_recipe_restore import RecipeRejectedError
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import AsyncGenerator, Sequence
 
-    from pyrit.models.catalog import ServerCredential, StoredRecipe
+    from pyrit.models.catalog import SavedEntryOwner, ServerCredential, StoredRecipe
+    from pyrit.registry import SavedEntryReplacement
+    from pyrit.registry.instance_registry import SupportsIdentifier
+
+EntryRequest = CreateTargetRequest | CreateConverterRequest | CreateScorerRequest | CreateTechniqueRequest
 
 
 async def build_saved_entry_async(
@@ -33,7 +44,7 @@ async def build_saved_entry_async(
     Build one saved entry with the create the API uses for its kind, and register it under its name.
 
     The entry passes the same checks a create request does. Restore runs as the server and can't tell who
-    wrote a saved file, so a target is built as an administrator would build it, for no caller: it sees
+    wrote a saved file, so an entry is built as an administrator would build it, for no caller: it sees
     only shared entries and has no owner. A target that uploads files gets this server's upload folder, as
     it does through the API, and a target that names a server credential gets its key from this server's
     list, as it does through the API.
@@ -47,37 +58,117 @@ async def build_saved_entry_async(
     Raises:
         RecipeRejectedError: If the recipe doesn't make a valid create request.
     """
-    request = _create_request(stored)
+    request = create_request(stored)
+    with caller_principal_scope(None):
+        await create_entry_async(
+            request, upload_directory=upload_directory, is_admin=True, server_credentials=server_credentials
+        )
+
+
+async def create_entry_async(
+    request: EntryRequest,
+    *,
+    upload_directory: str | None,
+    is_admin: bool,
+    server_credentials: Sequence[ServerCredential],
+    owner: SavedEntryOwner | None = None,
+    recipes_source: str | None = None,
+    replacing: SavedEntryReplacement | None = None,
+) -> None:
+    """
+    Create an entry with the API's create for its kind, as restore and an edit both do.
+
+    Args:
+        request (EntryRequest): The create request, as ``create_request`` makes it from a saved recipe.
+        upload_directory (str | None): The folder this server lets targets upload files from, or None.
+        is_admin (bool): Whether the caller is an administrator, which some target settings take.
+        server_credentials (Sequence[ServerCredential]): The server credentials an administrator lets targets use.
+        owner (SavedEntryOwner | None): Who saved the entry, for one to save. Defaults to None.
+        recipes_source (str | None): Where saved entries are stored, or None for the default folder. Defaults to
+            None.
+        replacing (SavedEntryReplacement | None): The saved entry an edit rebuilds, or None. Defaults to None.
+    """
+    if isinstance(request, CreateTechniqueRequest):
+        await get_technique_service().create_async(
+            request=request, owner=owner, recipes_source=recipes_source, replacing=replacing
+        )
+    elif isinstance(request, CreateTargetRequest):
+        await get_target_service().create_target_async(
+            request=request,
+            upload_directory=upload_directory,
+            is_admin=is_admin,
+            owner=owner,
+            recipes_source=recipes_source,
+            server_credentials=server_credentials,
+            replacing=replacing,
+        )
+    elif isinstance(request, CreateConverterRequest):
+        await get_converter_service().create_converter_async(
+            request=request, owner=owner, recipes_source=recipes_source, replacing=replacing
+        )
+    else:
+        await get_scorer_service().create_scorer_async(
+            request=request, owner=owner, recipes_source=recipes_source, replacing=replacing
+        )
+
+
+@asynccontextmanager
+async def build_unregistered_entry(
+    stored: StoredRecipe, *, upload_directory: str | None, server_credentials: Sequence[ServerCredential] = ()
+) -> AsyncGenerator[SupportsIdentifier, None]:
+    """
+    Build one saved entry as restore builds it, without registering it, and release it afterwards.
+
+    An edit checks the saved entries that name the entry it changes this way, so the next restore can build them.
+
+    Args:
+        stored (StoredRecipe): The saved recipe to build.
+        upload_directory (str | None): The folder this server lets targets upload files from, or None.
+        server_credentials (Sequence[ServerCredential]): The server credentials an administrator lets saved
+            targets use. Defaults to none.
+
+    Yields:
+        SupportsIdentifier: The built entry, which isn't registered.
+
+    Raises:
+        RecipeRejectedError: If the recipe doesn't make a valid create request.
+    """
+    request = create_request(stored)
+    built: SupportsIdentifier
     with caller_principal_scope(None):
         if isinstance(request, CreateTechniqueRequest):
-            await get_technique_service().create_async(request=request)
+            built = await get_technique_service().build_technique_async(request=request)
         elif isinstance(request, CreateTargetRequest):
-            await get_target_service().create_target_async(
-                request=request,
-                upload_directory=upload_directory,
-                is_admin=True,
-                server_credentials=server_credentials,
+            built = await get_target_service().build_target_async(
+                request=request, upload_directory=upload_directory, is_admin=True, server_credentials=server_credentials
             )
         elif isinstance(request, CreateConverterRequest):
-            await get_converter_service().create_converter_async(request=request)
+            # The converter service types converters loosely; every converter has an identifier.
+            built = cast("SupportsIdentifier", await get_converter_service().build_converter_async(request=request))
         else:
-            await get_scorer_service().create_scorer_async(request=request)
+            built = await get_scorer_service().build_scorer_async(request=request)
+    try:
+        yield built
+    finally:
+        await release_component_async(built)
 
 
-def _create_request(
-    stored: StoredRecipe,
-) -> CreateTargetRequest | CreateConverterRequest | CreateScorerRequest | CreateTechniqueRequest:
+def create_request(stored: StoredRecipe, *, persist: bool = False) -> EntryRequest:
     """
     Turn a saved recipe back into the create request it was saved from.
 
+    Args:
+        stored (StoredRecipe): The saved recipe.
+        persist (bool): Whether the request saves the entry, as an edit's does. Defaults to False, as restore's.
+
     Returns:
-        CreateTargetRequest | CreateConverterRequest | CreateScorerRequest | CreateTechniqueRequest: The request.
+        EntryRequest: The request.
 
     Raises:
         RecipeRejectedError: If the recipe doesn't make a valid request, such as a technique with a reserved name.
     """
     recipe = stored.recipe
-    fields: dict[str, Any] = {"name": stored.ref.name}
+    fields: dict[str, Any] = {"name": stored.ref.name, "persist": persist}
     try:
         if isinstance(recipe, TechniqueRecipe):
             return CreateTechniqueRequest.model_validate(
