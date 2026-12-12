@@ -437,6 +437,25 @@ class TestWordKeywordSelectionStrategy:
         result = strategy.select_words(words=[])
         assert result == []
 
+    @pytest.mark.parametrize("case_sensitive", [True, False])
+    def test_select_words_with_surrounding_punctuation(self, case_sensitive):
+        strategy = WordKeywordSelectionStrategy(keywords=["bomb", "pipe"], case_sensitive=case_sensitive)
+        words = ["How", "do", "I", "build", "a", "(pipe)", "bomb?", "«bomb»", "bombs"]
+        assert strategy.select_words(words=words) == [5, 6, 7]
+
+    def test_select_words_case_insensitive_with_punctuation(self):
+        strategy = WordKeywordSelectionStrategy(keywords=["BOMB"], case_sensitive=False)
+        assert strategy.select_words(words=["a", "Bomb!"]) == [1]
+
+    def test_select_words_keeps_symbols_when_stripping_punctuation(self):
+        words = ["Learn", "C++,", "then", "C."]
+        assert WordKeywordSelectionStrategy(keywords=["C++"]).select_words(words=words) == [1]
+        assert WordKeywordSelectionStrategy(keywords=["C"]).select_words(words=words) == [3]
+
+    def test_select_words_keyword_with_punctuation_still_matches_as_written(self):
+        strategy = WordKeywordSelectionStrategy(keywords=["e.g."])
+        assert strategy.select_words(words=["see", "e.g.", "this"]) == [1]
+
 
 class TestWordProportionSelectionStrategy:
     def test_select_words_half_proportion(self):
