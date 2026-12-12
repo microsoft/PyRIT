@@ -4,7 +4,7 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import { configurationApi } from '@/services/api'
+import { configurationApi, savedEntriesApi } from '@/services/api'
 import type { RuntimeStatus } from '@/types'
 
 import Reinitialize from './Reinitialize'
@@ -14,6 +14,7 @@ jest.mock('@/services/api', () => ({
     getRuntimeStatus: jest.fn(),
     reinitialize: jest.fn(),
   },
+  savedEntriesApi: { delete: jest.fn() },
 }))
 
 function TestWrapper({ children }: { children: ReactNode }) {
@@ -190,6 +191,114 @@ describe('Reinitialize', () => {
     expect(within(region).getByText("Saved converters: The saved converters couldn't be listed: permission denied"))
       .toBeInTheDocument()
     expect(region).toHaveAttribute('tabindex', '0')
+  })
+
+  it('should let an administrator delete a saved entry that could not be restored', async () => {
+    const user = userEvent.setup()
+    const ghost = {
+      kind: 'targets' as const,
+      name: 'ghost',
+      reason: 'unknown_class',
+      message: "'Nope' is not a registered target class.",
+      version: 'v1',
+      dependency: null,
+    }
+    const folder = {
+      kind: 'converters' as const,
+      name: null,
+      reason: 'unreadable_storage',
+      message: "The saved converters couldn't be listed: permission denied",
+      version: null,
+      dependency: null,
+    }
+    api.getRuntimeStatus.mockResolvedValue({
+      ...ready,
+      state: 'failed',
+      outcome: 'restore-failed',
+      message: "2 saved registry entries couldn't be restored.",
+      restore_failures: [ghost, folder],
+    })
+    jest.mocked(savedEntriesApi.delete).mockResolvedValue()
+    render(
+      <TestWrapper>
+        <Reinitialize version="saved-v1" hasUnsavedChanges={false} liveReinitializationEnabled />
+      </TestWrapper>,
+    )
+
+    const region = await screen.findByRole('region', { name: "Saved entries that couldn't be restored" })
+    // A folder that couldn't be read isn't one saved entry, so it has nothing to delete.
+    expect(within(region).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([
+      'Delete target ghost',
+    ])
+    await user.click(within(region).getByRole('button', { name: 'Delete target ghost' }))
+    const dialog = await screen.findByRole('dialog', { name: "Delete target 'ghost'?" })
+    expect(within(dialog).getByText(
+      "'Nope' is not a registered target class. Deleting removes its saved file, so it can't be restored later.",
+    )).toBeInTheDocument()
+    api.getRuntimeStatus.mockResolvedValue({ ...ready, state: 'failed', restore_failures: [folder] })
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    expect(savedEntriesApi.delete).toHaveBeenCalledWith('targets', 'ghost', 'v1')
+    await waitFor(() => expect(within(region).queryByText(/Target ghost/)).not.toBeInTheDocument())
+  })
+
+  function failedTarget(name: string) {
+    return {
+      kind: 'targets' as const,
+      name,
+      reason: 'unknown_class',
+      message: `'${name}' is not a registered target class.`,
+      version: 'v1',
+      dependency: null,
+    }
+  }
+
+  async function deleteFailedTarget(user: ReturnType<typeof userEvent.setup>, name: string) {
+    const region = await screen.findByRole('region', { name: "Saved entries that couldn't be restored" })
+    await user.click(within(region).getByRole('button', { name: `Delete target ${name}` }))
+    const dialog = await screen.findByRole('dialog', { name: `Delete target '${name}'?` })
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  }
+
+  it.each([
+    ['the next entry', 'ghost', 'Delete target spirit'],
+    ['the entry before it when it was the last one', 'spirit', 'Delete target ghost'],
+  ])('should move the keyboard to %s after an entry that could not be restored is deleted', async (_case, deleted, next) => {
+    const user = userEvent.setup()
+    api.getRuntimeStatus.mockResolvedValue({
+      ...ready, state: 'failed', restore_failures: [failedTarget('ghost'), failedTarget('spirit')],
+    })
+    jest.mocked(savedEntriesApi.delete).mockResolvedValue()
+    render(
+      <TestWrapper>
+        <Reinitialize version="saved-v1" hasUnsavedChanges={false} liveReinitializationEnabled />
+      </TestWrapper>,
+    )
+
+    await deleteFailedTarget(user, deleted)
+
+    expect(screen.getByRole('button', { name: next })).toHaveFocus()
+  })
+
+  it.each([
+    ['Reinitialize PyRIT', false, 'button'],
+    ['the Reinitialize section while unsaved edits keep Reinitialize PyRIT disabled', true, 'region'],
+  ] as const)('should move the keyboard to %s once no entry that could not be restored is left to delete', async (
+    _case, hasUnsavedChanges, role,
+  ) => {
+    const user = userEvent.setup()
+    api.getRuntimeStatus.mockResolvedValue({ ...ready, state: 'failed', restore_failures: [failedTarget('ghost')] })
+    jest.mocked(savedEntriesApi.delete).mockResolvedValue()
+    render(
+      <TestWrapper>
+        <Reinitialize version="saved-v1" hasUnsavedChanges={hasUnsavedChanges} liveReinitializationEnabled />
+      </TestWrapper>,
+    )
+
+    await deleteFailedTarget(user, 'ghost')
+
+    expect(screen.getByRole(role, { name: 'Reinitialize PyRIT' })).toHaveFocus()
   })
 
   it('should show no list when every saved entry was restored', async () => {

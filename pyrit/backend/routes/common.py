@@ -3,16 +3,197 @@
 
 """Shared route helpers."""
 
-from fastapi import Request, status
+from collections.abc import Generator
+from contextlib import contextmanager
+from typing import Annotated, Any, cast
+
+from fastapi import HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 
-from pyrit.backend.middleware.auth import AuthenticatedUser
-from pyrit.backend.models.common import NotSaveableProblemDetail, validate_label_filter
-from pyrit.models.catalog import SavedEntryOwner
-from pyrit.registry import NotSaveableError
+from pyrit.backend.middleware.auth import AuthenticatedUser, has_admin_access
+from pyrit.backend.models import ProblemDetail
+from pyrit.backend.models.common import ENTRY_CHANGED_PROBLEM_TYPE, NotSaveableProblemDetail, validate_label_filter
+from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
+from pyrit.backend.services.saved_entry_edit import (
+    SavedEntryNotFoundError,
+    get_saved_entry_async,
+    update_saved_entry_async,
+)
+from pyrit.models.catalog import RegistryRecipeKind, SavedEntryOwner
+from pyrit.registry import (
+    NotSaveableError,
+    RegistryEntryInUseError,
+    SavedEntryConflictError,
+    SavedEntryEditError,
+    SavedEntryStorageError,
+    SavedEntryUnusableError,
+)
 
 # Problem type for an entry that can't be saved as asked but can still be created without saving it.
 NOT_SAVEABLE_PROBLEM_TYPE = "/errors/not-saveable"
+
+ExpectedHash = Annotated[
+    str | None,
+    Query(
+        min_length=1,
+        max_length=128,
+        description="The entry's identifier hash as you read it, so an entry that changed since isn't deleted",
+    ),
+]
+
+DELETE_ENTRY_RESPONSES: dict[int | str, dict[str, Any]] = {
+    404: {"model": ProblemDetail, "description": "No entry you can see has the name"},
+    409: {
+        "model": ProblemDetail,
+        "description": f"It changed since it was read (type {ENTRY_CHANGED_PROBLEM_TYPE}), or another saved entry "
+        "names it",
+    },
+    503: {"model": ProblemDetail, "description": "Saved entries can't be read or written right now"},
+}
+
+
+SAVED_RECIPE_RESPONSES: dict[int | str, dict[str, Any]] = {
+    404: {"model": ProblemDetail, "description": "No saved entry of the kind has the name"},
+    503: {"model": ProblemDetail, "description": "Saved entries can't be read right now"},
+}
+
+UPDATE_SAVED_ENTRY_RESPONSES: dict[int | str, dict[str, Any]] = {
+    400: {
+        "model": NotSaveableProblemDetail,
+        "description": f"Invalid settings, or (type {NOT_SAVEABLE_PROBLEM_TYPE}) settings that can't be saved",
+    },
+    403: {"model": ProblemDetail, "description": "The new settings need an administrator, as for a new entry"},
+    404: {"model": ProblemDetail, "description": "No saved entry of the kind has the name"},
+    409: {
+        "model": ProblemDetail,
+        "description": f"It changed since it was read (type {ENTRY_CHANGED_PROBLEM_TYPE}), can't be read, isn't a "
+        "saved entry, or the new settings conflict with another entry, make saved entries use each other in a loop, "
+        "or can't be used by a saved entry that uses it",
+    },
+    422: {
+        "model": ProblemDetail,
+        "description": "The recipe isn't valid or isn't one of the kind, or changes the class or attack type, the "
+        "converter a copy copies, or who saved the entry",
+    },
+    503: {"model": ProblemDetail, "description": "Saved entries can't be read or written right now"},
+}
+
+
+def saved_entries_source(request: Request) -> str | None:
+    """
+    Return where this server stores saved entries.
+
+    Args:
+        request: The incoming FastAPI request.
+
+    Returns:
+        str | None: The configured folder or container, or None for the default folder.
+    """
+    source = getattr(request.app.state, "registry_recipes_source", None)
+    return source if isinstance(source, str) else None
+
+
+async def read_saved_entry_async(
+    *, kind: RegistryRecipeKind, name: str, request: Request, running_only: bool
+) -> SavedEntryResponse:
+    """
+    Describe a saved entry's file for a route, as both the kind routes and the saved-entries routes do.
+
+    Args:
+        kind (RegistryRecipeKind): The kind of entry.
+        name (str): The entry's name.
+        request (Request): The incoming FastAPI request.
+        running_only (bool): Whether only a running saved entry the caller can see counts, as on each kind's route.
+
+    Returns:
+        SavedEntryResponse: The file's version, problem, and recipe.
+
+    Raises:
+        HTTPException: 404 if no saved entry of the kind has the name, 503 if storage can't be read.
+    """
+    try:
+        return await get_saved_entry_async(
+            kind=kind, name=name, recipes_source=saved_entries_source(request), running_only=running_only
+        )
+    except SavedEntryNotFoundError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    except SavedEntryStorageError as error:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
+
+
+async def update_saved_entry_route_async(
+    *,
+    kind: RegistryRecipeKind,
+    name: str,
+    body: UpdateSavedEntryRequest,
+    request: Request,
+    running_only: bool,
+) -> SavedEntryUpdateResponse | JSONResponse:
+    """
+    Replace a saved entry's recipe for a route, as both the kind routes and the saved-entries routes do.
+
+    The entry is rebuilt with the caller's rights, through the API that creates one. A file that changed since it was
+    read is left to the app's handler, which answers with a typed 409.
+
+    Args:
+        kind (RegistryRecipeKind): The kind of entry.
+        name (str): The entry's name.
+        body (UpdateSavedEntryRequest): The version the caller read and the new recipe.
+        request (Request): The incoming FastAPI request.
+        running_only (bool): Whether only a running saved entry the caller can see counts, as on each kind's route.
+
+    Returns:
+        SavedEntryUpdateResponse | JSONResponse: The recipe as written, or a not-saveable problem response.
+
+    Raises:
+        HTTPException: 400, 403, 404, 409, 422, or 503, with the reason.
+    """
+    try:
+        return await update_saved_entry_async(
+            kind=kind,
+            name=name,
+            request=body,
+            recipes_source=saved_entries_source(request),
+            is_admin=has_admin_access(request),
+            server_credentials=getattr(request.app.state, "server_credentials", ()),
+            upload_directory=cast("str | None", getattr(request.app.state, "target_upload_directory", None)),
+            running_only=running_only,
+        )
+    except SavedEntryNotFoundError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    except (SavedEntryUnusableError, SavedEntryConflictError) as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+    except SavedEntryEditError as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
+    except NotSaveableError as error:
+        return not_saveable_response(error=error, request=request)
+    except SavedEntryStorageError as error:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+
+
+@contextmanager
+def delete_refusals_as_http() -> Generator[None, None, None]:
+    """
+    Turn a refused delete into the HTTP error the delete routes answer with.
+
+    An entry that changed since it was read is left to the app's handler, which answers with a typed 409.
+
+    Yields:
+        None: While the delete runs.
+
+    Raises:
+        HTTPException: 409 if another saved entry names the entry, 503 if saved entries can't be read or written.
+    """
+    try:
+        yield
+    except RegistryEntryInUseError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+    except SavedEntryStorageError as error:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
 
 
 def parse_label_query_params(label_params: list[str] | None) -> dict[str, list[str]] | None:

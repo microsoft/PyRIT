@@ -28,6 +28,7 @@ from pyrit.registry import (
     AttackTechniqueRegistry,
     NotSaveableError,
     SavedEntryConflictError,
+    SavedEntryReplacement,
     check_saved_technique_async,
     creator_metadata,
     record_private_references,
@@ -102,6 +103,7 @@ class TechniqueService:
         request: CreateTechniqueRequest,
         owner: SavedEntryOwner | None = None,
         recipes_source: str | None = None,
+        replacing: SavedEntryReplacement | None = None,
     ) -> TechniqueInstance:
         """
         Validate, project, and register without sending prompts or creating attacks.
@@ -114,6 +116,8 @@ class TechniqueService:
                 is off. Defaults to None.
             recipes_source (str | None): Where saved entries are stored, or None for the default folder. Defaults to
                 None.
+            replacing (SavedEntryReplacement | None): The saved technique an edit rebuilds, whose recipe is
+                overwritten instead of created, or None. Defaults to None.
 
         Returns:
             TechniqueInstance: Safe settings for the admitted factory.
@@ -126,8 +130,25 @@ class TechniqueService:
             SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
         """
         if request.persist:
-            return await self._save_async(request=request, owner=owner, recipes_source=recipes_source)
+            return await self._save_async(
+                request=request, owner=owner, recipes_source=recipes_source, replacing=replacing
+            )
         return await asyncio.to_thread(self._create, request)
+
+    async def build_technique_async(self, *, request: CreateTechniqueRequest) -> AttackTechniqueFactory:
+        """
+        Build the technique a create request describes, as creating it does, without registering it.
+
+        An edit builds the saved techniques that name the entry it changes this way, as restore builds them, to check
+        that they still can be.
+
+        Args:
+            request (CreateTechniqueRequest): The technique to build.
+
+        Returns:
+            AttackTechniqueFactory: The built technique.
+        """
+        return await asyncio.to_thread(self._build, request)
 
     def _create(self, request: CreateTechniqueRequest) -> TechniqueInstance:
         with record_private_references() as private_references:
@@ -171,7 +192,12 @@ class TechniqueService:
         return SaveabilityResponse()
 
     async def _save_async(
-        self, *, request: CreateTechniqueRequest, owner: SavedEntryOwner | None, recipes_source: str | None
+        self,
+        *,
+        request: CreateTechniqueRequest,
+        owner: SavedEntryOwner | None,
+        recipes_source: str | None,
+        replacing: SavedEntryReplacement | None = None,
     ) -> TechniqueInstance:
         """
         Check the requested technique as restore would, build it, then save its recipe and register it as saved.
@@ -195,8 +221,10 @@ class TechniqueService:
         await check_saved_technique_async(recipe=recipe)
         with record_private_references() as private_references:
             factory = await asyncio.to_thread(self._build, request)
+        # An edit's running technique keeps its name and tags until the rebuilt one replaces it.
+        running = replacing.entry if replacing is not None else None
         try:
-            await asyncio.to_thread(self._registry.instances.check_runtime_available, factory)
+            await asyncio.to_thread(self._registry.instances.check_runtime_available, factory, ignore=running)
         except TechniqueSelectorConflictError as error:
             raise SavedEntryConflictError(str(error), field=error.field) from error
         result = await asyncio.to_thread(
@@ -209,10 +237,16 @@ class TechniqueService:
             kind=RegistryRecipeKind.TECHNIQUES,
             name=request.name,
             recipe=recipe,
-            register=lambda metadata: self._registry.instances.register_runtime(
-                factory, metadata={**creator, **metadata}
+            register=lambda metadata: (
+                self._registry.instances.register_runtime(factory, metadata={**creator, **metadata})
+                if running is None
+                else self._registry.instances.replace_expected(
+                    factory, name=request.name, expected=running, metadata={**creator, **metadata}
+                )
             ),
             source=recipes_source,
+            replacing=replacing,
+            instance=factory,
         )
         return result
 

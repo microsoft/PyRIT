@@ -24,7 +24,7 @@ from pyrit.auth import caller_principal_scope, get_caller_principal
 from pyrit.backend.authentication_policy import AuthenticationPolicy
 from pyrit.backend.middleware.auth import require_admin
 from pyrit.backend.middleware.runtime import RuntimeAdmissionMiddleware
-from pyrit.backend.routes import configuration, health, targets
+from pyrit.backend.routes import configuration, health, saved_entries, targets
 from pyrit.backend.services import ScenarioRunService, get_converter_service, get_target_service
 from pyrit.backend.services.configuration_file_service import ConfigurationFileService
 from pyrit.backend.services.manual_send_scheduler import get_manual_send_scheduler
@@ -37,7 +37,14 @@ from pyrit.converter import Base64Converter
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import ScenarioRunState
-from pyrit.models.catalog import ComponentRecipe, RegistryEntryOrigin, RunScenarioRequest, ServerCredential
+from pyrit.models.catalog import (
+    ComponentRecipe,
+    RegistryEntryOrigin,
+    RegistryRecipeKind,
+    RunScenarioRequest,
+    SavedEntryRef,
+    ServerCredential,
+)
 from pyrit.prompt_target import OpenAIChatTarget, TextTarget
 from pyrit.registry import AttackTechniqueRegistry, ConverterRegistry, ScorerRegistry, TargetRegistry
 from pyrit.registry.instance_registry import (
@@ -1400,6 +1407,26 @@ async def test_startup_says_when_a_saved_folder_couldnt_be_read_async(
     assert "Fix or delete" not in caplog.text
 
 
+async def test_the_runtime_message_counts_the_failures_left_as_their_files_are_deleted_async(
+    runtime: RuntimeLifecycle, tmp_path: Path
+) -> None:
+    recipes = tmp_path / "recipes"
+    for name in ("broken", "ghost"):
+        _save_recipe(recipes, kind="targets", name=name, document={"class_module": "nowhere", "class_name": "Nope"})
+    await _start_with_recipes_async(runtime, recipes=recipes)
+    assert runtime.message.startswith("2 saved registry entries couldn't be restored.")
+
+    runtime.forget_restore_failure(SavedEntryRef(kind=RegistryRecipeKind.TARGETS, name="broken"))
+    assert runtime.message.startswith("1 saved registry entry couldn't be restored.")
+    runtime.forget_restore_failure(SavedEntryRef(kind=RegistryRecipeKind.TARGETS, name="ghost"))
+
+    assert runtime.message == (
+        "The saved registry entries that couldn't be restored were deleted. Apply the configuration or restart the "
+        "backend to finish recovering."
+    )
+    assert (runtime.state, runtime.outcome) == ("failed", "restore-failed")
+
+
 async def test_startup_with_an_unrestorable_entry_is_not_ready_async(
     runtime: RuntimeLifecycle, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1693,6 +1720,54 @@ async def test_fixing_the_file_and_applying_restores_the_entry_async(runtime: Ru
     config.apply_prepared_reinitialization_async.side_effect = lambda **_: TargetRegistry.reset_registry_singleton()
     lifecycle_module.close_services_async.side_effect = _forget_registry_services_async
 
+    await apply_async(runtime)
+
+    assert (runtime.state, runtime.outcome) == ("ready", "success")
+    assert runtime.status().restore_failures == []
+    assert isinstance(TargetRegistry.get_registry_singleton().instances.get("ghost"), OpenAIChatTarget)
+
+
+@pytest.mark.usefixtures("patch_central_database", "startup_chat")
+async def test_an_edit_that_fixes_an_entry_that_couldnt_be_restored_comes_back_on_apply_async(
+    runtime: RuntimeLifecycle, tmp_path: Path
+) -> None:
+    # The cached service holds the registry it was made with, so it's made again with this test's.
+    get_target_service.cache_clear()
+    recipes = tmp_path / "recipes"
+    unreachable = {"endpoint": "https://api.example.test/v1"}
+    _save_recipe(
+        recipes,
+        kind="targets",
+        name="ghost",
+        document={**_RESTORABLE_TARGET, "params": {**_RESTORABLE_TARGET["params"], **unreachable}},
+    )
+    await _start_with_recipes_async(runtime, recipes=recipes)
+    assert runtime.state == "failed"
+    # The fixture skips the management setup that names the storage source.
+    runtime.app.state.registry_recipes_source = str(recipes)
+    # Only an administrator sees the entries that failed to restore, so only one fixes them.
+    runtime.app.state.authentication_policy = AuthenticationPolicy(mode="local", allow_unauthenticated_admin=True)
+    runtime.app.include_router(saved_entries.router, prefix="/api")
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=runtime.app), base_url="http://test") as client:
+        details = (await client.get("/api/saved-entries/targets/ghost")).json()
+        edit = await client.put(
+            "/api/saved-entries/targets/ghost",
+            json={
+                "expected_version": details["version"],
+                "recipe": {**details["recipe"], "params": _RESTORABLE_TARGET["params"]},
+            },
+        )
+    get_target_service.cache_clear()
+
+    assert (edit.status_code, edit.json()["running"]) == (200, False)
+    assert runtime.state == "failed"
+    assert [failure.name for failure in runtime.status().restore_failures] == ["ghost"]
+    assert TargetRegistry.get_registry_singleton().instances.get("ghost") is None
+
+    config = await runtime._load_async()
+    config.apply_prepared_reinitialization_async.side_effect = lambda **_: TargetRegistry.reset_registry_singleton()
+    lifecycle_module.close_services_async.side_effect = _forget_registry_services_async
     await apply_async(runtime)
 
     assert (runtime.state, runtime.outcome) == ("ready", "success")

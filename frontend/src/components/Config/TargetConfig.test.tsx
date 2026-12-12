@@ -13,6 +13,8 @@ installAutoRefreshTimers();
 jest.mock("../../services/api", () => ({
   targetsApi: {
     listTargets: jest.fn(),
+    getTarget: jest.fn(),
+    deleteTarget: jest.fn(),
     createTarget: jest.fn(),
     detectCapabilities: jest.fn(),
   },
@@ -402,6 +404,30 @@ describe("TargetConfig", () => {
     await user.selectOptions(screen.getByRole("combobox", { name: "Default adversarial target" }), sampleTargets[0].target_registry_name);
 
     expect(onSetDefaultAdversarialTarget).toHaveBeenCalledWith(sampleTargets[0]);
+  });
+
+  it("should move focus to New Target after a target is deleted", async () => {
+    const user = userEvent.setup();
+    const saved = makeTarget({ target_registry_name: "saved_chat", target_type: "OpenAIChatTarget", origin: "saved" });
+    mockedTargetsApi.listTargets
+      .mockResolvedValueOnce({ items: [saved, ...sampleTargets], pagination: { limit: 200, has_more: false } })
+      .mockResolvedValue({ items: sampleTargets, pagination: { limit: 200, has_more: false } });
+    mockedTargetsApi.getTarget.mockResolvedValue(saved);
+    mockedTargetsApi.deleteTarget.mockResolvedValue();
+
+    render(
+      <TestWrapper>
+        <TargetConfig {...defaultProps} />
+      </TestWrapper>
+    );
+    await user.click(await screen.findByRole("button", { name: "Delete target saved_chat" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete target 'saved_chat'?" });
+    await within(dialog).findByText(/deleted for everyone/);
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    expect(mockedTargetsApi.deleteTarget).toHaveBeenCalledWith("saved_chat", "saved_chat-hash");
+    await waitFor(() => expect(screen.queryByText("saved_chat")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "New Target" })).toHaveFocus();
   });
 
   it("should show the adversarial default without an objective default control", async () => {

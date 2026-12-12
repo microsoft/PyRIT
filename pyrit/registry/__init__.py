@@ -50,15 +50,32 @@ if TYPE_CHECKING:
     )
     from pyrit.registry.registry import InstanceHoldingRegistry, ParamBagRegistry, Registry
     from pyrit.registry.registry_metadata import RegistryMetadata
+    from pyrit.registry.registry_recipe_delete import (
+        RegistryEntryInUseError,
+        delete_registry_entry_async,
+        delete_saved_recipe_async,
+    )
+    from pyrit.registry.registry_recipe_edit import (
+        SavedEntryEdit,
+        SavedEntryUnusableError,
+        edit_saved_entry_async,
+        read_saved_recipe_async,
+    )
     from pyrit.registry.registry_recipe_save import (
         NotSaveableError,
+        RegistryEntryChangedError,
         SavedEntryConflictError,
+        SavedEntryEditError,
+        SavedEntryReplacement,
         SavedEntryStorageError,
+        check_saved_name_available,
         check_saved_technique_async,
         copied_entry_name,
         get_class_saveability,
+        hold_saved_entry_lock_async,
         prepare_saved_copy_params_async,
         prepare_saved_params_async,
+        register_saved_entry,
         save_then_register_async,
     )
     from pyrit.registry.scenario_preset_storage import ScenarioPresetConflictError, ScenarioPresetStorage
@@ -89,6 +106,10 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "RegistryMetadata": "pyrit.registry.registry_metadata",
     "NotSaveableError": "pyrit.registry.registry_recipe_save",
     "SavedEntryConflictError": "pyrit.registry.registry_recipe_save",
+    "SavedEntryReplacement": "pyrit.registry.registry_recipe_save",
+    "SavedEntryEditError": "pyrit.registry.registry_recipe_save",
+    "check_saved_name_available": "pyrit.registry.registry_recipe_save",
+    "register_saved_entry": "pyrit.registry.registry_recipe_save",
     "SavedEntryStorageError": "pyrit.registry.registry_recipe_save",
     "copied_entry_name": "pyrit.registry.registry_recipe_save",
     "get_class_saveability": "pyrit.registry.registry_recipe_save",
@@ -96,6 +117,15 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "prepare_saved_copy_params_async": "pyrit.registry.registry_recipe_save",
     "prepare_saved_params_async": "pyrit.registry.registry_recipe_save",
     "save_then_register_async": "pyrit.registry.registry_recipe_save",
+    "hold_saved_entry_lock_async": "pyrit.registry.registry_recipe_save",
+    "RegistryEntryChangedError": "pyrit.registry.registry_recipe_save",
+    "RegistryEntryInUseError": "pyrit.registry.registry_recipe_delete",
+    "delete_registry_entry_async": "pyrit.registry.registry_recipe_delete",
+    "delete_saved_recipe_async": "pyrit.registry.registry_recipe_delete",
+    "SavedEntryEdit": "pyrit.registry.registry_recipe_edit",
+    "SavedEntryUnusableError": "pyrit.registry.registry_recipe_edit",
+    "edit_saved_entry_async": "pyrit.registry.registry_recipe_edit",
+    "read_saved_recipe_async": "pyrit.registry.registry_recipe_edit",
     "SupportsInstances": "pyrit.registry.instance_registry",
     "discover_in_directory": "pyrit.registry.discovery",
     "InitializerMetadata": "pyrit.registry.components",

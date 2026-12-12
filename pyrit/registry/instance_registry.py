@@ -31,7 +31,7 @@ import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeVar, runtime_checkable
+from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeVar, cast, runtime_checkable
 
 from pyrit.auth import get_caller_principal
 from pyrit.models.catalog import RegistryEntryOrigin
@@ -80,6 +80,10 @@ _saved_entry_refusals: ContextVar[list[tuple[str, str]] | None] = ContextVar("_s
 _registration_origin: ContextVar[RegistryEntryOrigin | None] = ContextVar("_registration_origin", default=None)
 # The kind and name of the saved entry being rebuilt in this context, so registering that name marks the entry.
 _saved_entry_registration: ContextVar[tuple[str, str] | None] = ContextVar("_saved_entry_registration", default=None)
+# Entries that lookups by name in this context find instead of what's registered, keyed by registry and name.
+_lookup_overrides: ContextVar[Mapping[tuple[object, str], RegistryEntry[Any]] | None] = ContextVar(
+    "_lookup_overrides", default=None
+)
 
 
 class RegistryNameTakenError(ValueError):
@@ -428,6 +432,31 @@ def saved_entry_registration(*, kind: str, name: str) -> Generator[None, None, N
         _saved_entry_registration.reset(token)
 
 
+@contextmanager
+def registry_lookup_overrides(
+    overrides: Mapping[tuple[InstanceRegistry[Any], str], RegistryEntry[Any]],
+) -> Generator[None, None, None]:
+    """
+    Have lookups by name in this context find the given entries instead of what's registered.
+
+    Only this task, and the tasks it starts and the work it hands to ``asyncio.to_thread`` meanwhile, see them, so
+    other requests never find an entry that isn't registered. An edit builds the saved entries that name the entry it
+    changes this way, against the new object, before anything is registered.
+
+    Args:
+        overrides (Mapping[tuple[InstanceRegistry[Any], str], RegistryEntry[Any]]): The entry each registry finds
+            under each name.
+
+    Yields:
+        None: Control returns to the caller while lookups find the entries.
+    """
+    token = _lookup_overrides.set(dict(overrides))
+    try:
+        yield
+    finally:
+        _lookup_overrides.reset(token)
+
+
 @runtime_checkable
 class InstanceRegistry(Protocol[T]):
     """
@@ -468,8 +497,28 @@ class InstanceRegistry(Protocol[T]):
         """Raise if ``name`` is reserved or already registered."""
         ...
 
+    def reserve_for_startup_entry(self, name: str) -> None:
+        """Keep ``name`` for the deleted startup entry that comes back under it when this container is rebuilt."""
+        ...
+
+    def is_reserved_for_startup_entry(self, name: str) -> bool:
+        """Return whether a deleted startup entry comes back under ``name`` when this container is rebuilt."""
+        ...
+
     def unregister(self, name: str, *, expected_entry: RegistryEntry[T] | None = None) -> T | None:
         """Remove and return ``name`` when it still refers to ``expected_entry``, if supplied."""
+        ...
+
+    def replace_expected(
+        self,
+        instance: T,
+        *,
+        name: str,
+        expected: RegistryEntry[T],
+        tags: dict[str, str] | list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> RegistryEntry[T]:
+        """Replace ``expected`` under ``name`` with a new entry in one step, if it's still registered."""
         ...
 
     def get_entry(self, name: str) -> RegistryEntry[T] | None:
@@ -596,6 +645,8 @@ class DefaultInstanceRegistry(Generic[T]):
         self._instance_version = 0
         self._instance_type: type[T] | Callable[[], type[T]] | None = instance_type
         self._reserved_names = frozenset(reserved_names or ())
+        # Names of deleted startup entries, which come back under them when the registries are rebuilt.
+        self._startup_names: set[str] = set()
         self._entry_kind = entry_kind
 
     @property
@@ -716,14 +767,61 @@ class DefaultInstanceRegistry(Generic[T]):
                 self.validate_name_available(name)
             else:
                 refuse_saved_entry(previous)
-            if previous is not None:
-                self._forget_owner(previous)
-            self._registry_items[name] = entry
-            owner = get_entry_owner(entry)
-            if owner is not None and is_private_entry(entry):
-                self._private_entry_counts[owner] = self._private_entry_counts.get(owner, 0) + 1
-            self._metadata_cache = None
-            self._instance_version += 1
+            self._install(entry, previous=previous)
+
+    def replace_expected(
+        self,
+        instance: T,
+        *,
+        name: str,
+        expected: RegistryEntry[T],
+        tags: dict[str, str] | list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> RegistryEntry[T]:
+        """
+        Replace the entry registered under a name with a new one, in one step, if it's still the expected entry.
+
+        Lookups find the old entry or the new one, never neither. An edit replaces a saved entry it rebuilt this way.
+
+        Args:
+            instance (T): The new instance.
+            name (str): The registry name.
+            expected (RegistryEntry[T]): The entry the caller read, which must still be registered under the name.
+            tags (dict[str, str] | list[str] | None): Tags for the new entry. Defaults to None.
+            metadata (dict[str, Any] | None): Metadata for the new entry. Defaults to None.
+
+        Returns:
+            RegistryEntry[T]: The new entry.
+
+        Raises:
+            TypeError: If this registry was created with an ``instance_type`` and ``instance`` is not of that type.
+            RegistryNameTakenError: If the name no longer refers to the expected entry.
+        """
+        expected_type = self._resolve_instance_type()
+        if expected_type is not None and not isinstance(instance, expected_type):
+            raise TypeError(
+                f"Cannot register a {type(instance).__name__!r} instance in a registry "
+                f"of {expected_type.__name__!r} instances."
+            )
+        entry = RegistryEntry(
+            name=name, instance=instance, tags=self._normalize_tags(tags), metadata=dict(metadata or {})
+        )
+        with self._lock:
+            if self._registry_items.get(name) is not expected:
+                raise RegistryNameTakenError(f"'{name}' was replaced or removed while it was being changed.")
+            self._install(entry, previous=expected)
+        return entry
+
+    def _install(self, entry: RegistryEntry[T], *, previous: RegistryEntry[T] | None) -> None:
+        """Put an entry under its name in place of the previous one; the caller holds the lock."""
+        if previous is not None:
+            self._forget_owner(previous)
+        self._registry_items[entry.name] = entry
+        owner = get_entry_owner(entry)
+        if owner is not None and is_private_entry(entry):
+            self._private_entry_counts[owner] = self._private_entry_counts.get(owner, 0) + 1
+        self._metadata_cache = None
+        self._instance_version += 1
 
     def _forget_owner(self, entry: RegistryEntry[T]) -> None:
         owner = get_entry_owner(entry)
@@ -773,6 +871,32 @@ class DefaultInstanceRegistry(Generic[T]):
                     _record_saved_entry_refusal(previous)
                 raise RegistryNameTakenError(f"Instance '{name}' already exists")
 
+    def reserve_for_startup_entry(self, name: str) -> None:
+        """
+        Keep a name for the deleted startup entry that comes back under it when the registries are rebuilt.
+
+        A saved entry under the name would clash with the startup entry then, so saving refuses the name. A Temporary
+        entry can still use it.
+
+        Args:
+            name (str): The deleted startup entry's name.
+        """
+        with self._lock:
+            self._startup_names.add(name)
+
+    def is_reserved_for_startup_entry(self, name: str) -> bool:
+        """
+        Say whether a deleted startup entry comes back under a name when the registries are rebuilt.
+
+        Args:
+            name (str): The name to check.
+
+        Returns:
+            bool: Whether a startup entry under the name was deleted since this container was built.
+        """
+        with self._lock:
+            return name in self._startup_names
+
     def unregister(self, name: str, *, expected_entry: RegistryEntry[T] | None = None) -> T | None:
         """
         Remove a registered instance by name.
@@ -805,7 +929,8 @@ class DefaultInstanceRegistry(Generic[T]):
         """
         Get the full entry (including tags) by name.
 
-        Every lookup by name goes through here, and a private entry is returned only to its owner.
+        Every lookup by name goes through here, and a private entry is returned only to its owner. Inside
+        ``registry_lookup_overrides``, an entry given for the name is returned instead.
 
         Args:
             name (str): The registry name of the entry.
@@ -813,6 +938,9 @@ class DefaultInstanceRegistry(Generic[T]):
         Returns:
             RegistryEntry[T] | None: The entry, or None if not found or private to another caller.
         """
+        overrides = _lookup_overrides.get()
+        if overrides is not None and (override := overrides.get((self, name))) is not None:
+            return cast("RegistryEntry[T]", override)
         with self._lock:
             entry = self._registry_items.get(name)
         if entry is None or not is_visible_to_caller(entry):

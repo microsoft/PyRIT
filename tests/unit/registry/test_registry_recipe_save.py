@@ -7,7 +7,8 @@ import json
 import os
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,23 +20,39 @@ from azure.core.exceptions import AzureError
 from pyrit.converter import Base64Converter, ToneConverter
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import ComponentType, Parameter, RegistryReference
-from pyrit.models.catalog import ComponentRecipe, RegistryEntryOrigin, RegistryRecipeKind, TechniqueRecipe
+from pyrit.models.catalog import (
+    ComponentRecipe,
+    RegistryEntryOrigin,
+    RegistryRecipeKind,
+    SavedEntryOwner,
+    StoredRecipe,
+    TechniqueRecipe,
+)
 from pyrit.prompt_target import OpenAIChatTarget, PromptTarget, RoundRobinTarget, TextTarget
 from pyrit.registry import (
     AttackRegistry,
     ConverterRegistry,
     NotSaveableError,
     SavedEntryConflictError,
+    SavedEntryEditError,
+    SavedEntryReplacement,
     SavedEntryStorageError,
     ScorerRegistry,
     TargetRegistry,
     check_saved_technique_async,
     get_class_saveability,
+    hold_saved_entry_lock_async,
     prepare_saved_copy_params_async,
     prepare_saved_params_async,
+    register_saved_entry,
     save_then_register_async,
 )
-from pyrit.registry.instance_registry import RegistryNameTakenError, registration_origin, registry_entry_origin
+from pyrit.registry.instance_registry import (
+    SAVED_ENTRY_METADATA_KEY,
+    RegistryNameTakenError,
+    registration_origin,
+    registry_entry_origin,
+)
 from pyrit.registry.registry_recipe_save import _refuse_temporary_references
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
 from pyrit.score import SubStringScorer
@@ -389,6 +406,51 @@ def test_refuse_temporary_references_refuses_a_kind_that_saved_entries_cant_use(
     )
 
 
+_TONE_RECIPE = ComponentRecipe(
+    class_module="pyrit.converter.tone_converter",
+    class_name="ToneConverter",
+    params={"converter_target": "saved_chat", "tone": "formal"},
+)
+
+
+async def test_save_then_register_async_refuses_a_recipe_naming_an_entry_deleted_after_it_was_checked(
+    tmp_path: Path,
+) -> None:
+    register = MagicMock()
+
+    with pytest.raises(SavedEntryConflictError) as refusal:
+        await save_then_register_async(
+            kind=RegistryRecipeKind.CONVERTERS,
+            name="formal_tone",
+            recipe=_TONE_RECIPE,
+            register=register,
+            source=str(tmp_path),
+        )
+
+    assert str(refusal.value) == "Target 'saved_chat' was deleted while this was being saved, so it can't be saved now."
+    assert refusal.value.field is None
+    register.assert_not_called()
+    assert not (tmp_path / "converters" / "formal_tone.json").exists()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_save_then_register_async_refuses_a_recipe_naming_a_temporary_entry_that_took_a_deleted_ones_name(
+    tmp_path: Path,
+) -> None:
+    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="saved_chat")
+
+    with pytest.raises(SavedEntryConflictError):
+        await save_then_register_async(
+            kind=RegistryRecipeKind.CONVERTERS,
+            name="formal_tone",
+            recipe=_TONE_RECIPE,
+            register=MagicMock(),
+            source=str(tmp_path),
+        )
+
+    assert not (tmp_path / "converters" / "formal_tone.json").exists()
+
+
 class _RegionAttack(PromptSendingAttack):
     """An attack that reads its region from this server's environment when it's left empty."""
 
@@ -547,3 +609,159 @@ async def test_prepare_saved_copy_params_async_refuses_a_credential_even_one_its
     assert await prepare_saved_copy_params_async(
         registry=registry, type_name="ToneConverter", cls=ToneConverter, params={"tone": "formal"}
     ) == {"tone": "formal"}
+
+
+@pytest.mark.parametrize(
+    ("kind", "previous", "recipe", "message"),
+    [
+        (
+            RegistryRecipeKind.TARGETS,
+            _TEXT_RECIPE,
+            ComponentRecipe(class_module="pyrit.prompt_target.round_robin_target", class_name="RoundRobinTarget"),
+            "A saved target's class can't change.",
+        ),
+        (
+            RegistryRecipeKind.TARGETS,
+            ComponentRecipe(class_module="contoso.targets", class_name="TextTarget"),
+            _TEXT_RECIPE,
+            "A saved target's class can't change.",
+        ),
+        (
+            RegistryRecipeKind.CONVERTERS,
+            ComponentRecipe(
+                class_module="pyrit.converter.base64_converter", class_name="Base64Converter", source="startup_base64"
+            ),
+            ComponentRecipe(class_module="pyrit.converter.base64_converter", class_name="Base64Converter"),
+            "The converter a saved copy copies can't change.",
+        ),
+        (
+            RegistryRecipeKind.TARGETS,
+            _TEXT_RECIPE.model_copy(update={"owner": SavedEntryOwner(oid="ada", name="Ada")}),
+            _TEXT_RECIPE.model_copy(update={"owner": SavedEntryOwner(oid="ben", name="Ben")}),
+            "Who saved a saved target can't change.",
+        ),
+        (
+            RegistryRecipeKind.TECHNIQUES,
+            TechniqueRecipe(type="PromptSendingAttack"),
+            TechniqueRecipe(type="RedTeamingAttack"),
+            "A saved technique's attack type can't change.",
+        ),
+    ],
+)
+async def test_an_edit_refuses_a_recipe_that_changes_what_a_saved_entry_keeps(
+    tmp_path: Path,
+    kind: RegistryRecipeKind,
+    previous: ComponentRecipe | TechniqueRecipe,
+    recipe: ComponentRecipe | TechniqueRecipe,
+    message: str,
+) -> None:
+    storage = RegistryRecipeStorage(kind=kind, source=str(tmp_path))
+    version = storage.create_recipe(name="kept", recipe=previous)
+    register = MagicMock()
+
+    async with hold_saved_entry_lock_async():
+        with pytest.raises(SavedEntryEditError, match=f"^{re.escape(message)}"):
+            await save_then_register_async(
+                kind=kind,
+                name="kept",
+                recipe=recipe,
+                register=register,
+                source=str(tmp_path),
+                replacing=SavedEntryReplacement(version=version, previous=previous),
+            )
+
+    register.assert_not_called()
+    stored = storage.read_recipe("kept")
+    assert isinstance(stored, StoredRecipe)
+    assert stored.version == version
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("refused", [None, "pool_tone"])
+async def test_an_edit_builds_the_saved_entries_that_use_it_with_its_new_object_first(
+    tmp_path: Path, refused: str | None
+) -> None:
+    targets = TargetRegistry.get_registry_singleton().instances
+    converters = ConverterRegistry.get_registry_singleton().instances
+    target_storage = RegistryRecipeStorage(kind=RegistryRecipeKind.TARGETS, source=str(tmp_path))
+    version = target_storage.create_recipe(name="east", recipe=_TEXT_RECIPE)
+    target_storage.create_recipe(name="west", recipe=_TEXT_RECIPE)
+    target_storage.create_recipe(
+        name="pool",
+        recipe=ComponentRecipe(
+            class_module="pyrit.prompt_target.round_robin_target",
+            class_name="RoundRobinTarget",
+            params={"targets": ["east", "west"]},
+        ),
+    )
+    RegistryRecipeStorage(kind=RegistryRecipeKind.CONVERTERS, source=str(tmp_path)).create_recipe(
+        name="pool_tone",
+        recipe=ComponentRecipe(
+            class_module="pyrit.converter.tone_converter",
+            class_name="ToneConverter",
+            params={"converter_target": "pool", "tone": "formal"},
+        ),
+    )
+    old_east, old_pool = TextTarget(), MockPromptTarget()
+    for name, target in (("east", old_east), ("west", TextTarget()), ("pool", old_pool)):
+        targets.register(target, name=name, metadata={SAVED_ENTRY_METADATA_KEY: "targets"})
+    converters.register(Base64Converter(), name="pool_tone", metadata={SAVED_ENTRY_METADATA_KEY: "converters"})
+    new_east = TextTarget()
+    built: dict[str, object] = {}
+    seen: list[tuple[str, object, object]] = []
+    released: list[str] = []
+
+    @asynccontextmanager
+    async def build_unregistered(stored: StoredRecipe) -> AsyncGenerator[object, None]:
+        seen.append((stored.ref.name, targets.get("east"), targets.get("pool")))
+        if stored.ref.name == refused:
+            raise ValueError("the pool answers differently now")
+        built[stored.ref.name] = (
+            MockPromptTarget() if stored.ref.kind is RegistryRecipeKind.TARGETS else Base64Converter()
+        )
+        try:
+            yield built[stored.ref.name]
+        finally:
+            released.append(stored.ref.name)
+
+    async with hold_saved_entry_lock_async():
+        replacing = SavedEntryReplacement(
+            version=version,
+            previous=_TEXT_RECIPE,
+            entry=targets.get_entry("east"),
+            build_unregistered=build_unregistered,
+        )
+        refusal: SavedEntryConflictError | None = None
+        try:
+            await save_then_register_async(
+                kind=RegistryRecipeKind.TARGETS,
+                name="east",
+                recipe=_TEXT_RECIPE,
+                register=lambda metadata: register_saved_entry(
+                    instances=targets, instance=new_east, name="east", metadata=metadata, replacing=replacing
+                ),
+                source=str(tmp_path),
+                replacing=replacing,
+                instance=new_east,
+            )
+        except SavedEntryConflictError as error:
+            refusal = error
+
+    # The pool is built against the edited target, and what uses the pool against the pool just built.
+    assert seen[0] == ("pool", new_east, old_pool)
+    assert seen[1][:2] == ("pool_tone", new_east)
+    assert seen[1][2] is built["pool"]
+    assert released == (["pool_tone", "pool"] if refused is None else ["pool"])
+    assert targets.get("pool") is old_pool
+    if refused is None:
+        assert refusal is None
+        assert targets.get("east") is new_east
+    else:
+        assert str(refusal) == (
+            "Saved target 'east' can't change this way: saved converter 'pool_tone' uses it and couldn't be built "
+            "with the new settings (the pool answers differently now)."
+        )
+        assert targets.get("east") is old_east
+        stored = target_storage.read_recipe("east")
+        assert isinstance(stored, StoredRecipe)
+        assert stored.version == version

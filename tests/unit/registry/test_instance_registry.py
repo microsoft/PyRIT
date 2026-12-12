@@ -7,6 +7,7 @@ registry exposes as its ``.instances`` property, plus the ``InstanceRegistry`` a
 ``SupportsInstances`` protocols.
 """
 
+import asyncio
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
@@ -33,6 +34,7 @@ from pyrit.registry.instance_registry import (
     record_saved_entry_refusals,
     registration_origin,
     registry_entry_origin,
+    registry_lookup_overrides,
     saved_entry_registration,
 )
 
@@ -457,6 +459,67 @@ class TestUnregister:
         registry.unregister("name1")
 
         assert registry.list_metadata() == []
+
+
+class TestReplaceExpected:
+    """Tests for replacing an entry in one step, as an edit replaces a saved entry."""
+
+    def test_replaces_a_saved_entry_it_expects_in_one_step(self, registry: DefaultInstanceRegistry[_TestItem]) -> None:
+        saved = {SAVED_ENTRY_METADATA_KEY: "converters"}
+        registry.register(_item("old"), name="name", metadata=saved)
+        expected = registry.get_entry("name")
+        assert expected is not None
+        new = _item("new")
+
+        entry = registry.replace_expected(new, name="name", expected=expected, tags=["fresh"], metadata=saved)
+
+        assert registry.get_entry("name") is entry
+        assert (entry.instance, entry.tags, entry.metadata) == (new, {"fresh": ""}, saved)
+
+    @pytest.mark.parametrize("replaced", [True, False])
+    def test_refuses_when_the_name_no_longer_refers_to_the_expected_entry(
+        self, registry: DefaultInstanceRegistry[_TestItem], replaced: bool
+    ) -> None:
+        registry.register(_item("old"), name="name")
+        expected = registry.get_entry("name")
+        assert expected is not None
+        newcomer = _item("newcomer")
+        if replaced:
+            registry.register(newcomer, name="name", replace=True)
+        else:
+            registry.unregister("name")
+
+        with pytest.raises(RegistryNameTakenError, match="^'name' was replaced or removed while it was being changed"):
+            registry.replace_expected(_item("new"), name="name", expected=expected)
+
+        assert registry.get("name") is (newcomer if replaced else None)
+
+
+async def test_lookup_overrides_reach_only_the_work_started_inside_their_block(
+    registry: DefaultInstanceRegistry[_TestItem],
+) -> None:
+    real, stand_in = _item("real"), _item("stand_in")
+    registry.register(real, name="name")
+    other = DefaultInstanceRegistry[_TestItem]()
+    other.register(real, name="name")
+    inside, looked_up = asyncio.Event(), asyncio.Event()
+
+    async def look_up_elsewhere_async() -> _TestItem | None:
+        await inside.wait()
+        found = registry.get("name")
+        looked_up.set()
+        return found
+
+    elsewhere = asyncio.create_task(look_up_elsewhere_async())
+    with registry_lookup_overrides({(registry, "name"): RegistryEntry(name="name", instance=stand_in)}):
+        assert registry.get("name") is stand_in
+        assert await asyncio.to_thread(registry.get, "name") is stand_in
+        assert other.get("name") is real
+        inside.set()
+        await looked_up.wait()
+
+    assert await elsewhere is real
+    assert registry.get("name") is real
 
 
 class TestGetNamesAndAllInstances:

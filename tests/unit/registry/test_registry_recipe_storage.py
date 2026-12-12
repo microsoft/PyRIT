@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -270,6 +271,32 @@ class TestRegistryRecipeStorageListing:
         assert (ignored.kind, ignored.file_name) == (RegistryRecipeKind.SCORERS, "Bad-Name.json")
         assert "Bad-Name" in ignored.message
 
+    @pytest.mark.parametrize("entry", ["locked", "broken link"])
+    def test_reads_one_file_that_cant_be_read_as_the_listing_reports_it(self, tmp_path: Path, entry: str) -> None:
+        folder = tmp_path / "scorers"
+        if entry == "locked":
+            _write(folder, "odd", json.dumps(_TARGET))
+            read = patch(
+                "pyrit.registry.file_document_storage._read_regular_file",
+                side_effect=PermissionError(13, "Permission denied"),
+            )
+        else:
+            folder.mkdir()
+            try:
+                (folder / "odd.json").symlink_to(tmp_path / "missing_target.json")
+            except OSError:
+                pytest.skip("Creating symbolic links isn't permitted here")
+            read = nullcontext()
+        storage = RegistryRecipeStorage(kind=RegistryRecipeKind.SCORERS, source=str(tmp_path))
+
+        with read:
+            (listed,) = storage.list_recipes().failures
+            read_back = storage.read_recipe("odd")
+
+        # A file the runtime lists as unreadable can then be deleted without a version, as it was listed.
+        assert read_back == listed
+        assert (read_back.reason, read_back.version) == (RestoreFailureReason.UNREADABLE_RECIPE, None)
+
     def test_accepts_a_byte_order_mark(self, tmp_path: Path) -> None:
         _write(tmp_path / "targets", "from_notepad", b"\xef\xbb\xbf" + json.dumps(_TARGET).encode("utf-8"))
 
@@ -390,6 +417,7 @@ class TestRegistryRecipeStorageWrites:
 
         assert "owner" not in json.loads((tmp_path / "targets" / "contoso_gpt4o.json").read_text())
 
+    @pytest.mark.parametrize("replace", [False, True])
     @pytest.mark.parametrize(
         ("kind", "recipe"),
         [
@@ -397,13 +425,17 @@ class TestRegistryRecipeStorageWrites:
             (RegistryRecipeKind.TECHNIQUES, TechniqueRecipe.model_validate({"type": "RedTeamingAttack"})),
         ],
     )
-    def test_labels_a_new_recipe_with_the_format_version_this_pyrit_writes(
-        self, tmp_path: Path, kind: RegistryRecipeKind, recipe: ComponentRecipe | TechniqueRecipe
+    def test_labels_a_new_or_changed_recipe_with_the_format_version_this_pyrit_writes(
+        self, tmp_path: Path, kind: RegistryRecipeKind, recipe: ComponentRecipe | TechniqueRecipe, replace: bool
     ) -> None:
         storage = RegistryRecipeStorage(kind=kind, source=str(tmp_path))
+        version = storage.create_recipe(name="contoso", recipe=recipe) if replace else None
 
         with patch("pyrit.registry.registry_recipe_storage.RECIPE_SCHEMA_VERSION", 2):
-            storage.create_recipe(name="contoso", recipe=recipe)
+            if version is None:
+                storage.create_recipe(name="contoso", recipe=recipe)
+            else:
+                storage.replace_recipe(name="contoso", recipe=recipe, expected_version=version)
 
         assert json.loads((tmp_path / kind.value / "contoso.json").read_text())["schema_version"] == 2
         assert recipe.schema_version == 1

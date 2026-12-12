@@ -13,17 +13,30 @@ from pyrit.backend.models import (
     ScorerTypeResponse,
 )
 from pyrit.backend.models.common import CursorStr, IdentifierStr, NotSaveableProblemDetail
+from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
 from pyrit.backend.models.scorers import (
     UnregisteredScorer,
 )
 from pyrit.backend.routes.common import (
+    DELETE_ENTRY_RESPONSES,
     NOT_SAVEABLE_PROBLEM_TYPE,
+    SAVED_RECIPE_RESPONSES,
+    UPDATE_SAVED_ENTRY_RESPONSES,
+    ExpectedHash,
+    delete_refusals_as_http,
     not_saveable_response,
+    read_saved_entry_async,
     saved_entry_owner_from_request,
+    update_saved_entry_route_async,
 )
 from pyrit.backend.services.scorer_service import get_scorer_service
-from pyrit.models.catalog import ScorerInstance
-from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
+from pyrit.models.catalog import RegistryRecipeKind, ScorerInstance
+from pyrit.registry import (
+    NotSaveableError,
+    SavedEntryConflictError,
+    SavedEntryStorageError,
+    delete_registry_entry_async,
+)
 
 router = APIRouter(prefix="/scorers", tags=["scorers"])
 
@@ -123,3 +136,63 @@ async def get_scorer(scorer_registry_name: IdentifierStr) -> ScorerInstance:  # 
             detail=f"Scorer '{scorer_registry_name}' not found",
         )
     return scorer
+
+
+@router.delete("/{scorer_registry_name}", status_code=status.HTTP_204_NO_CONTENT, responses=DELETE_ENTRY_RESPONSES)
+async def delete_scorer(  # pyrit-async-suffix-exempt
+    *, scorer_registry_name: IdentifierStr, request: Request, expected_hash: ExpectedHash = None
+) -> None:
+    """
+    Delete a scorer for everyone, with its saved file if it was saved.
+
+    A startup scorer comes back when the configuration is applied again or the backend restarts.
+
+    Raises:
+        HTTPException: 404 if no scorer you can see has the name, 409 if it changed since it was read or a saved
+            entry names it, or 503 if saved entries can't be read or written.
+    """
+    with delete_refusals_as_http():
+        removed = await delete_registry_entry_async(
+            kind=RegistryRecipeKind.SCORERS,
+            name=scorer_registry_name,
+            expected_hash=expected_hash,
+            source=getattr(request.app.state, "registry_recipes_source", None),
+        )
+    if removed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Scorer '{scorer_registry_name}' not found")
+
+
+@router.get("/{scorer_registry_name}/recipe", response_model=SavedEntryResponse, responses=SAVED_RECIPE_RESPONSES)
+async def get_saved_scorer_recipe(  # pyrit-async-suffix-exempt
+    *, scorer_registry_name: IdentifierStr, request: Request
+) -> SavedEntryResponse:
+    """
+    Get a saved scorer's recipe and its file version, to change it with PUT on the scorer.
+
+    Returns:
+        SavedEntryResponse: The file's version, problem, and recipe.
+
+    Raises:
+        HTTPException: 404 if no saved scorer you can see has the name, 503 if storage can't be read.
+    """
+    return await read_saved_entry_async(
+        kind=RegistryRecipeKind.SCORERS, name=scorer_registry_name, request=request, running_only=True
+    )
+
+
+@router.put("/{scorer_registry_name}", response_model=SavedEntryUpdateResponse, responses=UPDATE_SAVED_ENTRY_RESPONSES)
+async def update_saved_scorer(  # pyrit-async-suffix-exempt
+    *, scorer_registry_name: IdentifierStr, body: UpdateSavedEntryRequest, request: Request
+) -> SavedEntryUpdateResponse | JSONResponse:
+    """
+    Change a saved scorer: send the recipe its GET returned, changed, with its version.
+
+    The scorer is rebuilt with your rights through the API that creates one, and replaces the running one. Its
+    name, its class or attack type, and who saved it stay the same.
+
+    Returns:
+        SavedEntryUpdateResponse | JSONResponse: The recipe as written, or a not-saveable problem response.
+    """
+    return await update_saved_entry_route_async(
+        kind=RegistryRecipeKind.SCORERS, name=scorer_registry_name, body=body, request=request, running_only=True
+    )

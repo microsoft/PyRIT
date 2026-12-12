@@ -161,12 +161,24 @@ export const useTargetTableStyles = makeStyles({
     textAlign: 'center',
     color: tokens.colorNeutralForeground3,
   },
+  // Narrow, since it sticks over the scrolling columns: just Hide and Delete side by side, wider for touch targets.
   actionCell: {
-    width: '100px',
+    width: '4rem',
+    paddingLeft: tokens.spacingHorizontalXXS,
+    paddingRight: tokens.spacingHorizontalXXS,
     position: 'sticky',
     insetInlineEnd: 0,
     backgroundColor: 'inherit',
     borderLeft: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
+    [TOUCH_INPUT_QUERY]: {
+      width: '7rem',
+    },
+  },
+  rowActions: {
+    display: 'flex',
+    flexWrap: 'nowrap',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalS,
   },
   actionCellBeforeDetection: {
     insetInlineEnd: DETECTION_COLUMN_WIDTH,

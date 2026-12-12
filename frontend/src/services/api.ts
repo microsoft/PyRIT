@@ -467,9 +467,22 @@ export const configurationApi = {
   },
 }
 
+/** The query a registry delete sends, so an entry that changed since it was read isn't deleted. */
+function deleteParams(expectedHash?: string): { params: Record<string, string> } {
+  return { params: expectedHash ? { expected_hash: expectedHash } : {} }
+}
+
 export const runtimeApi = {
   getReadiness: async (): Promise<RuntimeReadiness> => {
     return (await apiClient.get<RuntimeReadiness>('/runtime')).data
+  },
+}
+
+/** The saved files the runtime lists as failed to restore; delete any other entry through its own kind. */
+export const savedEntriesApi = {
+  delete: async (kind: RegistryRecipeKind, name: string, expectedVersion: string | null): Promise<void> => {
+    const params = expectedVersion === null ? {} : { expected_version: expectedVersion }
+    await apiClient.delete(`/saved-entries/${kind}/${encodeURIComponent(name)}`, { params })
   },
 }
 
@@ -497,6 +510,10 @@ export const targetsApi = {
   getTarget: async (targetRegistryName: string): Promise<TargetInstance> => {
     const response = await apiClient.get<TargetInstance>(`/targets/${encodeURIComponent(targetRegistryName)}`)
     return response.data
+  },
+
+  deleteTarget: async (targetRegistryName: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/targets/${encodeURIComponent(targetRegistryName)}`, deleteParams(expectedHash))
   },
 
   createTarget: async (request: CreateTargetRequest): Promise<TargetInstance> => {
@@ -531,6 +548,11 @@ export const techniquesApi = {
     signal?: AbortSignal,
   ): Promise<SaveabilityResponse> =>
     (await apiClient.post<SaveabilityResponse>('/techniques/saveability', request, withConfig({ signal }))).data,
+  getTechnique: async (name: string): Promise<TechniqueInstance> =>
+    (await apiClient.get<TechniqueInstance>(`/techniques/${encodeURIComponent(name)}`)).data,
+  deleteTechnique: async (name: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/techniques/${encodeURIComponent(name)}`, deleteParams(expectedHash))
+  },
   getConfiguration: async (name: string): Promise<TechniqueConfiguration> =>
     (await apiClient.get<TechniqueConfiguration>(`/techniques/${encodeURIComponent(name)}/configuration`)).data,
   validateEdit: async (request: TechniqueOverride): Promise<TechniqueEditResponse> =>
@@ -569,8 +591,8 @@ export const convertersApi = {
     return response.data
   },
 
-  deleteConverter: async (converterId: string): Promise<void> => {
-    await apiClient.delete(`/converters/${encodeURIComponent(converterId)}`)
+  deleteConverter: async (converterId: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/converters/${encodeURIComponent(converterId)}`, deleteParams(expectedHash))
   },
 
   previewConversion: async (request: ConverterPreviewRequest): Promise<ConverterPreviewResponse> => {
@@ -765,6 +787,11 @@ export const scoresApi = {
 }
 
 export const scorersApi = {
+  getScorer: async (scorerRegistryName: string): Promise<import('@/types').ScorerInstance> =>
+    (await apiClient.get<import('@/types').ScorerInstance>(`/scorers/${encodeURIComponent(scorerRegistryName)}`)).data,
+  deleteScorer: async (scorerRegistryName: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/scorers/${encodeURIComponent(scorerRegistryName)}`, deleteParams(expectedHash))
+  },
   listTypes: async (signal?: AbortSignal): Promise<{ items: import('@/types').ScorerTypeEntry[] }> => {
     const response = await apiClient.get<{ items: import('@/types').ScorerTypeEntry[] }>(
       '/scorers/types',
@@ -1309,4 +1336,8 @@ export const promptGenerationsApi = {
   },
 }
 
-import type { RuntimeReadiness, RuntimeStatus } from '@/types'
+import type {
+  RegistryRecipeKind,
+  RuntimeReadiness,
+  RuntimeStatus,
+} from '@/types'

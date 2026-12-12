@@ -29,8 +29,10 @@ from pyrit.registry.file_document_storage import DocumentStorageUnavailableError
 from pyrit.registry.instance_registry import RegistryNameTakenError, saved_entry_registration
 from pyrit.registry.registry_recipe_rules import (
     SavedEntryRefusedError,
+    check_held_credentials,
     check_saved_copy_params,
     check_saved_entry_params,
+    is_same_saved_class_module,
     resolve_listed_credential,
 )
 from pyrit.registry.registry_recipe_storage import RecipeListing, RegistryRecipeStorage, safe_failure_text
@@ -291,9 +293,7 @@ class RegistryRecipeRestorer:
         except KeyError as error:
             message = f"'{recipe.class_name}' is not a registered {self._singular(ref.kind)} class."
             raise RecipeRejectedError(reason=RestoreFailureReason.UNKNOWN_CLASS, message=message) from error
-        # Classes are found by registered name, so one that moved within PyRIT is still the same class.
-        moved_within_pyrit = _is_pyrit_module(cls.__module__) and _is_pyrit_module(recipe.class_module)
-        if cls.__module__ != recipe.class_module and not moved_within_pyrit:
+        if not is_same_saved_class_module(saved=recipe.class_module, registered=cls.__module__):
             message = (
                 f"'{recipe.class_name}' is registered from '{cls.__module__}', "
                 f"but the saved entry was made with the one in '{recipe.class_module}'."
@@ -371,6 +371,37 @@ class RegistryRecipeRestorer:
         parameters = self._class_parameters(registry=attack_registry, name=recipe.type, cls=attack_class)
         check_saved_entry_params(cls=attack_class, parameters=parameters, params=recipe.params)
         return self.recipe_references(kind=RegistryRecipeKind.TECHNIQUES, recipe=recipe)
+
+    def check_held_credentials(self, *, kind: RegistryRecipeKind, recipe: ComponentRecipe | TechniqueRecipe) -> None:
+        """
+        Refuse a saved recipe that holds a credential, as restore refuses it, so its settings are never shown.
+
+        Which parameters are credentials depends on the class, so a recipe whose class or attack type isn't registered
+        can't be checked, and is refused too.
+
+        Args:
+            kind (RegistryRecipeKind): The kind of entry the recipe saves.
+            recipe (ComponentRecipe | TechniqueRecipe): The recipe.
+
+        Raises:
+            RecipeRejectedError: If the class or attack type isn't registered.
+            SavedEntryRefusedError: If the recipe holds a credential.
+        """
+        if isinstance(recipe, TechniqueRecipe):
+            from pyrit.registry.components.attack_registry import AttackRegistry
+
+            registry: Registry[Any, Any] = AttackRegistry.get_registry_singleton()
+            class_name, label = recipe.type, "attack type"
+        else:
+            registry = self._get_registry(kind)
+            class_name, label = recipe.class_name, f"{self._singular(kind)} class"
+        try:
+            cls = registry.get_class(class_name)
+        except KeyError as error:
+            message = f"'{class_name}' is not a registered {label}."
+            raise RecipeRejectedError(reason=RestoreFailureReason.UNKNOWN_CLASS, message=message) from error
+        parameters = self._class_parameters(registry=registry, name=class_name, cls=cls)
+        check_held_credentials(cls=cls, parameters=parameters, params=recipe.params)
 
     def recipe_references(
         self, *, kind: RegistryRecipeKind, recipe: ComponentRecipe | TechniqueRecipe
@@ -674,16 +705,6 @@ class RegistryRecipeRestorer:
         except Exception:
             return name
         return f"{name}: {redact_urls(text)}" if text else name
-
-
-def _is_pyrit_module(module: str) -> bool:
-    """
-    Return whether a module is part of PyRIT.
-
-    Returns:
-        bool: True for ``pyrit`` and its submodules.
-    """
-    return module == "pyrit" or module.startswith("pyrit.")
 
 
 class RecipeRejectedError(Exception):

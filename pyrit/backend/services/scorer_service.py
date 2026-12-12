@@ -26,14 +26,16 @@ from pyrit.models.catalog import (
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.output.scorer.json import format_scorer_type, scorer_metrics_to_dict
 from pyrit.registry import (
-    SavedEntryConflictError,
+    SavedEntryReplacement,
     ScorerRegistry,
+    check_saved_name_available,
     creator_metadata,
     prepare_saved_params_async,
     record_private_references,
+    register_saved_entry,
     save_then_register_async,
 )
-from pyrit.registry.instance_registry import RegistryNameTakenError, registry_entry_origin
+from pyrit.registry.instance_registry import registry_entry_origin
 from pyrit.score import Scorer, TrueFalseScorer
 
 
@@ -198,6 +200,7 @@ class ScorerService:
         request: CreateScorerRequest,
         owner: SavedEntryOwner | None = None,
         recipes_source: str | None = None,
+        replacing: SavedEntryReplacement | None = None,
     ) -> ScorerInstance | UnregisteredScorer:
         """
         Build a scorer through the shared registry resolver, with optional registration.
@@ -210,6 +213,7 @@ class ScorerService:
             request: The create scorer request with type, params, and name.
             owner: The signed-in user, recorded on a saved scorer, or None when sign-in is off.
             recipes_source: Where saved entries are stored, or None for the default folder.
+            replacing: The saved scorer an edit rebuilds, whose recipe is overwritten instead of created, or None.
 
         Returns:
             ScorerInstance | UnregisteredScorer: A named instance, or an unregistered
@@ -224,7 +228,7 @@ class ScorerService:
         """
         if request.persist and request.name is not None:
             return await self._save_scorer_async(
-                name=request.name, request=request, owner=owner, recipes_source=recipes_source
+                name=request.name, request=request, owner=owner, recipes_source=recipes_source, replacing=replacing
             )
 
         def create() -> ScorerInstance | UnregisteredScorer:
@@ -250,6 +254,31 @@ class ScorerService:
 
         return await asyncio.to_thread(create)
 
+    async def build_scorer_async(self, *, request: CreateScorerRequest) -> Scorer:
+        """
+        Build the scorer a create request describes, as creating it does, without naming or registering it.
+
+        An edit builds the saved scorers that name the entry it changes this way, as restore builds them, to check
+        that they still can be. The caller owns the scorer.
+
+        Args:
+            request (CreateScorerRequest): The scorer to build.
+
+        Returns:
+            Scorer: The built scorer.
+
+        Raises:
+            ValueError: If the scorer type is unknown, or the registry or scorer rejects the parameters.
+        """
+
+        def build() -> Scorer:
+            if request.type not in self._registry:
+                raise ValueError(f"Scorer type '{request.type}' not found")
+            return self._registry.create_instance_from_external_input(request.type, params=request.params)
+
+        # Finding the class can run the registry's first, slow class discovery, so it stays off the event loop.
+        return await asyncio.to_thread(build)
+
     async def _save_scorer_async(
         self,
         *,
@@ -257,6 +286,7 @@ class ScorerService:
         request: CreateScorerRequest,
         owner: SavedEntryOwner | None,
         recipes_source: str | None,
+        replacing: SavedEntryReplacement | None = None,
     ) -> ScorerInstance:
         """
         Build the requested scorer, save its recipe, then register it as a saved entry.
@@ -285,10 +315,7 @@ class ScorerService:
         )
 
         def build() -> tuple[Any, ScorerInstance, dict[str, Any]]:
-            try:
-                self._registry.instances.validate_name_available(name)
-            except RegistryNameTakenError as error:
-                raise SavedEntryConflictError(str(error)) from error
+            check_saved_name_available(instances=self._registry.instances, name=name, replacing=replacing)
             with record_private_references() as private_references:
                 scorer = self._registry.create_instance_from_external_input(request.type, params=params)
             creator = creator_metadata(
@@ -304,9 +331,15 @@ class ScorerService:
                 class_module=scorer_cls.__module__, class_name=request.type, params=params, owner=owner
             ),
             source=recipes_source,
-            register=lambda metadata: self._registry.instances.register(
-                scorer, name=name, metadata={**creator, **metadata}
+            register=lambda metadata: register_saved_entry(
+                instances=self._registry.instances,
+                instance=scorer,
+                name=name,
+                metadata={**creator, **metadata},
+                replacing=replacing,
             ),
+            replacing=replacing,
+            instance=scorer,
         )
         return instance
 
