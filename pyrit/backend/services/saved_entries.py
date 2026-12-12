@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from pyrit.models.catalog import RegistryRecipeKind, SavedEntryRef
-from pyrit.registry import delete_saved_recipe_async
+from pyrit.registry import RegistryEntryChangedError, delete_saved_recipe_async
 
 if TYPE_CHECKING:
     from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
@@ -39,17 +39,22 @@ async def delete_unrestored_entry_async(
         runtime (RuntimeLifecycle | None): The runtime whose list of entries that failed to restore names it.
 
     Returns:
-        bool: Whether the runtime listed the entry and its file was deleted.
+        bool: Whether the runtime listed the entry, so its file is deleted now or was already gone.
 
     Raises:
-        RegistryEntryChangedError: If the file isn't the version the list gave.
+        RegistryEntryChangedError: If the file isn't the version the list gave, which only an apply or a restart lists
+            again.
         RegistryEntryInUseError: If another saved entry names it.
         SavedEntryStorageError: If saved entries can't be read or written.
     """
     if runtime is None or not any((failure.kind, failure.name) == (kind, name) for failure in runtime.restore_failures):
         return False
-    deleted = await delete_saved_recipe_async(
-        kind=kind, name=name, expected_version=expected_version, source=recipes_source
-    )
+    try:
+        await delete_saved_recipe_async(kind=kind, name=name, expected_version=expected_version, source=recipes_source)
+    except RegistryEntryChangedError as error:
+        raise RegistryEntryChangedError(
+            f"Saved {kind.value.removesuffix('s')} '{name}' changed since PyRIT listed it. Reinitialize PyRIT or "
+            "restart the backend to list it again."
+        ) from error
     runtime.forget_restore_failure(SavedEntryRef(kind=kind, name=name))
-    return deleted
+    return True

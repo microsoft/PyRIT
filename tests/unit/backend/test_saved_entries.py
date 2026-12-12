@@ -43,6 +43,7 @@ from pyrit.registry import (
     ConverterRegistry,
     RegistryEntryChangedError,
     RegistryEntryInUseError,
+    SavedEntryConflictError,
     SavedEntryStorageError,
     ScorerRegistry,
     TargetRegistry,
@@ -338,6 +339,50 @@ async def test_a_file_rewritten_after_it_was_read_isnt_deleted(tmp_path: Path) -
     assert ConverterRegistry.get_registry_singleton().instances.get("cat_replace") is not None
 
 
+@pytest.mark.parametrize(
+    ("origin", "deleted"), [(RegistryEntryOrigin.TEMPORARY, True), (RegistryEntryOrigin.CONFIGURATION, False)]
+)
+async def test_a_temporary_entry_is_deleted_without_reading_saved_entries(
+    tmp_path: Path, origin: RegistryEntryOrigin, deleted: bool
+) -> None:
+    instances = ConverterRegistry.get_registry_singleton().instances
+    with registration_origin(origin):
+        instances.register(SearchReplaceConverter(pattern="fish", replace="dog"), name="fish_replace")
+    unreadable = DocumentStorageUnavailableError(label="Saved converters", source=str(tmp_path), reason="Unreachable")
+
+    # No saved recipe can name a Temporary entry, but one can name a startup entry.
+    with patch.object(RegistryRecipeStorage, "list_recipes", side_effect=unreadable):
+        if deleted:
+            assert await _delete(tmp_path, CONVERTERS, "fish_replace") is not None
+        else:
+            with pytest.raises(SavedEntryStorageError):
+                await _delete(tmp_path, CONVERTERS, "fish_replace")
+
+    assert (instances.get("fish_replace") is None) is deleted
+
+
+async def test_a_deleted_startup_entrys_name_cant_be_saved_until_the_registries_are_rebuilt(tmp_path: Path) -> None:
+    instances = ConverterRegistry.get_registry_singleton().instances
+    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+        instances.register(SearchReplaceConverter(pattern="fish", replace="dog"), name="cat_replace")
+    await _delete(tmp_path, CONVERTERS, "cat_replace")
+
+    # The startup converter takes the name back at the next rebuild, so a saved one would fail to restore then.
+    with pytest.raises(SavedEntryConflictError, match="comes back under that name"):
+        await _save_replace(tmp_path)
+    assert not (tmp_path / "converters" / "cat_replace.json").exists()
+    await ConverterService().create_converter_async(
+        request=CreateConverterRequest(
+            name="cat_replace", type="SearchReplaceConverter", params={"pattern": "cat", "replace": "bird"}
+        )
+    )
+    assert instances.get("cat_replace") is not None
+
+    ConverterRegistry.reset_registry_singleton()
+    await _save_replace(tmp_path)
+    assert (tmp_path / "converters" / "cat_replace.json").exists()
+
+
 async def _delete_unrestored(root: Path, runtime: RuntimeLifecycle, name: str, *, version: str | None) -> bool:
     return await delete_unrestored_entry_async(
         kind=CONVERTERS, name=name, expected_version=version, recipes_source=str(root), runtime=runtime
@@ -380,11 +425,23 @@ async def test_a_failed_file_that_changed_since_it_was_listed_isnt_deleted(tmp_p
     runtime = _runtime()
     runtime.restore_failures = await _restore(tmp_path)
 
-    with pytest.raises(RegistryEntryChangedError):
+    # The version came from the runtime's list, which only an apply or a restart builds again.
+    with pytest.raises(RegistryEntryChangedError, match="changed since PyRIT listed it. Reinitialize PyRIT or restart"):
         await _delete_unrestored(tmp_path, runtime, "ghost", version="0" * 64)
 
     assert (tmp_path / "converters" / "ghost.json").exists()
     assert [failure.name for failure in runtime.restore_failures] == ["ghost"]
+
+
+async def test_a_listed_failure_whose_file_is_already_gone_is_deleted_as_asked(tmp_path: Path) -> None:
+    path = _write(tmp_path, CONVERTERS, "ghost", {"class_module": "nowhere", "class_name": "Nope"})
+    runtime = _runtime()
+    runtime.restore_failures = await _restore(tmp_path)
+    path.unlink()
+
+    assert await _delete_unrestored(tmp_path, runtime, "ghost", version=runtime.restore_failures[0].version)
+
+    assert runtime.restore_failures == []
 
 
 @pytest.mark.parametrize(
