@@ -213,7 +213,7 @@ async def test_atomic_mixed_batch_exact_ids_counts_provenance_and_omitted_rows(
     assert response.status_code == 200, response.text
     result = response.json()
     assert (result["added"], result["updated"], result["deleted"], result["seed_pieces"]) == (1, 1, 1, 3)
-    assert result["seeds"][0] == {"index": 0, "id": edit["id"], "operation": "updated"}
+    assert result["seeds"][0] == {"index": 0, "id": edit["id"], "example_id": edit["id"], "operation": "updated"}
     assert result["seeds"][1]["index"] == 1 and result["seeds"][1]["operation"] == "added"
     assert result["seeds"][1]["id"] not in originals
     assert result["delete_seed_ids"] == [deleted["id"]]
@@ -230,6 +230,26 @@ async def test_atomic_mixed_batch_exact_ids_counts_provenance_and_omitted_rows(
     unchanged = await _update_async(client, snapshot=fresh, seeds=[_editable_rows(fresh)[0]])
     assert unchanged.status_code == 200 and unchanged.json()["updated"] == 1
     assert unchanged.json()["version"] == fresh["version"]
+
+
+async def test_added_rows_report_the_example_id_browsing_lists(client: AsyncClient) -> None:
+    assert (await _upload(client)).status_code == 201
+    snapshot = await _editable_async(client)
+    response = await _update_async(
+        client,
+        snapshot=snapshot,
+        seeds=[
+            {"seed_type": "objective", "value": "lone objective"},
+            {"seed_type": "objective", "value": "grouped objective", "prompt_group_alias": "row"},
+            {"data_type": "text", "value": "first turn", "role": "user", "prompt_group_alias": "row"},
+        ],
+    )
+    assert response.status_code == 200, response.text
+    lone, objective, turn = response.json()["seeds"]
+    assert lone["example_id"] == lone["id"]
+    assert objective["example_id"] == turn["example_id"] != objective["id"]
+    listed = {item["example_id"] for item in (await _editable_async(client))["items"]}
+    assert {lone["example_id"], objective["example_id"]} <= listed
 
 
 @pytest.mark.parametrize("loaded_sdk", [False, True])
@@ -291,7 +311,9 @@ async def test_objective_embedded_group_identity_round_trips_independently_of_re
     changed_row["metadata"]["adversarial_prompts"]["system_prompt"]["value"] = "changed guide"
     changed = await _update_async(client, snapshot=fresh, seeds=[changed_row])
     assert changed.status_code == 200, changed.text
-    assert changed.json()["seeds"] == [{"index": 0, "id": row["id"], "operation": "updated"}]
+    assert changed.json()["seeds"] == [
+        {"index": 0, "id": row["id"], "example_id": row["prompt_group_id"], "operation": "updated"}
+    ]
     persisted = (await _seeds(sqlite_instance))[0].get_seed_record().model_dump(mode="json")
     assert persisted["metadata"]["adversarial_prompts"]["system_prompt"] == {**saved_embedded, "value": "changed guide"}
     for field in ("id", "prompt_group_id", "dataset_name", "date_added", "added_by", "origin"):

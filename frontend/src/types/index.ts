@@ -1758,6 +1758,25 @@ export interface SeedExampleSummary {
   attached_prompts: number
   harm_categories: string[]
   has_unlabeled_harm: boolean
+  /** With `editable`: the row's seeds, ready to submit; stored media values are `retain:` handles. */
+  editable_seeds?: EditableSeed[] | null
+}
+
+/**
+ * A stored seed as `POST /api/datasets` accepts it back. Fields the editor doesn't show are
+ * resubmitted unchanged, so they stay on the object.
+ */
+export interface EditableSeed {
+  id: string
+  seed_type: SeedType
+  data_type: PromptDataType
+  value?: string
+  role?: ChatMessageRole | null
+  sequence?: number
+  num_turns?: number
+  harm_categories?: string[] | null
+  prompt_group_id?: string | null
+  [field: string]: unknown
 }
 
 /** Wire shape of `SeedExampleListResponse`. `total` counts matching examples. */
@@ -1765,11 +1784,45 @@ export interface SeedExampleListResponse {
   items: SeedExampleSummary[]
   pagination: PaginationInfo
   total: number
+  /** With `editable`: the dataset's version, which an update must name. */
+  version?: string | null
 }
 
 /** Wire shape of `SeedExampleDetailResponse`, including stored members in server order. */
 export interface SeedExampleDetailResponse extends SeedExampleSummary {
   members: SeedRecord[]
+  /** With `editable`: the dataset's version, which an update must name. */
+  version?: string | null
+}
+
+/** The JSON manifest of `POST /api/datasets`; `upload:<part>` values name the request's file parts. */
+export interface DatasetManifest {
+  name: string
+  mode: 'create' | 'update'
+  expected_version?: string
+  seeds: Record<string, unknown>[]
+  delete_seed_ids?: string[]
+}
+
+/** One written seed of `DatasetMutationResponse`, at its index in the manifest. */
+export interface DatasetSeedResult {
+  index: number
+  id: string
+  /** The row the seed belongs to, as `GET /api/datasets/seeds` lists it. */
+  example_id: string
+  operation: 'added' | 'updated'
+}
+
+/** Wire shape of a committed `POST /api/datasets`; an update adds the written seeds and the new version. */
+export interface DatasetMutationResponse {
+  name: string
+  selection_key: string
+  seed_pieces: number
+  logical_examples: number
+  /** False after an update deleted the dataset's last seed. */
+  dataset_exists?: boolean
+  version?: string | null
+  seeds?: DatasetSeedResult[]
 }
 
 /** Query for `GET /api/datasets/seeds`. Facet arrays are repeated singular parameters. */
@@ -1783,6 +1836,8 @@ export interface SeedExampleListParams {
   modality?: readonly string[]
   seed_type?: readonly SeedType[]
   harm_category?: readonly string[]
+  /** Adds each row's `editable_seeds` and the dataset's `version`. */
+  editable?: boolean
 }
 
 // --- Scenarios ---

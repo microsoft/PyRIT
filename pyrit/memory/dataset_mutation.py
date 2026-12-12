@@ -38,10 +38,11 @@ if TYPE_CHECKING:
 
 
 class DatasetSeedMutationResult(TypedDict):
-    """Persisted identity and operation for one seed at its manifest index."""
+    """Persisted identity, row (``example_id``) and operation for one seed at its manifest index."""
 
     index: int
     id: UUID
+    example_id: UUID
     operation: Literal["added", "updated"]
 
 
@@ -392,7 +393,8 @@ async def commit_mutation_async(
     Apply a complete batch under the lifecycle lock and queue only removed owned assets.
 
     Returns:
-        DatasetMutationResult: Exact committed counts, indexed IDs, final population and token.
+        DatasetMutationResult: Exact committed counts, indexed IDs and rows (``example_id``), final population
+            and token.
 
     Raises:
         DatasetNameConflictError: If the native reservation is no longer active.
@@ -463,7 +465,12 @@ async def commit_mutation_async(
             replacement = SeedEntry(entry=seed)
             old = by_id.get(replacement.id)
             results.append(
-                {"index": index, "id": replacement.id, "operation": "updated" if old is not None else "added"}
+                {
+                    "index": index,
+                    "id": replacement.id,
+                    "example_id": replacement.prompt_group_id or replacement.id,
+                    "operation": "updated" if old is not None else "added",
+                }
             )
             if old is None:
                 session.add(replacement)
