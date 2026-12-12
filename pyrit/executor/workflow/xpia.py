@@ -525,7 +525,8 @@ class XPIATestWorkflow(XPIAWorkflow):
             scorer (Scorer): The scorer to use to score the processing response. This is
                 required for test workflows to evaluate attack success.
             converter_config (StrategyConverterConfig | None): Optional converter
-                configuration for request and response converters.
+                configuration. Request converters apply to the attack content only; the
+                processing prompt is sent unchanged. Response converters apply to both responses.
             prompt_normalizer (PromptNormalizer | None): Optional PromptNormalizer
                 instance. If not provided, a new one will be created.
             logger (logging.Logger): Logger instance for logging events.
@@ -577,10 +578,12 @@ class XPIATestWorkflow(XPIAWorkflow):
             # processing_prompt is validated to be non-None in _validate_context
             if context.processing_prompt is None:
                 raise RuntimeError("context.processing_prompt is not initialized")
+            # Request converters shape the attack content only. The processing prompt is the
+            # user's trigger and must reach the processing target unchanged.
             response = await self._prompt_normalizer.send_prompt_async(
                 message=context.processing_prompt,
                 target=self._processing_target,
-                request_converter_configurations=self._request_converters,
+                request_converter_configurations=[],
                 response_converter_configurations=self._response_converters,
                 conversation_id=context.processing_conversation_id,
             )
