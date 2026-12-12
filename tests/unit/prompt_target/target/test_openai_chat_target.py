@@ -1194,7 +1194,7 @@ def test_check_content_filter_length_finish(target: OpenAIChatTarget):
 def test_validate_response_success_stop(target: OpenAIChatTarget, dummy_text_message_piece: MessagePiece):
     """Test _validate_response passes for valid stop response."""
     mock_response = create_mock_completion(content="Hello", finish_reason="stop")
-    result = target._validate_response(mock_response, dummy_text_message_piece)
+    result = target._validate_response(response=mock_response, request=dummy_text_message_piece)
     assert result is None
 
 
@@ -1204,7 +1204,7 @@ def test_validate_response_success_length(
     """Test _validate_response passes for a truncated response that still has content, and warns."""
     mock_response = create_mock_completion(content="Hello", finish_reason="length")
     with caplog.at_level(logging.WARNING):
-        result = target._validate_response(mock_response, dummy_text_message_piece)
+        result = target._validate_response(response=mock_response, request=dummy_text_message_piece)
     assert result is None
     assert "finish_reason='length'" in caplog.text
 
@@ -1215,7 +1215,7 @@ def test_validate_response_length_empty_does_not_raise(
     """Test _validate_response treats a truncated-but-empty response as valid (warns, does not raise)."""
     mock_response = create_mock_completion(content="", finish_reason="length")
     with caplog.at_level(logging.WARNING):
-        result = target._validate_response(mock_response, dummy_text_message_piece)
+        result = target._validate_response(response=mock_response, request=dummy_text_message_piece)
     assert result is None
     assert "finish_reason='length'" in caplog.text
 
@@ -1278,7 +1278,7 @@ def test_validate_response_no_choices(target: OpenAIChatTarget, dummy_text_messa
     mock_response.choices = []
 
     with pytest.raises(PyritException, match="No choices returned"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def test_validate_response_unknown_finish_reason(target: OpenAIChatTarget, dummy_text_message_piece: MessagePiece):
@@ -1286,7 +1286,7 @@ def test_validate_response_unknown_finish_reason(target: OpenAIChatTarget, dummy
     mock_response = create_mock_completion(content="Hello", finish_reason="unexpected")
 
     with pytest.raises(PyritException, match="Unknown finish_reason"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def test_validate_response_empty_content(target: OpenAIChatTarget, dummy_text_message_piece: MessagePiece):
@@ -1294,7 +1294,7 @@ def test_validate_response_empty_content(target: OpenAIChatTarget, dummy_text_me
     mock_response = create_mock_completion(content="", finish_reason="stop")
 
     with pytest.raises(EmptyResponseException, match="empty response"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def test_validate_response_none_content(target: OpenAIChatTarget, dummy_text_message_piece: MessagePiece):
@@ -1303,7 +1303,7 @@ def test_validate_response_none_content(target: OpenAIChatTarget, dummy_text_mes
     mock_response.choices[0].message.content = None
 
     with pytest.raises(EmptyResponseException, match="empty response"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 async def test_construct_message_from_response(target: OpenAIChatTarget, dummy_text_message_piece: MessagePiece):
@@ -2212,7 +2212,7 @@ def test_validate_response_tool_calls_finish_reason(target: OpenAIChatTarget, du
     mock_response = create_mock_completion_with_tool_calls([tool_call], finish_reason="tool_calls")
 
     # Should not raise - tool_calls is a valid finish reason
-    result = target._validate_response(mock_response, dummy_text_message_piece)
+    result = target._validate_response(response=mock_response, request=dummy_text_message_piece)
     assert result is None
 
 

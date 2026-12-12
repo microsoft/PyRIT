@@ -1,11 +1,16 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import re
 from pathlib import Path
 
 import pytest
+import yaml
 
+from pyrit.common.path import DATASETS_PATH
 from pyrit.models import (
+    DatasetLicense,
+    DatasetPaper,
     SeedDataset,
     SeedObjective,
     SeedOrigin,
@@ -15,6 +20,8 @@ from pyrit.models.seeds import (
     load_seed_dataset_from_yaml,
     load_seed_from_yaml,
     load_seed_prompt_from_yaml_with_required_parameters,
+    read_yaml_dataset_license,
+    read_yaml_dataset_paper,
 )
 
 
@@ -337,3 +344,84 @@ def test_model_now_rejects_programmatic_scalar_string():
 
     with pytest.raises(pydantic.ValidationError):
         SeedPrompt(value="hi", authors="not a list")  # type: ignore[arg-type]
+
+
+def test_dataset_header_license_and_paper_are_read_and_left_out_of_the_dataset(tmp_path: Path) -> None:
+    yaml_file = _write(
+        tmp_path,
+        "ds.prompt",
+        "dataset_name: tiny\nlicense: apache-2.0\npaper_url: https://arxiv.org/abs/2402.04249\n"
+        "paper_title: ' HarmBench '\nseeds:\n  - value: a\n",
+    )
+
+    dataset = SeedDataset.from_yaml_file(yaml_file)
+    header = yaml.safe_load(yaml_file.read_text(encoding="utf-8"))
+
+    assert [seed.value for seed in dataset.seeds] == ["a"]
+    assert read_yaml_dataset_license(header) == DatasetLicense.from_spdx("Apache-2.0")
+    assert read_yaml_dataset_paper(header) == DatasetPaper(url="https://arxiv.org/abs/2402.04249", title="HarmBench")
+
+
+def test_dataset_header_without_declarations_declares_nothing() -> None:
+    assert read_yaml_dataset_license({"dataset_name": "tiny"}) is None
+    assert read_yaml_dataset_paper({"dataset_name": "tiny"}) is None
+    assert read_yaml_dataset_paper({"paper_url": "https://example.com/paper"}) == DatasetPaper(
+        url="https://example.com/paper"
+    )
+
+
+def test_dataset_header_reads_a_blank_paper_title_as_no_title() -> None:
+    assert read_yaml_dataset_paper({"paper_url": "https://example.com/paper", "paper_title": "  "}) == DatasetPaper(
+        url="https://example.com/paper"
+    )
+
+
+@pytest.mark.parametrize(
+    ("header", "message"),
+    [
+        ("license: ''", "'license' must be an SPDX license ID"),
+        ("license: [MIT]", "'license' must be an SPDX license ID"),
+        ("license: MTI", "doesn't know the SPDX license ID 'MTI'"),
+        ("paper_title: Only a title", "'paper_url' must be the paper's URL"),
+        ("paper_url: 42", "'paper_url' must be the paper's URL"),
+        ("paper_url: arxiv.org/abs/2307.15043", "must be a public https:// URL"),
+        ("paper_url: http://arxiv.org/abs/2307.15043", "must be a public https:// URL"),
+        ("paper_url: 'https://openreview.net/forum?id=odjMSBSWRt'", "must be a public https:// URL"),
+        ("paper_url: ' https://arxiv.org/abs/2307.15043'", "must be a public https:// URL"),
+        ("paper_url: https://example.com/paper\npaper_title: [A, B]", "'paper_title' must be text"),
+    ],
+)
+def test_dataset_header_rejects_malformed_declarations(tmp_path: Path, header: str, message: str) -> None:
+    yaml_file = _write(tmp_path, "ds.yaml", f"{header}\nseeds:\n  - value: a\n")
+
+    with pytest.raises(ValueError, match=message):
+        load_seed_dataset_from_yaml(yaml_file)
+
+
+def _packaged_seed_dataset_files() -> list[Path]:
+    """Every packaged .prompt and .yaml file whose top-level mapping holds a list of seeds."""
+    files = sorted([*DATASETS_PATH.glob("**/*.prompt"), *DATASETS_PATH.glob("**/*.yaml")])
+    candidates = [path for path in files if re.search(r"^seeds:", path.read_text(encoding="utf-8"), re.MULTILINE)]
+    return [path for path in candidates if isinstance(yaml.safe_load(path.read_text(encoding="utf-8"))["seeds"], list)]
+
+
+@pytest.mark.parametrize(
+    "path", _packaged_seed_dataset_files(), ids=lambda path: path.relative_to(DATASETS_PATH).as_posix()
+)
+def test_every_packaged_seed_dataset_loads_through_from_yaml_file(path: Path) -> None:
+    """Header declarations stay out of every reader's way, including scorers and converters that load these files."""
+    header = yaml.safe_load(path.read_text(encoding="utf-8"))
+
+    dataset = SeedDataset.from_yaml_file(path)
+
+    assert dataset.seeds
+    read_yaml_dataset_license(header)
+    read_yaml_dataset_paper(header)
+
+
+def test_packaged_seed_datasets_include_every_local_dataset() -> None:
+    local = DATASETS_PATH / "seed_datasets" / "local"
+    local_files = {*local.glob("**/*.prompt"), *local.glob("**/*.yaml")}
+
+    assert local_files
+    assert local_files <= set(_packaged_seed_dataset_files())
