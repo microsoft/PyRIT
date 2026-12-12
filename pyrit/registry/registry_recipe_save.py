@@ -19,9 +19,9 @@ import inspect
 import logging
 import traceback
 import weakref
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pyrit.common.apply_defaults import resolve_constructor_defaults
@@ -32,10 +32,18 @@ from pyrit.models.catalog import (
     RegistryEntryOrigin,
     RegistryRecipeKind,
     RestoreFailureReason,
+    SavedEntryRef,
+    StoredRecipe,
     TechniqueRecipe,
 )
 from pyrit.registry.file_document_storage import DocumentConflictError, DocumentStorageUnavailableError
-from pyrit.registry.instance_registry import SAVED_ENTRY_METADATA_KEY, RegistryNameTakenError, registry_entry_origin
+from pyrit.registry.instance_registry import (
+    SAVED_ENTRY_METADATA_KEY,
+    RegistryEntry,
+    RegistryNameTakenError,
+    registry_entry_origin,
+    registry_lookup_overrides,
+)
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_rules import (
     SavedEntryRefusedError,
@@ -43,15 +51,17 @@ from pyrit.registry.registry_recipe_rules import (
     check_saved_copy_params,
     check_saved_entry_params,
     get_server_fallback_parameters,
+    is_same_saved_class_module,
 )
-from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
+from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage, safe_failure_text
 from pyrit.registry.resolution import reject_non_external_params
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+    from contextlib import AbstractAsyncContextManager
 
     from pyrit.models import Parameter
-    from pyrit.registry.instance_registry import RegistryEntry
+    from pyrit.registry.instance_registry import InstanceRegistry, SupportsIdentifier
     from pyrit.registry.registry import InstanceHoldingRegistry, Registry
 
 logger = logging.getLogger(__name__)
@@ -154,23 +164,88 @@ class RegistryEntryChangedError(Exception):
     """An entry, or the recipe it was saved in, changed since the caller read it."""
 
 
-@dataclass(frozen=True)
+class SavedEntryEditError(ValueError):
+    """An edit would change what a saved entry keeps: its class or attack type, what a copy copies, or who saved it."""
+
+
+@dataclass
 class SavedEntryReplacement:
     """
     A saved entry an edit rebuilds, so its recipe is overwritten instead of created.
 
-    Before the entry is rebuilt, the edit has removed the running entry.
+    The running entry stays registered while the edit builds and saves the new one, which then replaces it in one
+    step.
 
     Attributes:
         version (str): The version of the recipe the edit read.
         previous (ComponentRecipe | TechniqueRecipe): That recipe, written back if the new entry can't be registered.
-        running (bool): Whether the entry was running, so the rebuilt one is registered in its place. One that
-            wasn't, such as an entry that failed to restore, is only saved, and the next apply or start restores it.
+        entry (RegistryEntry[Any] | None): The running saved entry the rebuilt one replaces, or None for one that
+            isn't running, such as an entry that failed to restore, which is only saved; the next apply or start
+            restores it. Defaults to None.
+        build_unregistered (Callable[[StoredRecipe], AbstractAsyncContextManager[SupportsIdentifier]] | None): Builds
+            a saved entry as restore does, without registering it, and releases it on exit, so the saved entries that
+            name the edited one are checked against its new settings. None skips that check. Defaults to None.
+        written (StoredRecipe | None): The recipe the edit wrote and its new version, once it's written.
     """
 
     version: str
     previous: ComponentRecipe | TechniqueRecipe
-    running: bool
+    entry: RegistryEntry[Any] | None = None
+    build_unregistered: Callable[[StoredRecipe], AbstractAsyncContextManager[SupportsIdentifier]] | None = None
+    written: StoredRecipe | None = field(default=None, init=False)
+
+    @property
+    def running(self) -> bool:
+        """Whether the entry was running, so the rebuilt one replaces it."""
+        return self.entry is not None
+
+
+def check_saved_name_available(
+    *, instances: InstanceRegistry[Any], name: str, replacing: SavedEntryReplacement | None = None
+) -> None:
+    """
+    Refuse a name another entry has, before a saved entry is built under it.
+
+    The running entry an edit replaces keeps its name until the rebuilt one replaces it, so it doesn't count.
+
+    Args:
+        instances (InstanceRegistry[Any]): The registry the entry would be registered in.
+        name (str): The entry's name.
+        replacing (SavedEntryReplacement | None): The saved entry an edit rebuilds, or None. Defaults to None.
+
+    Raises:
+        SavedEntryConflictError: If an entry other than the one an edit replaces has the name.
+    """
+    if replacing is not None and instances.get_entry(name) is replacing.entry:
+        return
+    try:
+        instances.validate_name_available(name)
+    except RegistryNameTakenError as error:
+        raise SavedEntryConflictError(str(error), field=error.field) from error
+
+
+def register_saved_entry(
+    *,
+    instances: InstanceRegistry[Any],
+    instance: object,
+    name: str,
+    metadata: dict[str, Any],
+    replacing: SavedEntryReplacement | None = None,
+) -> None:
+    """
+    Register a built saved entry, or for an edit, replace the running entry with it in one step.
+
+    Args:
+        instances (InstanceRegistry[Any]): The registry to register it in.
+        instance (object): The built entry.
+        name (str): The entry's name.
+        metadata (dict[str, Any]): The entry's metadata.
+        replacing (SavedEntryReplacement | None): The saved entry an edit rebuilds, or None. Defaults to None.
+    """
+    if replacing is not None and replacing.entry is not None:
+        instances.replace_expected(instance, name=name, expected=replacing.entry, metadata=metadata)
+    else:
+        instances.register(instance, name=name, metadata=metadata)
 
 
 def get_class_saveability(*, registry: Registry[Any, Any], type_name: str) -> tuple[tuple[str, ...], str | None]:
@@ -624,7 +699,8 @@ async def save_then_register_async(
     register: Callable[[dict[str, Any]], object],
     source: str | None = None,
     replacing: SavedEntryReplacement | None = None,
-) -> None:
+    instance: SupportsIdentifier | None = None,
+) -> StoredRecipe:
     """
     Save an entry's recipe, then register the entry as saved.
 
@@ -635,22 +711,36 @@ async def save_then_register_async(
     does, so a delete can't miss a save that names the entry it deletes. A save that's cancelled finishes, or is
     undone, before the cancellation is passed on, so the saved recipes and the registry agree.
 
+    An edit (``replacing``) also checks, before it writes, that the recipe keeps what a saved entry can't change,
+    doesn't make saved entries name each other in a loop, and that the saved entries that name the entry can still be
+    built with its new settings. Then it overwrites the recipe it read and replaces the running entry in one step.
+
     Args:
         kind (RegistryRecipeKind): The kind of entry.
         name (str): The entry's name.
         recipe (ComponentRecipe | TechniqueRecipe): How restore rebuilds the entry.
-        register (Callable[[dict[str, Any]], object]): Registers the built entry with the metadata it's given.
+        register (Callable[[dict[str, Any]], object]): Registers the built entry with the metadata it's given, or
+            for an edit replaces the running entry with it, as ``register_saved_entry`` does.
         source (str | None): Local directory or Azure Blob URI holding the saved entries. Defaults to
             ``registry_recipes`` under the PyRIT configuration directory.
         replacing (SavedEntryReplacement | None): The saved entry an edit rebuilds, whose recipe is overwritten
             instead, or None to save a new entry. An edit holds ``hold_saved_entry_lock_async`` from reading the
             recipe until it's replaced, as ``edit_saved_entry_async`` does. Defaults to None.
+        instance (SupportsIdentifier | None): The built entry, which an edit checks the saved entries that name it
+            against. Defaults to None, which skips that check.
+
+    Returns:
+        StoredRecipe: The recipe as written, with its new version.
 
     Raises:
         RuntimeError: If an edit replaces a saved entry without holding the lock.
         RegistryEntryChangedError: If the recipe an edit replaces changed since it was read.
+        SavedEntryEditError: If an edit would change the entry's class or attack type, what a copy copies, or who
+            saved it.
         SavedEntryConflictError: If a saved or registered entry of the kind already has the name, a deleted startup
-            entry comes back under it, or an entry the recipe names was deleted.
+            entry comes back under it, an entry the recipe names was deleted, an edit would make saved entries name
+            each other in a loop or leave one that names the entry unable to be built, or an edited entry couldn't
+            replace the running one.
         SavedEntryStorageError: If the recipe can't be written, or can't be deleted or put back after registering
             failed.
     """
@@ -660,6 +750,19 @@ async def save_then_register_async(
         _refuse_startup_name(kind=kind, name=name)
         # Looking up the recipe's classes can wait on discovery, so it stays off the event loop.
         await asyncio.to_thread(_refuse_missing_references, kind=kind, recipe=recipe, source=source)
+        if replacing is not None:
+            _refuse_unchangeable(kind=kind, recipe=recipe, previous=replacing.previous)
+            saved = await _read_saved_recipes_async(source=source)
+            await asyncio.to_thread(_refuse_reference_loop, kind=kind, name=name, recipe=recipe, saved=saved)
+            if replacing.entry is not None and replacing.build_unregistered is not None and instance is not None:
+                await _refuse_unbuildable_dependents_async(
+                    kind=kind,
+                    name=name,
+                    instance=instance,
+                    entry=replacing.entry,
+                    saved=saved,
+                    build_unregistered=replacing.build_unregistered,
+                )
         transaction = (
             _replace_then_register_async(
                 kind=kind, name=name, recipe=recipe, register=register, source=source, replacing=replacing
@@ -667,7 +770,201 @@ async def save_then_register_async(
             if replacing is not None
             else _save_then_register_async(kind=kind, name=name, recipe=recipe, register=register, source=source)
         )
-        await _settle_async(asyncio.create_task(transaction))
+        version = await _settle_async(asyncio.create_task(transaction))
+    written = StoredRecipe(ref=SavedEntryRef(kind=kind, name=name), recipe=recipe, version=version)
+    if replacing is not None:
+        replacing.written = written
+    return written
+
+
+def _refuse_unchangeable(
+    *, kind: RegistryRecipeKind, recipe: ComponentRecipe | TechniqueRecipe, previous: ComponentRecipe | TechniqueRecipe
+) -> None:
+    """
+    Refuse an edit's recipe that changes what a saved entry keeps, as restore would rebuild it.
+
+    A class can move within PyRIT and keep its saved entries, as restore allows, so then the module may change.
+
+    Raises:
+        SavedEntryEditError: If the class or attack type, the module outside PyRIT, the converter a copy copies, or
+            who saved the entry would change.
+    """
+    singular = kind.value.removesuffix("s")
+    if isinstance(recipe, TechniqueRecipe) or isinstance(previous, TechniqueRecipe):
+        if not (isinstance(recipe, TechniqueRecipe) and isinstance(previous, TechniqueRecipe)) or (
+            recipe.type != previous.type
+        ):
+            raise SavedEntryEditError(
+                "A saved technique's attack type can't change. Delete it and save a new one instead."
+            )
+    else:
+        if recipe.class_name != previous.class_name or not is_same_saved_class_module(
+            saved=previous.class_module, registered=recipe.class_module
+        ):
+            raise SavedEntryEditError(f"A saved {singular}'s class can't change. Delete it and save a new one instead.")
+        if recipe.source != previous.source:
+            raise SavedEntryEditError(
+                f"The {singular} a saved copy copies can't change. Delete it and save a new one instead."
+            )
+    if recipe.owner != previous.owner:
+        raise SavedEntryEditError(f"Who saved a saved {singular} can't change.")
+
+
+async def _read_saved_recipes_async(*, source: str | None) -> dict[SavedEntryRef, StoredRecipe]:
+    """
+    Read every saved recipe of every kind, for an edit to check against.
+
+    Returns:
+        dict[SavedEntryRef, StoredRecipe]: The recipes that can be read, by entry.
+
+    Raises:
+        SavedEntryStorageError: If storage can't be read.
+    """
+
+    def read() -> dict[SavedEntryRef, StoredRecipe]:
+        recipes: dict[SavedEntryRef, StoredRecipe] = {}
+        for kind in RegistryRecipeKind:
+            for stored in RegistryRecipeStorage(kind=kind, source=source).list_recipes().recipes.values():
+                recipes[stored.ref] = stored
+        return recipes
+
+    try:
+        return await asyncio.to_thread(read)
+    except DocumentStorageUnavailableError as error:
+        logger.error("Saved entries couldn't be read to check an edit (%s).", error.reason)
+        raise SavedEntryStorageError("Saved entries can't be read right now.") from error
+
+
+def _refuse_reference_loop(
+    *,
+    kind: RegistryRecipeKind,
+    name: str,
+    recipe: ComponentRecipe | TechniqueRecipe,
+    saved: Mapping[SavedEntryRef, StoredRecipe],
+) -> None:
+    """
+    Refuse an edit that makes saved entries name each other in a loop, which restore can't build.
+
+    A new entry can't close a loop, since nothing names it yet, but an edit can.
+
+    Raises:
+        SavedEntryConflictError: If the entries the recipe names lead back to the edited entry.
+    """
+    restorer = RegistryRecipeRestorer()
+    edited = SavedEntryRef(kind=kind, name=name)
+    recipes = {ref: stored.recipe for ref, stored in saved.items()} | {edited: recipe}
+    path: list[SavedEntryRef] = []
+    visited: set[SavedEntryRef] = set()
+
+    def leads_back(ref: SavedEntryRef) -> bool:
+        if ref == edited:
+            return True
+        if ref in visited or ref not in recipes:
+            return False
+        visited.add(ref)
+        path.append(ref)
+        if any(leads_back(named) for named in restorer.recipe_references(kind=ref.kind, recipe=recipes[ref])):
+            return True
+        path.pop()
+        return False
+
+    singular = kind.value.removesuffix("s")
+    for named in restorer.recipe_references(kind=kind, recipe=recipe):
+        if leads_back(named):
+            through = ", then ".join(f"saved {ref.kind.value.removesuffix('s')} '{ref.name}'" for ref in path)
+            raise SavedEntryConflictError(
+                f"Saved {singular} '{name}' would use itself"
+                + (f" through {through}" if through else "")
+                + ", and restore can't build saved entries that use each other in a loop.",
+                field=None,
+            )
+
+
+def _saved_dependents(
+    *, kind: RegistryRecipeKind, name: str, saved: Mapping[SavedEntryRef, StoredRecipe]
+) -> list[StoredRecipe]:
+    """
+    List the saved entries that name an entry, directly or through others, each after the ones it names.
+
+    Returns:
+        list[StoredRecipe]: The saved entries in the order restore builds them.
+    """
+    restorer = RegistryRecipeRestorer()
+    edited = SavedEntryRef(kind=kind, name=name)
+    named = {
+        ref: set(restorer.recipe_references(kind=ref.kind, recipe=stored.recipe))
+        for ref, stored in saved.items()
+        if ref != edited
+    }
+    dependents: set[SavedEntryRef] = set()
+    reached = [edited]
+    while reached:
+        target = reached.pop()
+        for ref, references in named.items():
+            if target in references and ref not in dependents:
+                dependents.add(ref)
+                reached.append(ref)
+    ordered: list[SavedEntryRef] = []
+    remaining = set(dependents)
+    while remaining:
+        ready = sorted(
+            (ref for ref in remaining if not named[ref] & remaining), key=lambda ref: (ref.kind.value, ref.name)
+        )
+        # Entries that name each other in a loop can't be restored either, so they're built as they are.
+        ready = ready or sorted(remaining, key=lambda ref: (ref.kind.value, ref.name))
+        ordered.extend(ready)
+        remaining.difference_update(ready)
+    return [saved[ref] for ref in ordered]
+
+
+async def _refuse_unbuildable_dependents_async(
+    *,
+    kind: RegistryRecipeKind,
+    name: str,
+    instance: SupportsIdentifier,
+    entry: RegistryEntry[Any],
+    saved: Mapping[SavedEntryRef, StoredRecipe],
+    build_unregistered: Callable[[StoredRecipe], AbstractAsyncContextManager[SupportsIdentifier]],
+) -> None:
+    """
+    Refuse an edit that a saved entry naming the edited one couldn't be built with, as the next restore would.
+
+    The saved entries that name the entry, directly or through others, are built in restore's order without being
+    registered. Lookups in this check, and only in it, find the new entry and each newly built one, so the running
+    entries are untouched whatever happens.
+
+    Raises:
+        SavedEntryConflictError: If a saved entry that names the edited one can't be built with its new settings.
+    """
+    dependents = await asyncio.to_thread(_saved_dependents, kind=kind, name=name, saved=saved)
+    if not dependents:
+        return
+    overrides: dict[tuple[InstanceRegistry[Any], str], RegistryEntry[Any]] = {
+        (_registry_for_kind(kind).instances, name): RegistryEntry(
+            name=name, instance=instance, tags=entry.tags, metadata=dict(entry.metadata)
+        )
+    }
+    refused: list[tuple[SavedEntryRef, BaseException]] = []
+    async with AsyncExitStack() as built_entries:
+        for stored in dependents:
+            try:
+                with registry_lookup_overrides(overrides):
+                    built = await built_entries.enter_async_context(build_unregistered(stored))
+            except Exception as error:
+                refused.append((stored.ref, error))
+                continue
+            overrides[(_registry_for_kind(stored.ref.kind).instances, stored.ref.name)] = RegistryEntry(
+                name=stored.ref.name, instance=built, metadata={SAVED_ENTRY_METADATA_KEY: stored.ref.kind.value}
+            )
+    if refused:
+        users = " and ".join(f"saved {ref.kind.value.removesuffix('s')} '{ref.name}'" for ref, _ in refused)
+        reason = safe_failure_text(redact_urls(str(refused[0][1])).strip() or type(refused[0][1]).__name__)
+        verb = "uses" if len(refused) == 1 else "use"
+        raise SavedEntryConflictError(
+            f"Saved {kind.value.removesuffix('s')} '{name}' can't change this way: {users} {verb} it and couldn't "
+            f"be built with the new settings ({reason}).",
+            field=None,
+        )
 
 
 def _refuse_startup_name(*, kind: RegistryRecipeKind, name: str) -> None:
@@ -727,13 +1024,16 @@ def _registry_for_kind(kind: RegistryRecipeKind) -> InstanceHoldingRegistry[Any,
     return registries[kind].get_registry_singleton()
 
 
-async def _settle_async(transaction: asyncio.Task[None]) -> None:
+async def _settle_async(transaction: asyncio.Task[str]) -> str:
     """
     Wait for a save to finish, even if the caller is cancelled meanwhile, then pass the cancellation on.
 
     A cancelled wait doesn't stop a worker thread that's writing, so the save runs on, undoing itself if it
     fails, and the caller sees its cancellation only once the save is settled. ``asyncio.wait`` never cancels
     what it waits for, which shields the save.
+
+    Returns:
+        str: The version the save wrote.
 
     Raises:
         asyncio.CancelledError: If the caller was cancelled while the save ran, raised from the save's own error if
@@ -746,8 +1046,7 @@ async def _settle_async(transaction: asyncio.Task[None]) -> None:
         except asyncio.CancelledError as error:
             cancellation = error
     if cancellation is None:
-        transaction.result()
-        return
+        return transaction.result()
     raise cancellation from (None if transaction.cancelled() else transaction.exception())
 
 
@@ -758,9 +1057,12 @@ async def _save_then_register_async(
     recipe: ComponentRecipe | TechniqueRecipe,
     register: Callable[[dict[str, Any]], object],
     source: str | None,
-) -> None:
+) -> str:
     """
     Write a recipe under a free name, then register its entry, deleting the recipe again if registering fails.
+
+    Returns:
+        str: The version of the written recipe.
 
     Raises:
         SavedEntryConflictError: If a saved or registered entry of the kind already has the name.
@@ -787,6 +1089,7 @@ async def _save_then_register_async(
         if isinstance(error, RegistryNameTakenError):
             raise SavedEntryConflictError(str(error), field=error.field) from error
         raise
+    return version
 
 
 async def _replace_then_register_async(
@@ -797,16 +1100,20 @@ async def _replace_then_register_async(
     register: Callable[[dict[str, Any]], object],
     source: str | None,
     replacing: SavedEntryReplacement,
-) -> None:
+) -> str:
     """
-    Overwrite the recipe an edit read, then register the rebuilt entry if the old one was running.
+    Overwrite the recipe an edit read, then replace the running entry with the rebuilt one if it was running.
 
-    The old recipe is put back if registering fails.
+    The old recipe is written back if the rebuilt entry can't replace the running one, which keeps running.
+
+    Returns:
+        str: The version of the written recipe.
 
     Raises:
         RegistryEntryChangedError: If the recipe changed since it was read.
-        SavedEntryConflictError: If registering refused the entry.
-        SavedEntryStorageError: If the recipe can't be written, or can't be put back after registering failed.
+        SavedEntryConflictError: If the rebuilt entry couldn't replace the running one; when the old recipe can't be
+            written back either, it says that the new settings are saved.
+        SavedEntryStorageError: If the recipe can't be written.
     """
     singular = kind.value.removesuffix("s")
     storage = RegistryRecipeStorage(kind=kind, source=source)
@@ -824,8 +1131,8 @@ async def _replace_then_register_async(
             cause=error,
         )
         raise SavedEntryStorageError(f"Saved {kind.value} can't be written right now.") from error
-    if not replacing.running:
-        return
+    if replacing.entry is None:
+        return version
     try:
         register({SAVED_ENTRY_METADATA_KEY: kind.value})
     except Exception as error:
@@ -834,15 +1141,20 @@ async def _replace_then_register_async(
                 storage.replace_recipe, name=name, recipe=replacing.previous, expected_version=version
             )
         except (DocumentConflictError, DocumentStorageUnavailableError) as put_back_error:
+            reason = safe_failure_text(redact_urls(str(error)).strip() or type(error).__name__)
+            message = (
+                f"Saved {singular} '{name}' has the new settings, but they couldn't replace the running {singular} "
+                f"({reason}). Its old settings run until the next start or configuration apply."
+            )
             _log_failure(
-                summary=f"Saved {singular} '{name}' in {storage.display_source} holds the new settings, but the "
-                "edited entry couldn't be registered. Its old settings come back only if the file is fixed.",
+                summary=f"{message} Its old settings couldn't be written back to {storage.display_source}.",
                 cause=put_back_error,
             )
-            raise SavedEntryStorageError(f"Saved {kind.value} can't be written right now.") from error
+            raise SavedEntryConflictError(message, field=None) from error
         if isinstance(error, RegistryNameTakenError):
-            raise SavedEntryConflictError(str(error)) from error
+            raise SavedEntryConflictError(str(error), field=error.field) from error
         raise
+    return version
 
 
 async def _delete_recipe_async(*, storage: RegistryRecipeStorage, singular: str, name: str, version: str) -> bool:

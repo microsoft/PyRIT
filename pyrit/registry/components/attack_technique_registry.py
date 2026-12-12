@@ -195,12 +195,16 @@ class TechniqueAdmissionError(ValueError):
 class TechniqueInstanceRegistry(DefaultInstanceRegistry["AttackTechniqueFactory"]):
     """Factory storage with an atomic runtime-admission path."""
 
-    def check_runtime_available(self, factory: AttackTechniqueFactory) -> None:
+    def check_runtime_available(
+        self, factory: AttackTechniqueFactory, *, ignore: RegistryEntry[AttackTechniqueFactory] | None = None
+    ) -> None:
         """
         Check that a technique could be registered now, without registering it.
 
         Args:
             factory (AttackTechniqueFactory): The technique to check.
+            ignore (RegistryEntry[AttackTechniqueFactory] | None): A registered technique the new one would replace,
+                which it doesn't conflict with. Defaults to None.
 
         Raises:
             TechniqueSelectorConflictError: If the name or a tag conflicts with another technique's name or tag.
@@ -211,7 +215,7 @@ class TechniqueInstanceRegistry(DefaultInstanceRegistry["AttackTechniqueFactory"
 
         ScenarioRegistry.get_registry_singleton().get_class_names()
         with self._lock:
-            self._check_available(factory)
+            self._check_available(factory, ignore=ignore)
 
     def register_runtime(self, factory: AttackTechniqueFactory, *, metadata: dict[str, Any] | None = None) -> None:
         """
@@ -234,19 +238,60 @@ class TechniqueInstanceRegistry(DefaultInstanceRegistry["AttackTechniqueFactory"
             self._check_available(factory)
             self.register(factory, name=factory.name, tags=factory.technique_tags, metadata=metadata)
 
-    def _check_available(self, factory: AttackTechniqueFactory) -> None:
+    def replace_expected(
+        self,
+        instance: AttackTechniqueFactory,
+        *,
+        name: str,
+        expected: RegistryEntry[AttackTechniqueFactory],
+        tags: dict[str, str] | list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> RegistryEntry[AttackTechniqueFactory]:
         """
-        Check a technique against the registered ones; the caller holds the instance lock.
+        Replace a registered technique with a new one in one step, checking selectors as registering does.
+
+        The new technique's name and tags are checked against every other technique, not the one it replaces.
+
+        Args:
+            instance (AttackTechniqueFactory): The new technique.
+            name (str): The technique's name.
+            expected (RegistryEntry[AttackTechniqueFactory]): The registered technique it replaces.
+            tags (dict[str, str] | list[str] | None): Ignored; a technique's tags are its own. Defaults to None.
+            metadata (dict[str, Any] | None): Metadata for the new entry. Defaults to None.
+
+        Returns:
+            RegistryEntry[AttackTechniqueFactory]: The new entry.
+
+        Raises:
+            RegistryNameTakenError: If the name no longer refers to the expected technique.
+            TechniqueSelectorConflictError: If the name or a tag conflicts with another technique's name or tag.
+            TechniqueAdmissionError: If a tag repeats the technique's own name, a selector can't become a scenario
+                member, or the factory doesn't fit the scenarios it would join.
+        """
+        from pyrit.registry.components.scenario_registry import ScenarioRegistry
+
+        ScenarioRegistry.get_registry_singleton().get_class_names()
+        with self._lock:
+            self._check_available(instance, ignore=expected)
+            return super().replace_expected(
+                instance, name=name, expected=expected, tags=instance.technique_tags, metadata=metadata
+            )
+
+    def _check_available(
+        self, factory: AttackTechniqueFactory, *, ignore: RegistryEntry[AttackTechniqueFactory] | None = None
+    ) -> None:
+        """
+        Check a technique against the registered ones, except one it replaces; the caller holds the instance lock.
 
         Raises:
             TechniqueSelectorConflictError: If the name or a tag conflicts with another technique's name or tag.
             TechniqueAdmissionError: If a tag repeats the technique's own name, a selector can't become a scenario
                 member, or the factory doesn't fit the scenarios it would join.
         """
-        entries = self.get_all_instances()
+        entries = [entry for entry in self.get_all_instances() if entry is not ignore]
         # Names are global, so a technique can't take a name, or a tag spelled like one, that another caller's
         # private technique uses. A tag groups techniques, so the exact same tag can be used by every caller.
-        every_entry = self.get_all_instances_of_every_owner()
+        every_entry = [entry for entry in self.get_all_instances_of_every_owner() if entry is not ignore]
         names = {entry.name.casefold(): entry.name for entry in every_entry}
         tags = {tag.casefold(): tag for entry in every_entry for tag in entry.instance.technique_tags}
         visible_names = {entry.name.casefold() for entry in entries}
