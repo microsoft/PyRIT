@@ -438,6 +438,28 @@ class TestAttackRoutes:
         assert "outside the allowed results directory" in response.json()["detail"]
         store.assert_not_awaited()
 
+    @pytest.mark.usefixtures("patch_central_database")
+    @pytest.mark.parametrize("value", ["pics/dog1.png", "data:image/png;base64,@@@@", "aW1h\u00a0Z2U="])
+    def test_create_attack_non_base64_media_returns_400(self, *, client: TestClient, value: str) -> None:
+        """Media that is neither a stored file nor base64 is rejected instead of saved as a junk file."""
+        service = AttackService()
+        with (
+            patch("pyrit.backend.routes.attacks.get_attack_service", return_value=service),
+            patch.object(service._memory, "add_conversation_branches_to_attack_async", new_callable=AsyncMock) as store,
+        ):
+            response = client.post(
+                "/api/attacks",
+                json={
+                    "prepended_conversation": [
+                        {"role": "user", "pieces": [{"data_type": "image_path", "original_value": value}]}
+                    ]
+                },
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "Invalid image_path value" in response.json()["detail"]
+        store.assert_not_awaited()
+
     def test_get_attack_success(self, client: TestClient) -> None:
         """Test getting an attack by ID."""
         now = datetime.now(UTC)

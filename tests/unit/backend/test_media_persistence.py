@@ -22,6 +22,7 @@ from pyrit.backend.models.attacks import (
 )
 from pyrit.backend.services import AttackService
 from pyrit.backend.services.media_persistence import (
+    InvalidMediaValueError,
     MediaAccessDeniedError,
     MediaOrigin,
     persist_media_value_async,
@@ -490,6 +491,111 @@ async def test_malformed_data_uri_preserves_empty_payload_behavior() -> None:
     serializer.save_b64_image_async.assert_awaited_once_with(data="")
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "pics/dog1.png",
+        "/missing/prompt-memory-entries/images/dog.png",
+        "@@@@",
+        "data:image/png;base64,@@@@",
+        "aW1h\u00a0Z2U=",
+        "data:application/octet-stream,QUJD",
+        "data:base64,QUJD",
+    ],
+)
+async def test_non_base64_media_is_rejected_without_saving(value: str) -> None:
+    """A value that is neither a stored file nor base64 would otherwise be decoded into a junk file."""
+    factory = MagicMock(return_value=_serializer())
+
+    with pytest.raises(InvalidMediaValueError, match="Invalid image_path value"):
+        await persist_media_value_async(value=value, data_type="image_path", serializer_factory=factory)
+
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "data:image/png;base64,QUJD",
+        "data:;base64,QUJD",
+        "data:image/png;name=a.png;BASE64,QUJD",
+        "data:image/png; base64,QUJD",
+        "data:image/png;base64 ,QUJD",
+    ],
+)
+async def test_base64_data_uri_spellings_are_saved(value: str) -> None:
+    serializer = _serializer()
+
+    result = await persist_media_value_async(
+        value=value, data_type="image_path", serializer_factory=MagicMock(return_value=serializer)
+    )
+
+    assert result.origin is MediaOrigin.DATA_URI
+    serializer.save_b64_image_async.assert_awaited_once_with(data="QUJD")
+
+
+async def test_base64_with_line_breaks_is_saved() -> None:
+    serializer = _serializer()
+    value = "aW1h\nZ2U=\n"
+
+    result = await persist_media_value_async(
+        value=value, data_type="image_path", serializer_factory=MagicMock(return_value=serializer)
+    )
+
+    assert result.origin is MediaOrigin.RAW_BASE64
+    serializer.save_b64_image_async.assert_awaited_once_with(data=value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("caller_tracks_paths", [False, True])
+async def test_rejected_value_removes_media_saved_for_earlier_pieces(
+    *, sqlite_instance: SQLiteMemory, caller_tracks_paths: bool
+) -> None:
+    """A failed message keeps its pieces and removes only files it saved, unless the caller tracks them itself."""
+    existing = Path(sqlite_instance.results_path) / "prompt-memory-entries" / "images" / "existing.png"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"png")
+    persisted_paths: list[str] | None = [] if caller_tracks_paths else None
+    pieces = [
+        MessagePieceRequest(data_type="image_path", original_value=str(existing), mime_type="image/png"),
+        MessagePieceRequest(data_type="image_path", original_value="aW1hZ2U=", mime_type="image/png"),
+        MessagePieceRequest(data_type="image_path", original_value="@@@@", mime_type="image/png"),
+    ]
+    values = [(piece.original_value, piece.converted_value) for piece in pieces]
+
+    with pytest.raises(InvalidMediaValueError, match="Invalid image_path value"):
+        await persist_message_pieces_async(pieces=pieces, persisted_paths=persisted_paths)
+
+    assert [(piece.original_value, piece.converted_value) for piece in pieces] == values
+    assert existing.read_bytes() == b"png"
+    saved = [str(path) for path in Path(sqlite_instance.results_path).rglob("*") if path.is_file() and path != existing]
+    assert len(saved) == caller_tracks_paths
+    assert saved == (persisted_paths or [])
+
+    # The same request can be corrected and saved again.
+    pieces[2].original_value = "aW1hZ2U="
+    await persist_message_pieces_async(pieces=pieces)
+    assert all(Path(piece.original_value).is_file() for piece in pieces)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("same_object", [True, False])
+async def test_piece_listed_twice_is_saved_once(*, sqlite_instance: SQLiteMemory, same_object: bool) -> None:
+    """The same piece object listed twice is saved once; equal but separate pieces each get a file."""
+    first = MessagePieceRequest(data_type="image_path", original_value="aW1hZ2U=", mime_type="image/png")
+    second = (
+        first
+        if same_object
+        else MessagePieceRequest(data_type="image_path", original_value="aW1hZ2U=", mime_type="image/png")
+    )
+
+    await persist_message_pieces_async(pieces=[first, second])
+
+    saved = {path.resolve() for path in Path(sqlite_instance.results_path).rglob("*") if path.is_file()}
+    assert len(saved) == (1 if same_object else 2)
+    assert {Path(first.original_value).resolve(), Path(second.original_value).resolve()} == saved
+
+
 @pytest.mark.parametrize("strict", [False, True])
 async def test_path_inspection_error_accepts_valid_raw_base64(strict: bool) -> None:
     serializer = _serializer()
@@ -530,7 +636,7 @@ async def test_persistence_failure_returns_no_partial_result() -> None:
 
     with pytest.raises(ValueError, match="invalid base64"):
         await persist_media_value_async(
-            value="not-base64",
+            value="UklGRg==",
             data_type="binary_path",
             serializer_factory=MagicMock(return_value=serializer),
         )
