@@ -440,6 +440,7 @@ describe('ConversationEditor', () => {
     const user = userEvent.setup()
     const { router } = setupEditor()
     await user.type(screen.getAllByPlaceholderText('Type prompt here')[0], ' changed')
+    await user.tab()
     await act(async () => { await router.navigate('/next') })
     expect(screen.getByRole('dialog', { name: 'Discard conversation draft?' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Keep editing' }))
