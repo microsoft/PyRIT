@@ -67,6 +67,13 @@ JOB_TEMPLATE = {
     "volumes": [{"name": "data", "storageType": "EmptyDir"}],
 }
 BLOB = "https://profilestore.blob.core.windows.net"
+# Prints each wait and advances a frozen clock by it. Bash's SECONDS also counts real time, and on a slow runner
+# that time ate the budget, so unsetting it first keeps the readiness loops' arithmetic exact.
+FROZEN_CLOCK_SLEEP = r"""
+unset SECONDS
+SECONDS=0
+sleep() { printf 'sleep:%s\n' "$1" >&2; SECONDS=$((SECONDS + $1)); }
+"""
 SEED_INPUTS = APP_INPUTS | {
     "PYRIT_CONFIG_FILE_URI": f"{BLOB}/profiles/test/.pyrit_conf",
     "PYRIT_CONFIG_SEED_URI": f"{BLOB}/profiles/seed",
@@ -1259,9 +1266,9 @@ wait_for_http_health https://copyrit.example.azurefd.net/api/health 60
     def test_http_readiness_caps_requests_and_sleep_to_remaining_budget(self) -> None:
         result = self._run(
             script="deployment_common.sh",
-            command="""
+            command=FROZEN_CLOCK_SLEEP
+            + """
 curl() { printf 'request:%s\\n' "$*" >&2; printf '504'; }
-sleep() { printf 'sleep:%s\\n' "$1" >&2; SECONDS=$((SECONDS + $1)); }
 wait_for_http_health https://copyrit.example.azurefd.net/api/health 31
 """,
         )
@@ -1272,13 +1279,10 @@ wait_for_http_health https://copyrit.example.azurefd.net/api/health 31
             if line.startswith("request:")
         ]
         sleeps = [int(line.removeprefix("sleep:")) for line in result.stderr.splitlines() if line.startswith("sleep:")]
-        assert 1 <= len(requests) <= 2
-        assert 30 <= sum(sleeps) <= 31
+        assert [int(request[request.index("--max-time") + 1]) for request in requests] == [30, 1]
+        assert sleeps == [30, 1]
         for request in requests:
             assert "--location" not in request and "--insecure" not in request
-            assert 0 < int(request[request.index("--max-time") + 1]) <= 30
-        if len(requests) == 2:
-            assert requests[1][requests[1].index("--max-time") + 1] == "1"
 
     def test_runtime_readiness_requires_expected_revision_and_consistent_status(self) -> None:
         revision = "copyrit-test--new"
@@ -1381,9 +1385,9 @@ wait_for_runtime_readiness https://copyrit.example.azurefd.net/api/health copyri
     def test_runtime_readiness_caps_requests_and_sleep_to_remaining_budget(self) -> None:
         result = self._run(
             script="deployment_common.sh",
-            command="""
+            command=FROZEN_CLOCK_SLEEP
+            + """
 curl() { printf 'request:' >&2; printf '%q ' "$@" >&2; printf '\\n' >&2; printf '\\n504'; }
-sleep() { printf 'sleep:%s\\n' "$1" >&2; SECONDS=$((SECONDS + $1)); }
 wait_for_runtime_readiness https://copyrit.example.azurefd.net/api/health copyrit-test--new 31
 """,
         )
@@ -1394,12 +1398,10 @@ wait_for_runtime_readiness https://copyrit.example.azurefd.net/api/health copyri
             if line.startswith("request:")
         ]
         sleeps = [int(line.removeprefix("sleep:")) for line in result.stderr.splitlines() if line.startswith("sleep:")]
-        assert 1 <= len(requests) <= 7
-        assert 30 <= sum(sleeps) <= 31
-        assert all(0 < duration <= 5 for duration in sleeps)
+        assert [int(request[request.index("--max-time") + 1]) for request in requests] == [30, 26, 21, 16, 11, 6, 1]
+        assert sleeps == [5, 5, 5, 5, 5, 5, 1]
         for request in requests:
             assert "--location" not in request and "--insecure" not in request
-            assert 0 < int(request[request.index("--max-time") + 1]) <= 30
             assert request[request.index("--header") + 1] == "Cache-Control: no-cache"
         assert "Timed out after 31s" in result.stdout
 
