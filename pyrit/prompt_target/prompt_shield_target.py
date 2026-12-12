@@ -1,9 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import inspect
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, assert_never
 
@@ -72,7 +73,7 @@ class PromptShieldTarget(PromptTarget):
     environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"endpoint"})
 
     _endpoint: str
-    _api_key: str | Callable[[], str] | None
+    _api_key: str | Callable[[], str | Awaitable[str]] | None
     _api_version: str
     _force_entry_field: PromptShieldEntryField
 
@@ -80,7 +81,7 @@ class PromptShieldTarget(PromptTarget):
         self,
         *,
         endpoint: str | None = None,
-        api_key: str | Callable[[], str] | None = None,
+        api_key: str | Callable[[], str | Awaitable[str]] | None = None,
         auth_mode: AuthMode = "api_key",
         api_version: str | None = "2024-09-01",
         field: PromptShieldEntryField | None = None,
@@ -231,7 +232,7 @@ class PromptShieldTarget(PromptTarget):
             "Content-Type": "application/json",
         }
 
-        self._add_auth_param_to_headers(headers)
+        await self._add_auth_param_to_headers_async(headers)
 
         params = {
             "api-version": self._api_version,
@@ -340,7 +341,7 @@ class PromptShieldTarget(PromptTarget):
 
         return {"userPrompt": "".join(user_prompt_parts), "documents": documents}
 
-    def _add_auth_param_to_headers(self, headers: dict[str, str]) -> None:
+    async def _add_auth_param_to_headers_async(self, headers: dict[str, str]) -> None:
         """
         Add the API key or token to the headers.
 
@@ -351,6 +352,8 @@ class PromptShieldTarget(PromptTarget):
             # If callable, call it to get the token
             if callable(self._api_key):
                 token = self._api_key()  # type: ignore[ty:call-to-function-with-unknown-signature]
+                if inspect.isawaitable(token):
+                    token = await token
                 headers["Authorization"] = f"Bearer {token}"
             else:
                 # String API key

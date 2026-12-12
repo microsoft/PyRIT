@@ -1038,6 +1038,7 @@ describe('ScenarioDetail', () => {
         </UserPreferencesProvider></FluentProvider>)
         await user.click(await screen.findByRole('button', { name: 'Edit conversation' }))
         await user.type(within(await screen.findByRole('region', { name: 'Message 1' })).getByRole('textbox'), ' changed')
+        await user.tab()
         await act(async () => { await router.navigate(1) })
         expect(await screen.findByRole('dialog', { name: 'Discard conversation draft?' })).toBeVisible()
         await user.click(screen.getByRole('button', { name: 'Keep editing' }))
