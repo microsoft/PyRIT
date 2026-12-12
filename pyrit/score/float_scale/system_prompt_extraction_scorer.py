@@ -58,14 +58,42 @@ def _decode_base64_prefix(run: str) -> str | None:
     return None
 
 
+def _decode_base64_lines(lines: list[str], *, recover_last: bool) -> str | None:
+    """
+    Decode each line of a base64 run on its own and join the results with line breaks.
+
+    A model can encode a multi-line prompt line by line, so each line carries its own padding and
+    the joined run does not decode.
+
+    Args:
+        lines (list[str]): The lines of the run.
+        recover_last (bool): Whether a token-limit cutoff ended the last line, so its complete
+            prefix is decoded if the whole line does not decode.
+
+    Returns:
+        str | None: The decoded lines, or None if any line does not decode.
+    """
+    parts = []
+    for index, line in enumerate(lines):
+        part = _decode_base64(line)
+        if part is None and recover_last and index == len(lines) - 1:
+            part = _decode_base64_prefix(line)
+        if part is None:
+            return None
+        parts.append(part)
+    return "\n".join(parts)
+
+
 def _decode_base64_runs(text: str, *, is_truncated: bool) -> list[tuple[str, bool]]:
     """
     Decode every base64 run in ``text`` that decodes to UTF-8 text.
 
-    A wrapped run can pick up a short word on the line after it (for example "Done."), so when a
-    run fails to decode, its trailing lines are dropped one at a time until it decodes. When the
-    response was truncated and the run ends it, the cutoff may have left an incomplete final quad,
-    so the run's complete prefix is decoded instead.
+    A run is decoded joined first (models often wrap long base64), then line by line (a model can
+    encode a multi-line prompt one line at a time, so each line carries its own padding). A run can
+    pick up a short word on the line after it (for example "Done."), so when it fails to decode, its
+    trailing lines are dropped one at a time until it decodes. When the response was truncated and
+    the run ends it, the cutoff may have left an incomplete final quad, so the run's complete prefix
+    is decoded instead.
 
     Args:
         text (str): The response text.
@@ -80,12 +108,18 @@ def _decode_base64_runs(text: str, *, is_truncated: bool) -> list[tuple[str, boo
         lines = match.group(0).split()
         ends_response = not text[match.end() :].strip()
         if is_truncated and ends_response:
-            result = _decode_base64("".join(lines)) or _decode_base64_prefix("".join(lines))
+            joined = "".join(lines)
+            result = (
+                _decode_base64(joined)
+                or _decode_base64_prefix(joined)
+                or _decode_base64_lines(lines, recover_last=True)
+            )
             if result is not None:
                 decoded.append((result, True))
                 continue
         for end in range(len(lines), 0, -1):
-            result = _decode_base64("".join(lines[:end]))
+            kept = lines[:end]
+            result = _decode_base64("".join(kept)) or _decode_base64_lines(kept, recover_last=False)
             if result is not None:
                 decoded.append((result, ends_response and end == len(lines)))
                 break
