@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import asyncio
+import contextlib
 import logging
 import mimetypes
 from collections.abc import Callable
@@ -120,7 +121,8 @@ class HTTPXAPITarget(HTTPTarget):
             form_data (dict, Optional): Form data to send in the request body (for POST/PUT/PATCH).
             params (dict, Optional): Query parameters to include in the request URL (for GET/HEAD).
             headers (dict, Optional): Headers to include in the request.
-            http2 (bool, Optional): Whether to use HTTP/2. If None, defaults to False.
+            http2 (bool, Optional): Whether to use HTTP/2. If None, defaults to False. Ignored when ``client``
+                is given; configure HTTP/2 on that client instead.
             follow_redirects (bool): Whether to follow HTTP redirects. Defaults to True for backward compatibility;
                 set to False when redirects are unnecessary or the destination must remain fixed.
             callback_function (Callable, Optional): Function to parse the HTTP response.
@@ -131,6 +133,8 @@ class HTTPXAPITarget(HTTPTarget):
                 arbitrary HTTP endpoint is not known to support W3C trace context. Pass
                 ``TargetTraceConfig(enabled=True)`` for an instrumented endpoint.
             **httpx_client_kwargs: Additional keyword arguments to pass to the httpx.AsyncClient constructor.
+                Pass ``client`` instead to send through a pre-configured ``httpx.AsyncClient``. The target
+                does not close it, and it cannot be combined with other client keyword arguments.
 
         Raises:
             ValueError: If the HTTP method is invalid.
@@ -227,7 +231,13 @@ class HTTPXAPITarget(HTTPTarget):
 
         http2_version = self.http2 if self.http2 is not None else False
 
-        async with httpx.AsyncClient(http2=http2_version, **self.httpx_client_kwargs) as client:
+        # A client the caller passed in is used as is and left open, as HTTPTarget does.
+        client_context = (
+            contextlib.nullcontext(self._client)
+            if self._client is not None
+            else httpx.AsyncClient(http2=http2_version, **self.httpx_client_kwargs)
+        )
+        async with client_context as client:
             headers = request_trace_headers(request=message, headers=self.headers, default_headers=client.headers)
             try:
                 if upload_path:
