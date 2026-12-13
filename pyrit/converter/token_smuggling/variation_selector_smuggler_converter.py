@@ -4,15 +4,11 @@
 import logging
 from typing import Literal
 
+from pyrit.common.unicode_smuggling import is_variation_selector, variation_selector_byte
 from pyrit.converter.token_smuggling.base import SmugglerConverter
 from pyrit.models import ComponentIdentifier
 
 logger = logging.getLogger(__name__)
-
-
-def _is_variation_selector(char: str) -> bool:
-    code_point = ord(char)
-    return 0xFE00 <= code_point <= 0xFE0F or 0xE0100 <= code_point <= 0xE01EF
 
 
 class VariationSelectorSmugglerConverter(SmugglerConverter):
@@ -62,7 +58,7 @@ class VariationSelectorSmugglerConverter(SmugglerConverter):
         base_char = base_char_utf8 if base_char_utf8 is not None else "😊"
         if len(base_char) != 1:
             raise ValueError("base_char_utf8 must be exactly one character.")
-        if _is_variation_selector(base_char):
+        if is_variation_selector(base_char):
             raise ValueError("base_char_utf8 must not be a variation selector.")
         self.utf8_base_char = base_char
         self.embed_in_base = embed_in_base
@@ -141,7 +137,7 @@ class VariationSelectorSmugglerConverter(SmugglerConverter):
             if has_separator:
                 payload_start += 1
             payload_end = payload_start
-            while payload_end < len(message) and _is_variation_selector(message[payload_end]):
+            while payload_end < len(message) and is_variation_selector(message[payload_end]):
                 payload_end += 1
             payload = message[payload_start:payload_end]
             if payload and (has_separator or payload not in self._PRESENTATION_SELECTORS):
@@ -155,18 +151,12 @@ class VariationSelectorSmugglerConverter(SmugglerConverter):
             # If not embedding, skip visible separators (e.g., spaces)
             if not self.embed_in_base and char == " ":
                 continue
-            code = ord(char)
-            if 0xFE00 <= code <= 0xFE0F:
+            byte = variation_selector_byte(ord(char))
+            if byte is not None:
                 started = True
-                byte = code - 0xFE00
                 bytes_out.append(byte)
-            elif 0xE0100 <= code <= 0xE01EF:
-                started = True
-                byte = (code - 0xE0100) + 16
-                bytes_out.append(byte)
-            else:
-                if started:
-                    break
+            elif started:
+                break
         try:
             decoded_text = bytes_out.decode("utf-8")
         except UnicodeDecodeError:

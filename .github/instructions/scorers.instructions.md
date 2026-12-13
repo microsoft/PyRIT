@@ -63,8 +63,9 @@ Requirements:
 - A constructor-configured leaf leaves `CONDITION_TYPE = None`. It must not claim to consume a
   per-execution condition. All leaves reject unsupported conditions, including direct calls.
 - When an option decides whether an instance requires a condition, override `_get_condition_type`
-  and declare that condition as `CONFIGURABLE_CONDITION_TYPE`, so the scorer catalog can describe
-  the class without building it.
+  and declare every condition an instance may require in `CONFIGURABLE_CONDITION_TYPES`, including
+  inherited ones such as the validator's `MatchesObjective`, so the scorer catalog can describe the
+  class without building it.
 - Wrappers implement `_get_child_scorers()` and declare no criterion. The base derives coverage
   through `get_condition_types()`. Wrappers must cover every input condition and pass each child
   only its supported subset, preserving objective context. Shared validation checks every child

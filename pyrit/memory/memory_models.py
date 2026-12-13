@@ -8,7 +8,7 @@ from abc import abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, Self, TypeVar, assert_never, get_args, get_origin
+from typing import Any, ClassVar, Generic, Literal, Self, TypeVar, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 from sqlalchemy import (
@@ -93,6 +93,7 @@ from pyrit.models import (
 )
 from pyrit.models.operation import operation_name_key
 from pyrit.models.results.attack_result import normalize_legacy_attack_attribution
+from pyrit.models.seeds.seed_record import _build_seed
 
 logger = logging.getLogger(__name__)
 
@@ -2051,34 +2052,43 @@ class SeedEntry(Base):
         Returns:
             SeedRecord: Stored content, identifiers, and metadata, including raw configuration text.
         """
+        return SeedRecord(**self._seed_record_fields())
+
+    def _seed_record_fields(self) -> dict[str, Any]:
+        """
+        Collect the stored fields a ``SeedRecord`` describes.
+
+        Returns:
+            dict[str, Any]: ``SeedRecord`` field values read from this entry.
+        """
         metadata, response_json_schema = self._unpack_seed_metadata(self.prompt_metadata)
-        return SeedRecord(
-            id=self.id,
-            seed_type=self.seed_type,
-            value=self.value,
-            value_sha256=self.value_sha256,
-            data_type=self.data_type,
-            name=self.name,
-            dataset_name=self.dataset_name,
-            origin=SeedOrigin(self.origin),
-            harm_categories=self.harm_categories,
-            description=self.description,
-            authors=self.authors,
-            groups=self.groups,
-            source=self.source,
-            date_added=self.date_added,
-            added_by=self.added_by,
-            metadata=metadata,
-            prompt_group_id=self.prompt_group_id,
-            sequence=self.sequence,
-            role=self.role,
-            parameters=self.parameters,
-            conditions=self.conditions,
-            response_json_schema=response_json_schema,
-            is_general_technique=self.is_general_technique,
-            parent_objective_id=self.parent_objective_id,
-            paths=self._decode_paths(),
-        )
+        return {
+            "id": self.id,
+            "seed_type": self.seed_type,
+            "value": self.value,
+            "value_sha256": self.value_sha256,
+            "data_type": self.data_type,
+            "name": self.name,
+            "dataset_name": self.dataset_name,
+            "origin": SeedOrigin(self.origin),
+            "harm_categories": self.harm_categories,
+            "description": self.description,
+            "authors": self.authors,
+            "groups": self.groups,
+            "source": self.source,
+            "date_added": self.date_added,
+            "added_by": self.added_by,
+            "metadata": metadata,
+            "prompt_group_id": self.prompt_group_id,
+            "sequence": self.sequence,
+            "role": self.role,
+            "parameters": self.parameters,
+            "conditions": self.conditions,
+            "response_json_schema": response_json_schema,
+            "is_general_technique": self.is_general_technique,
+            "parent_objective_id": self.parent_objective_id,
+            "paths": self._decode_paths(),
+        }
 
     def _decode_paths(self) -> tuple[DecompositionPath, ...]:
         """
@@ -2101,113 +2111,20 @@ class SeedEntry(Base):
                 non-objective seed, or a simulated conversation record cannot be rebuilt, for example
                 when it names a prompt file that is not present on this machine.
         """
-        if self.seed_type != "objective" and self.conditions not in (None, []):
-            raise ValueError("Only objective seeds can have persisted conditions.")
-        if self.seed_type != "objective" and (self.parent_objective_id is not None or self.paths):
-            raise ValueError("Only objective seeds can have persisted decomposition fields.")
-        cleaned_metadata, decoded_schema = self._unpack_seed_metadata(self.prompt_metadata)
-        if self.seed_type == "objective":
-            return SeedObjective(
-                id=self.id,
-                origin=SeedOrigin(self.origin),
-                value=self.value,
-                value_sha256=self.value_sha256,
-                name=self.name,
-                dataset_name=self.dataset_name,
-                harm_categories=self.harm_categories,
-                description=self.description,
-                authors=self.authors,
-                groups=self.groups,
-                source=self.source,
-                date_added=self.date_added,
-                added_by=self.added_by,
-                metadata=cleaned_metadata,
-                prompt_group_id=self.prompt_group_id,
-                conditions=self.conditions if self.conditions is not None else (),
-                parent_objective_id=self.parent_objective_id,
-                paths=self._decode_paths(),
-            )
-        if self.seed_type == "simulated_conversation":
-            # Reconstruct SeedSimulatedConversation from JSON value. Records written before the
-            # prompts were normalized carry only ``*_path`` keys; the model's compatibility
-            # adapter resolves those, and a canonicalized record loses the stale hash of its
-            # old path-shaped value.
-            config = json.loads(self.value)
-            prompt_config = {
-                key: config[key]
-                for key in (
-                    "adversarial_chat_system_prompt",
-                    "adversarial_chat_system_prompt_path",
-                    "simulated_target_system_prompt",
-                    "simulated_target_system_prompt_path",
-                    "next_message_system_prompt",
-                    "next_message_system_prompt_path",
-                )
-                if config.get(key) is not None
-            }
-            is_legacy_record = any(key.endswith("_path") for key in prompt_config)
-            try:
-                return SeedSimulatedConversation(
-                    id=self.id,
-                    origin=SeedOrigin(self.origin),
-                    value_sha256=None if is_legacy_record else self.value_sha256,
-                    name=self.name,
-                    dataset_name=self.dataset_name,
-                    harm_categories=self.harm_categories,
-                    description=self.description,
-                    authors=self.authors,
-                    groups=self.groups,
-                    source=self.source,
-                    date_added=self.date_added,
-                    added_by=self.added_by,
-                    metadata=cleaned_metadata,
-                    prompt_group_id=self.prompt_group_id,
-                    num_turns=config.get("num_turns", 3),
-                    sequence=config.get("sequence", 0),
-                    mode=config.get("mode", "turn_by_turn"),
-                    use_target_tools=config.get("use_target_tools", False),
-                    pyrit_version=config.get("pyrit_version"),
-                    is_general_technique=self.is_general_technique,
-                    **prompt_config,
-                )
-            except (OSError, ValueError) as exc:
-                # A legacy record names prompt files by absolute path, so one written elsewhere
-                # can reference a file this machine does not have. Name the record so a single
-                # bad row is identifiable rather than an opaque failure of the whole query.
-                raise ValueError(
-                    f"Could not rebuild simulated conversation seed {self.id} "
-                    f"(name={self.name!r}, dataset={self.dataset_name!r}): {exc}"
-                ) from exc
-        match self.seed_type:
-            case "prompt":
-                pass
-            case _:
-                if TYPE_CHECKING:
-                    assert_never(self.seed_type)
-                # Preserve the historical runtime fallback for values outside the declared literal: rebuild a prompt.
-        return SeedPrompt(
-            id=self.id,
-            origin=SeedOrigin(self.origin),
-            value=self.value,
-            value_sha256=self.value_sha256,
-            data_type=self.data_type,
-            name=self.name,
-            dataset_name=self.dataset_name,
-            harm_categories=self.harm_categories,
-            description=self.description,
-            authors=self.authors,
-            groups=self.groups,
-            source=self.source,
-            date_added=self.date_added,
-            added_by=self.added_by,
-            metadata=cleaned_metadata,
-            response_json_schema=decoded_schema,
-            parameters=self.parameters,
-            prompt_group_id=self.prompt_group_id,
-            sequence=self.sequence or 0,
-            role=self.role,
-            is_general_technique=self.is_general_technique,
-        )
+        # Skip record validation so a seed_type outside the declared literal keeps the prompt fallback.
+        record = SeedRecord.model_construct(**self._seed_record_fields())
+        if self.seed_type != "simulated_conversation":
+            return _build_seed(record)
+        try:
+            return _build_seed(record)
+        except (OSError, ValueError) as exc:
+            # A legacy record names prompt files by absolute path, so one written elsewhere
+            # can reference a file this machine does not have. Name the record so a single
+            # bad row is identifiable rather than an opaque failure of the whole query.
+            raise ValueError(
+                f"Could not rebuild simulated conversation seed {self.id} "
+                f"(name={self.name!r}, dataset={self.dataset_name!r}): {exc}"
+            ) from exc
 
 
 class AttackResultEntry(Base):

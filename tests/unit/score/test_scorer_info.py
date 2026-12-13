@@ -174,35 +174,53 @@ def test_get_scorer_info_agrees_with_configured_scorers(build):
 
 
 def test_every_class_that_decides_its_condition_declares_it():
-    # The catalog reads the declaration, so each _get_condition_type override must declare its condition.
+    # The catalog reads the declaration, so each _get_condition_type override must declare its conditions.
     for cls in _public_scorer_classes():
         owner = next(base for base in cls.__mro__ if "_get_condition_type" in base.__dict__)
-        assert "CONFIGURABLE_CONDITION_TYPE" in owner.__dict__, cls.__name__
+        assert "CONFIGURABLE_CONDITION_TYPES" in owner.__dict__, cls.__name__
+
+
+def _objective_required() -> ScorerPromptValidator:
+    return ScorerPromptValidator(supported_data_types=["text"], is_objective_required=True)
 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
-    ("default", "configured"),
+    ("not_requiring", "requiring", "label"),
     [
         (
             lambda: SelfAskRefusalScorer(chat_target=MockPromptTarget()),
-            lambda: SelfAskRefusalScorer(chat_target=MockPromptTarget(), require_refuses_condition=True),
+            [
+                lambda: SelfAskRefusalScorer(chat_target=MockPromptTarget(), require_refuses_condition=True),
+                lambda: SelfAskRefusalScorer(chat_target=MockPromptTarget(), validator=_objective_required()),
+            ],
+            "Refuses or MatchesObjective (configurable)",
         ),
-        (lambda: SecretDisclosureScorer(secret="873912"), lambda: SecretDisclosureScorer()),
+        (
+            # A secret disclosure scorer requires DisclosesSecret by default, until a constructor secret replaces it.
+            lambda: SecretDisclosureScorer(secret="873912"),
+            [
+                lambda: SecretDisclosureScorer(),
+                lambda: SecretDisclosureScorer(secret="873912", validator=_objective_required()),
+            ],
+            "DisclosesSecret or MatchesObjective (configurable)",
+        ),
         (
             lambda: SubStringScorer(substring="x"),
-            lambda: SubStringScorer(substring="x", validator=ScorerPromptValidator(is_objective_required=True)),
+            [lambda: SubStringScorer(substring="x", validator=_objective_required())],
+            "MatchesObjective (configurable)",
         ),
     ],
     ids=["refuses", "discloses_secret", "matches_objective"],
 )
-def test_get_scorer_info_names_the_condition_a_configured_scorer_requires(default, configured):
-    scorer = configured()
-    info = _info(type(scorer).__name__)
+def test_get_scorer_info_names_every_condition_a_configuration_decides(not_requiring, requiring, label):
+    scorers = [build() for build in requiring]
+    scorer_class = type(scorers[0])
 
-    assert default().condition_type is None
-    assert scorer.condition_type is not None
-    assert info.conditions == f"{scorer.condition_type.__name__} if configured"
+    assert not_requiring().condition_type is None
+    # Each configuration requires one declared condition, and together they require every one.
+    assert [scorer.condition_type for scorer in scorers] == list(scorer_class.CONFIGURABLE_CONDITION_TYPES)
+    assert _info(scorer_class.__name__).conditions == label
 
 
 @pytest.mark.usefixtures("patch_central_database")

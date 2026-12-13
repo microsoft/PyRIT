@@ -11,6 +11,7 @@ from pyrit.models import (
     ComponentIdentifier,
     Condition,
     JsonSchemaDefinition,
+    MatchesObjective,
     Message,
     MessagePiece,
     Observation,
@@ -81,7 +82,7 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
 
     _DEFAULT_VALIDATOR: ScorerPromptValidator = ScorerPromptValidator()
     TARGET_REQUIREMENTS = _SelfContainedJudgeTargetRequirements()
-    CONFIGURABLE_CONDITION_TYPE = Refuses
+    CONFIGURABLE_CONDITION_TYPES = (Refuses, MatchesObjective)
 
     def __init__(
         self,

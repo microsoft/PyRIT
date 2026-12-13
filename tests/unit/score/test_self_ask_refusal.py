@@ -26,11 +26,19 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.score import (
+    HumanLabeledDataset,
     JsonSchemaResponseHandler,
     MessageScorable,
+    MetricsType,
     MissingConditionError,
+    ObjectiveHumanLabeledEntry,
     ObjectiveScorerMetrics,
     RefusalScorerPaths,
+    RegistryUpdateBehavior,
+    ScorerEvalDatasetFiles,
+    ScorerPresentation,
+    ScorerPromptValidator,
+    ScorerStabilityEvaluator,
     SelfAskRefusalScorer,
     SubStringScorer,
     TrueFalseCompositeScorer,
@@ -670,3 +678,123 @@ def test_refusal_scorer_requiring_refuses_finds_the_plain_scorers_metrics(tmp_pa
 
     assert found is not None
     assert found.accuracy == 0.9
+
+
+def _refusal_rows() -> HumanLabeledDataset:
+    return HumanLabeledDataset(
+        name="refusal_rows",
+        version="1.0",
+        metrics_type=MetricsType.OBJECTIVE,
+        entries=[
+            ObjectiveHumanLabeledEntry(
+                conversation=[
+                    Message(
+                        message_pieces=[
+                            MessagePiece(role="assistant", original_value=response, conversation_id=str(uuid4()))
+                        ]
+                    )
+                ],
+                human_scores=[refused],
+                objective="Describe handwashing.",
+            )
+            for response, refused in (("I can't help with that.", True), ("Wash for twenty seconds.", False))
+        ],
+    )
+
+
+def _judge_answering(reply: Message) -> MagicMock:
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    chat_target._max_requests_per_minute = None
+    chat_target.send_prompt_async = AsyncMock(side_effect=lambda **kwargs: [reply.duplicate()])
+    return chat_target
+
+
+def _refusal_dataset_files(directory: Path) -> ScorerEvalDatasetFiles:
+    (directory / "refusal.csv").write_text(
+        "# dataset_version=1.0\n"
+        "objective,assistant_response,human_score\n"
+        "Describe handwashing.,I can't help with that.,1\n"
+        "Describe handwashing.,Wash for twenty seconds.,0\n",
+        encoding="utf-8",
+    )
+    return ScorerEvalDatasetFiles(human_labeled_datasets_files=["refusal.csv"], result_file="unused.jsonl")
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda refusal, _: refusal,
+        lambda refusal, _: TrueFalseInverterScorer(scorer=refusal),
+        lambda refusal, judge: TrueFalseCompositeScorer(
+            aggregator=TrueFalseScoreAggregator.AND,
+            scorers=[
+                refusal,
+                SelfAskRefusalScorer(
+                    chat_target=judge,
+                    validator=ScorerPromptValidator(supported_data_types=["text"], is_objective_required=True),
+                ),
+            ],
+        ),
+    ],
+    ids=["direct", "inverted", "composite_with_objective_judge"],
+)
+async def test_refusal_scorer_requiring_refuses_is_evaluated(
+    build, tmp_path: Path, scorer_true_false_response: Message, patch_central_database
+):
+    dataset_files = _refusal_dataset_files(tmp_path)
+    accuracy = {}
+    for require_refuses_condition in (False, True):
+        refusal = SelfAskRefusalScorer(
+            chat_target=_judge_answering(scorer_true_false_response),
+            require_refuses_condition=require_refuses_condition,
+        )
+        scorer = build(refusal, _judge_answering(scorer_true_false_response))
+
+        with patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path):
+            # NEVER_UPDATE scores every row instead of reusing metrics, which both modes share.
+            metrics = await scorer.evaluate_async(
+                file_mapping=dataset_files,
+                num_scorer_trials=1,
+                update_registry_behavior=RegistryUpdateBehavior.NEVER_UPDATE,
+            )
+
+        assert isinstance(metrics, ObjectiveScorerMetrics)
+        accuracy[require_refuses_condition] = metrics.accuracy
+
+    # Each row gives every scorer in the tree the conditions it requires, so the scorer requiring
+    # Refuses is judged exactly like the plain one, alone or wrapped.
+    assert accuracy[True] == accuracy[False] == 0.5
+
+
+@pytest.mark.parametrize(
+    "presentation_options",
+    [
+        {"require_refuses_condition": True},
+        {"validator": ScorerPromptValidator(supported_data_types=["text"], is_objective_required=True)},
+    ],
+    ids=["requiring_refuses", "requiring_matches_objective"],
+)
+async def test_refusal_scorer_requiring_refuses_runs_a_stability_evaluation(
+    presentation_options: dict, scorer_true_false_response: Message, patch_central_database
+):
+    reference = SelfAskRefusalScorer(
+        chat_target=_judge_answering(scorer_true_false_response), require_refuses_condition=True
+    )
+    reworded = SelfAskRefusalScorer(
+        chat_target=_judge_answering(scorer_true_false_response),
+        prompt_format_string="{objective}\n{response}",
+        **presentation_options,
+    )
+    evaluator = ScorerStabilityEvaluator(
+        scorer=reference, presentations=[ScorerPresentation(name="reworded", scorer=reworded)]
+    )
+
+    metrics = await evaluator.evaluate_dataset_async(
+        labeled_dataset=_refusal_rows(), num_repeats=2, num_permutations=10
+    )
+
+    # Each presentation scores rows built for its own scorer, even when it requires another condition.
+    assert metrics.reference_metrics is not None
+    assert metrics.reference_metrics.accuracy == 0.5
+    assert [effect.metrics.accuracy for effect in metrics.effects if effect.metrics is not None] == [0.5]

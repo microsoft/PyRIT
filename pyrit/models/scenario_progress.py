@@ -18,13 +18,10 @@ from pyrit.models.catalog.scenario import (
 )
 from pyrit.models.identifiers.atomic_attack_identifier import AtomicAttackIdentifier
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
-from pyrit.models.literals import SeedType
 from pyrit.models.results.attack_result import AttackOutcome, AttackResultRole
 from pyrit.models.results.scenario_result import ScenarioRunState
 from pyrit.models.retry_event import RetryEvent
-from pyrit.models.score.condition import ConditionTuple
 from pyrit.models.score.score import ScoreStatus
-from pyrit.models.seeds.seed_origin import SeedOrigin
 
 SCENARIO_RUN_PLAN_METADATA_KEY = "run_plan"
 SCENARIO_CONVERSATIONS_METADATA_KEY = "scenario_conversations_v1"
@@ -49,33 +46,6 @@ class ScenarioRunPlanGroupKind(StrEnum):
     UNKNOWN = "unknown"
 
 
-class ScenarioRunPlanSeedSnapshot(BaseModel):
-    """
-    Where one planned seed came from and how it was labeled, as it was when the run was planned.
-
-    A run's artifacts report these, so later edits to the source dataset don't change what a
-    finished run says it used. The seed's value isn't repeated: the plan's objective and prompts
-    carry it.
-    """
-
-    id: UUID | None = None
-    seed_type: SeedType | None = None
-    name: str | None = None
-    dataset_name: str | None = None
-    source: str | None = None
-    origin: SeedOrigin | None = None
-    description: str | None = None
-    harm_categories: list[str] | None = None
-    authors: list[str] | None = None
-    groups: list[str] | None = None
-    date_added: datetime | None = None
-    added_by: str | None = None
-    metadata: dict[str, Any] | None = None
-    prompt_group_id: UUID | None = None
-    #: The objective's expected result, which its scorer judged against. Absent for prompts.
-    conditions: ConditionTuple | None = None
-
-
 class ScenarioRunPlanSeedGroup(BaseModel):
     """A de-duplicated logical seed group in a scenario run plan."""
 
@@ -83,8 +53,7 @@ class ScenarioRunPlanSeedGroup(BaseModel):
     objective_sha256: str
     objective: str
     prompts: list["ScenarioRunPlanSeedPrompt"] = Field(default_factory=list)
-    #: One snapshot per distinct planned seed of the group, objective first. None for plans saved before snapshots.
-    seed_metadata: list[ScenarioRunPlanSeedSnapshot] | None = None
+    seed_metadata: list[dict[str, Any]] | None = None
 
 
 class ScenarioRunPlanSeedPrompt(BaseModel):

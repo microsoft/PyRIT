@@ -66,7 +66,6 @@ from pyrit.models import (
     ScenarioRunPlanScorerBinding,
     ScenarioRunPlanSeedGroup,
     ScenarioRunPlanSeedPrompt,
-    ScenarioRunPlanSeedSnapshot,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
@@ -365,7 +364,7 @@ class Scenario(ABC):
         self._memory = CentralMemory.get_memory_instance()
         self._atomic_attacks: list[AtomicAttack] = []
         self._trials_per_objective = type(self).TRIALS_PER_OBJECTIVE
-        self._seed_metadata_snapshots: dict[str, list[ScenarioRunPlanSeedSnapshot] | None] = {}
+        self._seed_metadata_snapshots: dict[str, list[dict[str, Any]] | None] = {}
         self._scenario_result_id: str | None = str(scenario_result_id) if scenario_result_id else None
         self._scenario_registry_name: str | None = None
         self._initial_metadata: dict[str, Any] = {}
@@ -890,6 +889,10 @@ class Scenario(ABC):
 
     USES_DATASET_SIZE_LIMIT: ClassVar[bool] = True
 
+    #: False when initialization reads named datasets or a private configuration instead of
+    #: the attack groups on ``dataset_config``.
+    SUPPORTS_EXACT_EXAMPLE_SELECTION: ClassVar[bool] = True
+
     @final
     async def get_run_size_estimate_async(self, *, target_is_configured: bool = False) -> ScenarioRunSizeEstimate:
         """
@@ -921,7 +924,9 @@ class Scenario(ABC):
         ``set_params_from_args`` should be called first for a request-specific
         estimate. Omitted values use the same declared defaults, aggregate
         expansion, dataset limits, and baseline policy as ``initialize_async``.
-        Dataset contents are not read. The initialized run plan supplies exact counts.
+        Named-dataset contents are not read. An exact example selection reports its
+        already resolved count and does not build seeds. The initialized run plan
+        supplies exact counts for every other population.
 
         Args:
             target_is_configured: Whether a concrete objective target has been resolved.
@@ -936,9 +941,10 @@ class Scenario(ABC):
         self._resolve_runtime_configuration(require_objective_target=False)
         if target_is_configured and self._objective_target is None:
             raise ValueError("target_is_configured requires a resolved objective_target")
-        budget = self._get_run_size_budget()
+        exact_population = self._dataset_config.has_exact_population
+        budget = self._dataset_config.get_size_budget() if exact_population else self._get_run_size_budget()
         cap = self._dataset_config.max_total
-        if cap != "all" and isinstance(budget, BoundedDatasetSize):
+        if not exact_population and cap != "all" and isinstance(budget, BoundedDatasetSize):
             budget = BoundedDatasetSize(value=min(cap, budget.value))
         dataset_limit = self._get_dataset_limit_input()
         if isinstance(budget, IndeterminateDatasetSize):
@@ -959,6 +965,12 @@ class Scenario(ABC):
         values["dataset_size"] = budget
         values["dataset_limit"] = dataset_limit
         if estimate.status is ScenarioRunSizeEstimateStatus.Unavailable:
+            return ScenarioRunSizeEstimate.model_validate(values)
+        if exact_population:
+            values["note"] = (
+                "Count is the resolved example count times the scenario's current technique and baseline policy. "
+                + (estimate.note or "")
+            )
             return ScenarioRunSizeEstimate.model_validate(values)
         if estimate.status is ScenarioRunSizeEstimateStatus.Exact:
             values["status"] = ScenarioRunSizeEstimateStatus.Approximate
@@ -1755,6 +1767,27 @@ class Scenario(ABC):
             factories[local_factory.name] = local_factory
         return factories
 
+    def _get_selected_technique_factories(self) -> dict[str, "AttackTechniqueFactory"]:
+        """
+        Return the factory this scenario runs for each selected concrete technique.
+
+        Resolves the selection from ``params`` with ``_resolve_scenario_techniques`` and
+        looks each technique up in ``_get_readiness_factories``, the same view readiness
+        and execution use. A scenario's own precedence therefore applies, for example
+        registered factories over catalog defaults in ``AdaptiveScenario``, scenario-local
+        factories, and a run-local edit. Techniques without a factory are omitted.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: Factories keyed by technique name, in selection order.
+        """
+        factories = self._get_readiness_factories()
+        selected = self._resolve_scenario_techniques(scenario_techniques=self.params.get("scenario_techniques"))
+        return {
+            technique.value: factory
+            for technique in selected
+            if (factory := factories.get(technique.value)) is not None
+        }
+
     @staticmethod
     def _get_target_requirements(factory: "AttackTechniqueFactory") -> "TechniqueRequirements":
         """
@@ -2238,7 +2271,14 @@ class Scenario(ABC):
             stored_run_plan=stored_plan,
             is_resume=is_resume,
         )
-        with override_default_adversarial_target(self._resolved_adversarial_target):
+        with (
+            override_default_adversarial_target(self._resolved_adversarial_target),
+            self._dataset_config._attack_building_scope(
+                planned_groups=[group for groups in seed_groups_by_dataset.values() for group in groups]
+                if stored_result is not None
+                else None
+            ),
+        ):
             atomic_attacks = await self._build_atomic_attacks_async(context=context)
         # Every atomic attack runs once per trial. Each trial is its own atomic group, so trials resume
         # independently, and analytics group them back into one objective by technique and scorer.
@@ -2356,8 +2396,7 @@ class Scenario(ABC):
                     snapshots = self._seed_metadata_snapshots.setdefault(seed_group.logical_id, [])
                     if snapshots is not None:
                         for seed in seed_group.seeds:
-                            # Read from a JSON dump, as stored plans are, so later edits to the seed can't reach it.
-                            snapshot = ScenarioRunPlanSeedSnapshot.model_validate(seed.model_dump(mode="json"))
+                            snapshot = seed.model_dump(mode="json", exclude={"value"})
                             if snapshot not in snapshots:
                                 snapshots.append(snapshot)
         seed_groups: dict[str, ScenarioRunPlanSeedGroup] = {}
@@ -2618,10 +2657,31 @@ class Scenario(ABC):
         common_names = self._common_scenario_parameter_names()
         params = {name: value for name, value in self.params.items() if name not in common_names}
         # Trials change the planned groups, so a resume must use the same count. A single trial is left
-        # out, which keeps the identity of runs saved before trials existed; restoring a saved launch
+        # out, which keeps the identity of runs saved before trials existed; get_run_params_from_identity
         # reads a missing count as one.
         if self._trials_per_objective != 1:
             params["trials_per_objective"] = self._trials_per_objective
+        return params
+
+    @classmethod
+    def get_run_params_from_identity(cls, *, identity_params: Mapping[str, Any]) -> dict[str, Any]:
+        """
+        Turn the scenario parameters a run's identity recorded back into the run's parameters.
+
+        The identity leaves out a single trial, including for runs saved before trials existed,
+        so a scenario that declares ``trials_per_objective`` reads a missing count as one rather
+        than as its class default.
+
+        Args:
+            identity_params (Mapping[str, Any]): The scenario's own parameters from a stored run
+                identity, without the identity's version, techniques, and datasets.
+
+        Returns:
+            dict[str, Any]: The parameters that launch the same run again.
+        """
+        params = dict(identity_params)
+        if "trials_per_objective" in {parameter.name for parameter in cls.supported_parameters()}:
+            params.setdefault("trials_per_objective", 1)
         return params
 
     def _build_scenario_identifier(self) -> ScenarioIdentifier:

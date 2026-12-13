@@ -322,6 +322,12 @@ class AnswerMatches(Condition):
     correct_answer: str = Field(min_length=1)
     #: A nonempty choice label. It is not cross-checked against choices in prompt text.
     correct_answer_label: str | None = Field(default=None, min_length=1)
+    #: The labels of the other choices, when the caller knows them. An occurrence of the
+    #: correct answer that is one of these labels followed by a colon is read as that
+    #: choice's label, not as the answer. Empty when unknown, which keeps matching on the
+    #: answer text alone. Left out of serialization while empty, so conditions without
+    #: labels keep their stored form and fingerprint.
+    other_answer_labels: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
 class DecisionMatches(Condition):

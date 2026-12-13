@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -54,6 +53,7 @@ logger = logging.getLogger(__name__)
 _LEGACY_MANUAL_ATTACK_PLACEHOLDER = "Manual attack via GUI"
 
 if TYPE_CHECKING:
+    import uuid
     from collections.abc import Sequence
 
     from pyrit.memory import MemoryInterface
@@ -489,7 +489,6 @@ def request_piece_to_pyrit_message_piece(
         metadata = dict(piece.prompt_metadata)
     elif piece.mime_type:
         metadata = {"mime_type": piece.mime_type}
-    original_prompt_id = uuid.UUID(piece.original_prompt_id) if piece.original_prompt_id else None
     return MessagePiece(
         role=role,
         original_value=piece.original_value,
@@ -499,7 +498,7 @@ def request_piece_to_pyrit_message_piece(
         conversation_id=conversation_id,
         sequence=sequence,
         prompt_metadata=metadata,
-        original_prompt_id=original_prompt_id,
+        original_prompt_id=piece.original_prompt_id,
     )
 
 

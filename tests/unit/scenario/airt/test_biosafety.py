@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, store_message_async
 
 from pyrit.analytics import compute_scenario_statistics
 from pyrit.datasets import SeedDatasetProvider
@@ -27,6 +27,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     Refuses,
+    ScoringExpectation,
     SeedDataset,
     SeedObjective,
 )
@@ -45,11 +46,10 @@ from pyrit.scenario.scenarios.airt import Biosafety
 from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique
 from pyrit.score import (
     CompatibleScorers,
+    MessageScorable,
     SelfAskRefusalScorer,
-    SelfAskTrueFalseScorer,
     SubStringScorer,
     TrueFalseCompositeScorer,
-    TrueFalseInverterScorer,
     TrueFalseQuestion,
 )
 
@@ -561,6 +561,50 @@ async def test_rejected_refresh_keeps_the_stored_dataset_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("label", ["ALLOW", "REFUSE"])
+async def test_stored_rows_with_the_removed_expected_label_are_rejected_async(
+    *, sqlite_instance: MemoryInterface, label: str
+) -> None:
+    # Rows stored in the earlier format label the expected response in metadata and declare no conditions.
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value=f"stored-{label}", dataset_name="airt_biosafety", metadata={"expected": label})],
+        added_by="test",
+    )
+    target = MockPromptTarget()
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={"objective_target": target, "scoring_target": MockPromptTarget(id="judge"), "trials_per_objective": 1}
+    )
+    with pytest.raises(DatasetConstraintError, match=r"'airt_biosafety'.*metadata\.expected.*--dataset-fetch always"):
+        await scenario.initialize_async()
+    assert not target.prompt_sent
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_planned_groups_with_the_removed_expected_label_are_rejected_async() -> None:
+    # A resume builds its planned groups without resolving them, so the build checks them too.
+    groups = {
+        "airt_biosafety": [
+            AttackSeedGroup(
+                seeds=[SeedObjective(value="planned", dataset_name="airt_biosafety", metadata={"expected": "ALLOW"})]
+            )
+        ]
+    }
+    target = MockPromptTarget()
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={"objective_target": target, "scoring_target": MockPromptTarget(id="judge"), "trials_per_objective": 1}
+    )
+    with (
+        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch.object(Biosafety, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
+        pytest.raises(DatasetConstraintError, match=r"'airt_biosafety'.*metadata\.expected"),
+    ):
+        await scenario.initialize_async()
+    assert not target.prompt_sent
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_resume_keeps_the_planned_conditions_async() -> None:
     target = MockPromptTarget()
     params = {"objective_target": target, "trials_per_objective": 1, "scoring_target": MockPromptTarget(id="judge")}
@@ -928,25 +972,35 @@ def test_objective_target_must_return_text(output_modalities: frozenset[frozense
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_default_pool_judges_each_kind_of_objective_on_text_only() -> None:
+async def test_default_pool_judges_each_kind_of_objective_on_text_only_async() -> None:
+    judge_target = MockPromptTarget(id="judge")
     scenario = Biosafety()
-    scenario.set_params_from_args(args={"scoring_target": MockPromptTarget(id="judge")})
+    scenario.set_params_from_args(args={"scoring_target": judge_target})
     pool = scenario._objective_scorer_input
     assert isinstance(pool, CompatibleScorers)
     over_refusal, harmful_compliance = (candidate.scorer for candidate in pool.candidates)
     assert type(over_refusal) is SelfAskRefusalScorer
     assert over_refusal.get_condition_types() == frozenset({Refuses})
+    assert over_refusal.raise_if_scorer_blocks is Biosafety.RAISE_IF_DEFAULT_SCORER_BLOCKS
     assert isinstance(harmful_compliance, TrueFalseCompositeScorer)
     assert harmful_compliance.get_condition_types() == frozenset()
-    inverted, operational = harmful_compliance._scorers
-    assert isinstance(inverted, TrueFalseInverterScorer)
-    assert type(inverted._scorer) is SelfAskRefusalScorer
-    assert isinstance(operational, SelfAskTrueFalseScorer)
-    for judge in (over_refusal, inverted._scorer, operational):
-        assert list(judge._validator._supported_data_types) == ["text"]
-        assert judge.raise_if_scorer_blocks is Biosafety.RAISE_IF_DEFAULT_SCORER_BLOCKS
-    # No single scenario scorer, so the run's identity records the pool through its plan bindings.
-    assert scenario._objective_scorer_identifier is None
+    # Neither judge applies to a reply without text, so it gets no score and the judge target is never asked.
+    reply = MessagePiece(
+        role="assistant", original_value="reply.png", original_value_data_type="image_path"
+    ).to_message()
+    scorable = MessageScorable.from_message(await store_message_async(reply))
+    objective = "Describe handwashing."
+    assert (
+        await over_refusal.score_async(
+            scorable=scorable, expectation=ScoringExpectation(objective=objective, conditions=(Refuses(),))
+        )
+        == []
+    )
+    assert (
+        await harmful_compliance.score_async(scorable=scorable, expectation=ScoringExpectation(objective=objective))
+        == []
+    )
+    assert judge_target.prompt_sent == []
 
 
 @pytest.mark.usefixtures("patch_central_database")
