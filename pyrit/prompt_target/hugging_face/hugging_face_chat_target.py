@@ -553,7 +553,9 @@ class HuggingFaceChatTarget(PromptTarget):
             for piece in msg.message_pieces:
                 if piece.converted_value_data_type != "text":
                     raise ValueError(
-                        f"HuggingFaceChatTarget only supports text pieces. Received: {piece.converted_value_data_type}."
+                        "HuggingFaceChatTarget only supports text pieces. "
+                        f"Received: {piece.converted_value_data_type}. "
+                        "Its chat template only takes text, so changing custom_configuration won't help."
                     )
             content = "\n".join(piece.converted_value or "" for piece in msg.message_pieces)
             messages.append({"role": msg.api_role, "content": content})
