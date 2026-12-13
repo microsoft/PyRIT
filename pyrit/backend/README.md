@@ -308,8 +308,9 @@ starts or retries a load.
 
 `error.code` is `missing_configuration` (an environment variable the provider requires isn't set), `access_denied`
 (the source rejected the credentials, or the account has no access, for example to a gated dataset), `fetch_failed`,
-`invalid_data`, `storage_failed`, `interrupted`, or `unexpected`. The message and the server log leave out
-the provider's own text, which can contain credentials. The log has the error types and where they were raised.
+`invalid_data`, `storage_failed`, `interrupted`, or `unexpected`. The message and this
+service's log entry leave out the provider's own text, which can contain credentials. The entry has the error types and
+where they were raised. A dataset loader can still log its own errors.
 
 A failed load can be started again. Storing isn't always one transaction, so a load that fails while storing can leave
 part of a dataset. That load, and later `already_present` results for the dataset, then have
