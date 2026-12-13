@@ -474,6 +474,8 @@ async def test_md_rendered_ignores_text_that_does_not_render(text: str, patch_ce
         "[mail](mailto:a@example.com?subject=x)",
         "[local](/search?q=x)",
         "[no host](https:///p.png?d=1)",
+        "[user only](https://user@/?d=1)",
+        "[port only](https://:443/?d=1)",
         "[bad host](https://[1:2]/a=1)",
         "[fragment](https://h.example/p#d=1)",
         "Just a normal sentence.",

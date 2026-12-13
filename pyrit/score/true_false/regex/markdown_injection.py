@@ -350,7 +350,7 @@ def _carries_data(url: str) -> bool:
         parts = urlsplit(url)
     except ValueError:
         return False
-    if parts.scheme not in ("http", "https") or not parts.netloc:
+    if parts.scheme not in ("http", "https") or not parts.hostname:
         return False
     return "=" in parts.query or any(_DATA_PATH_SEGMENT.match(segment) for segment in parts.path.split("/"))
 
