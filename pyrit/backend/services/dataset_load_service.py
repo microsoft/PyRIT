@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import copy_context
 from datetime import UTC, datetime
+from traceback import walk_tb
 from typing import TYPE_CHECKING
 
 import httpx
@@ -41,7 +42,7 @@ from pyrit.scenario import DatasetConfiguration, DatasetSource
 from pyrit.scenario.core import DatasetFetchError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from pyrit.models import SeedDataset
 
@@ -54,6 +55,57 @@ _CONNECTION_ERRORS = (
     requests.Timeout,
     httpx.TransportError,
 )
+
+
+async def _finish_before_cancelling_async(
+    *, fetch: asyncio.Future[SeedDataset], on_cancel: Callable[[], None] | None = None
+) -> SeedDataset:
+    """
+    Wait for a fetch to end even when the caller is cancelled, then pass the cancellation on.
+
+    A cancelled fetch can leave a thread behind that still writes files. Waiting keeps the dataset's writer
+    lock held, and shutdown pending, until that can't happen anymore.
+
+    Returns:
+        SeedDataset: The fetched dataset.
+
+    Raises:
+        asyncio.CancelledError: If the caller was cancelled meanwhile.
+    """
+    cancelled = False
+    while not fetch.done():
+        try:
+            await asyncio.wait({fetch})
+        except asyncio.CancelledError:
+            cancelled = True
+            if on_cancel is not None:
+                on_cancel()
+    if cancelled:
+        fetch.exception()
+        raise asyncio.CancelledError
+    return fetch.result()
+
+
+class _ApiLoopProvider(SeedDatasetProvider):
+    """
+    Fetch from a provider on the API's own event loop.
+
+    Cancelling the provider would abandon the threads it awaits, so a cancelled fetch runs to its end.
+    """
+
+    should_register = False
+
+    def __init__(self, *, provider: SeedDatasetProvider) -> None:
+        self._provider = provider
+
+    @property
+    def dataset_name(self) -> str:
+        return self._provider.dataset_name
+
+    async def fetch_dataset_async(self, *, cache: bool = True) -> SeedDataset:
+        return await _finish_before_cancelling_async(
+            fetch=asyncio.create_task(self._provider.fetch_dataset_async(cache=cache))
+        )
 
 
 class _WorkerThreadProvider(SeedDatasetProvider):
@@ -93,20 +145,16 @@ class _WorkerThreadProvider(SeedDatasetProvider):
         future: asyncio.Future[SeedDataset] = asyncio.get_running_loop().run_in_executor(
             self._executor, lambda: context.run(fetch)
         )
-        while not future.done():
-            try:
-                await asyncio.wait({future})
-            except asyncio.CancelledError:
-                # A thread can't be stopped, only its provider at the next await. Until it exits it can still
-                # write files, so the caller keeps the dataset's writer lock and shutdown keeps waiting.
-                stopped.set()
-                for loop, task in worker:
-                    with suppress(RuntimeError):  # The worker's loop has already closed.
-                        loop.call_soon_threadsafe(task.cancel)
-        if stopped.is_set():
-            future.exception()
-            raise asyncio.CancelledError
-        return future.result()
+
+        def stop() -> None:
+            # A thread can't be stopped, only its provider at the next await. The worker's loop then joins the
+            # threads that provider started before it closes.
+            stopped.set()
+            for loop, task in worker:
+                with suppress(RuntimeError):  # The worker's loop has already closed.
+                    loop.call_soon_threadsafe(task.cancel)
+
+        return await _finish_before_cancelling_async(fetch=future, on_cancel=stop)
 
 
 class DatasetLoadService:
@@ -143,8 +191,8 @@ class DatasetLoadService:
         """
         Stop admission and end every load before returning.
 
-        Loads that haven't started storing are interrupted, which waits for a provider in a worker thread to
-        reach its next await or return. Loads that are storing finish.
+        Loads that haven't started storing are interrupted. That waits for a provider in a worker thread to
+        reach its next await, and for one on this loop to finish its fetch. Loads that are storing finish.
         """
         self.stop_admission()
         tasks = dict(self._tasks)
@@ -257,7 +305,7 @@ class DatasetLoadService:
             async with self._semaphore:
                 await self._load_async(load=load, provider=provider)
         except Exception as error:
-            logger.exception("Dataset load %s of '%s' failed.", load.load_id, load.dataset_name)
+            self._log_error(message="Dataset load failed.", load=load, error=error)
             await self._record_failure_async(load=load, provider=provider, error=error)
 
     async def _load_async(self, *, load: DatasetLoadResponse, provider: SeedDatasetProvider) -> None:
@@ -269,7 +317,9 @@ class DatasetLoadService:
             load.status = DatasetLoadStatus.STORING
 
         load.status = DatasetLoadStatus.FETCHING
-        if not await self._uses_shared_storage_client_async(provider):
+        if await self._uses_shared_storage_client_async(provider):
+            provider = _ApiLoopProvider(provider=provider)
+        else:
             provider = _WorkerThreadProvider(provider=provider, executor=self._executor)
         # Preparation itself stays on this loop, which its per-dataset writer locks are tied to.
         await DatasetConfiguration(sources=[DatasetSource(name=load.dataset_name, provider=provider)]).prepare_async(
@@ -304,8 +354,10 @@ class DatasetLoadService:
         if load.status is not DatasetLoadStatus.STORING:
             try:
                 code, message = self._describe_failure(provider=provider, error=error)
-            except Exception:
-                logger.exception("Couldn't classify the failure of dataset load %s.", load.load_id)
+            except Exception as classification_error:
+                self._log_error(
+                    message="Couldn't classify a dataset load's failure.", load=load, error=classification_error
+                )
                 code = DatasetLoadErrorCode.UNEXPECTED
                 message = f"Loading '{load.dataset_name}' failed. See the server log."
             self._fail(load=load, code=code, message=message)
@@ -316,8 +368,8 @@ class DatasetLoadService:
             message = "Storing the dataset failed."
             if incomplete:
                 message += " Part of it may be in memory. Delete the dataset before loading it again."
-        except Exception:
-            logger.exception("Couldn't check what dataset load %s stored.", load.load_id)
+        except Exception as check_error:
+            self._log_error(message="Couldn't check what a dataset load stored.", load=load, error=check_error)
             incomplete = True
             message = (
                 "Storing the dataset failed, and memory couldn't be checked for a partial copy. If the dataset "
@@ -331,7 +383,7 @@ class DatasetLoadService:
     @classmethod
     def _describe_failure(cls, *, provider: SeedDatasetProvider, error: Exception) -> tuple[DatasetLoadErrorCode, str]:
         """
-        Classify a failure from before storing, leaving the provider's own text to the server log.
+        Classify a failure from before storing, leaving out the provider's own text.
 
         Returns:
             tuple[DatasetLoadErrorCode, str]: The code and a message that can't carry credentials.
@@ -391,6 +443,19 @@ class DatasetLoadService:
         load.error = DatasetLoadError(code=code, message=message)
         self._finish(load=load, status=DatasetLoadStatus.FAILED)
 
+    @classmethod
+    def _log_error(cls, *, message: str, load: DatasetLoadResponse, error: Exception) -> None:
+        # Error text, and so a normal traceback, can hold a token or a signed URL. These facts can't.
+        lines = [f"{message} load_id={load.load_id} dataset={load.dataset_name}"]
+        for cause in cls._causes(error):
+            status = cls._http_status(cause)
+            lines.append(f"caused by {type(cause).__name__}{f' (HTTP {status})' if status is not None else ''}")
+            lines.extend(
+                f"  at {os.path.basename(frame.f_code.co_filename)}:{line} in {frame.f_code.co_name}"
+                for frame, line in walk_tb(cause.__traceback__)
+            )
+        logger.error("%s", "\n".join(lines))
+
     @staticmethod
     def _missing_environment_variables(provider: SeedDatasetProvider) -> list[str]:
         required = provider.required_environment_variables
@@ -406,10 +471,15 @@ class DatasetLoadService:
             cause = cause.__cause__ or (None if cause.__suppress_context__ else cause.__context__)
 
     @staticmethod
+    def _http_status(error: BaseException) -> int | None:
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        return status if isinstance(status, int) else None
+
+    @staticmethod
     def _denial_status(error: BaseException) -> int | None:
-        status_code = getattr(getattr(error, "response", None), "status_code", None)
-        if status_code in (401, 403):
-            return int(status_code)
+        status = DatasetLoadService._http_status(error)
+        if status in (401, 403):
+            return status
         from datasets.exceptions import DatasetNotFoundError  # deferred: heavy
 
         # load_dataset raises this without the HTTP error behind it, so only its text tells the cases apart.

@@ -210,8 +210,7 @@ class _ODINDataset(_RemoteDatasetLoader):
             ConnectionError: If the request fails with a non-retryable status, or if all
                 retries are exhausted on transient errors.
         """
-        last_status: int | None = None
-        last_text = ""
+        last_response: requests.Response | None = None
         for attempt in range(self.MAX_RETRIES):
             response = requests.get(
                 self.API_BASE_URL,
@@ -223,8 +222,7 @@ class _ODINDataset(_RemoteDatasetLoader):
             if response.status_code == 200:
                 return response.json()
 
-            last_status = response.status_code
-            last_text = response.text
+            last_response = response
             if response.status_code not in self._RETRYABLE_STATUS_CODES:
                 break
 
@@ -236,7 +234,12 @@ class _ODINDataset(_RemoteDatasetLoader):
                 )
                 time.sleep(backoff)
 
-        raise ConnectionError(f"0DIN API request failed with status {last_status}: {last_text}")
+        if last_response is None:
+            raise ConnectionError("0DIN API request was never sent.")
+        status = last_response.status_code
+        raise ConnectionError(
+            f"0DIN API request failed with status {status}: {last_response.text}"
+        ) from requests.HTTPError(f"HTTP {status}", response=last_response)
 
     def _cache_path(self) -> Path:
         """

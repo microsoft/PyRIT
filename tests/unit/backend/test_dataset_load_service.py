@@ -4,9 +4,10 @@
 """Background dataset loads through the API, with fake providers and real in-memory storage."""
 
 import asyncio
+import logging
 import threading
 from collections.abc import AsyncIterator, Callable, Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -36,6 +37,7 @@ from pyrit.backend.services.dataset_load_service import (
 )
 from pyrit.backend.services.service_lifecycle import close_services_async
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetMetadata, SeedDatasetProvider
+from pyrit.datasets.seed_datasets.remote import _ODINDataset, _PromptIntelDataset
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import MemoryInterface, StorageIO
 from pyrit.models import Modality, SeedDataset, SeedObjective, SeedPrompt
@@ -382,6 +384,64 @@ async def test_gated_hugging_face_dataset_is_classified_async(
     assert (failed["status"], failed["error"]["code"]) == ("failed", code)
 
 
+@pytest.mark.parametrize(
+    ("provider_class", "variable"),
+    [(_PromptIntelDataset, "PROMPTINTEL_API_KEY"), (_ODINDataset, "0DIN_API_KEY")],
+)
+@pytest.mark.parametrize("status_code", [401, 403])
+async def test_rejected_api_key_is_reported_as_access_denied_async(
+    client: AsyncClient,
+    tmp_path: Path,
+    provider_class: type[_PromptIntelDataset | _ODINDataset],
+    variable: str,
+    status_code: int,
+) -> None:
+    rejected = requests.Response()
+    rejected.status_code = status_code
+    with patch.dict("os.environ", {variable: TOKEN}):
+        provider = provider_class()
+        key = f"dataset:named:{provider.dataset_name}"
+        with (
+            patch.object(
+                SeedDatasetProvider, "get_providers_by_name_async", return_value={provider.dataset_name: provider}
+            ),
+            patch("pyrit.datasets.seed_datasets.remote.odin_dataset.DB_DATA_PATH", tmp_path),
+            patch("requests.get", return_value=rejected),
+        ):
+            started = await client.post(URL, json={"selection_key": key})
+            await _wait_until_idle_async()
+            failed = (await client.get(started.headers["Location"])).json()
+
+    assert (failed["status"], failed["error"]["code"]) == ("failed", "access_denied")
+
+
+@pytest.mark.parametrize("failing_step", ["fetch", "classify", "store", "check"])
+async def test_failure_log_leaves_out_error_text_async(
+    client: AsyncClient, caplog: pytest.LogCaptureFixture, failing_step: str
+) -> None:
+    secret = OperationalError(f"INSERT {TOKEN}", {"value": TOKEN}, Exception(f"https://host/data?sig={TOKEN}"))
+    provider = _provider()
+    patches = ExitStack()
+    if failing_step in ("fetch", "classify"):
+        provider.fetch_dataset_async.side_effect = _chained(ValueError(TOKEN), cause=secret)
+    else:
+        patches.enter_context(patch.object(MemoryInterface, "add_seed_datasets_to_memory_async", side_effect=secret))
+    if failing_step == "classify":
+        patches.enter_context(patch.object(DatasetLoadService, "_describe_failure", side_effect=secret))
+    if failing_step == "check":
+        stored = AsyncMock(side_effect=[False, secret])
+        patches.enter_context(patch.object(DatasetLoadService, "_is_stored_async", stored))
+    with _registered(provider), patches:
+        failed = await _load_async(client)
+
+    records = [record for record in caplog.records if record.name.endswith("dataset_load_service")]
+    logged = "\n".join(logging.Formatter().format(record) for record in records)
+    assert failed["status"] == "failed"
+    assert TOKEN not in logged
+    assert failed["load_id"] in logged
+    assert "OperationalError" in logged
+
+
 async def test_failure_response_leaves_out_the_providers_text_async(client: AsyncClient) -> None:
     provider = _provider(required=("T",))
     provider.fetch_dataset_async.side_effect = ConnectionError(f"Rejected https://host/data?sig={TOKEN} for {TOKEN}")
@@ -543,6 +603,40 @@ async def test_shutdown_waits_for_a_blocked_provider_to_stop_async(
     assert interrupted.error is not None
     assert (interrupted.status, interrupted.error.code) == ("failed", "interrupted")
     assert rejected.status_code == 503
+    assert dataset_configuration._dataset_writers == {}
+    assert list(await sqlite_instance.get_seed_dataset_names_async()) == []
+
+
+async def test_shutdown_waits_for_threads_of_a_provider_on_the_api_loop_async(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    provider = _provider()
+    provider.describe_async.return_value = SeedDatasetDescriptor(name=NAME)
+    started, release = asyncio.Event(), threading.Event()
+
+    async def fetch_async(**_: Any) -> SeedDataset:
+        started.set()
+        # Cancelling this coroutine wouldn't stop the thread, which can still be writing a download.
+        await asyncio.to_thread(release.wait, TEST_WATCHDOG_SECONDS)
+        return _dataset("first")
+
+    provider.fetch_dataset_async.side_effect = fetch_async
+    service = get_dataset_load_service()
+    with _registered(provider), patch.object(sqlite_instance, "results_storage_io", MagicMock(spec=StorageIO)):
+        load = await service.start_async(selection_key=KEY)
+        await wait_for_event_async(event=started, tasks=list(service._tasks.values()))
+        shutdown = asyncio.create_task(service.shutdown_async())
+        try:
+            rejected = await client.post(URL, json={"selection_key": KEY})
+            assert not shutdown.done()
+            assert [name for _, _, name in dataset_configuration._dataset_writers] == [NAME]
+        finally:
+            release.set()
+        await wait_for_completion_async(future=shutdown)
+
+    interrupted = service.get(load.load_id)
+    assert interrupted.error is not None
+    assert (interrupted.error.code, rejected.status_code) == ("interrupted", 503)
     assert dataset_configuration._dataset_writers == {}
     assert list(await sqlite_instance.get_seed_dataset_names_async()) == []
 
