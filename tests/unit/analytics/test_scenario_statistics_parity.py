@@ -156,7 +156,8 @@ def test_objective_summary_latest_result_id_breaks_timestamp_ties_by_result_id()
         total_retries=1,
         result_role=AttackResultRole.TARGET_FACING,
     )
-    attempts = {unit: [replace(first, attempt_id="c", outcome=AttackOutcome.SUCCESS), first]}
+    # The earlier ID comes first, so a timestamp-only key would keep it and fail.
+    attempts = {unit: [first, replace(first, attempt_id="c", outcome=AttackOutcome.SUCCESS)]}
     [summary] = compute_objective_summaries(plan=_plan(group, seeds=[_seed("a", "A")]), attempts_by_unit=attempts)
     assert summary.latest_result_ids == {group.id: "c"}
     assert summary.outcome is AttackOutcome.SUCCESS

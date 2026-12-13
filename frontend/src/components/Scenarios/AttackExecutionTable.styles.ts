@@ -53,6 +53,7 @@ export const useAttackExecutionTableStyles = makeStyles({
     overflow: 'hidden',
     display: '-webkit-box',
     WebkitLineClamp: 1,
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- Required alongside WebkitLineClamp for multi-line ellipsis.
     WebkitBoxOrient: 'vertical',
   },
   unresolved: {

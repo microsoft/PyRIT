@@ -216,6 +216,25 @@ describe('AtomicAttackGroupsSection', () => {
     expect(errors.getByText('Target returned HTTP 429')).toHaveAttribute('title', 'Target returned HTTP 429')
   })
 
+  it("names a computed error's child message instead of a bare Error", () => {
+    // A compound envelope whose children all errored is an error without a message of its own.
+    const envelope: ScenarioProgressResult = { ...ATTEMPT, error_message: null }
+    const base = singleTrialSummary()
+    const summary: ScenarioProgressSummary = {
+      ...base,
+      seed_groups: base.seed_groups.map((seed) => ({
+        ...seed,
+        objective_summaries: seed.objective_summaries?.map((objective) => ({
+          ...objective, trial_error_messages: { 'trial-d': 'Child attack error' },
+        })),
+      })),
+    }
+    render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary}
+      results={[envelope]} hierarchy={makeHierarchy('loading')} /></TestWrapper>)
+    const row = screen.getByRole('row', { name: 'View attack details for internal_unique_trial_4: Refuse objective' })
+    expect(within(row).getByRole('cell', { name: 'Errors' })).toHaveTextContent(/^1 errorChild attack error$/)
+  })
+
   it("counts every trial's errored executions on its row and leaves them off the objective's row", async () => {
     const user = userEvent.setup()
     const longError = 'Target returned HTTP 429 Too Many Requests after 3 retries: the deployment has used its tokens-per-minute '

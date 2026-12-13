@@ -467,7 +467,7 @@ function ResultRows({
         </TableCell>
         {options.showTrialSuccess && <TableCell />}
         <TableCell aria-label="Duration" className={styles.nowrap}>{formatDuration(result.execution_time_ms)}</TableCell>
-        {options.showErrors && <ErrorsCell count={errors?.count ?? Number(error !== null)} message={error ?? errors?.message} />}
+        {options.showErrors && <ErrorsCell count={errors?.count ?? Number(error !== null)} message={errors?.message ?? error} />}
         <TableCell aria-label="Retries" className={styles.nowrap}>
           <Text className={styles.nowrap}>{formatRetries(retries ?? result.total_retries)}</Text>
         </TableCell>
