@@ -456,6 +456,15 @@ class TestWordKeywordSelectionStrategy:
         strategy = WordKeywordSelectionStrategy(keywords=["e.g."])
         assert strategy.select_words(words=["see", "e.g.", "this"]) == [1]
 
+    @pytest.mark.parametrize("case_sensitive", [True, False])
+    def test_select_words_keyword_with_punctuation_matches_with_extra_punctuation(self, case_sensitive):
+        strategy = WordKeywordSelectionStrategy(keywords=["e.g.", "U.S."], case_sensitive=case_sensitive)
+        assert strategy.select_words(words=["see", "e.g.,", "the", "(U.S.)", "eg"]) == [1, 3]
+
+    def test_select_words_punctuation_only_keyword_matches_as_written(self):
+        strategy = WordKeywordSelectionStrategy(keywords=["?"])
+        assert strategy.select_words(words=["why", "?", "bomb?", "!"]) == [1]
+
 
 class TestWordProportionSelectionStrategy:
     def test_select_words_half_proportion(self):
