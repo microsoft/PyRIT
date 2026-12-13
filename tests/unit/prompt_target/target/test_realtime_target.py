@@ -10,7 +10,9 @@ from collections.abc import AsyncIterator
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import numpy as np
 import pytest
+from scipy.io import wavfile
 
 from pyrit.exceptions.exception_classes import ServerErrorException
 from pyrit.models import Message, MessagePiece
@@ -1742,6 +1744,16 @@ async def test_send_audio_async_downmixes_stereo_input_to_mono(target, tmp_path)
 
     sent_samples = len(_sent_pcm(connection)) // 2
     assert abs(sent_samples - input_frames) <= 64
+
+
+async def test_send_audio_async_converts_float_wav_input(target, tmp_path):
+    connection = _setup_send_audio(target, response_pcm=b"\x01\x00" * 100)
+    wav_path = str(tmp_path / "input.wav")
+    wavfile.write(wav_path, RealtimeTarget.SAMPLE_RATE_HZ, np.full(2400, 0.5, dtype=np.float32))
+
+    await target.send_audio_async(filename=wav_path, conversation_id="conv")
+
+    assert _sent_pcm(connection) == (16384).to_bytes(2, "little", signed=True) * 2400
 
 
 async def test_send_prompt_audio_path_calls_send_audio_async(target, tmp_path):

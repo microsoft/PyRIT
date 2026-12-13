@@ -3,6 +3,7 @@
 
 import asyncio
 import base64
+import contextlib
 import logging
 import re
 import wave
@@ -1065,7 +1066,8 @@ class RealtimeTarget(OpenAITarget):
         Returns:
             bytes: Mono 16-bit PCM frames at ``SAMPLE_RATE_HZ``.
         """
-        with wave.open(filename, "rb") as wav_file:
+        # wave raises on non-PCM encodings such as 32-bit float; PyAV decodes those below.
+        with contextlib.suppress(wave.Error), wave.open(filename, "rb") as wav_file:
             if (wav_file.getnchannels(), wav_file.getsampwidth(), wav_file.getframerate()) == (
                 1,
                 2,
