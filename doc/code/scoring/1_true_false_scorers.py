@@ -189,6 +189,11 @@ print(f"[xss] plain text -> {benign.get_value()}")
 #
 # Detects markdown constructs (images, links) that can be abused for data exfiltration or
 # rendering attacks.
+#
+# The patterns also match image and link syntax that does not render, such as text in a code block
+# or a URL with spaces. `RenderedMarkdownInjectionScorer` parses the response with a CommonMark
+# parser instead and returns True only for a rendered image or a rendered link to an HTTP(S) URL
+# that carries a data parameter.
 # %%
 from pyrit.score import MarkdownInjectionScorer
 

