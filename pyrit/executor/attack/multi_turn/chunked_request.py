@@ -197,13 +197,18 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
-        Build the chunked request identifier with the chunk size and total length that set its request count.
+        Build the chunked request identifier with its request count settings and any custom request wording.
 
         Returns:
             ComponentIdentifier: The chunked request identifier.
         """
         return self._create_identifier(
-            params=self._non_default_params(chunk_size=self._chunk_size, total_length=self._total_length)
+            params=self._non_default_params(
+                chunk_size=self._chunk_size,
+                total_length=self._total_length,
+                chunk_type=self._chunk_type,
+                request_template=self._request_template,
+            )
         )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
