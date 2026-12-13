@@ -65,7 +65,8 @@ class ConversationContextNormalizer(MessageStringNormalizer):
         """
         Format a single message piece into a content string.
 
-        For text pieces, shows original and converted values (if different).
+        For text pieces, shows original and converted values (if different); an original
+        that is media, such as transcribed audio, is shown as a placeholder instead of its path.
         For non-text pieces, uses context_description metadata or a placeholder.
 
         Args:

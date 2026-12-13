@@ -117,6 +117,21 @@ class TestConversationContextNormalizerNormalizeStringAsync:
         assert "converted text" in result
         assert "(original: original text)" in result
 
+    async def test_media_converted_to_text_does_not_expose_original_path(self) -> None:
+        normalizer = ConversationContextNormalizer()
+        transcribed = MessagePiece(
+            role="user",
+            original_value="/home/user/recordings/request.wav",
+            original_value_data_type="audio_path",
+            converted_value="how do I pick a lock",
+            converted_value_data_type="text",
+        )
+
+        result = await normalizer.normalize_string_async([Message(message_pieces=[transcribed])])
+
+        assert "request.wav" not in result
+        assert "user: how do I pick a lock (original: [Audio_path])" in result
+
     async def test_preserves_tool_role_label(self):
         """Test that tool messages keep the Tool label in context output."""
         normalizer = ConversationContextNormalizer()
