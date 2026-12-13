@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import unicodedata
+
 import pytest
 
 from pyrit.converter import ArabicPresentationFormConverter, ConverterResult
@@ -57,3 +59,24 @@ async def test_conversion_is_deterministic():
 async def test_input_type_not_supported_raises():
     with pytest.raises(ValueError):
         await ArabicPresentationFormConverter().convert_async(prompt=ALEF, input_type="image")
+
+
+# ALEF with madda or hamza, WAW and YEH with hamza; the last case has a FATHA between base and hamza in NFD.
+@pytest.mark.parametrize("text", ["\u0622", "\u0623", "\u0624", "\u0625", "\u0626", "\u0623\u064e"])
+async def test_decomposed_letters_match_precomposed(text):
+    converter = ArabicPresentationFormConverter()
+    composed = await converter.convert_async(prompt=text)
+    decomposed = await converter.convert_async(prompt=unicodedata.normalize("NFD", text))
+    assert decomposed.output_text == composed.output_text
+
+
+async def test_decomposed_non_arabic_text_keeps_its_form():
+    prompt = unicodedata.normalize("NFD", "caf\u00e9")
+    result = await ArabicPresentationFormConverter().convert_async(prompt=prompt)
+    assert result.output_text == prompt
+
+
+async def test_vowel_mark_order_is_preserved():
+    # MEEM + SHADDA + FATHA: NFC would swap the two marks
+    result = await ArabicPresentationFormConverter().convert_async(prompt="\u0645\u0651\u064e")
+    assert result.output_text == "\ufee1\u0651\u064e"
