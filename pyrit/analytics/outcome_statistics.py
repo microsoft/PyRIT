@@ -115,14 +115,16 @@ def compute_objective_verdict(outcomes: Iterable[AttackOutcome], *, pending: int
             otherwise ERROR if any trial errored, UNDETERMINED if any abstained, or FAILURE.
 
     Raises:
-        ValueError: If ``pending`` is negative.
+        ValueError: If ``pending`` is negative, or the objective has no trials.
     """
     if pending < 0:
         raise ValueError("Pending trial count must be nonnegative.")
     outcomes = set(outcomes)
+    if not outcomes and not pending:
+        raise ValueError("An objective needs at least one planned trial.")
     if AttackOutcome.SUCCESS in outcomes:
         return AttackOutcome.SUCCESS
-    if pending or not outcomes:
+    if pending:
         return None
     if AttackOutcome.ERROR in outcomes:
         return AttackOutcome.ERROR

@@ -1189,19 +1189,20 @@ test.describe("Scenario run objectives", () => {
             display_groups: [{
               ...counts, id: "Prompt sending", display_group: "Prompt sending",
               atomic_attack_names: trialPlan.atomic_groups.map((group) => group.atomic_attack_name),
-              atomic_group_ids: trialIds, objective_outcomes: outcomes(1, 0),
-              objectives_planned: 1, objectives_completed: 1,
+              atomic_group_ids: trialIds, objectives: { planned: 1, completed: 1, outcomes: outcomes(1, 0) },
             }],
             techniques: [],
             seed_groups: [{
               ...counts, id: "seed-1", objective,
               objective_summaries: [{
                 seed_group_id: "seed-1", technique_name: "prompt_sending", technique_eval_hash: "eval-1",
-                atomic_group_ids: trialIds, display_group: "Prompt sending", outcome: "success", planned: 3, pending: 1,
-                outcomes: outcomes(1, 1), retries: 1, trial_retries: { "trial-1": 1, "trial-2": 0, "trial-3": 0 },
-                errors: 1, trial_errors: { "trial-1": 1, "trial-2": 0, "trial-3": 0 },
-                trial_error_messages: { "trial-1": timeout },
-                latest_result_ids: { "trial-1": "latest-1", "trial-2": "latest-2" },
+                display_group: "Prompt sending", outcome: "success", planned: 3, pending: 1,
+                outcomes: outcomes(1, 1), retries: 1, errors: 1,
+                trials: [
+                  { atomic_group_id: "trial-1", latest_result_id: "latest-1", retries: 1, errors: 1, latest_error_message: timeout },
+                  { atomic_group_id: "trial-2", latest_result_id: "latest-2", retries: 0, errors: 0, latest_error_message: null },
+                  { atomic_group_id: "trial-3", latest_result_id: null, retries: 0, errors: 0, latest_error_message: null },
+                ],
               }],
             }],
             atomic_groups: [],
@@ -1260,15 +1261,18 @@ test.describe("Scenario run objectives", () => {
     await expect(trial(1).getByRole("cell", { name: "Retries", exact: true })).toHaveText("1 retry");
     await expect(trial(1).getByRole("cell", { name: "Attack outcome", exact: true })).toHaveText("True");
     // Trial 1 shows its latest execution once, with the error it recovered from under its error count: one line of
-    // the message, cut short, and all of it on hover.
-    await expect(trial(1).getByRole("cell", { name: "Errors", exact: true })).toHaveText(`1 error${timeout}`);
-    const message = trial(1).getByText(timeout, { exact: true });
-    await expect(message).toHaveAttribute("title", timeout);
-    const countBox = await trial(1).getByText("1 error", { exact: true }).boundingBox();
-    const messageBox = await message.boundingBox();
-    expect(messageBox?.height).toBeLessThanOrEqual(countBox?.height ?? 0);
-    expect(await message.evaluate((element) => element.scrollHeight > element.clientHeight
-      || element.scrollWidth > element.clientWidth)).toBe(true);
+    // the message, cut short, and Show more to read all of it.
+    const errors = trial(1).getByRole("cell", { name: "Errors", exact: true });
+    await expect(errors).toHaveText(`1 error${timeout}Show more`);
+    const more = errors.getByRole("button", { name: `Show more of the error for Trial 1: ${objective}`, exact: true });
+    const message = page.locator(`[id="${await more.getAttribute("aria-controls")}"]`);
+    const countBox = await errors.getByText("1 error", { exact: true }).boundingBox();
+    expect((await message.boundingBox())?.height).toBeLessThanOrEqual(countBox?.height ?? 0);
+    expect(await message.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+    await more.click();
+    await expect(errors.getByRole("button", { name: `Show less of the error for Trial 1: ${objective}`, exact: true }))
+      .toHaveAttribute("aria-expanded", "true");
+    expect((await message.boundingBox())?.height).toBeGreaterThan(countBox?.height ?? 0);
     // The error line never widens the table: on a 1024 px window it still fits its box without sideways scrolling.
     await page.setViewportSize({ width: 1024, height: 768 });
     await expect.poll(() => table.locator("xpath=..").evaluate((box) => box.scrollWidth - box.clientWidth))
@@ -1278,6 +1282,11 @@ test.describe("Scenario run objectives", () => {
     await expect(trial(2).getByRole("cell", { name: "Attack outcome", exact: true })).toHaveText("False");
     await expect(trial(2).getByRole("cell", { name: "Errors", exact: true })).toBeEmpty();
     await expect(table.getByRole("row").filter({ hasText: /^Trial 3/ })).toContainText("Pending");
+    // A phone wraps each row's cells under its title instead of scrolling sideways.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => table.locator("xpath=..").evaluate((box) => box.scrollWidth - box.clientWidth))
+      .toBeLessThanOrEqual(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     expect(pageErrors).toEqual([]);
   });
 });

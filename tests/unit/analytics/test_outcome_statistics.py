@@ -96,13 +96,14 @@ def test_empty_population_rates_are_unavailable_not_zero() -> None:
         ([AttackOutcome.SUCCESS], 4, AttackOutcome.SUCCESS),
         ([AttackOutcome.FAILURE] * 5, 0, AttackOutcome.FAILURE),
         ([AttackOutcome.FAILURE], 4, None),
+        ([AttackOutcome.ERROR], 4, None),
+        ([AttackOutcome.FAILURE, AttackOutcome.ERROR], 3, None),
         ([AttackOutcome.FAILURE] * 4 + [AttackOutcome.ERROR], 0, AttackOutcome.ERROR),
         ([AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED, AttackOutcome.ERROR], 0, AttackOutcome.ERROR),
         ([AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED], 0, AttackOutcome.UNDETERMINED),
         ([AttackOutcome.UNDETERMINED] * 5, 0, AttackOutcome.UNDETERMINED),
         ([AttackOutcome.ERROR] * 5, 0, AttackOutcome.ERROR),
         ([], 5, None),
-        ([], 0, None),
     ],
 )
 def test_objective_verdict_never_reads_unfinished_trials_as_failure(
@@ -111,9 +112,15 @@ def test_objective_verdict_never_reads_unfinished_trials_as_failure(
     assert compute_objective_verdict(outcomes, pending=pending) is expected_outcome
 
 
-def test_objective_verdict_rejects_negative_pending() -> None:
-    with pytest.raises(ValueError, match="nonnegative"):
-        compute_objective_verdict([AttackOutcome.FAILURE], pending=-1)
+@pytest.mark.parametrize(
+    ("outcomes", "pending", "message"),
+    [([AttackOutcome.FAILURE], -1, "nonnegative"), ([], 0, "at least one planned trial")],
+)
+def test_objective_verdict_rejects_impossible_trial_counts(
+    outcomes: list[AttackOutcome], pending: int, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        compute_objective_verdict(outcomes, pending=pending)
 
 
 def test_pooled_trial_rate_uses_decided_counts_and_retains_non_decided_outcomes() -> None:

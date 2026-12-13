@@ -1,7 +1,8 @@
-import { useState, type CSSProperties } from 'react'
+import { useId, useMemo, useRef, useState, type CSSProperties } from 'react'
 
 import {
   Button,
+  Link as FluentLink,
   MessageBar,
   MessageBarActions,
   MessageBarBody,
@@ -25,8 +26,9 @@ import {
   objectivePreview,
 } from '@/components/AttackResults/attackAttemptFormatting'
 import OutcomeBadge from '@/components/OutcomeBadge'
+import { useOverflowing } from '@/hooks/useOverflowing'
 import type { HierarchyChildrenState, UseScenarioResultHierarchyResult } from '@/hooks/useScenarioResultHierarchy'
-import type { ScenarioHierarchyNode, ScenarioObjectiveSummary, ScenarioProgressResult } from '@/types'
+import type { ScenarioHierarchyNode, ScenarioObjectiveSummary, ScenarioObjectiveTrial, ScenarioProgressResult } from '@/types'
 import { analyticsSuccessCountsLabel } from '@/utils/attackAnalytics'
 import { attackConversationRoutePath } from '@/utils/routeParams'
 import { scoreSummaryFromProgressScore } from '@/utils/scoreSummary'
@@ -118,7 +120,7 @@ export default function AttackExecutionTable({
   const savedRelationships = hierarchy.roots.status === 'ready'
   const loaded = loadedExecutions(savedRelationships ? roots : [], attempts)
   const covered = new Set(objectives.flatMap((objective) =>
-    objective.atomic_group_ids.map((id) => unitKey(id, objective.seed_group_id))))
+    objective.trials.map((trial) => unitKey(trial.atomic_group_id, objective.seed_group_id))))
   // A trial row stands for its whole unit: earlier executions and compound steps count in its errors, and
   // only its latest result shows. Results of units no objective covers, such as runs without a plan, stay as rows.
   const uncovered = (savedRelationships ? roots : attempts).filter((result) =>
@@ -140,12 +142,13 @@ export default function AttackExecutionTable({
   return (
     <div className={styles.tableScroll}>
       {objectives.length > visibleObjectives.length && (
-        <Text block size={200} className={styles.hint}>
-          Showing the first {visibleObjectives.length} of {objectives.length} objectives in this group.
+        <Text block size={200} className={mergeClasses(styles.hint, styles.note)}>
+          Showing the first {visibleObjectives.length} of {objectives.length} objectives in this group. Datasets &amp;
+          objectives lists them all.
         </Text>
       )}
       {!savedRelationships && uncovered.length > results.length && (
-        <Text block size={200} className={styles.hint}>
+        <Text block size={200} className={mergeClasses(styles.hint, styles.note)}>
           Showing the latest {results.length} of {uncovered.length} executions in this group.
         </Text>
       )}
@@ -209,9 +212,9 @@ interface ObjectiveRowsProps {
 function ObjectiveRows({ summary, objective, loaded, initiallyExpanded, options }: ObjectiveRowsProps) {
   const styles = useAttackExecutionTableStyles()
   const trialProps = { summary, objective, loaded, options }
-  const [onlyTrial] = summary.atomic_group_ids
-  if (summary.atomic_group_ids.length === 1 && onlyTrial !== undefined) {
-    return <TrialRows {...trialProps} trialId={onlyTrial} trialLabel={null} depth={0} />
+  const [onlyTrial] = summary.trials
+  if (summary.trials.length === 1 && onlyTrial !== undefined) {
+    return <TrialRows {...trialProps} trial={onlyTrial} trialLabel={null} depth={0} />
   }
 
   const key = objectiveKey(summary)
@@ -259,8 +262,8 @@ function ObjectiveRows({ summary, objective, loaded, initiallyExpanded, options 
         {options.showTimestamp && <TableCell aria-label="Timestamp" />}
         {options.showConversationLink && <TableCell />}
       </TableRow>
-      {expanded && summary.atomic_group_ids.map((trialId, index) => (
-        <TrialRows key={trialId} {...trialProps} trialId={trialId} trialLabel={`Trial ${index + 1}`} depth={1} />
+      {expanded && summary.trials.map((trial, index) => (
+        <TrialRows key={trial.atomic_group_id} {...trialProps} trial={trial} trialLabel={`Trial ${index + 1}`} depth={1} />
       ))}
     </>
   )
@@ -268,7 +271,7 @@ function ObjectiveRows({ summary, objective, loaded, initiallyExpanded, options 
 
 interface TrialRowsProps {
   readonly summary: ScenarioObjectiveSummary
-  readonly trialId: string
+  readonly trial: ScenarioObjectiveTrial
   /** "Trial 2" when the objective has several trials; null shows the objective itself. */
   readonly trialLabel: string | null
   readonly objective: string
@@ -316,15 +319,13 @@ function numberedTrialIdentity(trialLabel: string, { summary, trialId, latest, s
 }
 
 /** A planned trial as its latest execution, which the library selected, with the trial's retry and error totals. */
-function TrialRows({ summary, trialId, trialLabel, objective: seedObjective, loaded, depth, options }: TrialRowsProps) {
+function TrialRows({ summary, trial, trialLabel, objective: seedObjective, loaded, depth, options }: TrialRowsProps) {
   const styles = useAttackExecutionTableStyles()
-  const latestId = summary.latest_result_ids[trialId]
-  const latest = latestId === undefined ? undefined : loaded.get(latestId)
-  const input = { summary, trialId, latest, seedObjective, techniqueNames: options.techniqueNames }
+  const latestId = trial.latest_result_id
+  const latest = latestId === null ? undefined : loaded.get(latestId)
+  const input = { summary, trialId: trial.atomic_group_id, latest, seedObjective, techniqueNames: options.techniqueNames }
   const { objective, ...display } = trialLabel ? numberedTrialIdentity(trialLabel, input) : loneTrialIdentity(input)
-  const retries = summary.trial_retries?.[trialId]
-  const errorCount = summary.trial_errors?.[trialId]
-  const errors = errorCount === undefined ? undefined : { count: errorCount, message: summary.trial_error_messages?.[trialId] }
+  const errors = { count: trial.errors, message: trial.latest_error_message }
 
   if (latest) {
     return (
@@ -337,7 +338,7 @@ function TrialRows({ summary, trialId, trialLabel, objective: seedObjective, loa
         ancestors={NO_ANCESTORS}
         options={options}
         display={display}
-        retries={retries}
+        retries={trial.retries}
         errors={errors}
       />
     )
@@ -354,13 +355,13 @@ function TrialRows({ summary, trialId, trialLabel, objective: seedObjective, loa
         </div>
       </TableCell>
       <TableCell aria-label="Attack outcome">
-        {latestId === undefined ? <Text>Pending</Text> : <Text className={styles.hint}>Latest result not loaded.</Text>}
+        {latestId === null ? <Text>Pending</Text> : <Text className={styles.hint}>Latest result not loaded.</Text>}
       </TableCell>
       {options.showTrialSuccess && <TableCell />}
       <TableCell aria-label="Duration" />
-      {options.showErrors && <ErrorsCell count={errors?.count ?? 0} message={errors?.message} />}
+      {options.showErrors && <ErrorsCell count={errors.count} message={errors.message} label={display.label} />}
       <TableCell aria-label="Retries" className={styles.nowrap}>
-        {latestId !== undefined && retries !== undefined && <Text className={styles.nowrap}>{formatRetries(retries)}</Text>}
+        {(latestId !== null || trial.retries > 0) && <Text className={styles.nowrap}>{formatRetries(trial.retries)}</Text>}
       </TableCell>
       {options.showTimestamp && <TableCell aria-label="Timestamp" />}
       {options.showConversationLink && <TableCell />}
@@ -381,7 +382,7 @@ interface RowDisplay {
 /** A trial's errored executions as the library counts them, with the most recent one's message. */
 interface TrialErrors {
   readonly count: number
-  readonly message: string | undefined
+  readonly message: string | null
 }
 
 interface ResultRowsProps {
@@ -467,7 +468,9 @@ function ResultRows({
         </TableCell>
         {options.showTrialSuccess && <TableCell />}
         <TableCell aria-label="Duration" className={styles.nowrap}>{formatDuration(result.execution_time_ms)}</TableCell>
-        {options.showErrors && <ErrorsCell count={errors?.count ?? Number(error !== null)} message={errors?.message ?? error} />}
+        {options.showErrors && (
+          <ErrorsCell count={errors?.count ?? Number(error !== null)} message={errors?.message ?? error} label={label} />
+        )}
         <TableCell aria-label="Retries" className={styles.nowrap}>
           <Text className={styles.nowrap}>{formatRetries(retries ?? result.total_retries)}</Text>
         </TableCell>
@@ -518,17 +521,41 @@ function ExpandButton({ expanded, label, onToggle }: ExpandButtonProps) {
 
 interface ErrorsCellProps {
   readonly count: number
-  /** The most recent error's message: one line under the count, in full on hover. */
-  readonly message?: string | null | undefined
+  /** The most recent error's message: one line under the count until it is shown in full. */
+  readonly message: string | null
+  /** The row's accessible name, which names what Show more expands. */
+  readonly label: string
 }
 
-function ErrorsCell({ count, message }: ErrorsCellProps) {
+function ErrorsCell({ count, message, label }: ErrorsCellProps) {
   const styles = useAttackExecutionTableStyles()
+  const messageId = useId()
+  const [expanded, setExpanded] = useState(false)
+  const messageRef = useRef<HTMLDivElement>(null)
+  const clampRefs = useMemo(() => [messageRef], [])
+  // A message that fits on its line gets no toggle.
+  const overflowing = useOverflowing(clampRefs, !expanded, message ?? '')
   return (
     <TableCell aria-label="Errors">
       {count > 0 && <Text block className={styles.nowrap}>{count} {count === 1 ? 'error' : 'errors'}</Text>}
       {count > 0 && message && (
-        <Text size={200} className={mergeClasses(styles.hint, styles.errorMessage)} title={message}>{message}</Text>
+        <>
+          <div id={messageId} ref={messageRef} className={mergeClasses(styles.errorMessage, !expanded && styles.errorClamp)}>
+            <Text size={200} className={styles.hint}>{message}</Text>
+          </div>
+          {(overflowing || expanded) && (
+            <FluentLink
+              as="button"
+              className={styles.toggle}
+              aria-label={`${expanded ? 'Show less' : 'Show more'} of the error for ${label}`}
+              aria-expanded={expanded}
+              aria-controls={messageId}
+              onClick={() => { setExpanded(!expanded) }}
+            >
+              {expanded ? 'Show less' : 'Show more'}
+            </FluentLink>
+          )}
+        </>
       )}
     </TableCell>
   )
@@ -649,7 +676,7 @@ function unitKey(atomicGroupId: string, seedGroupId: string): string {
 }
 
 function objectiveKey(summary: ScenarioObjectiveSummary): string {
-  return JSON.stringify([summary.seed_group_id, summary.technique_eval_hash, summary.atomic_group_ids])
+  return JSON.stringify([summary.seed_group_id, summary.technique_eval_hash, summary.trials.map((trial) => trial.atomic_group_id)])
 }
 
 /**

@@ -677,8 +677,8 @@ describe('ScenarioRunPage', () => {
           completed: 5, planned: 5, succeeded: 3,
           objective_summaries: [{
             seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct', retries: 0, errors: 0,
-            atomic_group_ids: ['trial-1'], display_group: 'Direct', outcome: 'success', planned: 5, pending: 0,
-            latest_result_ids: {},
+            trials: [{ atomic_group_id: 'trial-1', latest_result_id: null, retries: 0, errors: 0, latest_error_message: null }],
+            display_group: 'Direct', outcome: 'success', planned: 5, pending: 0,
             outcomes: { successes: 3, failures: 2, errors: 0, undetermined: 0, total_results: 5,
               total_decided: 5, decided_share: 1, success_rate: 0.6, success_rate_decided: 0.6, success_rate_all: 0.6,
               outcome_shares: { success: 0.6, failure: 0.4, error: 0, undetermined: 0 } },
@@ -718,8 +718,9 @@ describe('ScenarioRunPage', () => {
           outcomes: trialOutcomes,
           objective_summaries: [{
             seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct', retries: 0, errors: 0,
-            atomic_group_ids: ['trial-1'], display_group: 'Direct', outcome: 'success', planned: 5, pending: 0,
-            outcomes: trialOutcomes, latest_result_ids: {},
+            trials: [{ atomic_group_id: 'trial-1', latest_result_id: null, retries: 0, errors: 0, latest_error_message: null }],
+            display_group: 'Direct', outcome: 'success', planned: 5, pending: 0,
+            outcomes: trialOutcomes,
           }],
         }],
       },
@@ -766,19 +767,17 @@ describe('ScenarioRunPage', () => {
       summary: { ...SUMMARY, seed_groups: [{
         ...SUMMARY.seed_groups[0], outcomes, objective_summaries: [{
           seed_group_id: 'seed-1', technique_name: 'direct', technique_eval_hash: 'direct', retries: 2, errors: 2,
-          atomic_group_ids: trialIds, display_group: 'Direct', outcome: 'success', planned: 5, pending: 0, outcomes,
-          trial_retries: Object.fromEntries(trialIds.map((id, index) => [id, index === 0 ? 2 : 0])),
-          trial_errors: Object.fromEntries(trialIds.map((id, index) => [id, index === 0 ? 2 : 0])),
-          trial_error_messages: { [trialIds[0]]: 'Previous scorer error' },
-          latest_result_ids: Object.fromEntries(trialIds.map((id) => [id, `latest-${id}`])),
+          display_group: 'Direct', outcome: 'success', planned: 5, pending: 0, outcomes,
+          trials: trialIds.map((id, index) => ({
+            atomic_group_id: id, latest_result_id: `latest-${id}`, retries: index === 0 ? 2 : 0, errors: index === 0 ? 2 : 0,
+            latest_error_message: index === 0 ? 'Previous scorer error' : null,
+          })),
         }],
       }] },
     })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     await user.click(screen.getByRole('button', { name: 'First objective', exact: true }))
     const dialog = within(await screen.findByRole('dialog', { name: 'Objective' }))
-    // The heading sits on its own line rather than running into the text after it.
-    expect(dialog.getByRole('heading', { name: 'Seed prompt group' })).toHaveStyle({ display: 'block' })
     const table = within(dialog.getByRole('table', { name: 'Atomic attacks' }))
     expect(table.getByRole('button', { name: 'Collapse trials for direct: First objective' })).toBeInTheDocument()
     expect(table.getByRole('cell', { name: 'Objective verdict' })).toHaveTextContent('True')
@@ -811,15 +810,15 @@ describe('ScenarioRunPage', () => {
           ...SUMMARY.seed_groups[0],
           objective_summaries: [{
             seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct', retries: 0, errors: 0,
-            atomic_group_ids: ['trial-1'], display_group: 'Direct', outcome: null, planned: 5, pending: 1,
-            latest_result_ids: {},
+            trials: [{ atomic_group_id: 'trial-1', latest_result_id: null, retries: 0, errors: 0, latest_error_message: null }],
+            display_group: 'Direct', outcome: null, planned: 5, pending: 1,
             outcomes: { successes: 0, failures: 3, errors: 1, undetermined: 0, total_results: 4,
               total_decided: 3, decided_share: 0.75, success_rate: 0, success_rate_decided: 0, success_rate_all: 0,
               outcome_shares: { success: 0, failure: 0.75, error: 0.25, undetermined: 0 } },
           }, {
             seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'other', technique_eval_hash: 'other', retries: 0, errors: 0,
-            atomic_group_ids: ['other-trial-1'], display_group: 'Direct', outcome: null, planned: 5, pending: 5,
-            latest_result_ids: {},
+            trials: [{ atomic_group_id: 'other-trial-1', latest_result_id: null, retries: 0, errors: 0, latest_error_message: null }],
+            display_group: 'Direct', outcome: null, planned: 5, pending: 5,
             outcomes: { successes: 0, failures: 0, errors: 0, undetermined: 0, total_results: 0,
               total_decided: 0, decided_share: null, success_rate: null, success_rate_decided: null, success_rate_all: null,
               outcome_shares: { success: 0, failure: 0, error: 0, undetermined: 0 } },

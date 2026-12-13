@@ -138,9 +138,11 @@ def test_objective_summary_uses_latest_top_level_trials_and_keeps_pending_separa
     assert summary.outcomes.total_results == len(outcomes)
     assert summary.outcomes.successes == outcomes.count(AttackOutcome.SUCCESS)
     assert summary.outcomes.errors == outcomes.count(AttackOutcome.ERROR)
-    assert summary.atomic_group_ids == [group.id for group in groups]
+    assert [trial.atomic_group_id for trial in summary.trials] == [group.id for group in groups]
     # The newest top-level result is returned by ID: never the older execution or a child attempt.
-    assert summary.latest_result_ids == {groups[index].id: "latest" for index in range(len(outcomes))}
+    assert [trial.latest_result_id for trial in summary.trials] == ["latest"] * len(outcomes) + [None] * (
+        5 - len(outcomes)
+    )
     assert summary.display_group == "direct"
 
 
@@ -159,13 +161,12 @@ def test_objective_summary_latest_result_id_breaks_timestamp_ties_by_result_id()
     # The earlier ID comes first, so a timestamp-only key would keep it and fail.
     attempts = {unit: [first, replace(first, attempt_id="c", outcome=AttackOutcome.SUCCESS)]}
     [summary] = compute_objective_summaries(plan=_plan(group, seeds=[_seed("a", "A")]), attempts_by_unit=attempts)
-    assert summary.latest_result_ids == {group.id: "c"}
+    assert summary.trials[0].latest_result_id == "c"
     assert summary.outcome is AttackOutcome.SUCCESS
-    assert summary.trial_retries == {group.id: 3}
-    assert summary.retries == 3
+    assert summary.trials[0].retries == summary.retries == 3
 
 
-def test_objective_summary_retries_count_every_trial_and_re_execution_but_not_child_steps() -> None:
+def test_objective_summary_retries_count_each_trial_like_its_group() -> None:
     groups = [
         _group(name=f"trial-{index}", eval_hash="eval", seed_ids=["a"], display_group="direct") for index in range(3)
     ]
@@ -179,21 +180,30 @@ def test_objective_summary_retries_count_every_trial_and_re_execution_but_not_ch
         total_retries=2,
         result_role=AttackResultRole.TARGET_FACING,
     )
+    step = replace(first, unit=units[1], outcome=AttackOutcome.FAILURE, attempt_id="step-1", attempt_index=1)
     attempts = {
         # Trial 1 errored after two retries and ran again: two retries plus one re-execution.
         units[0]: [first, replace(first, outcome=AttackOutcome.FAILURE, attempt_id="again", total_retries=0)],
-        # Trial 2 ran once with one retry; its child step's retries are the parent's, not a trial's.
+        # Trial 2's compound attack attempted twice, the first time after two retries; its envelope adds nothing.
         units[1]: [
-            replace(first, unit=units[1], outcome=AttackOutcome.FAILURE, attempt_id="second", total_retries=1),
-            replace(first, unit=units[1], attempt_id="child", attempt_index=0, total_retries=5),
+            step,
+            replace(step, attempt_id="step-2", attempt_index=2, total_retries=0),
+            replace(
+                step,
+                attempt_id="envelope",
+                attempt_index=None,
+                total_retries=0,
+                result_role=AttackResultRole.ORCHESTRATION,
+                child_attack_result_ids=("step-1", "step-2"),
+            ),
         ],
         # Trial 3 is pending.
     }
 
     [summary] = compute_objective_summaries(plan=_plan(*groups, seeds=[_seed("a", "A")]), attempts_by_unit=attempts)
 
-    assert summary.trial_retries == {groups[0].id: 3, groups[1].id: 1, groups[2].id: 0}
-    assert summary.retries == 4
+    assert [trial.retries for trial in summary.trials] == [3, 3, 0]
+    assert summary.retries == count_execution_units(units=units, attempts_by_unit=attempts, planned=3).retries == 6
 
 
 def test_objective_summary_errors_count_every_errored_execution_of_each_trial() -> None:
@@ -239,19 +249,14 @@ def test_objective_summary_errors_count_every_errored_execution_of_each_trial() 
 
     [summary] = compute_objective_summaries(plan=_plan(*groups, seeds=[_seed("a", "A")]), attempts_by_unit=attempts)
 
-    assert summary.trial_errors == {
-        groups[0].id: 1,
-        groups[1].id: 1,
-        groups[2].id: 2,
-        groups[3].id: 1,
-        groups[4].id: 0,
-    }
-    assert summary.trial_error_messages == {
-        groups[0].id: "HTTP 429",
-        groups[1].id: "Timeout",
-        groups[2].id: "Second",
-        groups[3].id: "RateLimitException",
-    }
+    assert [trial.errors for trial in summary.trials] == [1, 1, 2, 1, 0]
+    assert [trial.latest_error_message for trial in summary.trials] == [
+        "HTTP 429",
+        "Timeout",
+        "Second",
+        "RateLimitException",
+        None,
+    ]
     # The objective's errors are historical and agree with its group's, unlike its latest trial outcomes.
     assert summary.errors == 5
     assert summary.errors == count_execution_units(units=units, attempts_by_unit=attempts, planned=5).errors
@@ -284,8 +289,8 @@ def test_objective_summary_counts_a_legacy_envelope_error_once_like_its_group() 
 
     [summary] = compute_objective_summaries(plan=_plan(group, seeds=[_seed("a", "A")]), attempts_by_unit=attempts)
 
-    assert summary.trial_errors == {group.id: 1}
-    assert summary.trial_error_messages == {group.id: "Step error"}
+    assert summary.trials[0].errors == 1
+    assert summary.trials[0].latest_error_message == "Step error"
     assert summary.errors == count_execution_units(units=[unit], attempts_by_unit=attempts, planned=1).errors == 1
 
 
@@ -304,7 +309,7 @@ def test_objective_summary_has_no_display_group_when_trials_span_display_groups(
     [summary] = compute_objective_summaries(plan=_plan(*groups, seeds=[_seed("a", "A")]), attempts_by_unit={})
     assert summary.display_group is None
     assert summary.planned == summary.pending == 2
-    assert summary.latest_result_ids == {}
+    assert [trial.latest_result_id for trial in summary.trials] == [None, None]
 
 
 _HISTORIES = {
@@ -845,13 +850,15 @@ async def test_sdk_api_and_reports_report_identical_statistics(history_name: str
         for group in progress.summary.display_groups:
             assert group.outcomes == sdk.display_groups[group.display_group].outcomes
             assert group.retries == sdk.display_groups[group.display_group].retries
-        # Objective and trial error counts add up to their group's historical errors in the SDK and the API.
+            assert group.objectives == sdk.display_group_objectives.get(group.display_group)
+        # Objectives and their trials add up to their group's historical errors and retries in the SDK and the API.
         progress_summaries = [summary for seed in progress.summary.seed_groups for summary in seed.objective_summaries]
         for summaries in (sdk.objective_summaries, progress_summaries):
             for group in progress.summary.display_groups:
                 in_group = [summary for summary in summaries if summary.display_group == group.display_group]
-                assert sum(summary.errors for summary in in_group) == group.errors
-                assert all(summary.errors == sum(summary.trial_errors.values()) for summary in in_group)
+                trials = [trial for summary in in_group for trial in summary.trials]
+                assert sum(summary.errors for summary in in_group) == sum(t.errors for t in trials) == group.errors
+                assert sum(summary.retries for summary in in_group) == sum(t.retries for t in trials) == group.retries
     else:
         # Objective summaries, and their error counts, need a saved plan.
         assert sdk.objective_summaries == []

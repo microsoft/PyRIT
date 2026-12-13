@@ -151,24 +151,22 @@ UNDETERMINED, and only all failures give FAILURE. Four failures and one error gi
 ERROR because the errored trial could still succeed when the run resumes. These
 read-time summaries do not create parent attacks or change resume eligibility.
 
-Display-group `objective_outcomes` counts objective verdicts; latest-unit
-`outcomes` counts trials. Both use the denominator policies above. Current trial
-errors are `outcomes.errors`; `errors` and `retries` retain execution history after
-recovery. Each summary's `trial_retries` maps atomic-group IDs to retries within
-executions plus re-executions of that trial. These totals cover the saved run,
-not just the loaded page.
+`count_display_group_objectives` counts each display group's objectives, those
+with a verdict, and their verdicts; `compute_scenario_statistics` returns these as
+`display_group_objectives`, and progress display groups as `objectives`.
+Latest-unit `outcomes` counts trials. Both use the denominator policies above.
+Current trial errors are `outcomes.errors`; `errors` and `retries` retain
+execution history after recovery. These totals cover the saved run, not just the
+loaded page.
 
-Each summary also names the result its verdict read for every finished trial in
-`latest_result_ids` (the latest timestamp, then the larger result ID), so clients
-show those results rather than choosing from whatever they have loaded. Its
-`retries` totals retries across every trial the way `trial_retries` counts each
-one. Its `trial_errors` counts each trial's errored executions the way the group
-counts `errors`, and its `errors` totals them, so the two agree. Its
-`trial_error_messages` keeps the most recent errored execution's message, or its
-error type, for each trial that has one. Its `display_group` is set when every
-trial shares one, and None otherwise. The
-backend counts a display group's objectives from the summaries with that display
-group; an objective is complete once it has a verdict.
+Each summary lists its `trials` in plan order. A trial's `latest_result_id` names
+the result its verdict read (the latest timestamp, then the larger result ID; None
+while pending), so clients show that result rather than choosing from whatever
+they have loaded. Its `errors` and `retries` count executions the way
+`count_execution_units` counts a unit, and `latest_error_message` keeps the most
+recent errored execution's message, or its error type. The summary's `errors` and
+`retries` total its trials, so a display group's objectives add up to its counts.
+Its `display_group` is set when every trial shares one, and None otherwise.
 
 ### Compare matched baseline and attack outcomes
 

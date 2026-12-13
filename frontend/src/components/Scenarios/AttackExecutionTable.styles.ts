@@ -1,6 +1,6 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { mobileTouchTarget } from '@/styles/touchTargets'
+import { mobileTouchTarget, mobileTouchTargetHeight, NARROW_VIEWPORT_QUERY } from '@/styles/touchTargets'
 
 export const useAttackExecutionTableStyles = makeStyles({
   tableScroll: {
@@ -10,7 +10,20 @@ export const useAttackExecutionTableStyles = makeStyles({
     borderRadius: tokens.borderRadiusLarge,
     backgroundColor: tokens.colorNeutralBackground1,
   },
-  table: { minWidth: '44rem', tableLayout: 'auto' },
+  table: {
+    minWidth: '44rem',
+    tableLayout: 'auto',
+    // A phone wraps each row's cells under its title rather than scrolling sideways.
+    [NARROW_VIEWPORT_QUERY]: {
+      display: 'block',
+      minWidth: 0,
+      '& > tbody': { display: 'block' },
+      '& > tbody > tr': { display: 'flex', flexWrap: 'wrap', alignItems: 'center' },
+      // Fluent fixes a table cell's height, which wrapped cells would overflow.
+      '& > tbody > tr > td': { height: 'auto', paddingBlock: tokens.spacingVerticalXS },
+      '& > tbody > tr > td:first-child': { flexBasis: '100%' },
+    },
+  },
   semanticHeader: {
     position: 'absolute',
     width: '1px',
@@ -32,6 +45,7 @@ export const useAttackExecutionTableStyles = makeStyles({
     alignItems: 'center',
     gap: tokens.spacingHorizontalS,
     minWidth: '18rem',
+    [NARROW_VIEWPORT_QUERY]: { minWidth: 0 },
   },
   identity: {
     display: 'flex',
@@ -45,17 +59,19 @@ export const useAttackExecutionTableStyles = makeStyles({
   expandSlot: { width: '2rem', minWidth: '2rem', maxWidth: '2rem', flexShrink: 0, ...mobileTouchTarget },
   position: { color: tokens.colorNeutralForeground3, fontVariantNumeric: 'tabular-nums' },
   hint: { color: tokens.colorNeutralForeground3 },
-  // One line however long the error is, clamped rather than unwrapped so the column can still narrow; its title
-  // holds the whole message. The width matches the scan page's other one-line previews.
-  errorMessage: {
-    maxWidth: '24rem',
-    overflowWrap: 'anywhere',
+  // A note above the table lines up with the cells' text.
+  note: { padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalS}` },
+  // The width matches the scan page's other one-line previews.
+  errorMessage: { maxWidth: '24rem', overflowWrap: 'anywhere' },
+  // One line however long the error is, clamped rather than unwrapped so the column can still narrow.
+  errorClamp: {
     overflow: 'hidden',
     display: '-webkit-box',
     WebkitLineClamp: 1,
     // eslint-disable-next-line @typescript-eslint/no-deprecated -- Required alongside WebkitLineClamp for multi-line ellipsis.
     WebkitBoxOrient: 'vertical',
   },
+  toggle: { ...mobileTouchTargetHeight },
   unresolved: {
     color: tokens.colorNeutralForeground3,
     fontStyle: 'italic',

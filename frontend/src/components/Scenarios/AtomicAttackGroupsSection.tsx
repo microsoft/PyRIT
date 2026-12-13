@@ -119,7 +119,7 @@ export default function AtomicAttackGroupsSection({
                   const panelId = `atomic-group-${group.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`
                   const techniques = groupTechniques(group, techniqueNames)
                   const groupIds = new Set(group.atomic_group_ids)
-                  const objectives = group.objectives_planned == null ? []
+                  const objectives = group.objectives == null ? []
                     : objectiveSummaries.filter((objective) => objective.display_group === group.display_group)
                   const roots = hierarchy.roots.groups
                     .filter((savedGroup) => groupIds.has(savedGroup.atomic_group_id))
@@ -143,13 +143,12 @@ export default function AtomicAttackGroupsSection({
                           )}
                         </span>
                         <span className={styles.displayGroupMetrics}>
-                          {hasTrials && group.objectives_planned != null ? (
+                          {hasTrials && group.objectives != null ? (
                             <>
                               <DisplayGroupMetric label="Completed"
-                                value={formatCompletion(group.objectives_completed ?? 0, group.objectives_planned)} />
-                              <DisplayGroupMetric label="Objective ASR"
-                                value={group.objective_outcomes ? formatDecidedSuccess(group.objective_outcomes) : 'Unavailable'}
-                                valueTitle={group.objective_outcomes ? analyticsSuccessCountsLabel(group.objective_outcomes) : undefined} />
+                                value={formatCompletion(group.objectives.completed, group.objectives.planned)} />
+                              <DisplayGroupMetric label="Objective ASR" value={formatDecidedSuccess(group.objectives.outcomes)}
+                                valueTitle={analyticsSuccessCountsLabel(group.objectives.outcomes)} />
                               <DisplayGroupMetric label="Trial ASR" value={formatProgressSuccess(group)}
                                 valueTitle={progressSuccessCounts(group)} />
                             </>

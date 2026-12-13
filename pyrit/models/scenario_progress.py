@@ -360,6 +360,20 @@ class ScenarioObjectiveScorerStatistics(BaseModel):
     atomic_attacks: dict[str, ScenarioProgressCounts] = Field(default_factory=dict)
 
 
+class ScenarioObjectiveTrial(BaseModel):
+    """One planned trial of an objective, counted the way ``count_execution_units`` counts its unit."""
+
+    atomic_group_id: str
+    #: The trial's latest top-level result; None while the trial is pending.
+    latest_result_id: str | None = None
+    #: Historical retry pressure, including new executions of the trial.
+    retries: int = Field(default=0, ge=0)
+    #: Historical errored executions.
+    errors: int = Field(default=0, ge=0)
+    #: The most recent errored execution's error message, or its error type.
+    latest_error_message: str | None = None
+
+
 class ScenarioObjectiveSummary(BaseModel):
     """Read-time verdict and latest trial counts for one seed and technique configuration."""
 
@@ -367,25 +381,27 @@ class ScenarioObjectiveSummary(BaseModel):
     technique_name: str
     technique_eval_hash: str
     #: Planned trials in trial order.
-    atomic_group_ids: list[str]
+    trials: list[ScenarioObjectiveTrial]
     #: The display group of every trial; None when the trials span display groups.
     display_group: str | None = None
     outcome: AttackOutcome | None = None
     planned: int = Field(ge=1)
     pending: int = Field(ge=0)
     outcomes: OutcomeStatistics
-    #: Historical retry pressure across every trial, including new executions of the same unit.
+    #: The trials' retries combined.
     retries: int = Field(default=0, ge=0)
-    #: Historical retry pressure per trial, including new executions of the same unit.
-    trial_retries: dict[str, int] = Field(default_factory=dict)
-    #: Historical errored executions across every trial.
+    #: The trials' errors combined.
     errors: int = Field(default=0, ge=0)
-    #: Historical errored executions per trial, keyed by atomic group ID, including trials without errors.
-    trial_errors: dict[str, int] = Field(default_factory=dict)
-    #: The most recent errored execution's error message, or its error type, for each trial that has one.
-    trial_error_messages: dict[str, str] = Field(default_factory=dict)
-    #: The ID of each trial's latest top-level result, keyed by atomic group ID; pending trials have none.
-    latest_result_ids: dict[str, str] = Field(default_factory=dict)
+
+
+class ScenarioObjectiveCounts(BaseModel):
+    """Objective verdicts for one display group, separate from its trial outcomes."""
+
+    #: Objectives in the group.
+    planned: int = Field(ge=1)
+    #: Objectives with a verdict.
+    completed: int = Field(ge=0)
+    outcomes: OutcomeStatistics
 
 
 class ScenarioExecutionStatistics(BaseModel):
@@ -414,6 +430,8 @@ class ScenarioExecutionStatistics(BaseModel):
     #: Whether one identified scorer judged every completed unit.
     objective_scorer_scope: ScenarioObjectiveScorerScope = ScenarioObjectiveScorerScope.NO_RESULTS
     objective_summaries: list[ScenarioObjectiveSummary] = Field(default_factory=list)
+    #: Objective verdicts keyed by display group label, from a complete saved plan.
+    display_group_objectives: dict[str, ScenarioObjectiveCounts] = Field(default_factory=dict)
 
 
 class ScenarioTechniqueProgress(ScenarioProgressCounts):
@@ -436,11 +454,8 @@ class ScenarioDisplayGroupProgress(ScenarioProgressCounts):
     atomic_attack_names: list[str]
     #: Member atomic group IDs, so clients can attribute attempts without matching display text.
     atomic_group_ids: list[str] = Field(default_factory=list)
-    #: Objective-verdict statistics from the complete saved plan, separate from trial outcomes.
-    objective_outcomes: OutcomeStatistics | None = None
-    #: Objectives in this group, and those with a verdict, from the complete saved plan.
-    objectives_planned: int | None = Field(default=None, ge=0)
-    objectives_completed: int | None = Field(default=None, ge=0)
+    #: Objective verdicts from the complete saved plan.
+    objectives: ScenarioObjectiveCounts | None = None
 
 
 class ScenarioSeedGroupProgress(ScenarioProgressCounts):
