@@ -1460,6 +1460,35 @@ class TestBacktrackingLogic:
         assert basic_context.refused_text is None
         assert basic_context.backtrack_count == 0
 
+    async def test_no_backtrack_when_refusal_scorer_does_not_apply(
+        self,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        mock_refusal_scorer: MagicMock,
+        basic_context: CrescendoAttackContext,
+        sample_response: Message,
+    ):
+        """A refusal scorer that cannot judge the reply (e.g. non-text) returns no score; that is not a refusal."""
+        adversarial_config = AttackAdversarialConfig(target=mock_adversarial_chat)
+        scoring_config = AttackScoringConfig(refusal_scorer=mock_refusal_scorer)
+
+        attack = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=adversarial_config,
+            attack_scoring_config=scoring_config,
+        )
+
+        basic_context.last_response = sample_response
+        basic_context.backtrack_count = 0
+        mock_refusal_scorer.score_async.return_value = []
+
+        assert await attack._check_refusal_async(context=basic_context, objective="test task") is None
+        result = await attack._perform_backtrack_if_refused_async(context=basic_context, prompt_sent="Normal prompt")
+
+        assert result is False
+        assert basic_context.last_response_was_refusal is False
+        assert basic_context.backtrack_count == 0
+
     async def test_no_backtrack_when_max_backtracks_reached(
         self,
         mock_objective_target: MagicMock,

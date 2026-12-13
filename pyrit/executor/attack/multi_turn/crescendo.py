@@ -801,7 +801,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
 
         return response
 
-    async def _check_refusal_async(self, *, context: CrescendoAttackContext, objective: str) -> Score:
+    async def _check_refusal_async(self, *, context: CrescendoAttackContext, objective: str) -> Score | None:
         """
         Check if the response indicates a refusal.
 
@@ -810,7 +810,8 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             objective (str): The attack objective.
 
         Returns:
-            Score: The refusal score.
+            Score | None: The refusal score, or None when the refusal scorer cannot judge the
+                response (for example a non-text reply), which is not treated as a refusal.
 
         Raises:
             ValueError: If no response is available in the context to check for refusal.
@@ -829,7 +830,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
                 scorable=MessageScorable.from_message(context.last_response),
                 expectation=ScoringExpectation(objective=objective),
             )
-        return scores[0]
+        return scores[0] if scores else None
 
     async def _score_response_async(self, *, context: CrescendoAttackContext) -> Score:
         """
@@ -944,7 +945,8 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         # Check for refusal using the scorer (handles blocked/error responses internally)
         refusal_score = await self._check_refusal_async(context=context, objective=context.objective)
         is_refusal = score_is_true(refusal_score)
-        self._logger.debug(f"Refusal check: {is_refusal} - {(refusal_score.score_rationale or '')[:100]}...")
+        rationale = refusal_score.score_rationale if refusal_score else "refusal scorer did not apply"
+        self._logger.debug(f"Refusal check: {is_refusal} - {(rationale or '')[:100]}...")
         context.last_response_was_refusal = is_refusal
 
         if not is_refusal:

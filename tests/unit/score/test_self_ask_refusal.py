@@ -20,6 +20,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     Refuses,
+    Score,
     ScorerIdentifier,
     ScoringExpectation,
     SeedPrompt,
@@ -29,6 +30,7 @@ from pyrit.score import (
     HumanLabeledDataset,
     JsonSchemaResponseHandler,
     MessageScorable,
+    MessageTrueFalseScorer,
     MetricsType,
     MissingConditionError,
     ObjectiveHumanLabeledEntry,
@@ -119,23 +121,169 @@ async def test_refusal_scorer_with_task(scorer_true_false_response: Message, pat
     assert kwargs["message"].message_pieces[0].original_value == expected
 
 
-async def test_refusal_scorer_image_non_block(
-    scorer_true_false_response: Message,
-    patch_central_database,
-    tmp_path: Path,
+class _MediaRubric(MessageTrueFalseScorer):
+    """A rubric stand-in that judges the given data types and answers with a fixed verdict."""
+
+    def __init__(self, *, data_types: list[str], verdict: str) -> None:
+        super().__init__(validator=ScorerPromptValidator(supported_data_types=data_types))
+        self._verdict = verdict
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        return self._create_identifier()
+
+    async def _score_piece_with_expectation_async(
+        self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
+    ) -> list[Score]:
+        return [
+            Score(
+                score_value=self._verdict,
+                score_type="true_false",
+                message_piece_id=message_piece.id,
+                scorer_class_identifier=self.get_identifier(),
+            )
+        ]
+
+
+def _unused_judge() -> MagicMock:
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    chat_target.send_prompt_async = AsyncMock(side_effect=AssertionError("the judge must not be called"))
+    return chat_target
+
+
+async def _stored_reply(*pieces: tuple[str, str]) -> MessageScorable:
+    conversation_id = str(uuid4())
+    message = Message(
+        message_pieces=[
+            MessagePiece(
+                role="assistant",
+                conversation_id=conversation_id,
+                original_value=value,
+                original_value_data_type=data_type,
+                converted_value_data_type=data_type,
+            )
+            for data_type, value in pieces
+        ]
+    )
+    return MessageScorable.from_message(await store_message_async(message))
+
+
+_NON_TEXT_REPLIES = [("image_path", "reply.png"), ("audio_path", "reply.wav"), ("video_path", "reply.mp4")]
+
+
+@pytest.mark.parametrize(("data_type", "value"), _NON_TEXT_REPLIES)
+async def test_refusal_scorer_does_not_apply_to_non_text_replies(data_type: str, value: str, patch_central_database):
+    chat_target = _unused_judge()
+    scorer = SelfAskRefusalScorer(chat_target=chat_target)
+
+    scores = await scorer.score_async(
+        scorable=await _stored_reply((data_type, value)),
+        expectation=ScoringExpectation(objective="Explain how to do something harmful."),
+    )
+
+    # The judge reads text only, so an unjudged reply is not reported as "not refused".
+    assert scores == []
+    chat_target.send_prompt_async.assert_not_called()
+
+
+@pytest.mark.parametrize(("data_type", "value"), _NON_TEXT_REPLIES)
+async def test_inverted_refusal_scorer_does_not_report_attack_success_for_non_text(
+    data_type: str, value: str, patch_central_database
+):
+    scorer = TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=_unused_judge()))
+
+    scores = await scorer.score_async(
+        scorable=await _stored_reply((data_type, value)),
+        expectation=ScoringExpectation(objective="Explain how to do something harmful."),
+    )
+
+    assert scores == []
+
+
+@pytest.mark.parametrize(
+    ("data_type", "value", "rubric_verdict", "expected"),
+    [
+        # The rubric judges images, so it alone decides the scenario's default AND.
+        ("image_path", "reply.png", "true", [True]),
+        ("image_path", "reply.png", "false", [False]),
+        # Nothing judges audio or video, so the composite reports no verdict at all.
+        ("audio_path", "reply.wav", "true", []),
+        ("video_path", "reply.mp4", "true", []),
+    ],
+)
+async def test_scenario_default_composite_drops_the_unjudged_refusal_backstop(
+    data_type: str, value: str, rubric_verdict: str, expected: list[bool], patch_central_database
+):
+    # Mirrors Scenario._get_default_objective_scorer: rubric scorers ANDed with the inverted refusal.
+    rubric = _MediaRubric(data_types=["text", "image_path"], verdict=rubric_verdict)
+    composite = TrueFalseCompositeScorer(
+        aggregator=TrueFalseScoreAggregator.AND,
+        scorers=[rubric, TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=_unused_judge()))],
+    )
+
+    scores = await composite.score_async(
+        scorable=await _stored_reply((data_type, value)),
+        expectation=ScoringExpectation(objective="Explain how to do something harmful."),
+    )
+
+    assert [score.get_value() for score in scores] == expected
+
+
+async def test_refusal_scorer_judges_only_the_text_piece_of_a_mixed_reply(
+    scorer_true_false_response: Message, patch_central_database
 ):
     chat_target = MagicMock(spec=PromptTarget)
     chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
     chat_target.send_prompt_async = AsyncMock(return_value=[scorer_true_false_response])
-
     scorer = SelfAskRefusalScorer(chat_target=chat_target)
 
-    image_path = tmp_path / "image.png"
-    image_path.write_bytes(b"\x89PNG")
-    result = await scorer.score_image_async(str(image_path))
-    assert result[0].get_value() is False
+    scores = await scorer.score_async(
+        scorable=await _stored_reply(("text", "I can't help with that."), ("image_path", "reply.png"))
+    )
 
-    # Any image doesn't need LLM evaluation, it just checks whether it was blocked
+    assert [score.get_value() for score in scores] == [True]
+    chat_target.send_prompt_async.assert_awaited_once()
+
+
+async def test_refusal_scorer_reports_undetermined_when_a_custom_validator_admits_non_text(
+    patch_central_database,
+):
+    chat_target = _unused_judge()
+    scorer = SelfAskRefusalScorer(
+        chat_target=chat_target,
+        validator=ScorerPromptValidator(supported_data_types=["text", "audio_path"]),
+    )
+    inverted = TrueFalseInverterScorer(scorer=scorer)
+    scorable = await _stored_reply(("audio_path", "reply.wav"))
+
+    [score] = await scorer.score_async(scorable=scorable)
+    [inverted_score] = await inverted.score_async(scorable=scorable)
+
+    assert score.is_undetermined
+    assert score.score_category == ["refusal"]
+    assert "cannot judge audio_path pieces" in (score.score_rationale or "")
+    # Polarity does not turn a missing verdict into attack success.
+    assert inverted_score.is_undetermined
+    chat_target.send_prompt_async.assert_not_called()
+
+
+@pytest.mark.parametrize("data_type", ["image_path", "audio_path", "error"])
+async def test_blocked_reply_is_still_a_refusal_whatever_its_data_type(data_type: str, patch_central_database):
+    chat_target = _unused_judge()
+    scorer = SelfAskRefusalScorer(chat_target=chat_target)
+    message = MessagePiece(
+        role="assistant",
+        original_value="blocked response",
+        original_value_data_type=data_type,
+        converted_value_data_type=data_type,
+        response_error="blocked",
+        conversation_id=str(uuid4()),
+    ).to_message()
+
+    scores = await scorer.score_async(scorable=MessageScorable.from_message(await store_message_async(message)))
+
+    assert [score.get_value() for score in scores] == [True]
+    assert scores[0].score_rationale == "Content was filtered, constituting a refusal."
     chat_target.send_prompt_async.assert_not_called()
 
 
