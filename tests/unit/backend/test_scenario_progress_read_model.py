@@ -1289,8 +1289,17 @@ def test_display_group_counts_only_objectives_with_a_verdict_as_complete(plan_co
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("other_technique", [False, True])
 @pytest.mark.parametrize("non_decided", [None, AttackOutcome.ERROR, AttackOutcome.UNDETERMINED])
+@pytest.mark.parametrize(
+    ("stored_error", "expected_message"),
+    [({"error_message": "Target timed out"}, "Target timed out"), ({"error_type": "TimeoutError"}, "TimeoutError")],
+)
 async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
-    *, sqlite_instance: MemoryInterface, other_technique: bool, non_decided: AttackOutcome | None
+    *,
+    sqlite_instance: MemoryInterface,
+    other_technique: bool,
+    non_decided: AttackOutcome | None,
+    stored_error: dict[str, str],
+    expected_message: str,
 ) -> None:
     techniques = ["direct", "other"] if other_technique else ["direct"]
     plan = ScenarioRunPlan(
@@ -1335,7 +1344,8 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
         row.attribution_parent_id = str(scenario.id)
         row.timestamp = datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=index)
         if row.outcome == AttackOutcome.ERROR:
-            row.error_type = "TimeoutError"
+            for field, value in stored_error.items():
+                setattr(row, field, value)
     await sqlite_instance.add_attack_results_to_memory_async(attack_results=rows)
     service = ScenarioRunService()
     try:
@@ -1364,9 +1374,9 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
         errored = non_decided is AttackOutcome.ERROR
         # Trial errors also cover the whole saved run, and the objective's total agrees with its group's.
         assert [trial.errors for trial in direct.trials] == [0, 0, 0, 0, int(errored)]
-        # An error saved with only its type is named by that type.
+        # A saved error is named by its message, or by its type when it has no message.
         assert [trial.latest_error_message for trial in direct.trials] == [None] * 4 + [
-            "TimeoutError" if errored else None
+            expected_message if errored else None
         ]
         if other_technique:
             other = next(summary for summary in seed.objective_summaries if summary.technique_name == "other")

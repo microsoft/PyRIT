@@ -233,13 +233,13 @@ describe('AtomicAttackGroupsSection', () => {
       error_message: 'Step error',
     }
     const objective: ScenarioObjectiveSummary = {
-      ...OBJECTIVE, errors: 4,
+      ...OBJECTIVE, errors: 4, retries: 4,
       // Trial 1's latest result is not loaded, trial 3 recovered, trial 4's latest errored, and a step of pending
-      // trial 5 errored.
+      // trial 5 errored and was retried.
       trials: [
         trial('trial-a', 'result-a', 0, 1, 'Unloaded error'), trial('trial-b', 'result-b'),
         trial('trial-c', 'rerun', 1, 1, longError), trial('trial-d', 'latest', 2, 1, 'Latest error'),
-        trial('trial-e', null, 0, 1, 'Step error'),
+        trial('trial-e', null, 1, 1, 'Step error'),
       ],
     }
     const summary: ScenarioProgressSummary = {
@@ -251,7 +251,7 @@ describe('AtomicAttackGroupsSection', () => {
     const table = within(screen.getByRole('table', { name: 'expected: REFUSE attack results' }))
     // The objective's verdict and retries already show that something went wrong; its trials name the errors.
     expect(table.getByRole('cell', { name: 'Errors' })).toBeEmptyDOMElement()
-    expect(table.getByRole('cell', { name: 'Retries' })).toHaveTextContent('3 retries')
+    expect(table.getByRole('cell', { name: 'Retries' })).toHaveTextContent('4 retries')
 
     await user.click(table.getByRole('button', { name: 'Expand trials for prompt_sending: Refuse objective' }))
     const errorCell = (trial: string) => {
@@ -264,6 +264,9 @@ describe('AtomicAttackGroupsSection', () => {
     expect(errorCell('Trial 3')).toHaveTextContent(`1 error${longError}`)
     expect(errorCell('Trial 4')).toHaveTextContent(/^1 errorLatest error$/)
     expect(errorCell('Trial 5')).toHaveTextContent(/^1 errorStep error$/)
+    // A pending trial whose steps were retried shows its retries.
+    const trial5 = table.getAllByRole('row').find((row) => row.textContent?.startsWith('Trial 5'))
+    expect(within(trial5!).getByRole('cell', { name: 'Retries' })).toHaveTextContent('1 retry')
     // Trial 3 shows its latest execution once and no longer lists the execution that errored; pending trial 5's
     // errored step is not a row of its own either.
     const trial3 = table.getByRole('row', { name: 'View attack details for Trial 3: Refuse objective' })
@@ -336,6 +339,8 @@ describe('AtomicAttackGroupsSection', () => {
       expect(trialRows[0]).toHaveTextContent('Latest result not loaded.')
       expect(within(trialRows[2]!).getByRole('cell', { name: 'Retries' })).toHaveTextContent('1 retry')
       expect(trialRows[4]).toHaveTextContent('Pending')
+      // A pending trial without retries leaves the cell empty.
+      expect(within(trialRows[4]!).getByRole('cell', { name: 'Retries' })).toBeEmptyDOMElement()
       // The objective's row names the technique, so numbered trials don't repeat it; the attack name is the tooltip.
       for (const trial of trialRows) expect(trial).not.toHaveTextContent('prompt_sending')
       const latest = table.getByRole('row', { name: 'View attack details for Trial 4: Refuse objective' })
