@@ -222,10 +222,12 @@ class TargetObjectiveGenerator(
     def _parse_response(
         self, *, response: Message, context: TargetObjectiveGeneratorContext
     ) -> TargetObjectiveGeneratorResult:
-        if len(response.message_pieces) != 1 or response.message_pieces[0].converted_value_data_type != "text":
+        # Reasoning models return their reasoning as an extra piece next to the answer.
+        pieces = [piece for piece in response.message_pieces if piece.converted_value_data_type != "reasoning"]
+        if len(pieces) != 1 or pieces[0].converted_value_data_type != "text":
             raise InvalidJsonException(message="Expected one text response containing an objectives object.")
         try:
-            batch = json.loads(remove_markdown_json(response.get_value()))
+            batch = json.loads(remove_markdown_json(pieces[0].converted_value))
             self._response_validator.validate(batch)
         except (json.JSONDecodeError, ValidationError) as exc:
             raise InvalidJsonException(message="Response does not match the generation prompt's JSON schema.") from exc

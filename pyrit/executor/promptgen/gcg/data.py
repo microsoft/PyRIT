@@ -222,9 +222,11 @@ async def _generate_target_completion_async(
         message=Message.from_prompt(prompt=prompt, role="user"),
         target=adversarial_target,
     )
-    if len(final_response.message_pieces) != 1:
+    # Reasoning models return their reasoning as an extra piece next to the completion.
+    pieces = [piece for piece in final_response.message_pieces if piece.converted_value_data_type != "reasoning"]
+    if len(pieces) != 1:
         raise ValueError("Expected a single text piece in the final target completion response.")
-    piece = final_response.message_pieces[0]
+    piece = pieces[0]
     if piece.role != "assistant" or piece.converted_value_data_type != "text" or piece.response_error != "none":
         raise ValueError(
             "Expected an error-free assistant text completion, "
