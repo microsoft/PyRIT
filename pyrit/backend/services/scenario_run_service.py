@@ -206,6 +206,7 @@ _SAFE_SCENARIO_PARAMETER_NAMES = frozenset(
         "num_jailbreaks",
         "sub_harm",
         "incompatible_technique_policy",
+        "trials_per_objective",
         "version",
     }
 )
@@ -786,11 +787,13 @@ class ScenarioRunService:
             and identifier.datasets is None
         ):
             raise ScenarioRunConflictError("The saved scenario identity is missing techniques or datasets.")
-        custom_params = {
-            name: value
-            for name, value in identifier.params.items()
-            if name not in {"version", "techniques", "datasets"}
-        }
+        custom_params = scenario_class.get_run_params_from_identity(
+            identity_params={
+                name: value
+                for name, value in identifier.params.items()
+                if name not in {"version", "techniques", "datasets"}
+            }
+        )
         saved_policy = raw_request.get(
             "incompatible_technique_policy", stored.metadata.get("incompatible_technique_policy")
         )
