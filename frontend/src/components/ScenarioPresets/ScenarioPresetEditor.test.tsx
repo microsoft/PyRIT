@@ -1152,6 +1152,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     await user.type(await screen.findByTestId('preset-description-input'), ' Updated.')
 
     // Back is a POP, which the router handles on another path than a link or a navigate call.
+    await user.tab()
     await act(async () => { void router.navigate(-1) })
     expect(await screen.findByRole('dialog', { name: /discard/i })).toBeInTheDocument()
 

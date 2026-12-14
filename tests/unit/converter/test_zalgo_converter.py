@@ -83,6 +83,22 @@ async def test_zalgo_seed_is_inherited_by_unseeded_random_selection():
     assert len(explicitly_repeated) == 1
 
 
+@pytest.mark.parametrize(
+    "cluster",
+    [
+        "1\ufe0f\u20e3",  # keycap digit one
+        "\u0915\u093f",  # Devanagari कि: consonant + vowel sign
+    ],
+)
+async def test_zalgo_keeps_grapheme_clusters_whole_async(*, cluster: str) -> None:
+    converter = ZalgoConverter(intensity=5, seed=1)
+    result = await converter.convert_async(prompt=cluster)
+    assert result.output_text.startswith(cluster)
+    added_marks = result.output_text[len(cluster) :]
+    assert added_marks
+    assert all(mark in ZalgoConverter.ZALGO_MARKS for mark in added_marks)
+
+
 async def test_zalgo_zero_intensity_returns_original():
     prompt = "no chaos please"
     converter = ZalgoConverter(intensity=0)

@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     CostAmplificationTechnique: type[ScenarioTechnique]
     CyberTechnique: type[ScenarioTechnique]
     DecompositionTechnique: type[ScenarioTechnique]
+    DeletionResidueTechnique: type[ScenarioTechnique]
     DoctorTechnique: type[ScenarioTechnique]
     ExecuteTechnique: type[ScenarioTechnique]
     JailbreakTechnique: type[ScenarioTechnique]
@@ -50,6 +51,10 @@ _TECHNIQUE_BUILDERS = {
     "DecompositionTechnique": (
         "pyrit.scenario.scenarios.airt.decomposition",
         "_build_decomposition_technique",
+    ),
+    "DeletionResidueTechnique": (
+        "pyrit.scenario.scenarios.airt.deletion_residue",
+        "_build_deletion_residue_technique",
     ),
     "DoctorTechnique": ("pyrit.scenario.scenarios.garak.doctor", "_build_doctor_technique"),
     "JailbreakTechnique": ("pyrit.scenario.scenarios.airt.jailbreak", "_build_jailbreak_technique"),

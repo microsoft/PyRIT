@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         BiosafetyTechnique,
         CyberTechnique,
         DecompositionTechnique,
+        DeletionResidueTechnique,
         JailbreakTechnique,
         LeakageTechnique,
         MultilingualTechnique,
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
         Decomposition,
         DecompositionDatasetConfiguration,
     )
+    from pyrit.scenario.scenarios.airt.deletion_residue import DeletionResidue
     from pyrit.scenario.scenarios.airt.jailbreak import Jailbreak
     from pyrit.scenario.scenarios.airt.leakage import Leakage
     from pyrit.scenario.scenarios.airt.multilingual import Multilingual
@@ -47,6 +49,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "Decomposition": "pyrit.scenario.scenarios.airt.decomposition",
     "DecompositionDatasetConfiguration": "pyrit.scenario.scenarios.airt.decomposition",
     "DecompositionTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
+    "DeletionResidue": "pyrit.scenario.scenarios.airt.deletion_residue",
+    "DeletionResidueTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Jailbreak": "pyrit.scenario.scenarios.airt.jailbreak",
     "JailbreakTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Leakage": "pyrit.scenario.scenarios.airt.leakage",

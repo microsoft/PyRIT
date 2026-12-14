@@ -9,7 +9,6 @@ from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -18,13 +17,12 @@ from typing import (
     assert_never,
     cast,
 )
-from urllib.parse import urlparse
 
 from openai.types.responses import FunctionToolParam, Response, ResponseOutputRefusal, ResponseOutputText
 from openai.types.shared import ReasoningEffort
 from pydantic import BaseModel, ConfigDict, Field
 
-from pyrit.common import forward_init_parameters
+from pyrit.common import forward_init_parameters, get_file_name
 from pyrit.exceptions import (
     BadRequestException,
     EmptyResponseException,
@@ -506,7 +504,7 @@ class OpenAIResponseTarget(OpenAITarget):
         file_data = await convert_local_file_to_data_url_async(piece.converted_value)
         file_item: ResponseInputFileParam = {
             "type": "input_file",
-            "filename": Path(urlparse(piece.converted_value).path).name,
+            "filename": get_file_name(piece.converted_value),
             "file_data": file_data,
         }
         return dict(file_item)
