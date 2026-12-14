@@ -518,10 +518,16 @@ class TestRequirementGuards:
         with pytest.raises(TypeError, match="must be ScorerRequirements"):
             TechniqueRequirements(objective_scorer={"preserves_float_scale_value": True})  # type: ignore[arg-type]
 
-    @pytest.mark.parametrize("requirements", [{"evaluation": HATE}, None])
-    def test_builder_rejects_other_scorer_requirement_types(self, requirements: object) -> None:
-        with pytest.raises(TypeError, match="scorer_requirements must be ScorerRequirements"):
-            _builder(SubStringScorer(substring="x"), scorer_requirements=requirements)
+    @pytest.mark.parametrize(
+        ("argument", "message"),
+        [
+            ("scorer_requirements", "scorer_requirements must be ScorerRequirements"),
+            ("baseline_requirements", "baseline_requirements must be SeedGroupRequirements"),
+        ],
+    )
+    def test_builder_rejects_other_requirement_types(self, argument: str, message: str) -> None:
+        with pytest.raises(TypeError, match=message):
+            _builder(SubStringScorer(substring="x"), **{argument: {"evaluation": HATE}})
 
 
 class TestTechniqueConfigurationIdentity:

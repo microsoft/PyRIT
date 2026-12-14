@@ -423,6 +423,43 @@ class TestMatrixBaseline:
 
 
 @pytest.mark.usefixtures("patch_central_database")
+class TestOmittedRequirements:
+    """Callers written for PyRIT 1.2 omit both requirements; the builder warns and requires nothing."""
+
+    @pytest.mark.parametrize(
+        "omitted",
+        [("scorer_requirements",), ("baseline_requirements",), ("scorer_requirements", "baseline_requirements")],
+    )
+    def test_omitted_requirements_warn_and_require_nothing(self, omitted: tuple[str, ...]):
+        given = {"scorer_requirements": ScorerRequirements(), "baseline_requirements": SeedGroupRequirements()}
+        for name in omitted:
+            del given[name]
+        target, scorer = MockPromptTarget(), SubStringScorer(substring="x")
+        with pytest.warns(DeprecationWarning) as caught:
+            builder = MatrixAtomicAttackBuilder(objective_target=target, objective_scorer=scorer, **given)
+        context_fields = {
+            "scorer_requirements": "objective_scorer_requirements",
+            "baseline_requirements": "baseline_seed_group_requirements",
+        }
+        assert [str(warning.message) for warning in caught] == [
+            f"MatrixAtomicAttackBuilder without {name} is deprecated and will be removed in 1.4.0. "
+            f"Use MatrixAtomicAttackBuilder({name}=context.{context_fields[name]}) instead."
+            for name in omitted
+        ]
+        assert {warning.filename for warning in caught} == {__file__}
+        groups = [
+            _seed_group(objective="o1"),
+            AttackSeedGroup(seeds=[SeedObjective(value="o2"), SeedPrompt(value="p")]),
+        ]
+        result = builder.build(
+            technique_factories={"tech": _mock_factory(name="tech")},
+            dataset_groups={"ds": groups},
+            include_baseline=True,
+        )
+        assert [(a.atomic_attack_name, a._seed_groups) for a in result] == [("baseline", groups), ("tech_ds", groups)]
+
+
+@pytest.mark.usefixtures("patch_central_database")
 class TestBuildBaselineHelper:
     """The module-level ``build_baseline_atomic_attack`` helper."""
 

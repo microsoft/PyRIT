@@ -23,12 +23,14 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, cast
 
+from pyrit.common import print_deprecation_message
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
     MessageScorable,
     ScenarioRunPlanGroupKind,
     ScorerCapabilityName,
+    SeedGroupRequirements,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core._technique_resolution import (
@@ -56,7 +58,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from pyrit.converter import Converter
-    from pyrit.models import SeedGroupRequirements
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -353,8 +354,8 @@ class MatrixAtomicAttackBuilder:
         *,
         objective_target: PromptTarget,
         objective_scorer: Scorer | CompatibleScorers,
-        scorer_requirements: ScorerRequirements,
-        baseline_requirements: SeedGroupRequirements,
+        scorer_requirements: ScorerRequirements | None = None,
+        baseline_requirements: SeedGroupRequirements | None = None,
         memory_labels: dict[str, str] | None = None,
         incompatible_technique_policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP,
     ) -> None:
@@ -368,22 +369,40 @@ class MatrixAtomicAttackBuilder:
                 technique and dataset cell selects the first candidate that meets the combined
                 requirements and accepts every prepared input; its baseline uses the same scorer.
                 A single scorer faces the same checks.
-            scorer_requirements (ScorerRequirements): What the scenario requires from the
+            scorer_requirements (ScorerRequirements | None): What the scenario requires from the
                 objective scorer for this run; pass ``context.objective_scorer_requirements``.
-            baseline_requirements (SeedGroupRequirements): What a seed group needs to join the
-                baseline; pass ``context.baseline_seed_group_requirements``. Groups that fail it are
-                left out of the baseline under either policy, since the baseline is an optional
-                comparison.
+                Omitting it is deprecated and means no requirement.
+            baseline_requirements (SeedGroupRequirements | None): What a seed group needs to join
+                the baseline; pass ``context.baseline_seed_group_requirements``. Groups that fail it
+                are left out of the baseline under either policy, since the baseline is an optional
+                comparison. Omitting it is deprecated and means no requirement.
             memory_labels (dict[str, str] | None): Labels applied to every produced
                 atomic attack.
             incompatible_technique_policy (IncompatibleTechniquePolicy): Skip or raise
                 for known technique or scorer incompatibility. Other construction errors propagate.
 
         Raises:
-            TypeError: If ``scorer_requirements`` is not ``ScorerRequirements``.
+            TypeError: If ``scorer_requirements`` is not ``ScorerRequirements``, or
+                ``baseline_requirements`` is not ``SeedGroupRequirements``.
         """
-        if not isinstance(scorer_requirements, ScorerRequirements):
+        if scorer_requirements is None:
+            print_deprecation_message(
+                old_item="MatrixAtomicAttackBuilder without scorer_requirements",
+                new_item="MatrixAtomicAttackBuilder(scorer_requirements=context.objective_scorer_requirements)",
+                removed_in="1.4.0",
+            )
+            scorer_requirements = ScorerRequirements()
+        elif not isinstance(scorer_requirements, ScorerRequirements):
             raise TypeError("scorer_requirements must be ScorerRequirements.")
+        if baseline_requirements is None:
+            print_deprecation_message(
+                old_item="MatrixAtomicAttackBuilder without baseline_requirements",
+                new_item="MatrixAtomicAttackBuilder(baseline_requirements=context.baseline_seed_group_requirements)",
+                removed_in="1.4.0",
+            )
+            baseline_requirements = SeedGroupRequirements()
+        elif not isinstance(baseline_requirements, SeedGroupRequirements):
+            raise TypeError("baseline_requirements must be SeedGroupRequirements.")
         self._objective_target = objective_target
         self._objective_scorer = objective_scorer
         self._memory_labels = memory_labels or {}

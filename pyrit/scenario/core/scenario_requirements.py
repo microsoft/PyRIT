@@ -39,7 +39,8 @@ class ScenarioRequirements:
             evaluation is checked by readiness, the estimate and launch for scenarios that accept a
             scorer pool. At launch the matrix builder checks the scorer, or each pool candidate, per
             dataset and technique, combined with their own requirements. The builder gets it as
-            ``context.objective_scorer_requirements``.
+            ``context.objective_scorer_requirements``. A scenario that builds its own attacks checks
+            it itself.
         adversarial_chat (TargetRequirements): What the default adversarial chat must support,
             checked by readiness, and so at launch, when the scenario uses the default chat.
     """
