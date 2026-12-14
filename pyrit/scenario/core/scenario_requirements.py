@@ -22,11 +22,26 @@ class ScenarioRequirements:
     out of the baseline. Techniques declare their own needs in ``TechniqueRequirements``.
 
     Attributes:
-        objective_target (TargetRequirements): What the objective target must support.
-        seed_group (SeedGroupRequirements): What every selected seed group must contain.
-        baseline_seed_group (SeedGroupRequirements): What a seed group needs to join the baseline.
-        objective_scorer (ScorerRequirements): What the objective scorer must provide.
-        adversarial_chat (TargetRequirements): What the default adversarial chat must support.
+        objective_target (TargetRequirements): What the objective target must support. Readiness
+            reports a mismatch, and the run-size estimate and launch reject it.
+        seed_group (SeedGroupRequirements): What every selected seed group must contain. Stored
+            datasets that can't comply are left out of the compatible-dataset list, and the estimate
+            rejects a stored selection that fails. Launch checks the population before sampling and
+            again after, and resume checks the stored population. Readiness reads no datasets, so it
+            doesn't check this.
+        baseline_seed_group (SeedGroupRequirements): What a seed group needs to join the baseline,
+            applied when the baseline's groups are built. The matrix builder leaves failing groups
+            out of its baseline, and the builder gets it as ``context.baseline_seed_group_requirements``.
+            A scenario that builds its own baseline applies it itself, as ASSERT does. When a run
+            includes a baseline, the population assessment also keeps a group that only the baseline
+            can use, instead of excluding it before sampling.
+        objective_scorer (ScorerRequirements): What the objective scorer must provide. A required
+            evaluation is checked by readiness, the estimate and launch for scenarios that accept a
+            scorer pool. At launch the matrix builder checks the scorer, or each pool candidate, per
+            dataset and technique, combined with their own requirements. The builder gets it as
+            ``context.objective_scorer_requirements``.
+        adversarial_chat (TargetRequirements): What the default adversarial chat must support,
+            checked by readiness, and so at launch, when the scenario uses the default chat.
     """
 
     objective_target: TargetRequirements = field(default_factory=TargetRequirements)

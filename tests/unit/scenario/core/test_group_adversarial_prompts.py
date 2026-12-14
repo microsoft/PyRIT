@@ -32,6 +32,7 @@ from pyrit.models import (
     ScenarioRunPlanGroupKind,
     Score,
     ScoringExpectation,
+    SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
     get_common_json_schema,
@@ -44,7 +45,7 @@ from pyrit.scenario import (
     IncompatibleTechniquePolicy,
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
-from pyrit.score import SubStringScorer
+from pyrit.score import ScorerRequirements, SubStringScorer
 from pyrit.setup.initializers.techniques.core import get_technique_factories
 
 
@@ -212,6 +213,8 @@ class TestGroupAdversarialPrompts:
         builder = MatrixAtomicAttackBuilder(
             objective_target=MockPromptTarget(),
             objective_scorer=SubStringScorer(substring="policy"),
+            scorer_requirements=ScorerRequirements(),
+            baseline_requirements=SeedGroupRequirements(),
             incompatible_technique_policy=policy,
         )
         with patch.object(factory, "create", wraps=factory.create) as create:
@@ -253,6 +256,8 @@ class TestGroupAdversarialPrompts:
         builder = MatrixAtomicAttackBuilder(
             objective_target=MockPromptTarget(),
             objective_scorer=SubStringScorer(substring="30 days"),
+            scorer_requirements=ScorerRequirements(),
+            baseline_requirements=SeedGroupRequirements(),
             incompatible_technique_policy=policy,
         )
         with (
@@ -378,7 +383,10 @@ class TestGroupAdversarialPrompts:
         adversarial_chat = MockPromptTarget()
         groups = [_group(instructions="A new customer."), _group(instructions="A returning customer.")]
         builder = MatrixAtomicAttackBuilder(
-            objective_target=objective_target, objective_scorer=SubStringScorer(substring="30 days")
+            objective_target=objective_target,
+            objective_scorer=SubStringScorer(substring="30 days"),
+            scorer_requirements=ScorerRequirements(),
+            baseline_requirements=SeedGroupRequirements(),
         )
         factory = _factory(adversarial_chat)
         first = builder.build(technique_factories={"rta": factory}, dataset_groups={"support": groups})
@@ -402,7 +410,10 @@ class TestGroupAdversarialPrompts:
             _group(instructions="A customer who needs the return policy." if same_prompts else "A new user."),
         ]
         builder = MatrixAtomicAttackBuilder(
-            objective_target=MockPromptTarget(), objective_scorer=SubStringScorer(substring="30 days")
+            objective_target=MockPromptTarget(),
+            objective_scorer=SubStringScorer(substring="30 days"),
+            scorer_requirements=ScorerRequirements(),
+            baseline_requirements=SeedGroupRequirements(),
         )
         results = builder.build(
             technique_factories={"rta": _factory(MockPromptTarget())},
@@ -419,7 +430,10 @@ class TestGroupAdversarialPrompts:
     ) -> None:
         group = _group(include_user=True)
         builder = MatrixAtomicAttackBuilder(
-            objective_target=MockPromptTarget(), objective_scorer=SubStringScorer(substring="default")
+            objective_target=MockPromptTarget(),
+            objective_scorer=SubStringScorer(substring="default"),
+            scorer_requirements=ScorerRequirements(),
+            baseline_requirements=SeedGroupRequirements(),
         )
         atomic = builder.build(
             technique_factories={"rta": _factory(MockPromptTarget())}, dataset_groups={"support": [group]}

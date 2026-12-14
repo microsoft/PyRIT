@@ -3006,6 +3006,7 @@ class Scenario(ABC):
             )
 
         seed_groups = [group for groups in seed_groups_by_dataset.values() for group in groups]
+        requirements = self.get_requirements()
 
         return ScenarioContext(
             objective_target=self._objective_target,
@@ -3020,7 +3021,8 @@ class Scenario(ABC):
             stored_run_plan=stored_run_plan,
             scenario_result_id=scenario_result_id,
             is_resume=is_resume,
-            objective_scorer_requirements=self.get_requirements().objective_scorer,
+            objective_scorer_requirements=requirements.objective_scorer,
+            baseline_seed_group_requirements=requirements.baseline_seed_group,
         )
 
     @abstractmethod

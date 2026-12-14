@@ -701,7 +701,7 @@ class AssertPolicy(Scenario):
         prompted = sorted(
             filter_seed_groups(
                 seed_groups=context.seed_groups,
-                requirements=self.get_requirements().baseline_seed_group,
+                requirements=context.baseline_seed_group_requirements,
                 seed_technique=None,
                 technique_name="baseline",
                 dataset_name="selected datasets",

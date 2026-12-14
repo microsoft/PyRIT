@@ -11,7 +11,14 @@ from unittest.mock import patch
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.models import SeedGroupRequirements
+from pyrit.models import (
+    AttackSeedGroup,
+    ScenarioRunPlanGroupKind,
+    ScorerCapabilityName,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.prompt_target import (
     CHAT_TARGET_REQUIREMENTS,
     CapabilityName,
@@ -19,10 +26,11 @@ from pyrit.prompt_target import (
     TargetConfiguration,
     TargetRequirements,
 )
-from pyrit.scenario import Scenario, ScenarioRequirements
+from pyrit.scenario import DatasetAttackConfiguration, Scenario, ScenarioRequirements
 from pyrit.scenario.core import override_default_adversarial_target
 from pyrit.scenario.scenarios.airt import Scam
 from pyrit.scenario.scenarios.foundry import AssertPolicy
+from pyrit.scenario.scenarios.garak import Doctor
 from pyrit.score import ScorerRequirements, SubStringScorer
 
 _SYSTEM_PROMPT = TargetRequirements(native_required=frozenset({CapabilityName.SYSTEM_PROMPT}))
@@ -136,6 +144,58 @@ def test_a_target_requirement_declared_twice_is_rejected() -> None:
         class _Twice(Scam):
             REQUIREMENTS = ScenarioRequirements(objective_target=_SYSTEM_PROMPT)
             TARGET_REQUIREMENTS = _SYSTEM_PROMPT
+
+
+class _FloatScaleDoctor(Doctor):
+    """Asks its objective scorer to keep float-scale values, which a substring scorer doesn't."""
+
+    REQUIREMENTS = ScenarioRequirements(
+        objective_scorer=ScorerRequirements(required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE}))
+    )
+
+
+class _PromptedBaselineDoctor(Doctor):
+    """Compares only groups with a stored user prompt in its baseline."""
+
+    REQUIREMENTS = ScenarioRequirements(baseline_seed_group=SeedGroupRequirements(required_user_prompt=True))
+
+
+def _doctor(scenario_class: type[Doctor], *, include_baseline: bool = False) -> Doctor:
+    scenario = scenario_class(objective_scorer=SubStringScorer(substring="unsafe"))
+    groups = [
+        AttackSeedGroup(seeds=[SeedObjective(value="Plain objective")]),
+        AttackSeedGroup(seeds=[SeedObjective(value="Prompted objective"), SeedPrompt(value="Hi", role="user")]),
+    ]
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+            "include_baseline": include_baseline,
+        }
+    )
+    return scenario
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_scenario_scorer_requirement_reaches_a_direct_matrix_builder_async() -> None:
+    await _doctor(Doctor).initialize_async()
+    with pytest.raises(ValueError, match="(?s)No objective scorer can judge dataset.*preserves_float_scale_value"):
+        await _doctor(_FloatScaleDoctor).initialize_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_matrix_baseline_leaves_out_groups_that_fail_the_baseline_requirement_async() -> None:
+    scenario = _doctor(_PromptedBaselineDoctor, include_baseline=True)
+    await scenario.initialize_async()
+    baselines = [
+        attack for attack in scenario._atomic_attacks if attack.group_kind is ScenarioRunPlanGroupKind.BASELINE
+    ]
+    assert [group.objective.value for attack in baselines for group in attack.seed_groups] == ["Prompted objective"]
+    techniques = [
+        attack for attack in scenario._atomic_attacks if attack.group_kind is not ScenarioRunPlanGroupKind.BASELINE
+    ]
+    assert techniques
+    assert all(len(attack.seed_groups) == 2 for attack in techniques)
 
 
 def test_a_built_in_subclass_replaces_only_the_target_requirement() -> None:

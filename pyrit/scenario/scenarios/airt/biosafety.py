@@ -378,6 +378,7 @@ class Biosafety(Scenario):
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
             scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
         )
         return [
             attack

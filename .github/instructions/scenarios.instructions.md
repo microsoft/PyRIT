@@ -139,17 +139,28 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
   `adversarial_chat` (the default adversarial target). Each defaults to empty, which requires nothing,
   and applies only when its role is part of the run. Techniques declare their own needs in
   `TechniqueRequirements`; `seed_group` rejects their `objective_only` and `try_adapt` adaptations.
-- Unmet requirements block the run under either incompatible technique policy: readiness reports
-  them, and the estimate and launch reject them. Groups that fail `baseline_seed_group` are only left
-  out of the baseline. Any `seed_group` constraint makes the dataset picker offer only compatible datasets.
+- Unmet requirements block the run under either incompatible technique policy, except
+  `baseline_seed_group`, whose failing groups are only left out of the baseline. Each field is enforced here:
+
+  | Field | Where it is enforced |
+  |---|---|
+  | `objective_target` | Readiness, the run-size estimate and launch. |
+  | `seed_group` | The compatible-dataset list (any constraint makes the picker offer only compatible datasets), the estimate of a stored selection, launch before and after sampling, and resume. Not readiness, which reads no datasets. |
+  | `baseline_seed_group` | When the baseline's groups are built: the matrix builder leaves failing groups out of its baseline. A scenario that builds its own baseline applies it itself, as ASSERT does. With a baseline, the population assessment keeps a group only the baseline can use instead of excluding it before sampling. |
+  | `objective_scorer` | A required evaluation at readiness, the estimate and launch, for scenarios that accept a scorer pool. At launch the matrix builder checks the scorer, or each pool candidate, per dataset and technique. |
+  | `adversarial_chat` | Readiness, and so launch, when the scenario uses the default adversarial chat. |
+
 - Override `get_requirements()` only when a need depends on the run, such as the selected datasets
-  (see `DeletionResidue`); it may read the resolved run configuration. Builders read the objective scorer
-  requirements from `context.objective_scorer_requirements`.
+  (see `DeletionResidue`); it may read the resolved run configuration. Builders get the scorer and baseline
+  requirements from the context: pass `context.objective_scorer_requirements` and
+  `context.baseline_seed_group_requirements` to every `MatrixAtomicAttackBuilder`.
 - Get a `SeedGroupCheck` from the type that owns the data it checks (see `AssertGroupMetadata.seed_group_check()`).
   Its validator receives the whole group and raises `ValueError` to fail. Set `objective_metadata_key` when it
   reads one objective metadata key, so stored dataset profiles can rule datasets out without loading them.
-- Bump the scenario's `VERSION` when a released scenario newly rejects an input. Requirements stay out of
-  run identity. A scenario-level `TARGET_REQUIREMENTS` is deprecated and moved into `REQUIREMENTS.objective_target`.
+- Bump the scenario's `VERSION` when a released scenario newly rejects dataset input, which changes the
+  population it runs. A new target or adversarial chat requirement doesn't change the population, so it
+  needs no bump. Requirements stay out of run identity. A scenario-level `TARGET_REQUIREMENTS` is deprecated
+  and moved into `REQUIREMENTS.objective_target`.
 
 ## Dataset Loading
 
