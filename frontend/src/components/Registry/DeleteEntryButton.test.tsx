@@ -160,14 +160,28 @@ describe('DeleteEntryButton', () => {
     const { user, dialog, onDeleted } = await openDialog({ restoreFailure: failure })
 
     // Its file may be fine, so the dialog gives the runtime's reason, then what deleting does.
-    expect(within(dialog).getByText(
-      "Uses target 'saved_chat', which couldn't be restored. Deleting removes its saved file, so it can't be restored later.",
-    )).toBeInTheDocument()
+    expect(within(dialog).getByText("Uses target 'saved_chat', which couldn't be restored.")).toBeInTheDocument()
+    expect(within(dialog).getByText("Deleting removes its saved file, so it can't be restored later.")).toBeInTheDocument()
     expect(within(dialog).queryByText(/deleted for everyone/)).not.toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
     expect(mockedSavedEntries.delete).toHaveBeenCalledWith('converters', 'cat_replace', 'v1')
     expect(mockedConverters.getConverter).not.toHaveBeenCalled()
     await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1))
+  })
+
+  it("should keep a restore failure's reason apart from what deleting does when the reason has no final period", async () => {
+    const failure: RestoreFailure = {
+      kind: 'converters',
+      name: 'cat_replace',
+      reason: 'name_clash',
+      message: "Instance 'cat_replace' already exists",
+      version: 'v1',
+      dependency: null,
+    }
+    const { dialog } = await openDialog({ restoreFailure: failure })
+
+    expect(within(dialog).getByText("Instance 'cat_replace' already exists")).toBeInTheDocument()
+    expect(within(dialog).getByText("Deleting removes its saved file, so it can't be restored later.")).toBeInTheDocument()
   })
 })

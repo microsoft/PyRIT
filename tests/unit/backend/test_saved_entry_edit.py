@@ -1008,13 +1008,12 @@ async def test_an_edit_cant_save_under_the_name_of_a_deleted_startup_entry(tmp_p
     instances = ConverterRegistry.get_registry_singleton().instances
     with registration_origin(RegistryEntryOrigin.CONFIGURATION):
         instances.register(SearchReplaceConverter(pattern="fish", replace="dog"), name="cat_replace")
-    # Deleting the startup converter keeps its name, as it comes back under it at the next start.
+    # The startup converter comes back under its name at the next start, so deleting it doesn't free the name.
     instances.unregister("cat_replace")
-    instances.reserve_for_startup_entry("cat_replace")
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
     before = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
 
-    with pytest.raises(SavedEntryConflictError, match="^The startup converter 'cat_replace' was deleted, and it comes"):
+    with pytest.raises(SavedEntryConflictError) as refusal:
         await _edit(
             tmp_path,
             CONVERTERS,
@@ -1024,6 +1023,10 @@ async def test_an_edit_cant_save_under_the_name_of_a_deleted_startup_entry(tmp_p
             running_only=False,
         )
 
+    assert str(refusal.value) == (
+        "The startup converter 'cat_replace' comes back under this name when PyRIT is reinitialized or the backend "
+        "restarts. Use another name."
+    )
     assert instances.get("cat_replace") is None
     assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
 

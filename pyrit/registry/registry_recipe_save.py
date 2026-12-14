@@ -737,17 +737,17 @@ async def save_then_register_async(
         RegistryEntryChangedError: If the recipe an edit replaces changed since it was read.
         SavedEntryEditError: If an edit would change the entry's class or attack type, what a copy copies, or who
             saved it.
-        SavedEntryConflictError: If a saved or registered entry of the kind already has the name, a deleted startup
-            entry comes back under it, an entry the recipe names was deleted, an edit would make saved entries name
-            each other in a loop or leave one that names the entry unable to be built, or an edited entry couldn't
-            replace the running one.
+        SavedEntryConflictError: If a saved or registered entry of the kind already has the name, the name or a
+            technique's tag clashes with an entry the startup scripts register, an entry the recipe names was
+            deleted, an edit would make saved entries name each other in a loop or leave one that names the entry
+            unable to be built, or an edited entry couldn't replace the running one.
         SavedEntryStorageError: If the recipe can't be written, or can't be deleted or put back after registering
             failed.
     """
     if replacing is not None and not _holds_saved_entry_lock():
         raise RuntimeError("An edit must hold the saved entry lock from reading the recipe until it's replaced.")
     async with hold_saved_entry_lock_async():
-        _refuse_startup_name(kind=kind, name=name)
+        _refuse_startup_clash(kind=kind, name=name, recipe=recipe)
         # Looking up the recipe's classes can wait on discovery, so it stays off the event loop.
         await asyncio.to_thread(_refuse_missing_references, kind=kind, recipe=recipe, source=source)
         if replacing is not None:
@@ -967,21 +967,36 @@ async def _refuse_unbuildable_dependents_async(
         )
 
 
-def _refuse_startup_name(*, kind: RegistryRecipeKind, name: str) -> None:
+def _refuse_startup_clash(*, kind: RegistryRecipeKind, name: str, recipe: ComponentRecipe | TechniqueRecipe) -> None:
     """
-    Refuse to save an entry under the name of a deleted startup entry, which takes the name back at the next rebuild.
+    Refuse a name, or a technique tag, that clashes with what the startup scripts registered.
+
+    The startup scripts register their entries again when the registries are rebuilt, before saved entries are
+    restored, so a saved entry that clashes with one couldn't be restored then. That holds after the startup entry
+    was deleted, or a scan replaced it with a Temporary one.
 
     Raises:
-        SavedEntryConflictError: If a startup entry of the kind under the name was deleted since the registries were
-            built.
+        SavedEntryConflictError: If the name, or a technique's tag, clashes with a startup entry's name or tag.
     """
-    if _registry_for_kind(kind).instances.is_reserved_for_startup_entry(name):
-        singular = kind.value.removesuffix("s")
-        raise SavedEntryConflictError(
-            f"The startup {singular} '{name}' was deleted, and it comes back under that name when PyRIT is "
-            f"reinitialized or the backend restarts, so a {singular} can't be saved under it. Use another name, or "
-            f"create the {singular} without saving it."
+    tags = recipe.tags if isinstance(recipe, TechniqueRecipe) else ()
+    clash = _registry_for_kind(kind).instances.startup_clash(name, tags=tags)
+    if clash is None:
+        return
+    comes_back = "when PyRIT is reinitialized or the backend restarts"
+    if clash.field == "name" and not clash.taken_is_tag:
+        message = (
+            f"The startup {kind.value.removesuffix('s')} '{clash.taken}' comes back under this name {comes_back}. "
+            "Use another name."
         )
+    elif clash.field == "name":
+        message = f"The startup technique tag '{clash.taken}' comes back {comes_back}. Use another name."
+    elif not clash.taken_is_tag:
+        message = f"The startup technique '{clash.taken}' comes back {comes_back}. Use another tag."
+    else:
+        message = (
+            f"The startup technique tag '{clash.taken}' comes back {comes_back}. Use '{clash.taken}' or another tag."
+        )
+    raise SavedEntryConflictError(message, field=clash.field)
 
 
 def _refuse_missing_references(

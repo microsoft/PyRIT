@@ -86,8 +86,6 @@ async def delete_registry_entry_async(
             stored = await _read_async(storage=storage, kind=kind, name=name)
         if instances.unregister(name, expected_entry=entry) is None:
             raise RegistryEntryChangedError(_changed_message(kind=kind, name=name))
-        if origin is RegistryEntryOrigin.CONFIGURATION:
-            instances.reserve_for_startup_entry(name)
         if stored is not None:
             await _delete_or_put_back_async(storage=storage, kind=kind, name=name, entry=entry, version=stored.version)
         return entry
