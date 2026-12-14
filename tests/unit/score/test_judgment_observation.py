@@ -770,6 +770,34 @@ async def test_persisted_blocked_partial_content_substring_score_keeps_message_l
     assert saved.scorable == score.scorable
 
 
+async def test_composite_scorers_keep_persisted_blocked_message_anchor_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "I like apples"},
+        conversation_id=str(uuid.uuid4()),
+    )
+    message = piece.to_message()
+    await sqlite_instance.add_message_to_memory_async(request=message)
+    scorable = MessageScorable.from_message(message)
+    scorer = TrueFalseCompositeScorer(
+        aggregator=TrueFalseScoreAggregator.AND,
+        scorers=[SubStringScorer(substring="apples"), SubStringScorer(substring="I like")],
+    )
+
+    [score] = await scorer.score_async(scorable=scorable)
+
+    assert score.get_value() is True
+    assert score.message_piece_id == piece.id
+    assert score.scorable == scorable
+
+
 async def test_judgment_observation_replay_does_not_call_target_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
