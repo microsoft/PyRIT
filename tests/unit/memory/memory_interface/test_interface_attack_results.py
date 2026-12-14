@@ -1592,6 +1592,36 @@ async def test_get_message_pieces_literal_labels_match_one_attack_without_duplic
     assert narrowed == []
 
 
+async def test_get_message_pieces_and_scores_by_operator_and_operation_labels_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    """The operator and operation labels match the attack result's dedicated columns."""
+    for conversation_id in ("conv_1", "conv_2"):
+        await sqlite_instance.add_message_pieces_to_memory_async(
+            message_pieces=[MessagePiece(role="user", original_value="hello", conversation_id=conversation_id)]
+        )
+    await sqlite_instance.add_attack_results_to_memory_async(
+        attack_results=[
+            create_attack_result("conv_1", 1, labels={"team": "red"}, operator="roakey", operation="op_1"),
+            create_attack_result("conv_2", 2, labels={"team": "red"}, operator="other", operation="op_1"),
+        ]
+    )
+
+    with pytest.warns(DeprecationWarning):
+        by_operator = await sqlite_instance.get_message_pieces_async(labels={"operator": "roakey"})
+        by_both = await sqlite_instance.get_message_pieces_async(
+            labels={"operator": "roakey", "operation": "op_1", "team": "red"}
+        )
+        by_operation = await sqlite_instance.get_message_pieces_async(labels={"operation": "op_1"})
+        mismatched = await sqlite_instance.get_message_pieces_async(labels={"operator": "roakey", "team": "blue"})
+        scores = await sqlite_instance.get_prompt_scores_async(labels={"operator": "nobody"})
+    assert [p.conversation_id for p in by_operator] == ["conv_1"]
+    assert [p.conversation_id for p in by_both] == ["conv_1"]
+    assert sorted(p.conversation_id for p in by_operation) == ["conv_1", "conv_2"]
+    assert mismatched == []
+    assert scores == []
+
+
 async def test_get_attack_results_by_labels_multiple(sqlite_instance: MemoryInterface):
     """Test filtering attack results by multiple labels (AND logic)."""
 
