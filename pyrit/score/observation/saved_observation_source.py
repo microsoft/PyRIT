@@ -16,6 +16,7 @@ from pyrit.models import (
     ComponentIdentifier,
     ContentScorable,
     Observation,
+    ObservationOrigin,
     ProgramExecutionObservationPayload,
     ProgramExecutionScorable,
 )
@@ -30,7 +31,8 @@ class SavedObservationSource:
 
     The file holds ``scorable``, ``acquisition``, ``observed_at``, ``payload`` and optional
     ``metadata``. Each read supplies a new ``id`` and this source's ``source_identifier``;
-    neither may appear in the file. The scorable must match the caller's exactly. To replay
+    neither may appear at the top level. ``export_json`` preserves the original identity in
+    metadata for reference only. The scorable must match the caller's exactly. To replay
     an observation already in memory, pass it to the scorer's ``score_observation_async`` instead.
 
     A program execution scorable gets two more checks. The program must be loose text (a
@@ -103,7 +105,9 @@ class SavedObservationSource:
             if "observed_at" not in data:
                 raise ValueError("Include observed_at with the original observation time.")
             data["source_identifier"] = self.get_identifier()
-            return Observation.model_validate(data)
+            observation = Observation.model_validate(data)
+            ObservationOrigin.from_metadata(metadata=observation.metadata)
+            return observation
         except ValueError as error:
             raise ValueError(f"Saved observation {self._record_path} is not valid: {error}") from error
 
@@ -123,6 +127,27 @@ class SavedObservationSource:
                 f"Saved observation {self._record_path} holds results for a different program: "
                 "its program_sha256 is not the digest of the program text."
             )
+
+    @staticmethod
+    def export_json(*, observation: Observation) -> str:
+        """
+        Serialize evidence for import, keeping the first reported origin in metadata.
+
+        Args:
+            observation (Observation): The evidence to export.
+
+        Returns:
+            str: JSON without a top-level ID or source identifier, which the reader supplies.
+
+        Raises:
+            ValueError: If the existing origin metadata is malformed.
+        """
+        if ObservationOrigin.from_metadata(metadata=observation.metadata) is None:
+            origin = ObservationOrigin(
+                original_id=observation.id, original_source_identifier=observation.source_identifier
+            )
+            observation = observation.model_copy(update={"metadata": observation.metadata | origin.to_metadata()})
+        return observation.model_dump_json(exclude={"id", "source_identifier"})
 
     @staticmethod
     def _loose_program_text(*, scorable: Scorable) -> str | None:

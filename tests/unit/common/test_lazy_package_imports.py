@@ -204,6 +204,12 @@ _LAZY_IMPORT_SPOT_CHECKS = [
         "pyrit.score.observation.program_execution_source",
     ),
     (
+        "pyrit.models",
+        "ObservationOrigin",
+        "pyrit.models.score.observation_origin",
+        "pyrit.models.question_answering",
+    ),
+    (
         "pyrit.setup.initializers",
         "ScorerInitializerTags",
         "pyrit.setup.initializers.scorers",
