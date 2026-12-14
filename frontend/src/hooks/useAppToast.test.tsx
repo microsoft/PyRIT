@@ -1,8 +1,12 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Button, FluentProvider, webLightTheme } from '@fluentui/react-components'
+import { Button } from '@fluentui/react-components'
 
 import AppToaster from '@/components/Layout/AppToaster'
+import { saveAgentPane } from '@/test-utils/agentFixtures'
+import { AgentPaneProviders } from '@/test-utils/agentPane'
+import { mockAppWidth } from '@/test-utils/layout'
+import type { AgentPanePreferences } from '@/types'
 
 import { useAppToast } from './useAppToast'
 
@@ -18,15 +22,24 @@ function CopyButton() {
 
 function renderWithToaster() {
   render(
-    <FluentProvider theme={webLightTheme}>
+    <AgentPaneProviders>
       <CopyButton />
       <AppToaster />
-    </FluentProvider>,
+    </AgentPaneProviders>,
   )
   return (politeness: 'polite' | 'assertive') => document.querySelector(`[aria-live="${politeness}"]`)
 }
 
 describe('useAppToast', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
   it('shows the title in the app toaster', async () => {
     const user = userEvent.setup()
     renderWithToaster()
@@ -55,5 +68,23 @@ describe('useAppToast', () => {
 
     await waitFor(() => { expect(liveRegion('assertive')).toHaveTextContent("Couldn't copy") })
     expect(liveRegion('polite')).toBeEmptyDOMElement()
+  })
+
+  it.each<[string, Partial<AgentPanePreferences>, number, string]>([
+    ['docked open', { open: true, width: 400 }, 1280, '416px'],
+    ['closed', { open: false, width: 400 }, 1280, '20px'],
+    ['open over the page', { open: true, width: 400 }, 750, '20px'],
+  ])('keeps toasts clear of the Agent pane when it is %s', async (
+    _state: string, agentPane: Partial<AgentPanePreferences>, appWidth: number, right: string,
+  ) => {
+    const user = userEvent.setup()
+    mockAppWidth(appWidth)
+    saveAgentPane(agentPane)
+    renderWithToaster()
+
+    await user.click(screen.getByRole('button', { name: 'Copy' }))
+
+    expect(await screen.findByText('Copied')).toBeInTheDocument()
+    expect(screen.getByRole('list')).toHaveStyle({ right })
   })
 })

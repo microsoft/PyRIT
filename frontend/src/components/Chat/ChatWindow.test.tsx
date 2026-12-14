@@ -1882,6 +1882,23 @@ describe("ChatWindow Integration", () => {
         expect(mockedAttacksApi.submitMessageSend).toHaveBeenCalledTimes(1);
       });
 
+      it("leaves the conversations drawer closed in a 600px Attacks area", async () => {
+        const user = userEvent.setup();
+        mockElementWidth(600);
+        mockedAttacksApi.submitMessageSend.mockResolvedValue({ ...queued, count: 2 });
+        mockedAttacksApi.getMessageSend.mockResolvedValue(repeatedProgress(["completed", "completed"]));
+        mockedAttacksApi.getMessages.mockResolvedValueOnce(empty).mockResolvedValue(reply);
+        render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
+        await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled());
+        await chooseCount(user, 2);
+
+        await sendDraft(user);
+
+        expect(await screen.findByRole("button", { name: "Dismiss repeat progress" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Toggle conversations panel" })).toHaveAttribute("aria-expanded", "false");
+        expect(screen.queryByRole("dialog", { name: "Attack Conversations" })).not.toBeInTheDocument();
+      });
+
       it.each(["preparation", "sending"] as const)("preserves a %s failure draft and attachment on a copied conversation", async (stage) => {
         const user = userEvent.setup();
         const target = makeTarget({
@@ -8315,17 +8332,44 @@ describe("ChatWindow Integration", () => {
     }
 
     it.each([
-      [600, "dialog"],
-      [601, "complementary"],
-    ])("opens over a %ipx Attacks area as a %s in a wide window", async (width: number, role: string) => {
+      [600, false, "dialog", true],
+      [601, false, "complementary", true],
+      [600, true, "dialog", false],
+    ])("opens over a %ipx Attacks area, narrow screen %s, as a %s inside the Attacks area: %s", async (
+      width: number, isNarrowScreen: boolean, role: string, insideArea: boolean,
+    ) => {
       const user = userEvent.setup();
+      mockMatchMedia(isNarrowScreen);
       mockElementWidth(width);
       const { container } = render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
 
       await user.click(screen.getByRole("button", { name: "Toggle conversations panel" }));
 
       const drawer = await screen.findByRole(role, { name: "Attack Conversations" });
-      expect(container).toContainElement(drawer);
+      expect(container.contains(drawer)).toBe(insideArea);
+    });
+
+    it("should close the drawer after a conversation is selected in a 600px Attacks area", async () => {
+      const user = userEvent.setup();
+      const onSelectConversation = jest.fn();
+      mockElementWidth(600);
+      mockedAttacksApi.getConversations.mockResolvedValue({
+        attack_result_id: "ar-area",
+        main_conversation_id: "conv-area",
+        conversations: [
+          { conversation_id: "conv-area", message_count: 1 },
+          { conversation_id: "conv-other", message_count: 1 },
+        ],
+      });
+      render(<TestWrapper><ChatWindow {...props} onSelectConversation={onSelectConversation} /></TestWrapper>);
+      const toggleButton = screen.getByRole("button", { name: "Toggle conversations panel" });
+      await user.click(toggleButton);
+
+      await user.click(await screen.findByRole("button", { name: "Select conversation conv-other" }));
+
+      expect(onSelectConversation).toHaveBeenCalledWith("conv-other");
+      await waitFor(() => expect(toggleButton).toHaveAttribute("aria-expanded", "false"));
+      expect(screen.queryByRole("dialog", { name: "Attack Conversations" })).not.toBeInTheDocument();
     });
 
     it("should close the open drawer when the Attacks area narrows, and reopen it beside the chat when it widens", async () => {

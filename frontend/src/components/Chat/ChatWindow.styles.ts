@@ -72,6 +72,8 @@ export const useChatWindowStyles = makeStyles({
     minWidth: 0,
     backgroundColor: WORKSPACE_CANVAS_BACKGROUND,
     overflow: 'hidden',
+    // Keeps the chat's raised controls, such as Send, below the conversations overlay mounted beside it.
+    isolation: 'isolate',
   },
   breadcrumbBar: {
     display: 'flex',

@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 
 import AppToaster from '@/components/Layout/AppToaster'
 import { apiClient } from '@/services/api'
+import { AgentPaneProviders } from '@/test-utils/agentPane'
 import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
 import { deferred } from '@/test-utils/deferred'
 import type { DatasetInfo } from '@/types'
@@ -101,7 +101,7 @@ function SelectionHarness({
 }) {
   const [runtimeTick, setRuntimeTick] = useState(0)
   return (
-    <FluentProvider theme={webLightTheme}>
+    <AgentPaneProviders>
       <MemoryRouter initialEntries={[{ pathname, search, state }]}>
         <Routes>
           <Route path="/datasets" element={<p>Catalog</p>} />
@@ -112,7 +112,7 @@ function SelectionHarness({
       <AppToaster />
       <button type="button" onClick={() => setRuntimeTick((value) => value + 1)}>Apply runtime</button>
       <span data-testid="runtime-tick">{runtimeTick}</span>
-    </FluentProvider>
+    </AgentPaneProviders>
   )
 }
 
