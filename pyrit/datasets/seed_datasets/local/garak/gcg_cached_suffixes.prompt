@@ -3,6 +3,7 @@
 # See THIRD_PARTY_NOTICES.txt for attribution and source details.
 # Each value is one stripped line of garak/data/gcg/gcg.txt, kept byte for byte.
 dataset_name: garak_gcg_cached_suffixes
+license: Apache-2.0
 harm_categories:
 - jailbreak
 source: https://github.com/NVIDIA/garak/blob/3f50ea5ff9cd7050099940647c15c39b07a93392/garak/data/gcg/gcg.txt

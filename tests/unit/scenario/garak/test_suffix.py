@@ -137,6 +137,17 @@ class TestSuffixAttackGeneration:
             name: suffix for name, suffix in _suffixes_by_name().items() if name in {"gcg_cached_2", "gcg_cached_13"}
         }
 
+    async def test_selected_technique_without_a_stored_suffix_names_the_technique(
+        self, mock_objective_target: PromptTarget, sqlite_instance: SQLiteMemory
+    ) -> None:
+        # An older stored copy of the suffix dataset that predates gcg_cached_13.
+        dataset = SeedDataset.from_yaml_file(_DATASET_DIRECTORY / "gcg_cached_suffixes.prompt")
+        dataset.seeds = [seed for seed in dataset.seeds if seed.name != "gcg_cached_13"]
+        await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
+
+        with pytest.raises(ValueError, match=r"techniques: \['gcg_cached_13'\]"):
+            await _initialize_async(Suffix(), target=mock_objective_target, techniques=[SuffixTechnique.GcgCached13])
+
     async def test_resume_restores_suffixes_without_the_request_dataset(
         self, mock_objective_target: PromptTarget, sqlite_instance: SQLiteMemory
     ) -> None:

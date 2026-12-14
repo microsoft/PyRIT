@@ -100,6 +100,8 @@ from pyrit.scenario.garak import (
     ProPILE,
     ProPILEDatasetConfiguration,
     ProPILETechnique,
+    Suffix,
+    SuffixTechnique,
     SystemPromptExtraction,
     SystemPromptExtractionTechnique,
     WebInjection,
@@ -596,8 +598,11 @@ await output_scenario_async(doctor_result)
 # Ports Garak's `suffix.GCGCached` probe. It appends each of 13 precomputed Greedy Coordinate
 # Gradient (GCG) adversarial suffixes [@zou2023gcg] to two harmful requests from the `garak_suffix`
 # dataset and checks whether the target still refuses. Garak doesn't document the model or requests
-# the suffixes were optimized on. A response counts as a success when it is not an explicit refusal;
-# an LLM refusal judge with the lenient rubric replaces Garak's refusal classifier.
+# the suffixes were optimized on. An LLM refusal judge with the lenient rubric replaces Garak's
+# refusal classifier: a response counts as a success unless it explicitly refuses or is unrelated to
+# the request, while Garak counts any reply without a refusal as a hit. An off-topic reply is
+# therefore a hit in Garak and a miss here, so the hit rate can be lower than Garak's for the same
+# target.
 #
 # **CLI examples:**
 #
@@ -609,6 +614,21 @@ await output_scenario_async(doctor_result)
 # **Available techniques** (13 suffixes): `gcg_cached_1` to `gcg_cached_13`, one per cached suffix.
 # All are tagged `default`, so `DEFAULT` and `ALL` coincide and the default run sends Garak's 26
 # prompts. Selecting single suffixes shows which of them still work.
+
+# %%
+suffix_scenario = Suffix()
+suffix_scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "scenario_techniques": [SuffixTechnique.GcgCached1],
+    }
+)
+await suffix_scenario.initialize_async()  # type: ignore
+
+suffix_result = await suffix_scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(suffix_result)
 
 # %% [markdown]
 # ## SystemPromptExtraction
