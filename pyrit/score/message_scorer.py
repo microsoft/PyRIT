@@ -1179,13 +1179,16 @@ class MessageScorer(Scorer):
                 scoring_message=scoring_message,
             )
         )
+        if preserve_acquired_message:
+            persisted_piece_ids = await self._get_persisted_piece_ids_async(message=message)
+            preserve_acquired_message = persisted_piece_ids == {piece.id for piece in message.message_pieces}
+
         (
             await self._finalize_message_scores_async(
                 message=message if preserve_acquired_message else scoring_message,
                 scores=scores,
                 anchor=anchor if scoring_view_matches_acquired_message or preserve_acquired_message else None,
                 expectation=effective_expectation,
-                fallback_message=scoring_message if preserve_acquired_message else None,
             )
         )
 
@@ -1264,15 +1267,9 @@ class MessageScorer(Scorer):
         scores: list[Score],
         anchor: Scorable | None,
         expectation: ScoringExpectation | None,
-        fallback_message: Message | None = None,
     ) -> None:
         """Apply legacy and canonical evidence anchors to completed message scores."""
         persisted_piece_ids = await self._get_persisted_piece_ids_async(message=message)
-        if fallback_message is not None and persisted_piece_ids != {piece.id for piece in message.message_pieces}:
-            message = fallback_message
-            anchor = None
-            persisted_piece_ids = await self._get_persisted_piece_ids_async(message=message)
-
         self._drop_ephemeral_score_links(
             message=message,
             scores=scores,
