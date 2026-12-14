@@ -747,7 +747,7 @@ async def save_then_register_async(
     if replacing is not None and not _holds_saved_entry_lock():
         raise RuntimeError("An edit must hold the saved entry lock from reading the recipe until it's replaced.")
     async with hold_saved_entry_lock_async():
-        _refuse_startup_clash(kind=kind, name=name, recipe=recipe)
+        _refuse_startup_clash(kind=kind, name=name, recipe=recipe, editing=replacing is not None)
         # Looking up the recipe's classes can wait on discovery, so it stays off the event loop.
         await asyncio.to_thread(_refuse_missing_references, kind=kind, recipe=recipe, source=source)
         if replacing is not None:
@@ -967,13 +967,16 @@ async def _refuse_unbuildable_dependents_async(
         )
 
 
-def _refuse_startup_clash(*, kind: RegistryRecipeKind, name: str, recipe: ComponentRecipe | TechniqueRecipe) -> None:
+def _refuse_startup_clash(
+    *, kind: RegistryRecipeKind, name: str, recipe: ComponentRecipe | TechniqueRecipe, editing: bool = False
+) -> None:
     """
     Refuse a name, or a technique tag, that clashes with what the startup scripts registered.
 
     The startup scripts register their entries again when the registries are rebuilt, before saved entries are
     restored, so a saved entry that clashes with one couldn't be restored then. That holds after the startup entry
-    was deleted, or a scan replaced it with a Temporary one.
+    was deleted, or a scan replaced it with a Temporary one. An edit can't change the name, so for an edit a name
+    that clashes is fixed by saving the entry anew.
 
     Raises:
         SavedEntryConflictError: If the name, or a technique's tag, clashes with a startup entry's name or tag.
@@ -983,13 +986,14 @@ def _refuse_startup_clash(*, kind: RegistryRecipeKind, name: str, recipe: Compon
     if clash is None:
         return
     comes_back = "when PyRIT is reinitialized or the backend restarts"
+    another_name = "Delete it and save it under another name." if editing else "Use another name."
     if clash.field == "name" and not clash.taken_is_tag:
         message = (
             f"The startup {kind.value.removesuffix('s')} '{clash.taken}' comes back under this name {comes_back}. "
-            "Use another name."
+            f"{another_name}"
         )
     elif clash.field == "name":
-        message = f"The startup technique tag '{clash.taken}' comes back {comes_back}. Use another name."
+        message = f"The startup technique tag '{clash.taken}' comes back {comes_back}. {another_name}"
     elif not clash.taken_is_tag:
         message = f"The startup technique '{clash.taken}' comes back {comes_back}. Use another tag."
     else:

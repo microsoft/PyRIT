@@ -28,6 +28,7 @@ from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
 from pyrit.backend.services.scorer_service import ScorerService, get_scorer_service
 from pyrit.backend.services.technique_service import TechniqueService, get_technique_service
 from pyrit.converter import SearchReplaceConverter, ToneConverter
+from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models.catalog import (
     ComponentRecipe,
     RegistryEntryOrigin,
@@ -61,6 +62,7 @@ from pyrit.registry.instance_registry import (
 )
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
+from pyrit.scenario import AttackTechniqueFactory
 from pyrit.setup.initializers.techniques import build_technique_factories
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget
@@ -1023,12 +1025,49 @@ async def test_an_edit_cant_save_under_the_name_of_a_deleted_startup_entry(tmp_p
             running_only=False,
         )
 
+    # An edit can't change the name, so it says how to save the entry under another one.
     assert str(refusal.value) == (
         "The startup converter 'cat_replace' comes back under this name when PyRIT is reinitialized or the backend "
-        "restarts. Use another name."
+        "restarts. Delete it and save it under another name."
     )
     assert instances.get("cat_replace") is None
     assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
+
+
+async def test_an_edit_cant_give_a_saved_technique_a_tag_a_deleted_startup_technique_comes_back_with(
+    tmp_path: Path,
+) -> None:
+    registry = AttackTechniqueRegistry.get_registry_singleton()
+    startup = AttackTechniqueFactory(name="startup_send", attack_class=PromptSendingAttack)
+    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+        registry.register_from_factories([startup])
+    await TechniqueService().create_async(
+        request=CreateTechniqueRequest(name="patient_send", type="PromptSendingAttack", persist=True),
+        owner=ADA,
+        recipes_source=str(tmp_path),
+    )
+    registry.instances.unregister("startup_send")
+    old = registry.instances.get("patient_send")
+    details = await _read(tmp_path, TECHNIQUES, "patient_send")
+    before = _file(tmp_path, TECHNIQUES, "patient_send").read_bytes()
+
+    # The deleted startup technique comes back under its name, which a tag would then clash with.
+    with pytest.raises(SavedEntryConflictError) as refusal:
+        await _edit(
+            tmp_path,
+            TECHNIQUES,
+            "patient_send",
+            version=details.version,
+            recipe={**details.recipe, "tags": ["startup_send"]},
+        )
+
+    assert refusal.value.field == "tags"
+    assert str(refusal.value) == (
+        "The startup technique 'startup_send' comes back when PyRIT is reinitialized or the backend restarts. "
+        "Use another tag."
+    )
+    assert _file(tmp_path, TECHNIQUES, "patient_send").read_bytes() == before
+    assert registry.instances.get("patient_send") is old
 
 
 @pytest.mark.parametrize(
