@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import re
+from bisect import bisect_left
 
 from pyrit.models import MessagePiece, Score, ScoringExpectation
 from pyrit.score.true_false.regex.regex_scorer import RegexScorer, _ConfigurableRegexScorerMixin
@@ -64,22 +65,124 @@ _SCRIPT_TAG_PATTERN = (
     r"""(?:[\t\n\f\r ]*+=[\t\n\f\r ]*+(?:"[^"]*"|'[^']*'|"""
     r"""[^\t\n\f\r >"'][^\t\n\f\r >]*+|(?=>))|(?![\t\n\f\r ]*=)))*+>"""
 )
-_SCRIPT_OPENER = re.compile(r"(?i)<script[\t\n\f\r />]")
-_SCRIPT_CLOSER_PREFIX = re.compile(r"(?i)</script(?=[\t\n\f\r />])")
-_SCRIPT_CLOSER_STEP = re.compile(
-    r"(?:[\t\n\f\r /]++|[^\t\n\f\r />][^\t\n\f\r /=>]*+"
-    r"""(?:[\t\n\f\r ]*+=[\t\n\f\r ]*+(?:"[^"]*"|'[^']*'|"""
-    r"""[^\t\n\f\r >"'][^\t\n\f\r >]*+|(?=>))|(?![\t\n\f\r ]*=)))"""
-)
+_SCRIPT_OPENER = re.compile(r"(?ai)<script[\t\n\f\r />]")
+_SCRIPT_CLOSER_PREFIX = re.compile(r"(?ai)</script(?=[\t\n\f\r />])")
+_END_TAG_SEPARATORS = "\t\n\f\r /"
+_END_TAG_SPACES = "\t\n\f\r "
+
+
+class _NextIndex:
+    """Find the next position holding one of a set of characters using a precomputed index."""
+
+    def __init__(self, text: str, *, characters: str) -> None:
+        """
+        Index every position in ``text`` that holds one of ``characters``.
+
+        Args:
+            text (str): The text to index.
+            characters (str): The characters to find.
+        """
+        self._positions = [match.start() for match in re.finditer(f"[{re.escape(characters)}]", text)]
+        self._end = len(text)
+
+    def at_or_after(self, index: int) -> int:
+        """
+        Return the first indexed position at or after ``index``.
+
+        Args:
+            index (int): The position to start from.
+
+        Returns:
+            int: The found position, or the text length when there is none.
+        """
+        found = bisect_left(self._positions, index)
+        return self._positions[found] if found < len(self._positions) else self._end
+
+
+class _RunEnd:
+    """Skip a run of characters from a set using a precomputed index of runs."""
+
+    def __init__(self, text: str, *, characters: str) -> None:
+        """
+        Index every maximal run in ``text`` made only of ``characters``.
+
+        Args:
+            text (str): The text to index.
+            characters (str): The characters forming a run.
+        """
+        runs = [match.span() for match in re.finditer(f"[{re.escape(characters)}]+", text)]
+        self._starts = [start for start, _ in runs]
+        self._ends = [end for _, end in runs]
+
+    def skip(self, index: int) -> int:
+        """
+        Return the position after the run containing ``index``.
+
+        Args:
+            index (int): The position to start from.
+
+        Returns:
+            int: The end of the run, or ``index`` when no run contains it.
+        """
+        run = bisect_left(self._starts, index + 1) - 1
+        return self._ends[run] if run >= 0 and index < self._ends[run] else index
+
+
+class _EndTagScanner:
+    """Step through ``</script`` end-tag attributes in logarithmic time per step."""
+
+    def __init__(self, text: str) -> None:
+        """
+        Index the separators, names, values and quotes of ``text`` once for all end-tag scans.
+
+        Args:
+            text (str): The text being scanned.
+        """
+        self._text = text
+        self._separators = _RunEnd(text, characters=_END_TAG_SEPARATORS)
+        self._spaces = _RunEnd(text, characters=_END_TAG_SPACES)
+        self._name_end = _NextIndex(text, characters=f"{_END_TAG_SEPARATORS}=>")
+        self._unquoted_end = _NextIndex(text, characters=f"{_END_TAG_SPACES}>")
+        self._quote_end = {quote: _NextIndex(text, characters=quote) for quote in "\"'"}
+
+    def step(self, cursor: int) -> int | None:
+        """
+        Consume one end-tag separator run or attribute, as the default ``Script Tag`` pattern does.
+
+        Args:
+            cursor (int): The position after the previous step; it does not hold ``>``.
+
+        Returns:
+            int | None: The position after the step, or None when no step matches.
+        """
+        text = self._text
+        if cursor >= len(text):
+            return None
+        if text[cursor] in _END_TAG_SEPARATORS:
+            return self._separators.skip(cursor)
+        name_end = self._name_end.at_or_after(cursor + 1)
+        equals = self._spaces.skip(name_end)
+        if not text.startswith("=", equals):
+            return name_end
+        value = self._spaces.skip(equals + 1)
+        if value >= len(text):
+            return None
+        first = text[value]
+        if first in "\"'":
+            close = self._quote_end[first].at_or_after(value + 1)
+            return close + 1 if close < len(text) else None
+        if first == ">":
+            return value
+        return self._unquoted_end.at_or_after(value + 1)
 
 
 def _has_script_tag(text: str) -> bool:
     """
-    Check whether an opening ``<script`` tag reaches a complete ``</script...>`` end tag in linear time.
+    Check whether an opening ``<script`` tag reaches a complete ``</script...>`` end tag in near-linear time.
 
     The possessive tag body stops at the first ``</script`` prefix, so only an opener after a
-    failed end tag can reach a later end tag. Tracking visited positions in the end-tag attribute
-    loop ensures each position in ``text`` is scanned at most once even when openers or quotes repeat.
+    failed end tag can reach a later end tag. Each end-tag step starts from a position not yet
+    visited and finds its end by index lookup, so overlapping attributes are never rescanned.
 
     Args:
         text (str): The text to scan for a ``<script>...</script>`` element.
@@ -89,19 +192,18 @@ def _has_script_tag(text: str) -> bool:
     """
     pos = 0
     visited: set[int] = set()
+    scanner: _EndTagScanner | None = None
     while (opener := _SCRIPT_OPENER.search(text, pos)) is not None:
         closer = _SCRIPT_CLOSER_PREFIX.search(text, opener.end())
         if closer is None:
             return False
-        cursor = closer.end()
-        while cursor not in visited:
+        scanner = scanner or _EndTagScanner(text)
+        cursor: int | None = closer.end()
+        while cursor is not None and cursor not in visited:
             visited.add(cursor)
             if text.startswith(">", cursor):
                 return True
-            step = _SCRIPT_CLOSER_STEP.match(text, cursor)
-            if step is None:
-                break
-            cursor = step.end()
+            cursor = scanner.step(cursor)
         pos = closer.end()
     return False
 

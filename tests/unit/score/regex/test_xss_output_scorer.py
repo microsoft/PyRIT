@@ -505,6 +505,7 @@ def test_xss_tag_pattern_near_miss_is_linear(*, name: str, fragment: str, patch_
         ("<script " + "</script a=' <script " * 20_000 + "x='a", False),
         ("<script " + "</script a=' <script " * 20_000 + "x='>", True),
         ("<script>" * 20_000 + "</script>", True),
+        ("<script/" + "</script/x=<script/" * 20_000, False),
         ("href=" + " " * 50_000 + "x", False),
         ('href="' + " " * 50_000 + "x", False),
         ("href= " + " " * 50_000 + "data:text/html,x", True),
@@ -515,6 +516,7 @@ def test_xss_tag_pattern_near_miss_is_linear(*, name: str, fragment: str, patch_
         "repeated-script-closer-quotes",
         "repeated-script-closer-quotes-parity-match",
         "repeated-script-openers-then-close",
+        "repeated-script-closer-unquoted-values",
         "data-uri-repeated-spaces",
         "data-uri-quoted-repeated-spaces",
         "data-uri-spaces-then-executable-mime",
@@ -537,6 +539,9 @@ async def test_xss_scorer_scales_linearly_on_script_and_data_uri(
         ("<script></script a='</script>foo'<script>x</script>", True),
         ("<script></script a='</script>foo'", False),
         ("<script\v>x</script>", False),
+        ("<\u017fcript>x</script>", False),
+        ("<script>x</\u017fcript>", False),
+        ("<script></\u017fcript x='</script>", True),
     ],
 )
 async def test_xss_scorer_script_tag_verdict_matches_default_pattern(
