@@ -354,7 +354,12 @@ def _is_safe_link(url: str) -> bool:
             write them as given.
     """
     # Control characters include tabs and line breaks, which browsers and urlsplit remove before reading the scheme.
-    if url != url.strip() or any(unicodedata.category(character) in ("Cc", "Cs") for character in url):
+    # Unprintable characters add surrogates, U+FFFE and U+FFFF, which a Word document cannot store.
+    if (
+        url != url.strip()
+        or _UNPRINTABLE.search(url)
+        or any(unicodedata.category(character) == "Cc" for character in url)
+    ):
         return False
     try:
         parts = urlsplit(url)
