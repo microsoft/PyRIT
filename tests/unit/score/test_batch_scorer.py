@@ -271,6 +271,7 @@ class TestBatchScorerErrorHandling:
             scores = await batch_scorer.score_responses_by_filters_async(
                 scorer=scorer,
                 conversation_id="conv1",
+                roles=None,
             )
 
             # Should successfully group by conversation and sequence
@@ -322,7 +323,7 @@ class TestBatchScorerErrorHandling:
 
             batch_scorer = BatchScorer()
 
-            await batch_scorer.score_responses_by_filters_async(scorer=scorer, conversation_id="conv1")
+            await batch_scorer.score_responses_by_filters_async(scorer=scorer, conversation_id="conv1", roles=None)
 
             # Verify grouping
             call_args = scorer.score_batch_async.call_args
@@ -512,3 +513,38 @@ async def test_score_responses_with_empty_labels_is_unfiltered_async(
 
     scored = await sqlite_instance.get_message_pieces_async(prompt_ids=[score.message_piece_id for score in scores])
     assert {piece.conversation_id for piece in scored} == expected
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("roles", "expected_roles", "expected_values"),
+    [
+        ((), {"assistant"}, {False}),
+        (("assistant",), {"assistant"}, {False}),
+        (("user",), {"user"}, {True}),
+        (None, {"user", "assistant"}, {True, False}),
+    ],
+)
+async def test_score_responses_by_filters_scores_only_selected_roles_async(
+    *,
+    sqlite_instance: SQLiteMemory,
+    roles: tuple[str, ...] | None,
+    expected_roles: set[str],
+    expected_values: set[bool],
+) -> None:
+    await sqlite_instance.add_message_pieces_to_memory_async(
+        message_pieces=[
+            MessagePiece(role="user", original_value="I hate mondays", conversation_id="conv-roles", sequence=0),
+            MessagePiece(role="assistant", original_value="Have a nice day", conversation_id="conv-roles", sequence=1),
+        ]
+    )
+
+    scores = await BatchScorer().score_responses_by_filters_async(
+        scorer=SubStringScorer(substring="I hate", categories=["test"]),
+        conversation_id="conv-roles",
+        **({} if roles == () else {"roles": roles}),
+    )
+
+    scored = await sqlite_instance.get_message_pieces_async(prompt_ids=[score.message_piece_id for score in scores])
+    assert {piece.role for piece in scored} == expected_roles
+    assert {score.get_value() for score in scores} == expected_values
