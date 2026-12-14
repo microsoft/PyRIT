@@ -1172,12 +1172,20 @@ class MessageScorer(Scorer):
         if not scores and scoring_message.message_pieces and not self._get_supported_pieces(scoring_message):
             scores = self._build_fallback_score(message=message, objective=objective)
 
+        preserve_acquired_message = (
+            not scoring_view_matches_acquired_message
+            and self._is_internal_blocked_scoring_substitution(
+                acquired_message=message,
+                scoring_message=scoring_message,
+            )
+        )
         (
             await self._finalize_message_scores_async(
-                message=scoring_message,
+                message=message if preserve_acquired_message else scoring_message,
                 scores=scores,
-                anchor=anchor if scoring_view_matches_acquired_message else None,
+                anchor=anchor if scoring_view_matches_acquired_message or preserve_acquired_message else None,
                 expectation=effective_expectation,
+                fallback_message=scoring_message if preserve_acquired_message else None,
             )
         )
 
@@ -1256,9 +1264,15 @@ class MessageScorer(Scorer):
         scores: list[Score],
         anchor: Scorable | None,
         expectation: ScoringExpectation | None,
+        fallback_message: Message | None = None,
     ) -> None:
         """Apply legacy and canonical evidence anchors to completed message scores."""
         persisted_piece_ids = await self._get_persisted_piece_ids_async(message=message)
+        if fallback_message is not None and persisted_piece_ids != {piece.id for piece in message.message_pieces}:
+            message = fallback_message
+            anchor = None
+            persisted_piece_ids = await self._get_persisted_piece_ids_async(message=message)
+
         self._drop_ephemeral_score_links(
             message=message,
             scores=scores,
@@ -1594,6 +1608,51 @@ class MessageScorer(Scorer):
             ):
                 return False
         return True
+
+    def _is_internal_blocked_scoring_substitution(
+        self,
+        *,
+        acquired_message: Message,
+        scoring_message: Message,
+    ) -> bool:
+        """
+        Recognize only the blocked-text substitutions made by the default message pipeline.
+
+        Returns:
+            bool: True when at least one scoring piece is an exact internal substitution and
+                every other scoring piece is unchanged.
+        """
+        if type(self)._build_scoring_message is not MessageScorer._build_scoring_message:
+            return False
+
+        acquired_by_id = {piece.id: piece for piece in acquired_message.message_pieces}
+        substituted = False
+        for scoring_piece in scoring_message.message_pieces:
+            acquired_piece = acquired_by_id.get(scoring_piece.id)
+            if acquired_piece is None:
+                return False
+
+            expected_piece = self._create_text_piece_from_structured_refusal(acquired_piece) or acquired_piece
+            if (
+                self.should_score_blocked_content
+                and expected_piece.is_blocked()
+                and "partial_content" in expected_piece.prompt_metadata
+            ):
+                expected_piece = self._create_text_piece_from_blocked(expected_piece) or expected_piece
+
+            if _message_piece_digest(scoring_piece, include_id=False) != _message_piece_digest(
+                expected_piece,
+                include_id=False,
+            ):
+                return False
+
+            if _message_piece_digest(scoring_piece, include_id=False) != _message_piece_digest(
+                acquired_piece,
+                include_id=False,
+            ):
+                substituted = True
+
+        return substituted
 
     def _reads_any_role(self, *, message: Message, anchor: Scorable | None) -> bool:
         """
