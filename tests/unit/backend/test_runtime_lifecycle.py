@@ -1427,6 +1427,32 @@ async def test_the_runtime_message_counts_the_failures_left_as_their_files_are_d
     assert (runtime.state, runtime.outcome) == ("failed", "restore-failed")
 
 
+async def test_the_runtime_message_keeps_saying_a_folder_couldnt_be_read_as_named_failures_are_deleted_async(
+    runtime: RuntimeLifecycle, tmp_path: Path
+) -> None:
+    recipes = tmp_path / "recipes"
+    recipes.mkdir()
+    (recipes / "targets").write_text("a file where the folder should be")
+    # Restore doesn't plan while a folder can't be read, so only a file that can't be read is listed beside it.
+    (recipes / "converters").mkdir()
+    (recipes / "converters" / "ghost.json").write_text("not json", encoding="utf-8")
+    await _start_with_recipes_async(runtime, recipes=recipes)
+    unread = (
+        "The saved targets couldn't be read, so no saved entries were restored. Check that the backend can read "
+        "registry_recipes_source, then apply the configuration or restart the backend."
+    )
+    assert runtime.message == unread
+    assert {(failure.kind, failure.name) for failure in runtime.restore_failures} == {
+        (RegistryRecipeKind.TARGETS, None),
+        (RegistryRecipeKind.CONVERTERS, "ghost"),
+    }
+
+    # Only the folder is left, and it isn't an entry whose file can be deleted.
+    runtime.forget_restore_failure(SavedEntryRef(kind=RegistryRecipeKind.CONVERTERS, name="ghost"))
+
+    assert runtime.message == unread
+
+
 async def test_startup_with_an_unrestorable_entry_is_not_ready_async(
     runtime: RuntimeLifecycle, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
