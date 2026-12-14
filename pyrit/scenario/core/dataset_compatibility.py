@@ -101,6 +101,11 @@ def assess_candidate_profiles(
     failures: Counter[str] = Counter()
     for profile in profiles:
         if keyed_checks and not profile.single_objective:
+            logger.debug(
+                "Checks %s rule out stored groups of dataset '%s': not every group has exactly one objective.",
+                ", ".join(repr(check.name) for check in keyed_checks),
+                profile.dataset_name,
+            )
             failures["Each attack seed group needs exactly one objective."] += profile.group_count
         for check in keyed_checks:
             key = check.objective_metadata_key

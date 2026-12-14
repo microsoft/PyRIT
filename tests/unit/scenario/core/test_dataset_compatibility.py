@@ -586,10 +586,15 @@ def test_candidate_profiles_rule_out_only_datasets_that_cannot_comply(
         assert reasons[0].endswith("(3 group(s))")
 
 
-def test_candidate_profile_rule_outs_are_logged_with_dataset_and_check(caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize(
+    "facts", [{"metadata_keys": ()}, {"single_objective": False}], ids=["missing_key", "not_one_objective"]
+)
+def test_candidate_profile_rule_outs_are_logged_with_dataset_and_check(
+    caplog: pytest.LogCaptureFixture, facts: dict[str, Any]
+) -> None:
     requirements = SeedGroupRequirements(checks=(_POLICY,))
     with caplog.at_level(logging.DEBUG, logger="pyrit.scenario.core.dataset_compatibility"):
-        assess_candidate_profiles(profiles=[_profile(metadata_keys=())], requirements=requirements)
+        assert assess_candidate_profiles(profiles=[_profile(**facts)], requirements=requirements)
     [record] = [record for record in caplog.records if record.levelno == logging.DEBUG]
     assert "'policy'" in record.getMessage()
     assert "'imported'" in record.getMessage()
