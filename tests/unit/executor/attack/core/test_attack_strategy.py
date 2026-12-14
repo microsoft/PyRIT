@@ -36,6 +36,7 @@ from pyrit.models import (
     ConversationReference,
     ConversationType,
     Message,
+    ObjectiveTargetRequestsMetadata,
     RetryEvent,
     Score,
     ScoreStatus,
@@ -620,6 +621,7 @@ class TestDefaultAttackStrategyEventHandler:
 
             sample_context = MagicMock()
             sample_context.start_time = 100.0
+            sample_context._records_objective_target_requests = False
             sample_result = AttackResult(
                 conversation_id="conv-id",
                 objective="test objective",
@@ -1662,7 +1664,7 @@ class TestNonDefaultParams:
         assert strategy._non_default_params(batch_size=4) == {"batch_size": 4}
 
 
-class _RequestCountingStrategy(AttackStrategy):
+class _SendingStrategy(AttackStrategy):
     """Records a fixed number of objective-target sends, then returns a result or raises."""
 
     def __init__(self, *, objective_target: PromptTarget, sends: int, error: Exception | None = None) -> None:
@@ -1692,12 +1694,12 @@ class _RequestCountingStrategy(AttackStrategy):
         pass
 
 
+class _RequestCountingStrategy(_SendingStrategy):
+    RECORDS_OBJECTIVE_TARGET_REQUESTS = True
+
+
 class _OrchestrationCountingStrategy(_RequestCountingStrategy):
     RESULT_ROLE = AttackResultRole.ORCHESTRATION
-
-
-class _UnrecordedCountingStrategy(_RequestCountingStrategy):
-    RECORDS_OBJECTIVE_TARGET_REQUESTS = False
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1733,16 +1735,24 @@ class TestObjectiveTargetRequests:
         assert stored[0].outcome == AttackOutcome.ERROR
         assert stored[0].objective_target_requests == 2
 
-    @pytest.mark.parametrize("strategy_class", [_OrchestrationCountingStrategy, _UnrecordedCountingStrategy])
-    async def test_result_has_no_count_when_strategy_does_not_record_sends_async(
-        self, *, mock_objective_target: PromptTarget, strategy_class: type[_RequestCountingStrategy]
+    @pytest.mark.parametrize("strategy_class", [_SendingStrategy, _OrchestrationCountingStrategy])
+    async def test_result_has_no_count_when_strategy_does_not_declare_recording_async(
+        self, *, mock_objective_target: PromptTarget, strategy_class: type[_SendingStrategy]
     ) -> None:
         strategy = strategy_class(objective_target=mock_objective_target, sends=2)
 
         result = await strategy.execute_async(objective="No request count")
 
         assert result.objective_target_requests is None
-        assert AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY not in result.metadata
+        assert ObjectiveTargetRequestsMetadata.METADATA_KEY not in result.metadata
+        stored = await CentralMemory.get_memory_instance().get_attack_results_async(
+            attack_result_ids=[result.attack_result_id]
+        )
+        assert stored[0].objective_target_requests is None
+
+    def test_recording_is_opt_in(self) -> None:
+        assert AttackStrategy.RECORDS_OBJECTIVE_TARGET_REQUESTS is False
+        assert _SendingStrategy.RECORDS_OBJECTIVE_TARGET_REQUESTS is False
 
     def test_recording_outside_execution_does_not_count(self) -> None:
         context = AttackContext(params=AttackParameters(objective="Outside execution"))

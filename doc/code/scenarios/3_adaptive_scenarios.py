@@ -102,11 +102,11 @@ await printer.write_async(image_result)  # type: ignore
 # - **`max_attempts_per_objective`** — caps techniques tried per objective. Higher means
 #   more chances to succeed and more API calls. Set via `set_params_from_args`.
 # - **`selector`** — a pre-built `TechniqueSelector` instance. Pass an
-#   `EpsilonGreedyTechniqueSelector(epsilon=..., random_seed=...)`
+#   `EpsilonGreedyTechniqueSelector(epsilon=..., random_seed=..., order_by=...)`
 #   to tune the selection algorithm. Defaults to an epsilon-greedy selector with
-#   `epsilon=0.2`. `order_by="success_per_request"` runs the chosen techniques in
-#   order of estimated success per objective-target request, so a cheaper technique
-#   with a similar success rate goes first. Techniques without recorded request
+#   `epsilon=0.2`. Set `order_by=TechniqueOrder.SUCCESS_PER_REQUEST` to run the chosen
+#   techniques in order of estimated success per objective-target request, so a cheaper
+#   technique with a similar success rate goes first. Techniques without recorded request
 #   counts keep their positions.
 # - **`scenario_techniques`** (a run param) — restricts which techniques the
 #   selector can pick from. Use `TextAdaptive.get_technique_class()` to access the enum.

@@ -46,6 +46,7 @@ from pyrit.models import (
     ConverterIdentifier,
     Identifiable,
     Message,
+    ObjectiveTargetRequestsMetadata,
     Score,
     ScorerCapabilityName,
     ScorerIdentifier,
@@ -268,7 +269,7 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
     )
 
     # Whether the result records ``_objective_target_requests``. Set when execution starts
-    # for target-facing strategies that record every objective-target send.
+    # for target-facing strategies that declare ``RECORDS_OBJECTIVE_TARGET_REQUESTS``.
     _records_objective_target_requests: bool = field(default=False, init=False, repr=False, compare=False)
 
     _expectation: ScoringExpectation = field(init=False, repr=False)
@@ -638,7 +639,9 @@ class _DefaultAttackStrategyEventHandler(StrategyEventHandler[AttackStrategyCont
             result: The AttackResult that is about to be persisted.
         """
         if context._records_objective_target_requests:
-            result.metadata[AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY] = context._objective_target_requests
+            result.metadata.update(
+                ObjectiveTargetRequestsMetadata(requests=context._objective_target_requests).to_metadata()
+            )
 
     def _log_attack_outcome(self, result: AttackResult) -> None:
         """
@@ -800,9 +803,9 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
 
     #: Whether every send to the objective target goes through
     #: ``AttackContext._record_objective_target_invocation``, so target-facing results can record
-    #: ``AttackResult.objective_target_requests``. Strategies that reach the target another way
-    #: set ``False`` and their results carry no count. Orchestration strategies never record one.
-    RECORDS_OBJECTIVE_TARGET_REQUESTS: ClassVar[bool] = True
+    #: ``AttackResult.objective_target_requests``. Strategies that do this set ``True``; results of
+    #: other strategies carry no count. Orchestration strategies never record one.
+    RECORDS_OBJECTIVE_TARGET_REQUESTS: ClassVar[bool] = False
 
     @classmethod
     def get_adversarial_prompt_requirements(cls) -> AdversarialPromptRequirements:

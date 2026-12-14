@@ -16,6 +16,7 @@ from pyrit.models.component_spec import RegisteredComponentReference  # noqa: TC
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
 from pyrit.models.messages.conversation_reference import ConversationReference, ConversationType
 from pyrit.models.messages.message_piece import MessagePiece
+from pyrit.models.results.objective_target_requests_metadata import ObjectiveTargetRequestsMetadata
 from pyrit.models.results.strategy_result import StrategyResult
 from pyrit.models.retry_event import RetryEvent
 from pyrit.models.score import Score
@@ -182,10 +183,6 @@ class AttackResult(StrategyResult, Generic[_ResponsePieceT, _ScoreT]):
     #: when the atomic attack name alone does not identify it (for example, adaptive scenarios).
     TECHNIQUE_NAME_METADATA_KEY: ClassVar[str] = "technique_name"
 
-    #: ``metadata`` key for the number of requests the attack sent to the objective target,
-    #: written by the attack strategy on target-facing results.
-    OBJECTIVE_TARGET_REQUESTS_METADATA_KEY: ClassVar[str] = "objective_target_requests"
-
     # Identity
     # Unique identifier of the conversation that produced this result
     conversation_id: str
@@ -317,11 +314,14 @@ class AttackResult(StrategyResult, Generic[_ResponsePieceT, _ScoreT]):
 
     @property
     def objective_target_requests(self) -> int | None:
-        """The number of requests the attack sent to the objective target, or None when not recorded."""
-        requests = self.metadata.get(self.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY)
-        if isinstance(requests, int) and not isinstance(requests, bool) and requests >= 0:
-            return requests
-        return None
+        """
+        The number of requests the attack sent to the objective target, or None when not recorded.
+
+        Raises:
+            ValueError: If the stored count is malformed.
+        """
+        recorded = ObjectiveTargetRequestsMetadata.from_metadata(metadata=self.metadata)
+        return None if recorded is None else recorded.requests
 
     @property
     def technique_name(self) -> str | None:

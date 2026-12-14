@@ -102,6 +102,8 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
         accepts_user_messages=True,
     )
 
+    RECORDS_OBJECTIVE_TARGET_REQUESTS = True
+
     @apply_defaults
     def __init__(
         self,

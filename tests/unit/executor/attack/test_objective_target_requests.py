@@ -9,11 +9,17 @@ from unit.mocks import MockPromptTarget
 from pyrit.executor.attack import (
     AttackAdversarialConfig,
     AttackScoringConfig,
+    AttackStrategy,
+    BargeInAttack,
     ChunkedRequestAttack,
     CrescendoAttack,
+    ManyShotJailbreakAttack,
     MultiPromptSendingAttack,
+    PAIRAttack,
     PromptSendingAttack,
     RedTeamingAttack,
+    SequentialAttack,
+    SkeletonKeyAttack,
     TreeOfAttacksWithPruningAttack,
 )
 from pyrit.memory import CentralMemory
@@ -40,6 +46,26 @@ def _never_matching_scorer() -> SubStringScorer:
 async def _stored_requests_async(*, attack_result_id: str) -> int | None:
     stored = await CentralMemory.get_memory_instance().get_attack_results_async(attack_result_ids=[attack_result_id])
     return stored[0].objective_target_requests
+
+
+@pytest.mark.parametrize(
+    ("attack_class", "records"),
+    [
+        (PromptSendingAttack, True),
+        (ManyShotJailbreakAttack, True),
+        (SkeletonKeyAttack, True),
+        (MultiPromptSendingAttack, True),
+        (RedTeamingAttack, True),
+        (CrescendoAttack, True),
+        (ChunkedRequestAttack, True),
+        (TreeOfAttacksWithPruningAttack, True),
+        (PAIRAttack, True),
+        (BargeInAttack, False),
+        (SequentialAttack, False),
+    ],
+)
+def test_attack_declares_whether_it_records_requests(*, attack_class: type[AttackStrategy], records: bool) -> None:
+    assert attack_class.RECORDS_OBJECTIVE_TARGET_REQUESTS is records
 
 
 @pytest.mark.usefixtures("patch_central_database")

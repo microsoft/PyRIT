@@ -100,6 +100,8 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
         native_required=frozenset({CapabilityName.MULTI_TURN, CapabilityName.RESPONSES}),
     )
 
+    RECORDS_OBJECTIVE_TARGET_REQUESTS = True
+
     @apply_defaults
     def __init__(
         self,

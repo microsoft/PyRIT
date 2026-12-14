@@ -9,15 +9,17 @@ import hashlib
 import logging
 import random
 import struct
-from typing import TYPE_CHECKING, Literal
+from enum import StrEnum
+from typing import TYPE_CHECKING
 
-from pyrit.analytics import compute_technique_mean_requests_async, compute_technique_stats_async
+from pyrit.analytics import compute_technique_request_stats_async, compute_technique_stats_async
 from pyrit.scenario.scenarios.adaptive.selectors.technique_selector import SelectorScope
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pyrit.analytics import AttackStats
+    from pyrit.models import TechniqueRequestStats
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,13 @@ def _derive_rng(*, random_seed: int | None, decision_key: str) -> random.Random:
     return random.Random(derived_seed)
 
 
+class TechniqueOrder(StrEnum):
+    """Order in which ``EpsilonGreedyTechniqueSelector`` returns the techniques it chose."""
+
+    SUCCESS = "success"
+    SUCCESS_PER_REQUEST = "success_per_request"
+
+
 class EpsilonGreedyTechniqueSelector:
     """
     Stateless epsilon-greedy selector over attack techniques.
@@ -52,9 +61,9 @@ class EpsilonGreedyTechniqueSelector:
     RNG includes ``scenario_result_id`` so distinct runs can explore differently.
     Without a seed, choices can differ across calls.
 
-    With ``order_by="success_per_request"`` the chosen techniques are returned in order
-    of estimated success per objective-target request instead of estimated success. The
-    adaptive dispatcher runs them in that order until one succeeds, so the order does not
+    With ``order_by=TechniqueOrder.SUCCESS_PER_REQUEST`` the chosen techniques are returned
+    in order of estimated success per objective-target request instead of estimated success.
+    The adaptive dispatcher runs them in that order until one succeeds, so the order does not
     change which techniques can succeed, only how many requests are spent before one does.
 
     Adaptive scenarios save their choices in the run plan. Resume restores those
@@ -69,7 +78,7 @@ class EpsilonGreedyTechniqueSelector:
         epsilon: float = 0.2,
         scope: SelectorScope | None = None,
         random_seed: int | None = None,
-        order_by: Literal["success", "success_per_request"] = "success",
+        order_by: TechniqueOrder = TechniqueOrder.SUCCESS,
     ) -> None:
         """
         Args:
@@ -79,25 +88,23 @@ class EpsilonGreedyTechniqueSelector:
                 Defaults to ``SelectorScope.all_runs()`` (all history).
             random_seed (int | None): Base seed for deterministic per-decision RNG
                 derivation. Defaults to ``None`` (non-deterministic).
-            order_by (Literal["success", "success_per_request"]): Order of the chosen
-                techniques. ``"success_per_request"`` divides each estimate by the mean
-                objective-target requests of the same decided runs, from
-                ``compute_technique_mean_requests_async`` in the same scope; chosen
-                techniques without a recorded mean keep their positions. Defaults to
-                ``"success"``.
+            order_by (TechniqueOrder): Order of the chosen techniques.
+                ``TechniqueOrder.SUCCESS_PER_REQUEST`` ranks them by
+                ``(successes + 1) / (total_requests + 1)`` over the results that recorded a
+                request count, of any outcome, from ``compute_technique_request_stats_async``
+                in the same scope; chosen techniques without such a result keep their
+                positions. Defaults to ``TechniqueOrder.SUCCESS``.
 
         Raises:
-            ValueError: If ``epsilon`` is outside [0.0, 1.0] or ``order_by`` is not supported.
+            ValueError: If ``epsilon`` is outside [0.0, 1.0] or ``order_by`` is not a ``TechniqueOrder`` value.
         """
         if not 0.0 <= epsilon <= 1.0:
             raise ValueError(f"epsilon must be in [0.0, 1.0], got {epsilon}")
-        if order_by not in ("success", "success_per_request"):
-            raise ValueError(f"order_by must be 'success' or 'success_per_request', got {order_by!r}")
 
         self._epsilon = epsilon
         self._scope = scope if scope is not None else SelectorScope.all_runs()
         self._seed = random_seed
-        self._order_by = order_by
+        self._order_by = TechniqueOrder(order_by)
 
     async def select_async(
         self,
@@ -163,44 +170,51 @@ class EpsilonGreedyTechniqueSelector:
             chosen.append(pick)
             remaining.remove(pick)
 
-        if self._order_by == "success_per_request" and len(chosen) > 1:
-            return await self._order_by_success_per_request_async(
-                chosen=chosen, stats=stats, scenario_result_id=effective_run_id
-            )
+        if self._order_by is TechniqueOrder.SUCCESS_PER_REQUEST and len(chosen) > 1:
+            return await self._order_by_success_per_request_async(chosen=chosen, scenario_result_id=effective_run_id)
         return chosen
 
     async def _order_by_success_per_request_async(
-        self, *, chosen: list[str], stats: dict[str, AttackStats], scenario_result_id: str | None
+        self, *, chosen: list[str], scenario_result_id: str | None
     ) -> list[str]:
         """
         Order the chosen techniques by estimated success per objective-target request.
 
-        Techniques with a positive mean request count are sorted among the positions they
-        hold; the others keep their positions. Ties keep their current order.
+        Techniques with a result that recorded a request count are sorted among the positions
+        they hold; the others keep their positions. Ties keep their current order.
 
         Args:
             chosen (list[str]): The chosen techniques in priority order.
-            stats (dict[str, AttackStats]): Pre-computed stats from memory.
             scenario_result_id (str | None): The scenario run the stats were restricted to.
 
         Returns:
             list[str]: The chosen techniques in success-per-request order.
         """
-        mean_requests = await compute_technique_mean_requests_async(
+        request_stats = await compute_technique_request_stats_async(
             technique_eval_hashes=chosen,
             scenario_result_id=scenario_result_id,
             targeted_harm_categories=self._scope.targeted_harm_categories,
         )
-        positions = [index for index, technique in enumerate(chosen) if mean_requests.get(technique, 0.0) > 0.0]
+        positions = [index for index, technique in enumerate(chosen) if technique in request_stats]
         ranked = sorted(
             (chosen[index] for index in positions),
-            key=lambda technique: self._estimate(technique=technique, stats=stats) / mean_requests[technique],
+            key=lambda technique: self._success_per_request(stats=request_stats[technique]),
             reverse=True,
         )
         ordered = list(chosen)
         for index, technique in zip(positions, ranked, strict=True):
             ordered[index] = technique
         return ordered
+
+    @staticmethod
+    def _success_per_request(*, stats: TechniqueRequestStats) -> float:
+        """
+        Laplace-smoothed successes per objective-target request.
+
+        Returns:
+            float: ``(successes + 1) / (total_requests + 1)``.
+        """
+        return (stats.successes + 1) / (stats.total_requests + 1)
 
     @staticmethod
     def _estimate(*, technique: str, stats: dict[str, AttackStats]) -> float:

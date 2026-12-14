@@ -16,6 +16,7 @@ from pyrit.models import (
     ConversationReference,
     ConversationType,
     MessagePiece,
+    ObjectiveTargetRequestsMetadata,
     RetryEvent,
     Score,
 )
@@ -409,21 +410,25 @@ def test_technique_name_reads_a_non_empty_string_from_metadata(metadata: dict, e
 @pytest.mark.parametrize(
     ("metadata", "expected"),
     [
-        ({AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY: 4}, 4),
-        ({AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY: 0}, 0),
+        ({ObjectiveTargetRequestsMetadata.METADATA_KEY: {"requests": 4}}, 4),
+        ({ObjectiveTargetRequestsMetadata.METADATA_KEY: {"requests": 0}}, 0),
         ({}, None),
-        ({AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY: -1}, None),
-        ({AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY: True}, None),
-        ({AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY: 4.0}, None),
-        ({AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY: "4"}, None),
     ],
 )
-def test_objective_target_requests_reads_a_non_negative_integer_from_metadata(
-    metadata: dict, expected: int | None
-) -> None:
+def test_objective_target_requests_reads_the_recorded_count(metadata: dict, expected: int | None) -> None:
     result = AttackResult(conversation_id="conv-1", objective="test", metadata=metadata)
 
     assert result.objective_target_requests == expected
+
+
+@pytest.mark.parametrize("value", [4, {"requests": -1}, {"requests": True}, {"requests": 4.0}, {"requests": "4"}])
+def test_objective_target_requests_raises_for_a_malformed_count(value: object) -> None:
+    result = AttackResult(
+        conversation_id="conv-1", objective="test", metadata={ObjectiveTargetRequestsMetadata.METADATA_KEY: value}
+    )
+
+    with pytest.raises(ValueError):
+        _ = result.objective_target_requests
 
 
 class TestAttackResultValidation:

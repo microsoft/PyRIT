@@ -407,28 +407,31 @@ of the time, so the interval misses the true rate of 0.05 at least that often.
 
 ### Requests per technique
 
-Target-facing attack results record how many requests the attack sent to the objective
-target in `AttackResult.objective_target_requests`. Retries of a single-turn attack,
+Results of attacks that declare `RECORDS_OBJECTIVE_TARGET_REQUESTS = True`, which include
+the built-in single-turn and multi-turn attacks, record how many requests the attack sent to
+the objective target in `AttackResult.objective_target_requests`. Retries of a single-turn attack,
 backtracks and tree branches each count, so the count can be larger than
 `executed_turns`. A send counts when the attack starts it, even if it then fails.
 Retries inside the target itself, such as retries after a rate-limit error, are not
 counted; they are in `retry_events` with the objective-target component role.
-Orchestration results such as a `SequentialAttack` summary, results of attacks that do
-not record their sends (`BargeInAttack`), and results stored before the count was
-recorded return `None`.
+The count is stored under its own metadata key through `ObjectiveTargetRequestsMetadata`;
+a malformed stored value raises `ValueError`. Orchestration results such as a
+`SequentialAttack` summary, results of attacks that do not declare
+`RECORDS_OBJECTIVE_TARGET_REQUESTS = True` (for example `BargeInAttack`), and results
+stored before the count was recorded return `None`.
 
-`compute_technique_mean_requests_async` averages the count per technique eval hash over
-the decided results (success or failure), the same results behind the decided success
-rate of `compute_technique_stats_async`:
+`compute_technique_request_stats_async` counts, per technique eval hash and in one pass,
+the results that recorded a count, their successes and their total requests. Results of
+every outcome are included, because error and undetermined runs also spend requests:
 
 ```python
-from pyrit.analytics import compute_technique_mean_requests_async
+from pyrit.analytics import compute_technique_request_stats_async
 
-mean_requests = await compute_technique_mean_requests_async(
+request_stats = await compute_technique_request_stats_async(
     technique_eval_hashes=technique_hashes,
 )
-for technique_hash, requests in mean_requests.items():
-    print(technique_hash, requests)
+for technique_hash, stats in request_stats.items():
+    print(technique_hash, stats.successes, stats.total_requests, stats.results)
 ```
 
 ### Maintained APIs and deprecated wrappers

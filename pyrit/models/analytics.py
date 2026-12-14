@@ -88,6 +88,15 @@ class AttackStats:
         return self.success_rate
 
 
+@dataclass(frozen=True, kw_only=True)
+class TechniqueRequestStats:
+    """Successes and objective-target requests over the attack results of a technique that recorded a request count."""
+
+    results: int
+    successes: int
+    total_requests: int
+
+
 @validated_dataclass(config=ConfigDict(revalidate_instances="always", extra="forbid"))
 class AttackAnalyticsStatistics(AttackStats):
     """

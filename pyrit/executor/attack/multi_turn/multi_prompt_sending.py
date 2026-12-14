@@ -142,6 +142,8 @@ class MultiPromptSendingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[An
 
     FIXED_PARAMS_TYPE = MultiPromptSendingAttackParameters
 
+    RECORDS_OBJECTIVE_TARGET_REQUESTS = True
+
     @apply_defaults
     def __init__(
         self,

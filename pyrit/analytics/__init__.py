@@ -49,7 +49,7 @@ if TYPE_CHECKING:
         count_execution_units,
     )
     from pyrit.analytics.technique_analysis import (
-        compute_technique_mean_requests_async,
+        compute_technique_request_stats_async,
         compute_technique_stats_async,
     )
     from pyrit.analytics.text_matching import ApproximateTextMatching, ExactTextMatching, TextMatching
@@ -72,7 +72,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "compute_producer_counts": "pyrit.analytics.scenario_statistics",
     "compute_scenario_statistics": "pyrit.analytics.scenario_statistics",
     "compute_objective_summaries": "pyrit.analytics.scenario_statistics",
-    "compute_technique_mean_requests_async": "pyrit.analytics.technique_analysis",
+    "compute_technique_request_stats_async": "pyrit.analytics.technique_analysis",
     "compute_technique_stats_async": "pyrit.analytics.technique_analysis",
     "count_execution_units": "pyrit.analytics.scenario_statistics",
     "ConversationAnalytics": "pyrit.analytics.conversation_analytics",

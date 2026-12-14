@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios.adaptive.selectors import (
         EpsilonGreedyTechniqueSelector,
         SelectorScope,
+        TechniqueOrder,
         TechniqueSelector,
     )
     from pyrit.scenario.scenarios.adaptive.text_adaptive import TextAdaptive
@@ -36,6 +37,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ImageTechniqueAdaptive": "pyrit.scenario.scenarios.adaptive.image_technique_adaptive",
     "SelectorScope": "pyrit.scenario.scenarios.adaptive.selectors",
     "TechniqueBundle": "pyrit.scenario.scenarios.adaptive.dispatcher",
+    "TechniqueOrder": "pyrit.scenario.scenarios.adaptive.selectors",
     "TechniqueSelector": "pyrit.scenario.scenarios.adaptive.selectors",
     "TextAdaptive": "pyrit.scenario.scenarios.adaptive.text_adaptive",
 }

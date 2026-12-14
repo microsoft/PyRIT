@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         AttackResultSelection,
         AttackStats,
         OutcomeStatistics,
+        TechniqueRequestStats,
     )
     from pyrit.models.catalog import (
         PresetEntry,
@@ -175,6 +176,7 @@ if TYPE_CHECKING:
     from pyrit.models.results.assert_policy_metrics import AssertBinaryRate, AssertPolicyMetrics
     from pyrit.models.results.attack_result import AttackOutcome, AttackResult, AttackResultRole, AttackResultT
     from pyrit.models.results.attack_result_metadata import AttackResultMetadata
+    from pyrit.models.results.objective_target_requests_metadata import ObjectiveTargetRequestsMetadata
     from pyrit.models.results.scenario_result import ScenarioResult, ScenarioRunState
     from pyrit.models.results.strategy_result import StrategyResult, StrategyResultT
     from pyrit.models.retry_event import RetryEvent
@@ -547,6 +549,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "AttackResultSelection": "pyrit.models.analytics",
     "AttackStats": "pyrit.models.analytics",
     "OutcomeStatistics": "pyrit.models.analytics",
+    "TechniqueRequestStats": "pyrit.models.analytics",
     "Acquisition": "pyrit.models.score",
     "AnswerMatches": "pyrit.models.score",
     "ALLOWED_CHAT_MESSAGE_ROLES": "pyrit.models.messages.chat_message",
@@ -558,6 +561,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "AssertPolicyMetrics": "pyrit.models.results.assert_policy_metrics",
     "AssertBinaryRate": "pyrit.models.results.assert_policy_metrics",
     "AttackResultMetadata": "pyrit.models.results.attack_result_metadata",
+    "ObjectiveTargetRequestsMetadata": "pyrit.models.results.objective_target_requests_metadata",
     "ScenarioObjectiveSummary": "pyrit.models.scenario_progress",
     "AttackResultRole": "pyrit.models.results.attack_result",
     "AttackResultT": "pyrit.models.results.attack_result",
