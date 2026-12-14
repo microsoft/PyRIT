@@ -61,9 +61,9 @@ from pyrit.models import (
     ToolsCalled,
 )
 from pyrit.models.component_spec import RegisteredComponentReference
+from pyrit.models.results.attack_result import AttackScoringInputs
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import OpenAIChatTarget
-from pyrit.models.results.attack_result import AttackScoringInputs
 from pyrit.registry import ScorerRegistry
 from pyrit.score import (
     FileWriteScorer,
