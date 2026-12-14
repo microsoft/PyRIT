@@ -178,6 +178,36 @@ class TestScoreEntryRoundtrip:
         assert result["scorer_class_identifier"][ComponentIdentifier.KEY_CLASS_NAME] == "TestScorer"
         assert result["objective"] == "objective"
 
+    async def test_score_entry_to_dict_exports_each_score_own_stamps(self):
+        """Scores that share one scorer identifier row each export their own eval hash and PyRIT version."""
+        scorer = ComponentIdentifier(class_name="TestScorer", class_module="pyrit.score")
+        first, second = (
+            Score(score_value="true", score_type="true_false", scorer_class_identifier=scorer, message_piece_id=uid)
+            for uid in (uuid.uuid4(), uuid.uuid4())
+        )
+        memory = CentralMemory.get_memory_instance()
+        await memory.add_scores_to_memory_async(scores=[first, second])
+        with memory._get_session() as session:
+            older = session.get(ScoreEntry, second.id)
+            older.scorer_eval_hash = "b" * 64
+            older.pyrit_version = "1.0.0"
+            session.commit()
+
+        entries = {
+            entry.id: entry
+            for entry in memory._query_entries(ScoreEntry, conditions=ScoreEntry.id.in_([first.id, second.id]))
+        }
+        shared_row = dict(entries[first.id].scorer_identifier_entry.identifier_json)
+        exported = {score_id: entry.to_dict()["scorer_class_identifier"] for score_id, entry in entries.items()}
+
+        assert exported[first.id]["hash"] == exported[second.id]["hash"] == scorer.hash
+        assert (exported[first.id]["eval_hash"], exported[first.id]["pyrit_version"]) == (
+            entries[first.id].scorer_eval_hash,
+            entries[first.id].pyrit_version,
+        )
+        assert (exported[second.id]["eval_hash"], exported[second.id]["pyrit_version"]) == ("b" * 64, "1.0.0")
+        assert entries[first.id].scorer_identifier_entry.identifier_json == shared_row
+
     async def test_score_entry_roundtrip_scored_expectation_with_conditions(self):
         """A ScoreEntry preserves the full versioned expectation, including typed conditions."""
         expectation = ScoringExpectation(objective="obj", conditions=(MatchesObjective(),))

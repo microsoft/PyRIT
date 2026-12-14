@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import hashlib
+import json
 from dataclasses import dataclass
 
 import pytest
@@ -310,3 +312,36 @@ async def test_get_identifiers_rejects_hash_mismatch(sqlite_instance: MemoryInte
 
     with pytest.raises(ValueError, match="does not match its stored JSON hash"):
         (await sqlite_instance.get_target_identifiers_async(identifier_hashes=[identifier_hash]))
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        {"class_name": "Target", "class_module": "tests.unit.memory"},
+        {"__pyrit_legacy_unsupported_identifier__": "not-json"},
+    ],
+)
+async def test_get_identifiers_rejects_hashless_row_not_keyed_by_its_json(
+    sqlite_instance: MemoryInterface, document: dict
+) -> None:
+    sqlite_instance._insert_entry(TargetIdentifierEntry(hash="f" * 64, identifier_json=document))
+
+    with pytest.raises(ValueError, match="Identifier row f{64} in TargetIdentifiers does not match its stored JSON"):
+        await sqlite_instance.get_target_identifiers_async()
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        {"class_name": "Target", "class_module": "tests.unit.memory"},
+        {"__pyrit_legacy_unsupported_identifier__": "not-json"},
+    ],
+)
+async def test_get_identifiers_skips_hashless_row_keyed_by_its_json(
+    sqlite_instance: MemoryInterface, document: dict
+) -> None:
+    # Revision b8e2d4f6a0c3 keys each value without a usable hash by the SHA-256 of its JSON.
+    identifier_hash = hashlib.sha256(json.dumps(document, sort_keys=True).encode("utf-8")).hexdigest()
+    sqlite_instance._insert_entry(TargetIdentifierEntry(hash=identifier_hash, identifier_json=document))
+
+    assert await sqlite_instance.get_target_identifiers_async() == []

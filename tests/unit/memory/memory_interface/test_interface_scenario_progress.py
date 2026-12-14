@@ -6,6 +6,8 @@
 import uuid
 from datetime import UTC, datetime
 
+import pytest
+from sqlalchemy import text
 from unit.mocks import get_mock_target_identifier, make_scenario_result
 
 from pyrit.memory import AttackResultKeysetCursor, MemoryInterface
@@ -154,6 +156,32 @@ async def test_scenario_progress_delta_uses_unknown_for_empty_scorer_identifier(
     assert deltas[0].score is not None
     assert deltas[0].score.scorer_name == "Unknown"
     assert deltas[0].score.score_category == []
+
+
+async def test_scenario_progress_delta_rejects_a_missing_scorer_identifier_row(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    scenario = make_scenario_result(
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+    )
+    (await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario]))
+    attack_result = _make_delta_result(
+        scenario_result_id=str(scenario.id),
+        attack_result_id=uuid.UUID(int=6),
+        timestamp=datetime(2026, 8, 6, tzinfo=UTC),
+        objective="objective",
+    )
+    scorer = ComponentIdentifier(class_name="TestScorer", class_module="tests")
+    score = Score(score_value="true", score_type="true_false", scorer_class_identifier=scorer)
+    attack_result.automated_score = score
+    (await sqlite_instance.add_scores_to_memory_async(scores=[score]))
+    (await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack_result]))
+    with sqlite_instance.engine.begin() as connection:
+        connection.execute(text('DELETE FROM "ScorerIdentifiers" WHERE hash = :hash'), {"hash": scorer.hash})
+
+    with pytest.raises(ValueError, match=f"links scorer identifier {scorer.hash}, but that ScorerIdentifiers row"):
+        await sqlite_instance.get_scenario_attack_result_deltas_async(scenario_result_id=str(scenario.id), limit=1)
 
 
 async def test_scenario_result_header_does_not_hydrate_attack_results(

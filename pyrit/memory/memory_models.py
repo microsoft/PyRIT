@@ -167,6 +167,29 @@ def _load_identifier(
     return identifier
 
 
+def _readable_identifier_json(stored: dict[str, Any] | None, *, link: str, table: str) -> dict[str, Any] | None:
+    """
+    Return a linked identifier row's stored JSON unless it holds an unreadable legacy value.
+
+    Revision ``b8e2d4f6a0c3`` keeps each inline value no identifier model can read in a row holding
+    only the legacy sentinel key, so no stored text is lost.
+
+    Args:
+        stored (dict[str, Any] | None): The linked row's identifier JSON.
+        link (str): The owning row and the hash it links, for the error message.
+        table (str): The identifier table holding the row.
+
+    Returns:
+        dict[str, Any] | None: The stored JSON.
+
+    Raises:
+        ValueError: If the row holds only the legacy sentinel key.
+    """
+    if stored and set(stored) == {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}:
+        raise ValueError(f"{link}, but that {table} row holds an unreadable legacy identifier.")
+    return stored
+
+
 class CustomUUID(TypeDecorator[uuid.UUID]):
     """
     A custom UUID type that works consistently across different database backends.
@@ -724,20 +747,24 @@ class PromptMemoryEntry(Base):
         Load the linked converter identifiers in the order applied, with the PyRIT version that wrote this piece.
 
         Returns:
-            list[ComponentIdentifier]: The applied converters; a link to an unreadable legacy value is skipped.
+            list[ComponentIdentifier]: The applied converters.
 
         Raises:
-            ValueError: If a linked ConverterIdentifiers row is missing.
+            ValueError: If a linked ConverterIdentifiers row is missing or holds an unreadable legacy identifier.
         """
         stored_version = self.pyrit_version or LEGACY_PYRIT_VERSION
         converters: list[ComponentIdentifier] = []
         for link in self.converter_identifier_links:
+            description = (
+                f"Message piece {self.id} links converter identifier {link.converter_identifier_hash} at "
+                f"position {link.position}"
+            )
             if link.converter_identifier is None:
-                raise ValueError(
-                    f"Message piece {self.id} links converter identifier {link.converter_identifier_hash} at "
-                    f"position {link.position}, but that ConverterIdentifiers row is missing."
-                )
-            converter = _load_identifier(link.converter_identifier.identifier_json, pyrit_version=stored_version)
+                raise ValueError(f"{description}, but that ConverterIdentifiers row is missing.")
+            stored = _readable_identifier_json(
+                link.converter_identifier.identifier_json, link=description, table="ConverterIdentifiers"
+            )
+            converter = _load_identifier(stored, pyrit_version=stored_version)
             if converter is not None:
                 converters.append(converter)
         return converters
@@ -1477,18 +1504,17 @@ class ConversationEntry(Base):
             ComponentIdentifier | None: The target, or None when the conversation names no readable target.
 
         Raises:
-            ValueError: If the linked TargetIdentifiers row is missing.
+            ValueError: If the linked TargetIdentifiers row is missing or holds an unreadable legacy identifier.
         """
         if self.target_identifier_hash is None:
             return None
+        description = f"Conversation {self.conversation_id} links target identifier {self.target_identifier_hash}"
         if self.target_identifier_entry is None:
-            raise ValueError(
-                f"Conversation {self.conversation_id} links target identifier {self.target_identifier_hash}, "
-                "but that TargetIdentifiers row is missing."
-            )
-        return _load_identifier(
-            self.target_identifier_entry.identifier_json, pyrit_version=self.pyrit_version or LEGACY_PYRIT_VERSION
+            raise ValueError(f"{description}, but that TargetIdentifiers row is missing.")
+        stored = _readable_identifier_json(
+            self.target_identifier_entry.identifier_json, link=description, table="TargetIdentifiers"
         )
+        return _load_identifier(stored, pyrit_version=self.pyrit_version or LEGACY_PYRIT_VERSION)
 
 
 class EmbeddingDataEntry(Base):
@@ -1810,16 +1836,16 @@ class ScoreEntry(Base):
             dict[str, Any] | None: The identifier JSON, or None when the score names no scorer.
 
         Raises:
-            ValueError: If the linked ScorerIdentifiers row is missing.
+            ValueError: If the linked ScorerIdentifiers row is missing or holds an unreadable legacy identifier.
         """
         if self.scorer_identifier_hash is None:
             return None
+        description = f"Score {self.id} links scorer identifier {self.scorer_identifier_hash}"
         if self.scorer_identifier_entry is None:
-            raise ValueError(
-                f"Score {self.id} links scorer identifier {self.scorer_identifier_hash}, "
-                "but that ScorerIdentifiers row is missing."
-            )
-        return self.scorer_identifier_entry.identifier_json
+            raise ValueError(f"{description}, but that ScorerIdentifiers row is missing.")
+        return _readable_identifier_json(
+            self.scorer_identifier_entry.identifier_json, link=description, table="ScorerIdentifiers"
+        )
 
     def to_dict(self) -> dict[str, Any]:
         """
@@ -1828,6 +1854,17 @@ class ScoreEntry(Base):
         Returns:
             dict: The dictionary representation of the score entry.
         """
+        # Scores share one identifier row per scorer, so stamp this score's own eval hash and version on a copy.
+        scorer_identifier = self._scorer_identifier_json()
+        exported_scorer_identifier = (
+            {
+                **scorer_identifier,
+                "eval_hash": self.scorer_eval_hash,
+                "pyrit_version": self.pyrit_version or LEGACY_PYRIT_VERSION,
+            }
+            if scorer_identifier
+            else {}
+        )
         return {
             "id": str(self.id),
             "is_intermediate": self.is_intermediate,
@@ -1838,7 +1875,7 @@ class ScoreEntry(Base):
             "score_category": self.score_category,
             "score_rationale": self.score_rationale,
             "score_metadata": self.score_metadata,
-            "scorer_class_identifier": self._scorer_identifier_json() or {},
+            "scorer_class_identifier": exported_scorer_identifier,
             "scorable": self.scorable,
             "scorable_content_id": str(self.scorable_content_id) if self.scorable_content_id else None,
             "prompt_request_response_id": str(self.prompt_request_response_id),
@@ -2807,8 +2844,9 @@ class ScenarioResultEntry(Base):
         # The canonical scenario identity (name / version / techniques / datasets /
         # params / target / scorer children) is the linked identifier row, reconstructed
         # here as a typed ScenarioIdentifier. eval_hash is recomputed on reload (never
-        # trusted from storage). The target / scorer links serve DB-level filtering and
-        # results written before v1.0, so they aren't read back here.
+        # trusted from storage). The objective target / scorer links are read only by
+        # scenario-result filters and the history page, not here, so a result written before
+        # v1.0 is still rebuilt from its name and version alone.
         stored_version = self.pyrit_version or LEGACY_PYRIT_VERSION
 
         # Return empty attack_results - will be populated by memory_interface
@@ -2857,16 +2895,16 @@ class ScenarioResultEntry(Base):
             dict[str, Any] | None: The identifier JSON, or None when the result links no scenario identifier.
 
         Raises:
-            ValueError: If the linked ScenarioIdentifiers row is missing.
+            ValueError: If the linked ScenarioIdentifiers row is missing or holds an unreadable legacy identifier.
         """
         if self.scenario_identifier_hash is None:
             return None
+        description = f"Scenario result {self.id} links scenario identifier {self.scenario_identifier_hash}"
         if self.scenario_identifier_entry is None:
-            raise ValueError(
-                f"Scenario result {self.id} links scenario identifier {self.scenario_identifier_hash}, "
-                "but that ScenarioIdentifiers row is missing."
-            )
-        return self.scenario_identifier_entry.identifier_json
+            raise ValueError(f"{description}, but that ScenarioIdentifiers row is missing.")
+        return _readable_identifier_json(
+            self.scenario_identifier_entry.identifier_json, link=description, table="ScenarioIdentifiers"
+        )
 
     def __str__(self) -> str:
         """

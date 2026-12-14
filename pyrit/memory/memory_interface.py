@@ -2979,11 +2979,7 @@ class MemoryInterface(abc.ABC):
                 continue
             if entry.identifier_json is None:
                 raise ValueError(f"Identifier row {entry.hash} in {entry_type.__tablename__} has no identifier JSON.")
-            # The b8e2d4f6a0c3 upgrade keeps values that record no usable hash (identifiers written before
-            # PyRIT recorded one, and unreadable values) in rows of their own, so the results citing them
-            # stay linked. They were never listed, and no identifier reads back under their row hash.
-            recorded_hash = entry.identifier_json.get("hash")
-            if not isinstance(recorded_hash, str) or len(recorded_hash) != 64:
+            if self._is_legacy_identifier_row(identifier_hash=entry.hash, identifier_json=entry.identifier_json):
                 continue
             identifier = identifier_type.model_validate(entry.identifier_json)
             if identifier.hash != entry.hash:
@@ -2993,6 +2989,28 @@ class MemoryInterface(abc.ABC):
             identifiers.append(identifier)
             seen_hashes.add(entry.hash)
         return identifiers
+
+    @staticmethod
+    def _is_legacy_identifier_row(*, identifier_hash: str, identifier_json: dict[str, Any]) -> bool:
+        """
+        Report whether the b8e2d4f6a0c3 upgrade stored this row for a value that records no usable hash.
+
+        The upgrade keeps such values (identifiers written before PyRIT recorded a hash, and unreadable
+        values) in rows of their own, keyed by the SHA-256 of their JSON, so the results citing them stay
+        linked. They were never listed, and no identifier reads back under their row hash.
+
+        Args:
+            identifier_hash (str): The row's hash.
+            identifier_json (dict[str, Any]): The row's stored identifier JSON.
+
+        Returns:
+            bool: True for a row without a 64-character recorded hash that is keyed by the SHA-256 of its JSON.
+        """
+        recorded_hash = identifier_json.get("hash")
+        if isinstance(recorded_hash, str) and len(recorded_hash) == 64:
+            return False
+        document = json.dumps(identifier_json, sort_keys=True)
+        return identifier_hash == hashlib.sha256(document.encode("utf-8")).hexdigest()
 
     def _execute_get_target_identifiers(
         self,
@@ -9708,6 +9726,11 @@ class MemoryInterface(abc.ABC):
         )
         score = None
         if row["score_id"] is not None:
+            if row["scorer_identifier_hash"] is not None and row["scorer_identifier_row_hash"] is None:
+                raise ValueError(
+                    f"Score {row['score_id']} links scorer identifier {row['scorer_identifier_hash']}, "
+                    "but that ScorerIdentifiers row is missing."
+                )
             score = ScenarioProgressScore(
                 scorer_name=row["scorer_class_name"] or "Unknown",
                 score_type=row["score_type"],
@@ -9774,6 +9797,8 @@ class MemoryInterface(abc.ABC):
             ScoreEntry.status.label("score_status"),
             ScoreEntry.score_rationale,
             ScoreEntry.score_category,
+            ScoreEntry.scorer_identifier_hash,
+            ScorerIdentifierEntry.hash.label("scorer_identifier_row_hash"),
             ScorerIdentifierEntry.class_name.label("scorer_class_name"),
         ).outerjoin(
             outerjoin(

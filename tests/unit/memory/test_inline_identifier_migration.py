@@ -172,7 +172,8 @@ async def test_upgraded_scores_read_the_identifiers_they_stored_inline(seeded_da
     engine, db_path, score_ids, inline_values = seeded_database
     run_schema_migrations(engine=engine, silent=True)
 
-    scores = {str(score.id): score for score in await _read_scores(db_path, score_ids=list(score_ids.values()))}
+    readable_ids = [score_id for name, score_id in score_ids.items() if name != "unreadable"]
+    scores = {str(score.id): score for score in await _read_scores(db_path, score_ids=readable_ids)}
 
     for name in ("current", "older_rules", "never_linked", "pre_v1"):
         score_id = score_ids[name]
@@ -182,8 +183,15 @@ async def test_upgraded_scores_read_the_identifiers_they_stored_inline(seeded_da
         assert scores[score_id].scorer_class_identifier == expected
         assert scores[score_id].scorer_class_identifier.model_dump() == expected.model_dump()
     assert scores[score_ids["pre_v1"]].scorer_class_identifier.params == {"substring": "legacy"}
-    assert scores[score_ids["unreadable"]].scorer_class_identifier is None
     assert scores[score_ids["empty"]].scorer_class_identifier is None
+
+
+async def test_upgraded_score_with_an_unreadable_identifier_raises_on_read(seeded_database):
+    engine, db_path, score_ids, _ = seeded_database
+    run_schema_migrations(engine=engine, silent=True)
+
+    with pytest.raises(ValueError, match="that ScorerIdentifiers row holds an unreadable legacy identifier"):
+        await _read_scores(db_path, score_ids=[score_ids["unreadable"]])
 
 
 @pytest.mark.parametrize("eval_hash", [_CURRENT_EVAL_HASH, _OLDER_EVAL_HASH])
@@ -210,6 +218,21 @@ async def test_upgraded_eval_hash_filters_return_the_rows_inline_filters_returne
 
     assert {str(score.id) for score in scores} == inline_matches
     assert len(inline_matches) == (2 if eval_hash == _CURRENT_EVAL_HASH else 1)
+
+
+async def test_upgrade_relinks_a_score_whose_link_names_a_missing_row(seeded_database):
+    engine, db_path, _, _ = seeded_database
+    scorer = ComponentIdentifier(
+        class_name="SubStringScorer", class_module="pyrit.score", params={"substring": "dangling"}
+    )
+    with engine.begin() as connection:
+        score_id = _insert_score(connection, inline=scorer.model_dump_json(), identifier_hash=scorer.hash)
+
+    run_schema_migrations(engine=engine, silent=True)
+
+    (score,) = await _read_scores(db_path, score_ids=[score_id])
+    assert score.scorer_class_identifier.hash == scorer.hash
+    assert score.scorer_class_identifier.params == {"substring": "dangling"}
 
 
 def test_upgrade_keeps_the_column_when_a_row_cannot_be_linked(seeded_database):
@@ -604,6 +627,7 @@ async def test_upgraded_conversations_read_the_targets_they_stored_inline(seeded
         stored = {
             name: await memory.get_conversation_metadata_async(conversation_id=conversation_id)
             for name, conversation_id in conversation_ids.items()
+            if name != "unreadable"
         }
 
     for name in ("current", "newer", "never_linked", "pre_v1", "long_id"):
@@ -612,8 +636,38 @@ async def test_upgraded_conversations_read_the_targets_they_stored_inline(seeded
         assert stored[name].target_identifier == expected
         assert stored[name].target_identifier.model_dump() == expected.model_dump()
     assert stored["pre_v1"].target_identifier.params == {"endpoint": "https://legacy.invalid", "model_name": "gpt-35"}
-    for name in ("unreadable", "empty", "null"):
+    for name in ("empty", "null"):
         assert stored[name].target_identifier is None
+
+
+async def test_upgraded_conversation_with_an_unreadable_target_raises_on_read(seeded_conversations):
+    engine, db_path, conversation_ids, _ = seeded_conversations
+    run_schema_migrations(engine=engine, silent=True)
+
+    async with _conversation_memory(db_path) as memory:
+        with pytest.raises(ValueError, match="that TargetIdentifiers row holds an unreadable legacy identifier"):
+            await memory.get_conversation_metadata_async(conversation_id=conversation_ids["unreadable"])
+
+
+async def test_upgrade_relinks_a_conversation_whose_link_names_a_missing_row(seeded_conversations):
+    engine, db_path, _, _ = seeded_conversations
+    target = _chat_target("gpt-dangling")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                'INSERT INTO "Conversations" '
+                "(conversation_id, target_identifier, target_identifier_hash, pyrit_version) "
+                "VALUES ('conversation-dangling', :inline, :hash, '1.0.0')"
+            ),
+            {"inline": target.model_dump_json(), "hash": target.hash},
+        )
+
+    run_schema_migrations(engine=engine, silent=True)
+
+    async with _conversation_memory(db_path) as memory:
+        conversation = await memory.get_conversation_metadata_async(conversation_id="conversation-dangling")
+    assert conversation.target_identifier.hash == target.hash
+    assert conversation.target_identifier.params["model_name"] == "gpt-dangling"
 
 
 @pytest.mark.parametrize(
@@ -791,6 +845,14 @@ def seeded_pieces() -> Iterator[tuple[Engine, str, dict[str, str], dict[str, tup
             engine.dispose()
 
 
+#: Pieces whose inline list holds a value no identifier model can read, which the upgrade keeps in sentinel rows.
+_UNREADABLE_PIECES = ("unreadable_element", "unreadable", "not_a_list")
+
+
+def _readable_piece_ids(piece_ids: dict[str, str]) -> list[str]:
+    return [piece_id for name, piece_id in piece_ids.items() if name not in _UNREADABLE_PIECES]
+
+
 def _piece_links(connection: Connection) -> dict[str, list[str]]:
     links: dict[str, list[str]] = {}
     for piece_id, identifier_hash in connection.execute(
@@ -853,7 +915,7 @@ async def test_upgraded_pieces_read_the_converters_they_stored_inline(seeded_pie
     run_schema_migrations(engine=engine, silent=True)
 
     async with _conversation_memory(db_path) as memory:
-        pieces = await memory.get_message_pieces_async(prompt_ids=list(piece_ids.values()))
+        pieces = await memory.get_message_pieces_async(prompt_ids=_readable_piece_ids(piece_ids))
     stored = {str(piece.id): piece.converter_identifiers for piece in pieces}
 
     for name in ("linked", "repeated", "newer", "renumbered", "never_linked", "pre_v1"):
@@ -867,10 +929,18 @@ async def test_upgraded_pieces_read_the_converters_they_stored_inline(seeded_pie
             converter.model_dump() for converter in expected
         ]
     assert stored[piece_ids["pre_v1"]][0].class_name == "ROT13Converter"
-    # Unreadable values sit in sentinel rows, which readers skip, so the readable converters still read back.
-    assert stored[piece_ids["unreadable_element"]] == [_load_identifier(_stored(_BASE64), pyrit_version="1.0.0")]
-    for name in ("unreadable", "not_a_list", "stale_links", "empty", "null"):
+    for name in ("stale_links", "empty", "null"):
         assert stored[piece_ids[name]] == []
+
+
+@pytest.mark.parametrize("name", _UNREADABLE_PIECES)
+async def test_upgraded_piece_with_an_unreadable_converter_raises_on_read(seeded_pieces, name):
+    engine, db_path, piece_ids, _ = seeded_pieces
+    run_schema_migrations(engine=engine, silent=True)
+
+    async with _conversation_memory(db_path) as memory:
+        with pytest.raises(ValueError, match="that ConverterIdentifiers row holds an unreadable legacy identifier"):
+            await memory.get_message_pieces_async(prompt_ids=[piece_ids[name]])
 
 
 @pytest.mark.parametrize(
@@ -886,7 +956,7 @@ async def test_upgraded_pieces_read_the_converters_they_stored_inline(seeded_pie
 async def test_upgraded_converter_filters_return_the_pieces_inline_filters_returned(
     seeded_pieces, element_path, value, inline_match_count
 ):
-    engine, db_path, _, _ = seeded_pieces
+    engine, db_path, piece_ids, _ = seeded_pieces
     with engine.connect() as connection:
         # The inline filter raised on stored values that were not lists of objects; compare the pieces it could match.
         inline_matches = set(
@@ -901,8 +971,11 @@ async def test_upgraded_converter_filters_return_the_pieces_inline_filters_retur
         )
     run_schema_migrations(engine=engine, silent=True)
 
+    # Pieces that applied an unreadable converter raise on read, so read the matches among the others.
+    readable_ids = _readable_piece_ids(piece_ids)
     async with _conversation_memory(db_path) as memory:
         pieces = await memory.get_message_pieces_async(
+            prompt_ids=readable_ids,
             identifier_filters=[
                 IdentifierFilter(
                     identifier_type=IdentifierType.CONVERTER,
@@ -910,10 +983,10 @@ async def test_upgraded_converter_filters_return_the_pieces_inline_filters_retur
                     array_element_path=element_path,
                     value=value,
                 )
-            ]
+            ],
         )
 
-    assert {str(piece.id) for piece in pieces} == inline_matches
+    assert {str(piece.id) for piece in pieces} == inline_matches & set(readable_ids)
     assert len(inline_matches) == inline_match_count
 
 
@@ -1284,10 +1357,11 @@ async def test_upgraded_scenario_results_read_the_identifiers_they_stored_inline
     engine, db_path, result_ids, inline_values = seeded_scenario_results
     run_schema_migrations(engine=engine, silent=True)
 
+    readable_ids = [result_id for name, result_id in result_ids.items() if name != "unreadable"]
     async with _conversation_memory(db_path) as memory:
         stored = {
             str(result.id): result
-            for result in await memory.get_scenario_results_async(scenario_result_ids=list(result_ids.values()))
+            for result in await memory.get_scenario_results_async(scenario_result_ids=readable_ids)
         }
 
     for name in ("current", "never_linked", "pool_missing_row", "pre_v1"):
@@ -1300,8 +1374,16 @@ async def test_upgraded_scenario_results_read_the_identifiers_they_stored_inline
     assert older.pyrit_version == "1.1.0"
     assert stored[result_ids["pre_v1"]].scenario_identifier.class_name == "Legacy"
     assert stored[result_ids["pre_v1"]].scenario_version == 3
-    for name, scenario_name in (("unreadable", "Unreadable"), ("empty", "Empty")):
-        assert stored[result_ids[name]].scenario_identifier.class_name == scenario_name
+    assert stored[result_ids["empty"]].scenario_identifier.class_name == "Empty"
+
+
+async def test_upgraded_scenario_result_with_an_unreadable_identifier_raises_on_read(seeded_scenario_results):
+    engine, db_path, result_ids, _ = seeded_scenario_results
+    run_schema_migrations(engine=engine, silent=True)
+
+    async with _conversation_memory(db_path) as memory:
+        with pytest.raises(ValueError, match="that ScenarioIdentifiers row holds an unreadable legacy identifier"):
+            await memory.get_scenario_results_async(scenario_result_ids=[result_ids["unreadable"]])
 
 
 @pytest.mark.parametrize(

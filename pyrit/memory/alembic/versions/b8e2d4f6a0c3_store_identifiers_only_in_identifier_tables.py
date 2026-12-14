@@ -61,7 +61,8 @@ _V1_IDENTIFIERS = importlib.import_module("pyrit.memory.alembic.versions.e5f7a9c
 _OBSERVATIONS = importlib.import_module("pyrit.memory.alembic.versions.2c4e6a8b0d1f_add_observations")
 
 #: Wraps an inline value no identifier model can read, as ``pyrit.memory.migration`` does for attack
-#: identifiers. Readers treat an identifier row holding only this key as "no identifier".
+#: identifiers. Readers raise for a link to an identifier row holding only this key, and the downgrade
+#: restores the wrapper inline, where the previous release reads it as "no identifier".
 _UNSUPPORTED_IDENTIFIER_KEY = "__pyrit_legacy_unsupported_identifier__"
 _UNREADABLE = object()
 _OBSERVATION_SOURCE_FOREIGN_KEY = "fk_observation_entries_source_identifier_hash"
@@ -209,6 +210,7 @@ def upgrade() -> None:
     # rebuild its table. Only making a column required or adding a foreign key still rebuilds one.
     op.add_column("ScoreEntries", sa.Column("scorer_eval_hash", sa.String(64), nullable=True))
     _copy_eval_hashes(bind=bind, inline=_SCORER_IDENTIFIER, eval_hash_column="scorer_eval_hash")
+    _unlink_missing_identifier_rows(bind=bind, inline=_SCORER_IDENTIFIER)
     _link_inline_identifiers(bind=bind, inline=_SCORER_IDENTIFIER)
     op.drop_column("ScoreEntries", "scorer_class_identifier")
 
@@ -224,6 +226,7 @@ def upgrade() -> None:
         )
         batch_op.drop_column("source_identifier")
 
+    _unlink_missing_identifier_rows(bind=bind, inline=_CONVERSATION_TARGET_IDENTIFIER)
     _link_inline_identifiers(bind=bind, inline=_CONVERSATION_TARGET_IDENTIFIER)
     op.drop_column("Conversations", "target_identifier")
 
@@ -512,8 +515,9 @@ def _unlink_missing_identifier_rows(*, bind: Any, inline: _InlineIdentifier) -> 
     """
     Clear each link whose identifier row is missing, so the row is linked again from its inline value.
 
-    Updating a scenario result did not store its identifier graph, and SQLite does not enforce the
-    foreign key, so a result could link a ScenarioIdentifiers row that was never written.
+    SQLite does not enforce these foreign keys, so a row could link an identifier row that was never
+    written; updating a scenario result, for one, did not store its identifier graph. Dropping the inline
+    column would otherwise lose the only copy of that identifier.
     """
     missing = bind.execute(
         sa.text(

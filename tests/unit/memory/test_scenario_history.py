@@ -15,7 +15,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import text, update
 from sqlalchemy.orm import Session
 
 from pyrit.memory import MemoryInterface, ScenarioHistoryKeysetCursor, ScenarioHistoryRunRecord
@@ -267,6 +267,33 @@ async def test_get_page_unlinked_identifiers_and_null_labels_default_to_empty_as
     assert record.objective_target_identifier == {}
     assert record.objective_scorer_identifier is None
     assert record.labels == {}
+
+
+@pytest.mark.parametrize(
+    ("table", "link"),
+    [
+        ("ScenarioIdentifiers", "scenario"),
+        ("TargetIdentifiers", "objective target"),
+        ("ScorerIdentifiers", "objective scorer"),
+    ],
+)
+async def test_get_page_rejects_a_link_to_a_missing_identifier_row_async(
+    sqlite_instance: MemoryInterface, table: str, link: str
+) -> None:
+    """A run whose identifier link names a missing row raises instead of reading as unlinked."""
+    scenario = make_scenario_result(
+        id=str(uuid.uuid4()),
+        scenario_name="Dangling",
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+        objective_scorer_identifier=get_mock_scorer_identifier(),
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
+    with sqlite_instance.engine.begin() as connection:
+        connection.execute(text(f'DELETE FROM "{table}"'))
+
+    with pytest.raises(ValueError, match=f"links {link} identifier [0-9a-f]{{64}}, but that {table} row is missing"):
+        await _get_page_async(_ScenarioHistoryQueries(memory=sqlite_instance))
 
 
 async def test_get_page_reads_each_run_identifiers_from_the_identifier_tables_async(

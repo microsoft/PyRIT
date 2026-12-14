@@ -168,6 +168,12 @@ class _ScenarioHistoryQueries:
             ScenarioResultEntry.scenario_name,
             ScenarioResultEntry.scenario_version,
             ScenarioResultEntry.pyrit_version,
+            ScenarioResultEntry.scenario_identifier_hash,
+            ScenarioResultEntry.objective_target_identifier_hash,
+            ScenarioResultEntry.objective_scorer_identifier_hash,
+            ScenarioIdentifierEntry.hash.label("scenario_identifier_row_hash"),
+            TargetIdentifierEntry.hash.label("objective_target_identifier_row_hash"),
+            ScorerIdentifierEntry.hash.label("objective_scorer_identifier_row_hash"),
             ScenarioIdentifierEntry.identifier_json.label("scenario_identifier"),
             TargetIdentifierEntry.identifier_json.label("objective_target_identifier"),
             ScorerIdentifierEntry.identifier_json.label("objective_scorer_identifier"),
@@ -194,7 +200,8 @@ class _ScenarioHistoryQueries:
                 )
             ),
         )
-        # Each run's identifiers live in their identifier tables; a run that links none reads as empty.
+        # Each run's identifiers live in their identifier tables; a run that links none reads as empty, and a link
+        # to a missing row raises as the scenario result readers do.
         statement = (
             statement.select_from(ScenarioResultEntry)
             .outerjoin(
@@ -225,9 +232,15 @@ class _ScenarioHistoryQueries:
                 scenario_name=row.scenario_name,
                 scenario_version=row.scenario_version,
                 pyrit_version=row.pyrit_version,
-                scenario_identifier=row.scenario_identifier or {},
-                objective_target_identifier=row.objective_target_identifier or {},
-                objective_scorer_identifier=row.objective_scorer_identifier,
+                scenario_identifier=_linked_identifier_json(row=row, link="scenario", table="ScenarioIdentifiers")
+                or {},
+                objective_target_identifier=_linked_identifier_json(
+                    row=row, link="objective_target", table="TargetIdentifiers"
+                )
+                or {},
+                objective_scorer_identifier=_linked_identifier_json(
+                    row=row, link="objective_scorer", table="ScorerIdentifiers"
+                ),
                 status=row.scenario_run_state,
                 labels=row.labels or {},
                 operation_id=row.operation_id,
@@ -318,6 +331,31 @@ class _ScenarioHistoryQueries:
             .correlate(ScenarioResultEntry)
             .exists()
         )
+
+
+def _linked_identifier_json(*, row: Any, link: str, table: str) -> Any:
+    """
+    Return one history row's joined identifier JSON, refusing a link whose identifier row is missing.
+
+    Args:
+        row (Any): The history row, with ``<link>_identifier_hash``, ``<link>_identifier_row_hash``, and
+            ``<link>_identifier`` columns.
+        link (str): The link's column prefix, such as ``scenario`` or ``objective_target``.
+        table (str): The identifier table the link names.
+
+    Returns:
+        Any: The identifier JSON, or None when the run links no identifier.
+
+    Raises:
+        ValueError: If the run links an identifier whose row is missing.
+    """
+    identifier_hash = getattr(row, f"{link}_identifier_hash")
+    if identifier_hash is not None and getattr(row, f"{link}_identifier_row_hash") is None:
+        raise ValueError(
+            f"Scenario result {row.id} links {link.replace('_', ' ')} identifier {identifier_hash}, "
+            f"but that {table} row is missing."
+        )
+    return getattr(row, f"{link}_identifier")
 
 
 def _parse_scenario_started_at(*, raw_value: Any) -> datetime | None:
