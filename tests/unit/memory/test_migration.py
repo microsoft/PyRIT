@@ -284,7 +284,8 @@ def test_run_schema_migrations_preserves_sqlite_json5_object() -> None:
     engine = create_engine("sqlite:///:memory:")
     try:
         result_id = str(uuid.uuid4())
-        identifier = '{"hash":"abc","t":NaN}'
+        eval_hash = "e" * 64
+        identifier = f'{{"hash":"abc","eval_hash":"{eval_hash}","t":NaN}}'
         with engine.begin() as connection:
             command.upgrade(_make_config(connection=connection), "34a18645c7e9")
             connection.execute(
@@ -306,6 +307,10 @@ def test_run_schema_migrations_preserves_sqlite_json5_object() -> None:
             stored = json.loads(row.identifier_json)
             assert "__pyrit_legacy_unsupported_identifier__" not in stored
             assert math.isnan(stored["t"])
+            # SQLite's one-argument json_valid rejects JSON5, so the hash comes from the parsed value.
+            assert connection.execute(text('SELECT atomic_attack_eval_hash FROM "AttackResultEntries"')).scalar() == (
+                eval_hash
+            )
     finally:
         engine.dispose()
 

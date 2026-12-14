@@ -4,11 +4,12 @@
 """
 Keep atomic attack identifiers only in ``AtomicAttackIdentifiers``.
 
-Links every result that still has only inline identifier JSON, keeps each result's
-write-time evaluation hash in a typed column, then drops the inline JSON column and
-the computed lookup that read it. Values that cannot be parsed become sentinel
-identifier rows, so no stored text is lost, and results already linked to an identifier
-their JSON does not record are counted in a warning.
+Links every result to the identifier its inline JSON records, completes identifier graphs
+an earlier backfill stored in part, keeps each result's write-time evaluation hash in a
+typed column, then drops the inline JSON column and the computed lookup that read it.
+The inline JSON is the newest write: releases before 1.2 updated it without the link, so
+a result linked to another identifier is relinked, and the old row stays. Values that
+cannot be parsed become sentinel identifier rows, so no stored text is lost.
 
 Revision ID: 4a7c2e9f1b36
 Revises: 9eb25f4dd8ef
@@ -20,6 +21,7 @@ import importlib
 import json
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, ClassVar
 
 import sqlalchemy as sa
@@ -43,13 +45,63 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class _IdentifierGraphInserter(_IDENTIFIERS_REVISION.IdentifierGraphInserter):
-    """The v1.0 backfill inserter, plus the promoted columns later revisions added."""
+    """
+    The v1.0 backfill inserter, plus the promoted columns later revisions added.
+
+    The v1.0 backfill skipped children without a hash, so a row it stored can lack child
+    links and edges. Storing the same identifier again, now with every child's hash,
+    completes that row instead of keeping it as it is.
+    """
 
     _LATER_PROMOTED: ClassVar[dict[str, tuple[str, ...]]] = {
         "TargetIdentifiers": ("http_request_fingerprint",),
         "AttackIdentifiers": ("adversarial_prompt_template", "use_score_as_feedback"),
         "ScorerIdentifiers": ("require_refuses_condition",),
     }
+    _CHILD_LINK_COLUMNS: ClassVar[dict[str, tuple[str, ...]]] = {
+        "AtomicAttackIdentifiers": ("attack_technique_identifier_hash",),
+        "AttackTechniqueIdentifiers": ("attack_identifier_hash",),
+        "AttackIdentifiers": ("objective_target_hash", "adversarial_chat_hash", "objective_scorer_hash"),
+        "ScorerIdentifiers": ("prompt_target_hash",),
+        "ConverterIdentifiers": ("converter_target_hash", "sub_converter_hash"),
+    }
+    _EDGE_PARENT_COLUMNS: ClassVar[dict[str, str]] = {
+        "AtomicAttackSeedIdentifiers": "atomic_attack_identifier_hash",
+        "AttackTechniqueSeedIdentifiers": "attack_technique_identifier_hash",
+        "AttackRequestConverterIdentifiers": "attack_identifier_hash",
+        "AttackResponseConverterIdentifiers": "attack_identifier_hash",
+        "TargetIdentifierChildren": "parent_hash",
+        "ScorerIdentifierChildren": "parent_hash",
+    }
+
+    def __init__(self, *, bind: Any) -> None:
+        """Load the stored hashes, the child links stored rows lack, and each parent's edge count."""
+        super().__init__(bind=bind)
+        self._missing_links: dict[str, dict[str, set[str]]] = {}
+        for table, columns in self._CHILD_LINK_COLUMNS.items():
+            names = ", ".join(f'"{column}"' for column in columns)
+            missing = " OR ".join(f'"{column}" IS NULL' for column in columns)
+            rows = bind.execute(sa.text(f'SELECT hash, {names} FROM "{table}" WHERE {missing}'))
+            self._missing_links[table] = {
+                row[0]: {column for column, value in zip(columns, row[1:], strict=True) if value is None}
+                for row in rows
+            }
+        self._edge_counts: dict[str, dict[str, int]] = {
+            table: {
+                row[0]: row[1]
+                for row in bind.execute(sa.text(f'SELECT "{parent}", COUNT(*) FROM "{table}" GROUP BY "{parent}"'))
+            }
+            for table, parent in self._EDGE_PARENT_COLUMNS.items()
+        }
+
+    def has_atomic_attack(self, identifier_hash: str | None) -> bool:
+        """
+        Check whether an atomic attack identifier row is stored.
+
+        Returns:
+            bool: True when the row exists.
+        """
+        return identifier_hash in self._hashes["AtomicAttackIdentifiers"]
 
     def _insert_identifier(
         self,
@@ -59,8 +111,45 @@ class _IdentifierGraphInserter(_IDENTIFIERS_REVISION.IdentifierGraphInserter):
         promoted: Sequence[str] = (),
         extra: dict[str, Any] | None = None,
     ) -> str | None:
+        missing = self._missing_links.get(table, {}).get(identifier.get("hash"), set())
+        links = {column: value for column, value in (extra or {}).items() if column in missing and value}
+        if links:
+            assignments = ", ".join(f'"{column}" = :{column}' for column in links)
+            self._bind.execute(
+                sa.text(f'UPDATE "{table}" SET {assignments} WHERE hash = :hash'), {**links, "hash": identifier["hash"]}
+            )
+            missing.difference_update(links)
         promoted = (*promoted, *self._LATER_PROMOTED.get(table, ()))
         return super()._insert_identifier(table=table, identifier=identifier, promoted=promoted, extra=extra)
+
+    def _insert_edges(
+        self,
+        *,
+        table: str,
+        parent_column: str,
+        parent_hash: str,
+        child_column: str,
+        child_hashes: Sequence[str],
+    ) -> None:
+        stored = self._edge_counts[table].get(parent_hash, 0)
+        if stored >= len(child_hashes):
+            return
+        if stored:
+            # The v1.0 backfill numbered only the children that had a hash, so rebuild the order.
+            self._bind.execute(
+                sa.text(f'DELETE FROM "{table}" WHERE "{parent_column}" = :parent_hash'), {"parent_hash": parent_hash}
+            )
+        self._bind.execute(
+            sa.text(
+                f'INSERT INTO "{table}" ("{parent_column}", position, "{child_column}") '
+                "VALUES (:parent_hash, :position, :child_hash)"
+            ),
+            [
+                {"parent_hash": parent_hash, "position": position, "child_hash": child_hash}
+                for position, child_hash in enumerate(child_hashes)
+            ],
+        )
+        self._edge_counts[table][parent_hash] = len(child_hashes)
 
     def insert_sentinel(self, *, sentinel: dict[str, Any]) -> str:
         """
@@ -117,70 +206,88 @@ def _identifier_document(*, document: Any) -> dict[str, Any] | None:
         return None
 
 
-def _link_hash(*, inserter: _IdentifierGraphInserter, raw: str, counts: dict[str, int]) -> str | None:
+@dataclass(frozen=True)
+class _InlineValue:
+    """What one stored inline value records."""
+
+    #: The hash of the identifier graph stored for the value, when it is an identifier.
+    identifier_hash: str | None = None
+    #: The sentinel that preserves a value that is not an identifier.
+    sentinel: dict[str, Any] | None = None
+    #: The evaluation hash the identifier was written with.
+    eval_hash: str | None = None
+
+
+def _store_inline_value(*, inserter: _IdentifierGraphInserter, raw: str) -> _InlineValue:
     """
-    Store one inline value's identifier graph, or its sentinel, and return the hash to link.
+    Parse one stored inline value and store, or complete, the identifier graph it records.
 
     Returns:
-        str | None: The identifier hash, or None when the value records no identifier.
+        _InlineValue: The stored identifier, the sentinel for a value that is not one, or nothing.
 
     Raises:
         ValueError: If the identifier graph cannot be stored.
     """
     document = _parse(raw=raw)
     if document is None or document == {}:
-        counts["empty"] += 1
-        return None
+        return _InlineValue()
     if isinstance(document, dict) and set(document) == {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}:
-        counts["sentinel"] += 1
-        return inserter.insert_sentinel(sentinel=document)
+        return _InlineValue(sentinel=document)
     identifier = _identifier_document(document=document)
     if identifier is None:
-        counts["sentinel"] += 1
-        return inserter.insert_sentinel(sentinel=_sentinel(raw=raw))
+        return _InlineValue(sentinel=_sentinel(raw=raw))
     identifier_hash = inserter.insert_atomic_attack(identifier)
     if identifier_hash is None:
         raise ValueError(f"Could not store the atomic attack identifier graph {identifier['hash']!r}.")
-    counts["linked"] += 1
-    return identifier_hash
+    eval_hash = document.get("eval_hash")
+    return _InlineValue(identifier_hash=identifier_hash, eval_hash=eval_hash if isinstance(eval_hash, str) else None)
 
 
 def _link_inline_identifiers(*, bind: sa.Connection) -> None:
     """
-    Link results whose identifier lives only in inline JSON, in bounded keyset batches.
+    Link every result to the identifier its inline JSON records, in bounded keyset batches.
 
-    A link to a missing identifier row (SQLite does not enforce foreign keys) is rebuilt
-    from the same JSON.
+    Releases before 1.2 updated the inline JSON without the link, so the JSON is the newest
+    write: a result linked to another identifier is relinked, and a link to a missing row
+    (SQLite does not enforce foreign keys) is rebuilt. A result whose JSON records no usable
+    identifier keeps its link. Each result's evaluation hash comes from the same parsed JSON,
+    which corrects rows SQL could not read, such as JSON with NaN on SQLite 3.42+.
     """
     results = sa.Table(
         _TABLE,
         sa.MetaData(),
         sa.Column(_INLINE_COLUMN, sa.UnicodeText()),
         autoload_with=bind,
-        include_columns=["id", _INLINE_COLUMN, "atomic_attack_identifier_hash"],
+        include_columns=["id", _INLINE_COLUMN, "atomic_attack_identifier_hash", _EVAL_HASH_COLUMN],
         resolve_fks=False,
-    )
-    identifiers = sa.table("AtomicAttackIdentifiers", sa.column("hash", sa.String(64)))
-    unlinked = sa.or_(
-        results.c.atomic_attack_identifier_hash.is_(None),
-        ~sa.exists().where(identifiers.c.hash == results.c.atomic_attack_identifier_hash),
     )
     page = (
         # SQLite's JSON column has numeric affinity, so text such as '123' reads back as a number.
-        sa.select(results.c.id, sa.cast(results.c[_INLINE_COLUMN], sa.UnicodeText()))
-        .where(results.c[_INLINE_COLUMN].is_not(None), unlinked)
+        sa.select(
+            results.c.id,
+            sa.cast(results.c[_INLINE_COLUMN], sa.UnicodeText()),
+            results.c.atomic_attack_identifier_hash,
+            results.c[_EVAL_HASH_COLUMN],
+        )
+        .where(results.c[_INLINE_COLUMN].is_not(None))
         .order_by(results.c.id)
         .limit(_BATCH_SIZE)
     )
     update = (
         sa.update(results)
         .where(results.c.id == sa.bindparam("result_id"))
-        .values(atomic_attack_identifier_hash=sa.bindparam("identifier_hash"))
+        .values(
+            {
+                "atomic_attack_identifier_hash": sa.bindparam("identifier_hash"),
+                _EVAL_HASH_COLUMN: sa.bindparam("eval_hash"),
+            }
+        )
     )
     inserter: _IdentifierGraphInserter | None = None
     # Keyed by a digest so repeated large values are decoded and stored once.
-    hashes_by_value: dict[str, str | None] = {}
-    counts = {"linked": 0, "sentinel": 0, "empty": 0, "results": 0}
+    values: dict[str, _InlineValue] = {}
+    sentinel_hashes: set[str] = set()
+    counts = {"linked": 0, "relinked": 0, "empty": 0}
     last_id = None
     while True:
         # Finish reading each batch before writing, including with pyodbc without MARS.
@@ -188,62 +295,44 @@ def _link_inline_identifiers(*, bind: sa.Connection) -> None:
         if not rows:
             break
         inserter = inserter or _IdentifierGraphInserter(bind=bind)
-        links = []
-        for result_id, raw in rows:
+        updates = []
+        for result_id, raw, link, eval_hash in rows:
+            link_exists = inserter.has_atomic_attack(link)
             digest = hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()
-            if digest not in hashes_by_value:
-                hashes_by_value[digest] = _link_hash(inserter=inserter, raw=raw, counts=counts)
-            if hashes_by_value[digest] is not None:
-                links.append({"result_id": result_id, "identifier_hash": hashes_by_value[digest]})
-        if links:
-            bind.execute(update, links)
-            counts["results"] += len(links)
+            if digest not in values:
+                values[digest] = _store_inline_value(inserter=inserter, raw=raw)
+                if values[digest] == _InlineValue():
+                    counts["empty"] += 1
+            value = values[digest]
+            identifier_hash = value.identifier_hash
+            if identifier_hash is None and value.sentinel is not None and not link_exists:
+                identifier_hash = inserter.insert_sentinel(sentinel=value.sentinel)
+                sentinel_hashes.add(identifier_hash)
+            new_link = identifier_hash or link
+            if (new_link, value.eval_hash) == (link, eval_hash):
+                continue
+            if new_link != link:
+                counts["relinked" if link_exists else "linked"] += 1
+            updates.append({"result_id": result_id, "identifier_hash": new_link, "eval_hash": value.eval_hash})
+        if updates:
+            bind.execute(update, updates)
         last_id = rows[-1].id
     _LOGGER.info(
-        "Linked %d attack result(s) to %d inline atomic attack identifier(s); %d value(s) recorded no identifier.",
-        counts["results"],
+        "Linked %d attack result(s) and relinked %d to the atomic attack identifier their inline JSON records; "
+        "%d inline value(s) recorded no identifier.",
         counts["linked"],
+        counts["relinked"],
         counts["empty"],
     )
-    if counts["sentinel"]:
+    if sentinel_hashes:
         _LOGGER.warning(
             "Preserved %d unsupported inline atomic attack identifier value(s) as sentinel identifier rows.",
-            counts["sentinel"],
+            len(sentinel_hashes),
         )
 
 
-def _report_links_to_other_identifiers(*, bind: sa.Connection) -> None:
-    """
-    Warn about linked results whose inline JSON records another identifier than the linked row.
-
-    After the drop those results read the linked row. Identifier hashes cover content, not
-    evaluation hashes or PyRIT versions, and each result keeps its own evaluation hash.
-    """
-    inline = f"result.{_INLINE_COLUMN}"
-    if bind.dialect.name == "mssql":
-        recorded = f"CASE WHEN ISJSON({inline}) = 1 THEN JSON_VALUE({inline}, '$.hash') END"
-    else:
-        recorded = f"CASE WHEN json_valid({inline}) THEN json_extract({inline}, '$.hash') END"
-    count = bind.execute(
-        sa.text(
-            f"""
-            SELECT COUNT(*) FROM "{_TABLE}" AS result
-            JOIN "AtomicAttackIdentifiers" AS identifier
-                ON identifier.hash = result.atomic_attack_identifier_hash
-            WHERE COALESCE({recorded}, '') <> result.atomic_attack_identifier_hash
-            """
-        )
-    ).scalar_one()
-    if count:
-        _LOGGER.warning(
-            "%d attack result(s) link an atomic attack identifier their inline JSON does not record; "
-            "they now read the linked identifier.",
-            count,
-        )
-
-
-def _backfill_eval_hashes(*, bind: sa.Connection) -> None:
-    """Copy each result's stored evaluation hash out of its inline JSON."""
+def _copy_eval_hashes(*, bind: sa.Connection) -> None:
+    """Copy evaluation hashes out of the inline JSON SQL can read; the linking pass corrects the rest."""
     if bind.dialect.name == "mssql":
         statement = f"""
             UPDATE [{_TABLE}]
@@ -251,16 +340,24 @@ def _backfill_eval_hashes(*, bind: sa.Connection) -> None:
             WHERE ISJSON([{_INLINE_COLUMN}]) = 1
         """
     else:
+        # SQLite may evaluate an AND in either order, and json_type raises on malformed JSON.
         statement = f"""
             UPDATE "{_TABLE}"
-            SET {_EVAL_HASH_COLUMN} = json_extract({_INLINE_COLUMN}, '$.eval_hash')
-            WHERE json_valid({_INLINE_COLUMN}) AND json_type({_INLINE_COLUMN}, '$.eval_hash') = 'text'
+            SET {_EVAL_HASH_COLUMN} = CASE
+                WHEN json_type({_INLINE_COLUMN}, '$.eval_hash') = 'text'
+                THEN json_extract({_INLINE_COLUMN}, '$.eval_hash')
+            END
+            WHERE json_valid({_INLINE_COLUMN})
         """
     bind.execute(sa.text(statement))
 
 
 def _restore_inline_identifiers(*, bind: sa.Connection) -> None:
-    """Copy each linked identifier back inline, stamped with the result's own evaluation hash."""
+    """
+    Copy each linked identifier back inline, stamped with the result's own evaluation hash.
+
+    Results linked to a sentinel have no evaluation hash, so their sentinel comes back unchanged.
+    """
     if bind.dialect.name == "mssql":
         statement = f"""
             UPDATE result
@@ -315,8 +412,7 @@ def upgrade() -> None:
     bind = op.get_bind()
     dialect = bind.dialect.name
     op.add_column(_TABLE, sa.Column(_EVAL_HASH_COLUMN, sa.String(64), nullable=True))
-    _backfill_eval_hashes(bind=bind)
-    _report_links_to_other_identifiers(bind=bind)
+    _copy_eval_hashes(bind=bind)
     _link_inline_identifiers(bind=bind)
     _drop_analytics_facts_index(dialect=dialect)
     op.drop_column(_TABLE, _RESOLVED_COLUMN)

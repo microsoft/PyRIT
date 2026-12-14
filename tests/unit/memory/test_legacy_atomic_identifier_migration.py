@@ -26,6 +26,7 @@ from alembic import command
 from sqlalchemy.orm import Session
 
 from build_scripts.check_sqlserver_migrations import _temporary_database
+from pyrit.analytics.technique_analysis import compute_technique_stats_async
 from pyrit.memory import AttackResultEntry, AzureSQLMemory, MemoryInterface, SQLiteMemory
 from pyrit.memory.alembic.versions import f2c6a8e0b419_nest_legacy_atomic_attack_identifiers as migration
 from pyrit.memory.alembic.versions.ab8f2c1a9d07_pre_alembic_release_schema import _CustomUUID
@@ -40,10 +41,12 @@ from pyrit.memory.migration import (
 )
 from pyrit.memory.query_control import QueryControl
 from pyrit.models import (
+    AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
     AttackAnalyticsDimension,
     AttackAnalyticsQuery,
     AttackIdentifier,
+    AttackTechniqueIdentifier,
     ComponentIdentifier,
     ConverterIdentifier,
     IdentifierFilter,
@@ -284,6 +287,7 @@ def _atomic(
     converters: tuple[str, ...] = (),
     eval_hash: str | None = None,
     scorer: ScorerIdentifier | None = None,
+    seeds: tuple[str, ...] = (),
 ) -> dict:
     identifier = AtomicAttackIdentifier.model_validate(
         {
@@ -298,7 +302,10 @@ def _atomic(
                     ],
                 )
             ).model_dump(),
-            "seed_identifiers": [SeedIdentifier(class_name="SeedObjective", class_module="tests", value=attack_class)],
+            "seed_identifiers": [
+                SeedIdentifier(class_name="SeedObjective", class_module="tests", value=value)
+                for value in seeds or (attack_class,)
+            ],
         }
     )
     return (identifier.with_eval_hash(eval_hash) if eval_hash else identifier).model_dump()
@@ -344,7 +351,11 @@ _OTHER = _atomic(attack_class="OtherAttack")
 _DANGLING = _atomic(attack_class="DanglingAttack")
 _EVAL_HASHES = ("1" * 64, "2" * 64, "9" * 64, "e" * 64)
 _WITH_CONVERTERS = {"pre_v1", "unlinked", "unlinked_copy"}
-_UNSUPPORTED = {"malformed", "array", "json_null", "empty", "sql_null"}
+# JSON that fails identifier validation, with an evaluation hash a sentinel must not keep.
+_INVALID_OBJECT = json.dumps(
+    {"class_name": "X", "class_module": "m", "params": {"a": 1}, "stray": 2, "eval_hash": "3" * 64}
+)
+_UNSUPPORTED = {"malformed", "array", "invalid_object", "json_null", "empty", "sql_null"}
 
 
 def _inline_values(*, dialect: str) -> dict[str, tuple[str | None, str | None]]:
@@ -359,6 +370,7 @@ def _inline_values(*, dialect: str) -> dict[str, tuple[str | None, str | None]]:
         "cleared": (None, _LINKED_STORED["hash"]),
         "malformed": ("not json {", None),
         "array": ("[1, 2]", None),
+        "invalid_object": (_INVALID_OBJECT, None),
         "json_null": ("null", None),
         "empty": ("{}", None),
         "sql_null": (None, None),
@@ -375,10 +387,12 @@ def _expected_links(*, names: Iterable[str]) -> dict[str, str | None]:
         "unlinked": _UNLINKED["hash"],
         "unlinked_copy": _UNLINKED["hash"],
         "linked": _LINKED_STORED["hash"],
-        "other_content": _LINKED_STORED["hash"],
+        # The inline JSON is the newest write, so the result is relinked to the identifier it records.
+        "other_content": _OTHER["hash"],
         "cleared": _LINKED_STORED["hash"],
         "malformed": _sentinel_hash("not json {"),
         "array": _sentinel_hash("[1, 2]"),
+        "invalid_object": _sentinel_hash(_INVALID_OBJECT),
         "dangling": _DANGLING["hash"],
     }
     return {name: links.get(name) for name in names}
@@ -510,6 +524,17 @@ def test_inline_drop_stores_unparseable_values_as_sentinel_rows(migrated: _Migra
         stored = _stored_identifiers(connection=connection)
     assert stored[_sentinel_hash("not json {")] == {_SENTINEL_KEY: "not json {"}
     assert stored[_sentinel_hash("[1, 2]")] == {_SENTINEL_KEY: "[1, 2]"}
+    assert stored[_sentinel_hash(_INVALID_OBJECT)] == {_SENTINEL_KEY: _INVALID_OBJECT}
+
+
+def test_migrated_sentinel_rows_are_not_listed_as_identifiers(migrated: _Migrated) -> None:
+    with migrated.engine.connect() as connection:
+        memory = _memory_on(connection)
+        listed = memory._execute_get_atomic_attack_identifiers()
+        by_hash = memory._execute_get_atomic_attack_identifiers(identifier_hashes=[_sentinel_hash("not json {")])
+    assert by_hash == []
+    assert _sentinel_hash("not json {") not in {identifier.hash for identifier in listed}
+    assert all(identifier.class_name == "AtomicAttack" for identifier in listed)
 
 
 def test_inline_drop_fills_the_promoted_columns_of_nested_identifiers(migrated: _Migrated) -> None:
@@ -549,22 +574,17 @@ def test_inline_drop_keeps_each_results_evaluation_hash(migrated: _Migrated) -> 
 
 
 def test_inline_drop_logs_what_it_linked(migrated: _Migrated) -> None:
+    # other_content is relinked; linked keeps its row, whose JSON differs only in its evaluation hash.
     if migrated.engine.dialect.name == "sqlite":
-        linked = "Linked 6 attack result(s) to 3 inline atomic attack identifier(s); 2 value(s) recorded no identifier."
+        linked = "Linked 7 attack result(s) and relinked 1"
+        empty = "2 inline value(s) recorded no identifier."
     else:
         # No dangling link, and the startup repair already stored the JSON null as SQL NULL.
-        linked = "Linked 5 attack result(s) to 2 inline atomic attack identifier(s); 1 value(s) recorded no identifier."
-    assert linked in migrated.log
+        linked = "Linked 6 attack result(s) and relinked 1"
+        empty = "1 inline value(s) recorded no identifier."
+    assert f"{linked} to the atomic attack identifier their inline JSON records; {empty}" in migrated.log
     assert (
-        "Preserved 2 unsupported inline atomic attack identifier value(s) as sentinel identifier rows."
-    ) in migrated.log
-
-
-def test_inline_drop_warns_about_links_their_json_does_not_record(migrated: _Migrated) -> None:
-    # Counts other_content and cleared, not linked, whose JSON differs only in its evaluation hash.
-    assert (
-        "2 attack result(s) link an atomic attack identifier their inline JSON does not record; "
-        "they now read the linked identifier."
+        "Preserved 3 unsupported inline atomic attack identifier value(s) as sentinel identifier rows."
     ) in migrated.log
 
 
@@ -588,7 +608,8 @@ def _matching(migrated: _Migrated, **filters: Any) -> set[str]:
     ("filters", "expected"),
     [
         ({"attack_classes": ["LegacyAttack"]}, {"pre_v1"}),
-        ({"attack_classes": ["CurrentAttack"]}, {"linked", "other_content", "cleared"}),
+        ({"attack_classes": ["CurrentAttack"]}, {"linked", "cleared"}),
+        ({"attack_classes": ["OtherAttack"]}, {"other_content"}),
         ({"converter_classes": ["LegacyConverter"]}, {"pre_v1"}),
         ({"converter_classes": ["NestedConverter"]}, {"unlinked", "unlinked_copy"}),
         ({"has_converters": True}, _WITH_CONVERTERS),
@@ -623,7 +644,7 @@ def test_migrated_results_match_the_evaluation_hash_they_were_written_with(
 
 
 def test_migrated_results_fill_the_option_lists(migrated: _Migrated) -> None:
-    attack_classes = {"CurrentAttack", "LegacyAttack", "NestedAttack"}
+    attack_classes = {"CurrentAttack", "LegacyAttack", "NestedAttack", "OtherAttack"}
     if "dangling" in migrated.ids:
         attack_classes.add("DanglingAttack")
     with migrated.engine.connect() as connection:
@@ -638,7 +659,7 @@ def test_migrated_results_keep_their_seed_keys(migrated: _Migrated) -> None:
         "unlinked": _UNLINKED,
         "unlinked_copy": _UNLINKED,
         "linked": _LINKED_STORED,
-        "other_content": _LINKED_STORED,
+        "other_content": _OTHER,
         "cleared": _LINKED_STORED,
         "dangling": _DANGLING,
     }
@@ -697,7 +718,8 @@ async def test_migrated_results_group_by_attack_type(migrated: _Migrated) -> Non
         await memory.dispose_engine_async()
     counts = {group.option.key.value: group.counts for group in report.groups}
     assert counts["legacyattack"] == {"success": 1}
-    assert counts["currentattack"] == {"success": 3}
+    assert counts["currentattack"] == {"success": 2}
+    assert counts["otherattack"] == {"success": 1}
 
 
 def test_inline_drop_downgrade_restores_inline_identifiers(legacy_engine) -> None:
@@ -714,11 +736,184 @@ def test_inline_drop_downgrade_restores_inline_identifiers(legacy_engine) -> Non
         again = {column: _result_values(connection=connection, ids=ids, column=column) for column in columns}
     check_schema_migrations(engine=legacy_engine)
     assert json.loads(restored["linked"]) == _LINKED_STORED | {"eval_hash": "2" * 64}
+    assert json.loads(restored["other_content"]) == _OTHER
     assert json.loads(restored["unlinked"]) == _UNLINKED
     assert json.loads(restored["malformed"]) == {_SENTINEL_KEY: "not json {"}
+    # A sentinel has no evaluation hash to stamp, so it comes back unchanged.
+    assert upgraded["atomic_attack_eval_hash"]["invalid_object"] is None
+    assert json.loads(restored["invalid_object"]) == {_SENTINEL_KEY: _INVALID_OBJECT}
     assert restored["sql_null"] is None
     assert resolved["pre_v1"] == _expected_links(names=["pre_v1"])["pre_v1"]
     assert again == upgraded
+
+
+def _insert_inline_result(connection: sa.Connection, *, raw: str | None, link: str | None) -> uuid.UUID:
+    """Insert one result at a revision that still has the inline column."""
+    results = sa.Table(
+        "AttackResultEntries",
+        sa.MetaData(),
+        sa.Column("id", _CustomUUID(), primary_key=True),
+        sa.Column("atomic_attack_identifier", sa.UnicodeText()),
+        autoload_with=connection,
+    )
+    result_id = uuid.uuid4()
+    connection.execute(
+        results.insert().values(
+            id=result_id,
+            conversation_id=f"conversation-{result_id}",
+            objective="objective",
+            outcome="success",
+            timestamp=dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
+            executed_turns=1,
+            execution_time_ms=1,
+            atomic_attack_identifier=raw,
+            atomic_attack_identifier_hash=link,
+        )
+    )
+    return result_id
+
+
+def _scenario_identifiers_before_v1_2() -> tuple[AtomicAttackIdentifier, AtomicAttackIdentifier]:
+    """
+    The identifiers a v1.0 or v1.1 scenario stored for one result.
+
+    The executor saved and linked ``build(attack_identifier=...)``; the scenario then wrote its
+    enriched identifier, with the technique and the objective seed, to the inline JSON only.
+
+    Returns:
+        tuple[AtomicAttackIdentifier, AtomicAttackIdentifier]: The linked and the inline identifier.
+    """
+    attack = AttackIdentifier(
+        class_name="EnrichedAttack",
+        class_module="tests",
+        objective_target=TargetIdentifier(class_name="Target", class_module="tests", model_name="model"),
+    )
+    linked = AtomicAttackIdentifier.build(attack_identifier=attack)
+    technique = AttackTechniqueIdentifier(
+        class_name="AttackTechnique",
+        class_module="pyrit.scenario.core.attack_technique",
+        attack=attack,
+        technique_seeds=[SeedIdentifier(class_name="SeedPrompt", class_module="tests", value="template {{ prompt }}")],
+    )
+    inline = AtomicAttackIdentifier.model_validate(
+        {
+            **AtomicAttackIdentifier.build(technique_identifier=technique).model_dump(),
+            "seed_identifiers": [SeedIdentifier(class_name="SeedObjective", class_module="tests", value="objective")],
+        }
+    )
+    return (
+        linked.with_eval_hash(AtomicAttackEvaluationIdentifier(linked).eval_hash),
+        inline.with_eval_hash(AtomicAttackEvaluationIdentifier(inline).eval_hash),
+    )
+
+
+def test_inline_drop_relinks_results_to_the_identifier_their_json_records(legacy_engine) -> None:
+    linked, inline = _scenario_identifiers_before_v1_2()
+    assert linked.hash != inline.hash
+    with legacy_engine.begin() as connection:
+        command.upgrade(_make_config(connection=connection), _INLINE.down_revision)
+        IdentifierGraphInserter(bind=connection).insert_atomic_attack(linked.model_dump())
+        _insert_inline_result(connection, raw=json.dumps(inline.model_dump()), link=linked.hash)
+        command.upgrade(_make_config(connection=connection), "head")
+        row = connection.execute(
+            sa.text('SELECT atomic_attack_identifier_hash, atomic_attack_eval_hash FROM "AttackResultEntries"')
+        ).one()
+        stored = _stored_identifiers(connection=connection)
+        seeds = (
+            connection.execute(
+                sa.text(
+                    'SELECT seed_identifier_hash FROM "AtomicAttackSeedIdentifiers" '
+                    "WHERE atomic_attack_identifier_hash = :h"
+                ),
+                {"h": inline.hash},
+            )
+            .scalars()
+            .all()
+        )
+    assert tuple(row) == (inline.hash, inline.eval_hash)
+    # The previously linked row stays for any other result that records it.
+    assert {linked.hash, inline.hash} <= set(stored)
+    assert list(seeds) == [inline.children["seed_identifiers"][0].hash]
+
+
+async def test_results_from_before_v1_2_read_their_scenario_identifier_after_the_upgrade(tmp_path) -> None:
+    linked, inline = _scenario_identifiers_before_v1_2()
+    db_path = tmp_path / "v1_1.sqlite"
+    with _disposable_engine(backend="sqlite", sqlite_path=db_path) as engine, engine.begin() as connection:
+        command.upgrade(_make_config(connection=connection), _INLINE.down_revision)
+        IdentifierGraphInserter(bind=connection).insert_atomic_attack(linked.model_dump())
+        _insert_inline_result(connection, raw=json.dumps(inline.model_dump()), link=linked.hash)
+    memory = SQLiteMemory.__new__(SQLiteMemory)
+    with patch.object(memory, "cleanup"):
+        memory.__init__(db_path=str(db_path))
+    try:
+        (result,) = await memory.get_attack_results_async()
+        by_seed = await memory.get_attack_results_async(
+            identifier_filters=[
+                IdentifierFilter(
+                    identifier_type=IdentifierType.ATTACK,
+                    property_path="$.children.seed_identifiers[0].value",
+                    value="objective",
+                )
+            ]
+        )
+        stats = await compute_technique_stats_async(technique_eval_hashes=[inline.eval_hash], memory=memory)
+    finally:
+        await memory.dispose_engine_async()
+    assert result.atomic_attack_identifier == inline
+    assert [found.attack_result_id for found in by_seed] == [result.attack_result_id]
+    assert stats[inline.eval_hash].successes == 1
+
+
+def _without_hashes(node: dict) -> dict:
+    """Copy an identifier node without its hash or any descendant's hash."""
+    node = {key: value for key, value in node.items() if key != "hash"}
+    if isinstance(node.get("children"), dict):
+        node["children"] = {
+            key: [_without_hashes(item) for item in value] if isinstance(value, list) else _without_hashes(value)
+            for key, value in node["children"].items()
+        }
+    return node
+
+
+def test_inline_drop_completes_graphs_stored_without_child_hashes(legacy_engine) -> None:
+    identifier = _atomic(
+        attack_class="IncompleteAttack", converters=("IncompleteConverter",), seeds=("first", "second")
+    )
+    # The v1.0 backfill skipped the hashless technique and first seed, and numbered the second seed 0.
+    stored = copy.deepcopy(identifier)
+    stored["children"]["attack_technique"] = _without_hashes(stored["children"]["attack_technique"])
+    del stored["children"]["seed_identifiers"][0]["hash"]
+    with legacy_engine.begin() as connection:
+        command.upgrade(_make_config(connection=connection), _INLINE.down_revision)
+        IdentifierGraphInserter(bind=connection).insert_atomic_attack(stored)
+        _insert_inline_result(connection, raw=json.dumps(stored), link=identifier["hash"])
+        command.upgrade(_make_config(connection=connection), "head")
+        chain = connection.execute(
+            sa.text(
+                'SELECT attack.class_name, converter.class_name FROM "AtomicAttackIdentifiers" atomic '
+                'JOIN "AttackTechniqueIdentifiers" technique '
+                "ON technique.hash = atomic.attack_technique_identifier_hash "
+                'JOIN "AttackIdentifiers" attack ON attack.hash = technique.attack_identifier_hash '
+                'JOIN "AttackRequestConverterIdentifiers" edge ON edge.attack_identifier_hash = attack.hash '
+                'JOIN "ConverterIdentifiers" converter ON converter.hash = edge.converter_identifier_hash '
+                "WHERE atomic.hash = :h"
+            ),
+            {"h": identifier["hash"]},
+        ).one()
+        seeds = (
+            connection.execute(
+                sa.text(
+                    'SELECT seed_identifier_hash FROM "AtomicAttackSeedIdentifiers" '
+                    "WHERE atomic_attack_identifier_hash = :h ORDER BY position"
+                ),
+                {"h": identifier["hash"]},
+            )
+            .scalars()
+            .all()
+        )
+        assert list(seeds) == [seed["hash"] for seed in identifier["children"]["seed_identifiers"]]
+    assert tuple(chain) == ("IncompleteAttack", "IncompleteConverter")
 
 
 @pytest.mark.parametrize("document", [None, {}, {_SENTINEL_KEY: "[]"}], ids=["sql-null", "empty", "sentinel"])

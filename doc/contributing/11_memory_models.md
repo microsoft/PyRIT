@@ -131,33 +131,18 @@ their existing selection. Turn bounds apply after selection, and neither mode
 deletes or rewrites stored duplicates.
 
 Revision `901e6c7bf9d4` follows the published `main` head `34a18645c7e9`. It
-bounds `outcome` to 16 characters and indexes the identifier reference with the
+bounds `outcome` to 16 characters and adds the computed
+`resolved_atomic_attack_identifier_hash` lookup, which it indexes with the
 scalar analytics facts. SQLite indexes the relevant JSON text with the scalar
 facts; SQL Server uses bounded scalar index keys and includes the JSON columns.
 The migration rejects oversized existing outcomes before altering the schema. It
 does not generate result IDs or repair historical metadata.
 
-Revision `4a7c2e9f1b36` keeps each result's atomic attack identifier only in
-`AtomicAttackIdentifiers`. It links every result that still had only inline
-identifier JSON, stores values it cannot parse as sentinel identifier rows, and
-copies each result's write-time evaluation hash into `atomic_attack_eval_hash`.
-It then drops the inline `atomic_attack_identifier` column and the computed
-`resolved_atomic_attack_identifier_hash` lookup that `901e6c7bf9d4` added, and
-keys the facts index on `atomic_attack_identifier_hash`. Filters, option lists,
-and analytics read only the identifier tables. Evaluation-hash filters read
-`atomic_attack_eval_hash`, because results from different releases can share one
-identifier row while recording different evaluation hashes. Azure SQL does not
-migrate on startup, so run this migration before deploying code that needs it.
-
-The same revision also adds `AttackResultEntries.objective_target_eval_hash_v1`,
-indexed alongside outcome. Only this one analytics revision is added to `main`.
+Revision `901e6c7bf9d4` also adds
+`AttackResultEntries.objective_target_eval_hash_v1`, indexed alongside outcome.
 New writes compute it from the recorded objective target; a bounded migration
 backfills supported historical result JSON, including the older direct-attack
 layout, and normalized target identifiers where the result JSON is absent.
-Replacing an atomic attack identifier updates its normalized graph/reference,
-its evaluation hash, and the frozen v1 target evaluation key in the same
-transaction. Clearing the identifier clears all three; updating a derived key
-directly is rejected.
 Unsupported target metadata is logged during backfill, and records without a
 supported target remain in the typed missing group; the saved result and its
 outcome are still counted.
@@ -181,6 +166,25 @@ new writes agree. Its downgrade keeps the corrected keys. Objective-target
 labels skip blank model names and fall back to the class name, which the SDK
 suffixes with a short key. With this correction the v1 definition is frozen
 again.
+
+Revision `4a7c2e9f1b36` keeps each result's atomic attack identifier only in
+`AtomicAttackIdentifiers`. It links every result with inline identifier JSON to
+the identifier that JSON records, completes identifier graphs that the v1.0
+backfill stored without the children it could not hash, and copies each
+result's write-time evaluation hash into `atomic_attack_eval_hash`. Releases
+before 1.2 updated the inline JSON without the link, so a result linked to
+another identifier is relinked; the old row stays. Values it cannot parse become
+sentinel rows, which results link and identifier readers skip. It then drops the
+inline `atomic_attack_identifier` column and the computed
+`resolved_atomic_attack_identifier_hash` lookup, and keys the facts index on
+`atomic_attack_identifier_hash`. Filters, option lists, and analytics read only
+the identifier tables. Evaluation-hash filters read `atomic_attack_eval_hash`,
+because results from different releases can share one identifier row while
+recording different evaluation hashes. Replacing an atomic attack identifier
+updates its normalized graph/reference, its evaluation hash, and the frozen v1
+target evaluation key in the same transaction. Clearing the identifier clears
+all three; updating a derived key directly is rejected. Azure SQL does not
+migrate on startup, so run this migration before deploying code that needs it.
 
 Filters OR values within each predicate (converter `ALL` is the exception) and AND
 separate predicates, including repeated dimensions. Missing metadata, recorded

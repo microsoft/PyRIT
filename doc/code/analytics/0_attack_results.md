@@ -744,8 +744,8 @@ The deterministic data contains 100,000 result IDs, two per conversation, all
 outcomes and result roles, skewed operations (one saved Operation holds 60%; the
 rest use 100 legacy Operation names), 50
 operators, 40 overlapping harm categories, 64 shared identifier configurations,
-eight models, overlapping converter pairs, known empty pipelines, supported
-legacy documents, missing identifiers, and 100,000 distinct case labels.
+eight models, overlapping converter pairs, known empty pipelines,
+missing identifiers, and 100,000 distinct case labels.
 Duplicated memberships must not multiply counts. An independent native async
 writer updates outcomes/recency and inserts IDs sharing an existing conversation.
 
@@ -803,7 +803,8 @@ SQLAlchemy 2.1.1, aiosqlite 0.22.1, and HTTPX 0.28.1. WAL applied only to the
 disposable database. The data shape and timing inclusions/exclusions are those
 described above. These recorded numbers predate the saved Operation in that data
 shape: they were measured with every row using a legacy Operation name and with
-a facet workload filtered by Operation name.
+a facet workload filtered by Operation name, and with 9% of results carrying an
+embedded legacy identifier document, which the benchmark no longer builds.
 
 | Workload | Cold (s) | Concurrent p95 (s) | Maximum (s) | Successful / error requests |
 |---|---:|---:|---:|---:|

@@ -1169,6 +1169,49 @@ async def _update_attack_result_via_async(
 
 
 @pytest.mark.parametrize("path", _ATTACK_RESULT_UPDATE_PATHS)
+async def test_update_attack_result_identifier_refreshes_derived_keys_async(
+    *, sqlite_instance: MemoryInterface, path: str
+) -> None:
+    original_target = TargetIdentifier(
+        class_name="MockTarget", class_module="tests", underlying_model_name="model", temperature=0.1
+    )
+    replacement_target = TargetIdentifier(
+        class_name="MockTarget", class_module="tests", underlying_model_name="model", temperature=0.8
+    )
+    result = AttackResult(
+        conversation_id=f"swap-{path}",
+        objective="Swap the identifier",
+        atomic_attack_identifier=AtomicAttackIdentifier.build(
+            attack_identifier=AttackIdentifier(
+                class_name="ProbeAttack", class_module="tests", objective_target=original_target
+            )
+        ),
+    )
+    replacement = AtomicAttackIdentifier.build(
+        attack_identifier=AttackIdentifier(
+            class_name="ProbeAttack", class_module="tests", objective_target=replacement_target
+        )
+    )
+    replacement_target_key = ObjectiveTargetAnalyticsIdentityV1.hash(identifier=replacement_target)
+    assert replacement_target_key != ObjectiveTargetAnalyticsIdentityV1.hash(identifier=original_target)
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
+
+    assert await _update_attack_result_via_async(
+        memory=sqlite_instance,
+        result=result,
+        path=path,
+        update_fields={"atomic_attack_identifier": replacement.model_dump()},
+    )
+
+    async with await sqlite_instance.get_session_async() as session:
+        entry = await session.get(AttackResultEntry, uuid.UUID(result.attack_result_id))
+        assert entry is not None
+        assert entry.atomic_attack_identifier_hash == replacement.hash
+        assert entry.atomic_attack_eval_hash == AtomicAttackEvaluationIdentifier(replacement).eval_hash
+        assert entry.objective_target_eval_hash_v1 == replacement_target_key
+
+
+@pytest.mark.parametrize("path", _ATTACK_RESULT_UPDATE_PATHS)
 @pytest.mark.parametrize(
     ("attribution", "label_field", "label_value"),
     [({"operator": "alice"}, "operator", "bob"), ({"operator": "alice", "operation": "op1"}, "operation", "op2")],
@@ -1318,7 +1361,9 @@ def test_normalize_attack_result_label_update_only_writes_named_attribution_colu
     assert other not in normalized
 
 
-@pytest.mark.parametrize("derived_field", ["atomic_attack_identifier_hash", "objective_target_eval_hash_v1"])
+@pytest.mark.parametrize(
+    "derived_field", ["atomic_attack_identifier_hash", "atomic_attack_eval_hash", "objective_target_eval_hash_v1"]
+)
 async def test_update_attack_result_rejects_direct_derived_identifier_fields(
     sqlite_instance: MemoryInterface, derived_field: str
 ) -> None:
@@ -1333,6 +1378,7 @@ async def test_update_attack_result_rejects_direct_derived_identifier_fields(
         entry = await session.get(AttackResultEntry, uuid.UUID(result.attack_result_id))
         assert entry is not None
         assert entry.atomic_attack_identifier_hash is None
+        assert entry.atomic_attack_eval_hash is None
         assert entry.objective_target_eval_hash_v1 is None
 
 

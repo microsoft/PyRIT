@@ -1407,14 +1407,14 @@ async def isolated_memory_factory():
         Singleton._instances.update(saved)
 
 
-def test_sqlite_older_than_3_35_fails_before_opening_the_database(isolated_memory_factory, tmp_path):
+def test_sqlite_older_than_3_35_5_fails_before_opening_the_database(isolated_memory_factory, tmp_path):
     database = tmp_path / "pyrit.db"
     with (
-        patch.object(sqlite3, "sqlite_version", "3.34.1"),
-        patch.object(sqlite3, "sqlite_version_info", (3, 34, 1)),
+        patch.object(sqlite3, "sqlite_version", "3.35.4"),
+        patch.object(sqlite3, "sqlite_version_info", (3, 35, 4)),
         pytest.raises(
             RuntimeError,
-            match=r"requires SQLite 3\.35\.0 or newer, but this Python links SQLite 3\.34\.1\. "
+            match=r"requires SQLite 3\.35\.5 or newer, but this Python links SQLite 3\.35\.4\. "
             r"Use a uv- or conda-managed Python",
         ),
     ):

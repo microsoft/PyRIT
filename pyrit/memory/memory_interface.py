@@ -2895,6 +2895,9 @@ class MemoryInterface(abc.ABC):
                 continue
             if entry.identifier_json is None:
                 raise ValueError(f"Identifier row {entry.hash} in {entry_type.__tablename__} has no identifier JSON.")
+            if set(entry.identifier_json) == {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}:
+                # A preserved legacy value that is not an identifier; results that link it read none.
+                continue
             identifier = identifier_type.model_validate(entry.identifier_json)
             if identifier.hash != entry.hash:
                 raise ValueError(
