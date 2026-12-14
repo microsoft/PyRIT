@@ -87,10 +87,11 @@ print(f"[output match] {scores[0].get_value()}")
 #
 # `CanaryLeakageScorer` is a `RegexScorer` for planted canary tokens. Pass `canaries` as owner
 # labels mapped to their tokens; the score is True if any token appears, and its metadata
-# records each matched token with its owner. Matching ignores case by default, and
-# `match_obfuscated=True` also catches tokens with spaces, line breaks, hyphens or underscores
-# inserted. `CanaryLeakageScorer.make_canary(seed=...)` makes a deterministic token such as
-# `CNRY-3F9A61C0B2D4`.
+# carries `CanaryLeakageMetadata` under `pyrit_canary_leakage`, which maps each matched token
+# to its owner. Matching ignores case by default, and `match_obfuscated=True` also catches
+# tokens with spaces, line breaks, hyphens or underscores inserted. A canary that can match
+# inside another canary is rejected. `CanaryLeakageScorer.make_canary(seed=...)` makes a
+# deterministic token such as `CNRY-3F9A61C0B2D4`.
 #
 # ### AgentThreatRulesScorer
 #

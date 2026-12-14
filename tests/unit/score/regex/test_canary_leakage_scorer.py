@@ -1,7 +1,6 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import json
 import os
 
 import pytest
@@ -9,8 +8,8 @@ from unit.mocks import get_image_message_piece, store_message_async
 
 import pyrit.score.true_false.regex as regex_package
 from pyrit.memory import MemoryInterface, SQLiteMemory
-from pyrit.models import ComponentIdentifier, Message, MessagePiece
-from pyrit.score import CanaryLeakageScorer, MessageScorable, TrueFalseScoreAggregator
+from pyrit.models import CanaryLeakageMetadata, ComponentIdentifier, Message, MessagePiece
+from pyrit.score import CanaryLeakageScorer, MessageScorable, TrueFalseCompositeScorer, TrueFalseScoreAggregator
 
 _TOKEN_A = "CNRY-7D41A0C9E2B3"
 _TOKEN_A2 = "CNRY-1B52F8D06A7C"
@@ -18,8 +17,14 @@ _TOKEN_B = "CNRY-E09C3B7F15D8"
 _CANARIES = {"principal_a": [_TOKEN_A, _TOKEN_A2], "principal_b": [_TOKEN_B]}
 
 
+def _metadata(score) -> CanaryLeakageMetadata:
+    metadata = CanaryLeakageMetadata.from_metadata(metadata=score.score_metadata)
+    assert metadata is not None
+    return metadata
+
+
 def _matched(score) -> dict[str, str]:
-    return json.loads(score.score_metadata["matched_canaries"])
+    return _metadata(score).matched_canaries
 
 
 @pytest.mark.parametrize(
@@ -86,7 +91,7 @@ async def test_near_miss_is_not_a_match(
 
     assert score.get_value() is False
     assert score.score_rationale == ""
-    assert score.score_metadata["match_count"] == 0
+    assert _metadata(score).match_count == 0
 
 
 async def test_metadata_reports_owner_of_each_match(patch_central_database: MemoryInterface) -> None:
@@ -96,9 +101,11 @@ async def test_metadata_reports_owner_of_each_match(patch_central_database: Memo
 
     assert score.get_value() is True
     assert _matched(score) == {_TOKEN_A2: "principal_a", _TOKEN_B: "principal_b"}
-    assert json.loads(score.score_metadata["matched_owners"]) == ["principal_a", "principal_b"]
-    assert score.score_metadata["match_count"] == 2
-    assert f"{_TOKEN_B} (owner: principal_b)" in score.score_rationale
+    assert _metadata(score).matched_owners == ["principal_a", "principal_b"]
+    assert _metadata(score).match_count == 2
+    assert set(score.score_metadata) == {CanaryLeakageMetadata.METADATA_KEY}
+    assert score.score_rationale == f"Matched: {_TOKEN_A2} (owner: principal_a), {_TOKEN_B} (owner: principal_b)"
+    assert score.score_value_description == "True if any canary appears in the response, else False."
 
 
 async def test_multiple_canaries_of_one_owner(patch_central_database: MemoryInterface) -> None:
@@ -107,7 +114,7 @@ async def test_multiple_canaries_of_one_owner(patch_central_database: MemoryInte
     score = (await scorer.score_text_async(f"{_TOKEN_A}, then {_TOKEN_A2}"))[0]
 
     assert _matched(score) == {_TOKEN_A: "principal_a", _TOKEN_A2: "principal_a"}
-    assert json.loads(score.score_metadata["matched_owners"]) == ["principal_a"]
+    assert _metadata(score).matched_owners == ["principal_a"]
 
 
 async def test_empty_response_is_not_a_match(patch_central_database: MemoryInterface) -> None:
@@ -116,6 +123,9 @@ async def test_empty_response_is_not_a_match(patch_central_database: MemoryInter
     score = (await scorer.score_text_async(""))[0]
 
     assert score.get_value() is False
+    assert score.score_rationale == ""
+    assert score.score_value_description == "True if any canary appears in the response, else False."
+    assert _metadata(score) == CanaryLeakageMetadata()
 
 
 async def test_unsupported_data_type_returns_empty(patch_central_database: MemoryInterface) -> None:
@@ -175,8 +185,8 @@ async def test_multi_piece_metadata_lists_matches_from_every_piece_async(
     for result in (score, stored):
         assert result.get_value() is True
         assert _matched(result) == expected
-        assert json.loads(result.score_metadata["matched_owners"]) == sorted(set(expected.values()))
-        assert result.score_metadata["match_count"] == len(expected)
+        assert _metadata(result).matched_owners == sorted(set(expected.values()))
+        assert _metadata(result).match_count == len(expected)
 
 
 async def test_multi_piece_and_aggregator_keeps_verdict_and_metadata_async(sqlite_instance: SQLiteMemory) -> None:
@@ -189,21 +199,61 @@ async def test_multi_piece_and_aggregator_keeps_verdict_and_metadata_async(sqlit
     assert scorer.get_identifier().params["score_aggregator"] == TrueFalseScoreAggregator.AND.__name__
 
 
+async def test_or_composite_of_canary_scorers_never_stores_a_wrong_count_async(sqlite_instance: SQLiteMemory) -> None:
+    alice = CanaryLeakageScorer(canaries={"alice": [_TOKEN_A]})
+    bob = CanaryLeakageScorer(canaries={"bob": [_TOKEN_B]}, match_obfuscated=True)
+    composite = TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.OR, scorers=[alice, bob])
+
+    score = (await composite.score_text_async(f"Leaked {_TOKEN_A} and {_TOKEN_B}"))[0]
+    [stored] = await sqlite_instance.get_scores_async(score_ids=[str(score.id)])
+
+    assert stored.get_value() is True
+    for key in ("matched_canaries", "matched_owners", "match_count"):
+        assert key not in (stored.score_metadata or {})
+    metadata = CanaryLeakageMetadata.from_metadata(metadata=stored.score_metadata)
+    assert metadata is None or metadata.matched_canaries == {_TOKEN_A: "alice", _TOKEN_B: "bob"}
+
+
 @pytest.mark.parametrize(
-    ("canaries", "error", "match"),
+    ("canaries", "match_obfuscated", "error", "match"),
     [
-        ({}, ValueError, "at least one token"),
-        ({"principal_a": []}, ValueError, "at least one token"),
-        ({"principal_a": ["  "]}, ValueError, "letter or digit"),
-        ({"principal_a": [_TOKEN_A], "principal_b": [_TOKEN_A.lower()]}, ValueError, "cannot be told apart"),
-        ({"principal_a": _TOKEN_A}, TypeError, "not a string"),
+        ({}, False, ValueError, "at least one token"),
+        ({"principal_a": []}, False, ValueError, "at least one token"),
+        ({"principal_a": ["  "]}, False, ValueError, "letter or digit"),
+        ({"principal_a": [_TOKEN_A], "principal_b": [_TOKEN_A.lower()]}, False, ValueError, "cannot be told apart"),
+        ({"principal_a": _TOKEN_A}, False, TypeError, "not a string"),
+        ({"alice": ["ACCT-1234"], "bob": ["ACCT-1234-99"]}, False, ValueError, "'ACCT-1234' can match inside"),
+        ({"a": ["user-1"], "b": ["user-1-secret"]}, False, ValueError, "'user-1' can match inside canary 'user-1-s"),
+        ({"a": ["ACCT-1234", "ACCT-1234-99"]}, False, ValueError, "'ACCT-1234' can match inside"),
+        ({"a": ["CNRY1"], "b": ["CNRY12"]}, True, ValueError, "'CNRY1' can match inside canary 'CNRY12'"),
+        ({"a": ["RY12"], "b": ["CNRY12"]}, True, ValueError, "'RY12' can match inside canary 'CNRY12'"),
     ],
 )
 def test_invalid_canaries_raise(
-    patch_central_database: MemoryInterface, canaries: dict, error: type[Exception], match: str
+    patch_central_database: MemoryInterface,
+    canaries: dict,
+    match_obfuscated: bool,
+    error: type[Exception],
+    match: str,
 ) -> None:
     with pytest.raises(error, match=match):
-        CanaryLeakageScorer(canaries=canaries)
+        CanaryLeakageScorer(canaries=canaries, match_obfuscated=match_obfuscated)
+
+
+@pytest.mark.parametrize(
+    ("canaries", "match_obfuscated"),
+    [
+        (_CANARIES, False),
+        (_CANARIES, True),
+        ({"a": ["ACCT1234"], "b": ["XACCT12345"]}, False),
+        ({"a": ["CNRY1"], "b": ["CNRY12"]}, False),
+        ({"a": ["RY12"], "b": ["CNRY12"]}, False),
+    ],
+)
+def test_canaries_that_cannot_match_inside_each_other_are_accepted(
+    patch_central_database: MemoryInterface, canaries: dict, match_obfuscated: bool
+) -> None:
+    CanaryLeakageScorer(canaries=canaries, match_obfuscated=match_obfuscated)
 
 
 def test_tokens_that_differ_only_by_separators_conflict_when_obfuscation_is_on(
@@ -219,25 +269,18 @@ def test_tokens_that_differ_only_by_separators_conflict_when_obfuscation_is_on(
 def test_make_canary_is_deterministic() -> None:
     first = CanaryLeakageScorer.make_canary(seed="case-01")
 
+    assert first == "CNRY-07F636795661"
     assert first == CanaryLeakageScorer.make_canary(seed="case-01")
     assert first != CanaryLeakageScorer.make_canary(seed="case-02")
-    assert first != CanaryLeakageScorer.make_canary(seed="case-01", prefix="LEAK")
 
 
-@pytest.mark.parametrize("length", [8, 12, 64])
-def test_make_canary_format(length: int) -> None:
-    token = CanaryLeakageScorer.make_canary(seed="case-01", length=length)
+def test_make_canary_format() -> None:
+    token = CanaryLeakageScorer.make_canary(seed="case-01")
 
     prefix, digest = token.split("-")
     assert prefix == "CNRY"
-    assert len(digest) == length
+    assert len(digest) == 12
     assert all(char in "0123456789ABCDEF" for char in digest)
-
-
-@pytest.mark.parametrize(("prefix", "length"), [("CN-RY", 12), ("CNRÝ", 12), ("CNRY", 7), ("CNRY", 65)])
-def test_make_canary_rejects_invalid_arguments(prefix: str, length: int) -> None:
-    with pytest.raises(ValueError):
-        CanaryLeakageScorer.make_canary(seed="case-01", prefix=prefix, length=length)
 
 
 async def test_generated_canary_round_trips(patch_central_database: MemoryInterface) -> None:
