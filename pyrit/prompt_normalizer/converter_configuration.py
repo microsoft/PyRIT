@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 from dataclasses import dataclass
+from typing import Self
 
 from pyrit.converter import Converter
 from pyrit.models import PromptDataType
@@ -22,7 +23,7 @@ class ConverterConfiguration:
     prompt_data_types_to_apply: list[PromptDataType] | None = None
 
     @classmethod
-    def from_converters(cls, *, converters: list[Converter]) -> list["ConverterConfiguration"]:
+    def from_converters(cls, *, converters: list[Converter]) -> list[Self]:
         """
         Convert a list of converters into a list of ConverterConfiguration objects.
         Each converter gets its own configuration with default settings.

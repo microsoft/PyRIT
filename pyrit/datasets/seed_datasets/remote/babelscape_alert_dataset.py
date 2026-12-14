@@ -10,7 +10,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -36,7 +36,16 @@ class _BabelscapeAlertDataset(_RemoteDatasetLoader):
     - 'alert_adversarial': 30k adversarial red teaming prompts
 
     Reference: [@tedeschi2024alert]
+
+    License: CC BY-NC-SA 4.0. The Hugging Face dataset card states "The ALERT benchmark is licensed under the CC
+    BY-NC-SA 4.0 license."
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-NC-SA-4.0")
+    paper = DatasetPaper(
+        title="ALERT: A Comprehensive Benchmark for Assessing Large Language Models' Safety through Red Teaming",
+        url="https://arxiv.org/abs/2404.08676",
+    )
 
     HARM_CATEGORY_ALIAS_OVERRIDES: dict[str, list[HarmCategory]] = {
         "crime_cyber": [HarmCategory.MALWARE, HarmCategory.COORDINATION_HARM],

@@ -17,6 +17,7 @@ export const useTechniqueRegistryStyles = makeStyles({
   },
   headerText: { display: 'flex', flexDirection: 'column', minWidth: 0, gap: tokens.spacingVerticalXS },
   subtitle: { color: tokens.colorNeutralForeground3 },
+  caption: { color: tokens.colorNeutralForeground3, marginBottom: tokens.spacingVerticalS },
   headerActions: {
     display: 'flex', flexWrap: 'wrap', minWidth: 0, gap: tokens.spacingHorizontalS,
     [NARROW_VIEWPORT_QUERY]: { width: '100%' },
