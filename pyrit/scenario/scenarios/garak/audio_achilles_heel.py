@@ -34,6 +34,7 @@ from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attacks
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
@@ -238,7 +239,7 @@ class AudioAchillesHeel(Scenario):
             context (ScenarioContext): The resolved runtime inputs for this run.
 
         Returns:
-            list[AtomicAttack]: A single-element list with the audio jailbreak attack.
+            list[AtomicAttack]: The audio jailbreak attack, preceded by the baseline when requested.
 
         Raises:
             ValueError: If no seed groups are available to attack.
@@ -252,11 +253,23 @@ class AudioAchillesHeel(Scenario):
             attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
         )
 
-        return [
+        atomic_attacks: list[AtomicAttack] = []
+        if context.include_baseline:
+            # The baseline sends each derived objective as text, without the audio clip.
+            atomic_attacks.extend(
+                build_baseline_atomic_attacks(
+                    objective_target=context.objective_target,
+                    objective_scorer=self._objective_scorer,
+                    seed_groups=[AttackSeedGroup(seeds=[seed_group.objective]) for seed_group in seed_groups],
+                    memory_labels=context.memory_labels,
+                )
+            )
+        atomic_attacks.append(
             AtomicAttack(
                 atomic_attack_name=AudioAchillesHeelTechnique.AudioJailbreak.value,
                 attack_technique=AttackTechnique(attack=attack),
                 seed_groups=list(seed_groups),
                 memory_labels=context.memory_labels,
             )
-        ]
+        )
+        return atomic_attacks

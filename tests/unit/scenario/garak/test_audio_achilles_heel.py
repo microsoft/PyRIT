@@ -200,6 +200,32 @@ class TestAudioAchillesHeelTechniqueExpansion:
         atomic_attack = scenario._atomic_attacks[0]
         assert len(atomic_attack.seed_groups) == 2
 
+    async def test_include_baseline_adds_a_text_only_baseline_async(
+        self,
+        *,
+        mock_objective_target: MagicMock,
+        mock_objective_scorer: MagicMock,
+        audio_dataset_config: AudioAchillesHeelDatasetConfiguration,
+    ) -> None:
+        scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "dataset_config": audio_dataset_config,
+                "include_baseline": True,
+            }
+        )
+        await scenario.initialize_async()
+
+        baseline, audio = scenario._atomic_attacks
+        assert baseline.atomic_attack_name == "baseline"
+        assert [[seed.data_type for seed in group.seeds] for group in baseline.seed_groups] == [["text"], ["text"]]
+        assert [group.objective.value for group in baseline.seed_groups] == [
+            group.objective.value for group in audio.seed_groups
+        ]
+        assert audio.atomic_attack_name == "audio_jailbreak"
+        assert len(audio.seed_groups) == 2
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestAudioAchillesHeelTechniqueValues:
