@@ -26,7 +26,7 @@ from alembic import command
 from sqlalchemy.orm import Session
 
 from build_scripts.check_sqlserver_migrations import _temporary_database
-from pyrit.analytics.technique_analysis import compute_technique_stats_async
+from pyrit.analytics import compute_technique_stats_async
 from pyrit.memory import AttackResultEntry, AzureSQLMemory, MemoryInterface, SQLiteMemory
 from pyrit.memory.alembic.versions import f2c6a8e0b419_nest_legacy_atomic_attack_identifiers as migration
 from pyrit.memory.alembic.versions.ab8f2c1a9d07_pre_alembic_release_schema import _CustomUUID
