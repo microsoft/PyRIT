@@ -330,10 +330,23 @@ async def test_export_defaults_to_docx(
         "Assessment",
         "1 Included finding",
     ]
-    # The document records the moment its filename names.
-    stamp = re.search(rf"-({UTC_STAMP})\.docx", response.headers["content-disposition"])
-    created = Document(BytesIO(response.content)).core_properties.created
-    assert stamp is not None and created is not None and f"{created:%Y-%m-%d-%H%M}-utc" == stamp[1]
+
+
+async def test_docx_export_records_the_moment_its_filename_names(
+    compatibility_headers: dict[str, str], named_findings_async: tuple[Operation, dict[str, Finding]]
+) -> None:
+    operation, named = named_findings_async
+
+    with patch.object(finding_export, "datetime") as clock:
+        clock.now.return_value = FILENAME_TIME
+        response = _export(
+            headers=compatibility_headers, operation_id=operation.id, finding_ids=[named["Included finding"].id]
+        )
+
+    assert response.status_code == 200
+    assert f"-{FILENAME_TIME.astimezone(UTC):%Y-%m-%d-%H%M}-utc.docx" in response.headers["content-disposition"]
+    properties = Document(BytesIO(response.content)).core_properties
+    assert properties.created == properties.modified == FILENAME_TIME
 
 
 def test_export_filename_uses_the_operation_id_and_utc() -> None:
