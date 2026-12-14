@@ -184,6 +184,16 @@ value: |
         assert isinstance(error.value.__cause__, InvalidJsonException)
         assert send.call_count == 2
 
+    async def test_markdown_fenced_batch_parses_without_retry_async(self) -> None:
+        generator = TargetObjectiveGenerator(target=MockPromptTarget())
+        response = Message.from_prompt(prompt='```json\n{"objectives": ["a", "b"]}\n```', role="assistant")
+        with patch.object(
+            generator._normalizer, "send_prompt_async", new_callable=AsyncMock, return_value=response
+        ) as send:
+            result = await generator.execute_async(instructions="Test", count=2)
+        assert result.objectives == ["a", "b"]
+        assert send.call_count == 1
+
     async def test_retries_complete_batch_async(self) -> None:
         generator = TargetObjectiveGenerator(target=MockPromptTarget())
         responses = [

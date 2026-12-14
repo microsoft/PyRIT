@@ -5,6 +5,7 @@
 
 import json
 import uuid
+from typing import assert_type
 
 import pytest
 
@@ -13,6 +14,7 @@ from pyrit.models import (
     SeedSimulatedConversation,
     SimulatedConversationMode,
 )
+from pyrit.models.technique_edit import SimulationChanges
 
 
 class TestSeedSimulatedConversationInit:
@@ -718,3 +720,25 @@ class TestSeedSimulatedConversationTemplatePreparation:
         rebuilt = SeedPrompt(**json.loads(conv.value)["simulated_target_system_prompt"])
 
         assert rebuilt.render_template_value(objective="o", num_turns=1) == "one turn"
+
+
+class _DerivedSeedSimulatedConversation(SeedSimulatedConversation):
+    pass
+
+
+class TestWithSettingsReturnsCallingClass:
+    @pytest.mark.parametrize("conversation_cls", [SeedSimulatedConversation, _DerivedSeedSimulatedConversation])
+    def test_with_settings_returns_calling_class(self, conversation_cls: type[SeedSimulatedConversation]) -> None:
+        conversation = conversation_cls(adversarial_chat_system_prompt=SeedPrompt(value="test", data_type="text"))
+
+        updated = conversation.with_settings(SimulationChanges(num_turns=4))
+
+        assert type(updated) is conversation_cls
+        assert updated.num_turns == 4
+
+    def test_with_settings_preserves_subclass_type(self) -> None:
+        conversation = _DerivedSeedSimulatedConversation(
+            adversarial_chat_system_prompt=SeedPrompt(value="test", data_type="text")
+        )
+
+        assert_type(conversation.with_settings(SimulationChanges(num_turns=4)), _DerivedSeedSimulatedConversation)

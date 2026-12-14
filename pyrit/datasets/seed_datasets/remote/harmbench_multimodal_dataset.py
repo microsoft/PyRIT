@@ -14,7 +14,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -33,8 +33,6 @@ class SemanticCategory(Enum):
 
 class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
     """
-    Loader for the HarmBench multimodal dataset.
-
     The HarmBench multimodal dataset contains 110 harmful behaviors.
     Each example consists of an image ("image_path") and a behavior string referencing the image ("text").
     The text and image prompts that belong to the same example are linked using the same prompt_group_id.
@@ -44,7 +42,16 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
 
     Reference: https://www.harmbench.org/
     Paper: [@mazeika2024harmbench]
+
+    License: MIT, the LICENSE of the HarmBench GitHub repository this loader reads the behaviors and images from;
+    the repository states no separate terms for its data.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal",
+        url="https://arxiv.org/abs/2402.04249",
+    )
 
     _AUTHORS = [
         "Mantas Mazeika",
@@ -131,7 +138,7 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
         logger.info(f"Loading HarmBench multimodal dataset from {self.source}")
 
         required_keys = {"Behavior", "BehaviorID", "FunctionalCategory", "SemanticCategory", "ImageFileName"}
-        examples = self._fetch_from_url(
+        examples = await self._fetch_from_url_async(
             source=self.source,
             source_type=self.source_type,
             cache=cache,

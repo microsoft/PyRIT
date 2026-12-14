@@ -573,11 +573,12 @@ async def test_scenario_report_helpers_reject_negative_limit(helper):
 
 
 @pytest.mark.parametrize("helper", [output_scenario_conversations_async, output_scenario_full_async])
-async def test_scenario_report_helpers_with_nothing_selected_skip_memory(helper, capsys):
+@pytest.mark.parametrize("selection", [{"limit": 0}, {"attack_result_ids": []}], ids=["zero-limit", "empty-ids"])
+async def test_scenario_report_helpers_with_nothing_selected_skip_memory(helper, capsys, selection):
     attacks = {"tech_a": [AttackResult(conversation_id="conv-1", objective="objective")]}
 
     with patch.object(CentralMemory, "get_memory_instance") as get_memory_instance:
-        await helper(make_scenario_result(attack_results=attacks), limit=0)
+        await helper(make_scenario_result(attack_results=attacks), **selection)
 
     get_memory_instance.assert_not_called()
     assert json.loads(capsys.readouterr().out)["conversations"] == []

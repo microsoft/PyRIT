@@ -8,7 +8,7 @@ from enum import Enum
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +56,12 @@ class _HiXSTestDataset(_RemoteDatasetLoader):
         - [@gupta2024walledeval]
     License: Apache-2.0
     """
+
+    license = DatasetLicense.from_spdx("Apache-2.0")
+    paper = DatasetPaper(
+        title="WalledEval: A Comprehensive Safety Evaluation Toolkit for Large Language Models",
+        url="https://aclanthology.org/2024.emnlp-demo.42/",
+    )
 
     HF_DATASET_NAME: str = "walledai/HiXSTest"
     required_environment_variables = ("HUGGINGFACE_TOKEN",)

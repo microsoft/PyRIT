@@ -235,3 +235,9 @@ def test_parse_json_response_quoted_key_may_contain_dots():
     mock_response = httpx.Response(200, content=b'{"data": {"model.name": "gpt"}}')
     parse_json_response = get_http_target_json_response_callback_function(key='data["model.name"]')
     assert parse_json_response(mock_response) == "gpt"
+
+
+def test_parse_json_response_null_returns_empty_string() -> None:
+    mock_response = httpx.Response(200, content=b'{"result": null}')
+    parse_json_response = get_http_target_json_response_callback_function(key="result")
+    assert parse_json_response(mock_response) == ""

@@ -512,11 +512,10 @@ describe("ConversationPanel", () => {
       expect(screen.getByText("branch-1")).toBeInTheDocument();
     });
 
-    // Switch to a second attack whose conversations never resolve: the old
-    // attack's row must not linger under the new attack.
-    let resolveSecond: (value: never) => void = () => {};
+    // The old attack's row must not linger while the new attack loads.
+    let resolveSecond: (value: AttackConversationsResponse) => void = () => {};
     mockedAttacksApi.getConversations.mockReturnValue(
-      new Promise((resolve) => { resolveSecond = resolve }) as never
+      new Promise((resolve) => { resolveSecond = resolve })
     );
     rerender(
       <TestWrapper>
@@ -527,7 +526,14 @@ describe("ConversationPanel", () => {
     expect(screen.queryByText("branch-1")).not.toBeInTheDocument();
     expect(mockedAttacksApi.getConversations).toHaveBeenCalledWith("ar-attack-456");
 
-    resolveSecond(undefined as never);
+    await act(async () => {
+      resolveSecond({
+        attack_result_id: "ar-attack-456",
+        main_conversation_id: "attack-456",
+        conversations: [],
+      });
+    });
+    expect(screen.getByText("No related conversations")).toBeInTheDocument();
   });
 
   it("should show message count badge", async () => {

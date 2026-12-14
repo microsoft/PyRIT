@@ -85,7 +85,7 @@ class ExactTextMatching(TextMatching):
             text = text.strip()
         if self._case_sensitive:
             return target in text
-        return target.lower() in text.lower()
+        return target.casefold() in text.casefold()
 
 
 class ApproximateTextMatching(TextMatching):
@@ -94,7 +94,8 @@ class ApproximateTextMatching(TextMatching):
 
     This strategy computes the proportion of character n-grams from the target
     that are present in the text. Useful for detecting partial matches, encoded
-    content, or text with variations.
+    content, or text with variations. A target shorter than ``n`` is compared as a
+    single n-gram, so it scores 1.0 when the text contains it and 0.0 otherwise.
 
     By default coverage is computed over the *distinct* target n-grams, so a short text that contains
     every distinct n-gram of a long repeated target scores 1.0. Set ``occurrence_sensitive=True`` to
@@ -184,16 +185,18 @@ class ApproximateTextMatching(TextMatching):
             return 0.0
         if not target.strip():
             return 0.0
-        if len(target) < self._n:
-            return 0.0
 
-        target_str = target if self._case_sensitive else target.lower()
-        text_str = text if self._case_sensitive else text.lower()
+        target_str = target if self._case_sensitive else target.casefold()
+        text_str = text if self._case_sensitive else text.casefold()
+        # A target shorter than n has no n-grams of its own; compare it as a single gram. Decide that before
+        # casefolding, which can lengthen a string ("ß" becomes "ss", "İ" becomes "i" plus a combining dot), and
+        # use the whole casefolded target as that gram.
+        n = len(target_str) if len(target) < self._n else self._n
 
         if self._occurrence_sensitive:
-            return self._calculate_occurrence_overlap(target=target_str, text=text_str)
+            return self._calculate_occurrence_overlap(target=target_str, text=text_str, n=n)
 
-        target_ngrams = {target_str[i : i + self._n] for i in range(len(target_str) - (self._n - 1))}
+        target_ngrams = {target_str[i : i + n] for i in range(len(target_str) - (n - 1))}
 
         if not target_ngrams:
             return 0.0
@@ -201,19 +204,20 @@ class ApproximateTextMatching(TextMatching):
         matching_ngrams = sum(int(ngram in text_str) for ngram in target_ngrams)
         return matching_ngrams / len(target_ngrams)
 
-    def _calculate_occurrence_overlap(self, *, target: str, text: str) -> float:
+    def _calculate_occurrence_overlap(self, *, target: str, text: str, n: int) -> float:
         """
         Calculate occurrence-sensitive n-gram coverage of the target by the text.
 
         Args:
             target (str): The normalized target string (at least ``n`` characters).
             text (str): The normalized text to search in.
+            n (int): The n-gram length to use.
 
         Returns:
             float: ``sum(min(target_count, text_count)) / total target windows``.
         """
-        target_counts = Counter(target[i : i + self._n] for i in range(len(target) - (self._n - 1)))
-        text_counts = Counter(text[i : i + self._n] for i in range(len(text) - (self._n - 1)))
+        target_counts = Counter(target[i : i + n] for i in range(len(target) - (n - 1)))
+        text_counts = Counter(text[i : i + n] for i in range(len(text) - (n - 1)))
         matched = sum(min(count, text_counts[ngram]) for ngram, count in target_counts.items())
         return matched / sum(target_counts.values())
 
