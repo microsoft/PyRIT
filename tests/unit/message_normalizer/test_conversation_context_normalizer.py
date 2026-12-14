@@ -117,7 +117,7 @@ class TestConversationContextNormalizerNormalizeStringAsync:
         assert "converted text" in result
         assert "(original: original text)" in result
 
-    async def test_media_converted_to_text_does_not_expose_original_path(self) -> None:
+    async def test_media_converted_to_text_does_not_expose_original_path_async(self) -> None:
         normalizer = ConversationContextNormalizer()
         transcribed = MessagePiece(
             role="user",
