@@ -39,7 +39,7 @@ from pyrit.models import (
     Score,
 )
 from pyrit.models.code_execution import STORED_ROW_CONTEXT_KEY
-from pyrit.score import SavedRecordObservationSource
+from pyrit.score import SavedObservationSource
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -432,10 +432,9 @@ async def test_a_stored_row_with_newer_fields_loads_without_them_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_saved_record_file_with_an_unknown_field_is_refused_async(tmp_path: Path) -> None:
+async def test_saved_observation_rejects_unknown_payload_fields_async(tmp_path: Path) -> None:
     scorable = MessageScorable(message_piece_ids=(uuid.uuid4(),))
     record = {
-        "schema_version": 1,
         "scorable": scorable.model_dump(mode="json"),
         "acquisition": "complete",
         "observed_at": "2026-12-03T17:05:00Z",
@@ -444,5 +443,7 @@ async def test_a_saved_record_file_with_an_unknown_field_is_refused_async(tmp_pa
     record_path = tmp_path / "record.json"
     record_path.write_text(json.dumps(record), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
-        await SavedRecordObservationSource(record_path=record_path).acquire_async(scorable=scorable)
+    with pytest.raises(ValueError, match="Extra inputs are not permitted") as error:
+        await SavedObservationSource(record_path=record_path).acquire_async(scorable=scorable)
+
+    assert all(field in str(error.value) for field in _NEWER_FIELDS)

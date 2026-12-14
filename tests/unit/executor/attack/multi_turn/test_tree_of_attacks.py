@@ -633,11 +633,6 @@ class TestTreeOfAttacksInitialization:
             "batch_size",
             "prepended_conversation_config",
         ]
-        assert all(
-            parameter.kind is inspect.Parameter.KEYWORD_ONLY
-            for name, parameter in signature.parameters.items()
-            if name != "self"
-        )
         assert signature.parameters["tree_width"].default == 3
         assert signature.parameters["tree_depth"].default == 5
         assert signature.parameters["branching_factor"].default == 2

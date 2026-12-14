@@ -30,7 +30,7 @@ async def test_image_transformation_runs_off_the_event_loop_async(converter: Bas
 
     def recording_transform(image: Image.Image, original_format: str) -> tuple[BytesIO, str]:
         transform_thread_ids.append(threading.get_ident())
-        return transform_image(image, original_format)
+        return transform_image(image=image, original_format=original_format)
 
     with (
         patch("pyrit.converter.base_image_to_image_converter.data_serializer_factory") as mock_factory,

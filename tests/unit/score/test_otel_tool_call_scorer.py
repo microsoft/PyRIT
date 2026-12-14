@@ -835,7 +835,7 @@ async def test_eviction_skips_complete_traces_that_hold_no_spans_async() -> None
     client.close()
 
 
-async def test_sdk_dropped_execution_marker_prevents_false_negative_async(sqlite_instance: SQLiteMemory) -> None:
+async def test_sdk_dropped_attribute_prevents_false_negative_async(sqlite_instance: SQLiteMemory) -> None:
     client = InMemoryTraceClient()
     provider = TracerProvider(
         sampler=ALWAYS_ON,
@@ -850,7 +850,9 @@ async def test_sdk_dropped_execution_marker_prevents_false_negative_async(sqlite
         assert await asyncio.to_thread(provider.force_flush)
         result = await client.get_spans_async(query=TraceQuery(scope=scope))
         assert len(result.spans) == 1
-        assert result.spans[0].attributes == {"gen_ai.tool.name": "lookup"}
+        # Which attribute survives the limit depends on the SDK: <= 1.45 evicts the
+        # oldest entry, >= 1.46 drops new keys. Either way exactly one is dropped.
+        assert len(result.spans[0].attributes) == 1
         assert not result.coverage.complete
         assert "capture_failed" in result.coverage.reasons
         with pytest.raises(ValueError, match="incomplete or lossy"):

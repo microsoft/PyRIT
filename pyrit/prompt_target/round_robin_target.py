@@ -456,18 +456,18 @@ def _validate_behavioral_consistency(targets: list[PromptTarget]) -> None:
     """
     first_id = targets[0].get_identifier()
 
-    def _resolve_param(identifier: ComponentIdentifier, param: str) -> Any:
+    def _resolve_param(identifier: ComponentIdentifier, *, param: str) -> Any:
         value = identifier.params.get(param)
         if (value is None or value == "") and param in TARGET_EVAL_PARAM_FALLBACKS:
             value = identifier.params.get(TARGET_EVAL_PARAM_FALLBACKS[param])
         return value
 
-    reference = {p: _resolve_param(first_id, p) for p in TARGET_EVAL_PARAMS}
+    reference = {p: _resolve_param(first_id, param=p) for p in TARGET_EVAL_PARAMS}
 
     for i, t in enumerate(targets[1:], start=1):
         t_id = t.get_identifier()
         for param in TARGET_EVAL_PARAMS:
-            actual = _resolve_param(t_id, param)
+            actual = _resolve_param(t_id, param=param)
             if actual != reference[param]:
                 raise ValueError(
                     f"Behavioral parameter '{param}' differs across targets: "
