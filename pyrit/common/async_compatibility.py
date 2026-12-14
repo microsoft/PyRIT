@@ -3,7 +3,8 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
-from functools import wraps
+from contextvars import copy_context
+from functools import partial, wraps
 from typing import Any, Concatenate, ParamSpec, TypeVar, cast
 
 from pyrit.common.deprecation import print_deprecation_message
@@ -23,19 +24,21 @@ async def run_legacy_sync_async(operation: Callable[P, R], *args: P.args, **kwar
     Raises:
         asyncio.CancelledError: After the worker finishes when the caller cancels.
     """
-    task = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
+    # Loop shutdown cancels every Task, even one behind shield. Keep the executor future directly.
+    call = partial(operation, *args, **kwargs)
+    worker = asyncio.get_running_loop().run_in_executor(None, copy_context().run, call)
     try:
-        return await asyncio.shield(task)
+        return await asyncio.shield(worker)
     except asyncio.CancelledError:
-        while not task.done():
+        while not worker.done():
             try:
-                await asyncio.shield(task)
+                await asyncio.shield(worker)
             except asyncio.CancelledError:
                 continue
             except Exception:
                 break
-        if not task.cancelled() and task.exception() is not None:
-            raise asyncio.CancelledError from task.exception()
+        if not worker.cancelled() and worker.exception() is not None:
+            raise asyncio.CancelledError from worker.exception()
         raise
 
 

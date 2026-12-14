@@ -508,6 +508,7 @@ async def test_send_prompt_with_system_calls_chat_complete(
     # Mock SDK response
     mock_response = MagicMock()
     mock_choice = MagicMock()
+    mock_choice.logprobs = None
     mock_choice.finish_reason = "stop"
     mock_message = MagicMock()
     mock_message.content = "hi"
@@ -547,6 +548,7 @@ async def test_send_prompt_async_with_delay(
     # Mock SDK response
     mock_response = MagicMock()
     mock_choice = MagicMock()
+    mock_choice.logprobs = None
     mock_choice.finish_reason = "stop"
     mock_message = MagicMock()
     mock_message.content = "hi"
@@ -599,6 +601,7 @@ def _make_lineage_message(*, role: ChatMessageRole, content: str) -> Message:
 def _make_mock_chat_completion(content: str = "response") -> MagicMock:
     mock = MagicMock(spec=ChatCompletion)
     mock.choices = [MagicMock()]
+    mock.choices[0].logprobs = None
     mock.choices[0].finish_reason = "stop"
     mock.choices[0].message.content = content
     mock.choices[0].message.audio = None

@@ -269,7 +269,7 @@ def test_chat_target_validation_honors_truncation_override():
     response = _chat_response(content="", finish_reason="stop")
 
     with patch.object(target, "_is_truncated_response", return_value=True):
-        target._validate_response(response, _piece())
+        target._validate_response(response=response, request=_piece())
 
 
 def test_responses_target_validation_honors_truncation_override():
@@ -277,4 +277,4 @@ def test_responses_target_validation_honors_truncation_override():
     response = _responses_response(status="failed")
 
     with patch.object(target, "_is_truncated_response", return_value=True):
-        target._validate_response(response, _piece())
+        target._validate_response(response=response, request=_piece())

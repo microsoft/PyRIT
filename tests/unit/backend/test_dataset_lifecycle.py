@@ -33,6 +33,7 @@ from pyrit.memory.memory_models import (
     DatasetMediaEntry,
     ScorableContentEntry,
 )
+from pyrit.memory.storage.storage import _resolve_blob_name
 from pyrit.models import (
     AttackSeedGroup,
     MessagePiece,
@@ -2167,7 +2168,7 @@ async def test_blob_upload_streams_inert_bytes_and_recognizes_signed_shared_refe
         # StorageIO resolves this alias to the same configured container/blob.
         alias = path.replace(".net/results/", ".net:443/other/")
         if reference != "signed-url":
-            alias = blob._resolve_blob_name(path)
+            alias = _resolve_blob_name(path)
             if reference == "windows-relative":
                 alias = alias.replace("/", "\\")
         else:

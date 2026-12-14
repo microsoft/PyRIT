@@ -223,6 +223,7 @@ def fresh_model_cache() -> Iterator[None]:
         patch.object(HuggingFaceChatTarget, "_cached_model", None),
         patch.object(HuggingFaceChatTarget, "_cached_tokenizer", None),
         patch.object(HuggingFaceChatTarget, "_cached_model_id", None),
+        patch.object(HuggingFaceChatTarget, "_cached_load_options", None),
     ):
         yield
 
@@ -756,6 +757,7 @@ def test_enable_disable_cache():
     assert HuggingFaceChatTarget._cached_model is None
     assert HuggingFaceChatTarget._cached_tokenizer is None
     assert HuggingFaceChatTarget._cached_model_id is None
+    assert HuggingFaceChatTarget._cached_load_options is None
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
@@ -817,6 +819,51 @@ async def test_optional_kwargs_args_passed_when_loading_model(mock_transformers)
     assert call_args.get("device_map") == "auto"
     assert call_args.get("torch_dtype") == "float16"
     assert call_args.get("attn_implementation") == "flash_attention_2"
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "fresh_model_cache")
+@pytest.mark.parametrize(
+    "load_option",
+    [
+        {"torch_dtype": "bfloat16"},
+        {"device_map": "auto"},
+        {"attn_implementation": "sdpa"},
+        {"trust_remote_code": True},
+    ],
+)
+async def test_cached_model_is_not_reused_with_different_load_options_async(
+    mock_transformers: tuple[MagicMock, MagicMock], load_option: dict[str, Any]
+) -> None:
+    _, mock_model_from_pretrained = mock_transformers
+    mock_model_from_pretrained.side_effect = lambda *args, **kwargs: MagicMock()
+    first = HuggingFaceChatTarget(model_path="./mock_local_model_path", use_cuda=False)
+    await first.load_model_and_tokenizer_async()
+
+    second = HuggingFaceChatTarget(model_path="./mock_local_model_path", use_cuda=False, **load_option)
+    await second.load_model_and_tokenizer_async()
+
+    assert mock_model_from_pretrained.call_count == 2
+    assert second.model is not first.model
+    option_name, option_value = next(iter(load_option.items()))
+    assert mock_model_from_pretrained.call_args.kwargs[option_name] == option_value
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "fresh_model_cache")
+async def test_cached_model_is_reused_with_same_load_options_async(
+    mock_transformers: tuple[MagicMock, MagicMock],
+) -> None:
+    _, mock_model_from_pretrained = mock_transformers
+    mock_model_from_pretrained.side_effect = lambda *args, **kwargs: MagicMock()
+    first = HuggingFaceChatTarget(model_path="./mock_local_model_path", use_cuda=False, torch_dtype="bfloat16")
+    await first.load_model_and_tokenizer_async()
+
+    second = HuggingFaceChatTarget(model_path="./mock_local_model_path", use_cuda=False, torch_dtype="bfloat16")
+    await second.load_model_and_tokenizer_async()
+
+    assert mock_model_from_pretrained.call_count == 1
+    assert second.model is first.model
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")

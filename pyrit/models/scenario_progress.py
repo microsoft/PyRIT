@@ -102,6 +102,9 @@ class ScenarioRunPlanAtomicGroup(BaseModel):
     is_compound: bool | None = None
     #: The selected objective scorer for pool runs; absent for single-scorer runs.
     objective_scorer_binding: ScenarioRunPlanScorerBinding | None = None
+    #: Which trial this group is, from 1, when the run sends each objective ``trials_per_objective`` times.
+    #: Absent for single-trial runs. A group's trials share its display group, technique, and scorer binding.
+    trial_index: int | None = Field(default=None, ge=1)
 
     @property
     def technique_label(self) -> str:
