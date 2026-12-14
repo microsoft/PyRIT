@@ -23,7 +23,6 @@ from pyrit.output._derivation import (
     attack_score_display,
     attack_technique_label,
     objective_scorer_label,
-    reporting_population,
     resolve_target_info,
     scenario_overview,
     select_attacks,
@@ -237,13 +236,13 @@ class JsonScenarioResultPrinter(ScenarioResultPrinterBase):
             },
             "scorer": scorer,
             "stats": {
-                "total_techniques": len(reporting_population(result).get_techniques_used()),
+                "total_techniques": overview.technique_count,
                 "total_objective_executions": overview.objective_executions,
                 "total_attempts": overview.attempts,
                 "overall_success_rate": overview.success_rate,
                 "outcomes": self._OUTCOME_ADAPTER.dump_python(overview.outcomes, mode="json"),
                 "producer_counts": self._PRODUCER_ADAPTER.dump_python(overview.producer_counts, mode="json"),
-                "unique_objectives": len(reporting_population(result).get_objectives()),
+                "unique_objectives": overview.objective_count,
                 "objective_scorer_scope": overview.objective_scorer_scope.value
                 if overview.objective_scorer_scope is not None
                 else None,

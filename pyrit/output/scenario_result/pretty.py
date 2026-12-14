@@ -12,7 +12,6 @@ from pyrit.output._derivation import (
     attack_technique_label,
     format_rate,
     objective_scorer_label,
-    reporting_population,
     resolve_target_info,
     scenario_overview,
     select_attacks,
@@ -191,7 +190,7 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
 
         lines = []
         lines.append(self._render_section_header("Overall Statistics"))
-        total_techniques = len(reporting_population(result).get_techniques_used())
+        total_techniques = overview.technique_count
         overall_rate = overview.success_rate
         mixed = overview.objective_scorer_scope == ScenarioObjectiveScorerScope.MIXED_SCORERS
 
@@ -234,8 +233,9 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             if scorer_line:
                 lines.append(self._format_colored(f"{self._indent * 2}• Objective Scorer: {scorer_line}", Fore.GREEN))
 
-        objectives = reporting_population(result).get_objectives()
-        lines.append(self._format_colored(f"{self._indent * 2}• Unique Objectives: {len(objectives)}", Fore.GREEN))
+        lines.append(
+            self._format_colored(f"{self._indent * 2}• Unique Objectives: {overview.objective_count}", Fore.GREEN)
+        )
 
         if len(overview.objective_scorers) > 1:
             lines.append(self._render_section_header("Results by Objective Scorer"))

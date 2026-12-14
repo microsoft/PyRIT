@@ -8,7 +8,14 @@ import json
 import pytest
 from unit.mocks import make_suite_execution, make_suite_execution_entry, make_suite_scenario_result
 
-from pyrit.models import SCENARIO_RUN_PLAN_METADATA_KEY, AttackOutcome
+from pyrit.analytics import compute_scenario_statistics
+from pyrit.models import (
+    SCENARIO_RUN_PLAN_METADATA_KEY,
+    AttackOutcome,
+    ComponentIdentifier,
+    ScenarioObjectiveScorerAttribution,
+    ScenarioObjectiveScorerScope,
+)
 from pyrit.output._derivation import scenario_overview, suite_entry_statistics
 from pyrit.output.scenario_result.html import HtmlScenarioReportPrinter
 from pyrit.output.scenario_result.json import JsonScenarioResultPrinter
@@ -60,6 +67,21 @@ def _result(*, baseline_only=False, shared_name=False):
 async def test_mixed_populations_keep_baseline_out_of_attack_rate(shared_name):
     execution, result = _result(shared_name=shared_name)
     before = result.model_dump(mode="json")
+    statistics = compute_scenario_statistics(result)
+    assert (statistics.overall.completed, statistics.overall.planned, statistics.overall.success_percentage) == (
+        2,
+        4,
+        50,
+    )
+    assert statistics.attempts == 2
+    assert sum(scorer.overall.completed for scorer in statistics.objective_scorers) == 2
+    assert statistics.attack_counts.completed == 1
+    assert statistics.baseline_counts.completed == 1
+    assert (statistics.attack_attempts, statistics.attack_technique_count, statistics.attack_objective_count) == (
+        1,
+        1,
+        1,
+    )
     overview = scenario_overview(result)
     assert (overview.objective_executions, overview.attempts, overview.success_rate) == (1, 1, 100)
     assert overview.baseline.completed == 1
@@ -88,6 +110,9 @@ async def test_mixed_populations_keep_baseline_out_of_attack_rate(shared_name):
 async def test_baseline_only_is_not_an_attack_failure(baseline_outcome):
     execution, result = _result(baseline_only=True)
     result.attack_results["control"][0].outcome = baseline_outcome
+    statistics = compute_scenario_statistics(result)
+    assert statistics.overall.completed == 1
+    assert statistics.attack_technique_count == statistics.attack_objective_count == 0
     counts = suite_entry_statistics(result)
     assert counts.completed == 0
     assert counts.planned == 0
@@ -143,6 +168,11 @@ def test_shared_name_missing_hash_remains_unattributed():
     ambiguous.timestamp = ambiguous.timestamp.replace(year=ambiguous.timestamp.year + 1)
     result.attack_results["attack"].append(ambiguous)
     before = result.model_dump(mode="json")
+    statistics = compute_scenario_statistics(result)
+    assert statistics.unattributed_attempts == 1
+    assert statistics.attempts == 3
+    assert statistics.attack_attempts == 2
+    assert statistics.attack_counts.completed == statistics.baseline_counts.completed == 1
     overview = scenario_overview(result)
     assert overview.objective_executions == 1
     assert overview.success_rate == 100
@@ -150,3 +180,20 @@ def test_shared_name_missing_hash_remains_unattributed():
     assert overview.baseline.failures == 1
     assert suite_entry_statistics(result).success_percentage == 100
     assert result.model_dump(mode="json") == before
+
+
+def test_baseline_scorer_binding_prevents_attack_run_scorer_fallback():
+    _, result = _result()
+    scorer = ComponentIdentifier(class_name="BaselineJudge", class_module="tests")
+    result.scenario_identifier = result.scenario_identifier.model_copy(update={"objective_scorer": scorer})
+    result.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]["atomic_groups"][1]["objective_scorer_binding"] = {
+        "candidate_index": 0,
+        "scorer_hash": scorer.hash,
+    }
+
+    overview = scenario_overview(result)
+
+    [attack_scorer] = overview.objective_scorers
+    assert attack_scorer.attribution == ScenarioObjectiveScorerAttribution.UNKNOWN
+    assert attack_scorer.scorer_hash is None
+    assert overview.objective_scorer_scope == ScenarioObjectiveScorerScope.UNKNOWN_SCORER

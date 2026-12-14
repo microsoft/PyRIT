@@ -54,6 +54,7 @@ from pyrit.models import (
     ScenarioProgressCounts,
     ScenarioRunPlan,
     ScenarioRunPlanAtomicGroup,
+    ScenarioRunPlanGroupKind,
     ScenarioRunPlanScorerBinding,
     config_hash,
 )
@@ -810,7 +811,6 @@ def compute_scenario_statistics(
     *,
     plan: ScenarioRunPlan | None = None,
     use_saved_plan: bool = True,
-    resolution_plan: ScenarioRunPlan | None = None,
 ) -> ScenarioExecutionStatistics:
     """
     Calculate effective execution-unit statistics for a scenario result.
@@ -820,31 +820,39 @@ def compute_scenario_statistics(
     groups come from ``display_group_map``. Producer counts include all saved attempts by recorded
     atomic attack name, even when a configuration matches no planned unit. Display groups use a
     resolved planned group when available, otherwise the saved display-group mapping.
+    Separate attack/baseline summaries use only explicit baseline group kinds, resolving identities
+    against the complete plan. All existing overall, group, scorer and progress counts remain
+    all-execution; unattributed attempts stay on the attack side.
 
     Args:
         scenario_result (ScenarioResult): The scenario result with its hydrated attack results.
         plan (ScenarioRunPlan | None): An explicit run plan. Defaults to None.
         use_saved_plan (bool): When ``plan`` is None, whether to use the plan saved in the result's
             metadata. Pass False to count the result as a legacy run. Defaults to True.
-        resolution_plan (ScenarioRunPlan | None): Full plan for attempt identity resolution when
-            reporting a subset of planned groups. Defaults to None (use the counting plan).
 
     Returns:
         ScenarioExecutionStatistics: Overall, per atomic attack, and per display group counts.
     """
     if plan is None and use_saved_plan:
         plan = load_scenario_run_plan(scenario_result)
-    plan_lookup = ScenarioPlanLookup.from_plan(plan=resolution_plan if resolution_plan is not None else plan)
-
-    attempts = [
-        resolve_attack_result_attempt(
-            atomic_attack_name=atomic_attack_name,
-            attack_result=attack_result,
-            plan_lookup=plan_lookup,
-        )
-        for atomic_attack_name, results in scenario_result.attack_results.items()
-        for attack_result in results
-    ]
+    plan_lookup = ScenarioPlanLookup.from_plan(plan=plan)
+    baseline_ids = (
+        {group.id for group in plan.atomic_groups if group.kind == ScenarioRunPlanGroupKind.BASELINE}
+        if plan is not None
+        else set()
+    )
+    attempts = []
+    attack_objectives: set[str] = set()
+    for atomic_attack_name, results in scenario_result.attack_results.items():
+        for attack_result in results:
+            attempt = resolve_attack_result_attempt(
+                atomic_attack_name=atomic_attack_name,
+                attack_result=attack_result,
+                plan_lookup=plan_lookup,
+            )
+            attempts.append(attempt)
+            if attempt.unit.atomic_group_id not in baseline_ids:
+                attack_objectives.add(attack_result.objective)
     attempts.sort(key=lambda attempt: (attempt.timestamp, attempt.attempt_id))
     attempts_by_unit: dict[ScenarioExecutionUnit, list[ScenarioAttempt]] = {}
     for attempt in attempts:
@@ -930,6 +938,22 @@ def compute_scenario_statistics(
         ),
         is_planned=planned is not None,
     )
+    attack_units = [unit for unit in counted_units if unit.atomic_group_id not in baseline_ids]
+    attack_attempts = [attempt for attempt in attempts if attempt.unit.atomic_group_id not in baseline_ids]
+    attack_objective_scorers = (
+        _compute_objective_scorer_statistics(
+            units=attack_units,
+            unit_names=unit_names,
+            attempts_by_unit=attempts_by_unit,
+            planned_groups_by_id=planned_groups_by_id,
+            run_scorer_identifier=(
+                run_scorer_identifier if isinstance(run_scorer_identifier, ComponentIdentifier) else None
+            ),
+            is_planned=planned is not None,
+        )
+        if baseline_ids
+        else objective_scorers
+    )
 
     return ScenarioExecutionStatistics(
         overall=_count(counted_units, producer_attempts=attempts),
@@ -955,6 +979,27 @@ def compute_scenario_statistics(
         objective_summaries=(
             compute_objective_summaries(plan=plan, attempts_by_unit=attempts_by_unit) if plan is not None else []
         ),
+        attack_counts=_count(attack_units, producer_attempts=attack_attempts) if baseline_ids else None,
+        baseline_counts=(
+            _count(
+                [unit for unit in counted_units if unit.atomic_group_id in baseline_ids],
+                producer_attempts=[attempt for attempt in attempts if attempt.unit.atomic_group_id in baseline_ids],
+            )
+            if baseline_ids
+            else None
+        ),
+        attack_attempts=sum(
+            len(select_execution_attempts(unit_attempts))
+            for unit, unit_attempts in attempts_by_unit.items()
+            if unit.atomic_group_id not in baseline_ids
+        ),
+        attack_objective_scorers=attack_objective_scorers,
+        attack_technique_count=(
+            len({group.technique_label for group in plan.atomic_groups if group.id not in baseline_ids})
+            if plan is not None
+            else len(scenario_result.get_display_groups())
+        ),
+        attack_objective_count=len(attack_objectives),
     )
 
 
