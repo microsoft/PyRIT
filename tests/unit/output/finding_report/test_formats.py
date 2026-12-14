@@ -5,6 +5,7 @@
 
 import html
 import re
+from dataclasses import replace
 from html.parser import HTMLParser
 from io import BytesIO
 
@@ -98,6 +99,19 @@ def test_every_format_shows_the_same_sections_in_the_same_order(rich_report: Fin
     ]
     assert _html_sections(rich_report) == sections
     assert _word_sections(rich_report) == sections
+
+
+def test_every_format_keeps_a_title_longer_than_word_properties_allow(rich_report: FindingReport) -> None:
+    report = replace(rich_report, operation_name="L" * 300)
+    title = f"Findings - {report.operation_name}"
+
+    document = Document(BytesIO(WordFindingReportFormat().render_report(report)))
+
+    assert MarkdownFindingReportFormat().render_report(report).startswith(f"# {title}\n")
+    assert HtmlFindingReportFormat().render_report(report).startswith(f"<h1>{title}</h1>")
+    assert document.paragraphs[0].text == title
+    # A Word document property holds at most 255 characters, so it keeps the title's start.
+    assert document.core_properties.title == title[:255]
 
 
 def _markdown_text(tokens: list[object]) -> str:

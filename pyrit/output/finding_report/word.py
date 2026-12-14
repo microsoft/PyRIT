@@ -37,6 +37,8 @@ _WORD_COLUMN_SHARES = (0.75, 0.25)
 _WORD_BULLET_STYLE = "List Bullet"
 # The template's List Bullet text indent, so an entry's lines align under its bullet text.
 _WORD_BULLET_TEXT_INDENT = Pt(18)
+# The most characters a document property such as the title holds; the heading keeps the whole title.
+_WORD_PROPERTY_LIMIT = 255
 
 
 class WordFindingReportFormat(FindingReportFormat[bytes]):
@@ -70,7 +72,8 @@ class WordFindingReportFormat(FindingReportFormat[bytes]):
         Start the document with its title, note, and the findings table's header row.
 
         Args:
-            title (str): The report's title, which also titles the document's properties.
+            title (str): The report's title, which also titles the document's properties, up to their 255-character
+                limit.
             note (str): The note under the title.
         """
         title = plain_text(title)
@@ -217,7 +220,7 @@ def _replace_template_metadata(*, document: DocxDocument, title: str, now: datet
         if setting.get(qn("w:name")) == "compatibilityMode":
             setting.set(qn("w:val"), _WORD_COMPATIBILITY_MODE)
     properties = document.core_properties
-    properties.title = title
+    properties.title = title[:_WORD_PROPERTY_LIMIT]
     properties.author = properties.comments = properties.last_modified_by = ""
     properties.created = properties.modified = now.astimezone(UTC)
     properties.revision = 1
