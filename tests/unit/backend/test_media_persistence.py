@@ -579,6 +579,27 @@ async def test_rejected_value_removes_media_saved_for_earlier_pieces(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_write_that_fails_partway_is_removed(sqlite_instance: SQLiteMemory) -> None:
+    """Message send doesn't track paths itself, so a partly written file must still be removed."""
+    piece = MessagePieceRequest(data_type="image_path", original_value="aW1hZ2U=", mime_type="image/png")
+    storage = sqlite_instance.results_storage_io
+    write = storage.write_file_async
+
+    async def partial_write_async(path: str, data: bytes) -> None:
+        await write(path, data[:2])
+        raise OSError("disk full")
+
+    with (
+        patch.object(storage, "write_file_async", side_effect=partial_write_async),
+        pytest.raises(OSError, match="disk full"),
+    ):
+        await persist_message_pieces_async(pieces=[piece])
+
+    assert piece.original_value == "aW1hZ2U="
+    assert not [path for path in Path(sqlite_instance.results_path).rglob("*") if path.is_file()]
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("same_object", [True, False])
 async def test_piece_listed_twice_is_saved_once(*, sqlite_instance: SQLiteMemory, same_object: bool) -> None:
     """The same piece object listed twice is saved once; equal but separate pieces each get a file."""

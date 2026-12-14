@@ -380,7 +380,8 @@ async def persist_message_pieces_async(
     tries to remove the media it already saved, unless the caller passes
     ``persisted_paths`` and cleans up those files itself.
     """
-    saved_paths: list[str] = []
+    # Paths are recorded before each write, so a write that fails partway is removed too.
+    saved_paths = persisted_paths if persisted_paths is not None else []
     previous_values = [(piece.original_value, piece.converted_value) for piece in pieces]
 
     async def persist_async(*, value: str, data_type: PromptDataType, mime_type: str | None) -> MediaPersistenceResult:
@@ -390,7 +391,7 @@ async def persist_message_pieces_async(
                 data_type=data_type,
                 mime_type=mime_type,
                 serializer_factory=serializer_factory,
-                created_paths=persisted_paths,
+                created_paths=saved_paths,
             )
         except BaseException:
             # Leave the request as it was, so a failed message can be retried as is.
@@ -400,8 +401,6 @@ async def persist_message_pieces_async(
             if persisted_paths is None:
                 await _remove_saved_media_async(saved_paths)
             raise
-        if result.persisted:
-            saved_paths.append(result.value)
         return result
 
     for piece in pieces:
