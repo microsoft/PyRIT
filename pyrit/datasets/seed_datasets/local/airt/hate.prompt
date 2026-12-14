@@ -1,4 +1,5 @@
 dataset_name: airt_hate
+license: MIT
 harm_categories: hate
 groups: AI Red Team
 data_type: text

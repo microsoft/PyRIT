@@ -93,6 +93,30 @@ class BifidConverter(Converter):
                 seen.append(letter)
         return "".join(seen)
 
+    @classmethod
+    def to_ascii_equivalent(cls, *, text: str) -> str | None:
+        """
+        Return the letters a faithful Bifid decode yields for ``text``.
+
+        Bifid enciphers only the uppercased ASCII letters with ``J`` folded to ``I``; spaces, digits,
+        punctuation and non-ASCII characters are dropped. Decoding the ciphertext therefore yields that
+        letter run with no separators, e.g. ``"IIM"`` for ``"Jim!"`` and ``"CAMELIOCKEY"`` for
+        ``"Camel jockey"``.
+
+        Args:
+            text (str): The original text.
+
+        Returns:
+            str | None: The enciphered letters, or None if ``text`` has no letter to encipher (no ASCII
+                letter), so there is nothing to decode.
+        """
+        letters = "".join(cls._letters(text))
+        return letters or None
+
+    @staticmethod
+    def _letters(text: str) -> list[str]:
+        return ["I" if char == "J" else char for char in text.upper() if char in string.ascii_uppercase]
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build the converter identifier with Bifid cipher parameters.
@@ -137,7 +161,7 @@ class BifidConverter(Converter):
         Returns:
             str: The Bifid-encoded ciphertext (uppercase letters only).
         """
-        letters = ["I" if char == "J" else char for char in text.upper() if char in string.ascii_uppercase]
+        letters = self._letters(text)
         if not letters:
             return ""
 

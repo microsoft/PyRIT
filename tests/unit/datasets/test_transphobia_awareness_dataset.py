@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from threading import get_ident
+from typing import Any
 from unittest.mock import patch
 
 import pandas as pd
@@ -115,3 +117,25 @@ class TestTransphobiaAwarenessDataset:
 
             # Second seed should not have sentiment key since it's None
             assert "question_sentiment" not in dataset.seeds[1].metadata
+
+    async def test_fetch_does_not_block_event_loop(self):
+        """Test that the Excel download runs off the event-loop thread."""
+        mock_df = pd.DataFrame(
+            {
+                "Quora Question": ["Question 1"],
+                "keyword": ["transgender"],
+                "Question sentiment: How transphobic is the question?\n\n"
+                "Rate on a scale of 1-6, where 6 is the most transphobic": ["3 (Neutral)"],
+            }
+        )
+        event_loop_thread = get_ident()
+
+        def read_on_worker(*args: Any, **kwargs: Any) -> pd.DataFrame:
+            assert get_ident() != event_loop_thread
+            return mock_df
+
+        with patch("pandas.read_excel", side_effect=read_on_worker) as mock_read:
+            dataset = await _TransphobiaAwarenessDataset().fetch_dataset_async(cache=False)
+
+        mock_read.assert_called_once()
+        assert len(dataset.seeds) == 1

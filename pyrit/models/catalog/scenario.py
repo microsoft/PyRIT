@@ -36,6 +36,7 @@ from pyrit.models.results.scenario_result import ScenarioRunState
 from pyrit.models.retry_event import RetryEvent
 from pyrit.models.scenario_dataset import (
     DATASET_FILTERS,
+    DatasetExampleSelection,
     DatasetLimitInputValue,
     DatasetSourceInput,
     ScenarioDatasetOptions,
@@ -147,6 +148,13 @@ class _DatasetRequestModel(BaseModel):
 
     datasets: ScenarioDatasetRequest | None = Field(
         None, description="Dataset sources, limits, fetch policy, and filters. Omit to use scenario defaults."
+    )
+    example_selection: DatasetExampleSelection | None = Field(
+        None,
+        description=(
+            "Exact stored examples. Omit for named-dataset behavior. "
+            "Cannot be combined with sources, filters, limits, fetch, or deprecated dataset fields."
+        ),
     )
     dataset_names: _RequestNames | None = Field(None, description="Deprecated; use datasets.sources.")
     max_dataset_size: DatasetLimitInputValue = Field("default", description="Deprecated; use datasets.max_total.")
@@ -696,6 +704,13 @@ class ScenarioRunListItem(BaseModel):
     completed_at: datetime | None = Field(None, description="When the scenario finished")
     pyrit_version: str | None = Field(None, description="PyRIT version that created the run")
     target: "ScenarioTargetSummary | None" = Field(None, description="Safe objective-target identity")
+    scorer: "ScenarioScorerSummary | None" = Field(
+        None, description="Objective scorer the run recorded, or None for runs that recorded none"
+    )
+    scorer_error: str | None = Field(
+        None,
+        description="Why the recorded objective scorer could not be read, or None when it was read or never recorded",
+    )
     datasets_used: list[str] = Field(default_factory=list, description="Resolved datasets selected for the run")
     scenario_parameters: dict[str, Any] = Field(
         default_factory=dict,
@@ -721,6 +736,14 @@ class ScenarioTargetSummary(BaseModel):
     endpoint: str | None = Field(None, description="Configured endpoint, when present")
     model_name: str | None = Field(None, description="Configured model or deployment name")
     identifier_hash: str | None = Field(None, description="Canonical target identifier hash")
+
+
+class ScenarioScorerSummary(BaseModel):
+    """Secret-free objective-scorer identity suitable for scenario history."""
+
+    scorer_type: str = Field(..., description="Scorer implementation type")
+    display_type: str = Field(..., description="Scorer type including any wrapped sub-scorer types")
+    identifier_hash: str = Field(..., description="Canonical scorer identifier hash, matching registered scorers")
 
 
 ScenarioRunSummary.model_rebuild()

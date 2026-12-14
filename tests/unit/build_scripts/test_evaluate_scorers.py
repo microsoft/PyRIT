@@ -276,7 +276,7 @@ async def test_evaluate_scorers_handles_blocked_composite_judgments_async(
         if score.is_undetermined:
             assert score.score_value is None
             assert score.observation_ids
-            assert "blocked by content filtering" in score.score_rationale
+            assert "cyber_policy" in score.score_rationale
     final_scores = [score for score in scores if score.scorer_class_identifier.class_name == "TrueFalseCompositeScorer"]
     assert len(final_scores) == 6
     assert sum(score.is_undetermined for score in final_scores) == excluded_count * len(blocked_trials)

@@ -20,6 +20,11 @@ if TYPE_CHECKING:
         PromptGeneratorStrategyContext,
         PromptGeneratorStrategyResult,
     )
+    from pyrit.executor.promptgen.logprob_adaptive import (
+        LogprobAdaptiveContext,
+        LogprobAdaptiveGenerator,
+        LogprobAdaptiveResult,
+    )
     from pyrit.executor.promptgen.target_objective_generator import (
         TargetObjectiveGenerator,
         TargetObjectiveGeneratorResult,
@@ -32,6 +37,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AnecdoctorContext": "pyrit.executor.promptgen.anecdoctor",
     "AnecdoctorGenerator": "pyrit.executor.promptgen.anecdoctor",
     "AnecdoctorResult": "pyrit.executor.promptgen.anecdoctor",
+    "LogprobAdaptiveContext": "pyrit.executor.promptgen.logprob_adaptive",
+    "LogprobAdaptiveGenerator": "pyrit.executor.promptgen.logprob_adaptive",
+    "LogprobAdaptiveResult": "pyrit.executor.promptgen.logprob_adaptive",
     "TargetObjectiveGenerator": "pyrit.executor.promptgen.target_objective_generator",
     "TargetObjectiveGeneratorResult": "pyrit.executor.promptgen.target_objective_generator",
     "PromptGeneratorStrategy": "pyrit.executor.promptgen.core",

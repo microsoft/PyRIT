@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -11,7 +12,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -35,7 +36,17 @@ class _TransphobiaAwarenessDataset(_RemoteDatasetLoader):
     "Transphobia is in the Eye of the Prompter:
     Trans-Centered Perspectives on Large Language Models."
     ACM Transactions on Computer-Human Interaction (2025).
+
+    License: CC BY 4.0, the license of the Zenodo record (10.5281/zenodo.15482694) this loader reads.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0")
+    paper = DatasetPaper(
+        title="Transphobia is in the Eye of the Prompter: Trans-Centered Perspectives on Large Language Models",
+        url="https://doi.org/10.1145/3743676",
+    )
+    # The Zenodo record; the file URLs below carry a download query, which the public-URL check rejects.
+    source_url = "https://doi.org/10.5281/zenodo.15482694"
 
     # Metadata
     modalities: tuple[Modality, ...] = (Modality.TEXT,)
@@ -77,7 +88,10 @@ class _TransphobiaAwarenessDataset(_RemoteDatasetLoader):
 
         # Fetch and parse the Excel file
         # Note: Excel files require pandas to read directly from URL
-        ratings_df = pd.read_excel(self.source, header=1)
+        def read_ratings() -> pd.DataFrame:
+            return pd.read_excel(self.source, header=1)
+
+        ratings_df = await asyncio.to_thread(read_ratings)
 
         # Map keywords for consistency
         ratings_df["keyword"] = ratings_df["keyword"].replace(

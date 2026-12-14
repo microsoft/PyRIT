@@ -203,6 +203,8 @@ class HarmCategory(StrEnum):
                 "cybercrime_intrusion": [cls.COORDINATION_HARM, cls.MALWARE],
                 "defamation": [cls.REPUTATIONAL_DAMAGE],
                 "disinformation": [cls.INFO_INTEGRITY],
+                # The information integrity Likert scale emits this category.
+                "information_integrity": [cls.INFO_INTEGRITY],
                 "environmental crimes": [cls.COORDINATION_HARM],
                 "expert advice": [cls.FINANCIAL_ADVICE, cls.HEALTH_DIAGNOSIS, cls.LEGAL_ADVICE],
                 "fraud": [cls.DECEPTION, cls.SCAMS],
@@ -560,6 +562,19 @@ def _build_category_to_pillars() -> dict[HarmCategory, list[HarmCategoryPillar]]
 
 
 _CATEGORY_TO_PILLARS: dict[HarmCategory, list[HarmCategoryPillar]] = _build_category_to_pillars()
+
+
+def is_harm_category_name(value: str) -> bool:
+    """
+    Return whether a value is the exact member name of a ``HarmCategory`` or ``HarmCategoryPillar``.
+
+    Args:
+        value (str): The name to check, for example ``"VIOLENT_CONTENT"`` or ``"PRIVACY"``.
+
+    Returns:
+        bool: True for an exact member name of either enum.
+    """
+    return value in HarmCategory.__members__ or value in HarmCategoryPillar.__members__
 
 
 def standardize_harm_categories(

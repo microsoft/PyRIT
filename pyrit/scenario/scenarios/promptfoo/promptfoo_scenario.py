@@ -267,20 +267,27 @@ class PromptfooScenario(Scenario):
         Args:
             fetch (DatasetFetchPolicy | None): Optional policy for this operation only.
         """
-        config = self._dataset_config
-        if config.source_kind is DatasetSourceKind.MEMORY and not isinstance(
-            config, CompoundDatasetAttackConfiguration
-        ):
-            unprovided = {source.name for source in config.sources if source.provider is None}
-            providers = await run_legacy_sync_async(self._build_providers, dataset_names=unprovided)
-            if providers:
-                self._dataset_config = config.with_overrides(
-                    sources=[
-                        replace(source, provider=providers[source.name]) if source.name in providers else source
-                        for source in config.sources
-                    ]
-                )
+        await self._attach_generators_async()
         await super()._prepare_datasets_async(fetch=fetch)
+
+    async def _check_dataset_preparation_async(self) -> None:
+        """Attach each plugin's generator first, so a pending run accepts the datasets it will generate."""
+        await self._attach_generators_async()
+        await super()._check_dataset_preparation_async()
+
+    async def _attach_generators_async(self) -> None:
+        config = self._dataset_config
+        if config.source_kind is not DatasetSourceKind.MEMORY or isinstance(config, CompoundDatasetAttackConfiguration):
+            return
+        unprovided = {source.name for source in config.sources if source.provider is None}
+        providers = await run_legacy_sync_async(self._build_providers, dataset_names=unprovided)
+        if providers:
+            self._dataset_config = config.with_overrides(
+                sources=[
+                    replace(source, provider=providers[source.name]) if source.name in providers else source
+                    for source in config.sources
+                ]
+            )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

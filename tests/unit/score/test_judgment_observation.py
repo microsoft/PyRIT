@@ -1337,6 +1337,7 @@ async def test_judgment_leaf_replays_its_projected_expectation_async(
 async def test_blocked_judgment_fallback_retains_error_observation_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
+    blocked_value = json.dumps({"status_code": 400, "message": "{'error': {'code': 'cyber_policy'}}"})
     target = MagicMock(spec=PromptTarget)
     target.send_prompt_async = AsyncMock(
         return_value=[
@@ -1344,9 +1345,9 @@ async def test_blocked_judgment_fallback_retains_error_observation_async(
                 message_pieces=[
                     MessagePiece(
                         role="assistant",
-                        original_value="",
+                        original_value=blocked_value,
                         original_value_data_type="error",
-                        converted_value="",
+                        converted_value=blocked_value,
                         converted_value_data_type="error",
                         response_error="blocked",
                     )
@@ -1372,6 +1373,10 @@ async def test_blocked_judgment_fallback_retains_error_observation_async(
 
     replay = (await scorer.score_observation_async(observation=observation, expectation=expectation))[0]
     assert replay.is_undetermined
+    # Replay rebuilds the provider's reason from the stored response, so it reads like the live score.
+    assert "'code': 'cyber_policy'" in score.score_rationale
+    assert replay.score_rationale == score.score_rationale
+    assert replay.score_value_description == score.score_value_description
 
     scorer.raise_if_scorer_blocks = True
     with pytest.raises(NonReplayableObservationError, match="raise_if_scorer_blocks=False"):
@@ -1542,6 +1547,11 @@ async def test_general_scorer_rejects_replay_when_category_policy_changes_async(
     changed_handler = JsonSchemaResponseHandler(category_conflict_policy=changed_policy)
     changed = _general_scorer(scorer_type, target=target, category="harm", response_handler=changed_handler)
 
+    # ResponseHandler identity includes category_conflict_policy, so replay is rejected at scorer validation.
+    with pytest.raises(NonReplayableObservationError, match="scorer configuration that acquired it"):
+        await changed.score_observation_async(observation=observation, expectation=expectation)
+    # Even when source_identifier matches (e.g. legacy acquisitions), the replay contract still rejects policy drift.
+    changed._identifier = scorer.get_identifier()
     with pytest.raises(NonReplayableObservationError, match="handler or category"):
         await changed.score_observation_async(observation=observation, expectation=expectation)
     target.send_prompt_async.assert_awaited_once()

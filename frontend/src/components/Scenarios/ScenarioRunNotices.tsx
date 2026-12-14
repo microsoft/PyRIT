@@ -7,7 +7,7 @@ import type {
   ScenarioProgressResult,
   ScenarioProgressSummary,
 } from '@/types'
-import type { ScenarioRunProgressState } from '@/utils/scenarioRunProgress'
+import { compareAttempts, type ScenarioRunProgressState } from '@/utils/scenarioRunProgress'
 
 import { useScenarioRunPageStyles } from './ScenarioRunPage.styles'
 
@@ -25,13 +25,19 @@ interface ScenarioRunNoticesProps {
 export default function ScenarioRunNotices({ run, summary, state, inlineAttempt, onRetry, onOpenAttempt }: ScenarioRunNoticesProps) {
   const styles = useScenarioRunPageStyles()
   const overall = summary.overall
+  const currentErrors = overall.outcomes?.errors ?? overall.errors
   const inlineError = inlineAttempt?.outcome === 'error' ? inlineAttempt : null
-  const firstError = inlineError ? undefined : state.results.find((attempt) => attempt.outcome === 'error')
+  const latestAttempts = new Map<string, ScenarioProgressResult>()
+  for (const attempt of [...state.results].sort(compareAttempts)) {
+    if (attempt.attempt_index != null) continue
+    latestAttempts.set(JSON.stringify([attempt.atomic_group_id, attempt.seed_group_id]), attempt)
+  }
+  const firstError = inlineError ? undefined : [...latestAttempts.values()].find((attempt) => attempt.outcome === 'error')
   const runErrorShownInline = inlineError !== null && run.error === inlineError.error_message
     && (!run.error_type || run.error_type === inlineError.error_type)
   const runError = run.error && !runErrorShownInline ? run.error : null
   const pending = run.dataset_preparation_pending === true
-  const showRunNotice = Boolean(runError) || (!inlineError && (run.status === 'FAILED' || overall.errors > 0))
+  const showRunNotice = Boolean(runError) || (!inlineError && (run.status === 'FAILED' || currentErrors > 0))
     || (run.status === 'CANCELLED' && pending)
   const unmatched = summary.unattributed_attempts ?? 0
   const overloaded = state.overloadSummaries.length > 0
@@ -40,7 +46,7 @@ export default function ScenarioRunNotices({ run, summary, state, inlineAttempt,
   if (unmatched > 0) notices.push(`${unmatched} execution${unmatched === 1 ? '' : 's'} could not be matched to the saved plan.`)
   // A run still preparing datasets has no plan yet, which is expected rather than incomplete.
   if (!state.planComplete && !pending) notices.push('The saved execution plan is incomplete; some totals cannot be verified.')
-  const runIntent = run.status === 'FAILED' ? 'error' : run.status === 'CANCELLED' && overall.errors === 0 ? 'info' : 'warning'
+  const runIntent = run.status === 'FAILED' ? 'error' : run.status === 'CANCELLED' && currentErrors === 0 ? 'info' : 'warning'
 
   return (
     <>
@@ -53,7 +59,7 @@ export default function ScenarioRunNotices({ run, summary, state, inlineAttempt,
             ? pending
               ? 'Scan cancelled before execution. Use Rerun with changes to review the configuration.'
               : 'Scan cancelled.'
-          : `${overall.errors} attack${overall.errors === 1 ? '' : 's'} ended with an error.`}
+          : `${currentErrors} attack${currentErrors === 1 ? '' : 's'} ended with an error.`}
           {firstError && <Button appearance="transparent" onClick={(event) => { onOpenAttempt(firstError, event.currentTarget) }}>
             View attack
           </Button>}

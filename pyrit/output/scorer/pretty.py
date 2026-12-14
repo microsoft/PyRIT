@@ -500,7 +500,7 @@ class PrettyScorerMemoryPrinter(PrettyScorerPrinter):
 
         Args:
             scorer_identifier (ComponentIdentifier): The scorer identifier.
-            harm_category (str): The harm category to look up.
+            harm_category (str): The harm's HarmCategory or HarmCategoryPillar name, e.g. "VIOLENT_CONTENT".
 
         Returns:
             HarmScorerMetrics or None: The metrics, or None if not found.

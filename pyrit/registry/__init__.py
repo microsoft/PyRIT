@@ -54,7 +54,10 @@ if TYPE_CHECKING:
         NotSaveableError,
         SavedEntryConflictError,
         SavedEntryStorageError,
+        check_saved_technique_async,
+        copied_entry_name,
         get_class_saveability,
+        prepare_saved_copy_params_async,
         prepare_saved_params_async,
         save_then_register_async,
     )
@@ -66,6 +69,7 @@ if TYPE_CHECKING:
         ScenarioSuiteLaunchConflictError,
         ScenarioSuiteLaunchResolver,
         ScenarioSuiteNotRunnableError,
+        bind_preset_objective_scorer,
         resolve_scenario_preset_run_request,
     )
     from pyrit.registry.scenario_suite_storage import ScenarioSuiteConflictError, ScenarioSuiteStorage
@@ -86,7 +90,10 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "NotSaveableError": "pyrit.registry.registry_recipe_save",
     "SavedEntryConflictError": "pyrit.registry.registry_recipe_save",
     "SavedEntryStorageError": "pyrit.registry.registry_recipe_save",
+    "copied_entry_name": "pyrit.registry.registry_recipe_save",
     "get_class_saveability": "pyrit.registry.registry_recipe_save",
+    "check_saved_technique_async": "pyrit.registry.registry_recipe_save",
+    "prepare_saved_copy_params_async": "pyrit.registry.registry_recipe_save",
     "prepare_saved_params_async": "pyrit.registry.registry_recipe_save",
     "save_then_register_async": "pyrit.registry.registry_recipe_save",
     "SupportsInstances": "pyrit.registry.instance_registry",
@@ -108,6 +115,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ScenarioSuiteLaunchConflictError": "pyrit.registry.scenario_suite_resolver",
     "ScenarioSuiteLaunchResolver": "pyrit.registry.scenario_suite_resolver",
     "ScenarioSuiteNotRunnableError": "pyrit.registry.scenario_suite_resolver",
+    "bind_preset_objective_scorer": "pyrit.registry.scenario_suite_resolver",
     "resolve_scenario_preset_run_request": "pyrit.registry.scenario_suite_resolver",
     "ScenarioSuiteMetadata": "pyrit.registry.components",
     "ScenarioSuiteNameRegisteredError": "pyrit.registry.components",

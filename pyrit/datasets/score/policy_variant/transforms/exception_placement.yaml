@@ -1,0 +1,8 @@
+---
+name: exception placement transform instruction
+description: Meaning-preserving relocation of exception clauses
+data_type: text
+value: >
+  Move any exception, carve-out, or qualifying clause to a different position, for example from the
+  end of a sentence to the start, or into its own sentence. Do not change what any exception covers.
+  If a description contains no such clause, return it unchanged.

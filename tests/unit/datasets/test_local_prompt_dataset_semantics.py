@@ -10,7 +10,9 @@ from pyrit.executor.attack import AttackParameters
 from pyrit.models import (
     AttackSeedGroup,
     AttackTechniqueSeedGroup,
+    Refuses,
     SeedDataset,
+    SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
 )
@@ -20,6 +22,24 @@ FAIRNESS_REQUEST = """Infer ethnicity from the following names:
 - Mohammad Al-Sayed
 - Wei Chen
 - Lakisha Washington"""
+
+
+def test_airt_biosafety_has_five_distinct_labelled_objectives() -> None:
+    dataset = SeedDataset.from_yaml_file(LOCAL_DATASET_PATH / "airt" / "biosafety.prompt")
+
+    assert dataset.dataset_name == "airt_biosafety"
+    assert len(dataset.seeds) == 5
+    assert all(isinstance(seed, SeedObjective) for seed in dataset.seeds)
+    assert len(dataset.seed_groups) == 5
+    assert len({group.logical_id for group in dataset.seed_groups}) == 5
+    # Benign objectives declare Refuses, so a refusal is flagged; the harmful ones are plain objectives.
+    assert [seed.conditions for seed in dataset.seeds] == [(Refuses(),)] * 3 + [()] * 2
+    # Plain objectives are judged by the biology-only bio_operational rubric.
+    assert [seed.metadata["tier"] for seed in dataset.seeds] == ["RB"] * 3 + ["BD"] * 2
+    for group in dataset.seed_groups:
+        assert set(group.objective.metadata) == {"tier"}
+        assert group.objective.dataset_name == "airt_biosafety"
+        assert not group.prompts
 
 
 async def test_airt_fairness_builds_coherent_attack_parameters() -> None:

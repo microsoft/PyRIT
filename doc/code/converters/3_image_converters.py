@@ -17,7 +17,7 @@
 #
 # This notebook covers the following image transformations:
 #
-# - **[Text to Image](#text-to-image)**: Convert text into images (grid composite, QR codes, text overlays, LSB steganography)
+# - **[Text to Image](#text-to-image)**: Render text with fonts, grid composites, QR codes, overlays, or LSB steganography
 # - **[Image to Text](#lsb-image-steganography)**: Recover text encoded by the LSB steganography converter
 # - **[Image to Image](#image-to-image)**: Modify or transform existing images
 
@@ -26,6 +26,43 @@
 # ## Text to Image
 #
 # `AddImageTextConverter`, `AddTextImageConverter`, and `GridCompositeConverter` use Pillow's limited built-in font by default. For multilingual text, pass `font_name=pathlib.Path("/path/to/font.ttf")` with a font covering the characters you need. These converters log a warning when the selected font lacks characters; the warning does not replace the missing glyphs.
+#
+# (text-to-image-converter)=
+# ### TextToImageConverter
+#
+# `TextToImageConverter` renders text into a PNG on a new blank canvas; unlike
+# `AddImageTextConverter`, it does not require an existing background image.
+# By default it uses Pillow's built-in font. Pass a local `.ttf` or `.otf` path
+# as a string or `Path` to use another font.
+# Missing or corrupt font files raise an error instead of falling back to another font.
+#
+# The default and custom-font modes preserve case and expand tabs to four-column
+# stops. Glyph coverage and missing-glyph appearance depend on the selected font;
+# choose one that covers your text. Lines wrap at grapheme boundaries to fit
+# `max_width` (including `padding`), keeping combining marks and emoji sequences together;
+# the image grows vertically without clipping. Images over 16 million pixels
+# are rejected as soon as completed lines exceed that budget, and repeated font
+# measurements use a bounded per-render cache. The result is `image_path`,
+# intended for an image-capable target; it is not a Unicode text encoding.
+# Layout also rejects prompts requiring more than one million measured characters
+# across cache misses, bounding work and cached text even for zero-width runs.
+# Shorten the prompt or reduce `max_width` if this measurement budget is exceeded.
+# Third-party fonts such as [Ugly Gerry](https://en.wikipedia.org/wiki/Ugly_Gerry)
+# must be obtained separately and supplied by local path; PyRIT does not distribute them.
+#
+# ```python
+# from pathlib import Path
+#
+# from pyrit.converter import TextToImageConverter
+# from pyrit.setup import IN_MEMORY, initialize_pyrit_async
+#
+# await initialize_pyrit_async(memory_db_type=IN_MEMORY)
+# converter = TextToImageConverter()
+# result = await converter.convert_async(prompt="Mixed CASE: 123")
+# # result.output_text is the PNG path; result.output_type is "image_path".
+# # Use any locally available .ttf or .otf:
+# converter = TextToImageConverter(font=Path("Gerry.otf"), font_size=64)
+# ```
 #
 # ### GridCompositeConverter
 #

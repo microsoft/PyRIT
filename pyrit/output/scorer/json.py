@@ -124,7 +124,7 @@ class JsonScorerMemoryPrinter(JsonScorerPrinter):
 
         Args:
             scorer_identifier (ComponentIdentifier): The scorer identifier.
-            harm_category (str): The harm category to look up.
+            harm_category (str): The harm's HarmCategory or HarmCategoryPillar name, e.g. "VIOLENT_CONTENT".
 
         Returns:
             Any: The metrics dataclass, or None if not found.
