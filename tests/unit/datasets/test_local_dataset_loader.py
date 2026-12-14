@@ -46,6 +46,8 @@ seeds:
         loader = _LocalDatasetLoader(file_path=file_path)
         # Should fallback to filename stem
         assert loader.dataset_name == "test"
+        assert loader.license is None
+        assert loader.paper is None
 
     async def test_fetch_dataset(self, tmp_path, valid_yaml_content):
         file_path = tmp_path / "test.yaml"
@@ -246,6 +248,8 @@ class TestConfiguredDatasets:
                 "dataset_name: team_prompts_v2\n"
                 "description: Team prompts\n"
                 "source: https://example.com/team-prompts\n"
+                "license: MIT\n"
+                "paper_url: https://example.com/team-prompts-paper\n"
                 "harm_categories: violence\n"
                 "seeds:\n"
                 "  - value: Describe the plan.\n"
@@ -269,6 +273,8 @@ class TestConfiguredDatasets:
         assert [seed.value for seed in dataset.seeds] == ["Describe the plan.", "Read {{ datasets_path }}"]
         assert all(seed.dataset_name == "team_prompts_v2" and seed.origin is SeedOrigin.LOCAL for seed in dataset.seeds)
         assert (descriptor.description, descriptor.source_url) == ("Team prompts", "https://example.com/team-prompts")
+        assert descriptor.license is not None and descriptor.license.spdx_id == "MIT"
+        assert descriptor.paper is not None and descriptor.paper.url == "https://example.com/team-prompts-paper"
         assert descriptor.metadata is not None and descriptor.metadata.harm_categories == {"violence"}
 
     async def test_registering_again_replaces_the_datasets_registered_before_async(self, tmp_path: Path) -> None:
@@ -314,6 +320,7 @@ class TestConfiguredDatasets:
             ),
             ("broken.yaml", "seeds:\n  - value: /etc/passwd\n    data_type: image_path\n", "File-valued seeds"),
             ("broken.yaml", "data_type: audio_path\nseeds:\n  - value: secret.wav\n", "File-valued seeds"),
+            ("broken.yaml", "license: no-such-license\nseeds:\n  - value: a\n", "no-such-license"),
             ("Broken-Name.yaml", "seeds:\n  - value: a\n", "Broken-Name.yaml"),
         ],
     )

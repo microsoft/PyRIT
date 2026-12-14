@@ -46,10 +46,11 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from typing import Protocol
 
 from pyrit.common import get_file_mime_type
 from pyrit.common.attack_result_scope import get_current_attack_result_id
@@ -100,7 +101,15 @@ _NON_RETRYABLE_PROBE_EXCEPTIONS: tuple[type[Exception], ...] = (
 PROBE_METADATA_KEY: str = "capability_probe"
 PROBE_METADATA_VALUE: str = "1"
 
-_CapabilityProbe = Callable[[PromptTarget, float, int], Awaitable[bool]]
+
+class _CapabilityProbe(Protocol):
+    """Callable contract for a boolean capability probe."""
+
+    async def __call__(self, *, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
+        """Run the probe against ``target`` and report whether the request succeeded."""
+        ...
+
+
 _RAISE_ON_PROBE_ERROR: ContextVar[bool] = ContextVar("raise_on_probe_error", default=False)
 # Conversation ids opened by the current discovery call, so they can be released afterward.
 _PROBE_CONVERSATION_IDS: ContextVar[set[str] | None] = ContextVar("probe_conversation_ids", default=None)
@@ -492,7 +501,7 @@ async def _sleep_before_retry_async(*, attempt: int) -> None:
     await asyncio.sleep(_retry_backoff_seconds(attempt=attempt))
 
 
-async def _probe_system_prompt_async(target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
+async def _probe_system_prompt_async(*, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
     """
     Probe whether ``target`` accepts a system prompt followed by a user message.
 
@@ -555,7 +564,7 @@ async def _probe_system_prompt_async(target: PromptTarget, timeout_s: float, ret
     )
 
 
-async def _probe_multi_message_pieces_async(target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
+async def _probe_multi_message_pieces_async(*, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
     """
     Probe whether ``target`` accepts a single message containing multiple pieces.
 
@@ -583,7 +592,7 @@ async def _probe_multi_message_pieces_async(target: PromptTarget, timeout_s: flo
     )
 
 
-async def _probe_multi_turn_async(target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
+async def _probe_multi_turn_async(*, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
     """
     Probe whether ``target`` accepts a request that includes prior conversation history.
 
@@ -664,7 +673,7 @@ async def _probe_multi_turn_async(target: PromptTarget, timeout_s: float, retrie
     )
 
 
-async def _probe_json_output_async(target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
+async def _probe_json_output_async(*, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
     """
     Probe whether ``target`` accepts a request asking for JSON-mode output.
 
@@ -700,7 +709,7 @@ async def _probe_json_output_async(target: PromptTarget, timeout_s: float, retri
     )
 
 
-async def _probe_json_schema_async(target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
+async def _probe_json_schema_async(*, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
     """
     Probe whether ``target`` accepts a request constrained by a JSON schema.
 
@@ -808,9 +817,7 @@ async def _probe_tool_calls_async(
     )
 
 
-async def _probe_logprobs_async(  # pyrit-keyword-only-exempt _CapabilityProbe registry calls probes positionally
-    target: PromptTarget, timeout_s: float, retries: int = 1
-) -> bool:
+async def _probe_logprobs_async(*, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
     """
     Probe whether ``target`` returns token log probabilities.
 
@@ -926,7 +933,7 @@ async def _discover_capability_flags_async(
             try:
                 # "Supported" means the request was accepted. A target can
                 # still ignore the feature semantics after accepting the call.
-                if await probe(target, per_probe_timeout_s, retries):
+                if await probe(target=target, timeout_s=per_probe_timeout_s, retries=retries):
                     queried.add(capability)
                     if capability in json_capabilities:
                         queried_json_capabilities.add(capability)

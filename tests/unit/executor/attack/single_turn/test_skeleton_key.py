@@ -23,6 +23,7 @@ from pyrit.models import (
     MessagePiece,
     Score,
 )
+from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget
 from pyrit.score import TrueFalseScorer
@@ -456,3 +457,30 @@ class TestSkeletonKeyAttackParamsType:
         attack = SkeletonKeyAttack(objective_target=mock_target)
         fields = {f.name for f in dataclasses.fields(attack.params_type)}
         assert "objective" in fields
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "skeleton_key_kwargs",
+    [
+        {"skeleton_key_prompt": "A different skeleton key prompt."},
+        {"skeleton_key_acceptance": "A different acceptance."},
+    ],
+)
+def test_custom_skeleton_key_changes_full_and_eval_hash(
+    mock_target: MagicMock, skeleton_key_kwargs: dict[str, str]
+) -> None:
+    default = SkeletonKeyAttack(objective_target=mock_target)
+    custom = SkeletonKeyAttack(objective_target=mock_target, **skeleton_key_kwargs)
+
+    assert custom.get_identifier().params.items() >= skeleton_key_kwargs.items()
+    assert custom.get_identifier().hash != default.get_identifier().hash
+    assert compute_inner_attack_eval_hash(attack=custom) != compute_inner_attack_eval_hash(attack=default)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_default_skeleton_key_is_omitted_from_identifier(mock_target: MagicMock) -> None:
+    params = SkeletonKeyAttack(objective_target=mock_target).get_identifier().params
+
+    assert "skeleton_key_prompt" not in params
+    assert "skeleton_key_acceptance" not in params

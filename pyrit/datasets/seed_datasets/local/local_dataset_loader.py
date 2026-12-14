@@ -11,11 +11,12 @@ from typing import Any, ClassVar
 
 from pyrit.common.azure_storage import redact_urls
 from pyrit.common.yaml_helper import safe_load_yaml
-from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
+from pyrit.datasets.seed_datasets.seed_dataset_provider import DatasetDeclarationError, SeedDatasetProvider
 from pyrit.datasets.seed_datasets.seed_metadata import (
     SeedDatasetMetadata,
 )
 from pyrit.models import MEDIA_PATH_DATA_TYPES, SeedDataset
+from pyrit.models.seeds import read_yaml_dataset_license, read_yaml_dataset_paper
 from pyrit.models.seeds.yaml_seed_loader import load_seed_dataset_from_untrusted_yaml
 from pyrit.registry.seed_dataset_storage import SeedDatasetStorage
 
@@ -77,7 +78,8 @@ class _LocalDatasetLoader(SeedDatasetProvider):
     Loader for local YAML dataset files.
 
     This loader discovers and loads datasets from local YAML files.
-    Each YAML file should be in the standard SeedDataset format.
+    Each YAML file should be in the standard SeedDataset format. Its header may also
+    declare the dataset's ``license`` (an SPDX ID), ``paper_url``, and ``paper_title``.
     """
 
     should_register = False
@@ -88,17 +90,32 @@ class _LocalDatasetLoader(SeedDatasetProvider):
 
         Args:
             file_path: Path to the YAML dataset file.
+
+        Raises:
+            DatasetDeclarationError: If the file's header declares a malformed ``license``, ``paper_url``, or
+                ``paper_title``.
         """
         self.file_path = file_path
 
         # Read metadata without constructing seed objects during catalog discovery.
         try:
+            dataset = self._read_yaml()
             self._dataset_name, self.description, self.source = _read_catalog_fields(
-                self._read_yaml(), default_name=file_path.stem
+                dataset, default_name=file_path.stem
             )
         except Exception as e:
             logger.warning(f"Could not pre-load dataset from {file_path}: {e}")
             self._dataset_name = file_path.stem
+            return
+
+        # Read outside the try so a malformed declaration raises instead of falling back to the file name.
+        try:
+            self.license = read_yaml_dataset_license(dataset)
+            self.paper = read_yaml_dataset_paper(dataset)
+        except ValueError as exc:
+            raise DatasetDeclarationError(
+                f"Dataset file '{file_path}' declares an invalid license or paper: {exc}"
+            ) from exc
 
     @property
     def dataset_name(self) -> str:
@@ -183,9 +200,13 @@ class _ConfiguredDatasetLoader(SeedDatasetProvider):
 
     def __init__(self) -> None:
         """Initialize the loader from the document its subclass was registered with."""
+        content = self._document.content
         self._dataset_name, self.description, self.source = _read_catalog_fields(
-            self._document.content, default_name=self._document.name
+            content, default_name=self._document.name
         )
+        # Registration built the dataset, which checked these declarations.
+        self.license = read_yaml_dataset_license(content)
+        self.paper = read_yaml_dataset_paper(content)
 
     @property
     def dataset_name(self) -> str:
