@@ -145,7 +145,12 @@ function DeleteEntryDialog({ kind, name, restoreFailure, onClose, onDeleted }: D
               </div>
             )}
             {restoreFailure
-              ? <Text>{`${restoreFailure.message} ${RESTORE_FAILURE_RESULT}`}</Text>
+              ? (
+                <>
+                  <Text>{restoreFailure.message}</Text>
+                  <Text>{RESTORE_FAILURE_RESULT}</Text>
+                </>
+              )
               : entry && <Text>{WARNINGS[entry.origin ?? 'temporary']}</Text>}
             {failure && (
               <MessageBar intent="error">

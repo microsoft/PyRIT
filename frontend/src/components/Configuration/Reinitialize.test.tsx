@@ -232,9 +232,8 @@ describe('Reinitialize', () => {
     ])
     await user.click(within(region).getByRole('button', { name: 'Delete target ghost' }))
     const dialog = await screen.findByRole('dialog', { name: "Delete target 'ghost'?" })
-    expect(within(dialog).getByText(
-      "'Nope' is not a registered target class. Deleting removes its saved file, so it can't be restored later.",
-    )).toBeInTheDocument()
+    expect(within(dialog).getByText("'Nope' is not a registered target class.")).toBeInTheDocument()
+    expect(within(dialog).getByText("Deleting removes its saved file, so it can't be restored later.")).toBeInTheDocument()
     api.getRuntimeStatus.mockResolvedValue({ ...ready, state: 'failed', restore_failures: [folder] })
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
