@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Self, TypeVar, asser
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
-from pyrit.exceptions import BadRequestException, InvalidJsonException
+from pyrit.exceptions import BadRequestException, InvalidJsonException, remove_markdown_json
 from pyrit.executor.promptgen.core import (
     PromptGeneratorStrategy,
     PromptGeneratorStrategyContext,
@@ -736,7 +736,7 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
         if len(pieces) != 1:
             raise InvalidJsonException(message=f"ASSERT {stage}: expected one JSON text response.")
         try:
-            return parse(json.loads(pieces[0].converted_value))
+            return parse(json.loads(remove_markdown_json(pieces[0].converted_value)))
         except ValueError as error:
             raise InvalidJsonException(message=f"ASSERT {stage} validation failed: {error}") from error
 

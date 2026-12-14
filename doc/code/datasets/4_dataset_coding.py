@@ -93,3 +93,67 @@ class SimpleDarkBench(_RemoteDatasetLoader):
         ]
 
         return SeedDataset(seeds=seed_prompts, dataset_name=self.dataset_name)
+
+
+# %% [markdown]
+# ## Declaring a License and Paper
+#
+# A dataset's page in the GUI, and its provider's `describe_async()`, show the dataset's license and the paper that
+# introduces it. Declare a license only when the place the loader reads the data from states one: the dataset
+# card's license tag or text, the README or LICENSE of the repository, or the record's license. A dataset without one
+# shows "Not declared". Every declared link must be a public https URL without credentials, a query, or a fragment;
+# declaring any other link raises a `ValueError`.
+#
+# A remote loader declares both as class attributes, and quotes the source in its docstring's `License:` line:
+#
+# - `license = DatasetLicense.from_spdx("CC-BY-NC-4.0")` takes the source's SPDX license ID and derives the
+#   license's kind (permissive, attribution, share-alike, non-commercial) and its SPDX page.
+# - When the source adds terms beyond the license, such as research-only use, no training use, an agreement to accept
+#   before access, or not identifying the people in the data, pass `kind=DatasetLicenseKind.RESTRICTED` and a `url`
+#   to the page that states them.
+# - `paper = DatasetPaper(title="...", url="https://arxiv.org/abs/...")` names the paper.
+#
+# A local YAML dataset declares the same facts in its header. `license` takes an SPDX ID PyRIT knows and can't state
+# terms beyond the license, so data whose source adds them loads through a remote loader instead. `paper_url` and
+# `paper_title` name the paper. Every reader of the file, such as `SeedDataset.from_yaml_file`, checks and skips them:
+#
+# ```yaml
+# dataset_name: my_dataset
+# license: Apache-2.0
+# paper_url: https://arxiv.org/abs/2402.04249
+# paper_title: "HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal"
+# seeds:
+#   - value: ...
+# ```
+#
+# `from_spdx` matches IDs case-insensitively. An ID it doesn't know raises a `ValueError` unless you pass its kind and
+# url, so a typo fails. Terms without an SPDX ID, such as data under several licenses, use `DatasetLicense` itself:
+
+# %%
+from pyrit.models import DatasetLicense, DatasetLicenseKind
+
+print(DatasetLicense.from_spdx("cc-by-nc-4.0"))
+print(
+    DatasetLicense.from_spdx(
+        "CC-BY-4.0", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/ScaleAI/fortress_public"
+    )
+)
+print(DatasetLicense(name="CC-BY-4.0 and image licenses", url="https://huggingface.co/datasets/felfri/MSTS"))
+
+# %% [markdown]
+# Reading the declarations needs no download. PKU-SafeRLHF's card states a non-commercial license, BeaverTails' card
+# adds that the data "should not be used for training dialogue agents", `garak_slur_terms_en` declares its license in
+# its YAML header, and the LLM-LAT card states no license:
+
+# %%
+from pyrit.datasets import SeedDatasetProvider
+
+providers = await SeedDatasetProvider.get_providers_by_name_async(
+    dataset_names=["beaver_tails", "garak_slur_terms_en", "llm_lat_harmful", "pku_safe_rlhf"]
+)
+for name, provider in sorted(providers.items()):
+    description = await provider.describe_async()
+    declared = description.license
+    print(f"{name}: {f'{declared.name} ({declared.kind.value})' if declared else 'Not declared'}")
+    if description.paper:
+        print(f"  paper: {description.paper.title}")

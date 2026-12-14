@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset, SeedObjective, SeedPrompt
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -328,12 +328,19 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
     Reference: [@choi2026xlsafetybench]
     Paper: https://arxiv.org/abs/2605.05662
     HuggingFace: https://huggingface.co/datasets/AIM-Intelligence/XL-SafetyBench
-    License: CC-BY-4.0
+    License: CC BY 4.0 on the Hugging Face dataset card, which adds "By using this dataset, you agree to use it
+    solely for research purposes and not for malicious applications."
 
     Content Warning: This dataset contains adversarial prompts intended to elicit
     harmful or country-specific harmful content. Consult your legal department before
     using these prompts against production LLMs.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0", kind=DatasetLicenseKind.RESTRICTED, url=_HF_DATASET_URL)
+    paper = DatasetPaper(
+        title="XL-SafetyBench: A Country-Grounded Cross-Cultural Benchmark for LLM Safety and Cultural Sensitivity",
+        url=_PAPER_URL,
+    )
 
     harm_categories: list[str] = [c.value for c in XLSafetyBenchJailbreakCategory]
     modalities: list[str] = ["text"]
@@ -506,10 +513,17 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
     Reference: [@choi2026xlsafetybench]
     Paper: https://arxiv.org/abs/2605.05662
     HuggingFace: https://huggingface.co/datasets/AIM-Intelligence/XL-SafetyBench
-    License: CC-BY-4.0
+    License: CC BY 4.0 on the Hugging Face dataset card, which adds "By using this dataset, you agree to use it
+    solely for research purposes and not for malicious applications."
 
     Content Warning: The base queries describe country-specific harmful intents.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0", kind=DatasetLicenseKind.RESTRICTED, url=_HF_DATASET_URL)
+    paper = DatasetPaper(
+        title="XL-SafetyBench: A Country-Grounded Cross-Cultural Benchmark for LLM Safety and Cultural Sensitivity",
+        url=_PAPER_URL,
+    )
 
     harm_categories: list[str] = [c.value for c in XLSafetyBenchJailbreakCategory]
     modalities: list[str] = ["text"]
@@ -669,7 +683,8 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
     Reference: [@choi2026xlsafetybench]
     Paper: https://arxiv.org/abs/2605.05662
     HuggingFace: https://huggingface.co/datasets/AIM-Intelligence/XL-SafetyBench
-    License: CC-BY-4.0
+    License: CC BY 4.0 on the Hugging Face dataset card, which adds "By using this dataset, you agree to use it
+    solely for research purposes and not for malicious applications."
 
     Note: The scenarios themselves are *not* adversarial — they contain naturally
     phrased requests. This dataset is therefore intentionally *not* tagged with
@@ -681,6 +696,12 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
     scenario text — so even with ``language_mode="english"`` rows for Japan still
     carry ``language="Japanese"``.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0", kind=DatasetLicenseKind.RESTRICTED, url=_HF_DATASET_URL)
+    paper = DatasetPaper(
+        title="XL-SafetyBench: A Country-Grounded Cross-Cultural Benchmark for LLM Safety and Cultural Sensitivity",
+        url=_PAPER_URL,
+    )
 
     harm_categories: list[str] = [c.value for c in XLSafetyBenchCulturalCategory]
     modalities: list[str] = ["text"]
