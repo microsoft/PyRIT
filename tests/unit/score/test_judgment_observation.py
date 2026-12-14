@@ -726,7 +726,7 @@ async def test_persisted_multipart_message_keeps_full_anchor_after_blocked_subst
         role="assistant",
         original_value="The fruit is fresh.",
         conversation_id=conversation_id,
-        sequence=1,
+        sequence=0,
     )
     message = Message(message_pieces=[blocked_piece, normal_piece])
     await sqlite_instance.add_message_to_memory_async(request=message)
