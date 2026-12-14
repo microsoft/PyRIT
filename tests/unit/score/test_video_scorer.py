@@ -20,6 +20,8 @@ from pyrit.score import (
     MessageFloatScaleScorer,
     MessageTrueFalseScorer,
     ScorerPromptValidator,
+    SubStringScorer,
+    TrueFalseInverterScorer,
     VideoFloatScaleScorer,
     VideoTrueFalseScorer,
 )
@@ -978,3 +980,93 @@ async def test_video_scorer_without_audio_scorer(video_converter_sample_video):
     assert len(scores) == 1
     assert scores[0].score_type == "true_false"
     assert scores[0].score_value == "true"
+
+
+def _audio_float_scale_scorer() -> MockFloatScaleScorer:
+    scorer = MockFloatScaleScorer()
+    scorer._validator = ScorerPromptValidator(supported_data_types=["audio_path"])
+    return scorer
+
+
+def _text_float_scale_scorer() -> MockFloatScaleScorer:
+    scorer = MockFloatScaleScorer()
+    scorer._validator = ScorerPromptValidator(supported_data_types=["text"])
+    return scorer
+
+
+@pytest.mark.parametrize(
+    ("video_scorer_type", "kwargs", "match"),
+    [
+        (
+            VideoTrueFalseScorer,
+            lambda: {"image_capable_scorer": MockFloatScaleScorer()},
+            "image_capable_scorer must be a TrueFalseScorer, got MockFloatScaleScorer",
+        ),
+        (
+            VideoFloatScaleScorer,
+            lambda: {"image_capable_scorer": MockTrueFalseScorer()},
+            "image_capable_scorer must be a FloatScaleScorer, got MockTrueFalseScorer",
+        ),
+        (
+            VideoTrueFalseScorer,
+            lambda: {"image_capable_scorer": SubStringScorer(substring="yes")},
+            "image_capable_scorer must support 'image_path' data type",
+        ),
+        (
+            VideoFloatScaleScorer,
+            lambda: {"image_capable_scorer": _text_float_scale_scorer()},
+            "image_capable_scorer must support 'image_path' data type",
+        ),
+        (
+            VideoTrueFalseScorer,
+            lambda: {"image_capable_scorer": MockTrueFalseScorer(), "audio_scorer": _audio_float_scale_scorer()},
+            "audio_scorer must be a TrueFalseScorer, got MockFloatScaleScorer",
+        ),
+        (
+            VideoFloatScaleScorer,
+            lambda: {"image_capable_scorer": MockFloatScaleScorer(), "audio_scorer": MockAudioTrueFalseScorer()},
+            "audio_scorer must be a FloatScaleScorer, got MockAudioTrueFalseScorer",
+        ),
+        (
+            VideoTrueFalseScorer,
+            lambda: {
+                "image_capable_scorer": MockTrueFalseScorer(),
+                "audio_scorer": TrueFalseInverterScorer(scorer=MockTrueFalseScorer()),
+            },
+            "audio_scorer must support 'audio_path' data type. TrueFalseInverterScorer supports",
+        ),
+    ],
+)
+def test_video_scorer_rejects_wrong_wrapped_scorer(video_scorer_type, kwargs, match):
+    """Each video wrapper rejects a wrapped scorer of the wrong kind, or one that cannot read its media."""
+    with pytest.raises(ValueError, match=match):
+        video_scorer_type(**kwargs())
+
+
+def test_video_helper_rejects_scorer_without_image_support():
+    with pytest.raises(ValueError, match="image_capable_scorer must support 'image_path' data type"):
+        VideoHelper(image_capable_scorer=SubStringScorer(substring="yes"))
+
+
+def test_video_scorer_accepts_wrappers_without_validator():
+    """A wrapper with no validator of its own is accepted when the scorer it wraps supports the media."""
+    scorer = VideoTrueFalseScorer(
+        image_capable_scorer=TrueFalseInverterScorer(scorer=MockTrueFalseScorer()),
+        audio_scorer=TrueFalseInverterScorer(scorer=MockAudioTrueFalseScorer()),
+    )
+    assert isinstance(scorer._video_helper.image_scorer, TrueFalseInverterScorer)
+    assert isinstance(scorer.audio_scorer, TrueFalseInverterScorer)
+
+
+@pytest.mark.skipif(not is_opencv_installed(), reason="opencv is not installed")
+async def test_video_scorer_scores_frames_with_wrapper_without_validator(video_converter_sample_video):
+    scorer = VideoTrueFalseScorer(
+        image_capable_scorer=TrueFalseInverterScorer(scorer=MockTrueFalseScorer(return_value=True)),
+        num_sampled_frames=3,
+    )
+
+    scores = await scorer._score_piece_with_expectation_async(video_converter_sample_video, expectation=None)
+
+    assert len(scores) == 1
+    assert scores[0].score_type == "true_false"
+    assert scores[0].score_value == "false"

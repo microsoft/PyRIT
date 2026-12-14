@@ -15,6 +15,7 @@ from pyrit.models import MessagePiece, MessageScorable, Score, ScoringExpectatio
 from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper
 from pyrit.score.observation.execution import _suppress_observation_collection
 from pyrit.score.scorer import Scorer
+from pyrit.score.wrapped_scorer_validation import _get_supported_data_types
 
 logger = logging.getLogger(__name__)
 
@@ -67,8 +68,16 @@ class VideoHelper:
                 describe visual content that doesn't apply to audio.
 
         Raises:
-            ValueError: If num_sampled_frames is provided and is not a positive integer.
+            ValueError: If image_capable_scorer does not support images, or num_sampled_frames
+                is provided and is not a positive integer.
         """
+        image_data_types = _get_supported_data_types(image_capable_scorer)
+        if "image_path" not in image_data_types:
+            raise ValueError(
+                f"image_capable_scorer must support 'image_path' data type. "
+                f"{type(image_capable_scorer).__name__} supports: "
+                f"{sorted(image_data_types) if image_data_types else 'no message data types'}."
+            )
         self.image_scorer = image_capable_scorer
         self.image_objective_template = image_objective_template
         self.audio_objective_template = audio_objective_template
@@ -92,10 +101,12 @@ class VideoHelper:
         Raises:
             ValueError: If the scorer does not support audio_path data type.
         """
-        if "audio_path" not in scorer._validator._supported_data_types:
+        audio_data_types = _get_supported_data_types(scorer)
+        if "audio_path" not in audio_data_types:
             raise ValueError(
                 f"audio_scorer must support 'audio_path' data type. "
-                f"Supported types: {scorer._validator._supported_data_types}"
+                f"{type(scorer).__name__} supports: "
+                f"{sorted(audio_data_types) if audio_data_types else 'no message data types'}."
             )
 
     @staticmethod

@@ -8,10 +8,11 @@ from pyrit.score.float_scale.float_scale_score_aggregator import (
     FloatScaleAggregatorFunc,
     FloatScaleScorerByCategory,
 )
-from pyrit.score.float_scale.float_scale_scorer import MessageFloatScaleScorer
+from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer, MessageFloatScaleScorer
 from pyrit.score.scorer import Scorer
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.video_scorer import VideoHelper
+from pyrit.score.wrapped_scorer_validation import _validate_wrapped_scorer
 
 if TYPE_CHECKING:
     from pyrit.score.score_aggregator_result import ScoreAggregatorResult
@@ -42,8 +43,8 @@ class VideoFloatScaleScorer(
     def __init__(
         self,
         *,
-        image_capable_scorer: MessageFloatScaleScorer,
-        audio_scorer: MessageFloatScaleScorer | None = None,
+        image_capable_scorer: FloatScaleScorer,
+        audio_scorer: FloatScaleScorer | None = None,
         num_sampled_frames: int | None = None,
         validator: ScorerPromptValidator | None = None,
         score_aggregator: FloatScaleAggregatorFunc = FloatScaleScorerByCategory.MAX,
@@ -77,8 +78,20 @@ class VideoFloatScaleScorer(
                 describe visual content that doesn't apply to audio.
 
         Raises:
-            ValueError: If audio_scorer is provided and does not support audio_path data type.
+            ValueError: If image_capable_scorer is not a FloatScaleScorer or does not support images,
+                if audio_scorer is provided and is not a FloatScaleScorer or does not support audio_path,
+                or if num_sampled_frames is not a positive integer.
         """
+        _validate_wrapped_scorer(
+            image_capable_scorer,
+            parameter="image_capable_scorer",
+            expected_type=FloatScaleScorer,
+            data_type="image_path",
+        )
+        if audio_scorer is not None:
+            _validate_wrapped_scorer(
+                audio_scorer, parameter="audio_scorer", expected_type=FloatScaleScorer, data_type="audio_path"
+            )
         MessageFloatScaleScorer.__init__(self, validator=validator or self._DEFAULT_VALIDATOR)
 
         self._video_helper = VideoHelper(
@@ -89,8 +102,6 @@ class VideoFloatScaleScorer(
         )
         self._score_aggregator = score_aggregator
 
-        if audio_scorer is not None:
-            VideoHelper._validate_audio_scorer(audio_scorer)
         self.audio_scorer = audio_scorer
 
     def _build_identifier(self) -> ComponentIdentifier:
