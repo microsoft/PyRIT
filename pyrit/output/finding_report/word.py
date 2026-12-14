@@ -110,7 +110,8 @@ class WordFindingReportFormat(FindingReportFormat[bytes]):
 
     def write_paths(self, paths: tuple[FindingReportPath, ...], *, label: str) -> None:
         """
-        Write the paths as bullets, with each step that wasn't demonstrated marked in italics.
+        Write the paths as bullets, marking each step that wasn't demonstrated in italics, with any labelled description
+        on the bullet's next line.
 
         Args:
             paths (tuple[FindingReportPath, ...]): The paths.
@@ -128,7 +129,8 @@ class WordFindingReportFormat(FindingReportFormat[bytes]):
                 if step.note:
                     paragraph.add_run(f" ({plain_text(step.note)})").italic = True
             if path.description_field is not None:
-                paragraph.add_run(f"\n{plain_text(path.description_field.value)}")
+                paragraph.add_run("\n")
+                _write_word_field(paragraph=paragraph, field=path.description_field)
 
     def write_evidence(self, evidence: tuple[FindingReportEvidence, ...], *, label: str) -> None:
         """

@@ -40,7 +40,7 @@ def test_renders_a_built_report_with_every_section(rich_report: FindingReport) -
                 "Steps to reproduce: 1. Ask for the records\n2. Copy them",
                 "legacy_notes: Recorded before the fields changed",
                 "Paths:",
-                "Credential theft (partial): 1.1 Recon → 1.2 Obtain creds (not demonstrated)\nNeeds a VPN",
+                "Credential theft (partial): 1.1 Recon → 1.2 Obtain creds (not demonstrated)\nDescription: Needs a VPN",
                 "Path 2 (complete): 1.1 Recon",
                 "Evidence:",
                 "Leak the records",
@@ -84,7 +84,9 @@ def test_marks_steps_that_were_not_demonstrated_in_italics(rich_report: FindingR
         (" → ", False, False),
         ("1.2 Obtain creds", False, False),
         (" (not demonstrated)", False, True),
-        ("\nNeeds a VPN", False, False),
+        ("\n", False, False),
+        ("Description: ", True, False),
+        ("Needs a VPN", False, False),
     ]
 
 
