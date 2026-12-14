@@ -15,6 +15,7 @@ have a common interface for scenarios.
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -147,6 +148,7 @@ class AtomicAttack:
         self.display_group = display_group or atomic_attack_name
         self._technique_name = technique_name
         self._group_kind = group_kind
+        self._trial_index: int | None = None
 
         self._attack_technique = attack_technique
 
@@ -268,6 +270,29 @@ class AtomicAttack:
     def group_kind(self) -> ScenarioRunPlanGroupKind:
         """What this group runs, as recorded in the scenario's run plan."""
         return self._group_kind
+
+    @property
+    def trial_index(self) -> int | None:
+        """Which trial this attack is, from 1, in a run that sends each objective more than once; else None."""
+        return self._trial_index
+
+    def for_trial(self, *, trial_index: int) -> AtomicAttack:
+        """
+        Copy this attack as one trial of a run that sends each objective several times.
+
+        The copy shares the technique and seed groups. Its name gains a ``_trial_{n}`` suffix, so
+        each trial is its own unit for progress, resume, and results, under the same display group.
+
+        Args:
+            trial_index (int): The trial number, from 1.
+
+        Returns:
+            AtomicAttack: The trial's attack.
+        """
+        trial = copy.copy(self)
+        trial.atomic_attack_name = f"{self.atomic_attack_name}_trial_{trial_index}"
+        trial._trial_index = trial_index
+        return trial
 
     @property
     def objective_scorer_binding(self) -> ScenarioRunPlanScorerBinding | None:
