@@ -14,7 +14,7 @@ This file covers the rules for **writing and reviewing** code in `pyrit/output/`
 
 ### Output goes through the sink — never call `print()` directly
 
-All rendering methods return `str`. The inherited `write_async` calls `render_async` then `_write_async(content)`. No bare `print()` calls anywhere in the output module except inside `StdoutSink`.
+Printer rendering methods return `str`. The inherited `write_async` calls `render_async` then `_write_async(content)`. No bare `print()` calls anywhere in the output module except inside `StdoutSink`.
 
 When reviewing: reject any `print()` call outside `StdoutSink`.
 
