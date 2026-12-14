@@ -67,8 +67,13 @@ def test_requirements_reject_the_wrong_type_for_a_field(fields: dict[str, Any]) 
 def test_scenario_seed_groups_reject_technique_only_adaptation(seed_group: SeedGroupRequirements) -> None:
     with pytest.raises(ValueError, match="TechniqueRequirements"):
         ScenarioRequirements(seed_group=seed_group)
-    # The baseline filters groups like a technique does, so it may ask for objective-only input.
-    assert ScenarioRequirements(baseline_seed_group=seed_group).baseline_seed_group == seed_group
+
+
+def test_the_baseline_may_require_objective_only_input_but_never_adapts() -> None:
+    objective_only = SeedGroupRequirements(objective_only=True)
+    assert ScenarioRequirements(baseline_seed_group=objective_only).baseline_seed_group == objective_only
+    with pytest.raises(ValueError, match="never adapts"):
+        ScenarioRequirements(baseline_seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True))
 
 
 @pytest.fixture

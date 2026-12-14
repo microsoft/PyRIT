@@ -57,7 +57,8 @@ class ScenarioRequirements:
 
         Raises:
             TypeError: If a field has the wrong requirements type.
-            ValueError: If ``seed_group`` sets ``objective_only`` or ``try_adapt``.
+            ValueError: If ``seed_group`` sets ``objective_only`` or ``try_adapt``, or
+                ``baseline_seed_group`` sets ``try_adapt``.
         """
         expected_types = {
             "objective_target": TargetRequirements,
@@ -73,4 +74,9 @@ class ScenarioRequirements:
             raise ValueError(
                 "objective_only and try_adapt describe how a technique adapts its input; "
                 "declare them in TechniqueRequirements, not on the scenario's seed_group."
+            )
+        if self.baseline_seed_group.try_adapt:
+            raise ValueError(
+                "The baseline sends each group as stored and never adapts it; "
+                "remove try_adapt from baseline_seed_group."
             )

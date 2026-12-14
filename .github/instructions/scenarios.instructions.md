@@ -138,7 +138,8 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
 - The five fields are `objective_target`, `seed_group`, `baseline_seed_group`, `objective_scorer` and
   `adversarial_chat` (the default adversarial target). Each defaults to empty, which requires nothing,
   and applies only when its role is part of the run. Techniques declare their own needs in
-  `TechniqueRequirements`; `seed_group` rejects their `objective_only` and `try_adapt` adaptations.
+  `TechniqueRequirements`; `seed_group` rejects their `objective_only` and `try_adapt` adaptations, and
+  `baseline_seed_group` rejects `try_adapt` because the baseline never adapts a group.
 - Unmet requirements block the run under either incompatible technique policy, except
   `baseline_seed_group`, whose failing groups are only left out of the baseline. Each field is enforced here:
 
