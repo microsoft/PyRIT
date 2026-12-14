@@ -707,6 +707,39 @@ async def test_in_hand_modified_blocked_piece_is_snapshotted_as_content_async(
     assert stored_content[score.scorable.content_id].value == "Caller-modified partial text"
 
 
+async def test_persisted_multipart_message_keeps_full_anchor_after_blocked_substitution_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    conversation_id = str(uuid.uuid4())
+    blocked_piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "I like apples"},
+        conversation_id=conversation_id,
+        sequence=0,
+    )
+    normal_piece = MessagePiece(
+        role="assistant",
+        original_value="The fruit is fresh.",
+        conversation_id=conversation_id,
+        sequence=1,
+    )
+    message = Message(message_pieces=[blocked_piece, normal_piece])
+    await sqlite_instance.add_message_to_memory_async(request=message)
+    scorer = SubStringScorer(substring="apples")
+
+    [score] = await scorer.score_async(scorable=MessageScorable.from_message(message))
+
+    assert score.get_value() is True
+    assert score.message_piece_id == blocked_piece.id
+    assert isinstance(score.scorable, MessageScorable)
+    assert set(score.scorable.message_piece_ids) == {blocked_piece.id, normal_piece.id}
+
+
 async def test_persisted_blocked_partial_content_substring_score_keeps_message_link_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
