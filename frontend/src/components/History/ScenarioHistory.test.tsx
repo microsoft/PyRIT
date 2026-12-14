@@ -19,6 +19,17 @@ import {
   type ScenarioHistoryFilters,
 } from './scenarioHistoryFilters'
 
+let runtimeGeneration = ''
+let runtimeReady = true
+
+jest.mock('@/hooks/useRuntime', () => ({
+  useRuntime: () => ({
+    ready: runtimeReady,
+    state: runtimeReady ? 'ready' : 'initializing',
+    generation: runtimeGeneration,
+  }),
+}))
+
 installAutoRefreshTimers()
 
 jest.mock('@/services/api', () => ({
@@ -102,6 +113,8 @@ function renderHistory(props = defaultProps) {
 describe('ScenarioHistory', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    runtimeGeneration = ''
+    runtimeReady = true
     mockUseScenarioQueue.mockReturnValue({
       snapshot: { revision: 0, snapshot_at: '2026-01-01T00:00:00Z', active: null, queued: [] },
       loading: false,
@@ -1253,6 +1266,163 @@ describe('ScenarioHistory', () => {
       history.rerender(renderWithFilters(FILTERS_A))
       await expectFirstPageOfA()
       expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(4)
+    })
+  })
+
+  describe('runtime changes', () => {
+    const history = () => (
+      <FluentProvider theme={webLightTheme}>
+        <main>
+          <ScenarioHistory {...defaultProps} />
+        </main>
+      </FluentProvider>
+    )
+    const emptyPage: ScenarioRunListResponse = { items: [], pagination: { limit: 25, has_more: false } }
+
+    it('waits for the runtime before loading runs and filter options', async () => {
+      runtimeReady = false
+      mockedScenariosApi.listRuns.mockResolvedValue({ items: [RUN], pagination: { limit: 25, has_more: false } })
+      const view = render(history())
+      await advanceAutoRefresh()
+
+      expect(mockedScenariosApi.listRuns).not.toHaveBeenCalled()
+      expect(mockedScenariosApi.listCatalog).not.toHaveBeenCalled()
+      expect(mockedLabelsApi.getLabels).not.toHaveBeenCalled()
+      expect(mockedOperationsApi.list).not.toHaveBeenCalled()
+      expect(screen.getByText('Loading scanner history...')).toBeInTheDocument()
+
+      runtimeReady = true
+      runtimeGeneration = 'gen-1'
+      view.rerender(history())
+
+      expect(await screen.findByTestId('scenario-history-row-run-1')).toBeInTheDocument()
+      expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(1)
+      expect(mockedScenariosApi.listCatalog).toHaveBeenCalledTimes(1)
+      expect(mockedLabelsApi.getLabels).toHaveBeenCalledTimes(1)
+      expect(mockedOperationsApi.list).toHaveBeenCalledTimes(1)
+    })
+
+    it('clears errors from the previous runtime and reloads the first page once the new one is ready', async () => {
+      runtimeGeneration = 'gen-1'
+      mockedScenariosApi.listRuns.mockRejectedValueOnce(new Error('Old runtime history error'))
+      mockedLabelsApi.getLabels.mockRejectedValueOnce(new Error('Old runtime options error'))
+      const view = render(history())
+      expect(await screen.findByText('Old runtime history error')).toBeInTheDocument()
+      expect(await screen.findByText('Old runtime options error')).toBeInTheDocument()
+
+      runtimeReady = false
+      runtimeGeneration = 'gen-2'
+      view.rerender(history())
+
+      expect(screen.queryByText('Old runtime history error')).not.toBeInTheDocument()
+      expect(screen.queryByText('Old runtime options error')).not.toBeInTheDocument()
+      await advanceAutoRefresh()
+      expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(1)
+      expect(mockedLabelsApi.getLabels).toHaveBeenCalledTimes(1)
+
+      mockedScenariosApi.listRuns.mockResolvedValueOnce({ items: [RUN], pagination: { limit: 25, has_more: false } })
+      runtimeReady = true
+      view.rerender(history())
+
+      expect(await screen.findByTestId('scenario-history-row-run-1')).toBeInTheDocument()
+      expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2)
+      expect(mockedScenariosApi.listRuns).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: undefined }))
+      expect(mockedLabelsApi.getLabels).toHaveBeenCalledTimes(2)
+    })
+
+    it('reloads for a new runtime and ignores a late response from the previous one', async () => {
+      runtimeGeneration = 'gen-1'
+      const oldPage = deferred<ScenarioRunListResponse>()
+      mockedScenariosApi.listRuns.mockReturnValueOnce(oldPage.promise).mockResolvedValueOnce(emptyPage)
+      const view = render(history())
+      await act(async () => {})
+      expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(1)
+
+      runtimeGeneration = 'gen-2'
+      view.rerender(history())
+      await act(async () => {})
+      expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2)
+      expect(mockedLabelsApi.getLabels).toHaveBeenCalledTimes(2)
+      await act(async () => {
+        oldPage.resolve({ items: [RUN], pagination: { limit: 25, has_more: false } })
+        await oldPage.promise
+      })
+
+      expect(await screen.findByTestId('scenario-history-empty')).toBeInTheDocument()
+      expect(screen.queryByTestId('scenario-history-row-run-1')).not.toBeInTheDocument()
+    })
+
+    it('keeps the current page when the reload after an interruption fails', async () => {
+      const user = userEvent.setup()
+      runtimeGeneration = 'gen-1'
+      mockedScenariosApi.listRuns
+        .mockResolvedValueOnce({ items: [RUN], pagination: { limit: 25, has_more: true, next_cursor: 'page-2' } })
+        .mockResolvedValueOnce({
+          items: [{ ...RUN, scenario_result_id: 'run-2' }], pagination: { limit: 25, has_more: false },
+        })
+        .mockRejectedValueOnce(new Error('history unavailable'))
+      const view = render(history())
+      await screen.findByTestId('scenario-history-row-run-1')
+      await user.click(screen.getByRole('button', { name: 'Next' }))
+      await screen.findByTestId('scenario-history-row-run-2')
+
+      runtimeReady = false
+      view.rerender(history())
+      runtimeReady = true
+      view.rerender(history())
+
+      expect(await screen.findByText('history unavailable')).toBeInTheDocument()
+      expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(3)
+      expect(mockedScenariosApi.listRuns).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'page-2' }))
+      expect(screen.getByTestId('scenario-history-row-run-2')).toBeInTheDocument()
+      expect(screen.getByText('Page 2')).toBeInTheDocument()
+    })
+
+    it('reloads for a queue update that arrives during the reload after an interruption', async () => {
+      runtimeGeneration = 'gen-1'
+      const reload = deferred<ScenarioRunListResponse>()
+      mockedScenariosApi.listRuns
+        .mockResolvedValueOnce(emptyPage)
+        .mockReturnValueOnce(reload.promise)
+        .mockResolvedValueOnce({ items: [RUN], pagination: { limit: 25, has_more: false } })
+      const view = render(history())
+      await screen.findByTestId('scenario-history-empty')
+
+      runtimeReady = false
+      view.rerender(history())
+      runtimeReady = true
+      view.rerender(history())
+      mockUseScenarioQueue.mockReturnValue({
+        snapshot: { revision: 1, snapshot_at: '2026-01-01T00:01:00Z', active: null, queued: [] },
+        loading: false, stale: false, error: null, retry: mockQueueRetry,
+      })
+      view.rerender(history())
+      expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2)
+      await act(async () => { reload.resolve(emptyPage) })
+
+      expect(await screen.findByTestId('scenario-history-row-run-1')).toBeInTheDocument()
+      expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(3)
+    })
+
+    it('does not grow the backoff while the runtime is unavailable', async () => {
+      runtimeGeneration = 'gen-1'
+      mockedScenariosApi.listRuns.mockRejectedValue(new Error('history unavailable'))
+      const view = render(history())
+      expect(await screen.findByText('history unavailable')).toBeInTheDocument()
+
+      runtimeReady = false
+      view.rerender(history())
+      await advanceAutoRefresh()
+      await advanceAutoRefresh()
+      expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(1)
+      runtimeReady = true
+      view.rerender(history())
+      await act(async () => {})
+      expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2)
+
+      // No retry ran in between, so the next one is due after a single interval.
+      await advanceAutoRefresh()
+      expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(3)
     })
   })
 })
