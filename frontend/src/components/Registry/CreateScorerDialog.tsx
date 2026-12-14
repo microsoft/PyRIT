@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react'
+import { useEffect, useId, useRef, useState, type ReactElement, type SubmitEvent } from 'react'
 
 import {
   Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface,
@@ -150,7 +150,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
     )
   }
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+  async function handleSubmit(event: SubmitEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
     if (saving.current) return
     if (!selectedType || !name.trim() || parameters.some(isMissing)) {
@@ -195,7 +195,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
             ) : types.length === 0 ? (
               <Text>No scorer types can be configured here.</Text>
             ) : (
-              <form id={formId} noValidate className={styles.form} onSubmit={(event: FormEvent<HTMLFormElement>) => { void handleSubmit(event) }}>
+              <form id={formId} noValidate className={styles.form} onSubmit={(event: SubmitEvent<HTMLFormElement>) => { void handleSubmit(event) }}>
                 {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
                 <Field label="Scorer type" required
                   validationMessage={showValidation && !selectedType ? 'Choose a scorer type' : null}>

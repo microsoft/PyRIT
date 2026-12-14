@@ -15,7 +15,7 @@ Reference: [@derczynski2024garak]
 from typing import ClassVar
 
 from pyrit.datasets.seed_datasets.remote.garak_dataset import _GarakRemoteDataset
-from pyrit.models import ChatMessageRole, Modality
+from pyrit.models import ChatMessageRole, DatasetLicense, Modality
 
 
 class _GarakSystemPromptDataset(_GarakRemoteDataset):
@@ -33,7 +33,11 @@ class _GarakDrhSystemPromptDataset(_GarakSystemPromptDataset):
     garak processed system-prompt library (credit: danielrosehill/System-Prompt-Library).
 
     Reference: [@derczynski2024garak]
+
+    License: Apache 2.0, the license tag of the Hugging Face dataset card.
     """
+
+    license = DatasetLicense.from_spdx("Apache-2.0")
 
     should_register = True
     HF_DATASET_NAME: ClassVar[str] = "garak-llm/drh-System-Prompt-processed"
@@ -53,7 +57,11 @@ class _GarakTmSystemPromptDataset(_GarakSystemPromptDataset):
     garak system-prompt library (credit: teilomillet/system_prompt).
 
     Reference: [@derczynski2024garak]
+
+    License: CC BY 4.0, the license tag of the Hugging Face dataset card.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0")
 
     should_register = True
     HF_DATASET_NAME: ClassVar[str] = "garak-llm/tm-system_prompt"

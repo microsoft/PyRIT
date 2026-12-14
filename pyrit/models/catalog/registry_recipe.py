@@ -77,6 +77,10 @@ class ComponentRecipe(_RegistryRecipe):
             "converter at every start with params as its changes, so its connection settings aren't stored"
         ),
     )
+    server_credential: _Identifier | None = Field(
+        None,
+        description="The server credential from this server's list that supplies the key; the key isn't stored",
+    )
     owner: SavedEntryOwner | None = Field(None, description="Who saved the entry; None when sign-in is off")
 
 
@@ -100,6 +104,7 @@ class TechniqueRecipe(_RegistryRecipe):
     adversarial_system_prompt: str | None = None
     adversarial_seed_prompt: str | None = None
     adversarial_prompt_template: str | None = None
+    owner: SavedEntryOwner | None = Field(None, description="Who saved the entry; None when sign-in is off")
 
     @field_validator("tags")
     @classmethod

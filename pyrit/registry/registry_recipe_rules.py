@@ -11,12 +11,15 @@ import unicodedata
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import unquote, urlsplit
 
-from pyrit.models.catalog import RestoreFailureReason
+from pyrit.auth import parse_request_headers
+from pyrit.auth.credential_values import FRAMING_HEADER_NAMES
+from pyrit.models.catalog import RestoreFailureReason, normalized_endpoint
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from pyrit.models import Parameter
+    from pyrit.models.catalog import ServerCredential
 
 _URL_SCHEMES = frozenset({"http", "https", "ws", "wss"})
 _URL_QUERY_KEYS = frozenset({"api-version"})
@@ -42,7 +45,12 @@ class SavedEntryRefusedError(ValueError):
 
 
 def check_saved_entry_params(
-    *, cls: type, parameters: Sequence[Parameter], params: Mapping[str, Any], auth_mode: str | None = None
+    *,
+    cls: type,
+    parameters: Sequence[Parameter],
+    params: Mapping[str, Any],
+    auth_mode: str | None = None,
+    listed_credential_parameter: str | None = None,
 ) -> None:
     """
     Refuse a recipe that a saved entry of ``cls`` can't hold.
@@ -51,13 +59,15 @@ def check_saved_entry_params(
     and can't leave the entry to use one from this server: an empty key the class would read from the
     server's settings or identity, extra headers the server adds, a destination the server's settings
     choose, or a credential inside a URL. A saved target authenticates with Microsoft Entra ID
-    (``auth_mode`` ``"identity"``) or needs no key.
+    (``auth_mode`` ``"identity"``), needs no key, or names a server credential from the administrator's list.
 
     Args:
         cls (type): The class the recipe builds.
         parameters (Sequence[Parameter]): The class's constructor parameters.
         params (Mapping[str, Any]): The recipe's parameter values.
         auth_mode (str | None): The target recipe's auth mode. None means the API's default, ``"api_key"``.
+        listed_credential_parameter (str | None): The parameter a listed server credential fills at every
+            start, which isn't left to this server's own settings. Defaults to None.
 
     Raises:
         SavedEntryRefusedError: If the class can't be saved, or the values hold or would use a credential.
@@ -65,7 +75,7 @@ def check_saved_entry_params(
     _check_class(cls)
     _check_server_headers(cls)
     _check_stored_credentials(parameters=parameters, params=params)
-    _check_server_fallbacks(cls=cls, params=params, auth_mode=auth_mode)
+    _check_server_fallbacks(cls=cls, params=params, auth_mode=auth_mode, provided=listed_credential_parameter)
     _check_destinations(cls=cls, params=params)
 
 
@@ -84,6 +94,100 @@ def check_saved_copy_params(*, parameters: Sequence[Parameter], params: Mapping[
         SavedEntryRefusedError: If a change holds a credential.
     """
     _check_stored_credentials(parameters=parameters, params=params)
+
+
+def resolve_listed_credential(
+    *, cls: type, params: Mapping[str, Any], name: str, server_credentials: Sequence[ServerCredential]
+) -> tuple[str, str]:
+    """
+    Find the server credential an entry names in the administrator's list, and the key it holds.
+
+    Args:
+        cls (type): The class the entry is built from.
+        params (Mapping[str, Any]): The entry's parameter values.
+        name (str): The server credential's name.
+        server_credentials (Sequence[ServerCredential]): The administrator's list.
+
+    Returns:
+        tuple[str, str]: The parameter that takes the key, and the key.
+
+    Raises:
+        SavedEntryRefusedError: If the class can't use a server credential, the list has no such entry, the
+            entry's endpoint isn't the one the entry sends requests to, its headers would change where or how a
+            request is sent, or the key isn't set on this server.
+    """
+    declared = cast("tuple[str, str] | None", getattr(cls, "listed_credential_parameters", None))
+    if declared is None:
+        raise SavedEntryRefusedError(
+            reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL,
+            message=f"'{cls.__name__}' can't use a server credential.",
+        )
+    key_parameter, address_parameter = declared
+    credential = next((entry for entry in server_credentials if entry.name == name), None)
+    if credential is None:
+        raise SavedEntryRefusedError(
+            reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL,
+            message=f"This server has no server credential named '{name}'.",
+        )
+    if not _is_address(params.get(address_parameter), endpoint=credential.endpoint):
+        raise SavedEntryRefusedError(
+            reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL,
+            message=(
+                f"Server credential '{name}' is only sent to {credential.endpoint}, so '{address_parameter}' "
+                "must be that address."
+            ),
+        )
+    _refuse_framing_headers(cls=cls, params=params, name=name)
+    key = os.environ.get(credential.env_var)
+    if not key:
+        raise SavedEntryRefusedError(
+            reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL,
+            message=f"Server credential '{name}' isn't set on this server.",
+        )
+    return key_parameter, key
+
+
+def _is_address(address: object, *, endpoint: str) -> bool:
+    """
+    Say whether an address is a server credential's endpoint, as the two are compared.
+
+    Returns:
+        bool: True when it is; False when it isn't, or isn't an address at all, such as one with a bad port.
+    """
+    if not isinstance(address, str):
+        return False
+    try:
+        return normalized_endpoint(address) == normalized_endpoint(endpoint)
+    except ValueError:
+        return False
+
+
+def _refuse_framing_headers(*, cls: type, params: Mapping[str, Any], name: str) -> None:
+    """
+    Refuse headers that would change where or how a request with a server credential's key is sent.
+
+    Raises:
+        SavedEntryRefusedError: If the headers aren't a JSON object of names and values, or set such a header.
+    """
+    headers_parameter = getattr(cls, "request_headers_parameter", None)
+    if headers_parameter is None:
+        return
+    try:
+        headers = parse_request_headers(params.get(headers_parameter))
+    except ValueError as error:
+        raise SavedEntryRefusedError(
+            reason=RestoreFailureReason.INVALID_RECIPE,
+            message=f"'{headers_parameter}' must be a JSON object of header names and values.",
+        ) from error
+    framing = sorted(header for header in headers if header.lower() in FRAMING_HEADER_NAMES)
+    if framing:
+        raise SavedEntryRefusedError(
+            reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL,
+            message=(
+                f"Server credential '{name}' can't be sent with headers that control how a request is sent: "
+                f"{', '.join(framing)}."
+            ),
+        )
 
 
 def check_saveable_class(cls: type) -> tuple[str, ...]:
@@ -187,7 +291,9 @@ def _check_stored_credentials(*, parameters: Sequence[Parameter], params: Mappin
         )
 
 
-def _check_server_fallbacks(*, cls: type, params: Mapping[str, Any], auth_mode: str | None) -> None:
+def _check_server_fallbacks(
+    *, cls: type, params: Mapping[str, Any], auth_mode: str | None, provided: str | None = None
+) -> None:
     """
     Refuse values that would let the entry use a credential from this server.
 
@@ -212,7 +318,7 @@ def _check_server_fallbacks(*, cls: type, params: Mapping[str, Any], auth_mode: 
     for name, turned_off in fallbacks.items():
         value = params.get(name)
         if value in (None, ""):
-            if auth_mode == "none" or (auth_mode == "identity" and turned_off is None):
+            if name == provided or auth_mode == "none" or (auth_mode == "identity" and turned_off is None):
                 continue
             message = f"'{name}' is empty, so '{cls.__name__}' can use this server's credential instead."
             if turned_off is not None:

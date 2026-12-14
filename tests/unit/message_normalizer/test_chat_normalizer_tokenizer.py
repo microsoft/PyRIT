@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import textwrap
+from typing import assert_type
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -53,6 +54,10 @@ class TestTokenizerTemplateNormalizerInit:
 
         assert keep.get_identifier().hash != ignore.get_identifier().hash
         assert keep.get_identifier().params["chat_template"] == '"{{ messages }}"'
+
+
+class _DerivedTokenizerTemplateNormalizer(TokenizerTemplateNormalizer):
+    pass
 
 
 class TestFromModel:
@@ -119,6 +124,25 @@ class TestFromModel:
 
         # get_non_required_value returns "" when no token is provided
         mock_load_tokenizer.assert_called_once_with(model_name="HuggingFaceH4/zephyr-7b-beta", token="")
+
+    @pytest.mark.parametrize("normalizer_cls", [TokenizerTemplateNormalizer, _DerivedTokenizerTemplateNormalizer])
+    @patch.object(TokenizerTemplateNormalizer, "_load_tokenizer")
+    def test_from_model_returns_calling_class(
+        self, mock_load_tokenizer: MagicMock, normalizer_cls: type[TokenizerTemplateNormalizer]
+    ) -> None:
+        mock_load_tokenizer.return_value = MagicMock(chat_template="some template")
+
+        normalizer = normalizer_cls.from_model("custom/model-name", token="hf_token123")
+
+        assert type(normalizer) is normalizer_cls
+
+    @patch.object(TokenizerTemplateNormalizer, "_load_tokenizer")
+    def test_from_model_preserves_subclass_type(self, mock_load_tokenizer: MagicMock) -> None:
+        mock_load_tokenizer.return_value = MagicMock(chat_template="some template")
+
+        normalizer = _DerivedTokenizerTemplateNormalizer.from_model("custom/model-name", token="hf_token123")
+
+        assert_type(normalizer, _DerivedTokenizerTemplateNormalizer)
 
 
 class TestLoadTokenizer:
