@@ -37,21 +37,16 @@ Revises: 9eb25f4dd8ef
 Create Date: 2026-12-11 12:00:00.000000
 """
 
-from __future__ import annotations
-
 import hashlib
 import importlib
 import json
-from collections.abc import Sequence  # noqa: TC003
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import sqlalchemy as sa
 from alembic import op
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
 
 # revision identifiers, used by Alembic.
 revision: str = "b8e2d4f6a0c3"

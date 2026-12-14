@@ -686,6 +686,34 @@ def test_migration_script_metadata():
     assert ab8f2c1a9d07_pre_alembic_release_schema.depends_on is None
 
 
+def _postpones_annotations_for_dataclasses(tree: ast.Module) -> bool:
+    postpones = any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "__future__"
+        and any(alias.name == "annotations" for alias in node.names)
+        for node in tree.body
+    )
+    defines_dataclass = any(
+        isinstance(node, ast.ClassDef)
+        and any("dataclass" in ast.unparse(decorator) for decorator in node.decorator_list)
+        for node in ast.walk(tree)
+    )
+    return postpones and defines_dataclass
+
+
+def test_migrations_do_not_postpone_dataclass_annotations():
+    # Alembic runs revisions without registering them in sys.modules, so on Python 3.11-3.14 a dataclass with
+    # postponed (string) annotations fails to build there.
+    versions = Path(ab8f2c1a9d07_pre_alembic_release_schema.__file__).parent
+    offenders = [
+        path.name
+        for path in sorted(versions.glob("*.py"))
+        if _postpones_annotations_for_dataclasses(ast.parse(path.read_text(encoding="utf-8")))
+    ]
+
+    assert offenders == []
+
+
 def test_migration_downgrade_creates_proper_structure():
     """
     Test that downgrade function doesn't corrupt the database.
