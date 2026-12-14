@@ -136,6 +136,8 @@ historical errors from completed units.
 
 ### Objective verdicts for independent trials
 
+A scenario's `trials_per_objective` run setting plans each trial as its own
+atomic group, with a `trial_index` in the run plan.
 `compute_objective_summaries` requires a complete saved plan. It groups each
 trial's latest top-level result by logical seed, technique configuration, and
 objective scorer binding, retaining planned atomic-group IDs and counting missing
