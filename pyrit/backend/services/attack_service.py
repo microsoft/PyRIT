@@ -1286,7 +1286,7 @@ class AttackService:
                     and message.role.replace("simulated_", "") == source.api_role
                 )
                 if source:
-                    request_piece.original_prompt_id = str(source.original_prompt_id) if same_values else None
+                    request_piece.original_prompt_id = source.original_prompt_id if same_values else None
                 if source and same_values:
                     request_piece.prompt_metadata = dict(source.prompt_metadata)
                 elif source:

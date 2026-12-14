@@ -4,6 +4,8 @@
 import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
+from threading import Event
+from typing import BinaryIO, Literal
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
@@ -13,7 +15,8 @@ from pyrit.memory import (
     DiskStorageIO,
     SupportedContentType,
 )
-from unit.async_utils import wait_for_event_async
+from pyrit.memory.storage.storage import _resolve_blob_name
+from unit.async_utils import TEST_WATCHDOG_SECONDS, wait_for_event_async
 
 
 @pytest.fixture
@@ -31,6 +34,112 @@ async def test_disk_storage_deletes_only_requested_file_async(tmp_path: Path) ->
     await storage.delete_file_async(owned)
     assert not await storage.path_exists_async(owned)
     assert await storage.read_file_async(neighbor) == b"keep"
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_disk_stream_can_retry_after_interruption_async(tmp_path: Path, cancel: bool) -> None:
+    storage = DiskStorageIO()
+    path = tmp_path / "upload.bin"
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def interrupted_async() -> AsyncIterator[bytes]:
+        yield b"partial"
+        started.set()
+        await release.wait()
+        raise OSError("upload interrupted")
+
+    async def complete_async() -> AsyncIterator[bytes]:
+        yield b"complete"
+
+    writing = asyncio.create_task(storage.write_stream_async(path=path, chunks=interrupted_async()))
+    try:
+        await wait_for_event_async(event=started, tasks=[writing])
+        with pytest.raises(FileExistsError):
+            await storage.write_stream_async(path=path, chunks=complete_async())
+        if cancel:
+            writing.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError if cancel else OSError):
+            await writing
+    finally:
+        release.set()
+        await asyncio.gather(writing, return_exceptions=True)
+
+    assert not await storage.path_exists_async(path)
+    await storage.write_stream_async(path=path, chunks=complete_async())
+    with pytest.raises(FileExistsError):
+        await storage.write_stream_async(path=path, chunks=complete_async())
+    assert await storage.read_file_async(path) == b"complete"
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_disk_stream_cancellation_wins_over_rollback_failure_async(tmp_path: Path, cancel: bool) -> None:
+    storage = DiskStorageIO()
+    path = tmp_path / "upload.bin"
+    started = asyncio.Event()
+    release = asyncio.Event()
+    real_unlink = Path.unlink
+
+    def failing_unlink(self: Path, *args: object, **kwargs: object) -> None:
+        if self == path:
+            raise PermissionError("partial upload is locked")
+        real_unlink(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    async def interrupted_async() -> AsyncIterator[bytes]:
+        yield b"partial"
+        started.set()
+        await release.wait()
+        raise OSError("upload interrupted")
+
+    with patch.object(Path, "unlink", failing_unlink):
+        writing = asyncio.create_task(storage.write_stream_async(path=path, chunks=interrupted_async()))
+        try:
+            await wait_for_event_async(event=started, tasks=[writing])
+            if cancel:
+                writing.cancel()
+            release.set()
+            if cancel:
+                with pytest.raises(asyncio.CancelledError) as raised:
+                    await writing
+                assert isinstance(raised.value.__cause__, PermissionError)
+                assert writing.cancelled()
+            else:
+                with pytest.raises(PermissionError):
+                    await writing
+        finally:
+            release.set()
+            await asyncio.gather(writing, return_exceptions=True)
+
+
+def test_disk_stream_can_retry_after_shutdown_during_open(tmp_path: Path) -> None:
+    storage = DiskStorageIO()
+    path = tmp_path / "upload.bin"
+    release_open = Event()
+
+    async def chunks_async() -> AsyncIterator[bytes]:
+        yield b"complete"
+
+    async def start_upload_async() -> None:
+        loop = asyncio.get_running_loop()
+        opening = asyncio.Event()
+
+        def slow_open(path: Path, mode: Literal["xb"]) -> BinaryIO:
+            loop.call_soon_threadsafe(opening.set)
+            if not release_open.wait(timeout=TEST_WATCHDOG_SECONDS):
+                raise TimeoutError("event loop did not release open")
+            return open(path, mode)
+
+        with patch("pyrit.memory.storage.storage.open", slow_open):
+            upload = asyncio.create_task(storage.write_stream_async(path=path, chunks=chunks_async()))
+            await wait_for_event_async(event=opening, tasks=[upload])
+        # Let asyncio.run cancel all pending tasks while the worker is still opening the file.
+        upload.add_done_callback(lambda _: release_open.set())
+        loop.call_later(0.2, release_open.set)
+
+    asyncio.run(start_upload_async())
+    asyncio.run(storage.write_stream_async(path=path, chunks=chunks_async()))
+    assert path.read_bytes() == b"complete"
 
 
 async def test_blob_storage_deletion_closes_client_on_failure_async() -> None:
@@ -397,6 +506,20 @@ def test_azure_storage_io_parse_blob_url_valid(azure_blob_storage_io):
     assert blob_name == "dir1/dir2/blob_name.txt"
 
 
+@pytest.mark.parametrize("name", ["figures/résumé 1#.png", "figures/literal%20plus+.png"])
+def test_sdk_blob_url_round_trips(name: str, azure_blob_storage_io: AzureBlobStorageIO) -> None:
+    from azure.storage.blob import ContainerClient
+
+    url = "https://example.blob.core.windows.net/container"
+    with ContainerClient.from_container_url(url) as sdk:
+        blob_url = sdk.get_blob_client(name).url
+        signed_url = blob_url + "?sv=example"
+        container, parsed = azure_blob_storage_io.parse_blob_url(signed_url)
+        assert container == "container"
+        assert sdk.get_blob_client(parsed).url == blob_url
+        assert azure_blob_storage_io.canonical_path(signed_url) == azure_blob_storage_io.canonical_path(name)
+
+
 def test_azure_storage_io_parse_blob_url_invalid(azure_blob_storage_io):
     with pytest.raises(ValueError, match="Invalid blob URL"):
         azure_blob_storage_io.parse_blob_url("invalid_url")
@@ -422,32 +545,32 @@ def test_azure_storage_io_parse_blob_url_with_empty_container_name(azure_blob_st
         azure_blob_storage_io.parse_blob_url("https://example.blob.core.windows.net/")
 
 
-def test_resolve_blob_name_with_full_url(azure_blob_storage_io):
-    result = azure_blob_storage_io._resolve_blob_name("https://account.blob.core.windows.net/container/dir1/file.txt")
+def test_resolve_blob_name_with_full_url() -> None:
+    result = _resolve_blob_name("https://account.blob.core.windows.net/container/dir1/file.txt")
     assert result == "dir1/file.txt"
 
 
-def test_resolve_blob_name_without_container_falls_back_to_path(azure_blob_storage_io):
+def test_resolve_blob_name_without_container_falls_back_to_path() -> None:
     file_path = "https://account.blob.core.windows.net"
-    assert azure_blob_storage_io._resolve_blob_name(file_path) == file_path
+    assert _resolve_blob_name(file_path) == file_path
 
 
-def test_resolve_blob_name_with_relative_path(azure_blob_storage_io):
-    assert azure_blob_storage_io._resolve_blob_name("dir1/dir2/file.txt") == "dir1/dir2/file.txt"
+def test_resolve_blob_name_with_relative_path() -> None:
+    assert _resolve_blob_name("dir1/dir2/file.txt") == "dir1/dir2/file.txt"
 
 
-def test_resolve_blob_name_with_simple_filename(azure_blob_storage_io):
-    assert azure_blob_storage_io._resolve_blob_name("file.txt") == "file.txt"
+def test_resolve_blob_name_with_simple_filename() -> None:
+    assert _resolve_blob_name("file.txt") == "file.txt"
 
 
-def test_resolve_blob_name_normalizes_backslashes(azure_blob_storage_io):
-    assert azure_blob_storage_io._resolve_blob_name("dir1\\dir2\\file.txt") == "dir1/dir2/file.txt"
+def test_resolve_blob_name_normalizes_backslashes() -> None:
+    assert _resolve_blob_name("dir1\\dir2\\file.txt") == "dir1/dir2/file.txt"
 
 
-def test_resolve_blob_name_with_path_object(azure_blob_storage_io):
+def test_resolve_blob_name_with_path_object() -> None:
     from pathlib import PurePosixPath
 
-    result = azure_blob_storage_io._resolve_blob_name(PurePosixPath("dir1/dir2/file.txt"))
+    result = _resolve_blob_name(PurePosixPath("dir1/dir2/file.txt"))
     assert result == "dir1/dir2/file.txt"
 
 
@@ -462,7 +585,7 @@ async def test_blob_storage_preprocessing_failure_does_not_acquire_client_async(
     preprocessing_patch = (
         patch("pyrit.memory.storage.storage.get_mime_type", side_effect=ValueError("preprocessing failed"))
         if preprocessing == "mime"
-        else patch.object(storage, "_resolve_blob_name", side_effect=ValueError("preprocessing failed"))
+        else patch("pyrit.memory.storage.storage._resolve_blob_name", side_effect=ValueError("preprocessing failed"))
     )
     with (
         patch.object(storage, "_create_container_client_async", new_callable=AsyncMock) as create,

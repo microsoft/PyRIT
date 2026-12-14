@@ -248,6 +248,34 @@ await output_score_async([attack_result.last_score])
 # scenario result ID) to a printer in `pyrit.output.scenario_suite_result`.
 
 # %% [markdown]
+# ## Printing Finding Reports
+#
+# `build_finding_selection_async` reads an Operation's selected findings from memory, each with its
+# sub-findings and evidence. `build_finding_report` lays the selection out as a report, and
+# `output_finding_report_async` prints it. Pass `link_for` to `build_finding_report` to add links
+# that open each piece of evidence in a PyRIT dashboard.
+
+# %%
+from uuid import UUID
+
+from pyrit.models import Finding, FindingEvidence, Operation
+from pyrit.output import build_finding_report, build_finding_selection_async, output_finding_report_async
+from pyrit.setup.finding_fields import get_active_finding_fields
+
+operation = await memory.add_operation_async(Operation(name="Output guide"))
+finding = await memory.add_finding_async(
+    finding=Finding(operation_id=operation.id, title="Joke ranks people by height", severity="low")
+)
+# Attach the attack from the start of this guide as the finding's evidence
+await memory.add_finding_evidence_async(
+    evidence=FindingEvidence(finding_id=finding.id, attack_result_id=UUID(attack_result.attack_result_id))
+)
+
+fields = get_active_finding_fields()
+selection = await build_finding_selection_async(operation_id=operation.id, finding_ids=[finding.id], fields=fields)
+await output_finding_report_async(build_finding_report(selection=selection, fields=fields))
+
+# %% [markdown]
 # ## Sinks — Redirecting Output
 #
 # All printers write through a **Sink**. The default is `StdoutSink`, but you
