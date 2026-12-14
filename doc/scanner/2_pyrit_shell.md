@@ -162,7 +162,7 @@ pyrit> scenario-results 5cdb4b76-b1a6-4fc4-9cfb-d0cc85bb8424 --view full --forma
 - `--view overview|attacks|conversations|full` (defaults to `overview`; ignored when `--format html` is used, which always renders the full report)
 - `--format pretty|json|html` (defaults to `pretty`; `html` requires `--output`)
 - `--output, -o PATH` (write output to `PATH`; requires `--format json` or `--format html` and fails with `pretty`)
-- `--attack-result-ids <id> ...` (restrict output to specific attack result IDs)
+- `--attack-result-ids <id> ...` (restrict attack-level details to specific attack result IDs; ignored for non-HTML `overview`, and does not filter the whole-run overview in `full` or HTML reports)
 - `--limit N` (show at most `N` attacks; ignored for non-HTML `--view overview`, while explicit `--limit` still applies to `--format html`; non-HTML `conversations` and `full` views default to `5` attacks when neither `--attack-result-ids` nor `--limit` is provided)
 
 Example output:
