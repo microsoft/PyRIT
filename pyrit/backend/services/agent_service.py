@@ -393,7 +393,8 @@ class AgentService:
         Start the scan the agent proposed, as the caller, and record the start in the conversation.
 
         The saved request is started unchanged, except that its ``operator`` label is the conversation's, or
-        left out when the conversation has none.
+        left out when the conversation has none, and a new scan loads its datasets in the background, as the
+        Scenarios page starts one.
 
         Args:
             conversation_id (uuid.UUID): The agent conversation.
@@ -425,10 +426,14 @@ class AgentService:
         self._starting_scans.add(conversation_id)
         try:
             proposal = await self._startable_proposal_async(conversation_id=conversation_id, proposal_id=proposal_id)
+            request = _with_operator_label(proposal.request, operator=conversation.operator)
+            # Saved before its datasets load, a new scan reports a failed fetch itself instead of failing Start.
+            if not request.get("scenario_result_id"):
+                request["prepare_in_background"] = True
             return await self._start_recorded_async(
                 conversation_id=conversation_id,
                 proposal_id=proposal.id,
-                request=_with_operator_label(proposal.request, operator=conversation.operator),
+                request=request,
                 toolset=toolset,
                 authorization=authorization,
             )
@@ -622,7 +627,7 @@ class AgentService:
                 # The route may have failed after the scan was queued, so the start stays unfinished.
                 raise AgentScanStartNotRecordedError(
                     f"The scan start failed with status {status_code}, and the scan may have started. "
-                    "Check Scan history."
+                    f"Check Scan history. The scan route said: {detail}"
                 )
             # The route refused the start, so no scan started; once the refusal is recorded, the proposal can be
             # started again.

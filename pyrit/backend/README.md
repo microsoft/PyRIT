@@ -1087,9 +1087,12 @@ must be able to copy it. The status endpoint lists each target that can't, with 
 - `POST /api/agent/conversations/{id}/proposals/{proposal_id}/start` - Start a scan the agent
   proposed, named by `message_details[].proposals[].id`. The backend starts the request it saved,
   with the conversation's `operator` label (or none, without one), through `POST /api/scenarios/runs`
-  as the caller. It records `starting` before the scan starts, then `started` with the scan's ID, or
+  as the caller. A new scan, one that resumes none, is started with `prepare_in_background: true`, as the
+  Scenarios page starts one, so it's saved before its datasets load and a failed fetch fails that scan.
+  It records `starting` before the scan starts, then `started` with the scan's ID, or
   `refused` with the scan start's reason in `detail`; each proposal's `start` is its latest record.
-  Returns **202** with the `started` record.
+  Returns **202** with the `started` record. When the scan route fails with a server error, a scan may
+  have started, so the start stays `starting` and returns **500** with the scan route's reason.
 
 Anyone can list and read conversations, but only a conversation's owner can send, stop, or
 start a proposal (others get **403**). Another reader gets each tool call and proposal as the agent
@@ -1123,9 +1126,10 @@ fails with an error, or is interrupted saves those rounds before its turn end. T
 a proposal (`message_details[].proposals`), which the owner starts with the endpoint above. As a
 sanity check, a request that runs no initializers and resumes no scan is first sized with the scan's
 run-size estimate (`POST /api/scenarios/catalog/{scenario_name}/estimate`), which reads the stored
-datasets but fetches no providers, calls no model, and starts nothing. A request the estimate refuses
-as bad (**400**, **404**, or **422**) comes back to the model as a failed result with the reason, and
-any other estimate failure comes back as it is; neither is proposed. Start runs its own checks, so it
+datasets but fetches no providers, calls no model, and starts nothing. A request that fails validation,
+or that the estimate refuses as bad (**400**, **404**, or **422**), is refused before anything runs: the
+model gets the reason, with the first errors that fit, and the call is saved as not invoked. Any other
+estimate failure comes back as it is. Neither is proposed. Start runs its own checks, so it
 can still refuse a proposal. Each start record is an assistant message with
 `prompt_metadata.pyrit_copyrit_proposal_start`, and the next turn tells the model how the start went,
 with a refused start's reason.

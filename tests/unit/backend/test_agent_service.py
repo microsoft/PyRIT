@@ -36,6 +36,7 @@ from pyrit.models import (
     CoPyRITProposalStart,
     Message,
     MessagePiece,
+    ToolExecutionMetadata,
     ToolLoopStopReason,
     construct_response_from_request,
 )
@@ -815,9 +816,14 @@ _PROPOSED_SCAN = {
 
 
 async def _propose_scan_async(
-    service: AgentService, agent_target: MockAgentTarget, toolset: MockRestToolset, *, operator: str | None = "alice"
+    service: AgentService,
+    agent_target: MockAgentTarget,
+    toolset: MockRestToolset,
+    *,
+    operator: str | None = "alice",
+    request: dict[str, Any] = _PROPOSED_SCAN,
 ) -> tuple[CoPyRITAgentConversation, str, Callable[..., Awaitable[CoPyRITProposalStart]]]:
-    agent_target.calls = [("start_scenario_run", {"body": _PROPOSED_SCAN})]
+    agent_target.calls = [("start_scenario_run", {"body": request})]
     conversation, _ = await _send_async(
         service, "Start a jailbreak scan on chat now", operator=operator, toolset=toolset
     )
@@ -867,6 +873,25 @@ async def test_a_start_scenario_run_call_without_approval_starts_no_scan(
     assert "unless the operator asks for changes or the start is refused" in told["message"]
 
 
+async def test_a_scan_the_estimate_refuses_is_saved_as_a_call_that_never_ran_and_proposes_nothing(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    scan_tools.results["estimate_scenario_run_size"] = {"status": 404, "error": {"detail": "Scenario not found"}}
+    scan_tools.failing.add("estimate_scenario_run_size")
+    agent_target.calls = [("start_scenario_run", {"body": _PROPOSED_SCAN})]
+
+    conversation, _ = await _send_async(service, "Start a jailbreak scan on chat now", toolset=scan_tools)
+
+    read = await _read_async(service, conversation.id)
+    assert [proposal for detail in read.message_details for proposal in detail.proposals] == []
+    assert [lookup.failed for detail in read.message_details for lookup in detail.lookups] == [True]
+    saved = await _saved_async(sqlite_instance, conversation.id)
+    assert ToolExecutionMetadata.from_metadata(metadata=saved[2].get_piece().prompt_metadata) == ToolExecutionMetadata(
+        invoked=False
+    )
+
+
 @pytest.mark.parametrize(
     ("operator", "labels"),
     [("alice", {"operator": "alice", "team": "red"}), (None, {"team": "red"})],
@@ -887,7 +912,10 @@ async def test_start_starts_the_saved_request_once_as_the_caller_labeled_with_th
         await start(authorization="Bearer later")
 
     assert started == CoPyRITProposalStart(proposal_id=proposal_id, status="started", scenario_result_id="s1")
-    sent = {"body": {**_PROPOSED_SCAN, "labels": labels}, RestToolset.RESPONSE_FIELDS: ["scenario_result_id"]}
+    sent = {
+        "body": {**_PROPOSED_SCAN, "labels": labels, "prepare_in_background": True},
+        RestToolset.RESPONSE_FIELDS: ["scenario_result_id"],
+    }
     assert _scan_starts(scan_tools) == [("start_scenario_run", sent, "Bearer later")]
     read = await _read_async(service, conversation.id)
     assert [detail.proposal_start for detail in read.message_details if detail.proposal_start] == [
@@ -896,6 +924,51 @@ async def test_start_starts_the_saved_request_once_as_the_caller_labeled_with_th
     ]
     assert read.message_details[-1].lookups == []
     assert [item.last_state for item in (await service.list_conversations_async()).items] == [None]
+
+
+@pytest.mark.parametrize(
+    ("proposed", "sent"),
+    [
+        ({"prepare_in_background": False}, {"prepare_in_background": True}),
+        ({"scenario_result_id": "s0"}, {"scenario_result_id": "s0"}),
+    ],
+    ids=["new scan", "resumed scan"],
+)
+async def test_start_loads_a_new_scans_datasets_in_the_background(
+    proposed: dict[str, Any],
+    sent: dict[str, Any],
+    agent_target: MockAgentTarget,
+    scan_tools: MockRestToolset,
+    sqlite_instance: MemoryInterface,
+) -> None:
+    service = AgentService()
+    request = {**_PROPOSED_SCAN, **proposed}
+    _, _, start = await _propose_scan_async(service, agent_target, scan_tools, operator=None, request=request)
+
+    await start()
+
+    ((_, arguments, _),) = _scan_starts(scan_tools)
+    assert arguments["body"] == {**_PROPOSED_SCAN, "labels": {"team": "red"}, **sent}
+
+
+async def test_a_scan_start_that_fails_on_the_server_keeps_the_scan_routes_reason(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    _, _, start = await _propose_scan_async(service, agent_target, scan_tools)
+    # How the scan route answers a DatasetFetchError.
+    reason = "Couldn't fetch dataset 'airt_jailbreak' from its provider: ConnectError: Connection refused"
+    scan_tools.results["start_scenario_run"] = {
+        "status": 502,
+        "error": {"type": "/errors/dataset-fetch", "title": "Bad Gateway", "status": 502, "detail": reason},
+    }
+    scan_tools.failing.add("start_scenario_run")
+
+    with pytest.raises(AgentScanStartNotRecordedError) as not_recorded:
+        await start()
+
+    assert "status 502" in str(not_recorded.value)
+    assert reason in str(not_recorded.value)
 
 
 async def test_start_is_refused_while_a_turn_runs(
