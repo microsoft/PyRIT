@@ -296,6 +296,38 @@ async def test_get_page_rejects_a_link_to_a_missing_identifier_row_async(
         await _get_page_async(_ScenarioHistoryQueries(memory=sqlite_instance))
 
 
+@pytest.mark.parametrize(
+    ("table", "link"),
+    [
+        ("ScenarioIdentifiers", "scenario"),
+        ("TargetIdentifiers", "objective target"),
+        ("ScorerIdentifiers", "objective scorer"),
+    ],
+)
+async def test_get_page_rejects_a_link_to_an_unreadable_legacy_identifier_async(
+    sqlite_instance: MemoryInterface, table: str, link: str
+) -> None:
+    """A run linking a row that holds only the upgrade's unreadable-legacy sentinel raises, as its readers do."""
+    scenario = make_scenario_result(
+        id=str(uuid.uuid4()),
+        scenario_name="Unreadable",
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+        objective_scorer_identifier=get_mock_scorer_identifier(),
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
+    with sqlite_instance.engine.begin() as connection:
+        connection.execute(
+            text(f'UPDATE "{table}" SET identifier_json = :document'),
+            {"document": '{"__pyrit_legacy_unsupported_identifier__": "not-json"}'},
+        )
+
+    with pytest.raises(
+        ValueError, match=f"links {link} identifier [0-9a-f]{{64}}, but that {table} row holds an unreadable legacy"
+    ):
+        await _get_page_async(_ScenarioHistoryQueries(memory=sqlite_instance))
+
+
 async def test_get_page_reads_each_run_identifiers_from_the_identifier_tables_async(
     sqlite_instance: MemoryInterface,
 ) -> None:

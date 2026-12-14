@@ -28,6 +28,7 @@ from pyrit.memory.memory_models import (
     ScenarioResultEntry,
     ScorerIdentifierEntry,
     TargetIdentifierEntry,
+    _readable_identifier_json,
 )
 from pyrit.models import SCENARIO_CONVERSATIONS_METADATA_KEY, ScenarioDatasetPreparation
 
@@ -201,7 +202,7 @@ class _ScenarioHistoryQueries:
             ),
         )
         # Each run's identifiers live in their identifier tables; a run that links none reads as empty, and a link
-        # to a missing row raises as the scenario result readers do.
+        # to a missing or unreadable row raises as the scenario result readers do.
         statement = (
             statement.select_from(ScenarioResultEntry)
             .outerjoin(
@@ -347,15 +348,13 @@ def _linked_identifier_json(*, row: Any, link: str, table: str) -> Any:
         Any: The identifier JSON, or None when the run links no identifier.
 
     Raises:
-        ValueError: If the run links an identifier whose row is missing.
+        ValueError: If the run links an identifier whose row is missing or holds an unreadable legacy identifier.
     """
     identifier_hash = getattr(row, f"{link}_identifier_hash")
+    description = f"Scenario result {row.id} links {link.replace('_', ' ')} identifier {identifier_hash}"
     if identifier_hash is not None and getattr(row, f"{link}_identifier_row_hash") is None:
-        raise ValueError(
-            f"Scenario result {row.id} links {link.replace('_', ' ')} identifier {identifier_hash}, "
-            f"but that {table} row is missing."
-        )
-    return getattr(row, f"{link}_identifier")
+        raise ValueError(f"{description}, but that {table} row is missing.")
+    return _readable_identifier_json(getattr(row, f"{link}_identifier"), link=description, table=table)
 
 
 def _parse_scenario_started_at(*, raw_value: Any) -> datetime | None:

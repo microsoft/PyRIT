@@ -185,9 +185,23 @@ def _readable_identifier_json(stored: dict[str, Any] | None, *, link: str, table
     Raises:
         ValueError: If the row holds only the legacy sentinel key.
     """
-    if stored and set(stored) == {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}:
-        raise ValueError(f"{link}, but that {table} row holds an unreadable legacy identifier.")
+    if isinstance(stored, dict) and set(stored) == {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}:
+        raise ValueError(_unreadable_identifier_message(link=link, table=table))
     return stored
+
+
+def _unreadable_identifier_message(*, link: str, table: str) -> str:
+    """
+    Describe a link to an identifier row that holds an unreadable legacy identifier.
+
+    Args:
+        link (str): The owning row and the hash it links.
+        table (str): The identifier table holding the row.
+
+    Returns:
+        str: The error message.
+    """
+    return f"{link}, but that {table} row holds an unreadable legacy identifier."
 
 
 class CustomUUID(TypeDecorator[uuid.UUID]):

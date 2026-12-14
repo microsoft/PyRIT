@@ -92,6 +92,7 @@ from pyrit.memory.analytics_sql import (
     JsonArrayJoin,
     JsonArrayValue,
     JsonContainer,
+    JsonKeyPresent,
     UnicodeLower,
     UuidHex,
     text_match,
@@ -105,6 +106,7 @@ if TYPE_CHECKING:
     from pyrit.memory.memory_embedding import MemoryEmbedding
 
 from pyrit.memory.memory_models import (
+    _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY,
     AtomicAttackIdentifierEntry,
     AttackIdentifierEntry,
     AttackResultEntry,
@@ -134,6 +136,7 @@ from pyrit.memory.memory_models import (
     SeedEntry,
     SeedIdentifierEntry,
     TargetIdentifierEntry,
+    _unreadable_identifier_message,
 )
 from pyrit.memory.memory_session import MemorySession, _begin_sqlite_write, _lock_observations
 from pyrit.memory.storage import (
@@ -9726,11 +9729,11 @@ class MemoryInterface(abc.ABC):
         )
         score = None
         if row["score_id"] is not None:
+            link = f"Score {row['score_id']} links scorer identifier {row['scorer_identifier_hash']}"
             if row["scorer_identifier_hash"] is not None and row["scorer_identifier_row_hash"] is None:
-                raise ValueError(
-                    f"Score {row['score_id']} links scorer identifier {row['scorer_identifier_hash']}, "
-                    "but that ScorerIdentifiers row is missing."
-                )
+                raise ValueError(f"{link}, but that ScorerIdentifiers row is missing.")
+            if row["scorer_identifier_is_unreadable"]:
+                raise ValueError(_unreadable_identifier_message(link=link, table="ScorerIdentifiers"))
             score = ScenarioProgressScore(
                 scorer_name=row["scorer_class_name"] or "Unknown",
                 score_type=row["score_type"],
@@ -9799,6 +9802,10 @@ class MemoryInterface(abc.ABC):
             ScoreEntry.score_category,
             ScoreEntry.scorer_identifier_hash,
             ScorerIdentifierEntry.hash.label("scorer_identifier_row_hash"),
+            # The upgrade keeps an unreadable legacy scorer in a row holding only this key.
+            JsonKeyPresent(ScorerIdentifierEntry.identifier_json, "$", _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY).label(
+                "scorer_identifier_is_unreadable"
+            ),
             ScorerIdentifierEntry.class_name.label("scorer_class_name"),
         ).outerjoin(
             outerjoin(
