@@ -64,6 +64,7 @@ if TYPE_CHECKING:
         SurfaceObservationPayload,
         ToolEventsObservationPayload,
     )
+    from pyrit.models.score.observation_origin import ObservationOrigin
     from pyrit.models.score.pii_detection_metadata import PiiDetectionMetadata
     from pyrit.models.score.scorable import (
         ContentEntryScorable,
@@ -145,6 +146,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SatisfiesRubric": "pyrit.models.score.condition",
     "MessageScorable": "pyrit.models.score.scorable",
     "Observation": "pyrit.models.score.observation",
+    "ObservationOrigin": "pyrit.models.score.observation_origin",
     "ObservationPayload": "pyrit.models.score.observation",
     "PiiDetectionMetadata": "pyrit.models.score.pii_detection_metadata",
     "Scorable": "pyrit.models.score.scorable",
