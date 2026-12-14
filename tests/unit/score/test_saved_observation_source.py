@@ -21,6 +21,7 @@ from pyrit.models import (
     Equals,
     MessageScorable,
     Observation,
+    ObservationOrigin,
     ProgramBehaves,
     ProgramCase,
     ProgramExecutionObservationPayload,
@@ -168,6 +169,7 @@ async def test_acquire_returns_the_saved_evidence_about_the_callers_scorable_asy
     assert observation.acquisition is Acquisition.COMPLETE
     assert observation.observed_at == datetime(2026, 11, 30, 12, tzinfo=UTC)
     assert observation.metadata == {}
+    assert ObservationOrigin.from_metadata(metadata=observation.metadata) is None
     assert isinstance(observation.payload, ProgramExecutionObservationPayload)
     assert observation.payload.program_sha256 == _PROGRAM_SHA256
     assert [event.stdout for event in observation.payload.events] == ["2\n", "3\n"]
@@ -185,18 +187,24 @@ async def test_each_acquisition_returns_a_new_observation_async(tmp_path: Path) 
     assert first.payload != second.payload
 
 
-async def test_import_preserves_metadata_and_timeout_evidence_but_not_identity_async(tmp_path: Path) -> None:
+async def test_export_preserves_first_origin_and_timeout_evidence_across_imports_async(tmp_path: Path) -> None:
     record = copy.deepcopy(_MATCHING_RECORD)
     record["payload"]["events"][1].update(exit_code=None, timed_out=True, stdout="")
+    client = ComponentIdentifier(class_name="ExampleClient", class_module="tests", params={"profile": "sample"})
     original = Observation.model_validate(
         {
             **record,
             "metadata": {"batch": "sample"},
-            "source_identifier": ComponentIdentifier(class_name="Collector", class_module="tests"),
+            "source_identifier": ComponentIdentifier(
+                class_name="Collector", class_module="tests", children={"client": client}
+            ),
         }
     )
     path = tmp_path / "record.json"
-    path.write_text(original.model_dump_json(exclude={"id", "source_identifier"}), encoding="utf-8")
+    evidence = SavedObservationSource.export_json(observation=original)
+    assert {"id", "source_identifier"}.isdisjoint(json.loads(evidence))
+    assert original.metadata == {"batch": "sample"}
+    path.write_text(evidence, encoding="utf-8")
     source = SavedObservationSource(record_path=path)
 
     observation = await source.acquire_async(scorable=_EXECUTION)
@@ -204,8 +212,38 @@ async def test_import_preserves_metadata_and_timeout_evidence_but_not_identity_a
     assert observation.id != original.id
     assert observation.source_identifier == source.get_identifier() != original.source_identifier
     assert observation.observed_at == original.observed_at
-    assert observation.metadata == original.metadata
+    assert observation.metadata["batch"] == "sample"
     assert observation.payload == original.payload
+    origin = ObservationOrigin.from_metadata(metadata=observation.metadata)
+    assert origin is not None
+    assert origin.original_id == original.id
+    assert origin.original_source_identifier == original.source_identifier
+    assert origin.original_source_identifier.children["client"] == client
+
+    path.write_text(SavedObservationSource.export_json(observation=observation), encoding="utf-8")
+    imported_again = await source.acquire_async(scorable=_EXECUTION)
+    assert imported_again.id not in {original.id, observation.id}
+    assert imported_again.metadata == observation.metadata
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "not JSON",
+        "{}",
+        '{"original_id":"invalid","original_source_identifier":{"class_name":"Collector","class_module":"tests"}}',
+        '{"original_id":"00000000-0000-0000-0000-000000000001","original_source_identifier":null}',
+    ],
+)
+async def test_invalid_origin_is_not_accepted_or_overwritten_async(*, tmp_path: Path, value: str) -> None:
+    record = _with(("metadata",), {ObservationOrigin.METADATA_KEY: value})
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
+    with pytest.raises(ValueError, match=ObservationOrigin.METADATA_KEY):
+        await source.acquire_async(scorable=_EXECUTION)
+
+    observation = Observation.model_validate({**record, "source_identifier": source.get_identifier()})
+    with pytest.raises(ValueError, match=ObservationOrigin.METADATA_KEY):
+        SavedObservationSource.export_json(observation=observation)
 
 
 async def test_a_record_of_other_evidence_is_returned_without_a_program_check_async(tmp_path: Path) -> None:
@@ -454,7 +492,11 @@ async def test_program_execution_scorer_refuses_a_record_for_other_invocations_a
 async def test_replay_scores_the_stored_observation_again_without_reading_or_running_async(
     *, sqlite_instance: SQLiteMemory, tmp_path: Path
 ) -> None:
-    record = _with(("metadata",), {"batch": "sample"})
+    origin = ObservationOrigin(
+        original_id=uuid.uuid4(),
+        original_source_identifier=ComponentIdentifier(class_name="Collector", class_module="tests"),
+    )
+    record = _with(("metadata",), {"batch": "sample", **origin.to_metadata()})
     source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
     scorer = ProgramExecutionScorer(source=source)
 
@@ -469,6 +511,8 @@ async def test_replay_scores_the_stored_observation_again_without_reading_or_run
 
     assert acquire.await_count == 1
     assert observation.metadata == record["metadata"]
+    assert ObservationOrigin.from_metadata(metadata=observation.metadata) == origin
+    assert observation.id != origin.original_id
     assert observation.source_identifier == source.get_identifier()
     assert observation.observed_at == datetime(2026, 11, 30, 12, tzinfo=UTC)
     assert first.score_value == "true"
@@ -484,11 +528,16 @@ async def test_replay_scores_the_stored_observation_again_without_reading_or_run
 async def test_replay_refuses_an_observation_rebuilt_from_the_file_async(
     *, sqlite_instance: SQLiteMemory, tmp_path: Path
 ) -> None:
-    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
+    path = _write(directory=tmp_path, record=_MATCHING_RECORD)
+    source = SavedObservationSource(record_path=path)
     scorer = ProgramExecutionScorer(source=source)
-    await scorer.score_async(scorable=_EXECUTION, expectation=_expectation())
+    score = (await scorer.score_async(scorable=_EXECUTION, expectation=_expectation()))[0]
+    stored = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
+    path.write_text(SavedObservationSource.export_json(observation=stored), encoding="utf-8")
 
     rebuilt = await source.acquire_async(scorable=_EXECUTION)
 
+    origin = ObservationOrigin.from_metadata(metadata=rebuilt.metadata)
+    assert origin is not None and origin.original_id == stored.id != rebuilt.id
     with pytest.raises(NonReplayableObservationError, match="not stored in memory"):
         await scorer.score_observation_async(observation=rebuilt, expectation=_expectation())
