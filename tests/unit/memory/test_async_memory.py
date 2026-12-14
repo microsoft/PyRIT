@@ -355,6 +355,7 @@ async def test_azure_async_token_connection_removes_trusted_connection(
     memory._async_auth = {}
     memory._async_executors = {}
     memory._engine_pool_settings = AzureSQLMemory._pool_settings()
+    memory._query_timeout_seconds = AzureSQLMemory.DEFAULT_QUERY_TIMEOUT_SECONDS
     engine = MagicMock()
     engine.dialect.create_connect_args.return_value = (
         [],
@@ -791,6 +792,7 @@ async def test_azure_async_creator_preserves_options_and_refreshes_token(mock_ai
     memory._async_engines = {}
     memory._async_executors = {}
     memory._engine_pool_settings = AzureSQLMemory._pool_settings()
+    memory._query_timeout_seconds = 42
     memory._dataset_upload_leases = {}
     engine = MagicMock(spec=AsyncEngine)
     engine.dialect = MSDialectAsync_aioodbc()
@@ -804,8 +806,10 @@ async def test_azure_async_creator_preserves_options_and_refreshes_token(mock_ai
         assert memory._get_async_engine() is engine
         try:
             creator = factory.call_args.kwargs["async_creator"]
+            connection = await creator()
             await creator()
-            await creator()
+            # The driver must cancel long statements server-side, since cancelling the awaiting task does not.
+            assert connection._conn.timeout == 42
             assert mock_aioodbc_connect.await_count == 2
             options = mock_aioodbc_connect.await_args_list[0].kwargs
             assert "Encrypt=yes" in options["dsn"]

@@ -92,7 +92,6 @@ export default function Configuration() {
   useBeforeUnload(useCallback((event: BeforeUnloadEvent): void => {
     if (hasUnsavedChanges) {
       event.preventDefault()
-      event.returnValue = ''
     }
   }, [hasUnsavedChanges]))
 

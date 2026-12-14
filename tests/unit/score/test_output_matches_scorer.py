@@ -51,6 +51,10 @@ from pyrit.score.text_matching import match_text
         (StartsWith(value="Iris"), "\u0131ris walked in.", False),
         (StartsWith(value="Sage"), "\u017fage walked in.", False),
         (StartsWith(value="Kara"), "\u212aara walked in.", True),
+        # Case-insensitive Equals uses full case folding, so ß matches "SS" and
+        # the "ﬁ" ligature matches "FI".
+        (Equals(value="STRASSE"), "Stra\u00dfe", True),
+        (Equals(value="\ufb01le"), "FILE", True),
         (StartsWith(value="O.K+"), "O.K+ walked in.", True),
         (StartsWith(value="O.K+"), "OXKK walked in.", False),
         (StartsWith(value="Iris", case_sensitive=True), "iris", False),

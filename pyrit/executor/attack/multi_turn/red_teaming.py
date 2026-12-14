@@ -186,10 +186,8 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
         requirements = self.get_adversarial_prompt_requirements()
         self._resolved_adversarial = _AdversarialConversationManager.resolve_config(
             config=attack_adversarial_config,
-            default_system_prompt_path=requirements.default_system_prompt_path,
-            system_prompt_required_parameters=list(requirements.system_prompt_parameters),
+            requirements=requirements,
             system_prompt_error_message="Adversarial seed prompt must have an objective",
-            resolve_user_messages=requirements.accepts_user_messages,
         )
         self._adversarial_chat_system_prompt_template = self._resolved_adversarial.system_prompt
         self._adversarial_chat_first_message = self._resolved_adversarial.first_message
@@ -416,8 +414,9 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
                 # executed the target has already been probed under this conversation id, so a
                 # mid-run block is a truncated run rather than a preparation failure: marking it
                 # would re-run the objective under fresh conversation ids and orphan the turns
-                # that did land.
-                if context.executed_turns:
+                # that did land. Prepended turns count toward executed_turns but never reached the
+                # objective target, so a live response is what marks the target as reached.
+                if context.last_response is not None:
                     return self._create_attack_result(
                         context=context,
                         outcome=AttackOutcome.UNDETERMINED,
@@ -491,7 +490,7 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
             outcome_reason=outcome_reason,
             executed_turns=context.executed_turns,
             last_response=context.last_response.get_piece() if context.last_response else None,
-            automated_score=context.last_score,
+            automated_score=context.last_score if context.last_response else None,
             related_conversations=context.related_conversations,
             metadata=metadata or {},
             labels=context.memory_labels,

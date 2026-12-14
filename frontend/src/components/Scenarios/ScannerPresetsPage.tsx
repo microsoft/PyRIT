@@ -22,7 +22,7 @@ import {
   type SuiteMember,
 } from '@/components/ScenarioSuites/suiteMembers'
 import { useScenarioSuiteLibrary } from '@/hooks/useScenarioSuiteLibrary'
-import type { ScenarioSuiteResponse, TargetInstance } from '@/types'
+import type { ScenarioSuiteResponse, ScorerInstance, TargetInstance } from '@/types'
 
 import { useScannerPresetsPageStyles } from './ScannerPresetsPage.styles'
 
@@ -37,6 +37,9 @@ interface ScannerPresetsPageProps {
   operationId: string | null
   /** False while server defaults or the global Operation selection are unresolved. */
   defaultsReady: boolean
+  scorers?: ScorerInstance[] | undefined
+  scorersLoading?: boolean | undefined
+  scorersError?: string | null | undefined
   /** Why launches are blocked when it is not just loading, such as an Operation that is not registered. */
   operationBlockedReason?: string | null | undefined
 }
@@ -60,6 +63,9 @@ export default function ScannerPresetsPage({
   labels,
   operationId,
   defaultsReady,
+  scorers,
+  scorersLoading,
+  scorersError,
   operationBlockedReason = null,
 }: ScannerPresetsPageProps) {
   const styles = useScannerPresetsPageStyles()
@@ -228,6 +234,9 @@ export default function ScannerPresetsPage({
           labels={labels}
           operationId={operationId}
           defaultsReady={defaultsReady}
+          scorers={scorers}
+          scorersLoading={scorersLoading}
+          scorersError={scorersError}
           onDismiss={() => setLaunching(null)}
           onSuiteChanged={() => handleSuiteChanged(launching.item.suite.name)}
         />

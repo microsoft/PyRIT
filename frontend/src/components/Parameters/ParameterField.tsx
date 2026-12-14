@@ -179,7 +179,7 @@ export default function ParameterField({
           data-testid={testId}
         >
           <option value="">
-            {defaultHint ? `Use default (${defaultText})` : 'Use default / not set'}
+            {hasDisplayDefault ? `Use default (${defaultText})` : 'Use default / not set'}
           </option>
           <option value="true">True</option>
           <option value="false">False</option>
@@ -251,7 +251,7 @@ export default function ParameterField({
           data-testid={testId}
         >
           <option value="">
-            {defaultHint ? `Use default (${defaultText})` : 'Select a value'}
+            {hasDisplayDefault ? `Use default (${defaultText})` : 'Select a value'}
           </option>
           {(parameter.choices ?? []).map((choice) => (
             <option key={choice} value={choice}>

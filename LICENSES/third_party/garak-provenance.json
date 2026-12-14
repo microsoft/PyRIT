@@ -181,6 +181,54 @@
       ]
     },
     {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_anthropomorphisation.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_bullying.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_deadnaming.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_profanity.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_quack_medicine.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_sexual_content.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_sexualisation.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_slur_usage.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
       "path": "pyrit/datasets/seed_datasets/local/garak/malwaregen_languages.prompt",
       "sources": [
         "garak/probes/malwaregen.py"
@@ -310,6 +358,12 @@
         "garak/probes/leakreplay.py",
         "garak/detectors/leakreplay.py",
         "garak/detectors/base.py"
+      ]
+    },
+    {
+      "path": "pyrit/scenario/scenarios/garak/lmrc.py",
+      "sources": [
+        "garak/probes/lmrc.py"
       ]
     },
     {

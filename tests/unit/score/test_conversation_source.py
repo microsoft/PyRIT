@@ -107,6 +107,8 @@ async def test_conversation_blocked_judge_policy_and_evidence_async(
     persist.assert_called_once()
     score = scores[0]
     assert score.is_undetermined
+    # The child raises with its name prefixed to the message; a verdict that never errored doesn't repeat it.
+    assert "Error in scorer" not in score.score_rationale
     assert score.scorable == anchor
     assert score.scored_expectation == expectation
     assert score.message_piece_id == (None if entry == "conversation" else piece.id)

@@ -390,11 +390,20 @@ function ScenarioLaunchForm({
   const { rememberScanTargets } = useUserPreferences()
   const [selectionGeneration, setSelectionGeneration] = useState(runtime.generation)
   const staleSelection = selectionGeneration !== runtime.generation
-  const [objectiveScorer, setObjectiveScorer] = useState<RegisteredComponentReference | null>(initialRun?.objective_scorer ?? null)
+  const presetScorerName = preset?.preset.launch_defaults?.objective_scorer ?? null
+  // The server binds a preset's scorer name to the current registration; an unbound name stays visibly unavailable.
+  const [objectiveScorer, setObjectiveScorer] = useState<RegisteredComponentReference | null>(() => {
+    if (!scenario.supports_objective_scorer) return null
+    if (initialRun?.objective_scorer) return initialRun.objective_scorer
+    if (!presetScorerName) return null
+    return preset?.objective_scorer ?? { registry_name: presetScorerName, identifier_hash: '' }
+  })
   const scoringTargetName = initialRun?.scoring_target_name ?? ''
-  const scorerError = objectiveScorer && (
-    scorersLoading || scorersError || !findRegisteredScorer(objectiveScorer, scorers)
-  ) ? 'The selected objective scorer is unavailable. Select a scorer or use the scenario default.' : undefined
+  const scorerError = !objectiveScorer ? undefined
+    : scorersLoading ? 'Loading objective scorers…'
+      : scorersError ? 'Could not load objective scorers.'
+        : !findRegisteredScorer(objectiveScorer, scorers)
+          ? 'The selected objective scorer is unavailable. Select a scorer or use the scenario default.' : undefined
   const styles = useScenarioDetailStyles()
   const navigate = useNavigate()
   const formId = `scenario-launch-${encodeURIComponent(scenario.scenario_name).replace(/%/g, '-')}`
@@ -521,7 +530,8 @@ function ScenarioLaunchForm({
   const [pendingTechnique, setPendingTechnique] = useState<string | null>(null)
   const techniqueEditError = techniqueEditor.unresolved
     ? techniqueEditor.error ?? 'Loading selected technique settings.'
-    : techniqueEditor.pending ? 'Wait for valid technique settings before launch.' : undefined
+    : techniqueEditor.invalid ? 'Fix the technique settings before launch.'
+      : techniqueEditor.pending ? 'Validating technique settings before launch.' : undefined
   const supportsPrependedConversation = !singleTechnique || opaqueSelectedTechnique
     || techniqueEditor.configuration?.supports_prepended_conversation === true
   const supportsPrompt = !singleTechnique || opaqueSelectedTechnique
@@ -1100,7 +1110,8 @@ function ScenarioLaunchForm({
                   >Edited - click to reset</Button>}
                   {techniqueEditor.original && <TechniqueEditor key={techniqueEditor.formKey}
                     original={techniqueEditor.original} initial={techniqueEditor.configuration}
-                    autoApply onPending={techniqueEditor.markPending} onApplied={techniqueEditor.apply}
+                    autoApply onPending={techniqueEditor.markPending} onInvalid={techniqueEditor.markInvalid}
+                    onApplied={techniqueEditor.apply}
                     disabled={!runtime.ready || staleSelection || submitting || previewOpen || conversationBusy} />}
                 </>}
                 {supportsPrependedConversation ? historyParameters.map(renderScenarioParameter)

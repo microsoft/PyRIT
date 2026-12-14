@@ -1,8 +1,19 @@
-import { Combobox, Option } from '@fluentui/react-components'
+import { Combobox, Option, type PositioningProps } from '@fluentui/react-components'
 
 import type { RegisteredScenario } from '@/types'
 
 import { useScenarioPickerStyles } from './ScenarioPicker.styles'
+
+// Stable nested values prevent Fluent from rebuilding the popup position manager on rerenders.
+const SCENARIO_PICKER_POSITIONING: PositioningProps = {
+  align: 'start',
+  autoSize: 'height',
+  fallbackPositions: ['above-start'],
+  matchTargetSize: 'width',
+  offset: { crossAxis: 0, mainAxis: 2 },
+  overflowBoundary: 'window',
+  position: 'below',
+}
 
 interface ScenarioPickerProps {
   scenarios: RegisteredScenario[]
@@ -26,14 +37,7 @@ export default function ScenarioPicker({
     <Combobox
       className={className}
       listbox={{ className: styles.listbox }}
-      positioning={{
-        align: 'start',
-        autoSize: 'height',
-        fallbackPositions: ['above-start'],
-        matchTargetSize: 'width',
-        overflowBoundary: 'window',
-        position: 'below',
-      }}
+      positioning={SCENARIO_PICKER_POSITIONING}
       value={value}
       selectedOptions={value ? [value] : []}
       disabled={disabled}

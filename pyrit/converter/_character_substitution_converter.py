@@ -14,8 +14,9 @@ class _CharacterSubstitutionConverter(WordLevelConverter):
     Characters absent from the table are left unchanged. Word selection is inherited from
     ``WordLevelConverter``.
 
-    Members of this family are ``LeetspeakConverter`` (look-alike leet glyphs) and
-    ``PigpenConverter`` (Pigpen cipher glyphs). This base is intentionally *not* for whole-string
+    Members of this family are ``LeetspeakConverter`` (look-alike leet glyphs), ``PigpenConverter``
+    (Pigpen cipher glyphs), ``RunicConverter`` (Elder Futhark runes) and ``OghamConverter`` (Ogham
+    letters). This base is intentionally *not* for whole-string
     transforms (e.g. mirror/upside-down, which also reverse the text).
     """
 
@@ -83,7 +84,7 @@ class _CharacterSubstitutionConverter(WordLevelConverter):
         Substitute each character in a word per the table.
 
         Concrete subclasses call this from ``convert_word_async``. This class stays abstract (it does
-        not implement ``convert_word_async``) so only the named members (Leetspeak, Pigpen) are
+        not implement ``convert_word_async``) so only the named members (Leetspeak, Pigpen, Runic, Ogham) are
         discoverable converters.
 
         Args:

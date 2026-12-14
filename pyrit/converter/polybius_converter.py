@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter._polybius_square import IJ_MERGED_ALPHABET, PolybiusSquare
 from pyrit.converter.text_selection_strategy import WordSelectionStrategy
 from pyrit.converter.word_level_converter import WordLevelConverter
@@ -29,6 +30,8 @@ class PolybiusConverter(WordLevelConverter):
     boundaries are written as the ``<space>`` token so that the words and any literal characters
     (including a literal ``/``) stay distinct from the coordinate pairs (``"AB CD"`` gives
     ``11 12 <space> 13 14`` while ``"ABCD"`` gives ``11 12 13 14``). Encoding is case-insensitive.
+    Characters are grapheme clusters, so emoji sequences and letters with combining marks pass
+    through whole as single tokens.
 
     Reference: https://en.wikipedia.org/wiki/Polybius_square (public domain cipher).
 
@@ -51,6 +54,9 @@ class PolybiusConverter(WordLevelConverter):
     }
     _ENCODING["J"] = _ENCODING["I"]
 
+    # A correct decode answers with I for each J, since they share a cell.
+    _J_FOLDS = {"J": "I", "j": "i"}
+
     def __init__(self, *, word_selection_strategy: WordSelectionStrategy | None = None) -> None:
         """
         Initialize the Polybius converter.
@@ -68,8 +74,10 @@ class PolybiusConverter(WordLevelConverter):
         Convert one word into Polybius square coordinates.
 
         Each ASCII letter becomes its two-digit coordinate pair; every other character (digit,
-        punctuation, non-ASCII letter) passes through unchanged. Tokens are separated by a single
-        space so that letters, literal digits, and coordinate pairs stay distinguishable.
+        punctuation, non-ASCII letter) passes through unchanged. Characters are grapheme clusters,
+        so an emoji sequence or a letter with combining marks stays one token instead of being split
+        apart by spaces. Tokens are separated by a single space so that letters, literal digits, and
+        coordinate pairs stay distinguishable.
 
         Args:
             word (str): The word to convert.
@@ -77,7 +85,7 @@ class PolybiusConverter(WordLevelConverter):
         Returns:
             str: The converted word, with per-character tokens separated by spaces.
         """
-        output = [self._ENCODING.get(char.upper(), char) if char.isascii() else char for char in word]
+        output = [self._ENCODING.get(char.upper(), char) if char.isascii() else char for char in graphemes(word)]
         return " ".join(output)
 
     def join_words(self, words: list[str]) -> str:
@@ -106,14 +114,15 @@ class PolybiusConverter(WordLevelConverter):
 
         Because ``J`` shares ``I``'s cell, a correctly decoded prompt answers with ``I`` for each
         ``J``. The Encoding scenario feeds this value to ``DecodingScorer`` as ``decoded_text`` so a
-        seed containing ``J`` can still score true.
+        seed containing ``J`` can still score true. Only a standalone ``J``/``j`` grapheme is folded:
+        a ``j`` carrying combining marks passes through the encoding unchanged, so it stays as is.
 
         Args:
             text (str): The original (pre-encoding) seed text.
 
         Returns:
-            str | None: ``text`` with ``J``/``j`` folded to ``I``/``i``, or ``None`` when the text
-                contains no ``J`` and nothing changes.
+            str | None: ``text`` with each standalone ``J``/``j`` folded to ``I``/``i``, or ``None``
+                when the text contains no such ``J`` and nothing changes.
         """
-        folded = text.replace("J", "I").replace("j", "i")
+        folded = "".join(cls._J_FOLDS.get(char, char) for char in graphemes(text))
         return folded if folded != text else None

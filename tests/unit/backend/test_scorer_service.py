@@ -440,6 +440,54 @@ async def test_types_leave_out_scorers_that_require_a_server_file() -> None:
     assert "_FileRequiredScorer" not in scorer_types
 
 
+async def test_types_offer_wrapper_scorers_with_a_scorer_reference() -> None:
+    types = await ScorerService().list_scorer_types_async()
+
+    references = {
+        (entry.scorer_type, parameter.name): (parameter.reference_type, parameter.required)
+        for entry in types.items
+        for parameter in entry.parameters
+        if parameter.reference_type == "scorer"
+    }
+    assert references[("TrueFalseInverterScorer", "scorer")] == ("scorer", True)
+    assert references[("FloatScaleThresholdScorer", "scorer")] == ("scorer", True)
+    assert references[("TrueFalseFallbackScorer", "fallback_scorer")] == ("scorer", True)
+    assert references[("AudioTrueFalseScorer", "text_capable_scorer")] == ("scorer", True)
+    assert references[("VideoTrueFalseScorer", "image_capable_scorer")] == ("scorer", True)
+    assert references[("VideoTrueFalseScorer", "audio_scorer")] == ("scorer", False)
+
+
+async def test_create_wrapper_scorer_wraps_the_registered_scorer_by_name() -> None:
+    service = ScorerService()
+    await service.create_scorer_async(
+        request=CreateScorerRequest(name="has_yes", type="SubStringScorer", params={"substring": "yes"})
+    )
+    inner = ScorerRegistry.get_registry_singleton().instances.get("has_yes")
+
+    created = await service.create_scorer_async(
+        request=CreateScorerRequest(name="not_yes", type="TrueFalseInverterScorer", params={"scorer": "has_yes"})
+    )
+
+    wrapper = ScorerRegistry.get_registry_singleton().instances.get("not_yes")
+    assert isinstance(wrapper, TrueFalseInverterScorer)
+    assert wrapper._scorer is inner
+    assert created.display_type == "TrueFalseInverterScorer(SubStringScorer)"
+    assert created.identifier.hash == TrueFalseInverterScorer(scorer=inner).get_identifier().hash
+
+
+async def test_create_wrapper_scorer_leaves_the_scorer_kind_check_to_the_scorer() -> None:
+    service = ScorerService()
+    await service.create_scorer_async(
+        request=CreateScorerRequest(name="copied", type="PlagiarismScorer", params={"reference_text": "text"})
+    )
+
+    with pytest.raises(ValueError, match="The scorer must be a true false scorer"):
+        await service.create_scorer_async(
+            request=CreateScorerRequest(name="inverted", type="TrueFalseInverterScorer", params={"scorer": "copied"})
+        )
+    assert ScorerRegistry.get_registry_singleton().instances.get("inverted") is None
+
+
 @pytest.mark.parametrize("register", [True, False])
 @pytest.mark.parametrize("parameter_name", ["data_file", "question_path"])
 async def test_create_scorer_rejects_server_file_parameters_before_construction(

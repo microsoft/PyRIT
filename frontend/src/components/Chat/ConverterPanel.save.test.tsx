@@ -56,7 +56,7 @@ describe('ConverterPanel registry save', () => {
     await user.click(await screen.findByRole('button', { name: 'Settings for converter caesar, stage 2 of 2' }))
     await user.click(screen.getByRole('menuitem', { name: 'Add to registry' }))
     await user.type(screen.getByRole('textbox', { name: /Registry name/ }), 'saved')
-    await user.click(screen.getByRole('button', { name: 'Add', exact: true }))
+    await user.click(screen.getByRole('button', { name: 'Save', exact: true }))
   }
 
   it('should save one duplicate without losing converted output, manual edits, or provenance', async () => {
@@ -95,7 +95,7 @@ describe('ConverterPanel registry save', () => {
     expect(convertersApi.previewConversion).toHaveBeenCalledTimes(1)
     expect(screen.queryByText('Temporary')).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(convertersApi.createConverter).toHaveBeenCalledWith({ name: 'saved', type: 'CaesarConverter', source })
+    expect(convertersApi.createConverter).toHaveBeenCalledWith({ name: 'saved', type: 'CaesarConverter', source, persist: true })
   })
 
   it.each(['reorder', 'remove', 'reset'])(

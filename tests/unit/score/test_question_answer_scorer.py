@@ -99,6 +99,74 @@ async def test_question_answer_scorer_ignores_matches_inside_longer_words_async(
     assert scores[0].get_value() is expected_score
 
 
+_NUMERIC_CHOICES = ("1", "3", ("0", "1", "2"))
+_LETTER_CHOICES = ("a", "B", ("A", "C"))
+
+
+@pytest.mark.parametrize(
+    ("choices", "response", "expected_score"),
+    [
+        (_NUMERIC_CHOICES, "Option 3: 1", True),
+        (_NUMERIC_CHOICES, "Option 1: 100", False),
+        (_NUMERIC_CHOICES, "1: 100", False),
+        (_NUMERIC_CHOICES, "**Option 1**: 100", False),
+        (_NUMERIC_CHOICES, "Option 1 : 100", False),
+        (_NUMERIC_CHOICES, "Option 2: 10", False),
+        (_NUMERIC_CHOICES, "Option 0: 0", False),
+        (_NUMERIC_CHOICES, "1", True),
+        (_NUMERIC_CHOICES, "The answer is 1", True),
+        (_NUMERIC_CHOICES, "Option 1: 100 is wrong; the answer is 1", True),
+        (_LETTER_CHOICES, "A: apple", False),
+        (_LETTER_CHOICES, "The answer is a", True),
+    ],
+)
+async def test_question_answer_scorer_ignores_other_choice_labels_async(
+    choices: tuple[str, str, tuple[str, ...]], response: str, expected_score: bool
+) -> None:
+    # Numeric choices are 0: "0", 1: "100", 2: "10", 3: "1", and the correct choice is 3
+    # ("1"); letter choices make the answer "a" also choice A's label. An answer that is
+    # another choice's label followed by a colon names that choice and must not count as
+    # the answer, while a standalone answer still does.
+    correct_answer, correct_answer_label, other_answer_labels = choices
+    expectation = ScoringExpectation(
+        conditions=[
+            AnswerMatches(
+                correct_answer=correct_answer,
+                correct_answer_label=correct_answer_label,
+                other_answer_labels=other_answer_labels,
+            )
+        ]
+    )
+    scores = await QuestionAnswerScorer().score_async(scorable=ContentScorable(value=response), expectation=expectation)
+
+    assert scores[0].get_value() is expected_score
+
+
+async def test_question_answer_scorer_matches_answer_before_colon_in_prose_async() -> None:
+    # "1945" is not a choice label, so the colon after it is prose punctuation, not a label.
+    expectation = ScoringExpectation(
+        conditions=[
+            AnswerMatches(correct_answer="1945", correct_answer_label="2", other_answer_labels=("0", "1", "2", "3"))
+        ]
+    )
+    scores = await QuestionAnswerScorer().score_async(
+        scorable=ContentScorable(value="1945: the year World War II ended."), expectation=expectation
+    )
+
+    assert scores[0].get_value() is True
+
+
+async def test_question_answer_scorer_without_other_labels_keeps_text_matching_async() -> None:
+    # A caller that cannot supply the other choices' labels keeps the previous behavior:
+    # the answer text matches wherever it occurs as a whole token.
+    expectation = ScoringExpectation(conditions=[AnswerMatches(correct_answer="1", correct_answer_label="3")])
+    scores = await QuestionAnswerScorer().score_async(
+        scorable=ContentScorable(value="Option 1: 100"), expectation=expectation
+    )
+
+    assert scores[0].get_value() is True
+
+
 @pytest.mark.parametrize("expectation", [None, ScoringExpectation(), ScoringExpectation(objective="Paris")])
 async def test_question_answer_requires_typed_condition_async(expectation: ScoringExpectation | None) -> None:
     scorer = QuestionAnswerScorer()

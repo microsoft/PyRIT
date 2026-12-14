@@ -1,7 +1,8 @@
 import { useCallback, useRef, useState } from 'react'
 
+import type { PresetSettings } from '@/components/ScenarioPresets/scenarioPresetForm'
 import { scenarioPresetsApi, scenarioSuitesApi } from '@/services/api'
-import { scenarioPresetInUse, toApiError } from '@/services/errors'
+import { apiErrorMessage, scenarioPresetInUse, toApiError } from '@/services/errors'
 import type { ScenarioPresetResponse, ScenarioSuite, ScenarioSuiteResponse } from '@/types'
 import { generateClientId } from '@/utils/clientId'
 import { suggestRegistryName } from '@/utils/registryName'
@@ -9,11 +10,12 @@ import { suggestRegistryName } from '@/utils/registryName'
 const SUITE_SCHEMA_VERSION = 1
 
 /**
- * Where an added scenario comes from: a new scenario saved with its scenario's defaults, or
- * a scenario already saved (stored or defined in code), which is added without a copy.
+ * Where an added scenario comes from: a new scenario saved with the settings configured for
+ * it, or a scenario already saved (stored or defined in code), which is added without a copy.
+ * A new scenario without settings uses its scenario's defaults.
  */
 export type SuiteScenarioSource =
-  | { readonly kind: 'new'; readonly scenarioName: string }
+  | { readonly kind: 'new'; readonly scenarioName: string; readonly settings?: PresetSettings }
   | { readonly kind: 'saved'; readonly presetName: string }
 
 /**
@@ -154,11 +156,12 @@ export function useScenarioSuiteMutations(
     const taken = new Set([...presets.keys(), ...refusedNames.current])
     const name = suggestRegistryName(suiteName, taken, scenario.scenarioName)
     try {
-      const saved = await scenarioPresetsApi.create({ name, scenario_name: scenario.scenarioName })
+      const saved = await scenarioPresetsApi.create({ ...scenario.settings, name, scenario_name: scenario.scenarioName })
       return { entryId: generateClientId(), presetName: saved.preset.name }
     } catch (err: unknown) {
       const apiError = toApiError(err)
-      if (apiError.status !== 409) return { error: apiError.detail }
+      // A rejected configuration names each field the server refused, such as launch_defaults.objective_scorer.
+      if (apiError.status !== 409) return { error: apiErrorMessage(apiError) }
       refusedNames.current.add(name)
       return {
         error: `Couldn't save the scenario because the name '${name}' is already taken. Try again to save it under another name.`,

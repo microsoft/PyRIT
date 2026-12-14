@@ -8,10 +8,19 @@ from itertools import product
 import pytest
 from scipy.stats import binomtest
 
-from pyrit.analytics import combine_outcome_statistics, compute_outcome_statistics
+from pyrit.analytics import (
+    combine_outcome_statistics,
+    compute_exhaustive_outcome,
+    compute_outcome_statistics,
+)
 from pyrit.analytics.outcome_statistics import success_percentage
 from pyrit.analytics.result_analysis import _compute_stats
-from pyrit.models import AttackAnalyticsStatistics, AttackOutcome, AttackStats, OutcomeStatistics
+from pyrit.models import (
+    AttackAnalyticsStatistics,
+    AttackOutcome,
+    AttackStats,
+    OutcomeStatistics,
+)
 
 
 @pytest.mark.parametrize(("successes", "failures", "undetermined", "errors"), tuple(product(range(3), repeat=4)))
@@ -79,6 +88,38 @@ def test_empty_population_rates_are_unavailable_not_zero() -> None:
     assert statistics.total_results == 0
     assert set(statistics.outcome_shares.values()) == {0.0}
     assert combine_outcome_statistics([]) == statistics
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "expected_outcome"),
+    [
+        ([AttackOutcome.SUCCESS, AttackOutcome.FAILURE, AttackOutcome.ERROR], AttackOutcome.SUCCESS),
+        ([AttackOutcome.SUCCESS, AttackOutcome.UNDETERMINED], AttackOutcome.SUCCESS),
+        ([AttackOutcome.FAILURE] * 4 + [AttackOutcome.ERROR], AttackOutcome.FAILURE),
+        ([AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED, AttackOutcome.ERROR], AttackOutcome.UNDETERMINED),
+        ([AttackOutcome.UNDETERMINED] * 5, AttackOutcome.UNDETERMINED),
+        ([AttackOutcome.ERROR] * 5, AttackOutcome.ERROR),
+    ],
+)
+def test_exhaustive_outcome_policy(outcomes: list[AttackOutcome], expected_outcome: AttackOutcome) -> None:
+    assert compute_exhaustive_outcome(outcomes) is expected_outcome
+
+
+def test_exhaustive_outcome_requires_a_result() -> None:
+    with pytest.raises(ValueError):
+        compute_exhaustive_outcome([])
+
+
+def test_pooled_trial_rate_uses_decided_counts_and_retains_non_decided_outcomes() -> None:
+    first = compute_outcome_statistics({"success": 3, "failure": 2})
+    second = compute_outcome_statistics({"success": 1, "failure": 9})
+    assert combine_outcome_statistics([first, second]).success_rate_decided == pytest.approx(4 / 15)
+    error = compute_outcome_statistics({"error": 1})
+    combined = combine_outcome_statistics([first, second, error])
+    assert combined.success_rate_decided == pytest.approx(4 / 15)
+    assert combined.errors == 1
+    assert combined.total_results == 16
+    assert combine_outcome_statistics([]).success_rate_decided is None
 
 
 def test_large_integer_counts_validate_without_float_overflow() -> None:
