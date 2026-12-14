@@ -72,7 +72,7 @@ garak source portions - Apache-2.0
 https://github.com/NVIDIA/garak
 
 Portions Copyright (c) 2023 Leon Derczynski
-Portions Copyright (c) 2023-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+Portions Copyright (c) 2023-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
 PyRIT includes source code, prompt templates, regular expressions, and payload data
 derived from garak. Microsoft Corporation modified these portions for PyRIT.
@@ -101,8 +101,6 @@ The adaptive attack prompt in pyrit/datasets/jailbreak/templates/adaptive_attack
 comes from garak's AdaptiveAttacks probe at revision
 3f50ea5ff9cd7050099940647c15c39b07a93392. Microsoft Corporation changed the goal
 placeholders to Jinja and removed the appended suffix.
-
-Portions Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
 ---------------------------------------------------------
 
