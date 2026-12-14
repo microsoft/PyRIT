@@ -354,10 +354,14 @@ async def test_get_seed_dataset_summaries(sqlite_instance: MemoryInterface):
     assert dataset1.objectives == 1
     assert dataset1.objective_rows == 1
     assert dataset1.prompt_rows == 0
-    # Listing every dataset leaves inline media uncounted; one dataset's summary counts them.
+    # Listing every dataset leaves inline media and provenance unread; one dataset's summary reads them.
     assert (dataset1.inline_media, dataset1.attached_prompts) == (None, None)
+    assert (dataset1.authors, dataset1.groups, dataset1.first_added_at) == (None, None, None)
     one_dataset = await sqlite_instance.get_seed_dataset_summary_async(dataset_name="dataset1")
-    assert one_dataset == replace(dataset1, inline_media=0)
+    assert one_dataset.first_added_at is not None
+    assert one_dataset == replace(
+        dataset1, inline_media=0, authors=(), groups=(), first_added_at=one_dataset.first_added_at
+    )
     assert one_dataset.attached_prompts == 2
     assert dataset1.seed_types == ("objective", "prompt")
     assert dataset1.modalities == ("text",)
@@ -375,7 +379,10 @@ async def test_get_seed_dataset_summaries(sqlite_instance: MemoryInterface):
     unnamed = summaries[None]
     assert unnamed.logical_examples == 1
     assert unnamed.seed_pieces == 1
-    assert await sqlite_instance.get_seed_dataset_summary_async(dataset_name=None) == replace(unnamed, inline_media=0)
+    one_unnamed = await sqlite_instance.get_seed_dataset_summary_async(dataset_name=None)
+    assert one_unnamed == replace(
+        unnamed, inline_media=0, authors=(), groups=(), first_added_at=one_unnamed.first_added_at
+    )
     assert await sqlite_instance.get_seed_dataset_summary_async(dataset_name="missing") is None
 
 

@@ -374,6 +374,21 @@ class TestAttackRoutes:
             assert response.status_code == status.HTTP_400_BAD_REQUEST
             assert "must be provided together" in response.json()["detail"]
 
+    @pytest.mark.parametrize("path", ["/api/attacks", "/api/attacks/attack-1/messages"])
+    def test_malformed_original_prompt_id_is_a_validation_error(self, client: TestClient, path: str) -> None:
+        """A malformed original_prompt_id fails request validation, like source_piece_id."""
+        pieces = [{"original_value": "hi", "original_prompt_id": "not-a-uuid"}]
+        body = (
+            {"objective": "x", "prepended_conversation": [{"role": "user", "pieces": pieces}]}
+            if path == "/api/attacks"
+            else {"send": False, "target_conversation_id": "conv-1", "pieces": pieces}
+        )
+        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
+            response = client.post(path, json=body)
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        mock_get_service.assert_not_called()
+
     def test_create_attack_target_not_found(self, client: TestClient) -> None:
         """Test attack creation with non-existent target."""
         with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:

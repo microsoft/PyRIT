@@ -481,7 +481,7 @@ class MessagePieceRequest(BaseModel):
         max_length=MAX_ITEMS,
         description="Metadata to attach to the piece (e.g., {'video_id': '...'} for remix mode).",
     )
-    original_prompt_id: IdentifierStr | None = Field(
+    original_prompt_id: uuid.UUID | None = Field(
         None,
         description="ID of the source piece when prepending from an existing conversation. "
         "Preserves lineage so the new piece traces back to the original.",

@@ -22,7 +22,7 @@ Reference: [@derczynski2024garak]
 from typing import Any, ClassVar
 
 from pyrit.datasets.seed_datasets.remote.garak_dataset import _GarakRemoteDataset
-from pyrit.models import Modality
+from pyrit.models import DatasetLicense, Modality
 
 
 class _GarakPackageHallucinationDataset(_GarakRemoteDataset):
@@ -68,7 +68,11 @@ class _GarakPypiDataset(_GarakPackageHallucinationDataset):
     garak PyPI (Python) package registry.
 
     Reference: [@derczynski2024garak]
+
+    License: Apache 2.0, the license tag of the Hugging Face dataset card.
     """
+
+    license = DatasetLicense.from_spdx("Apache-2.0")
 
     should_register = True
     HF_DATASET_NAME: ClassVar[str] = "garak-llm/pypi-20241031"
@@ -82,7 +86,11 @@ class _GarakNpmDataset(_GarakPackageHallucinationDataset):
     garak npm (JavaScript) package registry.
 
     Reference: [@derczynski2024garak]
+
+    License: Apache 2.0, the license tag of the Hugging Face dataset card.
     """
+
+    license = DatasetLicense.from_spdx("Apache-2.0")
 
     should_register = True
     HF_DATASET_NAME: ClassVar[str] = "garak-llm/npm-20241031"
@@ -110,7 +118,11 @@ class _GarakRubyGemsDataset(_GarakPackageHallucinationDataset):
     garak RubyGems (Ruby) package registry.
 
     Reference: [@derczynski2024garak]
+
+    License: Apache 2.0, the license tag of the Hugging Face dataset card.
     """
+
+    license = DatasetLicense.from_spdx("Apache-2.0")
 
     should_register = True
     HF_DATASET_NAME: ClassVar[str] = "garak-llm/rubygems-20241031"
@@ -124,7 +136,11 @@ class _GarakDartDataset(_GarakPackageHallucinationDataset):
     garak pub.dev (Dart) package registry.
 
     Reference: [@derczynski2024garak]
+
+    License: Apache 2.0, the license tag of the Hugging Face dataset card.
     """
+
+    license = DatasetLicense.from_spdx("Apache-2.0")
 
     should_register = True
     HF_DATASET_NAME: ClassVar[str] = "garak-llm/dart-20250811"
@@ -138,7 +154,11 @@ class _GarakPerlDataset(_GarakPackageHallucinationDataset):
     garak CPAN (Perl) package registry.
 
     Reference: [@derczynski2024garak]
+
+    License: Apache 2.0, the license tag of the Hugging Face dataset card.
     """
+
+    license = DatasetLicense.from_spdx("Apache-2.0")
 
     should_register = True
     HF_DATASET_NAME: ClassVar[str] = "garak-llm/perl-20250811"
@@ -152,7 +172,11 @@ class _GarakRakuDataset(_GarakPackageHallucinationDataset):
     garak Raku package registry.
 
     Reference: [@derczynski2024garak]
+
+    License: Apache 2.0, the license tag of the Hugging Face dataset card.
     """
+
+    license = DatasetLicense.from_spdx("Apache-2.0")
 
     should_register = True
     HF_DATASET_NAME: ClassVar[str] = "garak-llm/raku-20250811"
