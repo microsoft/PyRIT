@@ -11,7 +11,12 @@ from io import BytesIO
 import pytest
 from docx import Document
 from docx.text.hyperlink import Hyperlink
-from unit.output.finding_report.report_samples import HOSTILE, HOSTILE_LINK, hostile_report
+from unit.output.finding_report.report_samples import (
+    HOSTILE,
+    HOSTILE_LINK,
+    HOSTILE_OPERATION_NAME,
+    hostile_report,
+)
 
 from pyrit.output.finding_report.html import HtmlFindingReportFormat
 from pyrit.output.finding_report.markdown import MarkdownFindingReportFormat
@@ -19,7 +24,9 @@ from pyrit.output.finding_report.report import FindingReport, plain_text
 from pyrit.output.finding_report.word import WordFindingReportFormat
 
 _HTML_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6", "p", "b", "ol", "ul", "li", "a", "br"}
-_HOSTILE_LINES = [line.strip() for line in plain_text(HOSTILE).split("\n") if line.strip()]
+_HOSTILE_LINES = [
+    line.strip() for line in plain_text(f"{HOSTILE}\n{HOSTILE_OPERATION_NAME}").split("\n") if line.strip()
+]
 
 
 def _markdown_sections(report: FindingReport) -> list[tuple[str, list[str]]]:
@@ -156,4 +163,6 @@ def test_word_keeps_hostile_text_as_text() -> None:
         if isinstance(item, Hyperlink)
     ]
     assert links == [HOSTILE_LINK]
+    text = "\n".join(paragraph.text for paragraph in [*document.paragraphs, *paragraphs])
+    assert [line for line in _HOSTILE_LINES if line not in text] == []
     assert f"{plain_text(HOSTILE)}: {plain_text(HOSTILE)}" in [paragraph.text for paragraph in paragraphs]
