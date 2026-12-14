@@ -4,6 +4,7 @@
 import os
 import tempfile
 from collections.abc import Sequence
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -351,6 +352,18 @@ async def test_get_seed_dataset_summaries(sqlite_instance: MemoryInterface):
     assert dataset1.logical_examples == 1
     assert dataset1.seed_pieces == 3
     assert dataset1.objectives == 1
+    assert dataset1.objective_rows == 1
+    assert dataset1.prompt_rows == 0
+    # Listing every dataset leaves inline media and provenance unread; one dataset's summary reads them.
+    assert (dataset1.inline_media, dataset1.attached_prompts) == (None, None)
+    assert (dataset1.authors, dataset1.groups, dataset1.first_added_at) == (None, None, None)
+    one_dataset = await sqlite_instance.get_seed_dataset_summary_async(dataset_name="dataset1")
+    assert one_dataset.first_added_at is not None
+    assert one_dataset == replace(
+        dataset1, inline_media=0, authors=(), groups=(), first_added_at=one_dataset.first_added_at
+    )
+    assert one_dataset.attached_prompts == 2
+    assert dataset1.seed_types == ("objective", "prompt")
     assert dataset1.modalities == ("text",)
     assert dataset1.harm_categories == ("hate", "violence")
     assert dataset1.has_unlabeled_harm_categories is True
@@ -359,10 +372,18 @@ async def test_get_seed_dataset_summaries(sqlite_instance: MemoryInterface):
     assert dataset2.logical_examples == 1
     assert dataset2.seed_pieces == 1
     assert dataset2.objectives == 0
+    assert dataset2.objective_rows == 0
+    assert dataset2.prompt_rows == 1
+    assert dataset2.seed_types == ("prompt",)
 
     unnamed = summaries[None]
     assert unnamed.logical_examples == 1
     assert unnamed.seed_pieces == 1
+    one_unnamed = await sqlite_instance.get_seed_dataset_summary_async(dataset_name=None)
+    assert one_unnamed == replace(
+        unnamed, inline_media=0, authors=(), groups=(), first_added_at=one_unnamed.first_added_at
+    )
+    assert await sqlite_instance.get_seed_dataset_summary_async(dataset_name="missing") is None
 
 
 async def test_get_seed_dataset_summaries_merges_none_and_empty_dataset_groups(
@@ -384,6 +405,8 @@ async def test_get_seed_dataset_summaries_merges_none_and_empty_dataset_groups(
     assert summaries[0].logical_examples == 1
     assert summaries[0].seed_pieces == 2
     assert summaries[0].objectives == 1
+    assert summaries[0].objective_rows == 1
+    assert summaries[0].seed_types == ("objective", "prompt")
 
 
 async def test_get_seed_dataset_summaries_follows_a_case_insensitive_collation(

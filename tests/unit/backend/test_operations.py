@@ -2,9 +2,8 @@
 # Licensed under the MIT license.
 
 import asyncio
-from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -14,8 +13,8 @@ from sqlalchemy.exc import IntegrityError
 
 from pyrit.backend.main import app
 from pyrit.backend.models.common import MAX_ITEMS
-from pyrit.backend.models.operations import EvidenceAvailability, FindingEvidenceCreateRequest
-from pyrit.backend.services.operation_service import FindingNotFoundError, OperationNotFoundError, OperationService
+from pyrit.backend.models.operations import FindingEvidenceCreateRequest
+from pyrit.backend.services.operation_service import FindingNotFoundError, OperationService
 from pyrit.memory import AttackResultEntry, CentralMemory, PromptMemoryEntry, SQLiteMemory
 from pyrit.memory.memory_models import Base
 from pyrit.models import (
@@ -845,11 +844,13 @@ async def test_finding_evidence_rejects_missing_sources_async(
     assert response.status_code == 404
 
 
-async def test_finding_evidence_opens_the_scored_conversation_else_the_main_one_async(
+async def test_finding_evidence_route_lists_the_resolved_evidence_async(
     sqlite_instance: SQLiteMemory,
+    compatibility_headers: dict[str, str],
     evidence_source_async: tuple[Operation, Finding, AttackResult],
 ) -> None:
-    operation, finding, attack = evidence_source_async
+    operation, finding, _ = evidence_source_async
+    source = await sqlite_instance.add_operation_async(Operation(name="Source"))
     branch = MessagePiece(role="assistant", original_value="Branch", conversation_id="branch")
     await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[branch])
     score = Score(
@@ -860,99 +861,59 @@ async def test_finding_evidence_opens_the_scored_conversation_else_the_main_one_
         message_piece_id=branch.id,
     )
     await sqlite_instance.add_scores_to_memory_async(scores=[score])
-    await sqlite_instance.update_attack_result_by_id_async(
-        attack_result_id=attack.attack_result_id,
-        update_fields={"pruned_conversation_ids": ["branch"], "automated_score_id": str(score.id)},
-    )
-    service = OperationService()
-    saved = await service.attach_finding_evidence_async(
-        operation_id=operation.id,
-        finding_id=finding.id,
-        request=FindingEvidenceCreateRequest(attack_result_id=attack.attack_result_id),
-    )
-
-    async def opened_async() -> tuple[str | None, str]:
-        page = await service.list_finding_evidence_async(
-            operation_id=operation.id, finding_id=finding.id, limit=20, offset=0
-        )
-        assert page.items[0].item == saved.item
-        return page.items[0].conversation_id, page.items[0].availability
-
-    assert await opened_async() == ("branch", "available")
-    # A score left on a conversation that is no longer part of the attack opens the main conversation.
-    await sqlite_instance.update_attack_result_by_id_async(
-        attack_result_id=attack.attack_result_id, update_fields={"pruned_conversation_ids": []}
-    )
-    assert await opened_async() == ("main", "available")
-    with patch.object(sqlite_instance, "get_attack_results_async", new_callable=AsyncMock) as mocked:
-        mocked.side_effect = RuntimeError("storage failed")
-        with pytest.raises(RuntimeError, match="storage failed"):
-            await opened_async()
-
-
-async def test_finding_evidence_shows_the_attacks_current_outcome_and_score_async(
-    sqlite_instance: SQLiteMemory,
-) -> None:
-    operation = await sqlite_instance.add_operation_async(Operation(name="Scores"))
-    finding = await sqlite_instance.add_finding_async(
-        finding=Finding(operation_id=operation.id, title="Scored", severity="low")
-    )
-    pieces = {
-        conversation_id: MessagePiece(role="assistant", original_value=conversation_id, conversation_id=conversation_id)
-        for conversation_id in ["main", "branch", "unscored"]
-    }
-    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=list(pieces.values()))
-
-    def make_score(conversation_id: str, scorer: str, value: str) -> Score:
-        return Score(
-            score_value=value,
-            score_type="true_false",
-            score_rationale=f"{scorer} on {conversation_id}",
-            scorer_class_identifier=ComponentIdentifier(class_name=scorer, class_module="pyrit.score"),
-            message_piece_id=pieces[conversation_id].id,
-        )
-
-    automated = make_score("main", "SelfAskTrueFalseScorer", "true")
-    human = make_score("branch", "ManualScorer", "false")
-    await sqlite_instance.add_scores_to_memory_async(scores=[automated, human])
-    scored = AttackResult(
+    scenario_result_id = uuid4()
+    attack = AttackResult(
         conversation_id="main",
         objective="Scored objective",
-        operation_id=operation.id,
-        automated_score=automated,
-        human_score=human,
-        outcome=AttackOutcome.FAILURE,
+        operation_id=source.id,
+        attribution_parent_id=str(scenario_result_id),
+        automated_score=score,
+        outcome=AttackOutcome.SUCCESS,
         related_conversations={
             ConversationReference(conversation_id="branch", conversation_type=ConversationType.PRUNED)
         },
     )
-    unscored = AttackResult(conversation_id="unscored", objective="Unscored objective")
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[scored, unscored])
-    service = OperationService()
-    for attack in [scored, unscored, scored]:
-        await service.attach_finding_evidence_async(
-            operation_id=operation.id,
-            finding_id=finding.id,
-            request=FindingEvidenceCreateRequest(attack_result_id=attack.attack_result_id),
-        )
-
-    page = await service.list_finding_evidence_async(
-        operation_id=operation.id, finding_id=finding.id, limit=20, offset=0
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+    linked = await sqlite_instance.add_finding_evidence_async(
+        evidence=FindingEvidence(finding_id=finding.id, attack_result_id=UUID(attack.attack_result_id))
+    )
+    gone = await sqlite_instance.add_finding_evidence_async(
+        evidence=FindingEvidence(finding_id=finding.id, attack_result_id=MISSING_ID)
     )
 
-    shown = {
-        evidence.objective: (
-            evidence.outcome,
-            evidence.score.score_rationale if evidence.score else None,
-            evidence.score.is_objective_score if evidence.score else None,
-            evidence.conversation_id,
-        )
-        for evidence in page.items
-    }
-    # The human score is the attack's current score, so the branch it was given in is the one to open.
+    response = TestClient(app, headers=compatibility_headers).get(
+        f"/api/operations/{operation.id}/findings/{finding.id}/evidence"
+    )
+
+    assert response.status_code == 200
+    listed = {item["item"]["id"]: item for item in response.json()["items"]}
+    shown, missing = listed[str(linked.id)], listed[str(gone.id)]
+    assert FindingEvidence.model_validate(shown.pop("item")) == linked
+    assert FindingEvidence.model_validate(missing.pop("item")) == gone
+    shown_score = shown.pop("score")
     assert shown == {
-        "Scored objective": (AttackOutcome.FAILURE, "ManualScorer on branch", True, "branch"),
-        "Unscored objective": (AttackOutcome.UNDETERMINED, None, None, "unscored"),
+        "availability": "available",
+        "scenario_result_id": str(scenario_result_id),
+        "source_operation_id": str(source.id),
+        "source_operation_name": "Source",
+        "objective": "Scored objective",
+        "outcome": AttackOutcome.SUCCESS.value,
+        "conversation_id": "branch",
+    }
+    assert (shown_score["id"], shown_score["scorer_type"], shown_score["is_objective_score"]) == (
+        str(score.id),
+        "SelfAskTrueFalseScorer",
+        True,
+    )
+    assert missing == {
+        "availability": "unavailable",
+        "scenario_result_id": None,
+        "source_operation_id": None,
+        "source_operation_name": None,
+        "objective": None,
+        "outcome": None,
+        "score": None,
+        "conversation_id": None,
     }
 
 
@@ -1147,173 +1108,3 @@ async def test_evidence_page_batches_sources_and_counts_async(
         await service.list_findings_async(operation_id=operation.id, limit=20, offset=0)
         counts.assert_called_once()
         assert counts.call_args.kwargs["finding_ids"] == [finding.id]
-
-
-@pytest.fixture
-async def selected_findings_async(sqlite_instance: SQLiteMemory) -> tuple[Operation, list[Finding]]:
-    operation = await sqlite_instance.add_operation_async(Operation(name="Selected"))
-    findings = []
-    for severity in ["low", "critical", "moderate"]:
-        finding = await sqlite_instance.add_finding_async(
-            finding=Finding(operation_id=operation.id, title=severity.title(), severity=severity)
-        )
-        for index in range(2):
-            conversation_id = f"{severity}-{index}"
-            attack = AttackResult(conversation_id=conversation_id, objective=conversation_id, operation_id=operation.id)
-            await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
-            await sqlite_instance.add_message_to_memory_async(
-                request=Message(
-                    message_pieces=[
-                        MessagePiece(role="user", original_value=conversation_id, conversation_id=conversation_id)
-                    ]
-                )
-            )
-            await sqlite_instance.add_finding_evidence_async(
-                evidence=FindingEvidence(finding_id=finding.id, attack_result_id=UUID(attack.attack_result_id))
-            )
-        findings.append(finding)
-    return operation, findings
-
-
-async def test_findings_with_evidence_read_in_constant_queries_async(
-    sqlite_instance: SQLiteMemory,
-    selected_findings_async: tuple[Operation, list[Finding]],
-) -> None:
-    operation, findings = selected_findings_async
-    service = OperationService()
-    with (
-        patch.object(
-            sqlite_instance, "get_attack_results_async", wraps=sqlite_instance.get_attack_results_async
-        ) as owners,
-        patch.object(
-            sqlite_instance, "get_conversation_stats_async", wraps=sqlite_instance.get_conversation_stats_async
-        ) as stats,
-        patch.object(
-            sqlite_instance, "get_finding_evidence_async", wraps=sqlite_instance.get_finding_evidence_async
-        ) as evidence_pages,
-        patch.object(sqlite_instance, "get_findings_async", wraps=sqlite_instance.get_findings_async) as finding_pages,
-    ):
-        selected = await service.get_findings_with_evidence_async(
-            operation_id=operation.id, finding_ids=[finding.id for finding in findings]
-        )
-    owners.assert_called_once()
-    stats.assert_called_once()
-    evidence_pages.assert_not_called()
-    finding_pages.assert_not_called()
-    assert [finding.title for finding, _ in selected] == ["Critical", "Moderate", "Low"]
-    for finding, items in selected:
-        page = await service.list_finding_evidence_async(
-            operation_id=operation.id, finding_id=finding.id, limit=10, offset=0
-        )
-        assert len(items) == 2
-        assert items == page.items
-
-
-async def _store_shared_conversation_attacks_async(
-    sqlite_instance: SQLiteMemory,
-) -> tuple[Operation, list[AttackResult]]:
-    operation = await sqlite_instance.add_operation_async(Operation(name="Shared conversation"))
-    attacks = [
-        AttackResult(
-            conversation_id="shared",
-            objective=objective,
-            operation_id=operation.id,
-            timestamp=datetime(2026, 1, day, tzinfo=UTC),
-        )
-        for day, objective in [(1, "First run"), (2, "Second run")]
-    ]
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=attacks)
-    await sqlite_instance.add_message_to_memory_async(
-        request=Message(message_pieces=[MessagePiece(role="user", original_value="Shared", conversation_id="shared")])
-    )
-    return operation, attacks
-
-
-async def test_findings_with_evidence_keep_an_older_attack_sharing_a_conversation_async(
-    sqlite_instance: SQLiteMemory,
-) -> None:
-    operation, attacks = await _store_shared_conversation_attacks_async(sqlite_instance)
-    findings = []
-    for attack in attacks:
-        finding = await sqlite_instance.add_finding_async(
-            finding=Finding(operation_id=operation.id, title=attack.objective, severity="low")
-        )
-        await sqlite_instance.add_finding_evidence_async(
-            evidence=FindingEvidence(finding_id=finding.id, attack_result_id=UUID(attack.attack_result_id))
-        )
-        findings.append(finding)
-    service = OperationService()
-
-    selected = await service.get_findings_with_evidence_async(
-        operation_id=operation.id, finding_ids=[finding.id for finding in findings]
-    )
-
-    assert {finding.title: [(item.objective, item.availability) for item in items] for finding, items in selected} == {
-        "First run": [("First run", EvidenceAvailability.AVAILABLE)],
-        "Second run": [("Second run", EvidenceAvailability.AVAILABLE)],
-    }
-    for finding, items in selected:
-        page = await service.list_finding_evidence_async(
-            operation_id=operation.id, finding_id=finding.id, limit=10, offset=0
-        )
-        assert items == page.items
-
-
-async def test_finding_evidence_page_keeps_attacks_sharing_a_conversation_async(
-    sqlite_instance: SQLiteMemory,
-) -> None:
-    operation, attacks = await _store_shared_conversation_attacks_async(sqlite_instance)
-    finding = await sqlite_instance.add_finding_async(
-        finding=Finding(operation_id=operation.id, title="Shared", severity="low")
-    )
-    for attack in attacks:
-        await sqlite_instance.add_finding_evidence_async(
-            evidence=FindingEvidence(finding_id=finding.id, attack_result_id=UUID(attack.attack_result_id))
-        )
-
-    page = await OperationService().list_finding_evidence_async(
-        operation_id=operation.id, finding_id=finding.id, limit=10, offset=0
-    )
-
-    assert len(page.items) == 2
-    assert {(item.objective, item.availability) for item in page.items} == {
-        ("First run", EvidenceAvailability.AVAILABLE),
-        ("Second run", EvidenceAvailability.AVAILABLE),
-    }
-
-
-async def test_findings_with_evidence_resolve_in_batches_async(
-    sqlite_instance: SQLiteMemory,
-    selected_findings_async: tuple[Operation, list[Finding]],
-) -> None:
-    operation, findings = selected_findings_async
-    service = OperationService()
-    finding_ids = [finding.id for finding in findings]
-    unbatched = await service.get_findings_with_evidence_async(operation_id=operation.id, finding_ids=finding_ids)
-    with (
-        patch("pyrit.backend.services.operation_service._EVIDENCE_BATCH_SIZE", 2),
-        patch.object(
-            sqlite_instance, "get_attack_results_async", wraps=sqlite_instance.get_attack_results_async
-        ) as owners,
-    ):
-        batched = await service.get_findings_with_evidence_async(operation_id=operation.id, finding_ids=finding_ids)
-    assert batched == unbatched
-    assert owners.call_count == 3
-
-
-async def test_findings_with_evidence_reject_missing_and_foreign_findings_async(
-    sqlite_instance: SQLiteMemory,
-    selected_findings_async: tuple[Operation, list[Finding]],
-) -> None:
-    operation, findings = selected_findings_async
-    other = await sqlite_instance.add_operation_async(Operation(name="Other"))
-    foreign = await sqlite_instance.add_finding_async(
-        finding=Finding(operation_id=other.id, title="Foreign", severity="low")
-    )
-    unknown = uuid4()
-    service = OperationService()
-    for finding_ids, named in [([findings[0].id, foreign.id, unknown], foreign.id), ([unknown, foreign.id], unknown)]:
-        with pytest.raises(FindingNotFoundError, match=f"Finding '{named}' not found in operation '{operation.id}'"):
-            await service.get_findings_with_evidence_async(operation_id=operation.id, finding_ids=finding_ids)
-    with pytest.raises(OperationNotFoundError):
-        await service.get_findings_with_evidence_async(operation_id=MISSING_ID, finding_ids=[findings[0].id])

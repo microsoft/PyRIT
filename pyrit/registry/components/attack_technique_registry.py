@@ -551,9 +551,11 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
             AttackTechniqueFactory: A validated copy retaining unedited and opaque source settings.
 
         Raises:
+            TechniquePromptError: If an edited adversarial prompt is blank, invalid, or uses unsupported variables.
             ValueError: If a supplied field is read-only, invalid, or no longer registered.
         """
         from pyrit.registry.resolution import resolve_constructor_args, resolve_reference_value
+        from pyrit.scenario.core.attack_technique_factory import TechniquePromptError
 
         supplied = changes.model_fields_set - {"params"}
         if unsupported := supplied - self.get_editable_settings(source).keys():
@@ -574,6 +576,11 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
         )
         for name in supplied - {"simulation", "request_converters", "response_converters"}:
             value = getattr(changes, name)
+            if name.startswith("adversarial_") and name != "adversarial_chat" and isinstance(value, str):
+                try:
+                    source.validate_adversarial_prompt(field=name, prompt=value)
+                except ValueError as error:
+                    raise TechniquePromptError(str(error), field=name) from error
             if name == "adversarial_chat" and value is not None:
                 value = resolve_reference_value(
                     component_type=ComponentType.TARGET, value=value, owner="Technique", name=name

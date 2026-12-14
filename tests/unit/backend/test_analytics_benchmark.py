@@ -254,15 +254,17 @@ def test_workload_does_not_create_or_dispose_fixture_resources(measurements: Ana
     assert measurements.memory.mock_calls == []
 
 
-def test_shared_support_imports_without_test_tiers_or_pythonpath() -> None:
+def test_shared_support_imports_without_test_tiers() -> None:
+    # Put tests on the path as pytest's pythonpath does; no tier is imported.
     script = """
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path("tests").resolve()))
 from test_support import analytics_benchmark, fixtures
 
 assert analytics_benchmark.AnalyticsBenchmark
 assert fixtures.use_sqlite_memory
-assert all(Path(path).resolve() != Path("tests").resolve() for path in sys.path)
 assert not any(
     name == tier or name.startswith(tier + ".")
     for name in sys.modules

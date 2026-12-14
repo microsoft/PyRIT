@@ -213,8 +213,9 @@ class TextJailBreak:
             if unkept:
                 raise ValueError(
                     f"Template '{self.template_source}' could not keep the kwargs {unkept} for the render with "
-                    "the prompt. When the template needs the prompt to render, pass values that can be written "
-                    "as Jinja literals, such as strings, numbers, lists, and dicts."
+                    "the prompt. A loop, method call, index, filter, or test on a parameter that is not given "
+                    "here, such as the prompt, keeps the template for that render. Then pass values that can be "
+                    "written as Jinja literals, such as strings, numbers, lists, and dicts."
                 )
 
     @classmethod

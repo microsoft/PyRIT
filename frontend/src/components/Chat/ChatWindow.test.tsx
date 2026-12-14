@@ -3343,7 +3343,10 @@ describe("ChatWindow Integration", () => {
       await user.click(screen.getByRole("button", { name: "Undo last send" }));
       if (phase !== "load") await waitFor(() => expect(mockedAttacksApi.createConversation).toHaveBeenCalledTimes(1));
       if (edit === "pipeline") await user.click(screen.getByRole("button", { name: "Remove converter second" }));
-      else await user.type(screen.getByRole("textbox", { name: "Working input - Text" }), "Keep working edits");
+      else {
+        await user.type(screen.getByRole("textbox", { name: "Working input - Text" }), "Keep working edits");
+        await user.tab();
+      }
       await act(async () => {
         if (finishRead) finishRead(phase === "load" ? source
           : { conversation_id: "undo-branch", messages: source.messages.slice(0, 1), target_response_status: null });
@@ -9048,6 +9051,7 @@ describe("ChatWindow Integration", () => {
       const editor = screen.getByRole("textbox", { name: editorLabel });
       await user.clear(editor);
       await user.type(editor, "next draft");
+      await user.tab();
 
       await act(async () => { finishSend({
         attack: {
