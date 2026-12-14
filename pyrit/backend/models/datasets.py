@@ -11,6 +11,7 @@ listing available datasets and browsing their stored seed examples.
 
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal, Self
 from uuid import UUID
 
@@ -64,6 +65,19 @@ class DatasetInfo(BaseModel):
     harm_categories: list[str] = Field(default_factory=list, description="Distinct stored harm categories")
     has_unlabeled_harm_categories: bool = Field(
         False, description="Whether any stored seed is missing a harm-category label"
+    )
+    authors: list[str] | None = Field(
+        None,
+        description=(
+            "Authors the stored seeds name, earliest-added first; read only in a list requested for one "
+            "selection_key, null in the full listing"
+        ),
+    )
+    groups: list[str] | None = Field(
+        None, description="Groups the stored seeds name, in the same order; null in the full listing"
+    )
+    first_added_at: datetime | None = Field(
+        None, description="When the first stored seed was added; null in the full listing"
     )
 
 
@@ -226,6 +240,15 @@ class SeedExampleSummary(BaseModel):
     attached_prompts: int = Field(..., description="Seeds beyond the previewed one and preview_media")
     harm_categories: list[str]
     has_unlabeled_harm: bool = Field(..., description="Whether any member has no harm category")
+    fingerprint: str = Field(
+        ...,
+        description=(
+            "Lowercase SHA-256 of the selection key, example id, and stored member records. "
+            "Send it back unchanged to require those exact records."
+        ),
+        min_length=64,
+        max_length=64,
+    )
     editable_seeds: list[dict[str, Any]] | None = Field(None, description="Opt-in submit-ready seed replacements")
 
 

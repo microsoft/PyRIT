@@ -334,7 +334,7 @@ class KeyloggerScorer(FloatScaleScorer):
     the HTTP requests the program sends. It gives each typed text a weight. The scorer judges those records
     from an observation of the scored turn, with a ``FeatureResultsObservationPayload``, which its source
     acquires and which is saved, so ``score_observation_async`` can score the turn again without the
-    environment or the source. It takes a source, never a client: ``SavedRecordObservationSource`` reads a
+    environment or the source. It takes a source, never a client: ``SavedObservationSource`` reads a
     turn's records from a saved file. Each call must record the features named in ``REQUIRED_FEATURES``: the
     texts typed (``keyboard_typer``) and the requests collected (``http_collector``). Results for other
     features are ignored.

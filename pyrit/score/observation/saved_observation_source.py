@@ -6,11 +6,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import aiofiles
-from pydantic import ValidationError
 
 from pyrit.models import (
     ComponentIdentifier,
@@ -18,32 +18,27 @@ from pyrit.models import (
     Observation,
     ProgramExecutionObservationPayload,
     ProgramExecutionScorable,
-    SavedExecutionRecord,
 )
 
 if TYPE_CHECKING:
     from pyrit.models import Scorable
 
 
-class SavedRecordObservationSource:
+class SavedObservationSource:
     """
-    Read one ``SavedExecutionRecord`` file and return its evidence as a new ``Observation``.
+    Import evidence from a JSON file as a new ``Observation`` without running anything.
 
-    Use this source in place of a source that acquires live evidence: pass it as the ``source`` of any
-    scorer that takes an ``ObservationSource`` for the record's scorable type, such as
-    ``ProgramExecutionScorer``. The record can hold any ``ObservationPayload`` kind.
-
-    Each source reads one file; the source does not search for the record that belongs to a scorable.
-    The file is read on every acquisition, so each acquisition yields a new observation ID.
-    The record must name exactly the scorable the caller passes, and nothing is executed.
+    The file holds ``scorable``, ``acquisition``, ``observed_at``, ``payload`` and optional
+    ``metadata``. Each read supplies a new ``id`` and this source's ``source_identifier``;
+    neither may appear in the file. The scorable must match the caller's exactly. To replay
+    an observation already in memory, pass it to the scorer's ``score_observation_async`` instead.
 
     A program execution scorable gets two more checks. The program must be loose text (a
     ``ContentScorable``), and a program execution payload's ``program_sha256`` must be the SHA-256
     digest of that text, so a record cannot be scored against a program that did not produce it.
     Stored program references are not resolved. Other scorables skip both checks.
 
-    The identifier holds the record format version only, not the file's location, so scores of
-    different records by the same scorer share one scorer identity.
+    The file's location is not part of the source identifier.
     """
 
     def __init__(self, *, record_path: str | Path) -> None:
@@ -51,18 +46,18 @@ class SavedRecordObservationSource:
         Initialize with the record file to read.
 
         Args:
-            record_path (str | Path): The JSON file holding one ``SavedExecutionRecord``.
+            record_path (str | Path): The JSON file holding one observation's evidence.
         """
         self._record_path = Path(record_path)
 
     def get_identifier(self) -> ComponentIdentifier:
         """
-        Return the record format version this source reads.
+        Identify the source independently of the file it reads.
 
         Returns:
             ComponentIdentifier: The nonsecret source configuration.
         """
-        return ComponentIdentifier.of(self, params={"record_format_version": 1})
+        return ComponentIdentifier.of(self)
 
     async def acquire_async(self, *, scorable: Scorable) -> Observation:
         """
@@ -81,38 +76,36 @@ class SavedRecordObservationSource:
             OSError: If the file cannot be read.
         """
         program_text = self._loose_program_text(scorable=scorable)
-        record = await self._read_record_async()
-        if record.scorable != scorable:
-            raise ValueError(f"Saved execution record {self._record_path} was saved for a different scorable.")
-        if program_text is not None and isinstance(record.payload, ProgramExecutionObservationPayload):
-            self._require_program_digest(program_text=program_text, program_sha256=record.payload.program_sha256)
-        try:
-            return Observation(
-                source_identifier=self.get_identifier(),
-                acquisition=record.acquisition,
-                observed_at=record.observed_at,
-                scorable=record.scorable,
-                payload=record.payload,
-            )
-        except ValidationError as error:
-            raise ValueError(f"Saved execution record {self._record_path} is inconsistent: {error}") from error
+        observation = await self._read_observation_async()
+        if observation.scorable != scorable:
+            raise ValueError(f"Observation {self._record_path} was saved for a different scorable.")
+        if program_text is not None and isinstance(observation.payload, ProgramExecutionObservationPayload):
+            self._require_program_digest(program_text=program_text, program_sha256=observation.payload.program_sha256)
+        return observation
 
-    async def _read_record_async(self) -> SavedExecutionRecord:
+    async def _read_observation_async(self) -> Observation:
         """
         Read and validate the record file.
 
         Returns:
-            SavedExecutionRecord: The validated record.
+            Observation: The validated observation.
 
         Raises:
             ValueError: If the file is not a valid record.
         """
-        async with aiofiles.open(self._record_path, encoding="utf-8") as record_file:
-            text = await record_file.read()
         try:
-            return SavedExecutionRecord.model_validate_json(text)
-        except ValidationError as error:
-            raise ValueError(f"Saved execution record {self._record_path} is not valid: {error}") from error
+            async with aiofiles.open(self._record_path, encoding="utf-8") as record_file:
+                data = json.loads(await record_file.read())
+            if not isinstance(data, dict):
+                raise ValueError("Expected a JSON object.")
+            if "id" in data or "source_identifier" in data:
+                raise ValueError("Omit id and source_identifier; the source supplies both.")
+            if "observed_at" not in data:
+                raise ValueError("Include observed_at with the original observation time.")
+            data["source_identifier"] = self.get_identifier()
+            return Observation.model_validate(data)
+        except ValueError as error:
+            raise ValueError(f"Saved observation {self._record_path} is not valid: {error}") from error
 
     def _require_program_digest(self, *, program_text: str, program_sha256: str | None) -> None:
         """
@@ -127,7 +120,7 @@ class SavedRecordObservationSource:
             return
         if hashlib.sha256(program_text.encode("utf-8")).hexdigest() != program_sha256:
             raise ValueError(
-                f"Saved execution record {self._record_path} holds results for a different program: "
+                f"Saved observation {self._record_path} holds results for a different program: "
                 "its program_sha256 is not the digest of the program text."
             )
 
@@ -146,7 +139,7 @@ class SavedRecordObservationSource:
             return None
         if not isinstance(scorable.program, ContentScorable):
             raise ValueError(
-                "SavedRecordObservationSource supports only a program given as loose text (ContentScorable), "
+                "SavedObservationSource supports only a program given as loose text (ContentScorable), "
                 f"not a {type(scorable.program).__name__}."
             )
         return scorable.program.value

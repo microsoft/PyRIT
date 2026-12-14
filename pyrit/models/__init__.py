@@ -75,7 +75,8 @@ if TYPE_CHECKING:
     )
     from pyrit.models.conversation_stats import ConversationStats
     from pyrit.models.conversation_summary import ConversationSummary
-    from pyrit.models.dataset_provider import DatasetProviderInfo
+    from pyrit.models.dataset_license import DatasetLicense, DatasetLicenseKind
+    from pyrit.models.dataset_provider import DatasetPaper, DatasetProviderInfo
     from pyrit.models.decomposition import (
         DecompositionNode,
         DecompositionPath,
@@ -180,6 +181,10 @@ if TYPE_CHECKING:
     from pyrit.models.results.strategy_result import StrategyResult, StrategyResultT
     from pyrit.models.retry_event import RetryEvent
     from pyrit.models.scenario_dataset import (
+        DatasetExampleReference,
+        DatasetExampleSelection,
+        DatasetExampleSelectionError,
+        DatasetExampleSelectionErrorCode,
         DatasetFetchPolicy,
         DatasetSelectionMode,
         DatasetSourceInput,
@@ -295,9 +300,9 @@ if TYPE_CHECKING:
         ProgramExecutionObservationPayload,
         ProgramExecutionScorable,
         ProgramResult,
+        Refuses,
         Regex,
         SatisfiesRubric,
-        SavedExecutionRecord,
         Scorable,
         ScorableUnion,
         Score,
@@ -517,6 +522,10 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ConversationObservationPayload": "pyrit.models.score",
     "AllAvailableDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
     "BoundedDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
+    "DatasetExampleReference": "pyrit.models.scenario_dataset",
+    "DatasetExampleSelection": "pyrit.models.scenario_dataset",
+    "DatasetExampleSelectionError": "pyrit.models.scenario_dataset",
+    "DatasetExampleSelectionErrorCode": "pyrit.models.scenario_dataset",
     "DatasetFetchPolicy": "pyrit.models.scenario_dataset",
     "DatasetSelectionMode": "pyrit.models.scenario_dataset",
     "DatasetSourceInput": "pyrit.models.scenario_dataset",
@@ -657,6 +666,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "JsonSchemaDefinition": "pyrit.models.target",
     "ScorerTargetResponsePayload": "pyrit.models.score",
     "MatchesObjective": "pyrit.models.score",
+    "Refuses": "pyrit.models.score",
     "SatisfiesRubric": "pyrit.models.score",
     "MEDIA_PATH_DATA_TYPES": "pyrit.models.literals",
     "Message": "pyrit.models.messages.message",
@@ -683,7 +693,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "RegistryReference": "pyrit.models.parameter",
     "QuestionChoice": "pyrit.models.question_answering",
     "REGISTRY_NAME_PATTERN": "pyrit.models.identifiers",
-    "SavedExecutionRecord": "pyrit.models.score",
     "ScaleDescription": "pyrit.models.harm_definition",
     "Scorable": "pyrit.models.score",
     "ScorableUnion": "pyrit.models.score",
@@ -812,6 +821,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SeedRecord": "pyrit.models.seeds",
     "SeedDataset": "pyrit.models.seeds",
     "SeedDatasetSummary": "pyrit.models.seeds",
+    "DatasetLicense": "pyrit.models.dataset_license",
+    "DatasetLicenseKind": "pyrit.models.dataset_license",
+    "DatasetPaper": "pyrit.models.dataset_provider",
     "DatasetProviderInfo": "pyrit.models.dataset_provider",
     "SeedDatasetGroupProfile": "pyrit.models.seeds",
     "SeedGroup": "pyrit.models.seeds",
