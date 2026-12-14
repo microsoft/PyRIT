@@ -374,8 +374,8 @@ class MatrixAtomicAttackBuilder:
                 Omitting it is deprecated and means no requirement.
             baseline_requirements (SeedGroupRequirements | None): What a seed group needs to join
                 the baseline; pass ``context.baseline_seed_group_requirements``. Groups that fail it
-                are left out of the baseline under either policy, since the baseline is an optional
-                comparison. Omitting it is deprecated and means no requirement.
+                are left out of the baseline and never block the run, since the baseline is an
+                optional comparison. Omitting it is deprecated and means no requirement.
             memory_labels (dict[str, str] | None): Labels applied to every produced
                 atomic attack.
             incompatible_technique_policy (IncompatibleTechniquePolicy): Skip or raise
@@ -646,22 +646,31 @@ class MatrixAtomicAttackBuilder:
         """
         Leave out of the baseline the groups that fail the scenario's baseline requirements.
 
-        The baseline is an optional comparison, so failing groups are skipped under either policy.
+        The baseline is an optional comparison, so failing groups are left out under either policy
+        and under an exact example selection, where the techniques still run them. The baseline sends
+        each group as stored, so groups are checked as given, with no adaptation.
 
         Returns:
-            dict[str, list[AttackSeedGroup]]: Each dataset's groups that can join the baseline.
+            dict[str, list[AttackSeedGroup]]: Each dataset's groups that can join the baseline, in order.
         """
-        return {
-            name: filter_seed_groups(
-                seed_groups=groups,
-                requirements=self._baseline_requirements,
-                seed_technique=None,
-                technique_name="baseline",
-                dataset_name=name,
-                policy=IncompatibleTechniquePolicy.SKIP,
-            )
-            for name, groups in dataset_groups.items()
-        }
+        baseline_groups: dict[str, list[AttackSeedGroup]] = {}
+        for dataset_name, groups in dataset_groups.items():
+            retained: list[AttackSeedGroup] = []
+            failures: Counter[str] = Counter()
+            for group in groups:
+                if errors := self._baseline_requirements.check(seed_group=group):
+                    failures["\n".join(errors)] += 1
+                else:
+                    retained.append(group)
+            if failures:
+                logger.warning(
+                    "Baseline, dataset '%s': left out %d seed group(s). Reasons: %s",
+                    dataset_name,
+                    sum(failures.values()),
+                    dict(failures),
+                )
+            baseline_groups[dataset_name] = retained
+        return baseline_groups
 
     def _check_datasets_can_be_judged(
         self,
