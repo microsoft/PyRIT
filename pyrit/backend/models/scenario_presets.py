@@ -8,23 +8,41 @@ The canonical preset types (``ScenarioPreset``, ``StoredPreset``, ``PresetIssue`
 live in ``pyrit.models.catalog.scenario_preset`` and are imported from there
 directly. ``PresetIssue`` is re-exported here so that a client of the wire models
 does not have to reach across into the catalog for one field's element type.
-The models here only add wire-level concerns: the storage source and the run
-size attached to a listing.
+The models here only add wire-level concerns: the storage source, the techniques
+and objective scorer the library resolves a preset to, and the run size attached
+to a listing.
 """
 
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from pyrit.backend.models.common import IdentifierStr
-from pyrit.models import PresetIssue, ScenarioPreset, ScenarioRunSizeEstimate
+from pyrit.backend.models.common import IdentifierStr, ProblemDetail
+from pyrit.models import PresetIssue, PresetTechnique, ScenarioPreset, ScenarioRunSizeEstimate
+from pyrit.models.component_spec import RegisteredComponentReference
 
 __all__ = [
     "PresetIssue",
+    "ScenarioPresetInUseProblemDetail",
     "ScenarioPresetListResponse",
     "ScenarioPresetResponse",
     "UpdateScenarioPresetRequest",
 ]
+
+# Problem type for a delete refused because scenario suites use the preset or can't be checked.
+SCENARIO_PRESET_IN_USE_PROBLEM_TYPE = "/errors/scenario-preset-in-use"
+
+
+class ScenarioPresetInUseProblemDetail(ProblemDetail):
+    """A refused delete, naming the scenario suites that use the preset or can't be read to check."""
+
+    suite_names: list[str] = Field(
+        default_factory=list, description="Scenario suites whose entries use the preset, sorted by name"
+    )
+    unreadable_suite_names: list[str] = Field(
+        default_factory=list,
+        description="Stored scenario suites that can't be read, so they may use the preset, sorted by name",
+    )
 
 
 class ScenarioPresetResponse(BaseModel):
@@ -48,6 +66,23 @@ class ScenarioPresetResponse(BaseModel):
     issues: list[PresetIssue] = Field(
         default_factory=list,
         description="Advisory problems resolving this preset against the live registry; empty when it is runnable",
+    )
+    objective_scorer: RegisteredComponentReference | None = Field(
+        None,
+        description=(
+            "The preset's named objective scorer bound to this deployment's current registration, as a launch "
+            "would bind it. None when the preset names no scorer, its scenario cannot use one, or the name is "
+            "not registered here. The issues explain a scenario that cannot use one; an unregistered name "
+            "surfaces at launch readiness or launch."
+        ),
+    )
+    resolved_techniques: list[PresetTechnique] | None = Field(
+        None,
+        description=(
+            "The concrete techniques a run of this preset executes, in run order, each with the converters "
+            "applied to it; the scenario's defaults when the preset pins none. None when the preset's scenario "
+            "or techniques do not resolve in this deployment, which its issues explain."
+        ),
     )
     run_size: ScenarioRunSizeEstimate | None = Field(
         None,

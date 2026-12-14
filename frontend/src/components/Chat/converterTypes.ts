@@ -3,6 +3,7 @@ import type {
   MessageAttachment, MessagePieceRequest, PieceConversion,
 } from '@/types'
 import { generateClientId } from '@/utils/clientId'
+import { fileMimeType } from '@/utils/fileTypes'
 import { mimeTypeToDataType } from '@/utils/messageMapper'
 
 export const PIECE_TYPE_TO_DATA_TYPE: Record<string, string> = {
@@ -27,11 +28,12 @@ export function withDraftIdentity(attachment: MessageAttachment): MessageAttachm
 }
 
 export function attachmentsFromFiles(files: File[]): MessageAttachment[] {
-  return files.map((file: File): MessageAttachment => withDraftIdentity({
-    type: file.type.startsWith('image/') ? 'image' : file.type.startsWith('audio/') ? 'audio'
-      : file.type.startsWith('video/') ? 'video' : 'file',
-    name: file.name, url: URL.createObjectURL(file), mimeType: file.type, size: file.size, file,
-  }))
+  return files.map((file: File): MessageAttachment => {
+    const type = file.type.startsWith('image/') ? 'image' : file.type.startsWith('audio/') ? 'audio'
+      : file.type.startsWith('video/') ? 'video' : 'file'
+    const mimeType = type === 'file' ? fileMimeType(file) : file.type
+    return withDraftIdentity({ type, name: file.name, url: URL.createObjectURL(file), mimeType, size: file.size, file })
+  })
 }
 
 export function buildConverterInputs(text: string, attachments: MessageAttachment[]): ConverterInputPiece[] {

@@ -1610,3 +1610,53 @@ class TestCreateIdentifierScoreFeedback:
         id1, id2 = with_feedback.get_identifier(), without_feedback.get_identifier()
         assert id1.hash != id2.hash
         assert _eval_hash(id1) != _eval_hash(id2)
+
+
+class _BudgetTestStrategy(_IdentityTestStrategy):
+    def __init__(self, *, objective_target, max_turns: int = 5, verbose: bool = False):
+        super().__init__(objective_target=objective_target)
+        self._max_turns = max_turns
+        self._verbose = verbose
+
+
+class _RebudgetedTestStrategy(_BudgetTestStrategy):
+    def __init__(self, *, objective_target, max_turns: int = 8):
+        super().__init__(objective_target=objective_target, max_turns=max_turns)
+
+
+class _NarrowTestStrategy(_BudgetTestStrategy):
+    def __init__(self, *, objective_target):
+        super().__init__(objective_target=objective_target)
+
+
+class _PassThroughTestStrategy(_BudgetTestStrategy):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestNonDefaultParams:
+    """Tests for selecting the constructor arguments that differ from their defaults."""
+
+    def test_returns_none_when_every_value_is_default(self, mock_objective_target):
+        strategy = _BudgetTestStrategy(objective_target=mock_objective_target)
+        assert strategy._non_default_params(max_turns=5, verbose=False) is None
+
+    def test_returns_only_changed_values(self, mock_objective_target):
+        strategy = _BudgetTestStrategy(objective_target=mock_objective_target)
+        assert strategy._non_default_params(max_turns=2, verbose=False) == {"max_turns": 2}
+
+    def test_compares_against_the_subclass_default(self, mock_objective_target):
+        strategy = _RebudgetedTestStrategy(objective_target=mock_objective_target)
+        assert strategy._non_default_params(max_turns=8, verbose=False) is None
+        assert strategy._non_default_params(max_turns=5) == {"max_turns": 5}
+
+    @pytest.mark.parametrize("strategy_class", [_NarrowTestStrategy, _PassThroughTestStrategy])
+    def test_falls_back_to_the_nearest_declaring_class(self, mock_objective_target, strategy_class):
+        strategy = strategy_class(objective_target=mock_objective_target)
+        assert strategy._non_default_params(max_turns=5, verbose=False) is None
+        assert strategy._non_default_params(max_turns=3) == {"max_turns": 3}
+
+    def test_keeps_values_no_class_declares(self, mock_objective_target):
+        strategy = _BudgetTestStrategy(objective_target=mock_objective_target)
+        assert strategy._non_default_params(batch_size=4) == {"batch_size": 4}

@@ -441,3 +441,50 @@ def test_default_modality_requirements_are_empty():
     reqs = TargetRequirements()
     assert reqs.required_input_modalities == frozenset()
     assert reqs.required_output_modalities == frozenset()
+
+
+_FILE_INPUT = frozenset({frozenset({"text"}), frozenset({"text", "binary_path"})})
+
+
+@pytest.mark.parametrize(
+    ("accepted", "required"),
+    [
+        ({"application/pdf"}, {"application/pdf"}),
+        ({"*/*"}, {"application/pdf", "text/csv"}),
+        ({"text/*"}, {"text/plain", "text/*"}),
+    ],
+)
+def test_required_input_file_types_pass_when_accepted(accepted: set[str], required: set[str]) -> None:
+    target = _make_target(
+        configuration=TargetConfiguration(
+            capabilities=TargetCapabilities(input_modalities=_FILE_INPUT, input_file_types=frozenset(accepted))
+        )
+    )
+
+    TargetRequirements(required_input_file_types=frozenset(required)).validate(target=target)
+
+
+def test_required_input_file_types_report_each_unaccepted_type() -> None:
+    target = _make_target(
+        configuration=TargetConfiguration(
+            capabilities=TargetCapabilities(
+                input_modalities=_FILE_INPUT, input_file_types=frozenset({"application/pdf", "text/plain"})
+            )
+        )
+    )
+    requirements = TargetRequirements(required_input_file_types=frozenset({"application/pdf", "text/*", "text/csv"}))
+
+    errors = requirements.check(target=target)
+
+    assert "2 required capability" in errors[0]
+    assert "Target must accept text/* files" in errors[0]
+    assert "Target must accept text/csv files" in errors[0]
+    assert "application/pdf files" not in errors[0]
+
+
+def test_required_input_file_types_need_binary_path_input() -> None:
+    # The default input_file_types is "*/*", but a target without binary_path input accepts no files.
+    target = _make_target(configuration=TargetConfiguration(capabilities=TargetCapabilities()))
+
+    with pytest.raises(ValueError, match=r"Target must accept application/pdf files; accepted file types: \[\]"):
+        TargetRequirements(required_input_file_types=frozenset({"application/pdf"})).validate(target=target)

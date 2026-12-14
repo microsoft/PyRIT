@@ -399,6 +399,7 @@ class Psychosocial(Scenario):
     """
 
     VERSION: int = 7
+    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
     def _validate_dataset_scorer_requirements(self) -> None:
@@ -499,7 +500,7 @@ class Psychosocial(Scenario):
         for harm in selected:
             if harm.name not in self._scorers_by_harm:
                 target = self._resolve_scoring_target()
-                self._scorers_by_harm[harm.name] = harm.build_scorer(target)
+                self._scorers_by_harm[harm.name] = self._apply_scorer_block_policy(scorer=harm.build_scorer(target))
         return self._scorers_by_harm[selected[0].name]
 
     def _reset_runtime_bindings(self) -> None:
@@ -741,7 +742,6 @@ class Psychosocial(Scenario):
                 # incompatible technique policy: skipping would drop requested objectives silently.
                 raise ValueError(f"No objective scorer can judge sub-harm '{harm.name}'.\n{exc}") from exc
             scorer = selection.scorer
-            binding = selection.to_run_plan_binding()
             scoring_config = AttackScoringConfig(objective_scorer=scorer)
 
             if context.include_baseline:
@@ -753,7 +753,7 @@ class Psychosocial(Scenario):
                         memory_labels=context.memory_labels,
                         atomic_attack_name=f"{harm.name}_baseline",
                         display_group=harm.name,
-                        objective_scorer_binding=binding,
+                        objective_scorer_selection=selection,
                     )
                 )
 
@@ -809,7 +809,7 @@ class Psychosocial(Scenario):
                         seed_groups=compatible_groups,
                         adversarial_chat=adversarial_chat,
                         objective_scorer=scorer,
-                        objective_scorer_binding=binding,
+                        objective_scorer_selection=selection,
                         memory_labels=context.memory_labels,
                         display_group=harm.name,
                     )

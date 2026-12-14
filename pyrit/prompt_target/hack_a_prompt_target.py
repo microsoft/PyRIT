@@ -584,7 +584,7 @@ class HackAPromptTarget(PromptTarget):
                 raise ValueError(f"The chat response reported an error: {line!r}")
 
             if line.startswith(cls._FINISH_PART_PREFIXES):
-                finish = cls._decode_part(line, line[:2])
+                finish = cls._decode_part(line=line, prefix=line[:2])
                 if isinstance(finish, dict) and finish.get("finishReason") == "error":
                     raise ValueError(f"The chat response finished with an error: {finish!r}")
                 continue
@@ -592,7 +592,7 @@ class HackAPromptTarget(PromptTarget):
             if not line.startswith(cls._TEXT_PART_PREFIX):
                 continue
 
-            piece = cls._decode_part(line, cls._TEXT_PART_PREFIX)
+            piece = cls._decode_part(line=line, prefix=cls._TEXT_PART_PREFIX)
             if not isinstance(piece, str):
                 raise ValueError(
                     f"A '{cls._TEXT_PART_PREFIX}' part of the chat response did not hold a string: {line!r}"
@@ -608,7 +608,7 @@ class HackAPromptTarget(PromptTarget):
         return "".join(pieces)
 
     @classmethod
-    def _decode_part(cls, line: str, prefix: str) -> Any:
+    def _decode_part(cls, *, line: str, prefix: str) -> Any:
         """
         Decode the JSON payload of one data-stream part.
 

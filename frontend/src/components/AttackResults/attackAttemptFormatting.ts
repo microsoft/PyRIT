@@ -1,4 +1,6 @@
-import type { ScenarioProgressCounts, ScenarioProgressResult } from '@/types'
+import type {
+  ScenarioProgressCounts, ScenarioProgressResult, ScenarioRunPlanAtomicGroup,
+} from '@/types'
 import { formatAnalyticsPercent } from '@/utils/attackAnalytics'
 
 const OBJECTIVE_PREVIEW_LENGTH = 96
@@ -77,10 +79,11 @@ export function formatRetries(retries: number): string {
 /** One line of attempt timing, such as "4m 30s · No retries · Jan 1, 2026, 12:00:05 AM". */
 export function formatAttemptTiming(
   attempt: Pick<ScenarioProgressResult, 'execution_time_ms' | 'total_retries' | 'timestamp'>,
+  totalRetries: number = attempt.total_retries,
 ): string {
   return [
     formatDuration(attempt.execution_time_ms),
-    formatRetries(attempt.total_retries),
+    formatRetries(totalRetries),
     formatTimestamp(attempt.timestamp),
   ].join(' · ')
 }
@@ -99,4 +102,9 @@ export function objectivePreview(objective: string | null, fallbackId: string): 
     sliceEnd -= 1
   }
   return `${objective.slice(0, sliceEnd)}…`
+}
+
+/** The technique a planned group ran, as results show it: Baseline for a baseline, else its technique name. */
+export function plannedTechniqueLabel(group: Pick<ScenarioRunPlanAtomicGroup, 'kind' | 'technique_name'>): string | null {
+  return group.kind === 'baseline' ? 'Baseline' : group.technique_name ?? null
 }

@@ -151,6 +151,10 @@ For GUI mode, replace `--profile jupyter` with `--profile gui` and open port 800
 
 > 💡 **New to Docker setup?** Check out the [step-by-step installation guide](./../doc/getting_started/install_docker.md) with detailed explanations and troubleshooting tips.
 
+If your notebook volume predates the move from `assets/` to `doc/assets/`,
+follow the [one-time notebook-volume migration](../doc/getting_started/install_docker.md#upgrading-an-existing-notebook-volume)
+before rebuilding.
+
 ## Configuration
 
 ### Environment Variables
@@ -182,10 +186,10 @@ The source-build inputs `PYRIT_SOURCE_COMMIT` and `PYRIT_SOURCE_DIRTY` come from
 
 ### Important Permission Configuration
 
-Ensure your `notebooks/` , `data/` and `../assets/` directories have the correct permissions to allow container access:
+Ensure your `notebooks/` and `data/` directories have the correct permissions to allow container access:
 
 ```bash
-chmod -R 777 notebooks/ data/ ../assets
+chmod -R 777 notebooks/ data/
 ```
 
 ## Docker Compose Configuration
@@ -236,7 +240,7 @@ For detailed troubleshooting steps, see the [Docker Installation Guide - Trouble
 
 - **JupyterLab not accessible**: Check logs with `docker compose --profile jupyter logs pyrit-jupyter`
 - **Missing source build variables**: Repeat [Source Build Provenance](#source-build-provenance) in the same shell
-- **Permission issues**: Run `chmod -R 777 notebooks/ data/ ../assets/`
+- **Permission issues**: Run `chmod -R 777 notebooks/ data/`
 - **Environment file errors**: Ensure `.env`, `.env.local`, and `.env.container.settings` files exist
 
 ## Version Information

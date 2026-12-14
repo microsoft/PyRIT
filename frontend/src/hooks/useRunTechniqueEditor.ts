@@ -7,8 +7,9 @@ import type { TechniqueConfiguration, TechniqueEditResponse, TechniqueOverride }
 interface TechniqueResource {
   key: string
   original?: TechniqueConfiguration
-  applied?: TechniqueEditResponse
+  applied?: TechniqueEditResponse | undefined
   pending?: boolean
+  invalid?: boolean
   revision?: number
   error?: string
 }
@@ -34,27 +35,32 @@ export function useRunTechniqueEditor(source: string | undefined, generation: st
   const applied = current?.applied
   const edited = applied !== undefined && Object.keys(applied.override.changes).length > 0
   const markPending = useCallback((): void => {
-    setResource((value) => value?.key === key ? { ...value, pending: true } : value)
+    setResource((value) => value?.key === key ? { ...value, pending: true, invalid: false } : value)
+  }, [key])
+  const markInvalid = useCallback((): void => {
+    setResource((value) => value?.key === key ? { ...value, pending: false, invalid: true } : value)
   }, [key])
   const apply = useCallback((result: TechniqueEditResponse): void => {
-    setResource((value) => value?.key === key ? { ...value, applied: result, pending: false } : value)
+    setResource((value) => value?.key === key ? { ...value, applied: result, pending: false, invalid: false } : value)
   }, [key])
   return {
     original: current?.original,
     configuration: applied?.configuration ?? current?.original,
     override: edited ? applied.override : undefined,
     edited,
-    hasChanges: edited || current?.pending === true,
+    hasChanges: edited || current?.pending === true || current?.invalid === true,
     pending: current?.pending === true,
+    invalid: current?.invalid === true,
     formKey: `${key}:${current?.revision ?? 0}`,
     error: current?.error,
     unresolved: Boolean(source) && !current?.original,
     retry: (): void => { setResource(null); setRetry((value) => value + 1) },
     reset: (): void => { setResource((value) => value?.key === key ? {
-      ...value, applied: undefined, pending: false, revision: (value.revision ?? 0) + 1,
+      ...value, applied: undefined, pending: false, invalid: false, revision: (value.revision ?? 0) + 1,
     } : value) },
     discard: (): void => { setResource(null) },
     markPending,
+    markInvalid,
     apply,
   }
 }

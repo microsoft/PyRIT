@@ -1,11 +1,16 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import re
 import string
 
+import regex
+
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
+
+_WORD_START_PATTERN = r"[\p{L}\p{N}_]"
+_WORD_PATTERN = r"[\p{L}\p{N}_][\p{L}\p{N}\p{M}\p{Join_Control}_]*"
 
 
 class InsertPunctuationConverter(Converter):
@@ -127,10 +132,12 @@ class InsertPunctuationConverter(Converter):
         Returns:
             str: The modified prompt with inserted punctuation from helper method.
         """
-        # Words list contains single spaces, single word without punctuations, single punctuations
-        words = re.findall(r"\w+|[^\w\s]|\s", prompt)
+        # Words list contains single spaces, single word without punctuations, single punctuations.
+        # A word starts with a letter, number, or underscore. Combining marks (accents, vowel signs)
+        # and zero-width joiners belong to the word they follow, so they are never split off.
+        words = regex.findall(rf"{_WORD_PATTERN}|\s|.", prompt, flags=regex.DOTALL)
         # Maintains indices for actual "words", i.e. letters and numbers not divided by punctuations
-        word_indices = [i for i in range(len(words)) if not re.match(r"\W", words[i])]
+        word_indices = [i for i in range(len(words)) if regex.match(_WORD_START_PATTERN, words[i])]
         # Calculate the number of insertions
         num_insertions = max(
             1, round(len(word_indices) * self._word_swap_ratio)
@@ -186,6 +193,9 @@ class InsertPunctuationConverter(Converter):
         """
         Insert punctuation at any indices in the prompt, can insert into a word.
 
+        Characters are grapheme clusters, so an insertion never separates a combining mark, an Indic
+        vowel sign or an emoji sequence from the character it belongs to.
+
         Args:
             prompt (str): The prompt string
             num_insertions (int): Number of punctuations to insert.
@@ -194,8 +204,8 @@ class InsertPunctuationConverter(Converter):
         Returns:
             str: The modified prompt with inserted punctuation.
         """
-        # List of chars in the prompt string
-        prompt_list = list(prompt)
+        # List of user-perceived characters (grapheme clusters) in the prompt string
+        prompt_list = graphemes(prompt)
         rng = self._get_random_generator(stream="punctuation")
         # Store random indices of prompt_list into insert_indices. A list of n
         # characters has n + 1 insertion points (before the first character

@@ -8,7 +8,15 @@ import { datasetsApi } from '@/services/api'
 import type { SeedExampleDetailResponse, SeedRecord } from '@/types'
 import { useSeedExampleDetail } from '@/hooks/useSeedExamples'
 
+import { mapMediaUrl } from '@/utils/media'
+
 import SeedExampleDetail from './SeedExampleDetail'
+
+// Every MemberView render maps its media URL once, so these calls show which members rendered.
+jest.mock('@/utils/media', () => {
+  const actual = jest.requireActual<typeof import('@/utils/media')>('@/utils/media')
+  return { ...actual, mapMediaUrl: jest.fn(actual.mapMediaUrl) }
+})
 
 function member(overrides: Partial<SeedRecord> = {}): SeedRecord {
   return {
@@ -46,10 +54,14 @@ const DETAIL: SeedExampleDetailResponse = {
   name: 'multimodal',
   preview: 'short',
   preview_truncated: true,
+  preview_seed_id: 'prompt-1',
+  preview_seed_type: 'prompt',
+  preview_media: [],
   modalities: ['text', 'image_path'],
   seed_types: ['prompt', 'simulated_conversation'],
   piece_count: 2,
   objective_count: 0,
+  attached_prompts: 1,
   harm_categories: ['hate'],
   has_unlabeled_harm: false,
   members: [
@@ -124,7 +136,6 @@ describe('SeedExampleDetail', () => {
     expect(document.querySelector('img')).toBeNull()
     expect(document.querySelector('audio')).toBeNull()
     expect(document.querySelector('video')).toBeNull()
-    expect(screen.getAllByText('Template status is not stored.').length).toBeGreaterThan(0)
     expect(screen.queryByText(/this is a template/i)).not.toBeInTheDocument()
     expect(screen.queryByText('Safe')).not.toBeInTheDocument()
     expect(screen.queryByText('License')).not.toBeInTheDocument()
@@ -149,6 +160,42 @@ describe('SeedExampleDetail', () => {
     await user.click(screen.getAllByRole('button', { name: 'Copy ID' })[0])
     expect(writeText).toHaveBeenCalledWith('prompt-1')
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not copy to the clipboard.')
+  })
+
+  it('should re-render only the members whose copy feedback changed', async () => {
+    const user = userEvent.setup()
+    const writeText = jest.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const mappedMediaUrl = jest.mocked(mapMediaUrl)
+    mappedMediaUrl.mockClear()
+    renderDetail()
+    const renderedMembers = (): string[] => mappedMediaUrl.mock.calls.map(([media]) => media.value)
+    expect(renderedMembers()).toHaveLength(3)
+
+    mappedMediaUrl.mockClear()
+    await user.click(screen.getAllByRole('button', { name: 'Copy full text' })[0])
+    expect(await screen.findByRole('button', { name: 'Copied full text' })).toBeInTheDocument()
+    expect(renderedMembers()).toEqual([EXACT_VALUE])
+
+    mappedMediaUrl.mockClear()
+    await user.click(screen.getAllByRole('button', { name: 'Copy ID' })[1])
+    expect(await screen.findByRole('button', { name: 'Copied ID' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Copied full text' })).not.toBeInTheDocument()
+    expect(renderedMembers()).toEqual([EXACT_VALUE, CONFIG_VALUE])
+
+    mappedMediaUrl.mockClear()
+    writeText.mockRejectedValueOnce(new Error('denied'))
+    await user.click(screen.getByRole('button', { name: 'Copy seed group ID' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not copy to the clipboard.')
+    expect(screen.queryByRole('button', { name: 'Copied ID' })).not.toBeInTheDocument()
+    expect(renderedMembers()).toEqual([CONFIG_VALUE])
+
+    mappedMediaUrl.mockClear()
+    writeText.mockRejectedValueOnce(new Error('denied'))
+    await user.click(screen.getAllByRole('button', { name: 'Copy full text' })[2])
+    const alert = await screen.findByRole('alert')
+    expect(within(screen.getAllByRole('article')[2]).getByRole('alert')).toBe(alert)
+    expect(renderedMembers()).toEqual(['<img src=x onerror=alert(1)> /tmp/secret.png'])
   })
 
   it('previews a signed blob URL on demand and keeps the stored reference', async () => {
@@ -436,78 +483,5 @@ describe('SeedExampleDetail', () => {
     expect(screen.queryByTestId('audio-refresh-error')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Retry audio' })).toBeInTheDocument()
     expect(screen.queryByAltText('picture')).not.toBeInTheDocument()
-  })
-
-  it('renders Import into Chat and invokes onImport with selected destination', async () => {
-    const user = userEvent.setup()
-    const handleImport = jest.fn()
-
-    render(
-      <FluentProvider theme={webLightTheme}>
-        <SeedExampleDetail
-          detail={DETAIL}
-          hasActiveAttack={true}
-          hasActiveConversation={true}
-          onImport={handleImport}
-        />
-      </FluentProvider>,
-    )
-
-    const importBtn = screen.getByTestId('import-into-chat-button')
-    expect(importBtn).toBeInTheDocument()
-
-    await user.click(importBtn)
-
-    const newAttackItem = await screen.findByTestId('import-new-attack-item')
-    const currentConvItem = await screen.findByTestId('import-current-conversation-item')
-    const newConvItem = await screen.findByTestId('import-new-conversation-item')
-
-    expect(newAttackItem).not.toBeDisabled()
-    expect(currentConvItem).not.toBeDisabled()
-    expect(newConvItem).not.toBeDisabled()
-
-    await user.click(newAttackItem)
-    expect(handleImport).toHaveBeenCalledWith('new_attack')
-  })
-
-  it('disables current conversation and new conversation when there is no active attack', async () => {
-    const user = userEvent.setup()
-    const handleImport = jest.fn()
-
-    render(
-      <FluentProvider theme={webLightTheme}>
-        <SeedExampleDetail
-          detail={DETAIL}
-          hasActiveAttack={false}
-          hasActiveConversation={false}
-          onImport={handleImport}
-        />
-      </FluentProvider>,
-    )
-
-    await user.click(screen.getByTestId('import-into-chat-button'))
-
-    const newAttackItem = await screen.findByTestId('import-new-attack-item')
-    const currentConvItem = await screen.findByTestId('import-current-conversation-item')
-    const newConvItem = await screen.findByTestId('import-new-conversation-item')
-
-    expect(newAttackItem).not.toBeDisabled()
-    expect(currentConvItem).toHaveAttribute('aria-disabled', 'true')
-    expect(newConvItem).toHaveAttribute('aria-disabled', 'true')
-  })
-
-  it('shows import error message bar when importError is provided', () => {
-    render(
-      <FluentProvider theme={webLightTheme}>
-        <SeedExampleDetail
-          detail={DETAIL}
-          importError="This example contains simulated conversation configuration."
-        />
-      </FluentProvider>,
-    )
-
-    expect(screen.getByTestId('import-error-bar')).toHaveTextContent(
-      'This example contains simulated conversation configuration.',
-    )
   })
 })

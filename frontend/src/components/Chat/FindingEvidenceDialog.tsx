@@ -10,10 +10,12 @@ import { Link } from 'react-router'
 import { attacksApi, operationsApi } from '@/services/api'
 import FindingDialog, { type FindingSaveAttempt } from '@/components/Operations/FindingDialog'
 import FindingSeverityBadge from '@/components/Operations/FindingSeverityBadge'
+import { useFindingFields } from '@/hooks/useFindingFields'
 import { toApiError } from '@/services/errors'
 import type { FindingCreate, FindingListItem, FindingListResponse, Operation } from '@/types'
 
 import { useFindingEvidenceDialogStyles } from './FindingEvidenceDialog.styles'
+import { fluentRef } from '@/utils/fluentRef'
 
 const PAGE_SIZE = 20
 // The findings list API rejects longer title searches.
@@ -29,7 +31,7 @@ interface FindingEvidenceDialogProps {
   /** Receives focus when the dialog closes, such as the control that opened it. */
   returnFocusRef?: React.RefObject<HTMLElement | null>
   /** Called after the attack is linked to a finding, new or existing. */
-  onAttached?: () => void
+  onAttached?: (() => void) | undefined
 }
 
 interface AttachmentSource {
@@ -74,7 +76,12 @@ export default function FindingEvidenceDialog({
   // Evidence can come from any attack; the user picks whose findings to link, defaulting to the attack's own Operation.
   const operation = chosen?.key === viewKey ? chosen.operation
     : defaultLookup?.key === viewKey ? defaultLookup.operation : null
-  const requestKey = JSON.stringify([attackResultId, operation?.id, title, offset, listRevision])
+  const activeOperationId = creating ? creationSource?.operation.id : operation?.id
+  // `open` stays true while the embedded finding dialog replaces the picker, so this covers both.
+  const { fields, error: fieldsError, retry: retryFields, fieldsRevision } = useFindingFields(
+    activeOperationId, open && activeOperationId !== undefined,
+  )
+  const requestKey = JSON.stringify([attackResultId, operation?.id, title, offset, listRevision, fieldsRevision])
   // A selection only applies to the attack and operation it was made for.
   const selectionKey = JSON.stringify([attackResultId, operation?.id])
   const selection = picked?.key === selectionKey ? picked.finding : null
@@ -173,7 +180,8 @@ export default function FindingEvidenceDialog({
   return (
     <>
       {notice?.key === viewKey && <Text size={200} role="status">{notice.text}</Text>}
-      {creating && <FindingDialog
+      {creating && fields !== null && <FindingDialog
+        fields={fields}
         context={<>
           <Text>Operation: {creationSource?.operation.name}. Save and attach the viewed attack.</Text>
           {!draftEligible && <MessageBar intent="error"><MessageBarBody>
@@ -191,7 +199,7 @@ export default function FindingEvidenceDialog({
           <DialogContent className={styles.content}>
             <div className={styles.pickerHeader}>
               <Field label="Operation" validationState={operationsError ? 'error' : 'none'}
-                validationMessage={operationsError ? `Could not load operations: ${operationsError}` : undefined}>
+                {...(operationsError ? { validationMessage: `Could not load operations: ${operationsError}` } : {})}>
                 <Dropdown placeholder="Choose an operation" value={operation?.name ?? ''}
                   selectedOptions={operation ? [operation.id] : []} disabled={submitting}
                   onOptionSelect={(_, data) => {
@@ -203,8 +211,8 @@ export default function FindingEvidenceDialog({
                   {operations.map(item => <Option key={item.id} value={item.id}>{item.name}</Option>)}
                 </Dropdown>
               </Field>
-              <Button ref={newFindingRef} className={styles.button} icon={<AddRegular />}
-                disabled={submitting || disabled || !operation}
+              <Button ref={fluentRef(newFindingRef)} className={styles.button} icon={<AddRegular />}
+                disabled={submitting || disabled || !operation || fields === null}
                 onClick={() => {
                   if (operation) {
                     setCreationSource({ operation, attackResultId })
@@ -212,6 +220,13 @@ export default function FindingEvidenceDialog({
                   }
                 }}>New finding</Button>
             </div>
+            {fieldsError && <MessageBar intent="error"><MessageBarBody>
+              Could not load finding fields: {fieldsError}{' '}
+              <Button className={styles.button} aria-label="Retry finding fields" onClick={retryFields}>Retry</Button>
+            </MessageBarBody></MessageBar>}
+            {operation && fields === null && !fieldsError && (
+              <Spinner className={styles.fieldsStatus} size="extra-tiny" labelPosition="after" label="Loading finding fields" />
+            )}
             <Field label="Search findings by title">
               <Input value={title} disabled={submitting} maxLength={MAX_TITLE_SEARCH_LENGTH} onChange={(_, data) => {
                 setTitle(data.value); setOffset(0); setSelection(null); setNotice(null); setAttachError('')
@@ -224,7 +239,8 @@ export default function FindingEvidenceDialog({
                 <Button onClick={() => { setListRevision(value => value + 1) }}>Retry findings</Button>
               </MessageBarBody></MessageBar>
             ) : page?.items.length === 0 ? (
-              <Text>{title ? 'No matching findings.' : 'No findings in this Operation yet. Choose New finding to create and attach.'}{' '}
+              <Text>{title ? 'No matching findings.' : fields === null ? 'No findings in this Operation yet.'
+                : 'No findings in this Operation yet. Choose New finding to create and attach.'}{' '}
                 <Link to={`/operations/${encodeURIComponent(operation?.id ?? '')}`}>Open Operation</Link>
               </Text>
             ) : (
@@ -236,10 +252,7 @@ export default function FindingEvidenceDialog({
                   children: (
                     <span title={`Finding ID: ${item.id}`}>
                       <span className={styles.findingHeading}><span className={styles.findingTitle}>{item.title}</span>
-                        <FindingSeverityBadge finding={item} /></span>
-                      {item.harm_type && <span className={styles.context}>Harm-type: {
-                        item.harm_type === 'Other' ? item.harm_type_other : item.harm_type
-                      }</span>}
+                        {fields !== null && <FindingSeverityBadge fields={fields} severity={item.severity} />}</span>
                       <span className={styles.context}>{new Date(item.created_at).toLocaleString()}</span>
                     </span>
                   ),

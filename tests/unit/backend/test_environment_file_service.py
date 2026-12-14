@@ -72,6 +72,32 @@ async def test_environment_file_service_preserves_local_content_without_validati
     assert env_file.read_text(encoding="utf-8") == content
 
 
+async def test_update_reports_the_stored_newline_form_the_next_read_sees(tmp_path: Path) -> None:
+    """Test a byte exact write still reports the version the next read computes."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("FIRST=before\n", encoding="utf-8")
+    service = EnvironmentFileService(resolved_env_files=[env_file])
+    item = await service.read_async(file_id=(await service.list_async())[0].id)
+
+    updated = await service.update_async(
+        file_id=item.id,
+        content="FIRST=after\r\nSECOND=value\r\n",
+        expected_version=item.version or "",
+    )
+    reloaded = await service.read_async(file_id=item.id)
+
+    assert reloaded.version == updated.version
+    assert reloaded.content == updated.content
+    assert env_file.read_bytes() == b"FIRST=after\r\nSECOND=value\r\n"
+    followup = await service.update_async(
+        file_id=item.id,
+        content="FIRST=after\n",
+        expected_version=updated.version,
+    )
+    assert followup.content == "FIRST=after\n"
+    assert env_file.read_bytes() == b"FIRST=after\n"
+
+
 async def test_environment_file_service_rejects_inline_materialized_source(tmp_path: Path) -> None:
     """Test deployment-secret materialized files are exposed as read-only."""
     env_file = tmp_path / ".env"
@@ -168,6 +194,37 @@ async def test_environment_file_service_lists_and_updates_akv_before_files(tmp_p
     assert updated.content == "AKV=after\n"
     validate_mock.assert_called_once_with("AKV=after\n", strict=True, silent=True)
     update_mock.assert_awaited_once_with(secret_url=secret_url, content="AKV=after\n")
+
+
+@pytest.mark.parametrize("suffix, pinned", [("", False), ("/version-1", True)])
+async def test_akv_source_reports_editability_in_list_and_read_async(suffix: str, pinned: bool) -> None:
+    url = f"https://vault.vault.azure.net/secrets/bootstrap{suffix}"
+    service = EnvironmentFileService(resolved_env_files=[], env_akv_ref=[url])
+    with patch(
+        "pyrit.backend.services.environment_file_service._fetch_akv_document_async",
+        new=AsyncMock(return_value=("NAME=value", "https://vault.vault.azure.net")),
+    ) as fetch:
+        (listed,) = await service.list_async()
+        fetch.assert_not_awaited()
+        loaded = await service.read_async(file_id=listed.id)
+
+    assert listed.read_only is pinned
+    assert loaded.read_only is pinned
+    assert listed.read_only_reason == loaded.read_only_reason
+    if pinned:
+        assert loaded.read_only_reason and "read-only" in loaded.read_only_reason
+    else:
+        assert loaded.read_only_reason is None
+
+
+async def test_pinned_akv_source_rejects_update_before_fetch_async() -> None:
+    url = "https://vault.vault.azure.net/secrets/bootstrap/version-1"
+    service = EnvironmentFileService(resolved_env_files=[], env_akv_ref=[url])
+    (listed,) = await service.list_async()
+    with patch("pyrit.backend.services.environment_file_service._fetch_akv_document_async") as fetch:
+        with pytest.raises(ValueError, match="read-only"):
+            await service.update_async(file_id=listed.id, content="NAME=edited", expected_version="unused")
+        fetch.assert_not_awaited()
 
 
 async def test_environment_file_service_rejects_versioned_akv_update() -> None:

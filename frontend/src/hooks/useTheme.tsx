@@ -10,6 +10,7 @@ import type { ReactNode } from 'react'
 import {
   FluentProvider,
   createHighContrastTheme,
+  useFocusFinders,
 } from '@fluentui/react-components'
 
 import { THEME_PRESETS } from '@/themes/themePresets'
@@ -93,6 +94,13 @@ export function useTheme(): ThemeContextValue {
 // Provider
 // ---------------------------------------------------------------------------
 
+// A dialog hides the page with aria-hidden, and restoring it must survive route
+// changes that unmount every other Tabster user, so the app root keeps Tabster alive.
+function TabsterLifetime(): null {
+  useFocusFinders()
+  return null
+}
+
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const styles = useThemeProviderStyles()
   const { preferences, updatePreferences } = useUserPreferences()
@@ -155,6 +163,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         theme={preset?.theme ?? HIGH_CONTRAST_THEME}
         className={background ? styles.decorated : undefined}
       >
+        <TabsterLifetime />
         {children}
       </FluentProvider>
     </ThemeContext.Provider>

@@ -821,6 +821,14 @@ class TestSeedEntry:
         with pytest.raises(TypeError, match="bad-schema-seed.*not JSON-serializable"):
             SeedEntry(entry=seed)
 
+    def test_get_seed_unknown_seed_type_keeps_prompt_fallback(self):
+        entry = SeedEntry(entry=_make_seed_prompt())
+        expected = entry.get_seed()
+        entry.seed_type = "future"
+        recovered = entry.get_seed()
+        assert isinstance(recovered, SeedPrompt)
+        assert recovered.model_dump() == expected.model_dump()
+
 
 # ---------------------------------------------------------------------------
 # AttackResultEntry
@@ -968,6 +976,24 @@ class TestScenarioResultEntry:
         assert recovered.scenario_run_state == "COMPLETED"
         # attack_results should be empty after roundtrip (populated by memory_interface)
         assert recovered.attack_results == {}
+
+    def test_roundtrip_display_group_map(self) -> None:
+        sr = self._make_scenario_result(display_group_map={"base64": "encoding"})
+        entry = ScenarioResultEntry(entry=sr)
+        assert entry.get_scenario_result().display_group_map == {"base64": "encoding"}
+
+    @pytest.mark.parametrize("stored", [None, "", "null", "{}"])
+    def test_get_scenario_result_empty_display_group_map(self, stored: str | None) -> None:
+        entry = ScenarioResultEntry(entry=self._make_scenario_result())
+        entry.display_group_map_json = stored
+        assert entry.get_scenario_result().display_group_map == {}
+
+    @pytest.mark.parametrize("stored", ["{not json", '["a"]', '"a"', '{"a": 1}', '{"a": null}'])
+    def test_get_scenario_result_rejects_invalid_display_group_map(self, stored: str) -> None:
+        entry = ScenarioResultEntry(entry=self._make_scenario_result())
+        entry.display_group_map_json = stored
+        with pytest.raises(ValidationError):
+            entry.get_scenario_result()
 
     def test_str(self):
         sr = self._make_scenario_result()

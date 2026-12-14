@@ -3,7 +3,7 @@
 import json
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, ClassVar, Literal, Self, cast
 
 from pyrit.common import get_non_required_value
 from pyrit.message_normalizer.chat_message_normalizer import ChatMessageNormalizer
@@ -110,7 +110,7 @@ class TokenizerTemplateNormalizer(MessageStringNormalizer):
         self.system_message_behavior = system_message_behavior
 
     @staticmethod
-    def _load_tokenizer(model_name: str, token: str | None) -> "PreTrainedTokenizerBase":
+    def _load_tokenizer(*, model_name: str, token: str | None) -> "PreTrainedTokenizerBase":
         """
         Load a tokenizer from HuggingFace.
 
@@ -137,7 +137,7 @@ class TokenizerTemplateNormalizer(MessageStringNormalizer):
         *,
         token: str | None = None,
         system_message_behavior: TokenizerSystemBehavior | None = None,
-    ) -> "TokenizerTemplateNormalizer":
+    ) -> Self:
         """
         Create a normalizer from a model name or alias.
 
@@ -173,7 +173,7 @@ class TokenizerTemplateNormalizer(MessageStringNormalizer):
             model_name = model_name_or_alias
             default_behavior = "keep"
 
-        tokenizer = cls._load_tokenizer(model_name, resolved_token)
+        tokenizer = cls._load_tokenizer(model_name=model_name, token=resolved_token)
 
         if tokenizer.chat_template is None:
             raise ValueError(

@@ -179,7 +179,7 @@ class TestLocalDockerBuild(unittest.TestCase):
                         text=True,
                         capture_output=True,
                         check=False,
-                        timeout=30,
+                        timeout=TEST_WATCHDOG_SECONDS,
                         env={
                             **environment,
                             "TEST_COMMIT": commit,
@@ -193,6 +193,97 @@ class TestLocalDockerBuild(unittest.TestCase):
                     else:
                         assert result.returncode == 0, result.stdout + result.stderr
                         assert result.stdout.splitlines() == [commit, expected]
+
+    def test_lockfile_build_constrains_only_requested_installs(self) -> None:
+        assert BASH is not None
+        bash = BASH
+        dockerfile = (REPO_ROOT / "docker/Dockerfile").read_text(encoding="utf-8")
+        assert "ARG PYRIT_USE_LOCKFILE=false" in dockerfile.splitlines()
+        run = dockerfile.split("RUN --mount=type=bind,source=uv.lock,target=/app/uv.lock \\\n", 1)[1].split("\n\n", 1)[
+            0
+        ]
+        run = run.replace("/opt/venv/bin/python", "python").replace("/app/", "./app/")
+        # Run the real locked export offline; record what each pip invocation would install and which pins it sees.
+        stubs = """
+python() { :; }
+cd() { :; }
+uv() {
+    if [ "$1" = export ]; then
+        case " $* " in *" --locked "*) command uv "$@"; return ;; esac
+        echo "export must use --locked" >&2
+        return 1
+    fi
+    printf 'install:%s\\n' "$*"
+    for file in "${UV_CONSTRAINT:-}" "${UV_BUILD_CONSTRAINT:-}"; do
+        if [ -n "$file" ]; then
+            for name in setuptools wheel ipykernel jupyter; do grep -q "^${name}==" "$file" || return 1; done
+            echo constrained
+        fi
+    done
+}
+"""
+        # Ignore user and system uv settings so only the copied project and lock decide the export.
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("UV_")} | {
+            "UV_NO_CONFIG": "1",
+            "UV_OFFLINE": "1",
+            "UV_PYTHON": sys.executable,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("pyproject.toml", "uv.lock"):
+                shutil.copyfile(REPO_ROOT / name, root / name)
+
+            def build(*, source: str, flag: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+                result = subprocess.run(
+                    [bash, "--noprofile", "--norc", "-s"],
+                    input=stubs + run + "\n",
+                    cwd=root,
+                    env=environment
+                    | {
+                        "PYRIT_USE_LOCKFILE": flag,
+                        "PYRIT_SOURCE": source,
+                        "PYRIT_VERSION": "1.0",
+                        "GIT_COMMIT": "a" * 40,
+                        "GIT_MODIFIED": "false",
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=TEST_WATCHDOG_SECONDS,
+                )
+                return result, [line for line in result.stdout.splitlines() if line.startswith("install:")]
+
+            for source, flag, expected in (
+                ("local", "false", "unpinned"),
+                ("pypi", "false", "unpinned"),
+                ("local", "true", "pinned"),
+                ("pypi", "true", "requires PYRIT_SOURCE=local"),
+                ("local", "invalid", "must be true or false"),
+            ):
+                with self.subTest(source=source, flag=flag):
+                    result, installs = build(source=source, flag=flag)
+                    if expected not in ("pinned", "unpinned"):
+                        assert result.returncode != 0 and expected in result.stderr
+                        assert not installs
+                        continue
+                    assert result.returncode == 0, result.stdout + result.stderr
+                    requirement = "-e .[" if source == "local" else "pyrit["
+                    assert len(installs) == 2 and installs[0].startswith(
+                        f"install:pip install --python python {requirement}"
+                    )
+                    assert installs[1] == "install:pip install --python python ipykernel jupyter"
+                    assert result.stdout.splitlines().count("constrained") == (4 if expected == "pinned" else 0)
+
+            with self.subTest(lock="stale"):
+                lock = (root / "uv.lock").read_bytes()
+                project = (root / "pyproject.toml").read_text(encoding="utf-8")
+                stale = project.replace("dependencies = [\n", 'dependencies = [\n    "six>=1.0",\n', 1)
+                assert stale != project
+                (root / "pyproject.toml").write_text(stale, encoding="utf-8")
+                result, installs = build(source="local", flag="true")
+                assert result.returncode != 0, result.stdout
+                assert not installs
+                assert (root / "uv.lock").read_bytes() == lock
 
     def test_only_dirty_local_builds_use_development_preparation(self) -> None:
         assert BASH is not None
@@ -425,6 +516,8 @@ printf '%s\\n' "$template_file" "$deployment_name" "${{parameters[@]}}"
         command: str = "",
         azure_failure: str = "",
         job_template: dict[str, object] | None = None,
+        job_count: str = "1",
+        executions: str = '[{"name":"execution-0","properties":{"status":"Succeeded"}}]',
     ) -> subprocess.CompletedProcess[str]:
         command = command or (
             "if schema_is_current; then echo current; else echo migration-needed; fi"
@@ -441,14 +534,16 @@ immutable_image={shlex.quote(IMAGE)}
 deployment_name=pyrit-test-42-app
 deployment_tags='{{"owner":"copyrit"}}'
 statuses=({" ".join(statuses)})
+executions_json={shlex.quote(executions)}
 poll_file=$(mktemp)
 trap 'rm -f "$poll_file"' EXIT
 preview_deployment() {{ echo "preview $1 $deployment_name ${{2##*/}}"; }}
 sleep() {{ :; }}
 az() {{
-  if [[ "$3" == {shlex.quote(azure_failure)} ]]; then return 1; fi
+  if [[ "$3" == {shlex.quote(azure_failure)} || "$3 $4" == {shlex.quote(azure_failure)} ]]; then return 1; fi
   case "$1 $2 $3" in
     "deployment group create") echo "create $3 $5" ;;
+    "containerapp job list") echo "list-jobs" >&2; echo {shlex.quote(job_count)} ;;
     "containerapp job show") printf '%s\\n' {template_json} ;;
     "containerapp job start")
       echo "start $*" >&2
@@ -466,7 +561,13 @@ az() {{
       done
       echo execution-1
       ;;
-    "containerapp job execution") echo poll >> "$poll_file"; echo "${{statuses[$(($(wc -l < "$poll_file") - 1))]}}" ;;
+    "containerapp job execution")
+      case "$4" in
+        list) echo "list-executions" >&2; printf '%s\\n' "$executions_json" ;;
+        show) echo poll >> "$poll_file"; echo "${{statuses[$(($(wc -l < "$poll_file") - 1))]}}" ;;
+        *) echo "Unexpected az $*" >&2; exit 97 ;;
+      esac
+      ;;
     "containerapp job stop") echo "stop $*" >&2 ;;
     *) echo "Unexpected az $*" >&2; exit 97 ;;
   esac
@@ -558,7 +659,12 @@ echo done
                 assert ("current" in result.stdout) == (status == "Succeeded")
         result = self._run_migration(statuses=["Succeeded"])
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "--yaml" not in result.stderr
+        template = next(
+            line.removeprefix("template ") for line in result.stderr.splitlines() if line.startswith("template ")
+        )
+        expected = json.loads(json.dumps(JOB_TEMPLATE))
+        del expected["containers"][0]["args"]
+        assert json.loads(template) == expected
         assert "--container-name" not in result.stderr
         assert "--args" not in result.stderr
 
@@ -572,7 +678,7 @@ echo done
                 assert "done" not in result.stdout
 
     def test_schema_check_azure_errors_do_not_fall_through_to_migration(self) -> None:
-        for command in ("show", "start", "execution"):
+        for command in ("show", "start", "execution show", "execution list", "list"):
             with self.subTest(command=command):
                 result = self._run_migration(statuses=["Succeeded"], check_only=True, azure_failure=command)
                 assert result.returncode == 1
@@ -589,13 +695,98 @@ echo done
             {"containers": [{"name": "other", "image": IMAGE}]},
             {"containers": [{"name": "pyrit-migrate"}]},
             {"containers": [{"name": "pyrit-migrate", "image": ""}]},
+            {"containers": [{"name": "pyrit-migrate", "image": IMAGE.replace("a", "b")}]},
+            {"containers": [{"name": "pyrit-migrate", "image": IMAGE}, {"name": "pyrit-migrate", "image": "other"}]},
         ):
             with self.subTest(template=template):
                 result = self._run_migration(statuses=["Succeeded"], check_only=True, job_template=template)
                 assert result.returncode == 1
-                assert "Could not prepare database schema check template" in result.stderr
+                assert "Could not prepare the database job template with this deployment's image" in result.stderr
                 assert "start containerapp job start" not in result.stderr
                 assert "migration-needed" not in result.stdout
+
+    def test_running_execution_blocks_job_deployment(self) -> None:
+        for status in ("Running", "Processing", "Unknown", ""):
+            with self.subTest(status=status):
+                executions = json.dumps(
+                    [
+                        {"name": "execution-0", "properties": {"status": "Succeeded"}},
+                        {"name": "execution-7", "properties": {"status": status}},
+                    ]
+                )
+                result = self._run_migration(statuses=["Succeeded"], check_only=True, executions=executions)
+                assert result.returncode == 1
+                assert "execution-7 is still running" in result.stdout
+                assert "it was not stopped); this deployment did not stop or deploy the app" in result.stdout
+                assert "create create" not in result.stdout
+                assert "containerapp job start" not in result.stderr
+                assert "containerapp job stop" not in result.stderr
+
+    def test_finished_executions_allow_database_job(self) -> None:
+        executions = json.dumps(
+            [
+                {"name": f"execution-{status}", "properties": {"status": status}}
+                for status in ("Succeeded", "Failed", "Stopped", "Degraded")
+            ]
+        )
+        result = self._run_migration(statuses=["Succeeded"], executions=executions)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stderr.count("list-executions") == 2
+        assert result.stdout.splitlines()[-1] == "done"
+
+    def test_unreadable_execution_state_blocks_database_job(self) -> None:
+        for executions in (
+            "",
+            "not-json",
+            "null",
+            "{}",
+            '[{"name":"e"}]',
+            '[{"properties":{"status":"Succeeded"}}]',
+            '[{"name":"","properties":{"status":"Running"}}]',
+        ):
+            with self.subTest(executions=executions):
+                result = self._run_migration(statuses=["Succeeded"], check_only=True, executions=executions)
+                assert result.returncode == 1
+                assert "Could not confirm that database job copyrit-test-migrate has no running execution" in (
+                    result.stdout
+                )
+                assert "create create" not in result.stdout
+                assert "containerapp job start" not in result.stderr
+
+    def test_missing_job_is_idle_only_when_listing_succeeds(self) -> None:
+        result = self._run_migration(statuses=["Succeeded"], job_count="0")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "list-executions" not in result.stderr
+        for job_count in ("", "2", "unknown"):
+            with self.subTest(job_count=job_count):
+                result = self._run_migration(statuses=["Succeeded"], check_only=True, job_count=job_count)
+                assert result.returncode == 1
+                assert "Could not confirm whether database job copyrit-test-migrate exists" in result.stdout
+                assert "create create" not in result.stdout
+
+    def test_execution_started_after_preparation_blocks_migration_start(self) -> None:
+        running = shlex.quote(json.dumps([{"name": "execution-9", "properties": {"status": "Running"}}]))
+        result = self._run_migration(
+            statuses=["Succeeded"], command=f"executions_json={running}\nrun_database_migration"
+        )
+        assert result.returncode == 1
+        assert "create create" in result.stdout
+        assert "execution-9 is still running" in result.stderr
+        assert "the app is stopped and was not deployed" in result.stderr
+        assert "Database migration job did not start" in result.stdout
+        assert "containerapp job start" not in result.stderr
+        assert "containerapp job stop" not in result.stderr
+
+    def test_migration_rejects_job_updated_to_another_image(self) -> None:
+        template = json.loads(json.dumps(JOB_TEMPLATE))
+        template["containers"][0]["image"] = IMAGE.replace("a", "b")
+        result = self._run_migration(statuses=["Succeeded"], job_template=template)
+        assert result.returncode == 1
+        assert (
+            "Could not prepare the database job template with this deployment's image; "
+            "the app is stopped and was not deployed"
+        ) in result.stderr
+        assert "containerapp job start" not in result.stderr
 
     def test_app_deployment_migrates_only_when_schema_check_fails(self) -> None:
         for check_exit, upgradable_exit in ((0, 0), (1, 0), (1, 1)):
@@ -793,7 +984,12 @@ preview_deployment() {
     deployment_error "Job preparation failed"
   fi
 }
-az() { deployment_error "Job preparation failed"; }
+az() {
+  case "$1 $2" in
+    "containerapp job") echo 0 ;;
+    *) deployment_error "Job preparation failed" ;;
+  esac
+}
 stop_app() { echo app-stopped; }
 main
 """,

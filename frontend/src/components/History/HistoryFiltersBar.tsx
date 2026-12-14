@@ -224,7 +224,7 @@ export default function HistoryFiltersBar({
             onFiltersChange({ ...filters, otherLabels: data.selectedOptions, labelSearchText: '' })
           }}
           value={labelSearchText}
-          onChange={(e) => setFilter('labelSearchText', (e.target as HTMLInputElement).value)}
+          onChange={(e) => setFilter('labelSearchText', e.target.value)}
           onOpenChange={(_e, data) => setLabelOpen(data.open)}
           onKeyDownCapture={handleLabelKeyDown}
           data-testid="label-filter"

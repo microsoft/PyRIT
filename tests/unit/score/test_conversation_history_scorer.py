@@ -46,6 +46,7 @@ from pyrit.score import (
     TrueFalseScorer,
     create_conversation_scorer,
 )
+from pyrit.score.scorer import _is_snapshot_participation
 
 LINE_BREAKS = ("\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
 
@@ -1813,3 +1814,11 @@ async def test_conversation_scorer_preserves_line_endings_for_wrapped_scorer_asy
     assert stored_scores[0].get_value() is True
     history = await memory.get_message_pieces_async(prompt_ids=[piece.id])
     assert history[0].converted_value == text
+
+
+@pytest.mark.parametrize(
+    ("value", "valid"),
+    [({"0": {"1": None}}, True), ({"0": {"01": None}}, False), ({"0": {"1": 2}}, False)],
+)
+def test_snapshot_participation_accepts_only_valid_trees(value: object, valid: bool):
+    assert _is_snapshot_participation(value) == valid

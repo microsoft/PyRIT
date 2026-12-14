@@ -385,6 +385,11 @@ class TestWordIndexSelectionStrategy:
         with pytest.raises(ValueError, match="Invalid word indices"):
             strategy.select_words(words=words)
 
+    def test_select_words_drops_duplicate_indices_keeping_first_position(self) -> None:
+        strategy = WordIndexSelectionStrategy(indices=[2, 0, 2, 0, 1])
+        words = ["The", "quick", "brown"]
+        assert strategy.select_words(words=words) == [2, 0, 1]
+
     def test_init_negative_index_raises_error(self) -> None:
         with pytest.raises(ValueError, match="indices must be non-negative"):
             WordIndexSelectionStrategy(indices=[-1])

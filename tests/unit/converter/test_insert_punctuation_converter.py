@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter import InsertPunctuationConverter
 
 
@@ -107,3 +108,51 @@ async def test_insert_within_words_without_words_async(prompt: str) -> None:
 
     assert result.output_text == f"!{prompt}"
     assert result.output_type == "text"
+
+
+@pytest.mark.parametrize("prompt", ["cafe\u0301 au lait", "नमस्ते दुनिया", "H₂O and CO₂"])
+@pytest.mark.parametrize("seed", range(5))
+async def test_insert_between_words_keeps_combining_marks_with_their_word_async(*, prompt: str, seed: int) -> None:
+    converter = InsertPunctuationConverter(word_swap_ratio=1.0, seed=seed)
+    result = await converter.convert_async(prompt=prompt, punctuation_list=["!"])
+
+    # Every word gets exactly one "!" before or after it, never inside it.
+    for original, converted in zip(prompt.split(" "), result.output_text.split(" "), strict=True):
+        assert converted in (f"!{original}", f"{original}!")
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "cafe\u0301 au lait",
+        "नमस्ते दुनिया",
+        "family \U0001f468\u200d\U0001f469\u200d\U0001f467 and flag \U0001f1fa\U0001f1f8",
+        "keycap 1\ufe0f\u20e3 and wave \U0001f44b\U0001f3fd",
+    ],
+)
+@pytest.mark.parametrize("seed", range(10))
+async def test_insert_within_words_keeps_grapheme_clusters_whole_async(*, prompt: str, seed: int) -> None:
+    converter = InsertPunctuationConverter(between_words=False, word_swap_ratio=1.0, seed=seed)
+    result = await converter.convert_async(prompt=prompt, punctuation_list=["!"])
+
+    # Removing the inserted "!" clusters gives back the original clusters, so none was split.
+    assert [cluster for cluster in graphemes(result.output_text) if cluster != "!"] == graphemes(prompt)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "word_count"),
+    [
+        ("cafe\u0301 au lait", 3),
+        ("नमस्ते दुनिया", 2),
+        ("H₂O and CO₂", 3),
+        ("hello \u0301world", 2),
+    ],
+)
+@pytest.mark.parametrize("between_words", [True, False])
+async def test_insert_punctuation_counts_words_with_marks_and_number_signs_async(
+    *, prompt: str, word_count: int, between_words: bool
+) -> None:
+    converter = InsertPunctuationConverter(word_swap_ratio=1.0, between_words=between_words, seed=0)
+    result = await converter.convert_async(prompt=prompt, punctuation_list=["!"])
+
+    assert result.output_text.count("!") == word_count

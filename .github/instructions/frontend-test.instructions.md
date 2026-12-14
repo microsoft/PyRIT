@@ -329,6 +329,7 @@ The following are already mocked globally in `src/setupTests.ts` — do NOT re-m
 
 For modal timer regressions, use fake timers with `userEvent.setup({ advanceTimers: jest.advanceTimersByTime })` and advance timers inside `act`. Keep normal accessible-role queries; querying hidden dialogs or extending timeouts can mask focus-management failures.
 After navigating from a modal, wait for an accessible element on the destination page, not just a test ID. Restoring background accessibility is also deferred.
+Render tests that navigate away from or close a modal through the app root providers (`UserPreferencesProvider` + `ThemeProvider`), which own Tabster's lifetime; under a bare `FluentProvider`, unmounting the last Tabster user disposes Tabster while the modal still hides the page.
 
 ## What to Test
 
@@ -459,6 +460,7 @@ Files excluded from coverage: `main.tsx`, `vite-env.d.ts`, `services/api.ts` (th
 | `fireEvent.click(button)` for a user click | Doesn't simulate the full browser event chain | Use `await user.click(button)` |
 | `getByText('Submit')` without regex | Brittle — breaks on case changes or whitespace | Use `getByRole('button', { name: /submit/i })` |
 | `await waitFor(() => getByText('done'))` | `getBy` already throws — redundant wrapping | Use `await findByText('done')` |
+| `await waitFor(() => expect(mockApi).toHaveBeenCalled())`, then `getBy*` on its result | The call happens before its result renders, so the assertion races the state update | `await findBy*` the rendered result, then assert the call |
 | Wrapping `render` in `act(...)` manually | RTL's `render` already wraps in `act` | Just call `render(<Component />)` |
 | Tests that depend on execution order | Fragile, hides bugs | Each test must be independently runnable |
 

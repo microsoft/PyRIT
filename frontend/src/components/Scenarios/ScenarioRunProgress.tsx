@@ -32,6 +32,7 @@ export default function ScenarioRunProgress({
   const queued = run.status === 'QUEUED'
   const status = queued
     ? `Queued${run.queue_position ? ` · Position ${run.queue_position}` : ''}`
+    : run.dataset_preparation_pending ? 'Preparing selected datasets. Execution will start when loading finishes.'
     : `${overall.completed}${overall.planned === null ? '' : ` of ${overall.planned}`} attacks complete`
   return (
     <div className={mergeClasses(styles.progressRegion, !active && styles.progressRegionComplete)}
@@ -41,7 +42,7 @@ export default function ScenarioRunProgress({
           <div className={styles.progressPrimary}>
             <AttackActivity label={queued ? 'Waiting to start' : 'Scan in progress'} />
             <Text weight="semibold">{status}</Text>
-            <ProgressBar value={overall.planned ? overall.completed / overall.planned : undefined} aria-label="Scan progress" />
+            <ProgressBar {...(overall.planned ? { value: overall.completed / overall.planned } : {})} aria-label="Scan progress" />
           </div>
           <div className={styles.progressTiming}>
             <ScenarioRunTiming run={run} />

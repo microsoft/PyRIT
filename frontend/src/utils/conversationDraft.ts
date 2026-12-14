@@ -165,9 +165,9 @@ export function draftAttachment(piece: ConversationDraftPiece): MessageAttachmen
 }
 
 export function draftMessageToInput(message: ConversationDraftMessage): {
-  text: string; attachments: MessageAttachment[]; textMetadata?: Record<string, unknown>
+  text: string; attachments: MessageAttachment[]; textMetadata?: Record<string, unknown> | undefined
 } {
-  const pieces = message.pieces.map((piece: ConversationDraftPiece) => piece.converted_value === undefined ? piece : {
+  const pieces: ConversationDraftPiece[] = message.pieces.map((piece: ConversationDraftPiece): ConversationDraftPiece => piece.converted_value === undefined ? piece : {
     ...piece,
     original_value: piece.converted_value,
     data_type: piece.converted_value_data_type ?? piece.data_type,
@@ -201,7 +201,10 @@ export function draftMessageToComposer(
           ? textPieces.map((piece: ConversationDraftPiece) => piece.converted_value ?? piece.original_value).join('\n')
           : undefined,
         converted_value_data_type: 'text',
-        prompt_metadata: Object.assign({}, ...textPieces.map((piece: ConversationDraftPiece) => piece.prompt_metadata)),
+        prompt_metadata: textPieces.reduce<Record<string, unknown>>(
+          (acc, piece: ConversationDraftPiece) => (piece.prompt_metadata ? { ...acc, ...piece.prompt_metadata } : acc),
+          {},
+        ),
       }
       const prompt = draftMessageToComposer({
         ...message, pieces: [combined, ...message.pieces.filter((piece: ConversationDraftPiece) => isPathDataType(piece.data_type))],
@@ -252,7 +255,12 @@ export function draftMessageToComposer(
       applied[id] = conversion
     }
   }
-  return { text, attachments, textMetadata, converters: { ...snapshot, workingInputs, stageResults, errors, applied } }
+  return {
+    text,
+    attachments,
+    ...(textMetadata !== undefined ? { textMetadata } : {}),
+    converters: { ...snapshot, workingInputs, stageResults, errors, applied },
+  }
 }
 
 export function attachmentDraft(attachment: MessageAttachment): ConversationDraftPiece {

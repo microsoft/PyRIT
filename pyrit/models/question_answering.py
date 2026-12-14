@@ -47,7 +47,7 @@ class QuestionAnsweringEntry(BaseModel):
         except StopIteration as e:
             raise ValueError(
                 f"No matching choice found for correct_answer '{correct_answer_index}'. "
-                f"Available choices are: {[f'{i}: {c.text}' for i, c in enumerate(self.choices)]}"
+                f"Available choices are: {[f'{c.index}: {c.text}' for c in self.choices]}"
             ) from e
 
     def __hash__(self) -> int:

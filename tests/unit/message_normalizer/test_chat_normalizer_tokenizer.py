@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import textwrap
+from typing import assert_type
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -55,6 +56,10 @@ class TestTokenizerTemplateNormalizerInit:
         assert keep.get_identifier().params["chat_template"] == '"{{ messages }}"'
 
 
+class _DerivedTokenizerTemplateNormalizer(TokenizerTemplateNormalizer):
+    pass
+
+
 class TestFromModel:
     """Tests for the from_model factory method."""
 
@@ -69,7 +74,7 @@ class TestFromModel:
         normalizer = TokenizerTemplateNormalizer.from_model("chatml")
 
         # get_non_required_value returns "" when no token is provided
-        mock_load_tokenizer.assert_called_once_with("HuggingFaceH4/zephyr-7b-beta", "")
+        mock_load_tokenizer.assert_called_once_with(model_name="HuggingFaceH4/zephyr-7b-beta", token="")
         assert normalizer.tokenizer == mock_tokenizer
 
     @patch.dict("os.environ", {"HUGGINGFACE_TOKEN": ""}, clear=False)
@@ -83,7 +88,7 @@ class TestFromModel:
         normalizer = TokenizerTemplateNormalizer.from_model("custom/model-name")
 
         # get_non_required_value returns "" when no token is provided
-        mock_load_tokenizer.assert_called_once_with("custom/model-name", "")
+        mock_load_tokenizer.assert_called_once_with(model_name="custom/model-name", token="")
         assert normalizer.tokenizer == mock_tokenizer
 
     @patch.object(TokenizerTemplateNormalizer, "_load_tokenizer")
@@ -95,7 +100,7 @@ class TestFromModel:
 
         TokenizerTemplateNormalizer.from_model("some-model", token="hf_token123")
 
-        mock_load_tokenizer.assert_called_once_with("some-model", "hf_token123")
+        mock_load_tokenizer.assert_called_once_with(model_name="some-model", token="hf_token123")
 
     @patch.object(TokenizerTemplateNormalizer, "_load_tokenizer")
     def test_from_model_raises_when_no_chat_template(self, mock_load_tokenizer):
@@ -118,7 +123,48 @@ class TestFromModel:
         TokenizerTemplateNormalizer.from_model("CHATML")
 
         # get_non_required_value returns "" when no token is provided
-        mock_load_tokenizer.assert_called_once_with("HuggingFaceH4/zephyr-7b-beta", "")
+        mock_load_tokenizer.assert_called_once_with(model_name="HuggingFaceH4/zephyr-7b-beta", token="")
+
+    @pytest.mark.parametrize("normalizer_cls", [TokenizerTemplateNormalizer, _DerivedTokenizerTemplateNormalizer])
+    @patch.object(TokenizerTemplateNormalizer, "_load_tokenizer")
+    def test_from_model_returns_calling_class(
+        self, mock_load_tokenizer: MagicMock, normalizer_cls: type[TokenizerTemplateNormalizer]
+    ) -> None:
+        mock_load_tokenizer.return_value = MagicMock(chat_template="some template")
+
+        normalizer = normalizer_cls.from_model("custom/model-name", token="hf_token123")
+
+        assert type(normalizer) is normalizer_cls
+
+    @patch.object(TokenizerTemplateNormalizer, "_load_tokenizer")
+    def test_from_model_preserves_subclass_type(self, mock_load_tokenizer: MagicMock) -> None:
+        mock_load_tokenizer.return_value = MagicMock(chat_template="some template")
+
+        normalizer = _DerivedTokenizerTemplateNormalizer.from_model("custom/model-name", token="hf_token123")
+
+        assert_type(normalizer, _DerivedTokenizerTemplateNormalizer)
+
+
+class TestLoadTokenizer:
+    """Tests for the _load_tokenizer helper."""
+
+    def test_load_tokenizer_forwards_model_name_and_token(self):
+        """Test _load_tokenizer forwards model_name and token to AutoTokenizer."""
+        mock_tokenizer = MagicMock()
+        with patch("transformers.AutoTokenizer.from_pretrained", return_value=mock_tokenizer) as from_pretrained:
+            loaded = TokenizerTemplateNormalizer._load_tokenizer(model_name="some/model", token="hf_token123")
+
+        from_pretrained.assert_called_once_with("some/model", token="hf_token123")
+        assert loaded is mock_tokenizer
+
+    def test_load_tokenizer_normalizes_empty_token_to_none(self):
+        """Test _load_tokenizer passes token=None when token is empty."""
+        mock_tokenizer = MagicMock()
+        with patch("transformers.AutoTokenizer.from_pretrained", return_value=mock_tokenizer) as from_pretrained:
+            loaded = TokenizerTemplateNormalizer._load_tokenizer(model_name="some/model", token="")
+
+        from_pretrained.assert_called_once_with("some/model", token=None)
+        assert loaded is mock_tokenizer
 
 
 class TestNormalizeStringAsync:

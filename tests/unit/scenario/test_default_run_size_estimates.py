@@ -57,6 +57,7 @@ from pyrit.scenario.scenarios.garak import (
     WebInjection,
     WebInjectionTechnique,
 )
+from pyrit.scenario.scenarios.promptfoo import Hallucination
 from pyrit.score import TrueFalseScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
 
@@ -441,21 +442,24 @@ async def test_jailbreak_default_keeps_target_capability_upper_bound_async(jailb
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(("baseline", "expected"), [(False, 24), (True, 28)])
-async def test_jailbreak_keeps_template_attempt_and_baseline_factors_async(
+@pytest.mark.parametrize(("baseline", "expected"), [(False, 24), (True, 36)])
+async def test_jailbreak_keeps_template_trial_and_baseline_factors_async(
     *, jailbreak: Jailbreak, baseline: bool, expected: int
 ) -> None:
+    # Every trial repeats the whole run, baseline included: 3 x (2 templates x 4 objectives + 4).
     jailbreak.set_params_from_args(
         args={
             "scenario_techniques": [_JailbreakDefault.PROMPT_SENDING],
             "include_baseline": baseline,
             "num_jailbreaks": 2,
-            "num_jailbreak_attempts": 3,
+            "trials_per_objective": 3,
         }
     )
     estimate = await jailbreak.get_run_size_estimate_async()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
     assert estimate.estimated_attack_count == expected
+    assert estimate.effective_parameters["trials_per_objective"] == 3
+    assert "Each objective runs 3 independent trials." in estimate.note
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -465,7 +469,7 @@ async def test_jailbreak_explicit_names_replace_template_count_async(jailbreak: 
             "scenario_techniques": [_JailbreakDefault.PROMPT_SENDING],
             "include_baseline": False,
             "jailbreak_names": ["aim.yaml", "dan.yaml", "third.yaml"],
-            "num_jailbreak_attempts": 2,
+            "trials_per_objective": 2,
         }
     )
     estimate = await jailbreak.get_run_size_estimate_async()
@@ -608,6 +612,31 @@ async def test_system_prompt_extraction_uses_one_shared_generation_cap_async(
     else:
         assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
         assert estimate.effective_parameters == {"prompt_cap": expected}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({}, 5),
+        ({"max_per_dataset": 2}, 2),
+        ({"max_per_dataset": 7}, 5),
+        ({"max_total": 3}, 3),
+        ({"sources": [{"name": "my_rubric_dataset", "max_size": 8}]}, 8),
+        ({"sources": [{"name": "my_rubric_dataset"}]}, None),
+    ],
+)
+async def test_promptfoo_bounds_generated_tests_and_keeps_supplied_dataset_limits_async(
+    *, overrides: dict[str, Any], expected: int | None
+) -> None:
+    scenario = Hallucination(objective_scorer=_scorer())
+    scenario.set_params_from_args(args={"purpose": "A travel agent.", "num_tests": 5, "dataset_overrides": overrides})
+    estimate = await scenario.get_run_size_estimate_async()
+    assert estimate.estimated_attack_count == expected
+    if expected is None:
+        assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
+    else:
+        assert estimate.dataset_size == scenario_dataset_size_from_limit(expected)
 
 
 @pytest.mark.usefixtures("patch_central_database")

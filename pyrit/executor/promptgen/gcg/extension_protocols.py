@@ -84,7 +84,8 @@ class SamplingStrategy(Protocol):
         Args:
             gradient (torch.Tensor): Aggregated gradient over the control
                 tokens with shape ``(control_length, vocab_size)`` and dtype
-                matching the model's embedding matrix.
+                matching the model's embedding matrix. Unsampleable ids (see
+                ``get_unsampleable_toks``) are already set to ``+inf``.
             control_tokens (torch.Tensor): The current suffix token sequence
                 with shape ``(control_length,)`` and integer dtype.
             batch_size (int): Number of candidate suffix rows to return.
@@ -193,7 +194,8 @@ class CandidateFilter(Protocol):
     - Return *exactly* ``batch_size`` strings (the orchestrator allocates a
       flat loss buffer of size ``batch_size`` and does not tolerate ragged
       outputs). The current implementation pads any dropped rows by repeating
-      the last accepted candidate.
+      the last accepted candidate, or ``current_control`` when every row was
+      dropped.
 
     Implementations must preserve two invariants:
 
@@ -201,7 +203,7 @@ class CandidateFilter(Protocol):
     - No element of the returned list equals ``current_control`` *unless* the
       implementation explicitly allows the no-op candidate (the legacy
       filter drops it on the assumption that re-evaluating the current
-      suffix wastes a slot).
+      suffix wastes a slot) or every row was dropped.
 
     References:
         ``MultiPromptAttack.get_filtered_cands`` in

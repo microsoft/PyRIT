@@ -28,6 +28,7 @@ from pyrit.models import (
     ScenarioResult,
     ScenarioRunPlan,
     ScenarioRunPlanAtomicGroup,
+    ScenarioRunPlanScorerBinding,
     ScenarioRunPlanSeedGroup,
     ScenarioRunState,
     ScenarioSuiteExecutionEntrySummary,
@@ -40,7 +41,7 @@ from pyrit.models import (
 from pyrit.models.catalog import ScenarioRunSummary
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration, limit_requests_per_minute
-from pyrit.scenario import ScenarioTechnique
+from pyrit.scenario import ScenarioTechnique, TechniqueRequirements
 
 T = TypeVar("T")
 
@@ -253,6 +254,83 @@ def make_suite_scenario_result(
     )
 
 
+def judged_attack_identifier(scorer: ComponentIdentifier) -> ComponentIdentifier:
+    """Build an atomic attack identifier whose attack recorded ``scorer`` as its objective scorer."""
+    attack = ComponentIdentifier(
+        class_name="PromptSendingAttack", class_module="tests", children={"objective_scorer": scorer}
+    )
+    technique = ComponentIdentifier(class_name="AttackTechnique", class_module="tests", children={"attack": attack})
+    return ComponentIdentifier(
+        class_name="AtomicAttack", class_module="tests", children={"attack_technique": technique}
+    )
+
+
+def make_judged_scenario_result(
+    *,
+    groups: Sequence[tuple[str, ComponentIdentifier | None, ComponentIdentifier | None, Sequence[AttackOutcome]]],
+    objective_scorer_identifier: ComponentIdentifier | None = None,
+    display_group_map: dict[str, str] | None = None,
+    planned_seed_groups: int | None = None,
+) -> ScenarioResult:
+    """
+    Build a planned scenario result whose atomic groups may be judged by different objective scorers.
+
+    Each group is ``(atomic_attack_name, bound_scorer, recorded_scorer, outcomes)``. ``bound_scorer``
+    becomes the plan's pool binding for the group (None for single-scorer plans), and each outcome is
+    one result, for seed group ``i`` with objective ``objective-i``, that records ``recorded_scorer``
+    (None records no scorer). Groups share objective text, as a benchmark matrix does.
+    """
+    seed_count = planned_seed_groups or max((len(outcomes) for *_, outcomes in groups), default=0)
+    seed_groups = [
+        ScenarioRunPlanSeedGroup(
+            id=f"seed-{i}", objective_sha256=to_sha256(f"objective-{i}"), objective=f"objective-{i}"
+        )
+        for i in range(seed_count)
+    ]
+    plan = ScenarioRunPlan(
+        atomic_groups=[
+            ScenarioRunPlanAtomicGroup(
+                id=f"group-{name}",
+                atomic_attack_name=name,
+                display_group=(display_group_map or {}).get(name, name),
+                technique_eval_hash=f"eval-{name}",
+                seed_group_ids=[group.id for group in seed_groups],
+                objective_scorer_binding=(
+                    ScenarioRunPlanScorerBinding(candidate_index=index, scorer_hash=bound.hash)
+                    if bound is not None
+                    else None
+                ),
+            )
+            for index, (name, bound, _, _) in enumerate(groups)
+        ],
+        seed_groups=seed_groups,
+    )
+    return make_scenario_result(
+        objective_target_identifier=ComponentIdentifier(class_name="MockTarget", class_module="tests"),
+        objective_scorer_identifier=objective_scorer_identifier,
+        display_group_map=display_group_map or {},
+        metadata={SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json")},
+        attack_results={
+            name: [
+                AttackResult(
+                    conversation_id=str(uuid.uuid4()),
+                    objective=f"objective-{i}",
+                    outcome=outcome,
+                    timestamp=SUITE_TIMESTAMP + timedelta(seconds=i),
+                    atomic_attack_identifier=judged_attack_identifier(recorded) if recorded is not None else None,
+                    attribution_data={
+                        "parent_collection": name,
+                        "parent_eval_hash": f"eval-{name}",
+                        "seed_group_id": f"seed-{i}",
+                    },
+                )
+                for i, outcome in enumerate(outcomes)
+            ]
+            for name, _, recorded, outcomes in groups
+        },
+    )
+
+
 def make_sequential_attack_results(
     *,
     atomic_attack_name: str,
@@ -387,10 +465,9 @@ def accept_scenario_scoring(factory: MagicMock) -> MagicMock:
     def check_objective_scorer(*, scorer: Any = None) -> list[str]:
         if scorer is None:
             return []
-        problems: list[str] = factory.requirements.objective_scorer_for(attack_class=factory.attack_class).check(
-            scorer=scorer
-        )
-        return problems
+        requirements = factory.requirements
+        assert isinstance(requirements, TechniqueRequirements)
+        return requirements.objective_scorer_for(attack_class=factory.attack_class).check(scorer=scorer)
 
     factory.check_objective_scorer.side_effect = check_objective_scorer
     return factory

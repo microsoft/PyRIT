@@ -9,6 +9,7 @@ import re
 import sys
 from pathlib import Path
 
+_VERSIONS = Path(__file__).resolve().parent.parent / ".github" / "docs-versions.yml"
 _IMMUTABLE_BOOK_THEME_URL = re.compile(r"https://github\.com/myst-templates/book-theme/archive/[0-9a-f]{40}\.zip")
 _BOOK_THEME_LINE = re.compile(r"^(?P<indent>[ \t]*)template:[ \t]*book-theme[ \t]*$", re.MULTILINE)
 
@@ -23,14 +24,30 @@ def pin_docs_theme(*, config_path: Path, template: str) -> None:
     config_path.write_text(updated, encoding="utf-8")
 
 
+def template_for(*, versions_path: Path, slug: str) -> str:
+    """Return the theme template that the versions file pins for a documentation version."""
+    # --template runs before dependencies are installed, so only this path may need PyYAML.
+    import yaml
+
+    versions = yaml.safe_load(versions_path.read_text(encoding="utf-8"))["versions"]
+    templates = [version["template"] for version in versions if version["slug"] == slug]
+    if len(templates) != 1:
+        raise ValueError(f"{versions_path}: expected exactly one version with slug '{slug}', found {len(templates)}")
+    return templates[0]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True, help="Path to the checked-out doc/myst.yml file.")
-    parser.add_argument("--template", required=True, help="Immutable book-theme archive URL.")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--template", help="Immutable book-theme archive URL.")
+    source.add_argument("--slug", help="Version in --versions whose template to pin, e.g. latest.")
+    parser.add_argument("--versions", type=Path, default=_VERSIONS, help="Versions file that --slug is looked up in.")
     args = parser.parse_args(argv)
 
     try:
-        pin_docs_theme(config_path=args.config, template=args.template)
+        template = args.template or template_for(versions_path=args.versions, slug=args.slug)
+        pin_docs_theme(config_path=args.config, template=template)
     except (FileNotFoundError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

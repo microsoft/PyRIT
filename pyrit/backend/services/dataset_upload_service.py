@@ -33,6 +33,8 @@ from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import CentralMemory, DataTypeSerializer, data_serializer_factory
 from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
 from pyrit.memory.dataset_mutation import (
+    DatasetDecompositionDeletionError,
+    DatasetDecompositionEditError,
     DatasetMutationLimitError,
     DatasetVersionConflictError,
     media_slots,
@@ -59,6 +61,7 @@ if TYPE_CHECKING:
     from fastapi import Request
 
     from pyrit.memory import MemoryInterface
+    from pyrit.memory.dataset_mutation import DatasetMutationResult
 
 logger = logging.getLogger(__name__)
 _SEED_ADAPTER = TypeAdapter(SeedUnion)
@@ -562,7 +565,7 @@ async def _persist_mutation_async(
                     prompt.value_sha256 = original.value_sha256 if prompt is seed else None
         _refresh_seed_values(seeds)
 
-    result: dict[str, Any] | None = None
+    result: DatasetMutationResult | None = None
     release_failed = False
     try:
         if cancelled:
@@ -608,6 +611,10 @@ async def _persist_mutation_async(
             raise DatasetAPIException(status_code=409, message=str(error)) from error
         if isinstance(error, DatasetMutationLimitError):
             raise RequestTooLargeError from error
+        if isinstance(error, DatasetDecompositionDeletionError):
+            raise _invalid_manifest(field="delete_seed_ids", message=str(error)) from error
+        if isinstance(error, DatasetDecompositionEditError):
+            raise _invalid_manifest(field="seeds", message=str(error)) from error
         if isinstance(error, (ValueError, TypeError)):
             logger.debug("Dataset mutation validation rejected for operation %s", upload_id, exc_info=True)
             raise _invalid_manifest(field="seeds", message="Invalid final seed fields or grouping.") from error

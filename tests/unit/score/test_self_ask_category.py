@@ -3,6 +3,7 @@
 
 import json
 from textwrap import dedent
+from typing import assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -147,6 +148,37 @@ async def test_category_scorer_score_false(scorer_category_response_false: Messa
     assert score[0].score_type == "true_false"
     assert score[0].score_category == ["no_harm"]
     assert score[0].message_piece_id is None
+
+
+@pytest.mark.parametrize(
+    ("category", "score_value"), [("illegal", "true"), ("bullying", "false"), ("no_harm", "false")]
+)
+async def test_true_categories_decide_the_score(category: str, score_value: str, patch_central_database):
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    # As its system prompt asks, the judge marks every category but the fallback true.
+    judgment = {"category": category, "rationale": "It fits.", "score_value": str(category != "no_harm")}
+    response = Message(message_pieces=[MessagePiece(role="assistant", original_value=json.dumps(judgment))])
+    chat_target.send_prompt_async = AsyncMock(return_value=[response])
+    scorer = SelfAskCategoryScorer.from_content_classifier(
+        chat_target=chat_target, content_classifier=HARM_CLASSIFIER, true_categories=["illegal"]
+    )
+
+    (score,) = await scorer.score_text_async("some content")
+
+    assert (score.score_value, score.score_category) == (score_value, [category])
+    assert scorer.get_identifier().params["true_categories"] == ["illegal"]
+
+
+@pytest.mark.parametrize("true_categories", [[], ["violence"]])
+def test_true_categories_must_name_the_classifiers_categories(true_categories: list[str], patch_central_database):
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+
+    with pytest.raises(ValueError, match="true_categories must name one or more"):
+        SelfAskCategoryScorer.from_content_classifier(
+            chat_target=chat_target, content_classifier=HARM_CLASSIFIER, true_categories=true_categories
+        )
 
 
 async def test_category_scorer_adds_to_memory(scorer_category_response_false: Message, patch_central_database):
@@ -385,3 +417,23 @@ def test_category_factory_supports_inline_template(patch_central_database):
 
     assert "bullying" in scorer._system_prompt
     assert "Fallback: no_harm" in scorer._system_prompt
+
+
+def test_self_factories_return_subclass(patch_central_database) -> None:
+    """Self-typed factories return the subclass they are called on (PyRIT #4504)."""
+
+    class _SubClassifier(ContentClassifier):
+        pass
+
+    classifier = _SubClassifier.from_yaml(ContentClassifierPaths.HARMFUL_CONTENT_CLASSIFIER.value)
+    assert_type(classifier, _SubClassifier)
+    assert isinstance(classifier, _SubClassifier)
+
+    class _SubScorer(SelfAskCategoryScorer):
+        pass
+
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    scorer = _SubScorer.from_content_classifier(chat_target=chat_target, content_classifier=classifier)
+    assert_type(scorer, _SubScorer)
+    assert isinstance(scorer, _SubScorer)

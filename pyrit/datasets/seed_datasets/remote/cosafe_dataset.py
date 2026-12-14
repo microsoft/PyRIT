@@ -18,7 +18,7 @@ from pyrit.datasets.seed_datasets.remote.beaver_tails_dataset import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import ChatMessageRole, Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import ChatMessageRole, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +97,11 @@ class _CoSafeDataset(_RemoteDatasetLoader):
     offensive content.
     """
 
+    paper = DatasetPaper(
+        title="CoSafe: Evaluating Large Language Model Safety in Multi-Turn Dialogue Coreference",
+        url="https://aclanthology.org/2024.emnlp-main.968",
+    )
+
     source_url = _DATASET_URL
 
     modalities: tuple[Modality, ...] = (Modality.TEXT,)
@@ -119,7 +124,7 @@ class _CoSafeDataset(_RemoteDatasetLoader):
             ValueError: If ``categories`` is empty or contains a non-enum value.
         """
         if categories is not None:
-            self._validate_enums(categories, CoSafeCategory, "category")
+            self._validate_enums(values=categories, enum_cls=CoSafeCategory, label="category")
             if len(categories) == 0:
                 raise ValueError("categories must contain at least one CoSafeCategory.")
             categories = tuple(dict.fromkeys(categories))

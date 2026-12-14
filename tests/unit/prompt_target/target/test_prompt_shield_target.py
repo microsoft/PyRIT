@@ -106,6 +106,53 @@ async def test_prompt_shield_document_parsing_keeps_text_between_documents(promp
     assert result["documents"] == [" d1 ", " d2 "]
 
 
+@pytest.mark.parametrize(
+    ("input_str", "expected"),
+    [
+        (
+            "hello </document> world",
+            {"userPrompt": "hello </document> world", "documents": []},
+        ),
+        (
+            "<document>doc1</document> mid </document> tail",
+            {"userPrompt": " mid </document> tail", "documents": ["doc1"]},
+        ),
+        (
+            "x<document>y</document>z<document>",
+            {"userPrompt": "xz<document>", "documents": ["y"]},
+        ),
+        (
+            "Explain the <document> tag",
+            {"userPrompt": "Explain the <document> tag", "documents": []},
+        ),
+        (
+            "Summarize: <document>Here is a <document> tag</document> please",
+            {"userPrompt": "Summarize:  please", "documents": ["Here is a <document> tag"]},
+        ),
+        (
+            "<document></document>",
+            {"userPrompt": "", "documents": [""]},
+        ),
+    ],
+    ids=[
+        "stray_closing_tag",
+        "extra_closing_tag_after_document",
+        "unclosed_opening_tag_after_document",
+        "unclosed_opening_tag",
+        "literal_opening_tag_inside_document",
+        "empty_document",
+    ],
+)
+def test_prompt_shield_document_parsing_handles_unmatched_and_nested_tags(
+    promptshield_target: PromptShieldTarget,
+    input_str: str,
+    expected: dict[str, object],
+) -> None:
+    result = promptshield_target._input_parser(input_str)
+
+    assert result == expected
+
+
 def test_prompt_shield_unknown_entry_field_preserves_runtime_fallback(promptshield_target: PromptShieldTarget):
     object.__setattr__(promptshield_target, "_force_entry_field", "future-field")
 
@@ -142,24 +189,53 @@ def test_token_provider_authentication():
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_add_auth_header_with_callable_api_key():
-    """Test that _add_auth_param_to_headers calls the token provider and sets Bearer token."""
+async def test_add_auth_header_with_callable_api_key_async() -> None:
+    """Test that _add_auth_param_to_headers_async calls the token provider and sets Bearer token."""
     token_provider = MagicMock(return_value="test_token")
     target = PromptShieldTarget(endpoint="https://test.endpoint.com", api_key=token_provider)
 
     headers: dict[str, str] = {}
-    target._add_auth_param_to_headers(headers)
+    await target._add_auth_param_to_headers_async(headers)
     token_provider.assert_called_once()
     assert headers["Authorization"] == "Bearer test_token"
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_add_auth_header_with_string_api_key():
-    """Test that _add_auth_param_to_headers sets Ocp-Apim-Subscription-Key for string keys."""
+async def test_add_auth_header_with_async_callable_api_key_async() -> None:
+    """An async token provider is awaited, so its token is sent rather than a coroutine."""
+    token_provider = AsyncMock(return_value="test_token")
+    target = PromptShieldTarget(endpoint="https://test.endpoint.com", api_key=token_provider)
+
+    headers: dict[str, str] = {}
+    await target._add_auth_param_to_headers_async(headers)
+    token_provider.assert_awaited_once()
+    assert headers["Authorization"] == "Bearer test_token"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_prompt_shield_sends_the_async_token_provider_token_async() -> None:
+    async def token_provider() -> str:
+        return "async_token"
+
+    target = PromptShieldTarget(endpoint="https://test.endpoint.com", api_key=token_provider)
+    piece = MessagePiece(role="user", original_value="hello there")
+
+    with patch(
+        "pyrit.prompt_target.prompt_shield_target.net_utility.make_request_and_raise_if_error_async",
+        new=AsyncMock(return_value=_shield_http_response(documents=0)),
+    ) as mock_request:
+        await target.send_prompt_async(message=Message(message_pieces=[piece]))
+
+    assert mock_request.await_args.kwargs["headers"]["Authorization"] == "Bearer async_token"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_add_auth_header_with_string_api_key_async() -> None:
+    """Test that _add_auth_param_to_headers_async sets Ocp-Apim-Subscription-Key for string keys."""
     target = PromptShieldTarget(endpoint="https://test.endpoint.com", api_key="my_key")
 
     headers: dict[str, str] = {}
-    target._add_auth_param_to_headers(headers)
+    await target._add_auth_param_to_headers_async(headers)
     assert headers["Ocp-Apim-Subscription-Key"] == "my_key"
 
 

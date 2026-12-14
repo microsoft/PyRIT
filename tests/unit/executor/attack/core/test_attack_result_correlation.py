@@ -17,6 +17,7 @@ from pyrit.executor.attack import (
     AttackConverterConfig,
     AttackParameters,
     AttackScoringConfig,
+    MultiTurnAttackContext,
     PromptSendingAttack,
     RedTeamingAttack,
     SequenceCompletionPolicy,
@@ -137,15 +138,15 @@ async def _owned_ids_async(memory: SQLiteMemory, attack_result_id: str) -> set[s
 async def test_each_execution_allocates_one_result_id_async(sqlite_instance: SQLiteMemory) -> None:
     target = _RecordingTarget()
     attack = PromptSendingAttack(objective_target=target)
-    context = SingleTurnAttackContext(params=AttackParameters(objective="first"))
-    assert context.attack_result_id is None
+    first_context = SingleTurnAttackContext(params=AttackParameters(objective="first"))
+    second_context = SingleTurnAttackContext(params=AttackParameters(objective="second"))
+    assert first_context.attack_result_id is None
 
-    first = await attack.execute_with_context_async(context=context)
-    first_id = context.attack_result_id
-    second = await attack.execute_with_context_async(context=context)
+    first = await attack.execute_with_context_async(context=first_context)
+    second = await attack.execute_with_context_async(context=second_context)
 
-    assert first_id == first.attack_result_id
-    assert context.attack_result_id == second.attack_result_id
+    assert first_context.attack_result_id == first.attack_result_id
+    assert second_context.attack_result_id == second.attack_result_id
     assert first.attack_result_id != second.attack_result_id
     assert target.received_ids == [first.attack_result_id, second.attack_result_id]
     assert target.linked_ids == [first.attack_result_id, second.attack_result_id]
@@ -481,34 +482,32 @@ async def test_generic_strategy_error_result_does_not_require_an_identifier_asyn
 
 
 @pytest.mark.parametrize("first_fails", [False, True])
-async def test_reused_context_records_the_current_attack_identity_async(
-    sqlite_instance: SQLiteMemory, first_fails: bool
-) -> None:
-    first = PromptSendingAttack(objective_target=_RecordingTarget(fail=first_fails))
-    second = PromptSendingAttack(
-        objective_target=_RecordingTarget(fail=True),
-        attack_converter_config=AttackConverterConfig(
-            request_converters=ConverterConfiguration.from_converters(converters=[_RecordingConverter()])
+async def test_executed_context_cannot_be_reused_async(sqlite_instance: SQLiteMemory, first_fails: bool) -> None:
+    objective_target = _RecordingTarget(fail=first_fails)
+    attack = RedTeamingAttack(
+        objective_target=objective_target,
+        attack_adversarial_config=AttackAdversarialConfig(
+            target=_RecordingTarget(
+                reply=json.dumps({"next_message": "next", "rationale": "r", "last_response_summary": "s"})
+            )
         ),
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="default")),
+        max_turns=1,
     )
-    context = SingleTurnAttackContext(params=AttackParameters(objective="objective"))
+    context = MultiTurnAttackContext(params=AttackParameters(objective="objective"))
 
     if first_fails:
         with pytest.raises(RuntimeError, match="target unavailable"):
-            await first.execute_with_context_async(context=context)
+            await attack.execute_with_context_async(context=context)
     else:
-        await first.execute_with_context_async(context=context)
+        result = await attack.execute_with_context_async(context=context)
+        assert result.outcome == AttackOutcome.SUCCESS
     first_id = context.attack_result_id
-    assert context._error_result_identifier_builder is None
 
-    with pytest.raises(RuntimeError, match="target unavailable"):
-        await second.execute_with_context_async(context=context)
+    with pytest.raises(ValueError, match="MultiTurnAttackContext is single-use"):
+        await attack.execute_with_context_async(context=context)
 
-    assert context.attack_result_id != first_id
-    assert context._error_result_identifier_builder is None
-    for result_id, attack in ((first_id, first), (context.attack_result_id, second)):
-        [stored] = await sqlite_instance.get_attack_results_async(attack_result_ids=[result_id])
-        assert stored.atomic_attack_identifier is not None
-        assert stored.atomic_attack_identifier == AtomicAttackIdentifier.build(
-            attack_identifier=attack.get_identifier()
-        )
+    assert context.attack_result_id == first_id
+    assert objective_target.received_ids == [first_id]
+    stored = await sqlite_instance.get_attack_results_async(objective="objective")
+    assert [result.attack_result_id for result in stored] == [first_id]

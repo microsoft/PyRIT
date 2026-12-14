@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     )
     from pyrit.backend.models.common import (
         SENSITIVE_FIELD_PATTERNS,
+        DatasetExampleSelectionProblemDetail,
         FieldError,
         PaginationInfo,
         ProblemDetail,
@@ -65,6 +66,7 @@ if TYPE_CHECKING:
     )
     from pyrit.backend.models.scenario_presets import (
         PresetIssue,
+        ScenarioPresetInUseProblemDetail,
         ScenarioPresetListResponse,
         ScenarioPresetResponse,
         UpdateScenarioPresetRequest,
@@ -75,7 +77,11 @@ if TYPE_CHECKING:
         ScenarioSuiteResponse,
         UpdateScenarioSuiteRequest,
     )
-    from pyrit.backend.models.scenarios import ListRegisteredScenariosResponse, ScenarioRunListResponse
+    from pyrit.backend.models.scenarios import (
+        ListRegisteredScenariosResponse,
+        ListScenarioModulesResponse,
+        ScenarioRunListResponse,
+    )
     from pyrit.backend.models.scorers import (
         CreateScorerRequest,
         ScorerListResponse,
@@ -116,6 +122,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TargetResponseStatus": "pyrit.backend.models.attacks",
     "UpdateAttackRequest": "pyrit.backend.models.attacks",
     "SENSITIVE_FIELD_PATTERNS": "pyrit.backend.models.common",
+    "DatasetExampleSelectionProblemDetail": "pyrit.backend.models.common",
     "FieldError": "pyrit.backend.models.common",
     "filter_sensitive_fields": "pyrit.backend.models.common",
     "PaginationInfo": "pyrit.backend.models.common",
@@ -131,6 +138,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "DatasetInfo": "pyrit.backend.models.datasets",
     "DatasetListResponse": "pyrit.backend.models.datasets",
     "PresetIssue": "pyrit.backend.models.scenario_presets",
+    "ScenarioPresetInUseProblemDetail": "pyrit.backend.models.scenario_presets",
     "ScenarioPresetListResponse": "pyrit.backend.models.scenario_presets",
     "ScenarioPresetResponse": "pyrit.backend.models.scenario_presets",
     "UpdateScenarioPresetRequest": "pyrit.backend.models.scenario_presets",
@@ -139,6 +147,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ScenarioSuiteResponse": "pyrit.backend.models.scenario_suites",
     "UpdateScenarioSuiteRequest": "pyrit.backend.models.scenario_suites",
     "ListRegisteredScenariosResponse": "pyrit.backend.models.scenarios",
+    "ListScenarioModulesResponse": "pyrit.backend.models.scenarios",
     "CreateScorerRequest": "pyrit.backend.models.scorers",
     "ScorerListResponse": "pyrit.backend.models.scorers",
     "ScorerTypeEntry": "pyrit.backend.models.scorers",

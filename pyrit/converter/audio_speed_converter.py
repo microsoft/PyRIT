@@ -1,17 +1,15 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import io
 import logging
 import math
 from typing import Any, Literal
 
 import numpy as np
 from scipy.interpolate import interp1d
-from scipy.io import wavfile
 
+from pyrit.converter._audio_wav import convert_wav_async
 from pyrit.converter.converter import Converter, ConverterResult
-from pyrit.memory import data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType
 
 logger = logging.getLogger(__name__)
@@ -74,7 +72,7 @@ class AudioSpeedConverter(Converter):
             },
         )
 
-    def _resample_channel(self, channel_data: np.ndarray[Any, Any], new_num_samples: int) -> np.ndarray[Any, Any]:
+    def _resample_channel(self, *, channel_data: np.ndarray[Any, Any], new_num_samples: int) -> np.ndarray[Any, Any]:
         """
         Resample a single channel of audio data using linear interpolation.
 
@@ -114,9 +112,12 @@ class AudioSpeedConverter(Converter):
             )
 
         if data.ndim == 1:
-            return self._resample_channel(data, new_num_samples).astype(original_dtype)
+            return self._resample_channel(channel_data=data, new_num_samples=new_num_samples).astype(original_dtype)
 
-        channels = [self._resample_channel(data[:, ch], new_num_samples) for ch in range(data.shape[1])]
+        channels = [
+            self._resample_channel(channel_data=data[:, ch], new_num_samples=new_num_samples)
+            for ch in range(data.shape[1])
+        ]
         return np.column_stack(channels).astype(original_dtype)
 
     async def convert_async(self, *, prompt: str, input_type: PromptDataType = "audio_path") -> ConverterResult:
@@ -142,19 +143,11 @@ class AudioSpeedConverter(Converter):
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
         try:
-            audio_serializer = data_serializer_factory(
-                category="prompt-memory-entries", data_type="audio_path", extension=self._output_format, value=prompt
+            audio_serializer_file = await convert_wav_async(
+                prompt=prompt,
+                output_format=self._output_format,
+                transform=lambda _sample_rate, data: self._resample_audio(data),
             )
-            audio_bytes = await audio_serializer.read_data_async()
-
-            sample_rate, data = wavfile.read(io.BytesIO(audio_bytes))
-            resampled_data = self._resample_audio(data)
-
-            output_bytes_io = io.BytesIO()
-            wavfile.write(output_bytes_io, sample_rate, resampled_data)
-
-            await audio_serializer.save_data_async(data=output_bytes_io.getvalue())
-            audio_serializer_file = str(audio_serializer.value)
             logger.info(
                 "Audio speed changed by factor %.2f for [%s], and the audio was saved to [%s]",
                 self._speed_factor,

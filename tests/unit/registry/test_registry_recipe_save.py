@@ -2,42 +2,76 @@
 # Licensed under the MIT license.
 
 import asyncio
+import dataclasses
 import json
 import os
+import re
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from azure.core.exceptions import AzureError
 
-from pyrit.models.catalog import ComponentRecipe, RegistryEntryOrigin, RegistryRecipeKind
-from pyrit.prompt_target import OpenAIChatTarget, RoundRobinTarget, TextTarget
+from pyrit.converter import Base64Converter, ToneConverter
+from pyrit.executor.attack import PromptSendingAttack
+from pyrit.models import ComponentType, Parameter, RegistryReference
+from pyrit.models.catalog import ComponentRecipe, RegistryEntryOrigin, RegistryRecipeKind, TechniqueRecipe
+from pyrit.prompt_target import OpenAIChatTarget, PromptTarget, RoundRobinTarget, TextTarget
 from pyrit.registry import (
+    AttackRegistry,
+    ConverterRegistry,
     NotSaveableError,
     SavedEntryConflictError,
     SavedEntryStorageError,
+    ScorerRegistry,
     TargetRegistry,
+    check_saved_technique_async,
     get_class_saveability,
+    prepare_saved_copy_params_async,
     prepare_saved_params_async,
     save_then_register_async,
 )
 from pyrit.registry.instance_registry import RegistryNameTakenError, registration_origin, registry_entry_origin
+from pyrit.registry.registry_recipe_save import _refuse_temporary_references
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
+from pyrit.score import SubStringScorer
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget
 
 _AZURE_ENDPOINT = "https://contoso.openai.azure.com/openai/v1"
 _TEXT_RECIPE = ComponentRecipe(class_module="pyrit.prompt_target.text_target", class_name="TextTarget")
+_REGISTRIES = (TargetRegistry, ConverterRegistry, ScorerRegistry)
 
 
 @pytest.fixture(autouse=True)
-def isolated_targets() -> Iterator[None]:
-    TargetRegistry.reset_registry_singleton()
+def isolated_registries() -> Iterator[None]:
+    for registry in _REGISTRIES:
+        registry.reset_registry_singleton()
     yield
-    TargetRegistry.reset_registry_singleton()
+    for registry in _REGISTRIES:
+        registry.reset_registry_singleton()
+
+
+@pytest.fixture
+def startup_and_temporary_entries() -> None:
+    targets = TargetRegistry.get_registry_singleton().instances
+    converters = ConverterRegistry.get_registry_singleton().instances
+    scorers = ScorerRegistry.get_registry_singleton().instances
+    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+        targets.register(MockPromptTarget(), name="startup_chat")
+        converters.register(Base64Converter(), name="startup_base64")
+        scorers.register(SubStringScorer(substring="x", categories=["leak"]), name="startup_leak")
+    targets.register(MockPromptTarget(), name="launch_chat")
+    converters.register(Base64Converter(), name="launch_base64")
+    scorers.register(SubStringScorer(substring="y", categories=["leak"]), name="launch_leak")
+
+
+def _reference(name: str, component_type: ComponentType) -> Parameter:
+    return Parameter(name=name, description=name, reference=RegistryReference(component_type=component_type))
 
 
 async def _prepare_openai_async(*, params: dict[str, Any], auth_mode: str = "identity") -> dict[str, Any]:
@@ -304,3 +338,212 @@ async def test_save_then_register_async_finishes_a_cancelled_save_before_passing
     register.assert_called_once()
     assert (tmp_path / "targets" / "contoso_gpt4o.json").exists() is not registering_fails
     assert isinstance(cancelled.value.__cause__, RuntimeError) is registering_fails
+
+
+@pytest.mark.usefixtures("patch_central_database", "startup_and_temporary_entries")
+@pytest.mark.parametrize(
+    ("component_type", "value", "named"),
+    [
+        (ComponentType.TARGET, "launch_chat", "target 'launch_chat'"),
+        (ComponentType.CONVERTER, "launch_base64", "converter 'launch_base64'"),
+        (ComponentType.SCORER, ["startup_leak", "launch_leak"], "scorer 'launch_leak'"),
+    ],
+)
+def test_refuse_temporary_references_refuses_an_entry_that_is_gone_after_a_restart(
+    component_type: ComponentType, value: object, named: str
+) -> None:
+    with pytest.raises(NotSaveableError) as refusal:
+        _refuse_temporary_references(parameters=[_reference("uses", component_type)], params={"uses": value})
+
+    assert str(refusal.value) == (
+        f"Uses temporary {named}, which won't exist after a restart. It can still be created without saving it."
+    )
+
+
+@pytest.mark.usefixtures("patch_central_database", "startup_and_temporary_entries")
+@pytest.mark.parametrize(
+    ("component_type", "value"),
+    [
+        (ComponentType.TARGET, "startup_chat"),
+        (ComponentType.CONVERTER, ["startup_base64"]),
+        (ComponentType.SCORER, "startup_leak"),
+        (ComponentType.TARGET, "not_registered"),
+        (ComponentType.TARGET, None),
+        (ComponentType.TARGET, ""),
+    ],
+)
+def test_refuse_temporary_references_accepts_entries_that_come_back_or_a_reference_left_unset(
+    component_type: ComponentType, value: object
+) -> None:
+    _refuse_temporary_references(parameters=[_reference("uses", component_type)], params={"uses": value})
+
+
+def test_refuse_temporary_references_refuses_a_kind_that_saved_entries_cant_use() -> None:
+    with pytest.raises(NotSaveableError) as refusal:
+        _refuse_temporary_references(
+            parameters=[_reference("uses", ComponentType.SCENARIO)], params={"uses": "nightly"}
+        )
+
+    assert str(refusal.value) == (
+        "Uses scenario 'nightly', which saved entries can't use yet. It can still be created without saving it."
+    )
+
+
+class _RegionAttack(PromptSendingAttack):
+    """An attack that reads its region from this server's environment when it's left empty."""
+
+    environment_backed_parameters = frozenset({"region"})
+
+    def __init__(self, *, objective_target: PromptTarget, region: str | None = None) -> None:
+        super().__init__(objective_target=objective_target)
+        self.region = region
+
+
+class _EndpointAttack(PromptSendingAttack):
+    """An attack that sends requests to an address it's given."""
+
+    destination_parameters = {"endpoint": True}
+
+    def __init__(self, *, objective_target: PromptTarget, endpoint: str | None = None) -> None:
+        super().__init__(objective_target=objective_target)
+        self.endpoint = endpoint
+
+
+@pytest.fixture
+def attack_registry() -> Iterator[AttackRegistry]:
+    AttackRegistry.reset_registry_singleton()
+    yield AttackRegistry.get_registry_singleton()
+    AttackRegistry.reset_registry_singleton()
+
+
+def _add_attack_parameter(registry: AttackRegistry, monkeypatch: pytest.MonkeyPatch, parameter: Parameter) -> None:
+    """Give PromptSendingAttack one more declared parameter, as restore and saving both read it."""
+    registered = registry.get_registered_class_metadata
+
+    def with_parameter(name: str) -> Any:
+        metadata = registered(name)
+        if name != "PromptSendingAttack" or metadata is None:
+            return metadata
+        return dataclasses.replace(metadata, parameters=(*metadata.parameters, parameter))
+
+    monkeypatch.setattr(registry, "get_registered_class_metadata", with_parameter)
+
+
+@pytest.mark.usefixtures("patch_central_database", "startup_and_temporary_entries")
+@pytest.mark.parametrize(
+    ("component_type", "name"),
+    [
+        (ComponentType.TARGET, "launch_chat"),
+        (ComponentType.CONVERTER, "launch_base64"),
+        (ComponentType.SCORER, "launch_leak"),
+    ],
+)
+async def test_check_saved_technique_async_refuses_an_attack_parameter_naming_a_temporary_entry(
+    attack_registry: AttackRegistry, monkeypatch: pytest.MonkeyPatch, component_type: ComponentType, name: str
+) -> None:
+    _add_attack_parameter(attack_registry, monkeypatch, _reference("uses", component_type))
+
+    with pytest.raises(NotSaveableError) as refusal:
+        await check_saved_technique_async(recipe=TechniqueRecipe(type="PromptSendingAttack", params={"uses": name}))
+
+    assert refusal.value.cause == f"Uses temporary {component_type.value} '{name}', which won't exist after a restart."
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("component_type", [ComponentType.SCENARIO, ComponentType.SOURCE])
+async def test_check_saved_technique_async_refuses_an_attack_parameter_naming_a_kind_saved_entries_cant_use(
+    attack_registry: AttackRegistry, monkeypatch: pytest.MonkeyPatch, component_type: ComponentType
+) -> None:
+    _add_attack_parameter(attack_registry, monkeypatch, _reference("uses", component_type))
+
+    with pytest.raises(NotSaveableError) as refusal:
+        await check_saved_technique_async(recipe=TechniqueRecipe(type="PromptSendingAttack", params={"uses": "other"}))
+
+    # A saved converter or scorer refuses the same reference, through the same check.
+    assert refusal.value.cause == f"Uses {component_type.value} 'other', which saved entries can't use yet."
+
+
+@pytest.mark.usefixtures("patch_central_database", "startup_and_temporary_entries")
+async def test_check_saved_technique_async_accepts_entries_that_come_back_after_a_restart(
+    attack_registry: AttackRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add_attack_parameter(attack_registry, monkeypatch, _reference("uses", ComponentType.SCORER))
+    recipe = TechniqueRecipe(
+        type="RedTeamingAttack",
+        request_converters=["startup_base64"],
+        adversarial_chat="startup_chat",
+        params={"uses": "startup_leak"},
+    )
+
+    await check_saved_technique_async(recipe=recipe)
+    await check_saved_technique_async(recipe=recipe.model_copy(update={"type": "PromptSendingAttack"}))
+
+
+async def test_check_saved_technique_async_refuses_a_setting_left_to_this_servers_environment(
+    attack_registry: AttackRegistry,
+) -> None:
+    attack_registry.register_class(_RegionAttack, name="region_attack")
+
+    with pytest.raises(NotSaveableError) as refusal:
+        await check_saved_technique_async(recipe=TechniqueRecipe(type="region_attack"))
+    await check_saved_technique_async(recipe=TechniqueRecipe(type="region_attack", params={"region": "eastus"}))
+
+    assert refusal.value.cause == (
+        "'region' is empty, so '_RegionAttack' would read it from this server's environment. A saved entry sets it."
+    )
+
+
+@pytest.mark.parametrize(
+    ("type_name", "params", "message"),
+    [
+        ("missing_attack", {}, "'missing_attack' is not a registered attack type."),
+        ("endpoint_attack", {"endpoint": "contoso"}, "'endpoint' must be a full http(s) or ws(s) address"),
+    ],
+)
+async def test_check_saved_technique_async_raises_value_error_for_a_technique_that_needs_fixing(
+    attack_registry: AttackRegistry, type_name: str, params: dict[str, Any], message: str
+) -> None:
+    attack_registry.register_class(_EndpointAttack, name="endpoint_attack")
+
+    with pytest.raises(ValueError, match=re.escape(message)) as error:
+        await check_saved_technique_async(recipe=TechniqueRecipe(type=type_name, params=params))
+
+    assert not isinstance(error.value, NotSaveableError)
+
+
+async def test_prepare_saved_copy_params_async_refuses_a_change_restore_cant_pass() -> None:
+    with pytest.raises(ValueError, match="Unknown parameter 'not_a_parameter'") as refusal:
+        await prepare_saved_copy_params_async(
+            registry=ConverterRegistry.get_registry_singleton(),
+            type_name="ToneConverter",
+            cls=ToneConverter,
+            params={"not_a_parameter": "x"},
+        )
+
+    assert not isinstance(refusal.value, NotSaveableError)
+    assert str(refusal.value).startswith("Saved entries are rebuilt from what the API accepts.")
+
+
+async def test_prepare_saved_copy_params_async_refuses_a_credential_even_one_its_class_lets_copies_change() -> None:
+    registry = MagicMock()
+    registry.get_registered_class_metadata.return_value = SimpleNamespace(
+        parameters=[
+            Parameter(name="token", description="token", param_type=str, sensitive=True),
+            Parameter(name="tone", description="tone", param_type=str),
+        ]
+    )
+
+    with pytest.raises(NotSaveableError) as refusal:
+        await prepare_saved_copy_params_async(
+            registry=registry,
+            type_name="ToneConverter",
+            cls=ToneConverter,
+            params={"token": "typed-key", "tone": "formal"},
+        )
+
+    assert str(refusal.value) == (
+        "Saved entries can't hold credentials ('token'). It can still be created without saving it."
+    )
+    assert await prepare_saved_copy_params_async(
+        registry=registry, type_name="ToneConverter", cls=ToneConverter, params={"tone": "formal"}
+    ) == {"tone": "formal"}

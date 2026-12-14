@@ -1,6 +1,6 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { FluentProvider, webLightTheme } from '@fluentui/react-components'
+import { ThemeProvider } from '@/hooks/useTheme'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 
@@ -23,11 +23,17 @@ jest.mock('@/hooks/useScenarioRunProgress', () => ({
 
 jest.mock('@/services/api', () => ({
   scenariosApi: {
+    listCompatibleDatasets: jest.fn().mockResolvedValue({ items: [{
+      name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: true, provider_available: true,
+      logical_examples: 2, modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
+    }] }),
+    loadDatasets: jest.fn(),
     cancelRun: jest.fn(),
     estimateRun: jest.fn(),
     getRunHierarchy: jest.fn(() => new Promise(() => {})),
     getScenario: jest.fn(),
     listCatalog: jest.fn(),
+    listModules: jest.fn(),
     startRun: jest.fn(),
   },
   scenarioPresetsApi: {
@@ -45,6 +51,7 @@ const mockUseScenarioRunProgress = useScenarioRunProgress as jest.Mock
 const mockEstimateRun = scenariosApi.estimateRun as jest.Mock
 const mockGetScenario = scenariosApi.getScenario as jest.Mock
 const mockListCatalog = scenariosApi.listCatalog as jest.Mock
+const mockListModules = scenariosApi.listModules as jest.Mock
 const mockStartRun = scenariosApi.startRun as jest.Mock
 const mockListPresets = scenarioPresetsApi.list as jest.Mock
 const mockListSuites = scenarioSuitesApi.list as jest.Mock
@@ -156,7 +163,7 @@ function LocationProbe() {
 
 function renderFlow(): void {
   render(
-    <FluentProvider theme={webLightTheme}><UserPreferencesProvider accountKey="local">
+    <UserPreferencesProvider accountKey="local"><ThemeProvider>
       <MemoryRouter initialEntries={['/scanner/launch']}>
         <LocationProbe />
         <Routes>
@@ -189,7 +196,7 @@ function renderFlow(): void {
           <Route path="/scanner/history/:scenarioResultId" element={<ScenarioRunPage />} />
         </Routes>
       </MemoryRouter>
-    </UserPreferencesProvider></FluentProvider>,
+    </ThemeProvider></UserPreferencesProvider>,
   )
 }
 
@@ -200,6 +207,7 @@ describe('Scenario catalog-to-run integration', () => {
       items: [SCENARIO],
       pagination: { limit: 200, has_more: false },
     })
+    mockListModules.mockResolvedValue({ items: [] })
     mockListSuites.mockResolvedValue({ source: '', items: [] })
     mockListPresets.mockResolvedValue({ source: '', items: [] })
     mockGetScenario.mockResolvedValue(SCENARIO)
@@ -216,7 +224,8 @@ describe('Scenario catalog-to-run integration', () => {
     const user = userEvent.setup()
     renderFlow()
 
-    await user.click(await screen.findByRole('link', { name: SCENARIO_NAME }))
+    await user.click(await screen.findByRole('button', { name: /^Other scenarios/ }))
+    await user.click(screen.getByRole('link', { name: SCENARIO_NAME }))
     expect(await screen.findByRole('heading', { level: 2, name: SCENARIO_NAME })).toBeInTheDocument()
 
     const expectedEstimateRequest = {
@@ -231,7 +240,8 @@ describe('Scenario catalog-to-run integration', () => {
     ))
     const estimate = screen.getByRole('region', { name: 'Run estimate' })
     expect(within(estimate).getAllByRole('term')[0]).toHaveTextContent('Total atomic attacks')
-    expect(within(estimate).getAllByRole('definition')[0]).toHaveTextContent(/^2$/)
+    // The estimate renders after the mocked request resolves, not when it is sent.
+    await waitFor(() => expect(within(estimate).getAllByRole('definition')[0]).toHaveTextContent(/^2$/))
 
     await user.click(screen.getByTestId('launch-scenario-btn'))
     const preview = await screen.findByRole('dialog', { name: 'Run preview' })
@@ -245,6 +255,7 @@ describe('Scenario catalog-to-run integration', () => {
       max_retries: 0,
       include_baseline: expectedEstimateRequest.include_baseline,
       labels: { operator: 'integration-test' },
+      prepare_in_background: true,
     }))
     expect(await screen.findByTestId('scenario-run-page')).toBeInTheDocument()
     expect(screen.getByLabelText('Current route')).toHaveTextContent(
@@ -252,5 +263,38 @@ describe('Scenario catalog-to-run integration', () => {
     )
     expect(await screen.findByRole('heading', { level: 1, name: SCENARIO_NAME })).toBeInTheDocument()
     expect(mockListTargets).not.toHaveBeenCalled()
+  })
+
+  it('keeps the run page accessible when launch navigates after the preview hid the page', async () => {
+    jest.useFakeTimers()
+    try {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+      renderFlow()
+
+      await user.click(await screen.findByRole('button', { name: /^Other scenarios/ }))
+      await user.click(screen.getByRole('link', { name: SCENARIO_NAME }))
+      const estimate = await screen.findByRole('region', { name: 'Run estimate' })
+      await waitFor(() => expect(within(estimate).getAllByRole('definition')[0]).toHaveTextContent(/^2$/))
+      await user.click(screen.getByTestId('launch-scenario-btn'))
+      const preview = await screen.findByRole('dialog', { name: 'Run preview' })
+      // Tabster defers the modal's aria-hidden update by 250 ms; hold the preview past it.
+      await act(async () => {
+        jest.advanceTimersByTime(250)
+      })
+      expect(screen.getByTestId('launch-scenario-btn').closest('[aria-hidden="true"]')).not.toBeNull()
+
+      await user.click(within(preview).getByTestId('confirm-launch-scenario-btn'))
+      expect(await screen.findByTestId('scenario-run-page')).toBeInTheDocument()
+      await act(async () => {
+        jest.advanceTimersByTime(250)
+      })
+
+      const heading = screen.getByRole('heading', { level: 1, name: SCENARIO_NAME })
+      expect(heading.closest('[aria-hidden="true"]')).toBeNull()
+    } finally {
+      cleanup()
+      jest.runOnlyPendingTimers()
+      jest.useRealTimers()
+    }
   })
 })

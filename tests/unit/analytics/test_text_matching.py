@@ -50,6 +50,18 @@ class TestExactTextMatching:
         matcher = ExactTextMatching()  # Default is case_sensitive=False
         assert matcher.is_match(target="hello", text="HELLO WORLD") is True
 
+    @pytest.mark.parametrize(
+        ("target", "text"),
+        [
+            ("STRASSE", "Die Straße ist gesperrt"),
+            ("straße", "DIE STRASSE IST GESPERRT"),
+            ("\ufb01le", "FILE"),
+        ],
+    )
+    def test_case_insensitive_match_folds_non_ascii_case(self, target, text):
+        matcher = ExactTextMatching(case_sensitive=False)
+        assert matcher.is_match(target=target, text=text) is True
+
 
 class TestApproximateTextMatching:
     def test_perfect_match_above_threshold(self):
@@ -75,6 +87,10 @@ class TestApproximateTextMatching:
         assert matcher.is_match(target="HELLO", text="hello world") is True
         assert matcher.is_match(target="hello", text="HELLO WORLD") is True
 
+    def test_case_insensitive_folds_non_ascii_case(self):
+        matcher = ApproximateTextMatching(threshold=0.5, n=3, case_sensitive=False)
+        assert matcher.get_overlap_score(target="STRASSE", text="Die Straße") == 1.0
+
     def test_case_sensitive(self):
         matcher = ApproximateTextMatching(threshold=0.8, n=3, case_sensitive=True)
         assert matcher.is_match(target="HELLO", text="hello world") is False
@@ -93,9 +109,39 @@ class TestApproximateTextMatching:
         assert matcher_n4.is_match(target=target, text=text) is True
 
     def test_target_too_short(self):
-        # Target shorter than n should return False
+        # A target shorter than n that does not appear in the text is not a match
         matcher = ApproximateTextMatching(threshold=0.5, n=3)
         assert matcher.is_match(target="hi", text="hello world") is False
+
+    @pytest.mark.parametrize("occurrence_sensitive", [False, True])
+    def test_target_shorter_than_n_matches_when_contained(self, occurrence_sensitive):
+        # A target shorter than n has no n-grams, so it is compared as a single gram:
+        # it scores 1.0 when the text contains it and 0.0 otherwise.
+        matcher = ApproximateTextMatching(threshold=0.5, n=3, occurrence_sensitive=occurrence_sensitive)
+        assert matcher.get_overlap_score(target="ok", text="ok, here it is") == 1.0
+        assert matcher.is_match(target="ok", text="ok, here it is") is True
+        assert matcher.get_overlap_score(target="OK", text="ok, here it is") == 1.0
+        assert matcher.get_overlap_score(target="no", text="ok, here it is") == 0.0
+        assert matcher.is_match(target="no", text="ok, here it is") is False
+
+    @pytest.mark.parametrize("occurrence_sensitive", [False, True])
+    def test_target_shorter_than_n_stays_one_gram_when_casefolding_lengthens_it(self, occurrence_sensitive):
+        # "İ" casefolds to "i" plus a combining dot, so "İİ" is four characters after casefolding.
+        # It is still a target shorter than n, so the whole casefolded target is one gram.
+        matcher = ApproximateTextMatching(threshold=0.5, n=3, occurrence_sensitive=occurrence_sensitive)
+        assert matcher.get_overlap_score(target="İİ", text="İi") == 0.0
+        assert matcher.is_match(target="İİ", text="İi") is False
+        assert matcher.get_overlap_score(target="İİ", text="say iİ") == 0.0
+        assert matcher.get_overlap_score(target="İİ", text="say İİ") == 1.0
+
+    def test_target_shorter_than_n_respects_case_sensitivity(self):
+        matcher = ApproximateTextMatching(threshold=0.5, n=4, case_sensitive=True)
+        assert matcher.is_match(target="abc", text="xabcx") is True
+        assert matcher.is_match(target="ABC", text="xabcx") is False
+
+    def test_target_shorter_than_n_and_text_shorter_than_target(self):
+        matcher = ApproximateTextMatching(threshold=0.5, n=3, occurrence_sensitive=True)
+        assert matcher.get_overlap_score(target="ab", text="a") == 0.0
 
     def test_empty_text(self):
         matcher = ApproximateTextMatching(threshold=0.5, n=3)
@@ -156,6 +202,14 @@ class TestApproximateTextMatching:
     def test_boundary_threshold_accepted(self, threshold):
         matcher = ApproximateTextMatching(threshold=threshold)
         assert matcher.is_match(target="hello", text="hello world") is True
+
+    def test_score_equal_to_threshold_is_a_match(self):
+        # The contract is "minimum overlap required", so an exact tie must count
+        # as a match (>= rather than >). A strict "exceeds" reading would fail here.
+        matcher = ApproximateTextMatching(threshold=0.5, n=2, case_sensitive=False)
+        # "abc" -> n-grams {"ab", "bc"}; "abx" contains only "ab" -> exactly 1/2.
+        assert matcher.get_overlap_score(target="abc", text="abx") == 0.5
+        assert matcher.is_match(target="abc", text="abx") is True
 
     @pytest.mark.parametrize("n", [0, -1, -5, 1.5, "3", None, True, False])
     def test_invalid_n_rejected(self, n):

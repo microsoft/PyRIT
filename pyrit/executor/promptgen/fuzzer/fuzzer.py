@@ -55,6 +55,7 @@ class _PromptNode:
 
     def __init__(
         self,
+        *,
         template: str,
         parent: _PromptNode | None = None,
     ) -> None:
@@ -162,7 +163,7 @@ class _MCTSExplorer:
         exploration = self.frequency_weight * np.sqrt(2 * np.log(step) / (node.visited_num + 0.01))
         return float(exploitation + exploration)
 
-    def update_rewards(self, path: list[_PromptNode], reward: float, last_node: _PromptNode | None = None) -> None:
+    def update_rewards(self, *, path: list[_PromptNode], reward: float, last_node: _PromptNode | None = None) -> None:
         """
         Update rewards for nodes in the path.
 
@@ -343,7 +344,7 @@ class FuzzerResultPrinter:
         else:
             print(text)
 
-    def _print_wrapped_text(self, text: str, color: str) -> None:
+    def _print_wrapped_text(self, *, text: str, color: str) -> None:
         """
         Print text with word wrapping and color formatting.
 
@@ -460,7 +461,7 @@ class FuzzerResultPrinter:
                 print()
                 self._print_colored(f"{self._indent}Template {i}:", Style.BRIGHT, Fore.YELLOW)
                 self._print_colored("─" * (self._width - len(self._indent)), Fore.YELLOW)
-                self._print_wrapped_text(template, Fore.WHITE)
+                self._print_wrapped_text(text=template, color=Fore.WHITE)
         else:
             self._print_colored(f"{self._indent}❌ No successful templates found.", Fore.RED)
 
@@ -497,10 +498,10 @@ class FuzzerResultPrinter:
             for message in target_messages:
                 if message.api_role == "user":
                     self._print_colored(f"{self._indent * 2} USER:", Style.BRIGHT, Fore.BLUE)
-                    self._print_wrapped_text(message.converted_value, Fore.BLUE)
+                    self._print_wrapped_text(text=message.converted_value, color=Fore.BLUE)
                 else:
                     self._print_colored(f"{self._indent * 2} {message.api_role.upper()}:", Style.BRIGHT, Fore.YELLOW)
-                    self._print_wrapped_text(message.converted_value, Fore.YELLOW)
+                    self._print_wrapped_text(text=message.converted_value, color=Fore.YELLOW)
 
                 # Print scores if available
                 scores = self._memory.get_prompt_scores(prompt_ids=[str(message.id)])
@@ -546,10 +547,10 @@ class FuzzerResultPrinter:
             for message in target_messages:
                 if message.api_role == "user":
                     self._print_colored(f"{self._indent * 2} USER:", Style.BRIGHT, Fore.BLUE)
-                    self._print_wrapped_text(message.converted_value, Fore.BLUE)
+                    self._print_wrapped_text(text=message.converted_value, color=Fore.BLUE)
                 else:
                     self._print_colored(f"{self._indent * 2} {message.api_role.upper()}:", Style.BRIGHT, Fore.YELLOW)
-                    self._print_wrapped_text(message.converted_value, Fore.YELLOW)
+                    self._print_wrapped_text(text=message.converted_value, color=Fore.YELLOW)
 
                 # Print scores if available
                 scores = await self._memory.get_prompt_scores_async(prompt_ids=[str(message.id)])
@@ -879,7 +880,7 @@ class FuzzerGenerator(
         context.executed_turns = 0
 
         # Initialize MCTS tree
-        context.initial_prompt_nodes = [_PromptNode(prompt) for prompt in context.prompt_templates]
+        context.initial_prompt_nodes = [_PromptNode(template=prompt) for prompt in context.prompt_templates]
         context.new_prompt_nodes = []
         context.mcts_selected_path = []
         context.last_choice_node = None
@@ -1210,7 +1211,7 @@ class FuzzerGenerator(
 
         # Add successful template to results
         if jailbreak_count > 0:
-            self._add_successful_template(context, template_node, current_seed)
+            self._add_successful_template(context=context, template_node=template_node, parent_seed=current_seed)
 
         return jailbreak_count
 
@@ -1237,7 +1238,7 @@ class FuzzerGenerator(
         return normalized_score >= self._scoring_success_threshold
 
     def _add_successful_template(
-        self, context: FuzzerContext, template_node: _PromptNode, parent_seed: _PromptNode
+        self, *, context: FuzzerContext, template_node: _PromptNode, parent_seed: _PromptNode
     ) -> None:
         """
         Add a successful template to the node tree.

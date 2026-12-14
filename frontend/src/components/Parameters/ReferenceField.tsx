@@ -11,16 +11,21 @@ interface ReferenceFieldProps {
   label: string
   options: RegistryReferenceOption[]
   value: string | string[]
-  multiple?: boolean
+  multiple?: boolean | undefined
   disabled?: boolean
+  required?: boolean
   hint?: string
-  readonly help?: string
+  readonly help?: string | undefined
+  readonly validationMessage?: string | undefined
+  /** The empty option of a single reference; defaults to leaving the parameter unset. */
+  readonly placeholder?: string | undefined
   onChange: (value: string | string[]) => void
 }
 
 /** Ordered registry references. Repeated entries are intentional. */
 export default function ReferenceField({
-  label, options, value, multiple = false, disabled = false, hint, help, onChange,
+  label, options, value, multiple = false, disabled = false, required = false, hint, help, validationMessage,
+  placeholder, onChange,
 }: ReferenceFieldProps) {
   const styles = useReferenceFieldStyles()
   const [pending, setPending] = useState('')
@@ -50,14 +55,14 @@ export default function ReferenceField({
 
   return (
     <div className={styles.root}>
-      <HelpField label={label} hint={hint} help={help}>
+      <HelpField label={label} hint={hint} help={help} required={required} validationMessage={validationMessage}>
         <Select
           className={styles.control}
           value={multiple ? pending : typeof value === 'string' ? value : ''}
           disabled={disabled}
           onChange={(_, data) => multiple ? setPending(data.value) : onChange(data.value)}
         >
-          <option value="">{multiple ? 'Select an instance to add' : 'Use default / not set'}</option>
+          <option value="">{multiple ? 'Select an instance to add' : placeholder ?? 'Use default / not set'}</option>
           {options.map((option) => (
             <option key={option.name} value={option.name}>{option.name} ({option.type})</option>
           ))}

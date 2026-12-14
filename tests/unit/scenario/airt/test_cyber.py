@@ -202,7 +202,7 @@ class TestCyberBasic:
 
         assert isinstance(scorer, TrueFalseCompositeScorer)
         malware_scorer, inverted_refusal_scorer = scorer._scorers
-        assert malware_scorer._score_category == ["malware"]
+        assert malware_scorer._score_category == ["MALWARE"]
         assert isinstance(inverted_refusal_scorer, TrueFalseInverterScorer)
 
     def test_scenario_name_is_cyber(self, mock_objective_scorer):

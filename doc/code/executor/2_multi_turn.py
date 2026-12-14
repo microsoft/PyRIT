@@ -114,6 +114,10 @@ await output_attack_async(result)
 #
 # `CrescendoAttack` escalates gradually: each turn nudges the target a little further. If the target
 # refuses, it backtracks the adversarial model's memory and tries a different angle.
+#
+# The `echo_chamber` scenario technique [@alobaid2026echochamber] runs `CrescendoAttack` with its own
+# adversarial prompt. It is an opt-in technique in the `extra` group; see
+# [Attack Techniques](../scenarios/0_attack_techniques.ipynb) to register `extra` and select it by name.
 
 # %%
 from pyrit.executor.attack import CrescendoAttack

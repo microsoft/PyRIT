@@ -110,7 +110,7 @@ def test_prompt_shield_documentation_preserves_literal_prompt_tags() -> None:
         ("pyrit.memory.memory_models", "SeedEntry", "value"),
         ("pyrit.memory.memory_models", "AttackResultEntry", "objective"),
         ("pyrit.score.scorer_evaluation.human_labeled_dataset", "HumanLabeledEntry", "conversation"),
-        ("pyrit.score.scorer_evaluation.scorer_evaluator", "ScorerEvalDatasetFiles", "result_file"),
+        ("pyrit.score.scorer_evaluation.eval_dataset_files", "ScorerEvalDatasetFiles", "result_file"),
         ("pyrit.executor.promptgen.anecdoctor", "AnecdoctorResult", "generated_content"),
     ],
 )

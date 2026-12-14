@@ -9,6 +9,7 @@ and managing scenario runs.
 
 Route structure:
     /api/scenarios/catalog       — scenario catalog (list + detail)
+    /api/scenarios/modules       — built-in scenario packages that group the catalog
     /api/scenarios/runs          — scenario execution lifecycle
 """
 
@@ -27,7 +28,10 @@ from pyrit.analytics import (
 )
 from pyrit.backend.models import (
     ConversationMessagesResponse,
+    DatasetExampleSelectionProblemDetail,
+    DatasetListResponse,
     ListRegisteredScenariosResponse,
+    ListScenarioModulesResponse,
     ProblemDetail,
     ScenarioRunListResponse,
 )
@@ -41,6 +45,7 @@ from pyrit.backend.services.scenario_run_service import (
     ScenarioRunNotFoundError,
 )
 from pyrit.models import (
+    DatasetExampleSelectionError,
     ScenarioHierarchyNode,
     ScenarioHierarchyProjection,
     ScenarioQueueSnapshot,
@@ -55,8 +60,20 @@ from pyrit.models.scenario_readiness import ScenarioReadiness
 
 router = APIRouter(prefix="/scenarios", tags=["scenarios"])
 
+# Statuses an exact example selection error shares with other request errors.
+_SelectionOrProblemDetail = DatasetExampleSelectionProblemDetail | ProblemDetail
 
-@router.get("/runs/{scenario_result_id}/launch-configuration", response_model=RunScenarioRequest)
+
+@router.get(
+    "/runs/{scenario_result_id}/launch-configuration",
+    response_model=RunScenarioRequest,
+    responses={
+        409: {
+            "model": _SelectionOrProblemDetail,
+            "description": "A saved dependency or selected example changed since the run was configured",
+        },
+    },
+)
 async def get_launch_configuration_async(scenario_result_id: IdentifierStr) -> RunScenarioRequest:
     """
     Read the saved configuration for a new launch without starting a run.
@@ -66,6 +83,9 @@ async def get_launch_configuration_async(scenario_result_id: IdentifierStr) -> R
     """
     try:
         request = await get_scenario_run_service().get_launch_configuration_async(scenario_result_id)
+    except DatasetExampleSelectionError:
+        # The app-level handler returns the RFC 7807 problem naming the changed example.
+        raise
     except (ScenarioRunConflictError, ValueError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     if request is None:
@@ -99,22 +119,40 @@ async def get_scan_conversation_async(
 # ============================================================================
 
 
-@router.post("/catalog/{scenario_name}/readiness", response_model=ScenarioReadiness)
+@router.post(
+    "/catalog/{scenario_name}/readiness",
+    response_model=ScenarioReadiness,
+    responses={
+        400: {
+            "model": _SelectionOrProblemDetail,
+            "description": "Invalid readiness configuration or example selection",
+        },
+        409: {
+            "model": DatasetExampleSelectionProblemDetail,
+            "description": "Selected example changed since it was read",
+        },
+    },
+)
 async def get_scenario_readiness_async(
     *, scenario_name: IdentifierStr, request: ScenarioRunSizeEstimateRequest
 ) -> ScenarioReadiness:
     """
     Resolve scan roles independently of run-size estimation or dataset preparation.
 
+    An exact example selection is resolved first, so the preview reads the same
+    population a launch with this request would use.
+
     Returns:
         ScenarioReadiness: Effective roles and configuration issues.
     """
     try:
-        return await run_in_threadpool(
-            ScenarioConfigurationResolver.resolve_readiness,
+        return await ScenarioConfigurationResolver.resolve_readiness_async(
             scenario_name=scenario_name,
             request=request,
         )
+    except DatasetExampleSelectionError:
+        # The app-level handler returns the RFC 7807 problem with the selection error's code.
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -143,6 +181,41 @@ async def list_scenarios(  # pyrit-async-suffix-exempt
         cursor=cursor,
         include_estimates=include_estimates,
     )
+
+
+@router.get("/modules", response_model=ListScenarioModulesResponse)
+async def list_scenario_modules_async() -> ListScenarioModulesResponse:
+    """
+    List the built-in scenario packages, such as Garak, that group the catalog.
+
+    Returns:
+        ListScenarioModulesResponse: Each package's name, display name, and description.
+    """
+    return await run_in_threadpool(get_scenario_service().list_modules)
+
+
+@router.get(
+    "/catalog/{scenario_name:path}/datasets",
+    response_model=DatasetListResponse,
+    responses={
+        400: {"model": ProblemDetail, "description": "Invalid scenario configuration"},
+        404: {"model": ProblemDetail, "description": "Scenario not found"},
+    },
+)
+async def list_compatible_scenario_datasets_async(scenario_name: IdentifierStr) -> DatasetListResponse:
+    """
+    List verified scenario-compatible choices without fetching providers or starting a scan.
+
+    Returns:
+        DatasetListResponse: Named datasets satisfying the scenario's data contract.
+    """
+    try:
+        result = await get_scenario_service().list_compatible_datasets_async(scenario_name=scenario_name)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Scenario '{scenario_name}' not found")
+    return result
 
 
 @router.get(
@@ -178,8 +251,12 @@ async def get_scenario(scenario_name: IdentifierStr) -> RegisteredScenario:  # p
     "/catalog/{scenario_name}/estimate",
     response_model=ScenarioRunSizeEstimate,
     responses={
-        400: {"model": ProblemDetail, "description": "Invalid estimate configuration"},
+        400: {"model": _SelectionOrProblemDetail, "description": "Invalid estimate configuration or example selection"},
         404: {"model": ProblemDetail, "description": "Scenario not found"},
+        409: {
+            "model": DatasetExampleSelectionProblemDetail,
+            "description": "Selected example changed since it was read",
+        },
     },
 )
 async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
@@ -203,6 +280,9 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
             scenario_name=scenario_name,
             request=request,
         )
+    except DatasetExampleSelectionError:
+        # The app-level handler returns the RFC 7807 problem with the selection error's code.
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
     if estimate is None:
@@ -217,7 +297,7 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
     "/catalog/{scenario_name}/datasets/load",
     response_model=ScenarioDatasetLoadResponse,
     responses={
-        400: {"model": ProblemDetail, "description": "Invalid dataset selection"},
+        400: {"model": _SelectionOrProblemDetail, "description": "Invalid dataset selection"},
         404: {"model": ProblemDetail, "description": "Scenario not found"},
     },
 )
@@ -232,6 +312,9 @@ async def load_scenario_datasets_async(
     """
     try:
         result = await get_scenario_service().load_datasets_async(scenario_name=scenario_name, request=request)
+    except DatasetExampleSelectionError:
+        # The app-level handler returns the RFC 7807 problem with the selection error's code.
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
     if result is None:
@@ -249,11 +332,17 @@ async def load_scenario_datasets_async(
     response_model=ScenarioRunSummary,
     status_code=status.HTTP_202_ACCEPTED,
     responses={
-        400: {"model": ProblemDetail, "description": "Invalid request (bad scenario/target/technique)"},
+        400: {
+            "model": _SelectionOrProblemDetail,
+            "description": "Invalid request (bad scenario/target/technique or example selection)",
+        },
         404: {"model": ProblemDetail, "description": "Saved run not found"},
         409: {
-            "model": ProblemDetail,
-            "description": "Saved run cannot be resumed, or a launch script would replace a saved entry",
+            "model": _SelectionOrProblemDetail,
+            "description": (
+                "Saved run cannot be resumed, a launch script would replace a saved entry, "
+                "or a selected example changed since it was read"
+            ),
         },
     },
 )
@@ -264,8 +353,9 @@ async def start_scenario_run(  # pyrit-async-suffix-exempt
     Start a new scenario run as a background task.
 
     Initialization runs eagerly so configuration errors surface here, then the run
-    itself continues in the background. Returns a scenario_result_id that can be
-    polled for status.
+    itself continues in the background. With ``prepare_in_background``, a fresh run is
+    saved before its datasets load, and loads them in the background. Returns a
+    scenario_result_id that can be polled for status.
 
     Args:
         request: Scenario run configuration.
@@ -284,6 +374,9 @@ async def start_scenario_run(  # pyrit-async-suffix-exempt
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from None
     except ScenarioRunConflictError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from None
+    except DatasetExampleSelectionError:
+        # The app-level handler returns the RFC 7807 problem with the selection error's code.
+        raise
     except LookupError as e:
         raise FileNotFoundError(str(e)) from e
     except ValueError as e:
@@ -295,7 +388,10 @@ async def start_scenario_run(  # pyrit-async-suffix-exempt
     response_model=ScenarioRunSummary,
     status_code=status.HTTP_202_ACCEPTED,
     responses={
-        400: {"model": ProblemDetail, "description": "Saved configuration is no longer available or compatible"},
+        400: {
+            "model": _SelectionOrProblemDetail,
+            "description": "Saved configuration is no longer available or compatible",
+        },
         404: {"model": ProblemDetail, "description": "Saved run not found"},
         409: {"model": ProblemDetail, "description": "Run is ineligible or has no saved launch configuration"},
     },
@@ -313,6 +409,9 @@ async def resume_scenario_run_async(*, scenario_result_id: IdentifierStr) -> Sce
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from None
     except ScenarioRunConflictError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from None
+    except DatasetExampleSelectionError:
+        # The app-level handler returns the RFC 7807 problem with the selection error's code.
+        raise
     except LookupError as e:
         raise FileNotFoundError(str(e)) from e
     except ValueError as e:
@@ -435,7 +534,11 @@ async def get_scenario_run(scenario_result_id: IdentifierStr) -> ScenarioRunSumm
 async def get_scenario_run_progress(  # pyrit-async-suffix-exempt
     *,
     scenario_result_id: IdentifierStr,
-    since: CursorStr | None = Query(None, description="Opaque ascending progress cursor"),
+    since: CursorStr | None = Query(
+        None,
+        description="Opaque ascending progress cursor. Once the run stops, a cursor issued while it ran "
+        "is answered from the first result, so merge results by attack_result_id.",
+    ),
     limit: int = Query(100, ge=1, le=500),
 ) -> ScenarioRunProgress:
     """
@@ -592,6 +695,37 @@ async def get_scenario_run_results(scenario_result_id: IdentifierStr) -> Scenari
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from None
 
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Scenario run '{scenario_result_id}' not found",
+        )
+    return result
+
+
+@router.get(
+    "/runs/{scenario_result_id}/artifacts",
+    response_model=ScenarioResult,
+    responses={
+        404: {"model": ProblemDetail, "description": "Run not found"},
+        409: {"model": ProblemDetail, "description": "Run still active"},
+    },
+)
+async def get_scenario_run_artifacts_async(scenario_result_id: IdentifierStr) -> ScenarioResult:
+    """
+    Export all stored attack results and run metadata for a terminal scenario run.
+
+    Args:
+        scenario_result_id: The saved scenario run ID.
+
+    Returns:
+        ScenarioResult: Stored results, including partial results for failed or cancelled runs.
+    """
+    service = get_scenario_run_service()
+    try:
+        result = await service.get_run_artifacts_async(scenario_result_id=scenario_result_id)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from None
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

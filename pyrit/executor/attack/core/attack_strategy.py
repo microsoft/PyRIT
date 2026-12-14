@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import inspect
 import logging  # noqa: TC003
 import time
 import traceback
@@ -14,7 +15,7 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar, assert_never, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Self, TypeVar, assert_never, overload
 
 from pyrit.common.attack_result_scope import attack_result_id_scope
 from pyrit.common.logger import logger
@@ -148,7 +149,7 @@ class _ObjectiveTargetConversationLifecycle:
         self._logger = logger
         self._conversation_ids: set[str] = set()
 
-    async def __aenter__(self) -> _ObjectiveTargetConversationLifecycle:
+    async def __aenter__(self) -> Self:
         """
         Start tracking target invocations.
 
@@ -203,6 +204,9 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
     technique generates next_message and prepended_conversation) can set the mutable
     override fields (_next_message_override, _prepended_conversation_override) during
     _setup_async.
+
+    A context holds the state of one execution. Executing it again raises ValueError;
+    create a new context, or call execute_async, for each run.
     """
 
     # Immutable parameters from the caller
@@ -1016,6 +1020,39 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         """
         return self._create_identifier()
 
+    def _non_default_params(self, **values: Any) -> dict[str, Any] | None:
+        """
+        Select the constructor arguments whose values differ from the constructor defaults.
+
+        Omitting default values keeps the identifiers of default configurations unchanged.
+
+        Args:
+            **values: Constructor parameter names mapped to the values this instance uses.
+
+        Returns:
+            dict[str, Any] | None: The arguments that differ from their defaults, or None if none do.
+        """
+        changed = {name: value for name, value in values.items() if self._constructor_default(name) != value}
+        return changed or None
+
+    @classmethod
+    def _constructor_default(cls, name: str) -> Any:
+        """
+        Find the default of a constructor parameter in the nearest class that declares it.
+
+        Args:
+            name (str): The constructor parameter name.
+
+        Returns:
+            Any: The default value, or ``inspect.Parameter.empty`` if no class declares a default.
+        """
+        for klass in cls.__mro__:
+            if "__init__" in vars(klass):
+                parameter = inspect.signature(klass.__init__).parameters.get(name)
+                if parameter is not None:
+                    return parameter.default
+        return inspect.Parameter.empty
+
     @property
     def params_type(self) -> type[AttackParameters]:
         """
@@ -1088,13 +1125,11 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
             AttackStrategyResultT: The completed and persisted attack result.
 
         Raises:
+            ValueError: If the context was already executed. Contexts are single-use.
             ExceptionGroup: If attack execution and recording its error result both fail.
         """
-        context._error_result_persistence_error = None
-        context._error_result_metadata.clear()
-        context._persisted_attack_result_id = None
-        context._objective_conversation_ids.clear()
-        context._current_objective_conversation_id = None
+        if context.attack_result_id is not None:
+            raise ValueError(f"{type(context).__name__} is single-use; create a new context for each execution.")
         await self._resolve_operation_async(context=context)
         self._validate_scoring_expectation(context=context)
         context._error_result_identifier_builder = lambda: AtomicAttackIdentifier.build(

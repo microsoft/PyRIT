@@ -8,7 +8,7 @@ import json
 import logging
 import re
 from collections.abc import Callable
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 from urllib.parse import urlsplit
 
 import httpx
@@ -268,7 +268,7 @@ class HTTPTarget(PromptTarget):
         follow_redirects: bool = True,
         *,
         trace_config: TargetTraceConfig | None = None,
-    ) -> "HTTPTarget":
+    ) -> Self:
         """
         Alternative constructor that accepts a pre-configured httpx client.
 
@@ -456,11 +456,14 @@ class HTTPTarget(PromptTarget):
 
     def _infer_full_url_from_host(
         self,
+        *,
         path: str,
         headers_dict: dict[str, str],
     ) -> str:
-        # If path is already a full URL, return it as is
-        if path.startswith(("http://", "https://")):
+        # If path is already a full URL, return it as is. URL schemes are
+        # case-insensitive (RFC 3986 §3.1), and an absolute-form request
+        # target may use any casing.
+        if path.lower().startswith(("http://", "https://")):
             return path
 
         http_protocol = "http://"

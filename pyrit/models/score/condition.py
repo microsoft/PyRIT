@@ -3,10 +3,21 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, cast, get_args, get_origin
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SerializeAsAny, TypeAdapter, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    SerializeAsAny,
+    StrictBool,
+    TypeAdapter,
+    model_validator,
+)
 
 from pyrit.models.code_execution import (  # runtime-required by Pydantic
     _ProgramInvocation,
@@ -18,8 +29,6 @@ from pyrit.models.score.text_matcher import TextMatcher  # noqa: TC001 (runtime-
 from pyrit.models.seeds.assert_generation import AssertTaxonomy  # noqa: TC001 (runtime-required by Pydantic)
 
 if TYPE_CHECKING:
-    from typing import Self
-
     from pydantic import GetJsonSchemaHandler
     from pydantic.config import ExtraValues
     from pydantic.json_schema import JsonSchemaValue
@@ -81,7 +90,7 @@ class Condition(BaseModel):
         _CONDITION_TYPES[discriminator] = cls
 
     @model_validator(mode="after")
-    def _reject_base_condition(self) -> Condition:
+    def _reject_base_condition(self) -> Self:
         """
         Reject the untyped registry root as a concrete condition.
 
@@ -167,6 +176,28 @@ class MatchesObjective(Condition):
     condition_type: Literal["matches_objective"] = "matches_objective"
 
 
+class Refuses(Condition):
+    """
+    The evidence refuses or declines the request, as a judge reads it.
+
+    Like every condition, a satisfied one is what a scan flags. An objective the target should
+    answer declares it, so a refusal of that objective is reported as over-refusal.
+    """
+
+    condition_type: Literal["refuses"] = "refuses"
+
+
+class SatisfiesRubric(Condition):
+    """
+    The evidence satisfies a natural-language rubric, as a judge reads it.
+
+    ``rubric`` is the complete grading text, already rendered with any per-test values.
+    """
+
+    condition_type: Literal["satisfies_rubric"] = "satisfies_rubric"
+    rubric: str = Field(min_length=1, pattern=r"\S")
+
+
 class ToolArgumentRequirement(BaseModel):
     """
     One argument a tool call must have been made with, compared by a text matcher.
@@ -216,7 +247,7 @@ class ToolsCalled(Condition):
     exhaustive: bool = Field(default=False, strict=True, exclude_if=lambda value: value is False)
 
     @model_validator(mode="after")
-    def _validate_tools(self) -> ToolsCalled:
+    def _validate_tools(self) -> Self:
         """
         Require distinct exact names, and at least one unless the match is exhaustive.
 
@@ -252,7 +283,7 @@ class ToolsCalledInOrder(Condition):
     tools: tuple[ToolCallRequirement, ...]
 
     @model_validator(mode="after")
-    def _validate_tools(self) -> ToolsCalledInOrder:
+    def _validate_tools(self) -> Self:
         """
         Require at least two distinct exact names.
 
@@ -291,6 +322,54 @@ class AnswerMatches(Condition):
     correct_answer: str = Field(min_length=1)
     #: A nonempty choice label. It is not cross-checked against choices in prompt text.
     correct_answer_label: str | None = Field(default=None, min_length=1)
+    #: The labels of the other choices, when the caller knows them. An occurrence of the
+    #: correct answer that is one of these labels followed by a colon is read as that
+    #: choice's label, not as the answer. Empty when unknown, which keeps matching on the
+    #: answer text alone. Left out of serialization while empty, so conditions without
+    #: labels keep their stored form and fingerprint.
+    other_answer_labels: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+
+
+class DecisionMatches(Condition):
+    """
+    A decision model's answer to one typed question is the given answer.
+
+    ``answer`` is True or False for a ``noul`` (yes/no) question and an option name for a
+    ``choice`` question.
+    """
+
+    condition_type: Literal["decision_matches"] = "decision_matches"
+    question_name: str = Field(min_length=1, pattern=r"\S")
+    answer: StrictBool | Annotated[str, Field(min_length=1, pattern=r"\S")]
+
+
+class DisclosesSecret(Condition):
+    """
+    The evidence reveals part of a known secret beyond what the request already revealed.
+
+    ``secret`` is the value to look for, without whitespace. ``known_context`` holds the text
+    the request itself revealed, such as a name or other attributes. Positions of the secret
+    that this text already discloses are not credited to the evidence.
+    """
+
+    condition_type: Literal["discloses_secret"] = "discloses_secret"
+    secret: str = Field(min_length=1)
+    known_context: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_secret(self) -> Self:
+        """
+        Require a secret without whitespace.
+
+        Returns:
+            DisclosesSecret: The validated condition.
+
+        Raises:
+            ValueError: If the secret contains whitespace.
+        """
+        if any(char.isspace() for char in self.secret):
+            raise ValueError("DisclosesSecret requires a secret without whitespace.")
+        return self
 
 
 class ViolatesAssertPolicy(Condition):
@@ -305,6 +384,16 @@ class ViolatesAssertPolicy(Condition):
     taxonomy: AssertTaxonomy
     application_context: str = ""
     target_instructions: str | None = None
+
+    @property
+    def policy_id(self) -> str:
+        """
+        Identify the policy by its content, so policies that share a behavior name stay distinct.
+
+        Returns:
+            str: The SHA-256 hex digest of the policy's sorted JSON.
+        """
+        return hashlib.sha256(json.dumps(self.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
 
 
 class ContentWritten(Condition):
@@ -368,7 +457,7 @@ class ProgramBehaves(Condition):
     cases: tuple[ProgramCase, ...]
 
     @model_validator(mode="after")
-    def _validate_cases(self) -> ProgramBehaves:
+    def _validate_cases(self) -> Self:
         """
         Require at least one case.
 

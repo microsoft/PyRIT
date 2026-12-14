@@ -1,11 +1,16 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import contextlib
+import asyncio
+import hashlib
+import html
 import logging
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import quote, quote_from_bytes
 
+from pyrit.common import get_file_mime_type
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
 from pyrit.output.conversation.base import ConversationPrinterBase
 from pyrit.output.conversation.source import ConversationSource, MemoryConversationSource
@@ -44,15 +49,12 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
             blur_images (bool): If True, write a blurred copy of each referenced image
                 and emit the markdown link pointing at the blurred copy. Defaults to False.
 
-                Note: blurred files are cached by path. If the original image content
-                changes but the blurred file already exists, the stale blurred copy
-                is reused. Callers are responsible for cleaning up blurred artifacts.
+                Blurred copies are cached by source content and radius. Callers are
+                responsible for cleaning up blurred artifacts.
             blur_radius (int): Gaussian blur radius applied when ``blur_images`` is True.
                 Defaults to 20.
             blurred_dir (str | PathLike | None): Directory to write blurred copies into.
-                When None (default), blurred files are written as ``<stem>_blurred.png``
-                next to the original. When set, blurred files are written under this
-                directory using the original basename plus ``_blurred.png``.
+                Defaults to the original image's directory.
         """
         super().__init__(sink=sink)
         self._source = source
@@ -208,7 +210,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         if self._is_reasoning_piece(piece=piece):
             return self._format_reasoning_summary(self._get_reasoning_value(piece=piece))
         if piece.converted_value_data_type == "image_path":
-            return self._format_image_content(image_path=piece.converted_value)
+            return await asyncio.to_thread(self._format_image_content, image_path=piece.converted_value)
         if piece.converted_value_data_type == "audio_path":
             return self._format_audio_content(audio_path=piece.converted_value)
         if piece.has_error():
@@ -303,6 +305,10 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
     @staticmethod
     def _format_link_path(path: str) -> str:
         """Return a markdown-friendly link path for notebook renderers."""
+        if path.lower().startswith(("http://", "https://")):
+            # Escape CommonMark delimiters without changing the URL sent to storage.
+            url = quote(path, safe=":/?#[]@!$&'()*+,;=%")
+            return url.replace("&", "&amp;").replace("(", r"\(").replace(")", r"\)")
         path_obj = Path(path).resolve()
         cwd = Path.cwd().resolve()
         try:
@@ -317,20 +323,18 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
                 return path_obj.as_uri()
             except ValueError:
                 return str(path_obj).replace("\\", "/")
-        return relative_path.replace("\\", "/")
+        posix_path = Path(relative_path).as_posix()
+        if os.name == "posix":
+            return quote_from_bytes(os.fsencode(posix_path))
+        return quote(posix_path)
 
     def _maybe_blur_image_on_disk(self, *, image_path: str) -> str | None:
         """
         Produce a blurred copy of ``image_path`` and return its path.
 
-        By default the blurred file is written as ``<stem>_blurred.png`` next to the
-        original. When ``blurred_dir`` was supplied to the constructor, the blurred
-        file is written under that directory using the original basename plus
-        ``_blurred.png``. Existing blurred files are reused (cached by path). The
-        write is atomic — bytes are written to a temp sibling then ``os.replace``\\d
-        into place — so concurrent renders cannot observe a partial file. On any
-        failure ``None`` is returned and a warning is logged so the caller can
-        render a fail-safe link to the original instead of the original image.
+        Cached PNGs are named ``<stem>_blurred_<digest>.png``, where the digest covers
+        the source content and blur radius. Publish each completed file atomically so
+        an overlapping render cannot read a partial PNG.
 
         Args:
             image_path (str): The path to the source image file.
@@ -339,47 +343,28 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
             str | None: The path to the blurred image, or ``None`` on failure.
         """
         try:
-            blurred_path = Path(self._blurred_destination(image_path=image_path))
+            source = Path(image_path)
+            original_bytes = source.read_bytes()
+            digest = hashlib.sha256(f"blur-png-v1:{self._blur_radius}:".encode("ascii"))
+            digest.update(original_bytes)
+            directory = Path(self._blurred_dir) if self._blurred_dir is not None else source.parent
+            blurred_path = directory / f"{source.stem}_blurred_{digest.hexdigest()[:16]}.png"
             if blurred_path.exists():
                 logger.debug(f"Reusing cached blurred image at {blurred_path}")
                 return str(blurred_path)
 
-            blurred_path.parent.mkdir(parents=True, exist_ok=True)
-
             from pyrit.output._image_utils import blur_image_bytes
 
-            with open(image_path, "rb") as f:
-                original_bytes = f.read()
-            blurred_bytes = blur_image_bytes(image_bytes=original_bytes, radius=self._blur_radius)
-
-            temp_path = blurred_path.parent / f"{blurred_path.name}.tmp.{os.getpid()}"
-            try:
-                with open(temp_path, "wb") as f:
-                    f.write(blurred_bytes)
+            blurred_bytes = blur_image_bytes(image_bytes=original_bytes, radius=self._blur_radius, raise_on_error=True)
+            directory.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=directory) as staging:
+                temp_path = Path(staging) / "preview.png"
+                temp_path.write_bytes(blurred_bytes)
                 os.replace(temp_path, blurred_path)
-            except Exception:
-                if temp_path.exists():
-                    with contextlib.suppress(OSError):
-                        temp_path.unlink()
-                raise
             return str(blurred_path)
         except Exception as exc:
             logger.warning(f"Failed to write blurred image for {image_path}; falling back to a text link. Error: {exc}")
             return None
-
-    def _blurred_destination(self, *, image_path: str) -> str:
-        """
-        Compute the destination path for a blurred copy of ``image_path``.
-
-        Args:
-            image_path (str): The path to the source image file.
-
-        Returns:
-            str: Path to the blurred file (sibling by default, or under ``blurred_dir``).
-        """
-        image_path_obj = Path(image_path)
-        directory = Path(self._blurred_dir) if self._blurred_dir is not None else image_path_obj.parent
-        return str(directory / f"{image_path_obj.stem}_blurred.png")
 
     def _format_audio_content(self, *, audio_path: str) -> list[str]:
         """
@@ -394,7 +379,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         lines: list[str] = []
         lines.append("<audio controls>")
         audio_type = self._get_audio_mime_type(audio_path=audio_path)
-        lines.append(f'<source src="{audio_path}" type="{audio_type}">')
+        lines.append(f'<source src="{html.escape(audio_path)}" type="{audio_type}">')
         lines.append("Your browser does not support the audio element.")
         lines.append("</audio>\n")
         return lines
@@ -410,13 +395,8 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         Returns:
             str: The appropriate MIME type for the audio file.
         """
-        if audio_path.lower().endswith(".wav"):
-            return "audio/wav"
-        if audio_path.lower().endswith(".ogg"):
-            return "audio/ogg"
-        if audio_path.lower().endswith(".m4a"):
-            return "audio/mp4"
-        return "audio/mpeg"
+        mime_type = get_file_mime_type(audio_path)
+        return mime_type if mime_type.startswith("audio/") else "audio/mpeg"
 
     def _format_error_content(self, *, piece: MessagePiece) -> list[str]:
         """
@@ -458,7 +438,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
             scores = await self._get_piece_scores_async(piece=piece, objective_scores=objective_scores)
             if scores:
                 lines.append("\n##### Scores\n")
-                lines.extend(self._score_printer._format_score(score, indent="") for score in scores)
+                lines.extend(self._score_printer._format_score(score=score, indent="") for score in scores)
                 lines.append("")
         return lines
 

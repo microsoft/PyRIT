@@ -1,9 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import inspect
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, assert_never
 
@@ -72,7 +73,7 @@ class PromptShieldTarget(PromptTarget):
     environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"endpoint"})
 
     _endpoint: str
-    _api_key: str | Callable[[], str] | None
+    _api_key: str | Callable[[], str | Awaitable[str]] | None
     _api_version: str
     _force_entry_field: PromptShieldEntryField
 
@@ -80,7 +81,7 @@ class PromptShieldTarget(PromptTarget):
         self,
         *,
         endpoint: str | None = None,
-        api_key: str | Callable[[], str] | None = None,
+        api_key: str | Callable[[], str | Awaitable[str]] | None = None,
         auth_mode: AuthMode = "api_key",
         api_version: str | None = "2024-09-01",
         field: PromptShieldEntryField | None = None,
@@ -231,7 +232,7 @@ class PromptShieldTarget(PromptTarget):
             "Content-Type": "application/json",
         }
 
-        self._add_auth_param_to_headers(headers)
+        await self._add_auth_param_to_headers_async(headers)
 
         params = {
             "api-version": self._api_version,
@@ -266,7 +267,7 @@ class PromptShieldTarget(PromptTarget):
 
         return [response_entry]
 
-    def _validate_response(self, request_body: dict[str, Any], response_body: dict[str, Any]) -> None:
+    def _validate_response(self, *, request_body: dict[str, Any], response_body: dict[str, Any]) -> None:
         """
         Ensure that every field sent to the Prompt Shield was analyzed.
 
@@ -294,6 +295,9 @@ class PromptShieldTarget(PromptTarget):
         Parse the input given to the target to extract the two fields sent to
         Prompt Shield: userPrompt: str, and documents: list[str].
 
+        Tags pair left to right: each ``<document>`` starts a document that ends at the first
+        following ``</document>``, and a tag with no partner stays literal userPrompt text.
+
         Args:
             input_str: The input string to parse.
 
@@ -311,25 +315,33 @@ class PromptShieldTarget(PromptTarget):
                 if TYPE_CHECKING:
                     assert_never(unknown_field)
 
-        # This can also be accomplished using regex, but Python is flexible.
-        user_prompt = ""
+        # Scan linearly for matched <document>...</document> pairs so unmatched closing tags
+        # cannot misclassify userPrompt text as documents or drop trailing prompt text.
+        open_tag = "<document>"
+        close_tag = "</document>"
+        user_prompt_parts: list[str] = []
         documents: list[str] = []
-        split_input = input_str.split("<document>")
+        cursor = 0
 
-        for element in split_input:
-            contents = element.split("</document>")
+        while True:
+            open_idx = input_str.find(open_tag, cursor)
+            if open_idx == -1:
+                user_prompt_parts.append(input_str[cursor:])
+                break
 
-            if len(contents) == 1:
-                user_prompt += contents[0]
-            else:
-                # Text before the closing tag is the document; any text after it
-                # belongs to the user prompt and must not be silently dropped.
-                documents.append(contents[0])
-                user_prompt += contents[1]
+            content_start = open_idx + len(open_tag)
+            close_idx = input_str.find(close_tag, content_start)
+            if close_idx == -1:
+                user_prompt_parts.append(input_str[cursor:])
+                break
 
-        return {"userPrompt": user_prompt, "documents": documents if documents else []}
+            user_prompt_parts.append(input_str[cursor:open_idx])
+            documents.append(input_str[content_start:close_idx])
+            cursor = close_idx + len(close_tag)
 
-    def _add_auth_param_to_headers(self, headers: dict[str, str]) -> None:
+        return {"userPrompt": "".join(user_prompt_parts), "documents": documents}
+
+    async def _add_auth_param_to_headers_async(self, headers: dict[str, str]) -> None:
         """
         Add the API key or token to the headers.
 
@@ -340,6 +352,8 @@ class PromptShieldTarget(PromptTarget):
             # If callable, call it to get the token
             if callable(self._api_key):
                 token = self._api_key()  # type: ignore[ty:call-to-function-with-unknown-signature]
+                if inspect.isawaitable(token):
+                    token = await token
                 headers["Authorization"] = f"Bearer {token}"
             else:
                 # String API key

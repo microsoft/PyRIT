@@ -4,18 +4,21 @@ import type {
   ScenarioActiveConversation,
   ScenarioHierarchyGroup,
   ScenarioHierarchyNode,
+  ScenarioProgressResult,
   ScenarioProgressSummary,
   ScenarioRunPlan,
 } from '@/types'
 import { attackConversationRoutePath } from '@/utils/routeParams'
+import { compareAttempts } from '@/utils/scenarioRunProgress'
 
 /** What a scan run knows about its attacks, shared by every place that shows one attack's details. */
 export interface ScenarioRunDetailsContext {
   readonly scenarioResultId: string
   /** The run's Operation, offered first when attaching an attack to a finding. */
-  readonly operationId?: string | null
+  readonly operationId?: string | null | undefined
   readonly plan: ScenarioRunPlan | null
   readonly summary: ScenarioProgressSummary
+  readonly results: readonly ScenarioProgressResult[]
   readonly activeConversations: readonly ScenarioActiveConversation[]
   readonly hierarchyGroups: readonly ScenarioHierarchyGroup[]
   readonly seedObjectives: ReadonlyMap<string, string>
@@ -38,7 +41,7 @@ interface ScenarioAttackDetailsProps {
 export default function ScenarioAttackDetails({
   context, attempt, atomicGroupId = null, hierarchySelection = null, preparing = false, framed = false,
 }: ScenarioAttackDetailsProps) {
-  const { scenarioResultId, plan, summary, activeConversations, hierarchyGroups, seedObjectives } = context
+  const { scenarioResultId, plan, summary, results, activeConversations, hierarchyGroups, seedObjectives } = context
   const groupId = attempt && 'atomic_group_id' in attempt ? attempt.atomic_group_id : atomicGroupId
   const atomicGroup = groupId ? plan?.atomic_groups.find((group) => group.id === groupId) : undefined
   const active = attempt
@@ -54,9 +57,24 @@ export default function ScenarioAttackDetails({
     ?? hierarchyGroups.find((group) => group.atomic_group_id === groupId)?.technique
     ?? null
   const conversationId = active?.conversation_id ?? attempt?.conversation_id
+  const completed = attempt && 'outcome' in attempt ? attempt : null
+  const trialSummary = completed && completed.attempt_index == null
+    ? summary.seed_groups.find((seed) => seed.id === completed.seed_group_id)?.objective_summaries
+      ?.find((item) => item.planned > 1 && item.atomic_group_ids.includes(completed.atomic_group_id))
+    : undefined
+  const latest = trialSummary && completed
+    ? [...results, ...hierarchyGroups.flatMap((group) => group.roots)]
+      .filter((result) => result.attempt_index == null
+        && result.atomic_group_id === completed.atomic_group_id && result.seed_group_id === completed.seed_group_id)
+      .sort(compareAttempts).pop()
+    : undefined
+  const totalRetries = completed && latest?.attack_result_id === completed.attack_result_id
+    ? trialSummary?.trial_retries?.[completed.atomic_group_id]
+    : undefined
   return (
     <AttackAttemptDetails
       attempt={attempt}
+      totalRetries={totalRetries}
       preparing={preparing}
       objective={objective}
       atomicGroup={atomicGroup}

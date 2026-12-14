@@ -196,7 +196,8 @@ async def test_request_carries_json_schema_and_sequence_zero():
 
     await converter.convert_async(prompt=OBJECTIVE)
 
-    sent: Message = target.send_prompt_async.call_args.kwargs["message"]
+    sent = target.send_prompt_async.call_args.kwargs["message"]
+    assert isinstance(sent, Message)
     piece = sent.message_pieces[0]
     assert piece.sequence == 0
     assert piece.prompt_metadata["response_format"] == "json"

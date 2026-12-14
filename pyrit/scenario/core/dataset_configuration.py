@@ -19,21 +19,25 @@ flags such as ``--objectives`` -- restrict which datasets it will resolve from, 
 particular seed type (e.g. ``require_seed_type(SeedObjective)``).
 
 Memory is the source of truth. ``prepare_async`` checks all sources before loading missing
-datasets or explicitly refreshing them from configured or registered providers. Read methods
+datasets or explicitly refreshing them from configured or registered providers, or from the
+settings their prompt generation recorded. Read methods
 never fetch or write. Selection applies each source's limit before the combined ``max_total``
 limit. Inline configurations never touch memory.
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import logging
 import random
 from collections import Counter
+from contextlib import AbstractContextManager, AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Literal, Self, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, TypeVar, cast
 
 from pyrit.common import print_deprecation_message
 from pyrit.memory import CentralMemory
@@ -41,24 +45,35 @@ from pyrit.models import (
     AllAvailableDatasetSize,
     AttackSeedGroup,
     BoundedDatasetSize,
+    DatasetExampleReference,
+    DatasetExampleSelectionError,
     DatasetFetchPolicy,
     IndeterminateDatasetSize,
     ScenarioDatasetSizeEstimate,
     Seed,
     SeedDataset,
     SeedGroup,
+    SeedObjective,
+    SeedPrompt,
+    SeedRecord,
+    SeedSimulatedConversation,
     group_seeds_into_attack_groups,
     scenario_dataset_size_from_limit,
 )
 from pyrit.models.dataset_limit import DatasetLimit, ResolvedDatasetLimit, normalize_dataset_limit
+from pyrit.models.seeds.seed_record import _build_seed, _reject_objective_only_fields, _simulated_conversation_config
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    import uuid
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.memory import MemoryInterface
     from pyrit.memory.memory_interface import PreparedSeedBatch
+    from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.score import ScorerRequirements
+
+logger = logging.getLogger(__name__)
 
 # Dataset-name label that inline ``seeds`` / ``seed_groups`` carry in by-dataset views, since
 # they have no real dataset name. Inline and named sources are mutually exclusive, so this
@@ -71,6 +86,134 @@ _ItemT = TypeVar("_ItemT")
 _candidate_populations: ContextVar[dict[str, list[Seed[Any]]] | None] = ContextVar(
     "dataset_candidate_populations", default=None
 )
+
+# Set while PyRIT copies settings it didn't receive from the caller, such as an API request or a
+# configuration the caller already built, so deprecated fetch settings warn only where they're passed.
+_quiet_fetch_deprecation: ContextVar[bool] = ContextVar("quiet_fetch_deprecation", default=False)
+
+
+@contextmanager
+def _without_fetch_deprecation() -> Generator[None, None, None]:
+    token = _quiet_fetch_deprecation.set(True)
+    try:
+        yield
+    finally:
+        _quiet_fetch_deprecation.reset(token)
+
+
+def _warn_if_fetch_never(fetch: object) -> None:
+    if fetch is DatasetFetchPolicy.NEVER and not _quiet_fetch_deprecation.get():
+        print_deprecation_message(
+            old_item="DatasetFetchPolicy.NEVER", new_item="DatasetFetchPolicy.IF_MISSING", removed_in="1.4.0"
+        )
+
+
+@dataclass
+class _DatasetWriter:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    users: int = 0
+
+
+# Writers keyed by event loop, memory instance and dataset name. An entry lives only while it has users,
+# and its lock is only ever awaited on the loop in its key.
+_dataset_writers: dict[tuple[int, int, str], _DatasetWriter] = {}
+
+
+@dataclass(frozen=True)
+class _PreparationPlan:
+    """What preparing one configuration fetches, and which stored generated datasets it generates again or keeps."""
+
+    policies: dict[str, DatasetFetchPolicy] = field(default_factory=dict)
+    providers: dict[str, SeedDatasetProvider] = field(default_factory=dict)
+    regenerated: frozenset[str] = frozenset()
+    not_regenerated: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def kept(self) -> list[str]:
+        """The stored datasets that ``ALWAYS`` keeps, because nothing refreshes them."""
+        # Planning rejects a missing dataset without a provider, so an unplanned ALWAYS dataset is a stored copy.
+        return [
+            name
+            for name, policy in self.policies.items()
+            if policy is DatasetFetchPolicy.ALWAYS and name not in self.providers
+        ]
+
+
+def _warn_about_kept_copies(*, plans: Sequence[_PreparationPlan]) -> None:
+    not_regenerated = {name: reason for plan in plans for name, reason in plan.not_regenerated.items()}
+    for name, reason in not_regenerated.items():
+        logger.warning("Dataset '%s' can't be generated again, so it keeps its stored copy: %s", name, reason)
+    kept = [name for plan in plans for name in plan.kept if name not in not_regenerated]
+    if kept:
+        logger.warning(
+            "Datasets %s have no provider and can't be generated again, so they keep their stored copies.", kept
+        )
+
+
+def _describe_regeneration_failure(*, name: str, error: Exception) -> str:
+    # The generator's own message rarely names the dataset or the failure that started it.
+    root: BaseException = error
+    while root.__cause__ is not None:
+        root = root.__cause__
+    cause = f" Cause: {type(root).__name__}: {root}" if root is not error else ""
+    return f"Generating dataset '{name}' again failed: {str(error) or type(error).__name__}{cause}"
+
+
+@asynccontextmanager
+async def _dataset_writer_async(*, memory: MemoryInterface, name: str) -> AsyncGenerator[None, None]:
+    """
+    Hold the right to load or refresh one dataset in one memory, within this event loop.
+
+    The key leaves out the provider, so two providers configured for the same name never write it
+    at once. Holding a writer doesn't share data: each holder rechecks memory and fetches for itself.
+
+    Args:
+        memory (MemoryInterface): The memory the dataset is written to.
+        name (str): The dataset name.
+
+    Yields:
+        None: While this caller is the only writer of the dataset.
+    """
+    key = (id(asyncio.get_running_loop()), id(memory), name)
+    writer = _dataset_writers.setdefault(key, _DatasetWriter())
+    writer.users += 1
+    try:
+        async with writer.lock:
+            yield
+    finally:
+        writer.users -= 1
+        if not writer.users:
+            del _dataset_writers[key]
+
+
+def _check_shared_names(configurations: Sequence[DatasetConfiguration]) -> None:
+    # Candidates are keyed by name, so a shared name would validate one batch and commit both.
+    counts = Counter(name for config in configurations for name in dict.fromkeys(config.dataset_names))
+    shared = sorted(name for name, count in counts.items() if count > 1)
+    if shared:
+        raise DatasetConstraintError(
+            f"Datasets {shared} are named by more than one configuration prepared together, such as "
+            "required data and the population. List each dataset in one place."
+        )
+
+
+async def check_configurations_async(*, configurations: Sequence[DatasetConfiguration]) -> None:
+    """
+    Run the checks ``prepare_configurations_async`` makes before fetching, without fetching or writing.
+
+    A run saved before its datasets are prepared uses this to reject sources that can never load, such as a
+    missing dataset with fetch ``never`` or one without a provider, before the run is stored.
+
+    Args:
+        configurations (Sequence[DatasetConfiguration]): The configurations that will be prepared together.
+
+    Raises:
+        DatasetConstraintError: If a dataset is named by more than one configuration, or a source cannot
+            be fetched.
+    """
+    _check_shared_names(configurations)
+    for config in configurations:
+        await config._plan_preparation_async(fetch=None)
 
 
 async def prepare_configurations_async(
@@ -86,55 +229,63 @@ async def prepare_configurations_async(
     each configuration that fetched data and then ``validate_assembly`` run while all fetched
     candidates are visible to reads, so a rejected refresh leaves every stored dataset unchanged.
 
+    Loads and refreshes of the same dataset in the same memory take turns. A caller that waited
+    skips a missing dataset another caller stored meanwhile, and still refreshes one it fetches
+    with ``always``.
+
     Args:
         configurations (Sequence[DatasetConfiguration]): The configurations to prepare together.
-        fetch (DatasetFetchPolicy | None): Optional policy for this operation only.
+        fetch (DatasetFetchPolicy | None): Optional policy for this operation only. ``NEVER`` is deprecated.
         validate_assembly (Callable[[], Awaitable[object]] | None): A check over everything the
             configurations build together, such as a scenario's full assembly.
 
     Raises:
         DatasetConstraintError: If a dataset is named by more than one configuration, a source cannot
             be fetched, or the candidates fail validation.
+        DatasetFetchError: If a provider fails to fetch a dataset.
     """
-    # Candidates are keyed by name, so a shared name would validate one batch and commit both.
-    counts = Counter(name for config in configurations for name in dict.fromkeys(config.dataset_names))
-    shared = sorted(name for name, count in counts.items() if count > 1)
-    if shared:
-        raise DatasetConstraintError(
-            f"Datasets {shared} are named by more than one configuration prepared together, such as "
-            "required data and the population. List each dataset in one place."
-        )
-    fetches = [(config, *await config._fetch_for_preparation_async(fetch=fetch)) for config in configurations]
-    if not any(policies[name] is DatasetFetchPolicy.ALWAYS for _, fetched, policies in fetches for name in fetched):
-        for config, fetched, _ in fetches:
-            for dataset in fetched.values():
-                await config._memory.add_seed_datasets_to_memory_async(
-                    datasets=[dataset], added_by="DatasetConfiguration"
+    _warn_if_fetch_never(fetch)
+    _check_shared_names(configurations)
+    plans = [(config, await config._plan_preparation_async(fetch=fetch)) for config in configurations]
+    _warn_about_kept_copies(plans=[plan for _, plan in plans])
+    writers = {(id(config._memory), name): config._memory for config, plan in plans for name in plan.providers}
+    async with AsyncExitStack() as held:
+        # One acquisition order keeps preparations that share datasets from waiting on each other.
+        for key in sorted(writers):
+            await held.enter_async_context(_dataset_writer_async(memory=writers[key], name=key[1]))
+        fetches = [(config, await config._fetch_planned_async(plan=plan), plan.policies) for config, plan in plans]
+        if not any(policies[name] is DatasetFetchPolicy.ALWAYS for _, fetched, policies in fetches for name in fetched):
+            for config, fetched, _ in fetches:
+                for dataset in fetched.values():
+                    await config._memory.add_seed_datasets_to_memory_async(
+                        datasets=[dataset], added_by="DatasetConfiguration"
+                    )
+            return
+        prepared: list[tuple[DatasetConfiguration, dict[str, PreparedSeedBatch], dict[str, DatasetFetchPolicy]]] = []
+        for config, fetched, policies in fetches:
+            batches = {
+                name: await config._memory.prepare_seed_batch_async(
+                    seeds=dataset.seeds, added_by="DatasetConfiguration"
                 )
-        return
-    prepared: list[tuple[DatasetConfiguration, dict[str, PreparedSeedBatch], dict[str, DatasetFetchPolicy]]] = []
-    for config, fetched, policies in fetches:
-        batches = {
-            name: await config._memory.prepare_seed_batch_async(seeds=dataset.seeds, added_by="DatasetConfiguration")
-            for name, dataset in fetched.items()
-        }
-        prepared.append((config, batches, policies))
-    candidates = {name: batch.seeds for _, batches, _ in prepared for name, batch in batches.items()}
-    token = _candidate_populations.set(candidates)
-    try:
-        for config, batches, _ in prepared:
-            if batches:
-                await config.with_overrides()._validate_candidate_population_async()
-        if validate_assembly is not None:
-            await validate_assembly()
-    finally:
-        _candidate_populations.reset(token)
-    for config, batches, policies in prepared:
-        for name, batch in batches.items():
-            if policies[name] is DatasetFetchPolicy.ALWAYS:
-                await config._memory.replace_prepared_seed_batch_async(dataset_name=name, batch=batch)
-            else:
-                await config._memory.add_prepared_seed_batch_async(batch)
+                for name, dataset in fetched.items()
+            }
+            prepared.append((config, batches, policies))
+        candidates = {name: batch.seeds for _, batches, _ in prepared for name, batch in batches.items()}
+        token = _candidate_populations.set(candidates)
+        try:
+            for config, batches, _ in prepared:
+                if batches:
+                    await config.with_overrides()._validate_candidate_population_async()
+            if validate_assembly is not None:
+                await validate_assembly()
+        finally:
+            _candidate_populations.reset(token)
+        for config, batches, policies in prepared:
+            for name, batch in batches.items():
+                if policies[name] is DatasetFetchPolicy.ALWAYS:
+                    await config._memory.replace_prepared_seed_batch_async(dataset_name=name, batch=batch)
+                else:
+                    await config._memory.add_prepared_seed_batch_async(batch)
 
 
 class _Unset(Enum):
@@ -163,7 +314,8 @@ class DatasetSource:
     A named dataset, with an optional provider, selection limit, fetch policy, and scorer needs.
 
     A configured provider must use the source name. Preparation keeps stored data unless
-    the effective fetch policy explicitly requests a refresh.
+    the effective fetch policy explicitly requests a refresh. ``fetch`` is deprecated: set the
+    policy on the configuration instead.
     Generation count and selection limits are independent. Use one writer per dataset
     name: concurrent runs can otherwise generate and store different batches.
 
@@ -195,6 +347,11 @@ class DatasetSource:
             raise DatasetConstraintError(f"'max_size': {exc}") from exc
         if self.fetch is not None and not isinstance(self.fetch, DatasetFetchPolicy):
             raise DatasetConstraintError("'fetch' must be a DatasetFetchPolicy.")
+        if self.fetch is not None and not _quiet_fetch_deprecation.get():
+            print_deprecation_message(
+                old_item="DatasetSource(fetch=...)", new_item="DatasetConfiguration(fetch=...)", removed_in="1.4.0"
+            )
+            _warn_if_fetch_never(self.fetch)
         if self.scorer_requirements is not None:
             from pyrit.score import ScorerRequirements
 
@@ -277,6 +434,21 @@ class MissingDatasetError(DatasetConstraintError):
         Args:
             message (str): The error message.
             dataset_name (str): The dataset that has no seeds in memory.
+        """
+        super().__init__(message)
+        self.dataset_name = dataset_name
+
+
+class DatasetFetchError(RuntimeError):
+    """Raised when a dataset's provider fails to fetch it, naming that dataset; the provider's error is the cause."""
+
+    def __init__(self, message: str, *, dataset_name: str) -> None:
+        """
+        Initialize the error.
+
+        Args:
+            message (str): The error message.
+            dataset_name (str): The dataset the provider failed to fetch.
         """
         super().__init__(message)
         self.dataset_name = dataset_name
@@ -472,7 +644,9 @@ class DatasetConfiguration:
             max_per_dataset (DatasetLimit): Source cap. None, empty, and "default" use the default;
                 "all" removes the cap.
             max_total (DatasetLimit | _Unset): Combined cap, with the same default/all semantics.
-            fetch (DatasetFetchPolicy | _Unset): Default preparation policy; defaults to IF_MISSING.
+            fetch (DatasetFetchPolicy | _Unset): Preparation policy; defaults to IF_MISSING. ALWAYS refreshes
+                every source that has a configured or registered provider and keeps the stored copy of one
+                without. NEVER is deprecated.
             dataset_names (list[str] | None): Deprecated alias for sources.
             max_dataset_size (DatasetLimit | _Unset): Deprecated alias for max_total.
             filters (dict[str, list[str]] | None): Filters passed to ``MemoryInterface.get_seeds``
@@ -496,6 +670,7 @@ class DatasetConfiguration:
                 raise ValueError("Use only one of 'max_dataset_size' and 'max_total'.")
             _deprecated_argument(old="max_dataset_size=...", new="max_total=...")
             max_total = max_dataset_size
+        _warn_if_fetch_never(fetch)
         if not isinstance(auto_fetch, _Unset):
             if not isinstance(fetch, _Unset):
                 raise ValueError("Use only one of 'auto_fetch' and 'fetch'.")
@@ -597,6 +772,7 @@ class DatasetConfiguration:
             name="max_per_dataset", value=max_per_dataset, default=self.max_per_dataset
         )
         result.max_total = _resolve_limit(name="max_total", value=max_total, default=self.max_total)
+        _warn_if_fetch_never(fetch)
         if not isinstance(fetch, _Unset):
             result.fetch = fetch
         if filters is not None:
@@ -614,43 +790,105 @@ class DatasetConfiguration:
         """Whether this configuration can select a subset of its groups."""
         return self.max_total != "all" or any(self.source_limit(source.name) != "all" for source in self.sources)
 
+    @property
+    def has_exact_population(self) -> bool:
+        """
+        Whether this configuration runs a fixed population that no technique may skip or adapt.
+
+        An exact population reports its own size budget, which no dataset cap narrows.
+        """
+        return False
+
+    def validate_technique_factories(
+        self, factories: Mapping[str, AttackTechniqueFactory], *, inspect_only: bool = False
+    ) -> None:
+        """
+        Check that the selected techniques can run this population.
+
+        A sampled population accepts every technique; the scenario's skip policy decides which
+        groups each technique runs. An exact population overrides this to reject a technique
+        that would skip or adapt a selected example.
+
+        Args:
+            factories: The selected technique factories, keyed by technique name.
+            inspect_only: Check stored inspection data instead of rebuilding executable seeds.
+        """
+        return
+
     def _preparation_sources(self) -> list[tuple[DatasetSource, DatasetFetchPolicy]]:
         return [(source, source.fetch or self.fetch) for source in self.sources]
 
-    async def prepare_async(self, *, fetch: DatasetFetchPolicy | None = None) -> None:
+    async def get_missing_dataset_names_async(self) -> list[str]:
+        """
+        Check source availability without reading seed bodies or fetching providers.
+
+        Returns:
+            list[str]: Selected names that are not stored in this configuration's memory.
+        """
+        names = self.dataset_names
+        if not names:
+            return []
+        stored = set(await self._memory.get_seed_dataset_names_async())
+        return [name for name in names if name not in stored]
+
+    async def prepare_async(
+        self,
+        *,
+        fetch: DatasetFetchPolicy | None = None,
+        validate_assembly: Callable[[], Awaitable[object]] | None = None,
+    ) -> None:
         """
         Check all sources, then load or refresh datasets from configured or registered providers.
 
         A refresh validates candidate and retained populations through the configuration's
         normal filters, grouping, and validators before any write. Validation does not sample
-        or replace stored seeds.
+        or replace stored seeds. Under ``ALWAYS``, a stored dataset without a provider is
+        generated again, with model calls, when its prompt generation recorded its settings and
+        targets that are registered (``get_recorded_generation_providers_async``); any other one
+        keeps its stored copy, and a warning names it and why.
 
         Args:
             fetch: Optional policy for this operation only. Source settings remain unchanged.
+                ``NEVER`` is deprecated.
+            validate_assembly (Callable[[], Awaitable[object]] | None): An additional unsampled
+                assembly check against refresh candidates before any dataset write.
 
         Raises:
             DatasetConstraintError: If a source cannot be fetched or provider data is invalid.
+            DatasetFetchError: If a provider fails to fetch a dataset.
         """
-        await prepare_configurations_async(configurations=[self], fetch=fetch)
+        await prepare_configurations_async(configurations=[self], fetch=fetch, validate_assembly=validate_assembly)
 
-    async def _fetch_for_preparation_async(
-        self, *, fetch: DatasetFetchPolicy | None
-    ) -> tuple[dict[str, SeedDataset], dict[str, DatasetFetchPolicy]]:
+    async def check_preparation_async(self) -> None:
         """
-        Check all sources and fetch the datasets that preparation would write, without writing.
+        Run the checks ``prepare_async`` makes before fetching, without fetching or writing.
+
+        Raises:
+            DatasetConstraintError: If a source cannot be fetched.
+        """
+        await check_configurations_async(configurations=[self])
+
+    async def _plan_preparation_async(self, *, fetch: DatasetFetchPolicy | None) -> _PreparationPlan:
+        """
+        Check all sources and resolve a provider for each dataset preparation would write, without fetching.
+
+        Under ``ALWAYS``, a stored dataset with no configured or registered provider is generated again when
+        its generation recorded how (``get_recorded_generation_providers_async``). Otherwise it keeps its
+        stored copy: it's left out of the plan, and preparation logs a warning naming it. A missing dataset
+        without a provider still fails.
 
         Returns:
-            tuple[dict[str, SeedDataset], dict[str, DatasetFetchPolicy]]: The fetched datasets and
-            every source's effective policy, keyed by dataset name.
+            _PreparationPlan: Every source's effective policy, the provider for each dataset to fetch, which of
+            them generate a stored dataset again, and why each other stored generated dataset can't be.
 
         Raises:
-            DatasetConstraintError: If a source cannot be fetched or provider data is invalid.
+            DatasetConstraintError: If a source cannot be fetched.
         """
         self.validate_configuration()
         if fetch is not None and not isinstance(fetch, DatasetFetchPolicy):
             raise DatasetConstraintError("'fetch' must be a DatasetFetchPolicy.")
         if self.source_kind is DatasetSourceKind.INLINE:
-            return {}, {}
+            return _PreparationPlan()
         policies: dict[str, DatasetFetchPolicy] = {}
         configured_providers: dict[str, SeedDatasetProvider | None] = {}
         for source, policy in self._preparation_sources():
@@ -663,7 +901,7 @@ class DatasetConfiguration:
             policies[name] = policy
             configured_providers[name] = source.provider
         if not policies:
-            return {}, {}
+            return _PreparationPlan()
         stored_names = set(await self._memory.get_seed_dataset_names_async())
         to_fetch: list[str] = []
         for name, policy in policies.items():
@@ -673,30 +911,85 @@ class DatasetConfiguration:
                 raise DatasetConstraintError(f"Dataset '{name}' is missing and fetch is 'never'. Import it first.")
             to_fetch.append(name)
         if not to_fetch:
-            return {}, policies
+            return _PreparationPlan(policies=policies)
+        from pyrit.datasets import get_recorded_generation_providers_async
+
+        providers = await self._find_providers_async(
+            names=to_fetch, configured_providers=configured_providers, stored_names=stored_names
+        )
+        # Planning rejected every missing dataset without a provider, so the rest are stored.
+        kept = [name for name in to_fetch if name not in providers]
+        regenerated, not_regenerated = (
+            await get_recorded_generation_providers_async(dataset_names=kept, memory=self._memory) if kept else ({}, {})
+        )
+        providers.update(regenerated)
+        return _PreparationPlan(
+            policies=policies,
+            providers={name: providers[name] for name in to_fetch if name in providers},
+            regenerated=frozenset(regenerated),
+            not_regenerated=not_regenerated,
+        )
+
+    async def _find_providers_async(
+        self,
+        *,
+        names: list[str],
+        configured_providers: dict[str, SeedDatasetProvider | None],
+        stored_names: set[str],
+    ) -> dict[str, SeedDatasetProvider]:
+        """
+        Find each dataset's configured or registered provider.
+
+        Returns:
+            dict[str, SeedDatasetProvider]: The providers found, keyed by dataset name.
+
+        Raises:
+            DatasetConstraintError: If a missing dataset has no provider.
+        """
         from pyrit.datasets import SeedDatasetProvider
 
-        providers = {name: provider for name in to_fetch if (provider := configured_providers[name]) is not None}
-        unresolved = [name for name in to_fetch if name not in providers]
+        providers = {name: provider for name in names if (provider := configured_providers[name]) is not None}
+        unresolved = [name for name in names if name not in providers]
         if unresolved:
             providers.update(await SeedDatasetProvider.get_providers_by_name_async(dataset_names=unresolved))
-        unavailable = [name for name in to_fetch if name not in providers]
-        refresh_unavailable = [name for name in unavailable if policies[name] is DatasetFetchPolicy.ALWAYS]
-        if refresh_unavailable:
-            raise DatasetConstraintError(
-                f"Datasets {refresh_unavailable} have no provider to refresh from. "
-                "Use 'never' or 'if_missing' to keep stored data."
-            )
+        unavailable = [name for name in names if name not in providers and name not in stored_names]
         if unavailable:
             raise DatasetConstraintError(f"Datasets {unavailable} are missing and have no provider. Import them first.")
+        return providers
+
+    async def _fetch_planned_async(self, *, plan: _PreparationPlan) -> dict[str, SeedDataset]:
+        """
+        Fetch the planned datasets, while holding their writers, without writing.
+
+        A missing dataset that another writer stored after planning is skipped; ``always`` still refreshes.
+
+        Returns:
+            dict[str, SeedDataset]: The fetched datasets, keyed by dataset name.
+
+        Raises:
+            DatasetConstraintError: If provider data is invalid.
+            DatasetFetchError: If a provider fails to fetch a dataset, or generating one again fails; it names
+                the dataset and the provider's error is its cause.
+        """
+        if not plan.providers:
+            return {}
+        stored_names = set(await self._memory.get_seed_dataset_names_async())
         fetched: dict[str, SeedDataset] = {}
-        for name in to_fetch:
-            refresh = policies[name] is DatasetFetchPolicy.ALWAYS
-            dataset = (
-                await providers[name].fetch_dataset_async(cache=False)
-                if refresh
-                else await providers[name].fetch_dataset_async()
-            )
+        for name, provider in plan.providers.items():
+            refresh = plan.policies[name] is DatasetFetchPolicy.ALWAYS
+            if name in stored_names and not refresh:
+                continue
+            try:
+                dataset = (
+                    await provider.fetch_dataset_async(cache=False) if refresh else await provider.fetch_dataset_async()
+                )
+            except Exception as error:
+                message = (
+                    _describe_regeneration_failure(name=name, error=error)
+                    if name in plan.regenerated
+                    else f"Couldn't fetch dataset '{name}' from its provider: {type(error).__name__}: {error}"
+                )
+                raise DatasetFetchError(message, dataset_name=name) from error
             if (
                 not dataset.seeds
                 or dataset.dataset_name != name
@@ -707,7 +1000,7 @@ class DatasetConfiguration:
                 )
             SeedDataset.group_seed_prompts_by_prompt_group_id(dataset.seeds)
             fetched[name] = dataset
-        return fetched, policies
+        return fetched
 
     async def _validate_candidate_population_async(self) -> None:
         """Validate raw configuration populations before replacement."""
@@ -803,6 +1096,20 @@ class DatasetConfiguration:
             return scenario_dataset_size_from_limit(self.max_total)
         total = sum(limit for limit in limits if isinstance(limit, int))
         return BoundedDatasetSize(value=min(total, self.max_total) if self.max_total != "all" else total)
+
+    def _attack_building_scope(
+        self, *, planned_groups: Sequence[AttackSeedGroup] | None = None
+    ) -> AbstractContextManager[None]:
+        """
+        Return the context ``Scenario.initialize_async`` builds atomic attacks in.
+
+        Args:
+            planned_groups: A resumed run's stored groups, or None for a new run.
+
+        Returns:
+            AbstractContextManager[None]: A context with no effect. An exact example selection overrides it.
+        """
+        return nullcontext()
 
     def validate_configuration(self) -> None:
         """
@@ -953,6 +1260,12 @@ class DatasetConfiguration:
         return random.sample(items, self.max_total)
 
 
+class _AttackGroupSampler(Protocol):
+    def __call__(
+        self, *, configuration: DatasetAttackConfiguration, groups: dict[str, list[AttackSeedGroup]]
+    ) -> dict[str, list[AttackSeedGroup]]: ...
+
+
 @dataclass(frozen=True)
 class _ResolvedAttackGroups:
     """A per-read snapshot that validates compound populations before any sampling."""
@@ -961,15 +1274,19 @@ class _ResolvedAttackGroups:
     groups: dict[str, list[AttackSeedGroup]]
     children: tuple[_ResolvedAttackGroups, ...] = ()
 
-    def select(self, *, apply_sampling: bool) -> dict[str, list[AttackSeedGroup]]:
+    def select(
+        self, *, apply_sampling: bool, sampler: _AttackGroupSampler | None = None
+    ) -> dict[str, list[AttackSeedGroup]]:
         if not apply_sampling:
             return self.groups
         groups = self.groups
         if self.children:
             groups = {}
             for child in self.children:
-                for name, population in child.select(apply_sampling=True).items():
+                for name, population in child.select(apply_sampling=True, sampler=sampler).items():
                     groups.setdefault(name, []).extend(population)
+        if sampler is not None:
+            return sampler(configuration=self.configuration, groups=groups)
         return self.configuration._sample_groups_by_dataset(groups)
 
 
@@ -1050,7 +1367,7 @@ class DatasetAttackConfiguration(DatasetConfiguration):
                 dataset name, and the flat resolved seeds with their source kind.
 
         Raises:
-            DatasetConstraintError: If a configured dataset yields no seeds.
+            DatasetConstraintError: If a configured dataset yields no seeds or its seeds can't form attack groups.
         """
         inline = self._inline_attack_groups()
         if inline is not None:
@@ -1059,7 +1376,14 @@ class DatasetAttackConfiguration(DatasetConfiguration):
             return {INLINE_DATASET_NAME: inline}, resolved
 
         seeds_by_dataset = await self._collect_named_seeds_async()
-        groups_by_dataset = {name: self._build_attack_groups(seeds) for name, seeds in seeds_by_dataset.items()}
+        groups_by_dataset = {}
+        for name, seeds in seeds_by_dataset.items():
+            try:
+                groups_by_dataset[name] = self._build_attack_groups(seeds)
+            except ValueError as exc:
+                raise DatasetConstraintError(
+                    f"Dataset '{name}' has seeds that can't form attack groups: {exc}"
+                ) from exc
         all_seeds = [seed for seeds in seeds_by_dataset.values() for seed in seeds]
         resolved = ResolvedDataset(
             seeds=all_seeds,
@@ -1078,8 +1402,7 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         Args:
             apply_sampling (bool): When True (default), apply source and total sampling.
                 Pass False to resolve the full, deterministic dataset with no ``random.sample``
-                draw -- used on resume so the persisted objective subset can be reconstructed
-                exactly rather than intersected against a fresh (divergent) sample.
+                draw, as dataset preparation and compatibility checks do.
 
         Returns:
             list[AttackSeedGroup]: The validated attack groups (sampled when ``apply_sampling``
@@ -1098,16 +1421,16 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         """
         Resolve attack groups keyed by dataset name, globally sampled.
 
-        Inline configs resolve under the ``INLINE_DATASET_NAME`` label. Validate the
-        full seed set, apply source limits, then apply ``max_total`` to the union.
+        Inline configs resolve under the ``INLINE_DATASET_NAME`` label; an exact example
+        selection keeps each example's source dataset name. Validate the full seed set,
+        apply source limits, then apply ``max_total`` to the union.
         Survivors retain their source association. A source with no selected groups
         keeps its key with an empty list.
 
         Args:
             apply_sampling (bool): When True (default), apply source and total sampling.
                 Pass False to resolve the full, deterministic dataset with no ``random.sample``
-                draw -- used on resume so the persisted objective subset can be reconstructed
-                exactly rather than intersected against a fresh (divergent) sample.
+                draw, as dataset preparation and compatibility checks do.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Dataset name -> attack groups (sampled when
@@ -1131,7 +1454,7 @@ class DatasetAttackConfiguration(DatasetConfiguration):
 
         Args:
             groups_by_population (dict[str, list[AttackSeedGroup]]): Assembled groups keyed by population.
-            apply_sampling (bool): When True (default), apply ``max_total``. Resume passes False.
+            apply_sampling (bool): When True (default), apply ``max_total``.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: The validated, limited groups.
@@ -1196,6 +1519,402 @@ class DatasetAttackConfiguration(DatasetConfiguration):
     def _sample_source_groups(self, *, name: str, groups: list[AttackSeedGroup]) -> list[AttackSeedGroup]:
         limit = self.source_limit(name)
         return random.sample(groups, limit) if limit != "all" and len(groups) > limit else groups
+
+
+_INSPECTION_FIELDS = {
+    "id",
+    "origin",
+    "value",
+    "value_sha256",
+    "name",
+    "dataset_name",
+    "harm_categories",
+    "description",
+    "authors",
+    "groups",
+    "source",
+    "date_added",
+    "added_by",
+    "metadata",
+    "prompt_group_id",
+    "is_general_technique",
+}
+
+
+class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
+    """
+    Inline population of already resolved dataset examples.
+
+    Sampling is off and the size budget is the example count. The scenario estimate reads
+    that budget and does not build seeds. ``SeedPrompt`` and ``SeedObjective`` objects are
+    built from the stored records when the selected techniques are checked and at launch.
+    A simulated conversation stays stored JSON until that build, which is also when a
+    legacy prompt file is opened.
+    """
+
+    def __init__(self, *, examples: Sequence[tuple[DatasetExampleReference, Sequence[SeedRecord]]]) -> None:
+        """
+        Hold resolved examples without reading memory again.
+
+        Args:
+            examples: References and their stored members, in request order.
+        """
+        # Exact selections never fetch; the caller didn't choose the deprecated policy.
+        with _without_fetch_deprecation():
+            super().__init__(max_per_dataset="all", max_total="all", fetch=DatasetFetchPolicy.NEVER)
+        self._selected_examples = tuple((reference, tuple(members)) for reference, members in examples)
+        self._resume_only = False
+
+    @classmethod
+    def for_resume(cls) -> ExactExampleDatasetConfiguration:
+        """
+        Return the exact-selection configuration a resumed run passes to its scenario.
+
+        Resume rebuilds the population from the seed groups stored with the run, so the
+        selected examples are not read again and a later edit or delete of a selected row
+        doesn't affect the run. The configuration keeps the exact-selection identity the run
+        was planned with and holds no examples. Building groups from it raises.
+
+        Returns:
+            ExactExampleDatasetConfiguration: An exact-selection configuration for resume only.
+        """
+        configuration = cls(examples=())
+        configuration._resume_only = True
+        return configuration
+
+    @property
+    def source_kind(self) -> DatasetSourceKind:
+        """Exact examples are inline records, not a named dataset read."""
+        return DatasetSourceKind.INLINE
+
+    @property
+    def has_exact_population(self) -> bool:
+        """Selected examples run unchanged, at the resolved example count."""
+        return True
+
+    def _default_max_total(self) -> ResolvedDatasetLimit:
+        return "all"
+
+    def _default_max_per_dataset(self) -> ResolvedDatasetLimit:
+        return "all"
+
+    def validate_configuration(self) -> None:
+        """
+        Reject settings that could change the resolved exact population.
+
+        Raises:
+            DatasetExampleSelectionError: If limits, filters, or fetch settings replace exact mode.
+        """
+        super().validate_configuration()
+        if (
+            self.sources
+            or self.max_per_dataset != "all"
+            or self.has_sampling_limits
+            or self.filters
+            or self.fetch is not DatasetFetchPolicy.NEVER
+        ):
+            raise DatasetExampleSelectionError(
+                code="conflicting_mode",
+                detail="Exact example selection cannot be combined with dataset sources, filters, limits, or fetch.",
+            )
+
+    def get_size_budget(self) -> BoundedDatasetSize:
+        """
+        Return the resolved example count.
+
+        An inline configuration with ``max_total="all"`` would otherwise report that the
+        count is unavailable. The examples are already known, so the budget is N.
+
+        Returns:
+            BoundedDatasetSize: One unit per selected example.
+        """
+        return BoundedDatasetSize(value=len(self._selected_examples))
+
+    @contextmanager
+    def _attack_building_scope(self, *, planned_groups: Sequence[AttackSeedGroup] | None = None) -> Generator[None]:
+        """
+        Keep this exact population unchanged while a scenario builds its attacks.
+
+        Inside the scope, ``filter_seed_groups`` raises ``DatasetExampleSelectionError`` with code
+        ``unsupported`` instead of skipping or adapting a selected example. A new run identifies each
+        selected seed by its reference. A resumed run identifies the seeds of its stored planned groups:
+        the selection key comes from the seed's dataset name and the example id from a group of several
+        seeds, which share it. A stored single-seed group doesn't record whether its example id was the
+        seed id or a group id, so its error has no example id.
+
+        Args:
+            planned_groups: A resumed run's stored groups, or None for a new run.
+
+        Yields:
+            None: Control while the scenario builds its attacks.
+        """
+        from pyrit.scenario.core.technique_requirements import _exact_examples
+
+        examples: dict[tuple[str | None, uuid.UUID], tuple[str, uuid.UUID | None]] = {
+            (member.dataset_name or None, member.id): (reference.selection_key, reference.example_id)
+            for reference, members in self._selected_examples
+            for member in members
+        }
+        for group in planned_groups or ():
+            example_id = group.seeds[0].prompt_group_id if len(group.seeds) > 1 else None
+            for seed in group.seeds:
+                if seed.id is not None:
+                    examples.setdefault(
+                        (seed.dataset_name or None, seed.id), (_dataset_selection_key(seed.dataset_name), example_id)
+                    )
+        token = _exact_examples.set(examples)
+        try:
+            yield
+        finally:
+            _exact_examples.reset(token)
+
+    async def _build_groups_by_dataset_async(self) -> tuple[dict[str, list[AttackSeedGroup]], ResolvedDataset]:
+        """
+        Build exact groups at the shared resolution seam, without reading memory again.
+
+        Each group is keyed by the dataset its example was selected from, in request order,
+        so scenarios that group or name attacks by dataset keep that identity. An example
+        from an unnamed dataset is keyed by ``INLINE_DATASET_NAME``.
+
+        Returns:
+            tuple[dict[str, list[AttackSeedGroup]], ResolvedDataset]: Selected groups and their full seed population.
+
+        Raises:
+            DatasetExampleSelectionError: If a selected example cannot be built into one group.
+        """
+        if self._resume_only:
+            raise DatasetExampleSelectionError(
+                code="unsupported",
+                detail="A resumed exact selection runs the seed groups stored with the run.",
+            )
+        groups = await asyncio.to_thread(self._build_selected_groups)
+        flattened = [seed for group in groups for seed in group.seeds]
+        resolved = ResolvedDataset(seeds=flattened, source_kind=self.source_kind, dataset_names=())
+        grouped: dict[str, list[AttackSeedGroup]] = {}
+        for group in groups:
+            grouped.setdefault(group.seeds[0].dataset_name or INLINE_DATASET_NAME, []).append(group)
+        return grouped, resolved
+
+    def validate_technique_factories(
+        self, factories: Mapping[str, AttackTechniqueFactory], *, inspect_only: bool = False
+    ) -> None:
+        """
+        Reject techniques that would skip a selected example or change its content.
+
+        Uses the shared technique compatibility checks. The scenario's skip policy and
+        objective-only adaptation would otherwise run fewer examples, or fewer prompts,
+        than were selected. This builds the selected groups, so call it off the event loop.
+
+        With ``inspect_only`` the groups are built from stored inspection data: seed types,
+        roles, sequences, and a simulated conversation's stored ``num_turns`` and ``sequence``.
+        No executable ``SeedSimulatedConversation`` is validated and no prompt template is
+        loaded, so a configured estimate stays free of file reads. Launch passes ``False`` and
+        checks the fully built groups it will run.
+
+        Args:
+            factories: The selected technique factories, keyed by technique name.
+            inspect_only: Check stored inspection data instead of rebuilding executable seeds.
+
+        Raises:
+            DatasetExampleSelectionError: If a technique cannot run a selected example unchanged,
+                or the example cannot be built into one group.
+        """
+        from pyrit.scenario.core.technique_requirements import (
+            IncompatibleTechniqueError,
+            require_unchanged_seed_group,
+        )
+
+        if not factories:
+            return
+        groups = self._build_selected_groups(inspect_only=inspect_only)
+        for name, factory in factories.items():
+            for (reference, _), group in zip(self._selected_examples, groups, strict=True):
+                try:
+                    require_unchanged_seed_group(
+                        seed_group=group,
+                        requirements=factory.requirements.seed_group,
+                        seed_technique=factory.seed_technique,
+                        validate_group=factory.validate_group_adversarial_prompts,
+                    )
+                except IncompatibleTechniqueError as exc:
+                    raise DatasetExampleSelectionError(
+                        code="unsupported",
+                        selection_key=reference.selection_key,
+                        example_id=reference.example_id,
+                        detail=(
+                            f"Technique '{name}' cannot run this example unchanged: {_public_group_build_reason(exc)}"
+                        ),
+                    ) from exc
+
+    def _build_selected_groups(self, *, inspect_only: bool = False) -> list[AttackSeedGroup]:
+        """
+        Build every selected group off the event loop, in request order.
+
+        Args:
+            inspect_only: Represent a simulated conversation by its stored inspection data
+                instead of rebuilding it, so no prompt template is loaded.
+
+        Returns:
+            list[AttackSeedGroup]: One group per selected example.
+
+        Raises:
+            DatasetExampleSelectionError: If a stored example cannot be built into one group.
+        """
+        return [
+            self._build_attack_group(reference=reference, members=members, inspect_only=inspect_only)
+            for reference, members in self._selected_examples
+        ]
+
+    def _build_attack_group(
+        self, *, reference: DatasetExampleReference, members: Sequence[SeedRecord], inspect_only: bool = False
+    ) -> AttackSeedGroup:
+        """
+        Build one attack group for the technique check or for launch.
+
+        Reference resolution and the scenario estimate do not call this. A group the scenario models cannot
+        construct becomes ``unsupported`` here, with the example id and the reason,
+        instead of an untyped constructor error.
+
+        Returns:
+            AttackSeedGroup: The group for this selected example.
+
+        Raises:
+            DatasetExampleSelectionError: If the stored members cannot be built into one group.
+        """
+        try:
+            seeds = [
+                _seed_from_record(record=member, reference=reference, inspect_only=inspect_only) for member in members
+            ]
+            return AttackSeedGroup(seeds=seeds)
+        except DatasetExampleSelectionError:
+            raise
+        except (OSError, ValueError) as exc:
+            raise DatasetExampleSelectionError(
+                code="unsupported",
+                selection_key=reference.selection_key,
+                example_id=reference.example_id,
+                detail=_public_group_build_reason(exc),
+            ) from exc
+
+
+def _public_group_build_reason(exc: BaseException) -> str:
+    """
+    Return a group-construction reason that does not repeat stored seed text.
+
+    Returns:
+        str: The constructor's reason, without seed values or the raw input payload.
+    """
+    messages: list[str] = []
+    errors = getattr(exc, "errors", None)
+    if callable(errors):
+        for error in errors():
+            message = error.get("msg") if isinstance(error, dict) else None
+            if isinstance(message, str):
+                messages.append(message)
+    if not messages:
+        messages.append(str(exc))
+    cleaned: list[str] = []
+    for message in messages:
+        if message.startswith("Value error, "):
+            message = message[len("Value error, ") :]
+        message = message.split(" Seeds (", 1)[0].strip()
+        if message and message not in cleaned:
+            cleaned.append(message)
+    return "; ".join(cleaned) or "The stored example cannot be built into one attack group."
+
+
+def _dataset_selection_key(dataset_name: str | None) -> str:
+    """
+    Return the browse selection key of a dataset.
+
+    Returns:
+        str: ``dataset:named:<name>``, or ``dataset:unnamed`` for seeds without a dataset name.
+    """
+    return f"dataset:named:{dataset_name}" if dataset_name else "dataset:unnamed"
+
+
+def _seed_from_record(
+    *, record: SeedRecord, reference: DatasetExampleReference, inspect_only: bool = False
+) -> SeedPrompt | SeedObjective | SeedSimulatedConversation:
+    """
+    Build an executable seed from stored fields with the builder ``SeedEntry.get_seed`` uses.
+
+    Simulated conversations may open legacy prompt files. Other seed types are built in memory.
+    With ``inspect_only`` a simulated conversation is represented by its stored inspection data
+    and never opens a file.
+
+    Returns:
+        Seed: The seed model for one stored record.
+
+    Raises:
+        DatasetExampleSelectionError: If a non-objective seed has conditions or decomposition
+            fields, or the stored record cannot be built.
+    """
+    is_simulated = record.seed_type == "simulated_conversation"
+    try:
+        _reject_objective_only_fields(record)
+        if is_simulated:
+            _simulated_conversation_config(record)
+    except ValueError as exc:
+        raise DatasetExampleSelectionError(
+            code="unsupported",
+            selection_key=reference.selection_key,
+            example_id=reference.example_id,
+            detail=str(exc),
+        ) from exc
+    try:
+        if is_simulated and inspect_only:
+            return _simulated_conversation_for_inspection(record)
+        return _build_seed(record)
+    except (OSError, ValueError) as exc:
+        prefix = "The stored simulated conversation cannot be built: " if is_simulated else ""
+        raise DatasetExampleSelectionError(
+            code="unsupported",
+            selection_key=reference.selection_key,
+            example_id=reference.example_id,
+            detail=f"{prefix}{_public_group_build_reason(exc)}",
+        ) from exc
+
+
+def _simulated_conversation_for_inspection(record: SeedRecord) -> SeedSimulatedConversation:
+    """
+    Represent a stored simulated conversation by its inspection data only.
+
+    Compatibility checks read a simulated conversation's type, group, ``num_turns``, and
+    ``sequence``, never its prompts. This builds an unvalidated placeholder from those stored
+    fields with ``model_construct``: no validator runs, so neither a legacy ``*_path`` input
+    nor the default simulated-target template is loaded. The placeholder is never executed;
+    launch rebuilds the seed with the shared stored-seed builder.
+
+    Returns:
+        SeedSimulatedConversation: An inert placeholder carrying the stored inspection data.
+
+    Raises:
+        ValueError: If the stored configuration is not JSON or has invalid ``num_turns`` or
+            ``sequence`` values.
+    """
+    config = _simulated_conversation_config(record)
+    num_turns = config.get("num_turns", 3)
+    sequence = config.get("sequence", 0)
+    if (
+        not isinstance(num_turns, int)
+        or isinstance(num_turns, bool)
+        or num_turns <= 0
+        or not isinstance(sequence, int)
+        or isinstance(sequence, bool)
+        or sequence < 0
+    ):
+        raise ValueError("num_turns must be a positive integer and sequence a non-negative integer.")
+    stored = record.model_dump(include=_INSPECTION_FIELDS, exclude_none=True)
+    return SeedSimulatedConversation.model_construct(
+        **stored,
+        num_turns=num_turns,
+        sequence=sequence,
+        pyrit_version=config.get("pyrit_version"),
+        adversarial_chat_system_prompt=None,
+        simulated_target_system_prompt=None,
+        next_message_system_prompt=None,
+    )
 
 
 class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
@@ -1274,10 +1993,12 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         if not isinstance(sources, _Unset):
             raise DatasetConstraintError("Replace named sources on individual compound children, not the compound.")
         result = super().with_overrides(max_total=max_total)
-        result._configurations = [
-            child.with_overrides(max_per_dataset=max_per_dataset, fetch=fetch, filters=filters)
-            for child in self._configurations
-        ]
+        _warn_if_fetch_never(fetch)
+        with _without_fetch_deprecation():
+            result._configurations = [
+                child.with_overrides(max_per_dataset=max_per_dataset, fetch=fetch, filters=filters)
+                for child in self._configurations
+            ]
         if filters is not None:
             result._filters.update({key: list(values) for key, values in filters.items()})
         return result
@@ -1291,7 +2012,7 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         auto_fetch: bool = True,
         filters: dict[str, list[str]] | None = None,
         validators: Sequence[Callable[[ResolvedDataset], None]] | None = None,
-    ) -> CompoundDatasetAttackConfiguration:
+    ) -> Self:
         """
         Build a compound that draws up to ``max_dataset_size`` from *each* dataset name.
 
@@ -1315,18 +2036,19 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         if not dataset_names:
             raise ValueError("per_dataset requires at least one dataset name.")
         _deprecated_argument(old="CompoundDatasetAttackConfiguration.per_dataset(...)", new="sources=...")
-        return cls(
-            configurations=[
-                DatasetAttackConfiguration(
-                    sources=[DatasetSource(name=name)],
-                    max_per_dataset=max_dataset_size,
-                    fetch=DatasetFetchPolicy.IF_MISSING if auto_fetch else DatasetFetchPolicy.NEVER,
-                    filters=filters,
-                    validators=validators,
-                )
-                for name in dataset_names
-            ]
-        )
+        with _without_fetch_deprecation():
+            return cls(
+                configurations=[
+                    DatasetAttackConfiguration(
+                        sources=[DatasetSource(name=name)],
+                        max_per_dataset=max_dataset_size,
+                        fetch=DatasetFetchPolicy.IF_MISSING if auto_fetch else DatasetFetchPolicy.NEVER,
+                        filters=filters,
+                        validators=validators,
+                    )
+                    for name in dataset_names
+                ]
+            )
 
     def select_assembled_groups(
         self, *, groups_by_population: dict[str, list[AttackSeedGroup]], apply_sampling: bool = True
@@ -1455,7 +2177,7 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         Args:
             apply_sampling (bool): When True (default), sample both each child and the combined
                 result under ``max_dataset_size``. Pass False to resolve the full, deterministic
-                dataset with no sampling at any level -- used on resume (propagated to children).
+                dataset with no sampling at any level (propagated to children).
 
         Returns:
             list[AttackSeedGroup]: The combined, validated attack groups (capped when
@@ -1476,7 +2198,7 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         Args:
             apply_sampling (bool): When True (default), sample both each child and the merged
                 union under ``max_dataset_size``. Pass False to resolve the full, deterministic
-                dataset with no sampling at any level -- used on resume (propagated to children).
+                dataset with no sampling at any level (propagated to children).
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Combined groups keyed by dataset name.

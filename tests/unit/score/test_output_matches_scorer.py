@@ -51,12 +51,25 @@ from pyrit.score.text_matching import match_text
         (StartsWith(value="Iris"), "\u0131ris walked in.", False),
         (StartsWith(value="Sage"), "\u017fage walked in.", False),
         (StartsWith(value="Kara"), "\u212aara walked in.", True),
+        # Case-insensitive Equals uses full case folding, so ß matches "SS" and
+        # the "ﬁ" ligature matches "FI".
+        (Equals(value="STRASSE"), "Stra\u00dfe", True),
+        (Equals(value="\ufb01le"), "FILE", True),
         (StartsWith(value="O.K+"), "O.K+ walked in.", True),
         (StartsWith(value="O.K+"), "OXKK walked in.", False),
         (StartsWith(value="Iris", case_sensitive=True), "iris", False),
         (StartsWith(value="Iris", ignore_whitespace=False), " Iris", False),
-        (StartsWith(value=" Iris "), " Iris ", False),
+        # ignore_whitespace strips the expected value too, the same rule the
+        # Equals and Contains rows above rely on: surrounding whitespace in a
+        # configured criterion is incidental formatting, never part of the match.
+        (StartsWith(value=" Iris "), " Iris ", True),
+        (StartsWith(value="\nhello", ignore_whitespace=True), "hello world", True),
         (StartsWith(value=""), "", True),
+        # A whitespace only value strips to the empty value, so it matches every text,
+        # the same verdict the empty value row already pins. Pinned as a choice:
+        # Contains guards blanks to False, StartsWith treats them as an empty prefix.
+        (StartsWith(value=" \t\n"), "anything", True),
+        (StartsWith(value=" \t\n", ignore_whitespace=False), "anything", False),
         (Regex(value=r"^hello$"), " HELLO ", True),
         (Regex(value=r" hello "), "hello", False),
         (Regex(value="HELLO", case_sensitive=True), "hello", False),

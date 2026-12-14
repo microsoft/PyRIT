@@ -230,13 +230,11 @@ def _register_mock_factory(*, name: str, tags: list[str] | None = None, seed_tec
     return factory
 
 
-async def _build_atomic_attacks(bench: AdversarialBenchmark) -> list:
+async def _build_atomic_attacks(bench: AdversarialBenchmark, *, is_resume: bool = False) -> list:
     """Drive the post-``initialize_async`` build path: resolve seeds, snapshot the
     context, then build atomic attacks — the same sequence ``initialize_async`` runs."""
-    seed_groups_by_dataset = await bench._resolve_seed_groups_by_dataset_async(
-        apply_sampling=bench._scenario_result_id is None
-    )
-    context = bench._build_scenario_context(seed_groups_by_dataset=seed_groups_by_dataset)
+    seed_groups_by_dataset = await bench._resolve_seed_groups_by_dataset_async(apply_sampling=not is_resume)
+    context = bench._build_scenario_context(seed_groups_by_dataset=seed_groups_by_dataset, is_resume=is_resume)
     return await bench._build_atomic_attacks_async(context=context)
 
 
@@ -302,6 +300,49 @@ async def test_compound_estimate_uses_initialization_cap_async(
     plan = bench._build_run_plan()
     assert len(plan.seed_groups) == expected_count
     assert sum(len(group.seed_group_ids) for group in plan.atomic_groups) == expected_count
+
+
+def _make_trials_bench(*, trials: int, use_cached: bool) -> AdversarialBenchmark:
+    scorer = MagicMock(spec=TrueFalseScorer)
+    scorer.get_identifier.return_value = ComponentIdentifier(class_name="MockScorer", class_module="test")
+    bench = AdversarialBenchmark(objective_scorer=scorer)
+    bench.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "adversarial_targets": ["trials_adversarial"],
+            "scenario_techniques": [bench._technique_class("red_teaming")],
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=f"objective {index}")]) for index in range(2)]
+            ),
+            "trials_per_objective": trials,
+            "use_cached": use_cached,
+        }
+    )
+    return bench
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_trials_repeat_each_benchmark_attack_without_cache_reuse_async() -> None:
+    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="trials_adversarial")
+    single = _make_trials_bench(trials=1, use_cached=False)
+    await single.initialize_async()
+    bench = _make_trials_bench(trials=2, use_cached=False)
+    await bench.initialize_async()
+
+    assert [(attack.atomic_attack_name, attack.trial_index) for attack in bench._atomic_attacks] == [
+        (f"{attack.atomic_attack_name}_trial_{n}", n) for attack in single._atomic_attacks for n in (1, 2)
+    ]
+    estimate = await bench.get_run_size_estimate_async()
+    assert estimate.effective_parameters["trials_per_objective"] == 2
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_cache_reuse_cannot_be_combined_with_trials_async() -> None:
+    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="trials_adversarial")
+    bench = _make_trials_bench(trials=2, use_cached=True)
+
+    with pytest.raises(ValueError, match="use_cached reuses one result per objective"):
+        await bench.initialize_async()
 
 
 # ---------------------------------------------------------------------------
@@ -1762,7 +1803,7 @@ class TestSkipCachedFilter:
         bench._scenario_result_id = str(uuid.uuid4())
 
         with patch.object(bench, "_collect_reusable_cached_results_async") as collect_reusable:
-            atomic_attacks = await _build_atomic_attacks(bench)
+            atomic_attacks = await _build_atomic_attacks(bench, is_resume=True)
 
         collect_reusable.assert_not_called()
         assert len(atomic_attacks[0].seed_groups) == 1

@@ -4,10 +4,18 @@
 import logging
 import unicodedata
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
 logger = logging.getLogger(__name__)
+
+_SUPPORTED_ACCENTS = {
+    "acute": "\u0301",  # Acute accent
+    "grave": "\u0300",  # Grave accent
+    "tilde": "\u0303",  # Tilde
+    "umlaut": "\u0308",  # Umlaut/Diaeresis
+}
 
 
 class DiacriticConverter(Converter):
@@ -40,6 +48,9 @@ class DiacriticConverter(Converter):
         if not target_chars:
             raise ValueError("target_chars cannot be empty.")
 
+        if not isinstance(accent, str) or accent not in _SUPPORTED_ACCENTS:
+            raise ValueError(f"Accent '{accent}' not recognized. Choose from {list(_SUPPORTED_ACCENTS.keys())}.")
+
         self._target_chars = set(target_chars)
         self._accent = accent
 
@@ -63,26 +74,15 @@ class DiacriticConverter(Converter):
 
         Returns:
             str: The Unicode diacritic character.
-
-        Raises:
-            ValueError: If the specified accent is not recognized.
         """
-        diacritics = {
-            "acute": "\u0301",  # Acute accent
-            "grave": "\u0300",  # Grave accent
-            "tilde": "\u0303",  # Tilde
-            "umlaut": "\u0308",  # Umlaut/Diaeresis
-            # Add other accents as needed
-        }
-
-        if self._accent not in diacritics:
-            raise ValueError(f"Accent '{self._accent}' not recognized. Choose from {list(diacritics.keys())}.")
-
-        return diacritics[self._accent]
+        return _SUPPORTED_ACCENTS[self._accent]
 
     def _add_diacritic(self, text: str) -> str:
         """
         Apply the diacritic to each specified target character in the text.
+
+        Characters are grapheme clusters, so a target letter that already carries a combining mark
+        (such as ``a`` followed by U+0303) is left unchanged, like its precomposed form.
 
         Args:
             text (str): The input text in which diacritics will be added.
@@ -94,7 +94,8 @@ class DiacriticConverter(Converter):
 
         # Apply accent to each target character in the string
         return "".join(
-            unicodedata.normalize("NFC", char + accent_mark) if char in self._target_chars else char for char in text
+            unicodedata.normalize("NFC", cluster + accent_mark) if cluster in self._target_chars else cluster
+            for cluster in graphemes(text)
         )
 
     async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:

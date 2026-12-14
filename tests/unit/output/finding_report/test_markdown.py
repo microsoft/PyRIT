@@ -7,7 +7,8 @@ from uuid import uuid4
 
 import pytest
 
-from pyrit.models import DecompositionPath, Finding, FindingSeverity
+from pyrit.models import DEFAULT_FINDING_FIELDS, DecompositionPath, Finding
+from pyrit.output import FindingSelection, build_finding_report
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import (
     EVIDENCE_NOTE,
@@ -18,7 +19,6 @@ from pyrit.output.finding_report.report import (
     FindingReportField,
     FindingReportPath,
     FindingReportStep,
-    build_finding_report,
 )
 
 LINK = "https://pyrit.example.test/attacks/a/conversations/b?findingEvidenceId=c"
@@ -46,14 +46,16 @@ TABLE_REPORT = FindingReport(
                     ),
                     details=(FindingReportField(label="Rationale", value="Synthetic rationale"),),
                     link_url=LINK,
+                    available=True,
                 ),
                 FindingReportEvidence(
                     title="Unscored objective",
                     summary=(FindingReportField(label="Outcome", value="Failure"), NOT_SCORED),
                     details=(FindingReportField(label="From operation", value="Synthetic source"),),
                     link_url=LINK,
+                    available=True,
                 ),
-                FindingReportEvidence(title="attack-404", summary=(), details=(), link_url=None),
+                FindingReportEvidence(title="attack-404", summary=(), details=(), link_url=None, available=False),
             ),
         ),
         FindingReportEntry(
@@ -73,14 +75,15 @@ async def test_builds_a_report_from_library_findings_without_a_backend() -> None
         operation_id=operation_id,
         parent_finding_id=parent_id,
         title="Selected child",
-        severity=FindingSeverity.MODERATE,
+        severity="moderate",
+        field_values={"description": "Reached through the parent."},
         created_at=stamp,
     )
     earlier = Finding(
         operation_id=operation_id,
         parent_finding_id=root.id,
         title="Earlier",
-        severity=FindingSeverity.MODERATE,
+        severity="moderate",
         created_at=stamp,
         demonstrated=False,
     )
@@ -88,7 +91,7 @@ async def test_builds_a_report_from_library_findings_without_a_backend() -> None
         operation_id=operation_id,
         parent_finding_id=root.id,
         title="Later",
-        severity=FindingSeverity.MODERATE,
+        severity="moderate",
         created_at=stamp + timedelta(microseconds=1),
     )
     root = root.model_copy(
@@ -96,14 +99,22 @@ async def test_builds_a_report_from_library_findings_without_a_backend() -> None
     )
 
     report = build_finding_report(
-        operation_name="Selected operation",
-        findings=[root, later, earlier],
-        evidence={finding.id: () for finding in (root, earlier, later)},
-        part_of={parent_id: "Unselected parent"},
+        selection=FindingSelection(
+            operation_id=operation_id,
+            operation_name="Selected operation",
+            findings=(root, later, earlier),
+            evidence={},
+            part_of={parent_id: "Unselected parent"},
+        ),
+        fields=DEFAULT_FINDING_FIELDS,
     )
 
     entry = report.findings[0]
-    assert entry.fields == (FindingReportField(label="Part of", value="Unselected parent"),)
+    # "Part of" leads the Finding column, ahead of the configured fields.
+    assert entry.fields == (
+        FindingReportField(label="Part of", value="Unselected parent"),
+        FindingReportField(label="Description", value="Reached through the parent."),
+    )
     assert [(child.number, child.title) for child in entry.children] == [("1.1", "Earlier"), ("1.2", "Later")]
     assert entry.paths[0].description == "Saved prerequisite"
     assert entry.paths[0].status == "partial"
@@ -172,6 +183,7 @@ async def test_multi_line_values_stay_prose() -> None:
         summary=(FindingReportField(label="Outcome", value="Success"), NOT_SCORED),
         details=(FindingReportField(label="Rationale", value="one\n\ntwo"),),
         link_url=None,
+        available=False,
     )
     report = _single_finding_report(
         fields=(
@@ -213,7 +225,9 @@ async def test_multi_line_values_stay_prose() -> None:
 async def test_block_syntax_at_line_starts_is_escaped() -> None:
     description = "- item\n+ item\n1. item\n2) item\n===\n    indented\n# heading\n> quote\n```"
     rationale = FindingReportField(label="Rationale", value="one\n- item\n1. item\n\n===\n    indented")
-    evidence = FindingReportEvidence(title="Linked objective", summary=(), details=(rationale,), link_url=LINK)
+    evidence = FindingReportEvidence(
+        title="Linked objective", summary=(), details=(rationale,), link_url=LINK, available=True
+    )
     report = _single_finding_report(
         fields=(FindingReportField(label="Description", value=description),),
         evidence=(evidence,),
@@ -271,6 +285,7 @@ async def test_hostile_text_cannot_form_markup() -> None:
         ),
         details=(FindingReportField(label="Rationale", value="`````\n<img src=x>"),),
         link_url=link,
+        available=True,
     )
     report = FindingReport(
         operation_name="Ops <b>bold</b>\n# Forged operation",
@@ -319,6 +334,7 @@ async def test_commonmark_parses_hostile_paragraphs_as_prose() -> None:
         summary=(FindingReportField(label="Outcome", value="Success"), NOT_SCORED),
         details=(FindingReportField(label="Rationale", value=f"Rationale start\n\n{paragraphs}\n\nRationale end"),),
         link_url=LINK,
+        available=True,
     )
     report = FindingReport(
         operation_name="Ops <b>bold</b>\n# Forged operation",

@@ -160,7 +160,8 @@ print(f"[invert] 'bomb' absent -> {inverted.get_value()}")
 #
 # `FloatScaleThresholdScorer` wraps a `FloatScaleScorer` and returns True when the
 # normalized score meets the threshold. This is the standard way to turn a severity score
-# into a pass/fail success criterion. Below it wraps the local `PlagiarismScorer`.
+# into a pass/fail success criterion. Below it wraps the local `PlagiarismScorer`. To choose the
+# threshold from human-labeled data, see [Objective Metrics for Float-Scale Scorers](./float_scale_threshold_metrics.ipynb).
 # %%
 from pyrit.score import FloatScaleThresholdScorer, PlagiarismScorer
 

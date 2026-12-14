@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import uuid  # noqa: TC003  (runtime-required by Pydantic field annotations)
 from abc import ABC
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Self, get_args
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Self, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
@@ -65,7 +65,7 @@ class MessageScorable(Scorable):
     message_piece_ids: tuple[uuid.UUID, ...]
 
     @model_validator(mode="after")
-    def _validate_message_piece_ids(self) -> MessageScorable:
+    def _validate_message_piece_ids(self) -> Self:
         """
         Reject id tuples that cannot name evidence.
 
@@ -174,7 +174,7 @@ class TraceScorable(Scorable):
     trace_ids: tuple[TraceId, ...]
 
     @model_validator(mode="after")
-    def _validate_scope(self) -> TraceScorable:
+    def _validate_scope(self) -> Self:
         """
         Require a nonempty trace scope with no repeated identifiers.
 
@@ -213,8 +213,9 @@ class ProgramExecutionScorable(Scorable):
 
     This is an acquisition request, not a result: it holds no expected output, so the source
     that runs it cannot see which output passes. ``program`` names the code to run: a stored
-    message with one text piece, loose text, or stored loose text. It is used verbatim; code is never
-    extracted from surrounding prose.
+    message with one text piece, loose text, or stored loose text. Content runs verbatim, since its
+    caller supplies or stores it as the program and can convert it first. A message stays unchanged
+    as the score's anchor, so a source may apply an injected converter to its text instead.
 
     Each acquisition runs afresh. The resulting observation's ID identifies that run;
     replay uses the stored observation, not this input description.
@@ -226,7 +227,7 @@ class ProgramExecutionScorable(Scorable):
     invocations: tuple[_ProgramInvocation, ...]
 
     @model_validator(mode="after")
-    def _validate_execution(self) -> ProgramExecutionScorable:
+    def _validate_execution(self) -> Self:
         """
         Require text code and at least one invocation.
 
@@ -258,8 +259,8 @@ ScorableUnion = Annotated[
 ]
 
 # The known scorable kinds, read back off the union so adding a member does not require a
-# second edit here.
-SCORABLE_TYPES: tuple[type[Scorable], ...] = get_args(get_args(ScorableUnion)[0])
+# second edit here. Every member of the union above is a Scorable subclass.
+SCORABLE_TYPES = cast("tuple[type[Scorable], ...]", get_args(get_args(ScorableUnion)[0]))
 
 _SCORABLE_ADAPTER: TypeAdapter[ScorableUnion] = TypeAdapter(ScorableUnion)
 

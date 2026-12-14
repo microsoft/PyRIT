@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import TargetBadge from './TargetBadge'
@@ -117,5 +118,24 @@ describe('TargetBadge', () => {
     const badge = screen.getByTestId('target-badge')
     // Should show the underlying model, not the deployment name
     expect(badge).toHaveTextContent('RoundRobinTarget (gpt-4o ×2)')
+  })
+
+  it('names the accepted file types on hover when the target takes files', async () => {
+    const user = userEvent.setup()
+    const target = makeTarget({
+      ...flatBaseTarget,
+      capabilities: {
+        ...flatBaseTarget.capabilities!,
+        supported_input_modalities: ['text', 'binary_path'],
+        input_file_types: ['application/pdf', 'text/*'],
+      },
+    })
+    render(
+      <TestWrapper>
+        <TargetBadge target={target} />
+      </TestWrapper>
+    )
+    await user.hover(screen.getByTestId('target-badge'))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Files: PDF, any text')
   })
 })

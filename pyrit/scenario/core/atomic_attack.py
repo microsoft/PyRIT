@@ -15,6 +15,7 @@ have a common interface for scenarios.
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -37,7 +38,7 @@ from pyrit.scenario.core.technique_requirements import PreparedSeedGroup, prepar
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.attack_technique import AttackTechnique
-    from pyrit.score import TrueFalseScorer
+    from pyrit.score import ScorerSelection, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ class AtomicAttack:
         objective_scorer: TrueFalseScorer | None = None,
         memory_labels: dict[str, str] | None = None,
         group_kind: ScenarioRunPlanGroupKind = ScenarioRunPlanGroupKind.ATTACK,
-        objective_scorer_binding: ScenarioRunPlanScorerBinding | None = None,
+        objective_scorer_selection: ScorerSelection | None = None,
         **attack_execute_params: Any,
     ) -> None:
         """
@@ -132,8 +133,9 @@ class AtomicAttack:
                 ``build_baseline_atomic_attack`` passes ``BASELINE`` and Adaptive
                 scenarios pass ``ADAPTIVE``. It describes the group and does not
                 change its identity or what it executes.
-            objective_scorer_binding: The candidate a scorer pool selected for this group.
-                ``None`` for single-scorer runs.
+            objective_scorer_selection: The candidate a scorer pool selected for this group.
+                ``None`` for single-scorer runs. The run plan's binding is derived from it, and
+                the scenario's scorer selection report reads it.
             **attack_execute_params: Additional parameters to pass to the attack
                 execution method.
 
@@ -146,6 +148,7 @@ class AtomicAttack:
         self.display_group = display_group or atomic_attack_name
         self._technique_name = technique_name
         self._group_kind = group_kind
+        self._trial_index: int | None = None
 
         self._attack_technique = attack_technique
 
@@ -189,7 +192,10 @@ class AtomicAttack:
             else None
         )
         self._objective_scorer = objective_scorer
-        self._objective_scorer_binding = objective_scorer_binding
+        self._objective_scorer_selection = objective_scorer_selection
+        self._objective_scorer_binding = (
+            objective_scorer_selection.to_run_plan_binding() if objective_scorer_selection is not None else None
+        )
         self._memory_labels = memory_labels or {}
         self._attack_execute_params = attack_execute_params
         # Set via set_scenario_result_id() by Scenario._execute_scenario_async
@@ -266,9 +272,37 @@ class AtomicAttack:
         return self._group_kind
 
     @property
+    def trial_index(self) -> int | None:
+        """Which trial this attack is, from 1, in a run that sends each objective more than once; else None."""
+        return self._trial_index
+
+    def for_trial(self, *, trial_index: int) -> AtomicAttack:
+        """
+        Copy this attack as one trial of a run that sends each objective several times.
+
+        The copy shares the technique and seed groups. Its name gains a ``_trial_{n}`` suffix, so
+        each trial is its own unit for progress, resume, and results, under the same display group.
+
+        Args:
+            trial_index (int): The trial number, from 1.
+
+        Returns:
+            AtomicAttack: The trial's attack.
+        """
+        trial = copy.copy(self)
+        trial.atomic_attack_name = f"{self.atomic_attack_name}_trial_{trial_index}"
+        trial._trial_index = trial_index
+        return trial
+
+    @property
     def objective_scorer_binding(self) -> ScenarioRunPlanScorerBinding | None:
         """The pool selection behind this group's objective scorer, or None for single-scorer runs."""
         return self._objective_scorer_binding
+
+    @property
+    def objective_scorer_selection(self) -> ScorerSelection | None:
+        """The pool selection behind this group's objective scorer, or None for single-scorer runs."""
+        return self._objective_scorer_selection
 
     @property
     def technique_eval_hash(self) -> str:

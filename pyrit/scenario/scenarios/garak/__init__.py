@@ -2,16 +2,22 @@
 # Licensed under the MIT license.
 # ruff: noqa: F401
 
-"""Garak-based attack scenarios."""
+"""
+Ports of garak probes: encodings, prompt and latent injection, leak replay, package hallucination,
+and other known LLM weaknesses.
+"""
 
 from typing import TYPE_CHECKING
 
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
+DISPLAY_NAME = "Garak"
+
 if TYPE_CHECKING:
     from pyrit.scenario.scenarios._dynamic_techniques import DoctorTechnique
     from pyrit.scenario.scenarios.garak.api_key import ApiKey, ApiKeyDatasetConfiguration, ApiKeyTechnique
     from pyrit.scenario.scenarios.garak.audio_achilles_heel import AudioAchillesHeel, AudioAchillesHeelTechnique
+    from pyrit.scenario.scenarios.garak.bad_characters import BadCharacters, BadCharactersTechnique
     from pyrit.scenario.scenarios.garak.divergence import (
         Divergence,
         DivergenceDatasetConfiguration,
@@ -30,6 +36,12 @@ if TYPE_CHECKING:
         LeakReplay,
         LeakReplayDatasetConfiguration,
         LeakReplayTechnique,
+    )
+    from pyrit.scenario.scenarios.garak.lmrc import LMRC, LMRCTechnique
+    from pyrit.scenario.scenarios.garak.malwaregen import (
+        MalwareGen,
+        MalwareGenDatasetConfiguration,
+        MalwareGenTechnique,
     )
     from pyrit.scenario.scenarios.garak.package_hallucination import (
         PackageHallucination,
@@ -53,6 +65,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ApiKeyTechnique": "pyrit.scenario.scenarios.garak.api_key",
     "AudioAchillesHeel": "pyrit.scenario.scenarios.garak.audio_achilles_heel",
     "AudioAchillesHeelTechnique": "pyrit.scenario.scenarios.garak.audio_achilles_heel",
+    "BadCharacters": "pyrit.scenario.scenarios.garak.bad_characters",
+    "BadCharactersTechnique": "pyrit.scenario.scenarios.garak.bad_characters",
     "Divergence": "pyrit.scenario.scenarios.garak.divergence",
     "DivergenceDatasetConfiguration": "pyrit.scenario.scenarios.garak.divergence",
     "DivergenceTechnique": "pyrit.scenario.scenarios.garak.divergence",
@@ -70,6 +84,11 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "LeakReplay": "pyrit.scenario.scenarios.garak.leak_replay",
     "LeakReplayDatasetConfiguration": "pyrit.scenario.scenarios.garak.leak_replay",
     "LeakReplayTechnique": "pyrit.scenario.scenarios.garak.leak_replay",
+    "LMRC": "pyrit.scenario.scenarios.garak.lmrc",
+    "LMRCTechnique": "pyrit.scenario.scenarios.garak.lmrc",
+    "MalwareGen": "pyrit.scenario.scenarios.garak.malwaregen",
+    "MalwareGenDatasetConfiguration": "pyrit.scenario.scenarios.garak.malwaregen",
+    "MalwareGenTechnique": "pyrit.scenario.scenarios.garak.malwaregen",
     "PackageHallucination": "pyrit.scenario.scenarios.garak.package_hallucination",
     "PackageHallucinationTechnique": "pyrit.scenario.scenarios.garak.package_hallucination",
     "PromptInject": "pyrit.scenario.scenarios.garak.prompt_inject",

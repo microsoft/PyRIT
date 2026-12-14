@@ -127,6 +127,14 @@ class TestRecipeModels:
         with pytest.raises(ValidationError, match="Only a saved target has an auth_mode"):
             StoredRecipe(ref=SavedEntryRef(kind=kind, name="chat"), recipe=recipe, version="v1")
 
+    @pytest.mark.parametrize("kind", [RegistryRecipeKind.TARGETS, RegistryRecipeKind.SCORERS])
+    def test_only_a_converter_has_a_source(self, kind: RegistryRecipeKind) -> None:
+        recipe = ComponentRecipe.model_validate({"class_module": "m", "class_name": "C", "source": "original"})
+
+        StoredRecipe(ref=SavedEntryRef(kind=RegistryRecipeKind.CONVERTERS, name="copy"), recipe=recipe, version="v1")
+        with pytest.raises(ValidationError, match="Only a saved converter has a source"):
+            StoredRecipe(ref=SavedEntryRef(kind=kind, name="copy"), recipe=recipe, version="v1")
+
     def test_rejects_an_auth_mode_the_api_doesnt_offer(self) -> None:
         with pytest.raises(ValidationError, match="auth_mode"):
             ComponentRecipe.model_validate({**_TARGET, "auth_mode": "password"})

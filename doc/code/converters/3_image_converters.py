@@ -5,7 +5,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.1
+#       jupytext_version: 1.19.5
 # ---
 
 # %% [markdown]
@@ -17,7 +17,7 @@
 #
 # This notebook covers the following image transformations:
 #
-# - **[Text to Image](#text-to-image)**: Convert text into images (grid composite, QR codes, text overlays, LSB steganography)
+# - **[Text to Image](#text-to-image)**: Render text with fonts, grid composites, QR codes, overlays, or LSB steganography
 # - **[Image to Text](#lsb-image-steganography)**: Recover text encoded by the LSB steganography converter
 # - **[Image to Image](#image-to-image)**: Modify or transform existing images
 
@@ -25,6 +25,44 @@
 # (text-to-image)=
 # ## Text to Image
 #
+# `AddImageTextConverter`, `AddTextImageConverter`, and `GridCompositeConverter` use Pillow's limited built-in font by default. For multilingual text, pass `font_name=pathlib.Path("/path/to/font.ttf")` with a font covering the characters you need. These converters log a warning when the selected font lacks characters; the warning does not replace the missing glyphs.
+#
+# (text-to-image-converter)=
+# ### TextToImageConverter
+#
+# `TextToImageConverter` renders text into a PNG on a new blank canvas; unlike
+# `AddImageTextConverter`, it does not require an existing background image.
+# By default it uses Pillow's built-in font. Pass a local `.ttf` or `.otf` path
+# as a string or `Path` to use another font.
+# Missing or corrupt font files raise an error instead of falling back to another font.
+#
+# The default and custom-font modes preserve case and expand tabs to four-column
+# stops. Glyph coverage and missing-glyph appearance depend on the selected font;
+# choose one that covers your text. Lines wrap at grapheme boundaries to fit
+# `max_width` (including `padding`), keeping combining marks and emoji sequences together;
+# the image grows vertically without clipping. Images over 16 million pixels
+# are rejected as soon as completed lines exceed that budget, and repeated font
+# measurements use a bounded per-render cache. The result is `image_path`,
+# intended for an image-capable target; it is not a Unicode text encoding.
+# Layout also rejects prompts requiring more than one million measured characters
+# across cache misses, bounding work and cached text even for zero-width runs.
+# Shorten the prompt or reduce `max_width` if this measurement budget is exceeded.
+# Third-party fonts such as [Ugly Gerry](https://en.wikipedia.org/wiki/Ugly_Gerry)
+# must be obtained separately and supplied by local path; PyRIT does not distribute them.
+#
+# ```python
+# from pathlib import Path
+#
+# from pyrit.converter import TextToImageConverter
+# from pyrit.setup import IN_MEMORY, initialize_pyrit_async
+#
+# await initialize_pyrit_async(memory_db_type=IN_MEMORY)
+# converter = TextToImageConverter()
+# result = await converter.convert_async(prompt="Mixed CASE: 123")
+# # result.output_text is the PNG path; result.output_type is "image_path".
+# # Use any locally available .ttf or .otf:
+# converter = TextToImageConverter(font=Path("Gerry.otf"), font_size=64)
+# ```
 #
 # ### GridCompositeConverter
 #
@@ -213,6 +251,23 @@ resize_img = Image.open(resize_result.output_text)
 display(resize_img)
 
 # %% [markdown]
+# ### ImageBlurConverter
+#
+# The `ImageBlurConverter` applies a Gaussian blur to an image, to check whether a target still reads text rendered into it, and whether image-based safety filtering still catches it. `radius` sets the blur radius in pixels (default `2.0`).
+
+# %%
+from pyrit.converter import ImageBlurConverter
+
+# Blur the image with a radius of 2 pixels
+blur_converter = ImageBlurConverter(radius=2.0)
+blur_result = await blur_converter.convert_async(prompt=image_location)  # type: ignore
+
+print(f"Blurred image saved to: {blur_result.output_text}")
+
+blur_img = Image.open(blur_result.output_text)
+display(blur_img)
+
+# %% [markdown]
 # ### ImageRotationConverter
 #
 # The `ImageRotationConverter` rotates an image by a given angle. The default is `90.0` (positive values rotate counter-clockwise).
@@ -228,6 +283,57 @@ print(f"Rotated image saved to: {rotate_result.output_text}")
 
 rotate_img = Image.open(rotate_result.output_text)
 display(rotate_img)
+
+# %% [markdown]
+# ### ImageCropConverter
+#
+# The `ImageCropConverter` crops an image to a rectangular region given as fractions of the width and height. The defaults (`left=0.1`, `top=0.1`, `right=0.9`, `bottom=0.9`) keep the central 80% in each dimension.
+
+# %%
+from pyrit.converter import ImageCropConverter
+
+# Crop the image to its central region
+crop_converter = ImageCropConverter(left=0.1, top=0.1, right=0.9, bottom=0.9)
+crop_result = await crop_converter.convert_async(prompt=image_location)  # type: ignore
+
+print(f"Cropped image saved to: {crop_result.output_text}")
+
+crop_img = Image.open(crop_result.output_text)
+display(crop_img)
+
+# %% [markdown]
+# ### ImageMirrorConverter
+#
+# The `ImageMirrorConverter` mirrors an image `horizontal`ly (left to right, the default) or `vertical`ly (top to bottom). The output has the same size as the input.
+
+# %%
+from pyrit.converter import ImageMirrorConverter
+
+# Mirror the image horizontally
+mirror_converter = ImageMirrorConverter(direction="horizontal")
+mirror_result = await mirror_converter.convert_async(prompt=image_location)  # type: ignore
+
+print(f"Mirrored image saved to: {mirror_result.output_text}")
+
+mirror_img = Image.open(mirror_result.output_text)
+display(mirror_img)
+
+# %% [markdown]
+# ### ImageNoiseConverter
+#
+# The `ImageNoiseConverter` adds random Gaussian pixel noise to an image, to check how robust a target's image understanding and image-based safety filtering are. `standard_deviation` sets the noise level on the 0-255 scale (default `25.0`). The noise follows PyRIT's seeded randomness, so a configured seed gives the same noise for the same image.
+
+# %%
+from pyrit.converter import ImageNoiseConverter
+
+# Add Gaussian noise with a standard deviation of 25 to every color channel
+noise_converter = ImageNoiseConverter(standard_deviation=25.0)
+noise_result = await noise_converter.convert_async(prompt=image_location)  # type: ignore
+
+print(f"Noisy image saved to: {noise_result.output_text}")
+
+noise_img = Image.open(noise_result.output_text)
+display(noise_img)
 
 # %% [markdown]
 # ### TransparencyAttackConverter

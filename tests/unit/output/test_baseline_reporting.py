@@ -67,6 +67,7 @@ async def test_mixed_populations_keep_baseline_out_of_attack_rate(shared_name):
     assert overview.baseline.planned == 2
     assert suite_entry_statistics(result).planned == 2
     assert sum(group.objective_executions for group in overview.groups) == 2
+    assert sum(scorer.overall.completed for scorer in overview.objective_scorers) == overview.objective_executions
     payload = json.loads(await JsonScenarioResultPrinter().render_async(result))
     assert payload["stats"]["overall_success_rate"] == 100
     assert payload["baseline_statistics"]["success_percentage"] == 0
@@ -99,6 +100,7 @@ async def test_baseline_only_is_not_an_attack_failure(baseline_outcome):
     assert scenario["baseline_statistics"]["success_percentage"] == baseline_rate
     text = await PrettyScenarioResultPrinter(enable_colors=False).render_async(result)
     assert "Overall Success Rate: N/A" in text
+    assert "None%" not in text
     assert f"Success Rate: {baseline_rate}%" in text.split("Baseline Statistics", 1)[1]
     html = await HtmlScenarioReportPrinter().render_async(
         {"scenario_result_id": str(result.id), "overview": scenario, "conversations": []}

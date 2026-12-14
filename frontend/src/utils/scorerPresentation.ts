@@ -10,6 +10,18 @@ export function findRegisteredScorer(
     ?? (inherited ? scorers.find((scorer: ScorerInstance) => scorer.identifier.hash === reference.identifier_hash) : undefined)
 }
 
+/**
+ * Bind a preset's portable scorer name to this deployment's current registration, as a launch does.
+ * An unregistered name keeps an empty hash, so it matches no scorer and reads as unavailable.
+ */
+export function scorerNameReference(
+  name: string | null | undefined, scorers: ScorerInstance[],
+): RegisteredComponentReference | null {
+  if (!name) return null
+  const scorer = scorers.find((item: ScorerInstance) => item.scorer_registry_name === name)
+  return { registry_name: name, identifier_hash: scorer?.identifier.hash ?? '' }
+}
+
 export function isEligibleChatScorer(scorer: ScorerInstance): boolean {
   return scorer.identifier.scorer_type === 'true_false' && !scorer.chat_scoring_disabled_reason
 }
@@ -31,8 +43,11 @@ const METRIC_LABELS: Record<string, string> = {
   recall: 'Recall',
   mean_absolute_error: 'Mean absolute error',
   mae_standard_error: 'MAE std error',
-  krippendorff_alpha_combined: 'Agreement (Krippendorff alpha)',
+  krippendorff_alpha_combined: 'Combined alpha (humans + trials)',
+  krippendorff_alpha_gold_model: 'Gold vs model alpha',
   average_score_time_seconds: 'Average score time',
+  num_responses: 'Responses scored',
+  num_input_responses: 'Responses supplied',
 }
 
 // Shown as percentages. F1 stays on its 0-to-1 scale, like the other scores, and
@@ -44,7 +59,12 @@ const METRIC_DESCRIPTIONS: Record<string, string> = {
   accuracy: 'The share of evaluated cases scored correctly.',
   f1_score: 'The harmonic mean of precision and recall.',
   mean_absolute_error: 'The average absolute difference from human ratings. Lower is better.',
-  krippendorff_alpha_combined: "Krippendorff's alpha for agreement between human and model ratings.",
+  krippendorff_alpha_combined: 'Agreement among human raters and all model scoring trials pooled together. '
+    + 'Each trial counts as a separate rater, so repeating identical model answers changes the relative weight of '
+    + 'model and human ratings and can inflate this value. It is not guaranteed to increase with trial count. '
+    + "Use `krippendorff_alpha_gold_model` to compare gold labels with the model's per-response median score.",
+  krippendorff_alpha_gold_model: "Krippendorff's alpha between the gold (median human) label and the scorer's median score "
+    + "per response. Unlike the combined alpha, more trials with the same answers don't change it.",
   average_score_time_seconds: 'The average seconds per scored item during the recorded evaluation.',
 }
 

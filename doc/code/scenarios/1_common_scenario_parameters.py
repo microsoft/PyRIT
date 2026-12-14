@@ -54,9 +54,10 @@ dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmben
 # For more control, use `SeedDatasetProvider` to fetch datasets and pass explicit `seed_groups`.
 # This is useful when you need to filter, combine, or inspect the prompts before running.
 #
-# The default techniques below include `AsciiSmugglerConverter`, which only accepts printable
-# ASCII (0x20-0x7E). Filter out seed groups containing newlines, other control characters, or
-# non-ASCII text before sampling. This preserves the original text of the selected objectives.
+# The default techniques below include `AsciiSmugglerConverter`. It replaces newlines and common
+# punctuation such as curly quotes and dashes with ASCII equivalents, and rejects text that has no
+# ASCII equivalent, such as CJK or emoji. Filtering to printable-ASCII seed groups before sampling
+# avoids rejected objectives and sends the selected objectives unchanged.
 
 # %%
 from pyrit.datasets import SeedDatasetProvider
@@ -210,7 +211,8 @@ for label, recorded_result in (("Mixed", summary_result), ("Baseline only", base
 # run above produces a row for every default technique, which makes it hard to spot the most
 # successful ones at a glance. Pass `sort_groups_by_success_rate=True` to `output_scenario_async` to
 # re-render the same result with the highest success rates at the top (groups with equal rates keep
-# their original relative order):
+# their original relative order). Groups that different objective scorers judged (see **Judging Each
+# Dataset With Its Own Scorer** below) stay unsorted, because their success rates are not comparable:
 
 # %%
 await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
@@ -249,7 +251,27 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # `incompatible_technique_policy: raise` in YAML. `None` uses the scenario class default.
 #
 # This policy does not enable adaptation. Initialization fails if no selected technique can run,
-# even with a baseline. Other construction errors are not skipped.
+# even with a baseline. Other construction errors are not skipped. The policy covers selected
+# techniques only: an optional baseline skips groups it can't use under either policy.
+
+# %% [markdown]
+# ## Trials Per Objective
+#
+# `trials_per_objective` sends each objective that many independent times with each technique, in
+# fresh conversations, even after a success. These are not retries: the objective succeeds if any
+# trial succeeds. Each trial is its own atomic attack (`..._trial_1`, `..._trial_2`, and so on, in the
+# same display group), so a resumed run reruns only unfinished trials. The default is 1; a scenario
+# may set its own, as Biosafety does with 5.
+#
+# ```python
+# scenario = RedTeamAgent()
+# scenario.set_params_from_args(args={"objective_target": objective_target, "trials_per_objective": 3})
+# await scenario.initialize_async()
+# ```
+#
+# Use `--trials-per-objective 3` on the CLI or `trials_per_objective: 3` in YAML. Adaptive scenarios
+# don't offer it; they set attempts with `max_attempts_per_objective`. `AdversarialBenchmark` rejects
+# more than one trial with `use_cached`, since a reused result stands for one run of its objective.
 
 # %% [markdown]
 # ## Custom Scorers
@@ -324,6 +346,18 @@ harm_dataset_config = DatasetAttackConfiguration(
 
 pool_scenario = RapidResponse(objective_scorer=scorers)
 pool_scenario.set_params_from_args(args={"objective_target": objective_target, "dataset_config": harm_dataset_config})
+
+# %% [markdown]
+# To check a pool against the datasets before a run, read the selection report after initializing. It
+# lists each planned atomic group with the scorer it will use and, for every candidate passed over,
+# the reason. Building it sends nothing to the target and calls no judge model:
+#
+# ```python
+# from pyrit.output import output_scorer_selection_report_async
+#
+# await pool_scenario.initialize_async()
+# await output_scorer_selection_report_async(pool_scenario.get_scorer_selection_report())
+# ```
 
 # %% [markdown]
 # Each dataset is judged by the candidate bound to the evaluation it names, and a dataset without

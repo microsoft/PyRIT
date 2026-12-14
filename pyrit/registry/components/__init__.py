@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from pyrit.registry.components.converter_registry import ConverterMetadata, ConverterRegistry
     from pyrit.registry.components.initializer_registry import InitializerMetadata, InitializerRegistry
     from pyrit.registry.components.scenario_preset_registry import (
+        ScenarioPresetInUseError,
         ScenarioPresetMetadata,
         ScenarioPresetNameRegisteredError,
         ScenarioPresetRegistry,
@@ -54,6 +55,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ScenarioPresetRegistry": "pyrit.registry.components.scenario_preset_registry",
     "ScenarioPresetMetadata": "pyrit.registry.components.scenario_preset_registry",
     "ScenarioPresetNameRegisteredError": "pyrit.registry.components.scenario_preset_registry",
+    "ScenarioPresetInUseError": "pyrit.registry.components.scenario_preset_registry",
     "ScenarioSuiteRegistry": "pyrit.registry.components.scenario_suite_registry",
     "ScenarioSuiteMetadata": "pyrit.registry.components.scenario_suite_registry",
     "ScenarioSuiteNameRegisteredError": "pyrit.registry.components.scenario_suite_registry",

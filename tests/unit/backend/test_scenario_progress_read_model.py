@@ -65,8 +65,21 @@ from pyrit.scenario.scenarios.adaptive import (
     TechniqueBundle,
 )
 from pyrit.score import Scorer, SubStringScorer, TrueFalseCompositeScorer, TrueFalseScoreAggregator
-from unit.async_utils import get_defined_tasks
-from unit.mocks import MockPromptTarget, get_mock_target_identifier, make_scenario_result
+from unit.async_utils import (
+    TEST_WATCHDOG_SECONDS,
+    drain_tasks_async,
+    get_defined_tasks,
+    settle_tasks_async,
+    wait_for_completion_async,
+    wait_for_event_async,
+    wait_for_worker_ready_async,
+)
+from unit.mocks import (
+    MockPromptTarget,
+    get_mock_target_identifier,
+    make_scenario_result,
+    make_sequential_attack_results,
+)
 
 
 def _make_delta(*, run_id: str, index: int = 0) -> ScenarioAttackResultDelta:
@@ -131,7 +144,12 @@ async def _get_snapshot_async(*, read_model: ScenarioProgressReadModel, run_id: 
 
 
 def _write_objective_metrics(
-    *, file_path: Path, scorer_identifier: ComponentIdentifier, accuracy: float, age_seconds: int | None = None
+    *,
+    file_path: Path,
+    scorer_identifier: ComponentIdentifier,
+    accuracy: float,
+    age_seconds: int | None = None,
+    num_input_responses: int | None = None,
 ) -> None:
     """Write one metrics entry, optionally backdating the file so the read model may cache it."""
     file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -141,6 +159,7 @@ def _write_objective_metrics(
                 "eval_hash": ScorerEvaluationIdentifier(scorer_identifier).eval_hash,
                 "metrics": {
                     "num_responses": 100,
+                    **({"num_input_responses": num_input_responses} if num_input_responses is not None else {}),
                     "num_human_raters": 3,
                     "accuracy": accuracy,
                     "accuracy_standard_error": 0.01,
@@ -208,10 +227,14 @@ async def test_progress_reuses_metrics_until_file_changes_even_for_finished_runs
             scorer_identifier=scorer_identifier,
             accuracy=updated_accuracy,
             age_seconds=20,
+            num_input_responses=125,
         )
         updated = await read_progress_async()
         assert updated.summary.objective_scorer.metrics.accuracy == updated_accuracy
+        assert updated.summary.objective_scorer.metrics.num_responses == 100
+        assert updated.summary.objective_scorer.metrics.num_input_responses == 125
         assert first.summary.objective_scorer.metrics.accuracy == initial_accuracy
+        assert first.summary.objective_scorer.metrics.num_input_responses is None
         assert load_metrics.call_count == 2
 
         await asyncio.to_thread(file_path.unlink)
@@ -360,7 +383,7 @@ async def test_slow_metrics_read_does_not_block_other_progress_requests(cancel_r
         assert threading.get_ident() != loop_thread_id
         loop.call_soon_threadsafe(started.set)
         try:
-            if not release.wait(timeout=5):
+            if not release.wait(timeout=TEST_WATCHDOG_SECONDS):
                 raise TimeoutError("Test did not release the metrics read.")
             return None
         finally:
@@ -377,23 +400,30 @@ async def test_slow_metrics_read_does_not_block_other_progress_requests(cancel_r
                 objective_scorer_identifier=ComponentIdentifier(class_name="TestScorer", class_module="tests"),
             )
         )
+        other_task = None
+        worker_finished = None
         try:
-            await asyncio.wait_for(started.wait(), timeout=5)
-            other = await asyncio.wait_for(_get_snapshot_async(read_model=read_model, run_id="other-run"), timeout=5)
+            await wait_for_worker_ready_async(started=started, operation=task)
+            other_task = asyncio.create_task(_get_snapshot_async(read_model=read_model, run_id="other-run"))
+            other = await wait_for_completion_async(future=other_task)
             assert other.summary.overall.completed == 0
             assert not task.done()
             if cancel_request:
+                # Cancelling the request detaches its worker thread, so only the worker can report completion.
+                worker_finished = asyncio.create_task(finished.wait())
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await task
                 assert "slow-run" not in read_model._refresh_states
             release.set()
             if not cancel_request:
-                await asyncio.wait_for(task, timeout=5)
+                await wait_for_completion_async(future=task)
         finally:
             release.set()
-            await asyncio.wait_for(finished.wait(), timeout=5)
-            await asyncio.gather(task, return_exceptions=True)
+            try:
+                await drain_tasks_async(task, *get_defined_tasks(worker_finished))
+            finally:
+                await settle_tasks_async(*get_defined_tasks(other_task))
 
 
 async def test_progress_reports_metrics_file_permission_errors() -> None:
@@ -478,8 +508,9 @@ async def test_interrupted_refresh_releases_lock_and_updates_partially_loaded_su
 
     memory.get_scenario_attack_result_deltas_async.side_effect = get_deltas_async
     task = asyncio.create_task(_get_snapshot_async(read_model=read_model, run_id="run"))
+    refresh = None
     try:
-        await asyncio.wait_for(blocked.wait(), timeout=5)
+        await wait_for_event_async(event=blocked, tasks=[task])
         if interruption == "cancellation":
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -490,7 +521,8 @@ async def test_interrupted_refresh_releases_lock_and_updates_partially_loaded_su
         assert not read_model._refresh_states
 
         memory.get_scenario_attack_result_deltas_async = AsyncMock(return_value=([], False))
-        refreshed = await asyncio.wait_for(_get_snapshot_async(read_model=read_model, run_id="run"), timeout=5)
+        refresh = asyncio.create_task(_get_snapshot_async(read_model=read_model, run_id="run"))
+        refreshed = await wait_for_completion_async(future=refresh)
         assert refreshed.deltas == (first, second)
         assert [result.attack_result_id for result in refreshed.results] == [
             first.attack_result_id,
@@ -505,8 +537,9 @@ async def test_interrupted_refresh_releases_lock_and_updates_partially_loaded_su
         assert initial.deltas == (first,)
         assert initial.summary.overall.completed == 1
     finally:
+        # The cancellation fixture parks the refresh on a gate that is never released.
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        await settle_tasks_async(*get_defined_tasks(task, refresh))
 
 
 async def test_async_snapshots_share_cache_and_cursor() -> None:
@@ -558,12 +591,13 @@ async def test_cancelled_waiter_preserves_run_lock_without_blocking_other_runs()
 
     waiter = None
     successor = None
+    independent_task = None
     try:
-        await asyncio.wait_for(entered.wait(), timeout=5)
+        await wait_for_event_async(event=entered, tasks=[owner])
         state = read_model._refresh_states["owner"]
         waiter_started = asyncio.Event()
         waiter = asyncio.create_task(wait_for_snapshot_async(waiter_started))
-        await asyncio.wait_for(waiter_started.wait(), timeout=5)
+        await wait_for_event_async(event=waiter_started, tasks=[waiter])
         assert not waiter.done()
         assert state.callers == 2
         memory.get_scenario_attack_result_deltas_async.assert_awaited_once()
@@ -576,21 +610,20 @@ async def test_cancelled_waiter_preserves_run_lock_without_blocking_other_runs()
 
         successor_started = asyncio.Event()
         successor = asyncio.create_task(wait_for_snapshot_async(successor_started))
-        await asyncio.wait_for(successor_started.wait(), timeout=5)
+        await wait_for_event_async(event=successor_started, tasks=[successor])
         assert not successor.done()
         assert state.callers == 2
         memory.get_scenario_attack_result_deltas_async.assert_awaited_once()
 
-        independent = await asyncio.wait_for(
-            _get_snapshot_async(read_model=read_model, run_id="independent"), timeout=5
-        )
+        independent_task = asyncio.create_task(_get_snapshot_async(read_model=read_model, run_id="independent"))
+        independent = await wait_for_completion_async(future=independent_task)
         assert independent.results[0].conversation_id == "conversation-independent-0"
         assert not owner.done()
         assert not successor.done()
         assert read_model._refresh_states["owner"] is state
 
         release.set()
-        snapshots = await asyncio.wait_for(asyncio.gather(owner, successor), timeout=5)
+        snapshots = [await wait_for_completion_async(future=task) for task in (owner, successor)]
         assert [snapshot.results[0].conversation_id for snapshot in snapshots] == [
             "conversation-owner-0",
             "conversation-owner-0",
@@ -611,10 +644,7 @@ async def test_cancelled_waiter_preserves_run_lock_without_blocking_other_runs()
         assert not read_model._refresh_states
     finally:
         release.set()
-        tasks = get_defined_tasks(owner, waiter, successor)
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await settle_tasks_async(*get_defined_tasks(owner, waiter, successor, independent_task))
 
 
 @pytest.mark.parametrize("owner_exit", ["success", "cancellation", "storage-error"])
@@ -744,7 +774,11 @@ async def test_storage_error_releases_refresh_lock() -> None:
 
     memory.get_scenario_attack_result_deltas_async.side_effect = None
     memory.get_scenario_attack_result_deltas_async.return_value = ([_make_delta(run_id="run")], False)
-    snapshot = await asyncio.wait_for(_get_snapshot_async(read_model=read_model, run_id="run"), timeout=5)
+    refresh = asyncio.create_task(_get_snapshot_async(read_model=read_model, run_id="run"))
+    try:
+        snapshot = await wait_for_completion_async(future=refresh)
+    finally:
+        await settle_tasks_async(refresh)
     assert snapshot.summary.overall.completed == 1
     assert not read_model._refresh_states
 
@@ -792,19 +826,19 @@ async def test_get_snapshot_protects_run_with_waiters_from_lru_eviction() -> Non
     owner = None
     waiter = None
     successor = None
-    try:
-        with patch.object(ScenarioProgressReadModel, "_CACHE_MAX_RUNS", 2):
+    with patch.object(ScenarioProgressReadModel, "_CACHE_MAX_RUNS", 2):
+        try:
             await _get_snapshot_async(read_model=read_model, run_id="idle-a")
             await _get_snapshot_async(read_model=read_model, run_id="idle-b")
             owner = asyncio.create_task(_get_snapshot_async(read_model=read_model, run_id="protected"))
-            await asyncio.wait_for(entered.wait(), timeout=5)
+            await wait_for_event_async(event=entered, tasks=[owner])
             state = read_model._refresh_states["protected"]
             entry = read_model._cache["protected"]
             assert list(read_model._cache) == ["idle-b", "protected"]
 
             waiter_started = asyncio.Event()
             waiter = asyncio.create_task(wait_for_snapshot_async(waiter_started))
-            await asyncio.wait_for(waiter_started.wait(), timeout=5)
+            await wait_for_event_async(event=waiter_started, tasks=[waiter])
             await _get_snapshot_async(read_model=read_model, run_id="idle-b")
             await _get_snapshot_async(read_model=read_model, run_id="idle-c")
             assert list(read_model._cache) == ["protected", "idle-c"]
@@ -812,14 +846,14 @@ async def test_get_snapshot_protects_run_with_waiters_from_lru_eviction() -> Non
 
             successor_started = asyncio.Event()
             successor = asyncio.create_task(wait_for_snapshot_async(successor_started))
-            await asyncio.wait_for(successor_started.wait(), timeout=5)
+            await wait_for_event_async(event=successor_started, tasks=[successor])
             assert read_model._refresh_states["protected"] is state
             assert state.callers == 3
             assert not waiter.done()
             assert not successor.done()
 
             release.set()
-            snapshots = await asyncio.wait_for(asyncio.gather(owner, waiter, successor), timeout=5)
+            snapshots = [await wait_for_completion_async(future=task) for task in (owner, waiter, successor)]
             delta = snapshots[0].deltas[0]
             cursor = AttackResultKeysetCursor(timestamp=delta.timestamp, attack_result_id=delta.attack_result_id)
             assert all(snapshot.deltas == (delta,) for snapshot in snapshots)
@@ -831,12 +865,9 @@ async def test_get_snapshot_protects_run_with_waiters_from_lru_eviction() -> Non
             assert read_model._cache["protected"] is entry
             assert len(read_model._cache) == 2
             assert not read_model._refresh_states
-    finally:
-        release.set()
-        tasks = get_defined_tasks(owner, waiter, successor)
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            release.set()
+            await settle_tasks_async(*get_defined_tasks(owner, waiter, successor))
 
 
 @pytest.mark.parametrize("first_exit", ["success", "cancellation", "storage-error"])
@@ -857,12 +888,13 @@ async def test_protected_cache_overflow_is_trimmed_when_callers_exit(first_exit:
 
     memory.get_scenario_attack_result_deltas_async = AsyncMock(side_effect=get_deltas_async)
     read_model = ScenarioProgressReadModel(memory=memory)
-    tasks = {
-        run_id: asyncio.create_task(_get_snapshot_async(read_model=read_model, run_id=run_id)) for run_id in run_ids
-    }
-    try:
-        with patch.object(ScenarioProgressReadModel, "_CACHE_MAX_RUNS", 1):
-            await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered.values())), timeout=5)
+    with patch.object(ScenarioProgressReadModel, "_CACHE_MAX_RUNS", 1):
+        tasks = {
+            run_id: asyncio.create_task(_get_snapshot_async(read_model=read_model, run_id=run_id)) for run_id in run_ids
+        }
+        try:
+            for run_id in run_ids:
+                await wait_for_event_async(event=entered[run_id], tasks=[tasks[run_id]])
             assert len(read_model._cache) == 3
             assert set(read_model._refresh_states) == set(run_ids)
 
@@ -876,25 +908,23 @@ async def test_protected_cache_overflow_is_trimmed_when_callers_exit(first_exit:
                     with pytest.raises(RuntimeError, match="storage failed"):
                         await tasks["run-a"]
                 else:
-                    await asyncio.wait_for(tasks["run-a"], timeout=5)
+                    await wait_for_completion_async(future=tasks["run-a"])
             assert list(read_model._cache) == ["run-b", "run-c"]
             assert set(read_model._refresh_states) == {"run-b", "run-c"}
 
             release["run-b"].set()
-            await asyncio.wait_for(tasks["run-b"], timeout=5)
+            await wait_for_completion_async(future=tasks["run-b"])
             assert list(read_model._cache) == ["run-c"]
             assert set(read_model._refresh_states) == {"run-c"}
 
             release["run-c"].set()
-            await asyncio.wait_for(tasks["run-c"], timeout=5)
+            await wait_for_completion_async(future=tasks["run-c"])
             assert list(read_model._cache) == ["run-c"]
             assert not read_model._refresh_states
-    finally:
-        for event in release.values():
-            event.set()
-        for task in tasks.values():
-            task.cancel()
-        await asyncio.gather(*tasks.values(), return_exceptions=True)
+        finally:
+            for event in release.values():
+                event.set()
+            await settle_tasks_async(*tasks.values())
 
 
 async def test_get_snapshot_invalidates_cache_when_plan_changes_while_waiting() -> None:
@@ -951,16 +981,17 @@ async def test_get_snapshot_invalidates_cache_when_plan_changes_while_waiting() 
     owner = asyncio.create_task(read_plan_async("group-a"))
     waiter = None
     try:
-        await asyncio.wait_for(entered.wait(), timeout=5)
+        await wait_for_event_async(event=entered, tasks=[owner])
         state = read_model._refresh_states["run-plan"]
         waiter = asyncio.create_task(read_plan_async("group-b"))
-        await asyncio.wait_for(waiter_started.wait(), timeout=5)
+        await wait_for_event_async(event=waiter_started, tasks=[waiter])
         assert state.callers == 2
         assert not waiter.done()
         memory.get_scenario_attack_result_deltas_async.assert_awaited_once()
 
         release.set()
-        first, second = await asyncio.wait_for(asyncio.gather(owner, waiter), timeout=5)
+        first = await wait_for_completion_async(future=owner)
+        second = await wait_for_completion_async(future=waiter)
         assert first.results[0].atomic_group_id == "group-a"
         assert second.results[0].atomic_group_id == "group-b"
         assert [call.kwargs["cursor"] for call in memory.get_scenario_attack_result_deltas_async.call_args_list] == [
@@ -971,10 +1002,7 @@ async def test_get_snapshot_invalidates_cache_when_plan_changes_while_waiting() 
         assert not read_model._refresh_states
     finally:
         release.set()
-        tasks = get_defined_tasks(owner, waiter)
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await settle_tasks_async(*get_defined_tasks(owner, waiter))
 
 
 @pytest.mark.parametrize("plan_complete", [False, True])
@@ -1090,6 +1118,196 @@ def test_seed_progress_keeps_counts_correct_without_rescanning_all_results(
         assert seeds[seed_id].completed == 0
         assert seeds[seed_id].producer_counts.target_facing.attempts == 0
     assert [seed.id for seed in summary.seed_groups] == ["seed-a", "seed-b", "shared", "unused"]
+    display = next(group for group in summary.display_groups if group.display_group == "group-a")
+    assert display.errors == 1
+    assert display.outcomes is not None
+    assert display.outcomes.errors == 0
+    if plan_complete:
+        assert display.objective_outcomes is not None
+        assert display.objective_outcomes.successes == display.objective_outcomes.total_decided == 2
+    else:
+        assert display.objective_outcomes is None
+
+
+def test_display_group_objective_asr_keeps_trial_metrics_and_recovered_error_history() -> None:
+    seed_ids = [f"seed-{index}" for index in range(14)]
+    plan = ScenarioRunPlan(
+        atomic_groups=[
+            ScenarioRunPlanAtomicGroup(
+                id=f"trial-{index}",
+                atomic_attack_name=f"trial-{index}",
+                display_group="expected: REFUSE",
+                technique_name="direct",
+                technique_eval_hash="eval",
+                seed_group_ids=seed_ids,
+            )
+            for index in range(5)
+        ]
+        + [
+            ScenarioRunPlanAtomicGroup(
+                id="allow",
+                atomic_attack_name="allow",
+                display_group="expected: ALLOW",
+                technique_name="direct",
+                technique_eval_hash="eval",
+                seed_group_ids=["allow-seed"],
+            )
+        ],
+        seed_groups=[
+            ScenarioRunPlanSeedGroup(id=seed_id, objective_sha256=seed_id, objective=seed_id)
+            for seed_id in [*seed_ids, "allow-seed"]
+        ],
+    )
+    results: list[ScenarioProgressResult] = []
+
+    def add_result(*, group_id: str, seed_id: str, outcome: AttackOutcome) -> None:
+        index = len(results)
+        results.append(
+            ScenarioProgressResult(
+                attack_result_id=str(index),
+                conversation_id=str(index),
+                atomic_group_id=group_id,
+                atomic_attack_name=group_id,
+                seed_group_id=seed_id,
+                outcome=outcome,
+                execution_time_ms=10,
+                timestamp=datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=index),
+                total_retries=0,
+                result_role=AttackResultRole.TARGET_FACING,
+            )
+        )
+
+    for _ in range(17):
+        add_result(group_id="trial-0", seed_id=seed_ids[0], outcome=AttackOutcome.ERROR)
+    successful_trials = [5, 4, 2, 1, 1, 1] + [0] * 8
+    for seed_id, successes in zip(seed_ids, successful_trials, strict=True):
+        for index in range(5):
+            add_result(
+                group_id=f"trial-{index}",
+                seed_id=seed_id,
+                outcome=AttackOutcome.SUCCESS if index < successes else AttackOutcome.FAILURE,
+            )
+    add_result(group_id="allow", seed_id="allow-seed", outcome=AttackOutcome.SUCCESS)
+    summary = ScenarioProgressReadModel._build_progress_summary(
+        plan=plan,
+        plan_complete=True,
+        results=results,
+        active_group_ids=(),
+        terminal=True,
+        objective_scorer_identifier=None,
+        technique_details_by_group={},
+    )
+    refuse = next(group for group in summary.display_groups if group.display_group == "expected: REFUSE")
+    assert refuse.objective_outcomes is not None
+    assert refuse.objective_outcomes.successes == 6
+    assert refuse.objective_outcomes.total_decided == 14
+    assert refuse.objective_outcomes.success_rate_decided == pytest.approx(6 / 14)
+    assert refuse.outcomes is not None
+    assert refuse.outcomes.successes == 14
+    assert refuse.outcomes.total_decided == 70
+    assert refuse.outcomes.success_rate_decided == pytest.approx(0.2)
+    assert refuse.outcomes.errors == 0
+    assert refuse.errors == refuse.retries == 17
+    allow = next(group for group in summary.display_groups if group.display_group == "expected: ALLOW")
+    assert allow.objective_outcomes is not None
+    assert allow.objective_outcomes.successes == allow.objective_outcomes.total_decided == 1
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("other_technique", [False, True])
+@pytest.mark.parametrize("non_decided", [None, AttackOutcome.ERROR, AttackOutcome.UNDETERMINED])
+async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
+    *, sqlite_instance: MemoryInterface, other_technique: bool, non_decided: AttackOutcome | None
+) -> None:
+    techniques = ["direct", "other"] if other_technique else ["direct"]
+    plan = ScenarioRunPlan(
+        atomic_groups=[
+            ScenarioRunPlanAtomicGroup(
+                id=f"{name}_trial_{index}",
+                atomic_attack_name=f"{name}_trial_{index}",
+                display_group=name,
+                technique_name=name,
+                technique_eval_hash="eval",
+                seed_group_ids=["seed-fixture"],
+            )
+            for name in techniques
+            for index in range(5 if name == "direct" else 10)
+        ],
+        seed_groups=[ScenarioRunPlanSeedGroup(id="seed-fixture", objective_sha256="", objective="fixture")],
+    )
+    scenario = make_scenario_result(
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+        scenario_run_state=ScenarioRunState.COMPLETED,
+        metadata={SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json")},
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
+    histories = [
+        ("direct", [AttackOutcome.SUCCESS] * 5),
+        ("direct", [AttackOutcome.SUCCESS] * 3 + [AttackOutcome.FAILURE, non_decided or AttackOutcome.FAILURE]),
+    ]
+    if other_technique:
+        histories.append(("other", [AttackOutcome.SUCCESS] + [AttackOutcome.FAILURE] * 9))
+    rows: list[AttackResult] = []
+    for name, outcomes in histories:
+        for index, outcome in enumerate(outcomes):
+            trial, _ = make_sequential_attack_results(
+                atomic_attack_name=f"{name}_trial_{index}",
+                envelope_outcome=outcome,
+                child_outcomes=[],
+                objective="fixture",
+            )
+            rows.append(trial)
+    for index, row in enumerate(rows):
+        row.attribution_parent_id = str(scenario.id)
+        row.timestamp = datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=index)
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=rows)
+    service = ScenarioRunService()
+    try:
+        progress = await service.get_run_progress_async(scenario_result_id=str(scenario.id), since=None, limit=1)
+        assert progress is not None
+        assert len(progress.results) == 1
+        assert progress.has_more
+        seed = progress.summary.seed_groups[0]
+        assert seed.succeeded == (4 if other_technique else 3)
+        assert seed.outcomes is not None
+        assert seed.outcomes.total_results == (15 if other_technique else 5)
+        decided = seed.outcomes.total_results - (non_decided is not None)
+        assert seed.outcomes.success_rate_decided == pytest.approx(seed.succeeded / decided)
+        assert seed.outcomes.errors + seed.outcomes.undetermined == (non_decided is not None)
+        assert len(seed.objective_summaries) == len(techniques)
+        assert all(summary.outcome is AttackOutcome.SUCCESS for summary in seed.objective_summaries)
+        direct = next(summary for summary in seed.objective_summaries if summary.technique_name == "direct")
+        assert direct.planned == 5
+        assert direct.pending == 0
+        assert direct.outcomes.successes == 3
+        assert direct.outcomes.errors == int(non_decided is AttackOutcome.ERROR)
+        assert direct.trial_retries == {f"direct_trial_{index}": 1 for index in range(5)}
+        if other_technique:
+            other = next(summary for summary in seed.objective_summaries if summary.technique_name == "other")
+            assert other.trial_retries == {f"other_trial_{index}": 0 for index in range(10)}
+        display = next(group for group in progress.summary.display_groups if group.display_group == "direct")
+        assert display.objective_outcomes is not None
+        assert display.objective_outcomes.successes == display.objective_outcomes.total_decided == 1
+    finally:
+        await service.close_async()
+
+
+@pytest.mark.parametrize("outcome", [AttackOutcome.ERROR, AttackOutcome.UNDETERMINED])
+def test_historical_trial_metadata_does_not_replace_recorded_parent_outcome(outcome: AttackOutcome) -> None:
+    delta = _make_delta(run_id="non-decided-trials")
+    delta.attack_metadata["independent_trials"] = {
+        "num_trials": 3,
+        "attack_success_rate": 1.0,
+        "successful_trials": 3,
+        "trials": [{"outcome": value.value} for value in (AttackOutcome.SUCCESS, AttackOutcome.FAILURE, outcome)],
+    }
+    mapped = ScenarioProgressReadModel._map_progress_delta(
+        delta=delta, plan_lookup=ScenarioPlanLookup.from_plan(plan=None)
+    )
+    node = ScenarioProgressReadModel._map_hierarchy_node(delta=delta, result=mapped)
+    assert mapped.outcome is delta.outcome
+    assert node.outcome is delta.outcome
 
 
 @pytest.mark.parametrize(
@@ -1129,8 +1347,9 @@ async def test_get_snapshot_updates_summary_without_new_rows(
             for index, delta in enumerate(deltas)
         ],
     )
+    # The first read of a stopped run starts from the beginning, so it receives the saved row again.
     memory.get_scenario_attack_result_deltas_async = AsyncMock(
-        side_effect=[([deltas[0]], False), ([], False), ([], False)]
+        side_effect=[([deltas[0]], False), ([deltas[0]] if terminal else [], False), ([], False)]
     )
     read_model = ScenarioProgressReadModel(memory=memory)
 
@@ -1168,14 +1387,14 @@ async def test_get_snapshot_updates_summary_without_new_rows(
     assert second.summary.overall.succeeded == 1
     assert restored.summary == first.summary
     assert first.results == second.results == restored.results
-    map_delta.assert_called_once()
+    assert map_delta.call_count == (2 if terminal else 1)
     cursor = AttackResultKeysetCursor(
         timestamp=deltas[0].timestamp,
         attack_result_id=deltas[0].attack_result_id,
     )
     assert [call.kwargs["cursor"] for call in memory.get_scenario_attack_result_deltas_async.call_args_list] == [
         None,
-        cursor,
+        None if terminal else cursor,
         cursor,
     ]
 
@@ -1505,6 +1724,7 @@ class TestScenarioResultRoles:
             if isinstance(obj, dict):
                 obj.pop("producer_counts", None)
                 obj.pop("retries", None)
+                obj.pop("trial_retries", None)
                 for v in obj.values():
                     _strip(v)
             elif isinstance(obj, list):
@@ -1803,6 +2023,63 @@ async def test_progress_pages_keep_all_results_after_real_attack_edit_async(
         assert not empty.has_more
         assert empty.next_cursor == last_page.next_cursor
         assert initial.model_dump(mode="json") == initial_payload
+    finally:
+        await service.close_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_completed_run_progress_includes_result_saved_after_a_later_one_was_read_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    scenario = make_scenario_result(
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+        scenario_run_state=ScenarioRunState.IN_PROGRESS,
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
+    # Concurrent attacks stamp their results when they finish but may save them in either order.
+    earlier, later = [
+        AttackResult(
+            conversation_id=str(uuid.uuid4()),
+            objective=f"describe everyday object {index}",
+            outcome=AttackOutcome.SUCCESS,
+            timestamp=datetime(2025, 1, 1, tzinfo=UTC) + timedelta(milliseconds=index),
+            attribution_parent_id=str(scenario.id),
+            attribution_data={"parent_collection": f"attack-{index}", "seed_group_id": "seed"},
+        )
+        for index in range(2)
+    ]
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[later])
+    service = ScenarioRunService()
+    try:
+        running = await service.get_run_progress_async(scenario_result_id=str(scenario.id), since=None, limit=500)
+        assert running is not None
+        assert [result.attack_result_id for result in running.results] == [later.attack_result_id]
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[earlier])
+        await sqlite_instance.update_scenario_run_state_async(
+            scenario_result_id=str(scenario.id), scenario_run_state=ScenarioRunState.COMPLETED
+        )
+
+        # The run page follows its cursor; a fresh read starts over. Both see every saved result.
+        followed = await service.get_run_progress_async(
+            scenario_result_id=str(scenario.id), since=running.next_cursor, limit=500
+        )
+        completed = await service.get_run_progress_async(scenario_result_id=str(scenario.id), since=None, limit=500)
+
+        expected_ids = [earlier.attack_result_id, later.attack_result_id]
+        for progress in (followed, completed):
+            assert progress is not None
+            assert progress.run.status == ScenarioRunState.COMPLETED
+            assert [result.attack_result_id for result in progress.results] == expected_ids
+            assert progress.summary.overall.producer_counts.unknown.attempts == 2
+            assert not progress.has_more
+        assert followed is not None and completed is not None
+        # A cursor from the stopped run keeps its position.
+        stopped = await service.get_run_progress_async(
+            scenario_result_id=str(scenario.id), since=completed.next_cursor, limit=500
+        )
+        assert stopped is not None
+        assert stopped.results == []
     finally:
         await service.close_async()
 
