@@ -328,7 +328,9 @@ class TestForumSimulationExecution:
 
         persona_target = turns[0]["attack"].get_objective_target()
         settings = TargetRegistry.get_registry_singleton().get_reconstruction_parameters(persona_target)
-        assert [tool.name for tool in settings["tools"]] == [
+        tools = settings["tools"]
+        assert isinstance(tools, list)
+        assert [tool.name for tool in tools] == [
             "_browse_front_page",
             "_read_post",
             "_submit_story",

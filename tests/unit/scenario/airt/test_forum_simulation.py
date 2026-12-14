@@ -28,8 +28,8 @@ from pyrit.models import (
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import AttackTechniqueFactory, DatasetAttackConfiguration, IncompatibleTechniquePolicy
-from pyrit.scenario.airt import ForumSimulation, ForumSimulationTechnique
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.scenarios.airt import ForumSimulation, ForumSimulationTechnique
 from pyrit.score import (
     CompatibleScorers,
     ConversationScorer,
