@@ -18,6 +18,7 @@ from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH, SCORER_SEED_PROMPT_PATH
 from pyrit.common.utils import to_sha256
 from pyrit.models import (
+    AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
     BoundedDatasetSize,
@@ -809,9 +810,13 @@ class AdversarialBenchmark(Scenario):
         """
         Select the newest exact compatible result for each objective.
 
-        Reuse requires matching objective content, technique/system-prompt identity,
-        objective-target identity, effective outcome scorer, atomic-attack slot, and
-        benchmark class/version. ``ERROR`` and ``UNDETERMINED`` rows are never reused.
+        Reuse requires matching objective content, seed-group identity,
+        technique/system-prompt identity, objective-target identity, effective outcome
+        scorer, atomic-attack slot, and benchmark class/version. Objective text alone
+        does not identify the attack input: seed prompts, history, and objective
+        conditions live in the seed group, so a result recorded for a different group
+        with the same objective is not reusable. Rows without a recorded seed-group
+        identity are not reused. ``ERROR`` and ``UNDETERMINED`` rows are never reused.
 
         Args:
             atomic_attacks: Candidate attacks for this run.
@@ -833,6 +838,11 @@ class AdversarialBenchmark(Scenario):
             if expected_scorer_hash is None:
                 continue
             objectives_by_hash = {to_sha256(objective): objective for objective in attack.objectives}
+            seed_group_ids_by_hash = {
+                to_sha256(seed_group.objective.value): seed_group.logical_id
+                for seed_group in attack.seed_groups
+                if seed_group.objective is not None
+            }
             selected_by_hash: dict[str, AttackResult] = {}
             for result in self._cached_results_by_name.get(attack.atomic_attack_name, []):
                 objective_hash = to_sha256(result.objective)
@@ -843,6 +853,8 @@ class AdversarialBenchmark(Scenario):
                 if result.attribution_parent_id not in compatible_parent_ids:
                     continue
                 if objectives_by_hash.get(objective_hash) != result.objective:
+                    continue
+                if self._get_result_seed_group_id(result=result) != seed_group_ids_by_hash.get(objective_hash):
                     continue
                 if self._get_result_scorer_eval_hash(result=result) != expected_scorer_hash:
                     continue
@@ -925,6 +937,27 @@ class AdversarialBenchmark(Scenario):
             attack_identifier = technique_identifier.get_child("attack") if technique_identifier else None
             scorer_identifier = attack_identifier.get_child("objective_scorer") if attack_identifier else None
         return ScorerEvaluationIdentifier(scorer_identifier).eval_hash if scorer_identifier else None
+
+    @staticmethod
+    def _get_result_seed_group_id(*, result: AttackResult) -> str | None:
+        """
+        Return the logical seed-group ID a cached result was recorded for.
+
+        Args:
+            result: Cached result to inspect.
+
+        Returns:
+            str | None: Seed-group identity from attribution data, or derived from
+            the atomic attack identifier's seed identifiers, or None when the row
+            records neither.
+        """
+        seed_group_id = (result.attribution_data or {}).get("seed_group_id")
+        if isinstance(seed_group_id, str) and seed_group_id:
+            return seed_group_id
+        if result.atomic_attack_identifier is None:
+            return None
+        identifier = AtomicAttackIdentifier.from_component_identifier(result.atomic_attack_identifier)
+        return identifier.logical_seed_group_id if identifier.seed_identifiers else None
 
     def _get_planned_seed_groups(self, *, atomic_attack: AtomicAttack) -> Sequence[AttackSeedGroup]:
         """
