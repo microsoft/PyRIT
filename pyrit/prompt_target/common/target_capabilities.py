@@ -121,6 +121,7 @@ _FILE_INPUT: frozenset[frozenset[PromptDataType]] = cast(
 )
 
 _GPT_4O = TargetCapabilities(
+    supports_logprobs=True,
     supports_multi_turn=True,
     supports_multi_message_pieces=True,
     supports_system_prompt=True,
@@ -218,7 +219,7 @@ def get_known_capabilities(underlying_model: str) -> TargetCapabilities | None:
     """
     Return the known capabilities for a specific underlying model, or None if unrecognized.
 
-    Runtime generation support is resolved by target instances, not these model profiles.
+    Runtime temperature support is resolved by target instances, not these model profiles.
 
     Args:
         underlying_model (str): The underlying model name (e.g., "gpt-4o").

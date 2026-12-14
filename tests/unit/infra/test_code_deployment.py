@@ -179,7 +179,7 @@ class TestLocalDockerBuild(unittest.TestCase):
                         text=True,
                         capture_output=True,
                         check=False,
-                        timeout=30,
+                        timeout=TEST_WATCHDOG_SECONDS,
                         env={
                             **environment,
                             "TEST_COMMIT": commit,

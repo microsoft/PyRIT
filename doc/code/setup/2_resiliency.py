@@ -87,6 +87,8 @@
 #
 # One difference is it does not have an exponential backoff, it is usually retried immediately.
 #
+# JSON retry does not retry a refusal from the adversarial chat (`AdversarialChatRefusedException`), including a reply whose schema explicitly permits a null `next_message` and whose `rationale` explains the refusal. Empty or whitespace-only messages remain invalid output and are retried.
+#
 # ### When to Use
 #
 # Like target-level retry, JSON retry is **automatically applied** where needed. It's particularly useful when:

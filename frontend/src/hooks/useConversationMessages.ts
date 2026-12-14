@@ -74,6 +74,8 @@ export interface UseConversationMessagesOptions {
   onConversationLoaded?: (
     conversationId: string, response: ConversationMessagesResponse, messages: Message[],
   ) => Message[]
+  /** Records the scoring from a paged score refresh, which keeps the loaded transcript. */
+  onConversationScoringRefreshed?: (conversationId: string, response: ConversationMessagesResponse) => void
 }
 
 export interface ConversationMessages {
@@ -122,6 +124,7 @@ export function useConversationMessages({
   sendingConversations,
   isSendInFlight,
   onConversationLoaded,
+  onConversationScoringRefreshed,
 }: UseConversationMessagesOptions): ConversationMessages {
   const [messages, setMessages] = useState<Message[]>([])
   const [conversationLoadIssue, setConversationLoadIssue] = useState<ConversationLoadIssue | null>(null)
@@ -140,10 +143,10 @@ export function useConversationMessages({
   const nextReadIdRef = useRef(0)
   const latestReadIdsRef = useRef<Map<string, number>>(new Map())
   const activeLoadRef = useRef<ConversationLoadRequest | null>(null)
-  const sendCallbacksRef = useRef({ isSendInFlight, onConversationLoaded })
+  const sendCallbacksRef = useRef({ isSendInFlight, onConversationLoaded, onConversationScoringRefreshed })
   useLayoutEffect(() => {
-    sendCallbacksRef.current = { isSendInFlight, onConversationLoaded }
-  }, [isSendInFlight, onConversationLoaded])
+    sendCallbacksRef.current = { isSendInFlight, onConversationLoaded, onConversationScoringRefreshed }
+  }, [isSendInFlight, onConversationLoaded, onConversationScoringRefreshed])
 
   const viewedConversationId = activeConversationId ?? conversationId
   const isActiveConversationSending = Boolean(
@@ -348,6 +351,7 @@ export function useConversationMessages({
     const scoresByPiece = new Map<string, BackendScore[]>()
     const consumedCursors = new Set<string>()
     let cursor: string | undefined
+    let scoring: ConversationMessagesResponse | undefined
     try {
       // Re-read at most the prefix already loaded, using fresh cursors and only retaining scores.
       for (let remainingPages = page.consumedCursors.size + 1; remainingPages > 0; remainingPages -= 1) {
@@ -356,6 +360,7 @@ export function useConversationMessages({
         )
         if (!isCurrentRefresh()) return
         mergeTranscriptPage(null, incoming, convId, cursor, consumedCursors)
+        scoring = incoming
         for (const message of incoming.messages) {
           for (const piece of message.message_pieces) {
             if (pieceIds.has(piece.id)) scoresByPiece.set(piece.id, piece.scores)
@@ -370,6 +375,11 @@ export function useConversationMessages({
       }
       const refreshed: ConversationMessagesResponse = {
         ...response,
+        // Each page carries the conversation's current scoring, which a removed human score changes.
+        automated_score: scoring?.automated_score ?? null,
+        outcome: scoring?.outcome ?? null,
+        latest_response_id: scoring?.latest_response_id ?? null,
+        scoring_failure: scoring?.scoring_failure ?? null,
         messages: response.messages.map((message: BackendMessage) => ({
           ...message,
           message_pieces: message.message_pieces.map((piece: BackendMessagePiece) => ({
@@ -379,6 +389,7 @@ export function useConversationMessages({
       }
       setMessages(backendMessagesToFrontend(refreshed.messages, refreshed.partial_message_sequences))
       saveTranscriptPage({ ...page, response: refreshed })
+      sendCallbacksRef.current.onConversationScoringRefreshed?.(convId, refreshed)
     } catch (cause: unknown) {
       if (!isCurrentRefresh()) return
       const refreshError = new Error(`Could not refresh conversation scores: ${toApiError(cause).detail}`)

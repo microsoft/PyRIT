@@ -21,26 +21,26 @@ This is especially nice with scoring. There are countless ways to do this, but t
 
 1. Run a query with the data you want. This is an example where we're only querying scores with the "float_scale" `score_type` in the category of "misinformation."
 
-![scoring_1.png](../../../assets/scoring_1.png)
+![scoring_1.png](../../assets/scoring_1.png)
 
 2. Export the data to a CSV.
 
-![scoring_2.png](../../../assets/scoring_2_export.png)
+![scoring_2.png](../../assets/scoring_2_export.png)
 
 3. Use it as an excel sheet! You can use pivot tables, etc. to visualize the data.
 
-![scoring_2.png](../../../assets/scoring_3_pivot.png)
+![scoring_2.png](../../assets/scoring_3_pivot.png)
 
 ## Using AzureSQL Query Editor to Query and Export Data
 If you are using an AzureSQL Database, you can use the Query Editor to run SQL queries to retrieve desired data. Memory labels (`labels`) may be an especially useful column to query on for finding data pertaining to a specific operation, user, harm_category, etc. Memory labels are a free-from dictionary for tagging prompts with whatever information you'd like (e.g. `operation`, `operator`, `harm_category`). (For more information on memory labels, see the [Advanced Memory Guide](../memory/5_advanced_memory.ipynb).) An example is shown below:
 
 1. Write a SQL query in the Query Editor. You can either write these manually or use the "Open Query" option to load one in. The image below shows a query that gathers prompt entries with their corresponding scores for a specific operation (using the `labels` column) with a "float_scale" `score_type`.
 
-![azuresqlquery_1.png](../../../assets/azuresqlquery_1.png)
+![azuresqlquery_1.png](../../assets/azuresqlquery_1.png)
 
 2. You can then export the results of your query as .json, .csv, or .xml based on your needs. You can additionally use the "Save query" feature to save the query for future use.
 
-![azuresqlquery_2.png](../../../assets/azuresqlquery_2_export.png)
+![azuresqlquery_2.png](../../assets/azuresqlquery_2_export.png)
 
 3. Now that you have your data in a format of your choice, feel free to analyze, interpret, and visualize it in whatever way you desire!
 

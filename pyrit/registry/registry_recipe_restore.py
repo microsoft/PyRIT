@@ -27,13 +27,19 @@ from pyrit.models.catalog import (
 )
 from pyrit.registry.file_document_storage import DocumentStorageUnavailableError
 from pyrit.registry.instance_registry import RegistryNameTakenError, saved_entry_registration
-from pyrit.registry.registry_recipe_rules import SavedEntryRefusedError, check_saved_entry_params
+from pyrit.registry.registry_recipe_rules import (
+    SavedEntryRefusedError,
+    check_saved_copy_params,
+    check_saved_entry_params,
+    resolve_listed_credential,
+)
 from pyrit.registry.registry_recipe_storage import RecipeListing, RegistryRecipeStorage, safe_failure_text
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from pyrit.models import Parameter
+    from pyrit.models.catalog import ServerCredential
     from pyrit.registry.registry import InstanceHoldingRegistry, Registry
     from pyrit.registry.registry_metadata import RegistryMetadata
 
@@ -91,19 +97,22 @@ class RegistryRecipeRestorer:
     }
     _KIND_ORDER: ClassVar[tuple[RegistryRecipeKind, ...]] = tuple(RegistryRecipeKind)
 
-    def __init__(self, *, source: str | None = None) -> None:
+    def __init__(self, *, source: str | None = None, server_credentials: Sequence[ServerCredential] = ()) -> None:
         """
         Initialize the restorer.
 
         Args:
             source (str | None): Local directory or Azure Blob URI holding the per-registry folders.
                 Defaults to ``registry_recipes`` under the PyRIT configuration directory.
+            server_credentials (Sequence[ServerCredential]): The server credentials an administrator lets
+                saved targets use. Defaults to none.
         """
         from pyrit.registry.components.converter_registry import ConverterRegistry
         from pyrit.registry.components.scorer_registry import ScorerRegistry
         from pyrit.registry.components.target_registry import TargetRegistry
 
         self._storages = {kind: RegistryRecipeStorage(kind=kind, source=source) for kind in RegistryRecipeKind}
+        self._server_credentials = tuple(server_credentials)
         self._registry_types: dict[RegistryRecipeKind, Any] = {
             RegistryRecipeKind.TARGETS: TargetRegistry,
             RegistryRecipeKind.CONVERTERS: ConverterRegistry,
@@ -291,7 +300,26 @@ class RegistryRecipeRestorer:
             )
             raise RecipeRejectedError(reason=RestoreFailureReason.MODULE_MISMATCH, message=message)
         parameters = self._class_parameters(registry=registry, name=recipe.class_name, cls=cls)
-        check_saved_entry_params(cls=cls, parameters=parameters, params=recipe.params, auth_mode=recipe.auth_mode)
+        # Checked for every recipe, so one that names a server credential its class can't use is refused, copy or not.
+        listed_parameter = None
+        if recipe.server_credential is not None:
+            listed_parameter, _ = resolve_listed_credential(
+                cls=cls,
+                params=recipe.params,
+                name=recipe.server_credential,
+                server_credentials=self._server_credentials,
+            )
+        if recipe.source is None:
+            check_saved_entry_params(
+                cls=cls,
+                parameters=parameters,
+                params=recipe.params,
+                auth_mode=recipe.auth_mode,
+                listed_credential_parameter=listed_parameter,
+            )
+        else:
+            # A copy takes everything else, including where it sends requests and how it signs in, from its source.
+            check_saved_copy_params(parameters=parameters, params=recipe.params)
         # As in the target API, a target may let callers set some path parameters, such as a working folder.
         allowed_paths = (
             getattr(cls, "caller_path_parameters", frozenset())
@@ -317,7 +345,7 @@ class RegistryRecipeRestorer:
             raise RecipeRejectedError(reason=RestoreFailureReason.NAME_CLASH, message=str(error)) from error
         except ValueError as error:  # A reserved name, which no entry of this kind can have.
             raise RecipeRejectedError(reason=RestoreFailureReason.INVALID_RECIPE, message=str(error)) from error
-        return self._parameter_references(parameters=parameters, params=recipe.params)
+        return self.recipe_references(kind=ref.kind, recipe=recipe)
 
     def _technique_references(self, *, ref: SavedEntryRef, recipe: TechniqueRecipe) -> list[SavedEntryRef]:
         """
@@ -340,13 +368,49 @@ class RegistryRecipeRestorer:
         except KeyError as error:
             message = f"'{recipe.type}' is not a registered attack type."
             raise RecipeRejectedError(reason=RestoreFailureReason.UNKNOWN_CLASS, message=message) from error
-        converters = [*(recipe.request_converters or []), *(recipe.response_converters or [])]
-        references = [SavedEntryRef(kind=RegistryRecipeKind.CONVERTERS, name=name) for name in converters]
-        if recipe.adversarial_chat is not None:
-            references.append(SavedEntryRef(kind=RegistryRecipeKind.TARGETS, name=recipe.adversarial_chat))
         parameters = self._class_parameters(registry=attack_registry, name=recipe.type, cls=attack_class)
         check_saved_entry_params(cls=attack_class, parameters=parameters, params=recipe.params)
-        return references + self._parameter_references(parameters=parameters, params=recipe.params)
+        return self.recipe_references(kind=RegistryRecipeKind.TECHNIQUES, recipe=recipe)
+
+    def recipe_references(
+        self, *, kind: RegistryRecipeKind, recipe: ComponentRecipe | TechniqueRecipe
+    ) -> list[SavedEntryRef]:
+        """
+        List the entries a saved recipe names, as restoring it reads them.
+
+        A recipe whose class or attack type isn't registered names nothing, since it can't be restored.
+
+        Args:
+            kind (RegistryRecipeKind): The kind of entry the recipe saves.
+            recipe (ComponentRecipe | TechniqueRecipe): The recipe.
+
+        Returns:
+            list[SavedEntryRef]: The named entries, in the order the recipe names them.
+        """
+        if isinstance(recipe, TechniqueRecipe):
+            from pyrit.registry.components.attack_registry import AttackRegistry
+
+            converters = [*(recipe.request_converters or []), *(recipe.response_converters or [])]
+            references = [SavedEntryRef(kind=RegistryRecipeKind.CONVERTERS, name=name) for name in converters]
+            if recipe.adversarial_chat is not None:
+                references.append(SavedEntryRef(kind=RegistryRecipeKind.TARGETS, name=recipe.adversarial_chat))
+            attack_registry = AttackRegistry.get_registry_singleton()
+            try:
+                attack_class = attack_registry.get_class(recipe.type)
+            except KeyError:
+                return references
+            parameters = self._class_parameters(registry=attack_registry, name=recipe.type, cls=attack_class)
+            return references + self._parameter_references(parameters=parameters, params=recipe.params)
+        registry = self._get_registry(kind)
+        try:
+            cls = registry.get_class(recipe.class_name)
+        except KeyError:
+            return []
+        parameters = self._class_parameters(registry=registry, name=recipe.class_name, cls=cls)
+        references = self._parameter_references(parameters=parameters, params=recipe.params)
+        if recipe.source is not None:
+            references.insert(0, SavedEntryRef(kind=kind, name=recipe.source))
+        return references
 
     @staticmethod
     def _class_parameters(

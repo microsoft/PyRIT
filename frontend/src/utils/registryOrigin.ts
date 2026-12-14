@@ -8,7 +8,7 @@ export const ORIGIN_LABELS: Record<RegistryEntryOrigin, string> = {
 }
 
 /** The kinds of Registry entry whose tables show where each entry comes from. */
-export type RegistryEntryKind = 'target' | 'converter' | 'scorer'
+export type RegistryEntryKind = 'target' | 'converter' | 'scorer' | 'technique'
 
 /**
  * The line over an entry's identity JSON that says where it comes from, such as `saved_target` or

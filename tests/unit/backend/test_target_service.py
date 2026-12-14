@@ -15,9 +15,10 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 from pyrit.backend.models import CreateTargetRequest
-from pyrit.backend.models.targets import TargetSaveabilityRequest
+from pyrit.backend.models.targets import TargetSaveabilityRequest, UnregisteredTarget
 from pyrit.backend.services import TargetService, get_target_service
 from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
 from pyrit.backend.services.target_service import StaleTargetCursorError
@@ -27,7 +28,9 @@ from pyrit.models.catalog import (
     RegistryEntryOrigin,
     RegistryRecipeKind,
     RegistryRestoreReport,
+    RestoreFailureReason,
     SavedEntryOwner,
+    ServerCredential,
     TargetInstance,
 )
 from pyrit.models.component_spec import SourceInstanceSpec
@@ -87,6 +90,7 @@ async def test_manual_model_field_never_inherits_ambient_default_async(
 ) -> None:
     monkeypatch.setenv("OPENAI_CHAT_MODEL", "ambient-model")
     request = CreateTargetRequest(
+        name="manual_model",
         type="OpenAIChatTarget",
         params={"endpoint": "https://api.openai.com", "api_key": "test-key", "model_name": value},
         auth_mode="api_key",
@@ -565,7 +569,7 @@ async def test_create_github_copilot_target_async(
         patch.dict(os.environ, {"GITHUB_TOKEN": environment_token}),
     ):
         target = await service.create_target_async(
-            request=CreateTargetRequest(type="GitHubCopilotTarget", params=params)
+            request=CreateTargetRequest(name="new_target", type="GitHubCopilotTarget", params=params)
         )
 
     assert target.identifier.class_name == "GitHubCopilotTarget"
@@ -1080,6 +1084,7 @@ class TestCreateTarget:
         service = TargetService()
 
         request = CreateTargetRequest(
+            name="new_target",
             type="NonExistentTarget",
             params={},
         )
@@ -1092,6 +1097,7 @@ class TestCreateTarget:
         service = TargetService()
 
         request = CreateTargetRequest(
+            name="new_target",
             type="TextTarget",
             params={},
         )
@@ -1153,7 +1159,9 @@ class TestCreateTarget:
             "create_instance_async",
             wraps=service._registry.create_instance_async,
         ) as create:
-            await service.create_target_async(request=CreateTargetRequest(type="TextTarget", params={}))
+            await service.create_target_async(
+                request=CreateTargetRequest(name="new_target", type="TextTarget", params={})
+            )
 
         create.assert_awaited_once_with(
             name="TextTarget", params={}, external_input=True, allowed_path_params=frozenset()
@@ -1163,6 +1171,7 @@ class TestCreateTarget:
         """An invalid enum value from the JSON request raises a parameter error before target construction."""
         service = TargetService()
         request = CreateTargetRequest(
+            name="new_target",
             type="AzureBlobStorageTarget",
             params={
                 "container_url": "https://test.blob.core.windows.net/test",
@@ -1178,6 +1187,7 @@ class TestCreateTarget:
         """An explicit blob content type from JSON is coerced before target construction."""
         service = TargetService()
         request = CreateTargetRequest(
+            name="new_target",
             type="AzureBlobStorageTarget",
             params={
                 "container_url": "https://test.blob.core.windows.net/test",
@@ -1196,6 +1206,7 @@ class TestCreateTarget:
         service = TargetService()
 
         request = CreateTargetRequest(
+            name="new_target",
             type="TextTarget",
             params={},
         )
@@ -1212,6 +1223,7 @@ class TestCreateTarget:
             service = TargetService()
 
             request = CreateTargetRequest(
+                name="new_target",
                 type="OpenAIChatTarget",
                 params={
                     "model_name": "claude-sonnet-4-6",
@@ -1231,6 +1243,7 @@ class TestCreateTarget:
         service = TargetService()
 
         request = CreateTargetRequest(
+            name="new_target",
             type="OpenAIChatTarget",
             params={
                 "model_name": "my-gpt4o-deployment",
@@ -1305,6 +1318,7 @@ class TestCreateTargetEntraAuth:
                 service = TargetService()
 
                 request = CreateTargetRequest(
+                    name="new_target",
                     type="OpenAIChatTarget",
                     params={
                         "endpoint": "https://test.openai.azure.com/",
@@ -1333,6 +1347,7 @@ class TestCreateTargetEntraAuth:
                 service = TargetService()
 
                 request = CreateTargetRequest(
+                    name="new_target",
                     type="OpenAIChatTarget",
                     params={
                         "endpoint": "https://test.openai.azure.com/",
@@ -1367,6 +1382,7 @@ class TestCreateTargetEntraAuth:
                     "api_key": "original-key",
                 }
                 request = CreateTargetRequest(
+                    name="new_target",
                     type="OpenAIChatTarget",
                     params=dict(original_params),
                     auth_mode="identity",
@@ -1389,6 +1405,7 @@ class TestCreateTargetEntraAuth:
                 service = TargetService()
 
                 request = CreateTargetRequest(
+                    name="new_target",
                     type="AzureMLChatTarget",
                     params={"endpoint": "https://my-aml.region.inference.ml.azure.com/score"},
                     auth_mode="identity",
@@ -1406,6 +1423,7 @@ class TestCreateTargetEntraAuth:
     async def test_create_azure_blob_target_with_identity_preserves_auth_intent(self, sqlite_instance) -> None:
         service = TargetService()
         request = CreateTargetRequest(
+            name="new_target",
             type="AzureBlobStorageTarget",
             params={"container_url": "https://test.blob.core.windows.net/test"},
             auth_mode="identity",
@@ -1420,6 +1438,7 @@ class TestCreateTargetEntraAuth:
         """A caller-supplied sas_token must not silently override identity-based auth."""
         service = TargetService()
         request = CreateTargetRequest(
+            name="new_target",
             type="AzureBlobStorageTarget",
             params={
                 "container_url": "https://test.blob.core.windows.net/test",
@@ -1442,6 +1461,7 @@ class TestCreateTargetEntraAuth:
             service = TargetService()
 
             request = CreateTargetRequest(
+                name="new_target",
                 type="OpenAIChatTarget",
                 params={"endpoint": "https://api.openai.com/", "model_name": "gpt-4o"},
                 auth_mode="identity",
@@ -1461,6 +1481,7 @@ class TestCreateTargetEntraAuth:
                 service = TargetService()
 
                 request = CreateTargetRequest(
+                    name="new_target",
                     type="OpenAIChatTarget",
                     params={
                         "endpoint": "https://test.openai.azure.com/",
@@ -1486,6 +1507,7 @@ class TestCreateTargetEntraAuth:
                 service = TargetService()
 
                 request = CreateTargetRequest(
+                    name="new_target",
                     type="AzureMLChatTarget",
                     params={"endpoint": "https://my-aml.region.inference.ml.azure.com/score"},
                     auth_mode="identity",
@@ -1504,6 +1526,7 @@ class TestCreateTargetEntraAuth:
             service = TargetService()
 
             request = CreateTargetRequest(
+                name="new_target",
                 type="OpenAIChatTarget",
                 params={
                     "endpoint": "https://test.openai.azure.com/",
@@ -1524,6 +1547,7 @@ class TestCreateTargetEntraAuth:
         service = TargetService()
 
         request = CreateTargetRequest(
+            name="new_target",
             type="OpenAIChatTarget",
             params={
                 "endpoint": "https://test.openai.azure.com/",
@@ -1544,6 +1568,7 @@ class TestCreateTargetEntraAuth:
         service = TargetService()
 
         request = CreateTargetRequest(
+            name="new_target",
             type="OpenAIChatTarget",
             params={
                 "endpoint": "https://test.openai.azure.com/",
@@ -1566,6 +1591,7 @@ class TestCreateTargetEntraAuth:
                 service = TargetService()
 
                 request = CreateTargetRequest(
+                    name="new_target",
                     type="OpenAIChatTarget",
                     params={
                         "endpoint": "https://test.openai.azure.com/",
@@ -1586,6 +1612,7 @@ class TestCreateTargetEntraAuth:
         service = TargetService()
 
         request = CreateTargetRequest(
+            name="new_target",
             type="TextTarget",
             params={},
             auth_mode="identity",
@@ -1615,6 +1642,7 @@ class TestCreateRoundRobinTarget:
         service._registry.instances.register(target_b, name="target-b")
 
         rr_request = CreateTargetRequest(
+            name="new_target",
             type="RoundRobinTarget",
             params={"targets": ["target-a", "target-b"], "weights": [2, 1]},
         )
@@ -1633,6 +1661,7 @@ class TestCreateRoundRobinTarget:
         service._registry.instances.register(MockPromptTarget(), name="only-one")
 
         rr_request = CreateTargetRequest(
+            name="new_target",
             type="RoundRobinTarget",
             params={"targets": ["only-one"]},
         )
@@ -1645,6 +1674,7 @@ class TestCreateRoundRobinTarget:
         service = TargetService()
 
         rr_request = CreateTargetRequest(
+            name="new_target",
             type="RoundRobinTarget",
             params={"targets": ["does-not-exist-a", "does-not-exist-b"]},
         )
@@ -1781,6 +1811,7 @@ class TestCreateTargetNoKeyAuth:
         ):
             service = TargetService()
             request = CreateTargetRequest(
+                name="new_target",
                 type="OpenAIChatTarget",
                 params={
                     "endpoint": "http://localhost:11434/v1",
@@ -1799,6 +1830,7 @@ class TestCreateTargetNoKeyAuth:
     async def test_create_target_with_no_key_rejects_unsupported_type(self, sqlite_instance) -> None:
         service = TargetService()
         request = CreateTargetRequest(
+            name="new_target",
             type="AzureMLChatTarget",
             params={"endpoint": "https://example.inference.ml.azure.com/score"},
             auth_mode="none",
@@ -1831,11 +1863,13 @@ def _saved_document(source: Path, name: str) -> dict[str, Any]:
     return json.loads((source / "targets" / f"{name}.json").read_text())
 
 
-async def _restore(source: Path) -> RegistryRestoreReport:
+async def _restore(source: Path, *, server_credentials: list[ServerCredential] | None = None) -> RegistryRestoreReport:
     """Restore the saved targets through the API's create, as startup does."""
     get_target_service.cache_clear()
-    build_async = partial(build_saved_entry_async, upload_directory=None)
-    return await RegistryRecipeRestorer(source=str(source)).restore_async(build_async=build_async)
+    credentials = server_credentials or []
+    build_async = partial(build_saved_entry_async, upload_directory=None, server_credentials=credentials)
+    restorer = RegistryRecipeRestorer(source=str(source), server_credentials=credentials)
+    return await restorer.restore_async(build_async=build_async)
 
 
 @pytest.mark.usefixtures("sqlite_instance")
@@ -2081,6 +2115,220 @@ class TestSaveTarget:
         assert fetched.origin is RegistryEntryOrigin.TEMPORARY
 
 
+def test_a_registered_target_needs_a_name() -> None:
+    with pytest.raises(ValidationError, match="name is required when register=true"):
+        CreateTargetRequest(type="TextTarget", params={})
+
+    assert CreateTargetRequest(type="TextTarget", params={}, register=False).name is None
+
+
+async def test_builds_a_target_without_a_name_only_when_it_isnt_registered(sqlite_instance) -> None:
+    service = TargetService()
+
+    built = await service.create_target_async(request=CreateTargetRequest(type="TextTarget", params={}, register=False))
+    created = await service.create_target_async(
+        request=CreateTargetRequest(name="text_chat", type="TextTarget", params={})
+    )
+
+    assert isinstance(built, UnregisteredTarget)
+    assert isinstance(created, TargetInstance)
+    assert created.target_registry_name == "text_chat"
+    assert TargetRegistry.get_registry_singleton().instances.get_names() == ["text_chat"]
+
+
+_CONTOSO = ServerCredential(name="contoso", env_var="CONTOSO_TEST_KEY", endpoint="https://api.contoso.com/v1")
+
+
+def _listed_request(
+    *, persist: bool = False, endpoint: str = "https://api.contoso.com/v1", target_type: str = "OpenAIChatTarget"
+) -> CreateTargetRequest:
+    return CreateTargetRequest(
+        name="contoso_chat",
+        type=target_type,
+        params={"endpoint": endpoint, "model_name": "gpt-4o"} if target_type == "OpenAIChatTarget" else {},
+        server_credential="contoso",
+        persist=persist,
+    )
+
+
+@pytest.mark.usefixtures("sqlite_instance")
+class TestServerCredentials:
+    async def test_builds_a_target_with_a_listed_key_without_returning_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("CONTOSO_TEST_KEY", "listed-key")
+        service = TargetService()
+
+        target = await service.create_target_async(request=_listed_request(), server_credentials=[_CONTOSO])
+
+        target_obj = service.get_target_object(target_registry_name="contoso_chat")
+        assert target_obj._api_key == "listed-key"  # type: ignore[attr-defined]
+        assert target.origin is RegistryEntryOrigin.TEMPORARY
+        assert "listed-key" not in target.model_dump_json()
+
+    async def test_saves_the_credential_name_and_restore_reads_the_key_again(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("CONTOSO_TEST_KEY", "listed-key")
+        service = TargetService()
+
+        target = await service.create_target_async(
+            request=_listed_request(persist=True), recipes_source=str(tmp_path), server_credentials=[_CONTOSO]
+        )
+
+        assert target.origin is RegistryEntryOrigin.SAVED
+        assert _saved_document(tmp_path, "contoso_chat") == {
+            "schema_version": 1,
+            "class_module": "pyrit.prompt_target.openai.openai_chat_target",
+            "class_name": "OpenAIChatTarget",
+            "auth_mode": "api_key",
+            "params": {"endpoint": "https://api.contoso.com/v1", "model_name": "gpt-4o", "headers": "{}"},
+            "server_credential": "contoso",
+        }
+        monkeypatch.setenv("CONTOSO_TEST_KEY", "rotated-key")
+        TargetRegistry.reset_registry_singleton()
+        assert (await _restore(tmp_path, server_credentials=[_CONTOSO])).failures == []
+        restored = TargetRegistry.get_registry_singleton().instances.get("contoso_chat")
+        assert restored is not None
+        assert restored._api_key == "rotated-key"  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize(
+        ("changes", "message"),
+        [
+            ({"credentials": []}, "This server has no server credential named 'contoso'."),
+            (
+                {"endpoint": "https://api.contoso.com.evil.example/v1"},
+                (
+                    "Server credential 'contoso' is only sent to https://api.contoso.com/v1, so 'endpoint' must be "
+                    "that address."
+                ),
+            ),
+            ({"unset": True}, "Server credential 'contoso' isn't set on this server."),
+            ({"target_type": "TextTarget"}, "'TextTarget' can't use a server credential."),
+        ],
+    )
+    async def test_refuses_a_credential_it_cant_use_for_this_target(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, changes: dict[str, Any], message: str
+    ) -> None:
+        if changes.get("unset"):
+            monkeypatch.delenv("CONTOSO_TEST_KEY", raising=False)
+        else:
+            monkeypatch.setenv("CONTOSO_TEST_KEY", "listed-key")
+        request = _listed_request(
+            persist=True,
+            endpoint=changes.get("endpoint", "https://api.contoso.com/v1"),
+            target_type=changes.get("target_type", "OpenAIChatTarget"),
+        )
+
+        with pytest.raises(ValueError) as refusal:
+            await TargetService().create_target_async(
+                request=request, recipes_source=str(tmp_path), server_credentials=changes.get("credentials", [_CONTOSO])
+            )
+
+        assert str(refusal.value) == message
+        assert TargetRegistry.get_registry_singleton().instances.get("contoso_chat") is None
+        assert not (tmp_path / "targets").exists()
+
+    @pytest.mark.parametrize("persist", [False, True])
+    async def test_refuses_headers_that_change_how_the_listed_key_is_sent(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, persist: bool
+    ) -> None:
+        monkeypatch.setenv("CONTOSO_TEST_KEY", "listed-key")
+        request = CreateTargetRequest(
+            name="contoso_chat",
+            type="OpenAIChatTarget",
+            params={
+                "endpoint": "https://api.contoso.com/v1",
+                "model_name": "gpt-4o",
+                "headers": '{"Host": "other.internal"}',
+            },
+            server_credential="contoso",
+            persist=persist,
+        )
+
+        with pytest.raises(ValueError) as refusal:
+            await TargetService().create_target_async(
+                request=request, recipes_source=str(tmp_path), server_credentials=[_CONTOSO]
+            )
+
+        assert str(refusal.value) == (
+            "Server credential 'contoso' can't be sent with headers that control how a request is sent: Host."
+        )
+        assert TargetRegistry.get_registry_singleton().instances.get("contoso_chat") is None
+        assert not (tmp_path / "targets").exists()
+
+    @pytest.mark.parametrize(
+        ("credentials", "unset", "message"),
+        [
+            ([], False, "This server has no server credential named 'contoso'."),
+            ([_CONTOSO], True, "Server credential 'contoso' isn't set on this server."),
+        ],
+    )
+    async def test_a_saved_target_doesnt_restore_without_its_listed_key(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        credentials: list[ServerCredential],
+        unset: bool,
+        message: str,
+    ) -> None:
+        monkeypatch.setenv("CONTOSO_TEST_KEY", "listed-key")
+        await TargetService().create_target_async(
+            request=_listed_request(persist=True), recipes_source=str(tmp_path), server_credentials=[_CONTOSO]
+        )
+        if unset:
+            monkeypatch.delenv("CONTOSO_TEST_KEY")
+        TargetRegistry.reset_registry_singleton()
+
+        failures = (await _restore(tmp_path, server_credentials=credentials)).failures
+
+        assert [(failure.name, failure.reason, failure.message) for failure in failures] == [
+            ("contoso_chat", RestoreFailureReason.UNSUPPORTED_CREDENTIAL, message)
+        ]
+        assert "contoso_chat" not in TargetRegistry.get_registry_singleton().instances.get_names()
+
+    async def test_types_list_the_credentials_each_type_can_use(self) -> None:
+        response = await TargetService().list_target_types_async(server_credentials=[_CONTOSO])
+
+        choices = {item.target_type: [(c.name, c.endpoint) for c in item.server_credentials] for item in response.items}
+        assert choices["OpenAIChatTarget"] == [("contoso", "https://api.contoso.com/v1")]
+        assert choices["TextTarget"] == []
+        assert "CONTOSO_TEST_KEY" not in response.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"params": {"api_key": "typed-key"}}, "Send either an api_key or a server_credential, not both"),
+        ({"auth_mode": "identity"}, "server_credential needs auth_mode 'api_key'"),
+        ({"server_credential": "Contoso"}, "server_credential"),
+        (
+            {"register": False, "source": {"source_name": "startup_chat", "source_hash": "abc123", "params": {}}},
+            "server_credential can't be used with source",
+        ),
+    ],
+)
+def test_a_request_with_a_server_credential_sends_no_key_of_its_own(fields: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        CreateTargetRequest.model_validate(
+            {"name": "contoso_chat", "type": "OpenAIChatTarget", "params": {}, "server_credential": "contoso", **fields}
+        )
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"params": {"api_key": "typed-key"}}, "Send either an api_key or a server_credential, not both"),
+        ({"auth_mode": "identity"}, "server_credential needs auth_mode 'api_key'"),
+    ],
+)
+def test_a_saveability_check_refuses_a_server_credential_as_create_does(fields: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        TargetSaveabilityRequest.model_validate(
+            {"type": "OpenAIChatTarget", "params": {}, "server_credential": "contoso", **fields}
+        )
+
+
 @pytest.mark.usefixtures("sqlite_instance")
 class TestCheckSaveability:
     async def test_answers_as_saving_would_without_building_anything(self) -> None:
@@ -2115,3 +2363,14 @@ class TestCheckSaveability:
                     type="OpenAIChatTarget", params={"endpoint": _AZURE_ENDPOINT}, auth_mode="identity"
                 )
             )
+
+    async def test_answers_that_a_picked_server_credential_can_be_saved(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("CONTOSO_TEST_KEY", "listed-key")
+        params = {"endpoint": "https://api.contoso.com/v1", "model_name": "gpt-4o"}
+
+        answer = await TargetService().check_saveability_async(
+            request=TargetSaveabilityRequest(type="OpenAIChatTarget", params=params, server_credential="contoso"),
+            server_credentials=[_CONTOSO],
+        )
+
+        assert answer.not_saveable_reason is None
