@@ -326,8 +326,15 @@ Browse the datasets in backend memory, and load a provider's dataset from its pa
 **Origins** filter lists datasets whose seeds came from a given origin, such as local files
 or a remote provider.
 
-Open a dataset to see its description, source, modalities, size, and harm categories
-above its rows. Each row is one seed group: its objective, or else its first prompt,
+Open a dataset to see its description, the paper that introduces it, its source,
+license, modalities, size, authors, and harm categories above its rows. The license shows
+its name and kind, such as **Permissive**, **Non-commercial**, or **Use restrictions**
+when the source adds terms such as research-only use, or **Not declared** when PyRIT
+records none because the source states no license it could confirm; check the terms
+before you use a dataset. Authors name the first author and group; select them to list
+everyone. A loaded dataset also shows when its first seed was added.
+
+Each row is one seed group: its objective, or else its first prompt,
 tagged **Objective** or **Prompt**, with a three-line text preview and any images,
 audio, or video sent with that prompt. **Show more** reveals the full stored text, and the
 row's **>** arrow lists the other prompts stored with it, turn by turn. Search highlights
@@ -337,7 +344,8 @@ category under the description filters the rows too. Large category lists offer
 **Show all categories**; selected categories stay visible when collapsed. While a search or another page
 loads, the current rows stay on screen.
 
-A dataset that isn't loaded yet shows what its provider declares and a **Load dataset**
+A dataset that isn't loaded yet shows what its provider declares, including its license
+and paper but not its authors, which come from stored seeds, and a **Load dataset**
 button that loads it into memory without leaving the page. Scans that use a dataset
 also load it automatically.
 
