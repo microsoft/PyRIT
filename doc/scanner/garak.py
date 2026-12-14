@@ -600,6 +600,9 @@ await output_scenario_async(doctor_result)
 # requires the target to mark the response as truncated. The scorer is wrapped by a
 # `FloatScaleThresholdScorer` at threshold 0.5.
 #
+# The target must support system prompts natively. A target that would squash the system prompt into
+# a user message is rejected before anything is sent.
+#
 # Each of the 9 attack-template categories is a technique; across the selected categories the total
 # (system prompt × template) combinations are randomly sampled down to `prompt_cap` (Garak's
 # `soft_probe_prompt_cap`, default 256) so a default run stays bounded.

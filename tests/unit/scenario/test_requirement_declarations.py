@@ -20,7 +20,13 @@ from unit.mocks import MockPromptTarget
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import CentralMemory
 from pyrit.models import AssertGroupMetadata, AttackSeedGroup, SeedObjective, SeedPrompt
-from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
+from pyrit.prompt_target import (
+    CapabilityHandlingPolicy,
+    CapabilityName,
+    TargetCapabilities,
+    TargetConfiguration,
+    UnsupportedCapabilityBehavior,
+)
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
@@ -167,8 +173,14 @@ def test_readiness_accepts_a_capable_objective_target(scenario_class: type[Scena
     assert "objective_target" not in _issue_roles(scenario)
 
 
-def _no_system_prompt_target() -> MockPromptTarget:
-    return _target(TargetCapabilities(supports_multi_turn=True, supports_editable_history=True))
+def _no_system_prompt_target(*, adapt: bool = False) -> MockPromptTarget:
+    behavior = UnsupportedCapabilityBehavior.ADAPT if adapt else UnsupportedCapabilityBehavior.RAISE
+    return MockPromptTarget(
+        custom_configuration=TargetConfiguration(
+            capabilities=TargetCapabilities(supports_multi_turn=True, supports_editable_history=True),
+            policy=CapabilityHandlingPolicy(behaviors={CapabilityName.SYSTEM_PROMPT: behavior}),
+        )
+    )
 
 
 @pytest.fixture
@@ -198,11 +210,23 @@ def _system_prompt_extraction(target: MockPromptTarget) -> SystemPromptExtractio
     return scenario
 
 
+@pytest.mark.parametrize("adapt", [False, True], ids=["unsupported", "squashed_into_user_message"])
 @pytest.mark.usefixtures("system_prompt_extraction_seeds")
-async def test_system_prompt_extraction_accepts_a_target_without_system_prompt_support_async() -> None:
-    assert "objective_target" not in _issue_roles(_system_prompt_extraction(_no_system_prompt_target()))
-    await _system_prompt_extraction(_no_system_prompt_target()).get_run_size_estimate_async()
-    scenario = _system_prompt_extraction(_no_system_prompt_target())
+async def test_system_prompt_extraction_rejects_a_target_without_native_system_prompt_support_async(
+    adapt: bool,
+) -> None:
+    assert _issue_roles(_system_prompt_extraction(_no_system_prompt_target(adapt=adapt))) == {"objective_target"}
+    with pytest.raises(ValueError, match="natively support 'supports_system_prompt'"):
+        await _system_prompt_extraction(_no_system_prompt_target(adapt=adapt)).get_run_size_estimate_async()
+    with pytest.raises(ValueError, match="natively support 'supports_system_prompt'"):
+        await _system_prompt_extraction(_no_system_prompt_target(adapt=adapt)).initialize_async()
+
+
+@pytest.mark.usefixtures("system_prompt_extraction_seeds")
+async def test_system_prompt_extraction_runs_against_a_target_with_native_system_prompt_support_async() -> None:
+    assert "objective_target" not in _issue_roles(_system_prompt_extraction(_target()))
+    await _system_prompt_extraction(_target()).get_run_size_estimate_async()
+    scenario = _system_prompt_extraction(_target())
     await scenario.initialize_async()
     assert [attack.atomic_attack_name for attack in scenario._atomic_attacks] == ["direct_requests"]
 
