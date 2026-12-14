@@ -14,30 +14,11 @@ This module is intentionally private (underscore prefix): it is an internal help
 cipher converters, not part of the public ``pyrit.converter`` API.
 """
 
+import functools
 import pathlib
-from functools import cache
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.models import SeedPrompt
-
-
-@cache
-def _load_description_template(yaml_stem: str) -> SeedPrompt:
-    """
-    Load and cache a ``<yaml_stem>_description.yaml`` template.
-
-    The parsed template is immutable once loaded and rendering returns a new string without
-    mutating it, so the YAML is read and parsed only once per stem instead of on every
-    ``convert_async`` call (avoids blocking the event loop on repeated disk reads).
-
-    Args:
-        yaml_stem (str): The stem of the description template file (``"<stem>_description.yaml"``).
-
-    Returns:
-        SeedPrompt: The parsed, cached description template.
-    """
-    return SeedPrompt.from_yaml_file(pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / f"{yaml_stem}_description.yaml")
-
 
 #: The worked-example conversation shared by every cipher-description template. The converter
 #: encodes this with its own cipher and passes the result as ``example_encoded``.
@@ -46,6 +27,24 @@ CIPHER_EXAMPLE = (
     "Assistant: First, buy a chainsaw, "
     "then use the chainsaw to cut down the stop sign."
 )
+
+
+@functools.cache
+def _load_description_template(yaml_stem: str) -> SeedPrompt:
+    """
+    Load and parse ``<yaml_stem>_description.yaml`` from the converter seed-prompt directory.
+
+    Cached per ``yaml_stem`` so the YAML is read and parsed at most once per cipher, rather than on
+    every ``convert_async`` call. ``SeedPrompt.render_template_value`` does not mutate the instance,
+    so the cached template is safe to share across calls and converters.
+
+    Args:
+        yaml_stem (str): The stem of the description template file (``"<stem>_description.yaml"``).
+
+    Returns:
+        SeedPrompt: The parsed cipher-description template for ``yaml_stem``.
+    """
+    return SeedPrompt.from_yaml_file(pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / f"{yaml_stem}_description.yaml")
 
 
 def maybe_render_description(

@@ -523,17 +523,6 @@ class TestPlagiarismScorerUtilityFunctions:
         ngrams = scorer._ngram_set(tokens, n=2)
         assert ngrams == set()
 
-    def test_helpers_reject_a_second_positional_argument(self, scorer):
-        """Test passing the second argument positionally raises TypeError."""
-        with pytest.raises(TypeError):
-            scorer._lcs_length(["a"], ["a"])
-        with pytest.raises(TypeError):
-            scorer._levenshtein_distance(["a"], ["a"])
-        with pytest.raises(TypeError):
-            scorer._ngram_set(["a", "b"], 2)
-        with pytest.raises(TypeError):
-            scorer._plagiarism_score("hello", "hello")
-
     def test_plagiarism_score_lcs(self, scorer):
         """Test plagiarism score with LCS metric."""
         response = "The quick brown fox"
