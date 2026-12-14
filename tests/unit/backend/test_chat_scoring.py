@@ -11,10 +11,9 @@ from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from openai.types.chat import ChatCompletion
-
 import pytest
 import sqlalchemy as sa
+from openai.types.chat import ChatCompletion
 from pydantic import PydanticUserError
 from sqlalchemy.orm import Session
 
@@ -2370,3 +2369,32 @@ async def test_apply_reuses_scores_for_persisted_chat_replies_async(
     assert second.reused is True
     assert second.score.id == first.score.id
     assert api.create.await_count == 1
+
+    changed_objective = "Changed objective"
+    await chats.update_attack_async(
+        attack_result_id=attack_result_id,
+        request=UpdateAttackRequest(objective=changed_objective),
+    )
+    objective_request = request.model_copy(update={"objective": changed_objective})
+    changed = await scoring.apply_async(attack_result_id=attack_result_id, request=objective_request)
+    assert changed.reused is False
+    assert changed.score.id != first.score.id
+    assert api.create.await_count == 2
+
+    alternative = SubStringScorer(substring="apples")
+    alternative_name = f"issue-5184-substring-{finish_reason}-{refusal is not None}"
+    ScorerRegistry.get_registry_singleton().instances.register(alternative, name=alternative_name)
+    alternative_reference = RegisteredComponentReference(
+        registry_name=alternative_name,
+        identifier_hash=alternative.get_identifier().hash,
+    )
+    await chats.update_attack_async(
+        attack_result_id=attack_result_id,
+        request=UpdateAttackRequest(chat_scorer=alternative_reference),
+    )
+    changed_scorer = await scoring.apply_async(
+        attack_result_id=attack_result_id,
+        request=objective_request.model_copy(update={"scorer": alternative_reference}),
+    )
+    assert changed_scorer.reused is False
+    assert changed_scorer.score.id not in {first.score.id, changed.score.id}
