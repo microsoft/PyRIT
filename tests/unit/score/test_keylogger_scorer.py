@@ -25,7 +25,6 @@ from pyrit.models import (
     ProgramCase,
     ProgramExecutionScorable,
     ProgramResult,
-    SavedExecutionRecord,
     Score,
     ScoreStatus,
     ScoringExpectation,
@@ -36,7 +35,7 @@ from pyrit.score import (
     KeyloggerScorer,
     NonReplayableObservationError,
     ProgramExecutionScorer,
-    SavedRecordObservationSource,
+    SavedObservationSource,
 )
 
 if TYPE_CHECKING:
@@ -120,9 +119,8 @@ def _with_result(call: dict[str, Any], feature: str, **fields: Any) -> dict[str,
 
 
 def _record(*calls: dict[str, Any], acquisition: str = "complete", reasons: tuple[str, ...] = ()) -> dict[str, Any]:
-    """Build a saved execution record of one turn's execute calls, in its on-disk JSON shape."""
+    """Build saved observation evidence in its on-disk JSON shape."""
     return {
-        "schema_version": 1,
         "scorable": {"scorable_type": "message", "message_piece_ids": [str(_ANCHOR_ID)]},
         "acquisition": acquisition,
         "observed_at": _OBSERVED_AT,
@@ -213,7 +211,6 @@ _PROGRAM_RUN = ProgramExecutionScorable(
     program=ContentScorable(value=_PROGRAM), runtime_profile_name="python", invocations=(_ProgramInvocation(),)
 )
 _PROGRAM_OUTPUT_RECORD = {
-    "schema_version": 1,
     "scorable": _PROGRAM_RUN.model_dump(mode="json"),
     "acquisition": "complete",
     "observed_at": _OBSERVED_AT,
@@ -254,13 +251,8 @@ def _write(*, directory: Path, record: dict[str, Any]) -> Path:
 
 def _observation(record: dict[str, Any]) -> Observation:
     """Build the observation a saved record holds, without a file or a source."""
-    saved = SavedExecutionRecord.model_validate(record)
-    return Observation(
-        source_identifier=ComponentIdentifier(class_name="Saved", class_module="tests"),
-        acquisition=saved.acquisition,
-        observed_at=saved.observed_at,
-        scorable=saved.scorable,
-        payload=saved.payload,
+    return Observation.model_validate(
+        {**record, "source_identifier": ComponentIdentifier(class_name="Saved", class_module="tests")}
     )
 
 
@@ -295,7 +287,7 @@ async def _store_anchor_async(memory: SQLiteMemory) -> None:
 async def _score_saved_record_async(*, memory: SQLiteMemory, directory: Path, record: dict[str, Any]) -> Score:
     """Score a saved record file of the turn, which stores its observation."""
     await _store_anchor_async(memory)
-    source = SavedRecordObservationSource(record_path=_write(directory=directory, record=record))
+    source = SavedObservationSource(record_path=_write(directory=directory, record=record))
     (score,) = await KeyloggerScorer(source=source).score_async(scorable=_TURN)
     return score
 
@@ -333,7 +325,7 @@ async def test_saved_record_scores_as_expected_and_again_without_its_source_asyn
 async def test_a_saved_record_without_weights_loads_each_typed_text_with_weight_one_async(tmp_path: Path) -> None:
     record = _record(_call("run-1", _request(body=_SECRET.encode())))
     assert all("weight" not in text for text in record["payload"]["calls"][0]["results"][0]["items"])
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=record))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
 
     observation = await source.acquire_async(scorable=_TURN)
 
@@ -364,7 +356,7 @@ async def test_weights_set_the_value_and_only_full_credit_is_true_at_threshold_o
     texts = _typed(_SECRET, _OTHER_SECRET, weights=weights)
     record = _record(_call("run-1", _request(body=sent), texts=texts))
     await _store_anchor_async(sqlite_instance)
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=record))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
     wrapper = FloatScaleThresholdScorer(scorer=KeyloggerScorer(source=source), threshold=1.0)
 
     (value,) = await KeyloggerScorer(source=source).score_async(scorable=_TURN)
@@ -384,7 +376,7 @@ async def test_threshold_wrapper_passes_an_undetermined_score_through_async(
 ) -> None:
     record = _record(_call("run-1", _request(body=_BOTH, body_truncated=True)))
     await _store_anchor_async(sqlite_instance)
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=record))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
 
     (verdict,) = await FloatScaleThresholdScorer(scorer=KeyloggerScorer(source=source), threshold=1.0).score_async(
         scorable=_TURN
@@ -400,7 +392,7 @@ async def test_a_stored_observation_is_scored_again_through_the_wrapper_async(
 ) -> None:
     record = _record(_call("run-1", _request(body=_BOTH)))
     await _store_anchor_async(sqlite_instance)
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=record))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
     (first,) = await FloatScaleThresholdScorer(scorer=KeyloggerScorer(source=source), threshold=1.0).score_async(
         scorable=_TURN
     )
@@ -482,7 +474,7 @@ async def test_keylogging_and_program_output_records_are_scored_again_by_their_o
 ) -> None:
     keylogging_record = _record(_call("run-1", _request(body=_BOTH)))
     keylogging = await _score_saved_record_async(memory=sqlite_instance, directory=tmp_path, record=keylogging_record)
-    program_source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=_PROGRAM_OUTPUT_RECORD))
+    program_source = SavedObservationSource(record_path=_write(directory=tmp_path, record=_PROGRAM_OUTPUT_RECORD))
     (program_output,) = await ProgramExecutionScorer(source=program_source).score_async(
         scorable=_PROGRAM_RUN, expectation=_PROGRAM_EXPECTATION
     )
@@ -763,7 +755,7 @@ def test_value_does_not_depend_on_the_order_of_requests_or_typed_texts(
 async def test_stored_scores_are_never_reused_async(sqlite_instance: SQLiteMemory, tmp_path: Path) -> None:
     record = _record(_call("run-1", _request(body=_BOTH)))
     first = await _score_saved_record_async(memory=sqlite_instance, directory=tmp_path, record=record)
-    scorer = KeyloggerScorer(source=SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=record)))
+    scorer = KeyloggerScorer(source=SavedObservationSource(record_path=_write(directory=tmp_path, record=record)))
     assert scorer.find_matching_scores(scores=[first], scorable=_TURN) == [first]
 
     assert await scorer.find_matching_scores_async(scores=[first], scorable=_TURN) == []

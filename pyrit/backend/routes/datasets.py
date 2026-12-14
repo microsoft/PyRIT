@@ -161,7 +161,10 @@ async def list_datasets(  # pyrit-async-suffix-exempt
     selection_key: str | None = Query(
         None,
         max_length=MAX_CURSOR_LENGTH,
-        description="Restricts the list to this dataset and counts its attached_prompts, null in the full list",
+        description=(
+            "Restricts the list to this dataset, counts its attached_prompts, and reads its authors, groups, "
+            "and first_added_at, which are null in the full list"
+        ),
     ),
 ) -> DatasetListResponse:
     """

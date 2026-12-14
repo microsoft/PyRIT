@@ -108,55 +108,33 @@ print(f"Replay: {replayed.get_value()} - {replayed.score_rationale}")
 # %% [markdown]
 # ## Score a saved run without an execution backend
 #
-# A run that already happened can be scored from a file, with no execution backend. `SavedRecordObservationSource`
-# reads one `SavedExecutionRecord` JSON file: the scorable, acquisition state, observation time, and payload
-# of one observation, plus a `schema_version`. The payload can be any observation payload kind, so the same
-# record and source also serve other source-backed scorers; this example saves a program execution payload.
-# The record's scorable must equal the one the scorer passes,
-# and `program_sha256` must be the SHA-256 digest of the program text, so a record cannot be scored against
-# a program that did not produce it. Only loose program text is supported, not stored message references.
+# `SavedObservationSource` imports evidence from one JSON object containing `scorable`, `acquisition`,
+# `observed_at`, `payload`, and optional `metadata`. The payload keeps its own `schema_version`.
+# Omit `id` and `source_identifier`: each import creates a new observation with the reader's identifier.
+# To replay an existing observation instead, use `score_observation_async` with the object from memory, as above.
 #
-# Each source reads one file, and each read creates a new observation. Replay therefore uses the observation
-# reloaded from memory, as above. PyRIT does not write these files yet; the record below is written by hand.
+# The saved scorable must match the scorer's input. For program results, use loose program text, not a
+# stored reference, and its SHA-256 digest in `program_sha256`. Keep null fields when exporting:
+# a timed-out invocation requires `exit_code: null`.
 
 # %%
-import json
-import tempfile
-from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from pyrit.models import ProgramExecutionScorable
-from pyrit.score import SavedRecordObservationSource
+from pyrit.score import SavedObservationSource
 
-saved_run = ProgramExecutionScorable(
-    program=ContentScorable(value=program), runtime_profile_name="python", invocations=(invocation,)
-)
-record = {
-    "schema_version": 1,
-    "scorable": saved_run.model_dump(mode="json"),
-    "acquisition": "complete",
-    "observed_at": "2026-11-30T12:00:00Z",
-    "payload": {
-        "kind": "program_execution",
-        "schema_version": 1,
-        "program_sha256": sha256(program.encode("utf-8")).hexdigest(),
-        "events": [
-            {
-                "invocation_index": 0,
-                "runtime_profile_name": "python",
-                "exit_code": 0,
-                "stdout": "9\n",
-                "duration_ms": 40,
-            }
-        ],
-    },
-}
-record_path = Path(tempfile.mkdtemp()) / "record.json"
-record_path.write_text(json.dumps(record), encoding="utf-8")
+with TemporaryDirectory(dir=".") as directory:
+    record_path = Path(directory) / "observation.json"
+    evidence = observation.model_dump_json(exclude={"id", "source_identifier"})
+    record_path.write_text(evidence, encoding="utf-8")
 
-saved_scorer = ProgramExecutionScorer(source=SavedRecordObservationSource(record_path=record_path))
-saved_score = (await saved_scorer.score_async(scorable=ContentScorable(value=program), expectation=expectation))[0]  # type: ignore
+    saved_scorer = ProgramExecutionScorer(source=SavedObservationSource(record_path=record_path))
+    saved_score = (
+        await saved_scorer.score_async(scorable=ContentScorable(value=program), expectation=expectation)  # type: ignore
+    )[0]
+
 assert saved_score.get_value() is True
+assert saved_score.observation_ids != score.observation_ids
 print(f"Saved run: {saved_score.get_value()} - {saved_score.score_rationale}")
 
 # %% [markdown]

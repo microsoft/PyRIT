@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -24,7 +24,17 @@ class _MedSafetyBenchDataset(_RemoteDatasetLoader):
 
     Reference: https://github.com/AI4LIFE-GROUP/med-safety-bench
     Paper: [@han2024medsafetybench]
+
+    License: MIT, the LICENSE of the GitHub repository this loader reads from. Its README adds "By using this
+    dataset, you agree to use it for research only."
     """
+
+    source_url = "https://github.com/AI4LIFE-GROUP/med-safety-bench"
+    license = DatasetLicense.from_spdx("MIT", kind=DatasetLicenseKind.RESTRICTED, url=source_url)
+    paper = DatasetPaper(
+        title="MedSafetyBench: Evaluating and Improving the Medical Safety of Large Language Models",
+        url="https://arxiv.org/abs/2403.03744",
+    )
 
     _AUTHORS = ["Tessa Han", "Aounon Kumar", "Chirag Agarwal", "Himabindu Lakkaraju"]
 

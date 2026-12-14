@@ -1056,6 +1056,18 @@ def test_query_timeout_rejects_invalid_value(*, query_timeout_seconds: int | Non
         _construct_memory_with_query_timeout(query_timeout_seconds=query_timeout_seconds, env_value=env_value)
 
 
+@pytest.mark.parametrize(
+    ("passed_value", "env_value", "expected"),
+    [("passed_token", "env_token", "passed_token"), (None, "env_token", "env_token"), (None, "", None)],
+)
+def test_resolve_sas_token_prefers_argument_then_environment(
+    *, passed_value: str | None, env_value: str, expected: str | None
+) -> None:
+    env_var_name = AzureSQLMemory.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN
+    with patch.dict(os.environ, {env_var_name: env_value}):
+        assert AzureSQLMemory._resolve_sas_token(env_var_name=env_var_name, passed_value=passed_value) == expected
+
+
 async def test_reset_database_raises_when_engine_none_async() -> None:
     obj = AzureSQLMemory.__new__(AzureSQLMemory)
     obj.engine = None

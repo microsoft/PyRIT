@@ -199,15 +199,9 @@ _LAZY_IMPORT_SPOT_CHECKS = [
     ),
     (
         "pyrit.score.observation",
-        "SavedRecordObservationSource",
-        "pyrit.score.observation.saved_record_observation_source",
+        "SavedObservationSource",
+        "pyrit.score.observation.saved_observation_source",
         "pyrit.score.observation.program_execution_source",
-    ),
-    (
-        "pyrit.models",
-        "SavedExecutionRecord",
-        "pyrit.models.score.saved_execution_record",
-        "pyrit.models.question_answering",
     ),
     (
         "pyrit.setup.initializers",
@@ -578,7 +572,7 @@ def test_observation_acquisition_and_scorer_do_not_load_otel_sdk() -> None:
         "ObservationSource",
         "OtelTraceSource",
         "OtlpJsonTraceClient",
-        "SavedRecordObservationSource",
+        "SavedObservationSource",
         "TraceAcquisitionError",
         "TraceClient",
     ],
