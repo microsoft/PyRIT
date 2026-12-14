@@ -836,6 +836,58 @@ def test_inline_drop_relinks_results_to_the_identifier_their_json_records(legacy
     assert list(seeds) == [inline.children["seed_identifiers"][0].hash]
 
 
+def test_inline_drop_reads_identifiers_that_startup_repair_wrapped(legacy_engine) -> None:
+    # Startup repair wraps JSON that SQL rejects, such as NaN on SQL Server or SQLite before 3.42.
+    linked, inline = _scenario_identifiers_before_v1_2()
+    document = inline.model_dump()
+    document["children"]["attack_technique"]["children"]["attack"]["children"]["objective_target"]["temperature"] = (
+        float("nan")
+    )
+    wrapped = ComponentIdentifier.model_validate(document).with_eval_hash(inline.eval_hash).model_dump()
+    sentinel = json.dumps({_SENTINEL_KEY: json.dumps(wrapped)})
+    with legacy_engine.begin() as connection:
+        command.upgrade(_make_config(connection=connection), _INLINE.down_revision)
+        IdentifierGraphInserter(bind=connection).insert_atomic_attack(linked.model_dump())
+        linked_id = _insert_inline_result(connection, raw=sentinel, link=linked.hash)
+        unlinked_id = _insert_inline_result(connection, raw=sentinel, link=None)
+        command.upgrade(_make_config(connection=connection), "head")
+        rows = {
+            uuid.UUID(str(row.id)): (row.atomic_attack_identifier_hash, row.atomic_attack_eval_hash)
+            for row in connection.execute(
+                sa.text('SELECT id, atomic_attack_identifier_hash, atomic_attack_eval_hash FROM "AttackResultEntries"')
+            )
+        }
+        stored = _stored_identifiers(connection=connection)
+    assert rows == {
+        linked_id: (wrapped["hash"], inline.eval_hash),
+        unlinked_id: (wrapped["hash"], inline.eval_hash),
+    }
+    assert {linked.hash, wrapped["hash"]} <= set(stored)
+    assert not [document for document in stored.values() if _SENTINEL_KEY in document]
+
+
+def test_inline_drop_links_unsupported_values_of_linked_results(legacy_engine, caplog) -> None:
+    linked, _ = _scenario_identifiers_before_v1_2()
+    sentinel = {_SENTINEL_KEY: "not json {"}
+    with legacy_engine.begin() as connection:
+        command.upgrade(_make_config(connection=connection), _INLINE.down_revision)
+        IdentifierGraphInserter(bind=connection).insert_atomic_attack(linked.model_dump())
+        _insert_inline_result(connection, raw=json.dumps(sentinel), link=linked.hash)
+        with caplog.at_level(logging.WARNING):
+            command.upgrade(_make_config(connection=connection), "head")
+        row = connection.execute(
+            sa.text('SELECT atomic_attack_identifier_hash, atomic_attack_eval_hash FROM "AttackResultEntries"')
+        ).one()
+        stored = _stored_identifiers(connection=connection)
+    # The inline value is the newest write, so the result links the row that keeps its text.
+    assert tuple(row) == (_sentinel_hash("not json {"), None)
+    assert stored[_sentinel_hash("not json {")] == sentinel
+    assert linked.hash in stored
+    assert (
+        "Preserved 1 unsupported inline atomic attack identifier value(s) as sentinel identifier rows." in caplog.text
+    )
+
+
 async def test_results_from_before_v1_2_read_their_scenario_identifier_after_the_upgrade(tmp_path) -> None:
     linked, inline = _scenario_identifiers_before_v1_2()
     db_path = tmp_path / "v1_1.sqlite"
