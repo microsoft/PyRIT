@@ -5,61 +5,22 @@
 
 import copy
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 from pyrit.output.finding_report.report import (
     EVIDENCE_LABEL,
     NO_EVIDENCE,
     PART_OF_LABEL,
-    PATH_DESCRIPTION_LABEL,
     PATHS_LABEL,
-    STEP_NOT_DEMONSTRATED,
-    UNAVAILABLE_EVIDENCE,
     FindingReport,
     FindingReportColumn,
     FindingReportEntry,
     FindingReportEvidence,
     FindingReportField,
     FindingReportPath,
-    FindingReportStep,
 )
 
 OutputT = TypeVar("OutputT")
-
-
-@dataclass(frozen=True)
-class FindingReportStepView:
-    """A path step as the layout shows it: its text and, for a step that wasn't demonstrated, a note."""
-
-    text: str
-    note: str = ""
-
-
-@dataclass(frozen=True)
-class FindingReportPathView:
-    """A path as the layout shows it: its name, status, steps, and labelled description, if any."""
-
-    name: str
-    status: str
-    steps: tuple[FindingReportStepView, ...]
-    description: FindingReportField | None = None
-
-
-@dataclass(frozen=True)
-class FindingReportEvidenceView:
-    """
-    Evidence as the layout shows it.
-
-    The ``summary`` fields share one line, each of the ``details`` has its own, and ``note`` follows them, such as
-    "Evidence unavailable".
-    """
-
-    title: str
-    link_url: str | None
-    summary: tuple[FindingReportField, ...]
-    details: tuple[FindingReportField, ...]
-    note: str = ""
 
 
 class FindingReportFormat(ABC, Generic[OutputT]):
@@ -133,22 +94,28 @@ class FindingReportFormat(ABC, Generic[OutputT]):
         """
 
     @abstractmethod
-    def write_paths(self, paths: tuple[FindingReportPathView, ...], *, label: str) -> None:
+    def write_paths(self, paths: tuple[FindingReportPath, ...], *, label: str) -> None:
         """
         Write a finding's paths in the Finding column.
 
+        Each path shows its name, ``status``, each step's ``label`` and ``note``, and its ``description_field``, if
+        any.
+
         Args:
-            paths (tuple[FindingReportPathView, ...]): The paths, never empty.
+            paths (tuple[FindingReportPath, ...]): The paths, never empty.
             label (str): The section's label.
         """
 
     @abstractmethod
-    def write_evidence(self, evidence: tuple[FindingReportEvidenceView, ...], *, label: str) -> None:
+    def write_evidence(self, evidence: tuple[FindingReportEvidence, ...], *, label: str) -> None:
         """
         Write a finding's evidence in the Finding column.
 
+        Each item shows its title, linked by ``link_url`` if any, then its ``summary`` fields on one line, each of its
+        ``details`` on its own, and its ``note``, such as "Evidence unavailable".
+
         Args:
-            evidence (tuple[FindingReportEvidenceView, ...]): The evidence, never empty.
+            evidence (tuple[FindingReportEvidence, ...]): The evidence, never empty.
             label (str): The section's label.
         """
 
@@ -176,32 +143,8 @@ class FindingReportFormat(ABC, Generic[OutputT]):
         if entry.retired:
             self.write_fields(entry.retired, column=FindingReportColumn.FINDING)
         if entry.paths:
-            self.write_paths(tuple(_path_view(path) for path in entry.paths), label=PATHS_LABEL)
+            self.write_paths(entry.paths, label=PATHS_LABEL)
         if entry.evidence:
-            self.write_evidence(tuple(_evidence_view(item) for item in entry.evidence), label=EVIDENCE_LABEL)
+            self.write_evidence(entry.evidence, label=EVIDENCE_LABEL)
         else:
             self.write_fields((NO_EVIDENCE,), column=FindingReportColumn.FINDING)
-
-
-def _path_view(path: FindingReportPath) -> FindingReportPathView:
-    description = FindingReportField(label=PATH_DESCRIPTION_LABEL, value=path.description) if path.description else None
-    return FindingReportPathView(
-        name=path.name,
-        status=path.status,
-        steps=tuple(_step_view(step) for step in path.steps),
-        description=description,
-    )
-
-
-def _step_view(step: FindingReportStep) -> FindingReportStepView:
-    return FindingReportStepView(text=step.label, note="" if step.demonstrated else STEP_NOT_DEMONSTRATED)
-
-
-def _evidence_view(evidence: FindingReportEvidence) -> FindingReportEvidenceView:
-    return FindingReportEvidenceView(
-        title=evidence.title,
-        link_url=evidence.link_url,
-        summary=evidence.summary,
-        details=evidence.details,
-        note=UNAVAILABLE_EVIDENCE if evidence.unavailable else "",
-    )

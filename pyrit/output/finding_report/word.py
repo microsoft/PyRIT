@@ -16,16 +16,14 @@ from docx.shared import Emu, Pt, RGBColor
 from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 
-from pyrit.output.finding_report.format import (
-    FindingReportEvidenceView,
-    FindingReportFormat,
-    FindingReportPathView,
-)
+from pyrit.output.finding_report.format import FindingReportFormat
 from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
     PATH_STEP_SEPARATOR,
     FindingReportColumn,
+    FindingReportEvidence,
     FindingReportField,
+    FindingReportPath,
     plain_text,
 )
 
@@ -110,12 +108,12 @@ class WordFindingReportFormat(FindingReportFormat[bytes]):
         for field in fields:
             _write_word_field(paragraph=self._paragraph(column), field=field)
 
-    def write_paths(self, paths: tuple[FindingReportPathView, ...], *, label: str) -> None:
+    def write_paths(self, paths: tuple[FindingReportPath, ...], *, label: str) -> None:
         """
         Write the paths as bullets, with each step that wasn't demonstrated marked in italics.
 
         Args:
-            paths (tuple[FindingReportPathView, ...]): The paths.
+            paths (tuple[FindingReportPath, ...]): The paths.
             label (str): The bullets' label.
         """
         self._paragraph(FindingReportColumn.FINDING).add_run(f"{plain_text(label)}:").bold = True
@@ -126,18 +124,18 @@ class WordFindingReportFormat(FindingReportFormat[bytes]):
             for index, step in enumerate(path.steps):
                 if index:
                     paragraph.add_run(PATH_STEP_SEPARATOR)
-                paragraph.add_run(plain_text(step.text))
+                paragraph.add_run(plain_text(step.label))
                 if step.note:
                     paragraph.add_run(f" ({plain_text(step.note)})").italic = True
-            if path.description is not None:
-                paragraph.add_run(f"\n{plain_text(path.description.value)}")
+            if path.description_field is not None:
+                paragraph.add_run(f"\n{plain_text(path.description_field.value)}")
 
-    def write_evidence(self, evidence: tuple[FindingReportEvidenceView, ...], *, label: str) -> None:
+    def write_evidence(self, evidence: tuple[FindingReportEvidence, ...], *, label: str) -> None:
         """
         Write the evidence as bullets of linked or bold titles, each with its fields on indented lines.
 
         Args:
-            evidence (tuple[FindingReportEvidenceView, ...]): The evidence.
+            evidence (tuple[FindingReportEvidence, ...]): The evidence.
             label (str): The bullets' label.
         """
         self._paragraph(FindingReportColumn.FINDING).add_run(f"{plain_text(label)}:").bold = True

@@ -6,17 +6,15 @@ from concurrent.futures import ThreadPoolExecutor
 
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
-from pyrit.output.finding_report.format import (
-    FindingReportEvidenceView,
-    FindingReportFormat,
-    FindingReportPathView,
-)
+from pyrit.output.finding_report.format import FindingReportFormat
 from pyrit.output.finding_report.markdown import MarkdownFindingReportFormat
 from pyrit.output.finding_report.report import (
     FindingReport,
     FindingReportColumn,
     FindingReportEntry,
+    FindingReportEvidence,
     FindingReportField,
+    FindingReportPath,
 )
 
 
@@ -35,10 +33,10 @@ class _RecordingFormat(FindingReportFormat[list[tuple[object, ...]]]):
     def write_fields(self, fields: tuple[FindingReportField, ...], *, column: FindingReportColumn) -> None:
         self._calls.append(("fields", column.value, *(field.label for field in fields)))
 
-    def write_paths(self, paths: tuple[FindingReportPathView, ...], *, label: str) -> None:
+    def write_paths(self, paths: tuple[FindingReportPath, ...], *, label: str) -> None:
         self._calls.append(("paths", label, *(path.name for path in paths)))
 
-    def write_evidence(self, evidence: tuple[FindingReportEvidenceView, ...], *, label: str) -> None:
+    def write_evidence(self, evidence: tuple[FindingReportEvidence, ...], *, label: str) -> None:
         self._calls.append(("evidence", label, *(item.title for item in evidence)))
 
     def finish(self) -> list[tuple[object, ...]]:

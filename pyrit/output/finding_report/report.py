@@ -102,6 +102,11 @@ class FindingReportEvidence:
             return self.link_url is None
         return not self.available
 
+    @property
+    def note(self) -> str:
+        """The note that follows the evidence's fields: "Evidence unavailable" when it is gone, otherwise empty."""
+        return UNAVAILABLE_EVIDENCE if self.unavailable else ""
+
 
 @dataclass(frozen=True)
 class FindingReportStep:
@@ -115,6 +120,11 @@ class FindingReportStep:
     def label(self) -> str:
         """The sub-finding's numbered title."""
         return f"{self.number} {self.title}"
+
+    @property
+    def note(self) -> str:
+        """The note after the step: "not demonstrated" when it wasn't demonstrated, otherwise empty."""
+        return "" if self.demonstrated else STEP_NOT_DEMONSTRATED
 
 
 @dataclass(frozen=True)
@@ -135,6 +145,11 @@ class FindingReportPath:
     def status(self) -> str:
         """The path's completeness, as the report shows it."""
         return "complete" if self.complete else "partial"
+
+    @property
+    def description_field(self) -> FindingReportField | None:
+        """The path's description, labelled as the report shows it, or None for a path without one."""
+        return FindingReportField(label=PATH_DESCRIPTION_LABEL, value=self.description) if self.description else None
 
 
 @dataclass(frozen=True)
