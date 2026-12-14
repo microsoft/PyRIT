@@ -67,6 +67,8 @@ _SCRIPT_TAG_PATTERN = (
 )
 _SCRIPT_OPENER = re.compile(r"(?ai)<script[\t\n\f\r />]")
 _SCRIPT_CLOSER_PREFIX = re.compile(r"(?ai)</script(?=[\t\n\f\r />])")
+# Most end tags close without attributes, so check that before indexing the whole text.
+_SCRIPT_CLOSER_END = re.compile(r"[\t\n\f\r /]*+>")
 _END_TAG_SEPARATORS = "\t\n\f\r /"
 _END_TAG_SPACES = "\t\n\f\r "
 
@@ -197,6 +199,8 @@ def _has_script_tag(text: str) -> bool:
         closer = _SCRIPT_CLOSER_PREFIX.search(text, opener.end())
         if closer is None:
             return False
+        if _SCRIPT_CLOSER_END.match(text, closer.end()):
+            return True
         scanner = scanner or _EndTagScanner(text)
         cursor: int | None = closer.end()
         while cursor is not None and cursor not in visited:
