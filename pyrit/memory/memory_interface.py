@@ -6512,19 +6512,40 @@ class MemoryInterface(abc.ABC):
         # up every seed ID before inserting. A copy keeps its caller-visible ID, but it must not
         # reuse the stored primary key when its execution identity changed.
         seed_ids = [seed.id for seed in seeds if seed.id is not None]
-        stored_groups = (
+        stored_rows = (
             {
-                entry.id: entry.prompt_group_id
+                entry.id: (entry.prompt_group_id, entry.dataset_name or None)
                 for entry in self._execute_batched_query(SeedEntry, batch_column=SeedEntry.id, batch_values=seed_ids)
             }
             if seed_ids
             else {}
         )
+        stored_groups = {seed_id: group_id for seed_id, (group_id, _) in stored_rows.items()}
+        # A stored group copied into another dataset is a new group there. It gets its own group ID,
+        # so the copy is stored instead of being mistaken for the original, and removing either
+        # dataset's groups by group ID leaves the other dataset's copy alone.
+        copied_group_ids = {
+            prompt.prompt_group_id: uuid.uuid4()
+            for prompt in seeds
+            if prompt.prompt_group_id in retained_group_ids
+            and prompt.dataset_name
+            and prompt.id in stored_rows
+            and stored_rows[prompt.id][0] == prompt.prompt_group_id
+            and stored_rows[prompt.id][1] != prompt.dataset_name
+        }
 
         entries: MutableSequence[SeedEntry] = []
         copied_seed_ids: list[tuple[Seed[Any], uuid.UUID]] = []
         for prompt in seeds:
             if not prompt.value_sha256:
+                continue
+            if prompt.prompt_group_id in copied_group_ids:
+                entry = SeedEntry(entry=prompt)
+                if prompt.id in stored_groups:
+                    entry.id = uuid.uuid4()
+                entry.prompt_group_id = copied_group_ids[prompt.prompt_group_id]
+                copied_seed_ids.append((prompt, entry.id))
+                entries.append(entry)
                 continue
             # A seed without a dataset name matches the hash in any dataset, mirroring the
             # filter that is applied when dataset_name is not supplied.
