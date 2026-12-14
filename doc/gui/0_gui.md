@@ -223,7 +223,7 @@ The delete icon at the end of each row of the Targets, Converters, Scorers, and
 Techniques tables opens one dialog for every origin, which says what deleting it
 does. A saved entry's file is deleted too, so it doesn't come back after a
 restart. An entry from configuration comes back when PyRIT is reinitialized or
-the backend restarts, so until then nothing can be saved under its name, and a
+the backend restarts, and until then no saved entry can use its name. A
 temporary one doesn't come back. An entry that a
 saved entry uses isn't deleted until that one is deleted or changed. Runs and
 chats that already use a deleted entry keep using it until they finish. If the

@@ -17,16 +17,18 @@ from fastapi import FastAPI
 from pyrit.auth import caller_principal_scope
 from pyrit.backend.authentication_policy import AuthenticationPolicy
 from pyrit.backend.middleware.runtime import RuntimeAdmissionMiddleware
-from pyrit.backend.models import CreateConverterRequest
+from pyrit.backend.models import CreateConverterRequest, CreateTargetRequest
+from pyrit.backend.models.techniques import CreateTechniqueRequest
 from pyrit.backend.routes import targets as target_routes
-from pyrit.backend.services import ConverterService, get_converter_service, get_target_service
+from pyrit.backend.services import ConverterService, TargetService, get_converter_service, get_target_service
 from pyrit.backend.services.configuration_file_service import ConfigurationFileService
 from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
 from pyrit.backend.services.saved_entries import delete_unrestored_entry_async
 from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
 from pyrit.backend.services.scorer_service import get_scorer_service
-from pyrit.backend.services.technique_service import get_technique_service
+from pyrit.backend.services.technique_service import TechniqueService, get_technique_service
 from pyrit.converter import SearchReplaceConverter, ToneConverter
+from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models.catalog import (
     ComponentRecipe,
     RegistryEntryOrigin,
@@ -37,7 +39,7 @@ from pyrit.models.catalog import (
     SavedEntryOwner,
 )
 from pyrit.models.component_spec import SourceInstanceSpec
-from pyrit.prompt_target import OpenAIChatTarget
+from pyrit.prompt_target import OpenAIChatTarget, TextTarget
 from pyrit.registry import (
     AttackTechniqueRegistry,
     ConverterRegistry,
@@ -54,6 +56,7 @@ from pyrit.registry.file_document_storage import DocumentConflictError, Document
 from pyrit.registry.instance_registry import registration_origin, registry_entry_origin
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
+from pyrit.scenario import AttackTechniqueFactory
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 ADA = SavedEntryOwner(oid="00000000-0000-0000-0000-000000000001", name="Ada")
@@ -368,8 +371,13 @@ async def test_a_deleted_startup_entrys_name_cant_be_saved_until_the_registries_
     await _delete(tmp_path, CONVERTERS, "cat_replace")
 
     # The startup converter takes the name back at the next rebuild, so a saved one would fail to restore then.
-    with pytest.raises(SavedEntryConflictError, match="comes back under that name"):
+    with pytest.raises(SavedEntryConflictError) as refusal:
         await _save_replace(tmp_path)
+    assert str(refusal.value) == (
+        "The startup converter 'cat_replace' comes back under this name when PyRIT is reinitialized or the backend "
+        "restarts. Use another name."
+    )
+    assert refusal.value.field == "name"
     assert not (tmp_path / "converters" / "cat_replace.json").exists()
     await ConverterService().create_converter_async(
         request=CreateConverterRequest(
@@ -380,6 +388,133 @@ async def test_a_deleted_startup_entrys_name_cant_be_saved_until_the_registries_
 
     ConverterRegistry.reset_registry_singleton()
     await _save_replace(tmp_path)
+    assert (tmp_path / "converters" / "cat_replace.json").exists()
+
+
+def _register_startup_technique() -> None:
+    # Technique names and tags select case-insensitively, so the startup name is spelled differently from saved ones.
+    factory = AttackTechniqueFactory(
+        name="Startup_Send", attack_class=PromptSendingAttack, technique_tags=["team_alpha"]
+    )
+    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+        AttackTechniqueRegistry.get_registry_singleton().register_from_factories([factory])
+
+
+async def _save_technique(root: Path, name: str, tags: list[str]) -> None:
+    await TechniqueService().create_async(
+        request=CreateTechniqueRequest(name=name, type="PromptSendingAttack", tags=tags, persist=True),
+        owner=ADA,
+        recipes_source=str(root),
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "tags", "field", "message"),
+    [
+        (
+            "startup_send",
+            [],
+            "name",
+            (
+                "The startup technique 'Startup_Send' comes back under this name when PyRIT is reinitialized or the "
+                "backend restarts. Use another name."
+            ),
+        ),
+        (
+            "team_alpha",
+            [],
+            "name",
+            (
+                "The startup technique tag 'team_alpha' comes back when PyRIT is reinitialized or the backend "
+                "restarts. "
+                "Use another name."
+            ),
+        ),
+        (
+            "my_send",
+            ["startup_send"],
+            "tags",
+            (
+                "The startup technique 'Startup_Send' comes back when PyRIT is reinitialized or the backend restarts. "
+                "Use another tag."
+            ),
+        ),
+        (
+            "my_send",
+            ["Team_Alpha"],
+            "tags",
+            (
+                "The startup technique tag 'team_alpha' comes back when PyRIT is reinitialized or the backend "
+                "restarts. "
+                "Use 'team_alpha' or another tag."
+            ),
+        ),
+    ],
+)
+async def test_a_technique_cant_be_saved_with_a_name_or_tag_a_deleted_startup_technique_comes_back_with(
+    tmp_path: Path, name: str, tags: list[str], field: str, message: str
+) -> None:
+    _register_startup_technique()
+    await _delete(tmp_path, RegistryRecipeKind.TECHNIQUES, "Startup_Send")
+
+    # Restore would refuse it as a name clash once the startup scripts register their technique again.
+    with pytest.raises(SavedEntryConflictError) as refusal:
+        await _save_technique(tmp_path, name, tags)
+
+    assert (str(refusal.value), refusal.value.field) == (message, field)
+    assert not (tmp_path / "techniques" / f"{name}.json").exists()
+    assert AttackTechniqueRegistry.get_registry_singleton().instances.get(name) is None
+
+
+async def test_a_technique_can_be_saved_with_a_deleted_startup_techniques_tag_spelled_the_same(tmp_path: Path) -> None:
+    _register_startup_technique()
+    await _delete(tmp_path, RegistryRecipeKind.TECHNIQUES, "Startup_Send")
+
+    # A tag groups techniques, so a saved technique can share one.
+    await _save_technique(tmp_path, "my_send", ["team_alpha"])
+
+    AttackTechniqueRegistry.reset_registry_singleton()
+    _register_startup_technique()
+    assert await _restore(tmp_path) == []
+
+
+async def test_a_startup_target_a_scan_replaced_keeps_its_name_from_being_saved(tmp_path: Path) -> None:
+    instances = TargetRegistry.get_registry_singleton().instances
+    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+        instances.register(TextTarget(), name="openai_chat")
+    # A scan's initializers register as Temporary and replace what's there, as the target initializer does.
+    with registration_origin(RegistryEntryOrigin.TEMPORARY):
+        instances.register(TextTarget(), name="openai_chat", replace=True)
+    await _delete(tmp_path, TARGETS, "openai_chat")
+
+    with pytest.raises(SavedEntryConflictError) as refusal:
+        await TargetService().create_target_async(
+            request=CreateTargetRequest(name="openai_chat", type="TextTarget", params={}, persist=True),
+            owner=ADA,
+            recipes_source=str(tmp_path),
+        )
+
+    assert str(refusal.value) == (
+        "The startup target 'openai_chat' comes back under this name when PyRIT is reinitialized or the backend "
+        "restarts. Use another name."
+    )
+    assert not (tmp_path / "targets" / "openai_chat.json").exists()
+
+
+@pytest.mark.parametrize("origin", [RegistryEntryOrigin.SAVED, RegistryEntryOrigin.TEMPORARY])
+async def test_a_deleted_saved_or_temporary_entrys_name_can_be_saved_again(
+    tmp_path: Path, origin: RegistryEntryOrigin
+) -> None:
+    if origin is RegistryEntryOrigin.SAVED:
+        await _save_replace(tmp_path)
+    else:
+        ConverterRegistry.get_registry_singleton().instances.register(
+            SearchReplaceConverter(pattern="fish", replace="dog"), name="cat_replace"
+        )
+    await _delete(tmp_path, CONVERTERS, "cat_replace")
+
+    await _save_replace(tmp_path)
+
     assert (tmp_path / "converters" / "cat_replace.json").exists()
 
 

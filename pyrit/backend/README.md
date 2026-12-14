@@ -283,7 +283,9 @@ Send `expected_hash` with the identifier hash that was read, so an entry that ch
 
 - `saved`: its file is deleted too, so it doesn't come back after a restart.
 - `configuration`: it's removed until the configuration is applied again or the backend restarts, when it comes back
-  under its name, so until then an entry can't be saved under that name (**409**; a temporary one can use it).
+  under its name. Until then no saved entry can use its name, or for a technique a name or tag that clashes with its
+  name or tags as registering a technique checks them (**409**; a temporary entry can). That holds too after a scan's
+  initializers replaced it with a temporary one.
 - `temporary`: it's removed and doesn't come back.
 
 Deleting removes the name, not the object: a run, send, or other entry that already uses it keeps using it until it
@@ -959,8 +961,8 @@ ready; remove that field from `techniques/<name>.json` under `registry_recipes_s
 restart the backend.
 
 Added techniques are available in compatible scenarios. A Temporary technique is gone after the backend restarts or
-is reinitialized, while a saved one comes back; to remove a saved technique, delete `techniques/<name>.json` under
-`registry_recipes_source` and restart the backend. Existing scenario snapshots and runs do not
+is reinitialized, while a saved one comes back until it's deleted (see
+[Deleting registry entries](#deleting-registry-entries)). Existing scenario snapshots and runs do not
 change. List and detail responses include Python-created factories without
 disclosing target credentials.
 Scenario-local factories take precedence over registered factories of the same name.
