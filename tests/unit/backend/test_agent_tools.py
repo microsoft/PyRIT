@@ -97,6 +97,21 @@ def _estimate_failure(status: int) -> dict[str, object]:
     return {"status": status, "error": {"detail": f"The estimate failed with {status}."}}
 
 
+@pytest.mark.parametrize("suffix", ["\u540d\u524d" * 320, '"\\\n' * 325], ids=["unicode", "escapes"])
+async def test_a_long_estimate_detail_keeps_the_refusal_json_intact_async(suffix: str) -> None:
+    detail = "Unknown dataset: " + suffix
+    toolset = MockRestToolset(
+        results={"start_scenario_run": {}, _ESTIMATE: {"status": 400, "error": {"detail": detail}}},
+        failing={_ESTIMATE},
+    )
+
+    refusal = await _refusal_async(toolset, {"body": _SCAN})
+
+    assert refusal["status"] == 400
+    assert refusal["detail"].startswith("Unknown dataset: ")
+    assert refusal["detail"].endswith("...")
+
+
 @pytest.mark.parametrize(
     ("estimate", "failing", "answer"),
     [

@@ -11,8 +11,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from pyrit.backend.main import app
 from pyrit.backend.models.agent import AgentConversationResponse
 from pyrit.backend.rest_tools import RestToolset
+from pyrit.backend.routes import scenarios
+from pyrit.backend.services import ScenarioRunService
 from pyrit.backend.services.agent_service import (
     AgentProposalStartedError,
     AgentScanStartError,
@@ -48,6 +51,7 @@ from pyrit.models.agent_conversation import (
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.prompt_target.common.tool_loop import tool_loop_error
 from pyrit.registry import TargetRegistry
+from pyrit.scenario.core import DatasetFetchError
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.backend.mocks import MockRestToolset, failing_saves
 from unit.mocks import MockAgentTarget, save_agent_conversation_async
@@ -951,23 +955,21 @@ async def test_start_loads_a_new_scans_datasets_in_the_background(
     assert arguments["body"] == {**_PROPOSED_SCAN, "labels": {"team": "red"}, **sent}
 
 
-async def test_a_scan_start_that_fails_on_the_server_keeps_the_scan_routes_reason(
+async def test_start_preserves_the_scan_routes_dataset_fetch_error_async(
     agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
 ) -> None:
     service = AgentService()
     _, _, start = await _propose_scan_async(service, agent_target, scan_tools)
-    # How the scan route answers a DatasetFetchError.
-    reason = "Couldn't fetch dataset 'airt_jailbreak' from its provider: ConnectError: Connection refused"
-    scan_tools.results["start_scenario_run"] = {
-        "status": 502,
-        "error": {"type": "/errors/dataset-fetch", "title": "Bad Gateway", "status": 502, "detail": reason},
-    }
-    scan_tools.failing.add("start_scenario_run")
+    reason = "Couldn't fetch dataset 'example' from its provider: Connection refused"
+    runs = MagicMock(spec=ScenarioRunService)
+    runs.start_run_async.side_effect = DatasetFetchError(reason, dataset_name="example")
 
-    with pytest.raises(AgentScanStartNotRecordedError) as not_recorded:
-        await start()
+    with (
+        patch.object(scenarios, "get_scenario_run_service", return_value=runs),
+        pytest.raises(AgentScanStartNotRecordedError, match="status 502") as not_recorded,
+    ):
+        await start(toolset=RestToolset(app=app))
 
-    assert "status 502" in str(not_recorded.value)
     assert reason in str(not_recorded.value)
 
 

@@ -1161,9 +1161,10 @@ sanity check, a request that runs no initializers and resumes no scan is first s
 run-size estimate (`POST /api/scenarios/catalog/{scenario_name}/estimate`), which reads the stored
 datasets but fetches no providers, calls no model, and starts nothing. A request that fails validation,
 or that the estimate refuses as bad (**400**, **404**, or **422**), is refused before anything runs: the
-model gets the reason, with the first errors that fit, and the call is saved as not invoked. Any other
-estimate failure comes back as it is. Neither is proposed. Start runs its own checks, so it
-can still refuse a proposal. Each start record is an assistant message with
+model gets the reason and the first errors that fit. Long reasons are shortened before serialization
+so the refusal JSON stays intact within the tool loop's 2,000-character limit. The call is saved as
+not invoked. Other estimate failures pass through unchanged. Neither case produces a proposal.
+Start runs its own checks, so it can still refuse a proposal. Each start record is an assistant message with
 `prompt_metadata.pyrit_copyrit_proposal_start`, and the next turn tells the model how the start went,
 with a refused start's reason.
 

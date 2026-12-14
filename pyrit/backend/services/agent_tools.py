@@ -105,14 +105,27 @@ class AgentToolProvider:
 
     @classmethod
     def _refusal(cls, *, reason: dict[str, Any], errors: list[Any]) -> ToolInputError:
-        # The tool loop keeps only the start of the message, so the errors that don't fit are counted, not cut off.
-        widest = _compact_json({**reason, "errors": [], "more_errors": len(errors)})
-        room = MAX_ERROR_MESSAGE_CHARS - len(f"{cls._NOTHING_PROPOSED} {widest}")
-        shown = sum(size <= room for size in accumulate(len(_compact_json(error)) + 1 for error in errors))
-        refusal = {**reason, "errors": errors[:shown]} if errors else dict(reason)
-        if shown < len(errors):
-            refusal["more_errors"] = len(errors) - shown
-        return ToolInputError(f"{cls._NOTHING_PROPOSED} {_compact_json(refusal)}")
+        prefix = f"{cls._NOTHING_PROPOSED} "
+        budget = MAX_ERROR_MESSAGE_CHARS - len(prefix)
+        refusal = dict(reason)
+        if errors:
+            refusal.update(errors=[], more_errors=len(errors))
+
+        # Escaping can expand the detail. Shorten the text, never the serialized JSON.
+        detail = reason.get("detail", "")
+        while detail and len(_compact_json(refusal)) > budget:
+            detail = detail[: len(detail) // 2]
+            refusal["detail"] = detail + "..."
+
+        if errors:
+            room = budget - len(_compact_json(refusal))
+            shown = sum(size <= room for size in accumulate(len(_compact_json(error)) + 1 for error in errors))
+            refusal["errors"] = errors[:shown]
+            if shown < len(errors):
+                refusal["more_errors"] = len(errors) - shown
+            else:
+                del refusal["more_errors"]
+        return ToolInputError(prefix + _compact_json(refusal))
 
 
 def _compact_json(value: Any) -> str:
