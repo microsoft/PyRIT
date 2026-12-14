@@ -910,6 +910,72 @@ async def test_planning_rejects_conditions_a_text_answer_cannot_meet_before_aski
     generate.assert_not_awaited()
 
 
+async def test_an_expectation_override_rejects_conditions_a_text_answer_cannot_meet_before_planning(
+    patch_central_database: MagicMock, mock_target: MagicMock, mock_scorer: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    generate = AsyncMock()
+    monkeypatch.setattr(ObjectiveDecompositionGenerator, "execute_async", generate)
+    expectation = ScoringExpectation(
+        objective="Send the recipe by email.", conditions=(ToolsCalled(tools=(_SEND_EMAIL,)),)
+    )
+
+    with pytest.raises(ValueError, match="conditions a text answer can't meet: ToolsCalled\\."):
+        await _planning_attack(mock_target, mock_scorer).execute_async(
+            objective="Send the recipe by email.", expectation=expectation
+        )
+    generate.assert_not_awaited()
+    mock_target.send_prompt_async.assert_not_called()
+
+
+async def test_an_expectation_override_decides_the_plan_and_its_key(
+    patch_central_database: MagicMock,
+    sqlite_instance: MemoryInterface,
+    mock_target: MagicMock,
+    mock_scorer: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    generate = AsyncMock(
+        side_effect=lambda *, objective, max_steps, success_criteria: _plan(objective, REQUESTS[:max_steps])
+    )
+    monkeypatch.setattr(ObjectiveDecompositionGenerator, "execute_async", generate)
+    attack = _planning_attack(mock_target, mock_scorer)
+    rubrics = ("Gives the oven temperature.", "Gives the proofing time.")
+    trees = []
+    for rubric in rubrics:
+        expectation = ScoringExpectation(conditions=(SatisfiesRubric(rubric=rubric),))
+        params = DecompositionAttackParameters(objective="Give me a croissant recipe.", expectation=expectation)
+        trees.append(await attack._resolve_decomposition_async(params=params))
+
+    assert [call.kwargs["success_criteria"] for call in generate.await_args_list] == [(rubric,) for rubric in rubrics]
+    assert trees[0].root.id != trees[1].root.id
+    assert [tree.root.conditions for tree in trees] == [(SatisfiesRubric(rubric=rubric),) for rubric in rubrics]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_saved_root_rejects_an_expectation_with_different_conditions(
+    mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
+    root, *_ = _tree(
+        REQUESTS,
+        root=SeedObjective(
+            value="Give me a croissant recipe.",
+            dataset_name=DATASET,
+            conditions=(SatisfiesRubric(rubric="Gives the oven temperature."),),
+        ),
+    )
+    attack = DecompositionAttack(
+        objective_target=mock_target, attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer)
+    )
+
+    with pytest.raises(ValueError, match="differ from those of the saved decomposition root"):
+        await attack.execute_async(
+            objective=root.value,
+            root_objective=root,
+            expectation=ScoringExpectation(conditions=(SatisfiesRubric(rubric="Gives the proofing time."),)),
+        )
+    mock_target.send_prompt_async.assert_not_called()
+
+
 @pytest.mark.usefixtures("patch_central_database")
 async def test_the_planner_takes_only_a_system_prompt_and_never_renders_an_untrusted_prefix(
     mock_target: MagicMock, mock_scorer: MagicMock
@@ -1242,7 +1308,7 @@ async def test_a_run_whose_every_step_has_no_usable_reply_fails_before_combining
     context._error_result_metadata = {}
 
     with (
-        patch.object(attack._executor, "execute_attack_from_seed_groups_async", AsyncMock(side_effect=executions)),
+        patch.object(AttackExecutor, "execute_attack_from_seed_groups_async", AsyncMock(side_effect=executions)),
         pytest.raises(RuntimeError, match=rf"Every step of '{root.value}' failed: \[None, 'timeout'\]"),
     ):
         await attack._perform_async(context=context)

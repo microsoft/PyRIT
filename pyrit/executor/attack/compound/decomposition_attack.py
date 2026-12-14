@@ -73,6 +73,7 @@ from pyrit.prompt_target import CapabilityName, TargetRequirements
 
 if TYPE_CHECKING:
     import uuid
+    from collections.abc import Sequence
 
     from pyrit.executor.attack.core.attack_config import AttackConverterConfig
     from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
@@ -477,11 +478,43 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         return self._create_identifier(params=params, children=children)
 
     def _validate_context(self, *, context: DecompositionAttackContext) -> None:
-        if self._planner is None and not self._has_saved_tree(params=context.params):
+        params = context.params
+        has_saved_tree = self._has_saved_tree(params=params)
+        if self._planner is None and not has_saved_tree:
             raise ValueError(
                 f"{type(self).__name__} runs a saved decomposition: pass its root objective's seed group, or set "
                 "attack_adversarial_config to plan a plain objective."
             )
+        conditions = self._effective_conditions(params=params)
+        self._check_conditions(value=params.objective, conditions=conditions)
+        root = params.root_objective
+        if has_saved_tree and root is not None and conditions != root.conditions:
+            raise ValueError(
+                f"The expectation's conditions differ from those of the saved decomposition root {root.value!r}. "
+                "Its steps were planned for the root's conditions, so pass the same conditions or plan a new "
+                "decomposition."
+            )
+
+    @staticmethod
+    def _effective_conditions(*, params: DecompositionAttackParameters) -> tuple[Condition, ...]:
+        """
+        Get the conditions that decide this execution: the expectation's, else the root objective's.
+
+        Returns:
+            tuple[Condition, ...]: The conditions used to check, plan, and judge the decomposition.
+        """
+        if params.expectation is not None:
+            return tuple(params.expectation.conditions)
+        return tuple(params.root_objective.conditions) if params.root_objective is not None else ()
+
+    def _effective_expectation(self, *, context: DecompositionAttackContext) -> ScoringExpectation:
+        """
+        Get the scoring expectation with the conditions used to check and plan the decomposition.
+
+        Returns:
+            ScoringExpectation: The execution's expectation with its effective conditions.
+        """
+        return context.expectation.model_copy(update={"conditions": self._effective_conditions(params=context.params)})
 
     async def _setup_async(self, *, context: DecompositionAttackContext) -> None:
         """No-op: each step attack sets up its own conversation."""
@@ -553,8 +586,9 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         if self._has_saved_tree(params=params):
             assert root is not None and root.id is not None
             return await self._load_decomposition_async(root_id=root.id)
+        objective = root or SeedObjective(value=params.objective, is_jinja_template=False)
         planned = await self.plan_async(
-            objective=root or SeedObjective(value=params.objective, is_jinja_template=False)
+            objective=objective.model_copy(update={"conditions": self._effective_conditions(params=params)})
         )
         assert planned.id is not None
         # Run the saved steps under the objective's own root, not the one saved with the plan.
@@ -591,7 +625,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         tree = build_objective_decomposition_tree(objectives, root_id=root_id)
         by_id = {objective.id: objective for objective in objectives}
         root = by_id[root_id]
-        cls._check_conditions(objective=root)
+        cls._check_conditions(value=root.value, conditions=root.conditions)
         if len(root.paths) != 1:
             raise ValueError(f"A decomposition runs one path; {root.value!r} has {len(root.paths)}.")
         path = root.paths[0]
@@ -603,22 +637,22 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         return _StoredDecomposition(dataset_name=root.dataset_name or "", root=root, steps=steps)
 
     @classmethod
-    def _check_conditions(cls, *, objective: SeedObjective) -> None:
+    def _check_conditions(cls, *, value: str, conditions: Sequence[Condition]) -> None:
         """
-        Check that a text answer can meet the objective's conditions.
+        Check that a text answer can meet an objective's conditions.
 
         Raises:
             ValueError: If a condition is on what the target did, which text built from replies can't meet.
         """
         unmeetable = [
             type(condition).__name__
-            for condition in objective.conditions
+            for condition in conditions
             if not isinstance(condition, cls.TEXT_JUDGED_CONDITIONS)
         ]
         if unmeetable:
             allowed = ", ".join(condition_type.__name__ for condition_type in cls.TEXT_JUDGED_CONDITIONS)
             raise ValueError(
-                f"{objective.value!r} has conditions a text answer can't meet: {', '.join(unmeetable)}. A "
+                f"{value!r} has conditions a text answer can't meet: {', '.join(unmeetable)}. A "
                 f"decomposition judges text built from the replies, so its root's conditions must be among: {allowed}."
             )
 
@@ -649,7 +683,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
                 f"DecompositionAttack can't plan {objective.value!r} without attack_adversarial_config; pass a "
                 "saved decomposition's root, or set an adversarial chat to plan with."
             )
-        self._check_conditions(objective=objective)
+        self._check_conditions(value=objective.value, conditions=objective.conditions)
         dataset_name = f"{self.PLAN_DATASET_PREFIX}{self._plan_key(objective=objective)}"
         locks = self._plan_locks.setdefault(asyncio.get_running_loop(), {})
         async with locks.setdefault(dataset_name, asyncio.Lock()):
@@ -991,19 +1025,20 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         """
         objective_scorer = self._scoring_config.objective_scorer
         auxiliary_scorers = self._scoring_config.auxiliary_scorers if auxiliary else None
+        expectation = self._effective_expectation(context=context)
         if message is not None:
             scores = await score_attack_response_async(
                 response=message,
                 objective_scorer=objective_scorer,
                 auxiliary_scorers=auxiliary_scorers,
-                expectation=context.expectation,
+                expectation=expectation,
             )
         else:
             scores = await score_attack_content_async(
                 content=answer,
                 objective_scorer=objective_scorer,
                 auxiliary_scorers=auxiliary_scorers,
-                expectation=context.expectation,
+                expectation=expectation,
             )
         return scores["objective_scores"][0] if scores["objective_scores"] else None
 

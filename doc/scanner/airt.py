@@ -622,7 +622,7 @@ provider = ObjectiveDecompositionProvider(
     generator=ObjectiveDecompositionGenerator(target=get_default_adversarial_target()),
 )
 dataset_config = DecompositionDatasetConfiguration(
-    sources=[DatasetSource(name=dataset_name, provider=provider, fetch=DatasetFetchPolicy.ALWAYS)]
+    sources=[DatasetSource(name=dataset_name, provider=provider)], fetch=DatasetFetchPolicy.ALWAYS
 )
 
 scenario = Decomposition()
