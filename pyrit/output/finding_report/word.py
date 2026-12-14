@@ -55,9 +55,14 @@ class WordFindingReportFormat(FindingReportFormat[bytes]):
         Initialize the Word format.
 
         Args:
-            created_at (datetime | None): When each document was created, as its properties record it. Defaults to
-                None, for the time of each render.
+            created_at (datetime | None): When each document was created, as its properties record it, as an aware
+                datetime. Defaults to None, for the time of each render.
+
+        Raises:
+            ValueError: If ``created_at`` has no UTC offset.
         """
+        if created_at is not None and created_at.utcoffset() is None:
+            raise ValueError(f"created_at must be an aware datetime with a UTC offset, got {created_at!r}.")
         self._created_at = created_at
 
     def start(self) -> None:

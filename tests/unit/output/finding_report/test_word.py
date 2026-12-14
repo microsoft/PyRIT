@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from io import BytesIO
 from uuid import UUID
 
+import pytest
 from docx import Document
 from docx.text.hyperlink import Hyperlink
 from docx.text.paragraph import Paragraph
@@ -113,3 +114,8 @@ def test_records_when_the_document_was_created(rich_report: FindingReport) -> No
     properties = Document(BytesIO(content)).core_properties
     assert properties.title == "Findings - Synthetic evaluation"
     assert properties.created == properties.modified == CREATED_AT
+
+
+def test_init_with_a_naive_created_at_raises() -> None:
+    with pytest.raises(ValueError, match="aware datetime"):
+        WordFindingReportFormat(created_at=CREATED_AT.replace(tzinfo=None))
