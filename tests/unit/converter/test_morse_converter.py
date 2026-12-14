@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import unicodedata
+
 import pytest
 
 from pyrit.converter import ConverterResult, MorseConverter
@@ -41,6 +43,34 @@ async def test_morse_converter_percent_sign_is_zero_slash_zero(prompt, expected)
     converter = MorseConverter()
     result = await converter.convert_async(prompt=prompt, input_type="text")
     assert result.output_text == expected
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        ("CAFÉ", "-.-. .- ..-. ..-.."),
+        ("café", "-.-. .- ..-. ..-.."),
+        ("Ñ", "--.--"),
+        ("Å", ".--.-"),
+    ],
+)
+async def test_morse_converter_encodes_decomposed_letters_like_precomposed_async(prompt: str, expected: str) -> None:
+    converter = MorseConverter()
+    decomposed = unicodedata.normalize("NFD", prompt)
+    assert decomposed != prompt
+
+    precomposed_result = await converter.convert_async(prompt=prompt, input_type="text")
+    decomposed_result = await converter.convert_async(prompt=decomposed, input_type="text")
+
+    assert precomposed_result.output_text == expected
+    assert decomposed_result.output_text == expected
+
+
+async def test_morse_converter_unmapped_combining_mark_is_one_error_sequence_async() -> None:
+    converter = MorseConverter()
+    # "Ǵ" has no Morse code, so the composed letter is reported as one error sequence.
+    result = await converter.convert_async(prompt="G\u0301", input_type="text")
+    assert result.output_text == "........"
 
 
 async def test_morse_converter_with_description():

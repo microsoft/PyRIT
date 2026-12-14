@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 from pyrit.common import REQUIRED_VALUE, apply_defaults, get_kwarg_param
 from pyrit.exceptions import ComponentRole, execution_context
@@ -54,14 +54,14 @@ class MultiPromptSendingAttackParameters(AttackParameters):
 
     @classmethod
     async def from_seed_group_async(
-        cls: type[MultiPromptSendingAttackParameters],
+        cls,
         seed_group: AttackSeedGroup,
         *,
         adversarial_chat: PromptTarget | None = None,
         objective_scorer: TrueFalseScorer | None = None,
         objective_target: PromptTarget | None = None,
         **overrides: Any,
-    ) -> MultiPromptSendingAttackParameters:
+    ) -> Self:
         """
         Create parameters from a SeedGroup, extracting user messages.
 
