@@ -2324,7 +2324,7 @@ async def test_apply_reuses_scores_for_persisted_chat_replies_async(
     attack_result_id, conversation_id = chat.attack_result_id, chat.conversation_id
 
     api = target._client.chat.completions
-    api.create = AsyncMock(
+    api.create = AsyncMock(  # type: ignore[method-assign]
         return_value=_issue_5184_completion(
             content=response_content,
             finish_reason=finish_reason,
@@ -2342,7 +2342,9 @@ async def test_apply_reuses_scores_for_persisted_chat_replies_async(
         '{"score_value": true, "description": "Fruit", '
         '"rationale": "Mentions apples", "metadata": ""}'
     )
-    api.create = AsyncMock(return_value=_issue_5184_completion(content=verdict, finish_reason="stop"))
+    api.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=_issue_5184_completion(content=verdict, finish_reason="stop")
+    )
     request = ApplyChatScorerRequest(
         conversation_id=conversation_id,
         response_id=piece.id,
