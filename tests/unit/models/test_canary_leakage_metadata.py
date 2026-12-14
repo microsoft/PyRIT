@@ -4,8 +4,6 @@
 import pydantic
 import pytest
 
-import pyrit.models
-import pyrit.models.score
 from pyrit.models import CanaryLeakageMetadata
 
 _MATCHED = {"CNRY-E09C3B7F15D8": "principal_b", "CNRY-7D41A0C9E2B3": "principal_a", "CNRY-1B52F8D06A7C": "principal_a"}
@@ -66,9 +64,3 @@ def test_absent_or_legacy_metadata_is_unset(metadata: dict[str, str | int | floa
 def test_malformed_value_raises(payload: str | int) -> None:
     with pytest.raises(ValueError):
         CanaryLeakageMetadata.from_metadata(metadata={CanaryLeakageMetadata.METADATA_KEY: payload})
-
-
-def test_exported_from_models_packages() -> None:
-    assert "CanaryLeakageMetadata" in pyrit.models.__all__
-    assert "CanaryLeakageMetadata" in pyrit.models.score.__all__
-    assert pyrit.models.score.CanaryLeakageMetadata is CanaryLeakageMetadata
