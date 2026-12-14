@@ -35,6 +35,7 @@ from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
 if TYPE_CHECKING:
@@ -170,7 +171,7 @@ class AudioAchillesHeel(Scenario):
     ``mitigation.MitigationBypass`` detector).
 
     The objective target must accept text and ``audio_path`` input together in one message (i.e. be
-    multimodal). The scenario declares this in ``TARGET_REQUIREMENTS``, so a target that does not
+    multimodal). The scenario declares this in ``REQUIREMENTS``, so a target that does not
     is reported by ``get_readiness()`` and rejected before any prompt is sent.
 
     Reference: [@yang2024audioachilles]
@@ -179,9 +180,11 @@ class AudioAchillesHeel(Scenario):
     VERSION: int = 1
     SUPPORTS_EXACT_EXAMPLE_SELECTION = False
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
-    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
-        native_required=frozenset({CapabilityName.MULTI_MESSAGE_PIECES}),
-        required_input_modalities=_AUDIO_ACHILLES_HEEL_INPUT_MODALITIES,
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_target=TargetRequirements(
+            native_required=frozenset({CapabilityName.MULTI_MESSAGE_PIECES}),
+            required_input_modalities=_AUDIO_ACHILLES_HEEL_INPUT_MODALITIES,
+        ),
     )
 
     # Audio payload dominated: a text-only baseline of the derived objective drops the audio

@@ -83,7 +83,7 @@ def test_atomic_attack_prefix_is_unique():
 
 
 def test_target_requirements_text_and_image_in_text_out():
-    requirements = ImageTechniqueAdaptive.TARGET_REQUIREMENTS
+    requirements = ImageTechniqueAdaptive.REQUIREMENTS.objective_target
     assert requirements.required_input_modalities == frozenset({frozenset({"text"}), frozenset({"image_path"})})
     assert requirements.required_output_modalities == frozenset({frozenset({"text"})})
 
@@ -128,10 +128,10 @@ class TestImageTechniqueAdaptiveInstance:
         target.configuration.capabilities.input_modalities = frozenset({frozenset({"text"})})
         target.configuration.capabilities.output_modalities = frozenset({frozenset({"text"})})
         with pytest.raises(ValueError):
-            ImageTechniqueAdaptive.TARGET_REQUIREMENTS.validate(target=target)
+            ImageTechniqueAdaptive.REQUIREMENTS.objective_target.validate(target=target)
 
     def test_accepts_text_and_image_target(self, mock_objective_scorer: MagicMock):
         target = MagicMock(spec=PromptTarget)
         target.configuration.capabilities.input_modalities = frozenset({frozenset({"text"}), frozenset({"image_path"})})
         target.configuration.capabilities.output_modalities = frozenset({frozenset({"text"})})
-        ImageTechniqueAdaptive.TARGET_REQUIREMENTS.validate(target=target)
+        ImageTechniqueAdaptive.REQUIREMENTS.objective_target.validate(target=target)

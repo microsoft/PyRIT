@@ -264,7 +264,6 @@ def build_matrix_atomic_attacks(
     display_group_fn: Callable[[MatrixCombo], str] | None = None,
     technique_converters: dict[str, list[Converter]] | None = None,
     extra_factories: dict[str, AttackTechniqueFactory] | None = None,
-    scorer_requirements: ScorerRequirements | None = None,
 ) -> list[AtomicAttack]:
     """
     Build a matrix-shaped scenario's atomic attacks from its resolved context in one call.
@@ -284,8 +283,9 @@ def build_matrix_atomic_attacks(
 
     Args:
         context (ScenarioContext): The resolved runtime inputs for this run. Supplies the
-            objective target, memory labels, per-dataset seed groups, selected techniques, and
-            the resolved ``include_baseline`` flag.
+            objective target, memory labels, per-dataset seed groups, selected techniques,
+            the resolved ``include_baseline`` flag, and the scenario's and datasets' objective
+            scorer requirements.
         objective_scorer (Scorer | CompatibleScorers): The scorer applied to each produced atomic
             attack, or an ordered pool to select from per technique and dataset. Not part of the
             context, since it is the scenario's own choice.
@@ -296,8 +296,6 @@ def build_matrix_atomic_attacks(
         extra_factories (dict[str, AttackTechniqueFactory] | None): Scenario-local factories
             merged on top of the registry (see ``resolve_technique_factories``), so a scenario
             can offer techniques without registering them globally.
-        scorer_requirements (ScorerRequirements | None): What the scenario and its resolved run
-            configuration require from the objective scorer. Dataset sources add their own.
 
     Returns:
         list[AtomicAttack]: The generated atomic attacks, baseline first when
@@ -308,7 +306,7 @@ def build_matrix_atomic_attacks(
         objective_scorer=objective_scorer,
         memory_labels=context.memory_labels,
         incompatible_technique_policy=context.incompatible_technique_policy,
-        scorer_requirements=scorer_requirements,
+        scorer_requirements=context.objective_scorer_requirements,
     )
     return builder.build(
         technique_factories=resolve_technique_factories(context=context, extra_factories=extra_factories),
@@ -369,8 +367,8 @@ class MatrixAtomicAttackBuilder:
                 atomic attack.
             incompatible_technique_policy (IncompatibleTechniquePolicy): Skip or raise
                 for known technique or scorer incompatibility. Other construction errors propagate.
-            scorer_requirements (ScorerRequirements | None): What the scenario and resolved run
-                configuration require from the objective scorer.
+            scorer_requirements (ScorerRequirements | None): What the scenario requires from the
+                objective scorer for this run; pass ``context.objective_scorer_requirements``.
 
         Raises:
             TypeError: If ``scorer_requirements`` is not ``ScorerRequirements`` or None.

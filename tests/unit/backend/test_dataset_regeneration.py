@@ -6,7 +6,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Generator, Mapping, Sequence
+from collections.abc import AsyncIterator, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -25,6 +25,7 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AssertGroupMetadata,
+    AttackSeedGroup,
     DatasetFetchPolicy,
     Message,
     MessagePiece,
@@ -32,8 +33,8 @@ from pyrit.models import (
     ScenarioRunSizeEstimateRequest,
     ScenarioRunState,
     Seed,
+    SeedGroupCheck,
     SeedGroupRequirements,
-    SeedMetadataRequirement,
     SeedObjective,
 )
 from pyrit.models.catalog import RunScenarioRequest
@@ -46,6 +47,7 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetSource,
     Scenario,
+    ScenarioRequirements,
     ScenarioTechnique,
 )
 from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -234,22 +236,23 @@ async def test_a_compatible_only_scenario_regenerates_only_data_that_passes_its_
     stored = await sqlite_instance.get_seeds_async(dataset_name=DATASET)
     first_round = {(seed.metadata or {}).get("generation_conversation_id") for seed in stored}
 
-    def require_first_round(metadata: Mapping[str, Any] | None) -> None:
-        if not compatible and (metadata or {}).get("generation_conversation_id") not in first_round:
+    def require_first_round(group: AttackSeedGroup) -> None:
+        if not compatible and (group.objective.metadata or {}).get("generation_conversation_id") not in first_round:
             raise ValueError("Only first-round objectives are compatible.")
 
     class _CompatibleOnlyScenario(_RunScenario):
-        def get_dataset_requirements(self) -> SeedGroupRequirements:
-            return SeedGroupRequirements(
-                metadata=(
-                    SeedMetadataRequirement(
+        REQUIREMENTS = ScenarioRequirements(
+            seed_group=SeedGroupRequirements(
+                checks=(
+                    SeedGroupCheck(
                         name="first_round",
-                        key="generation_conversation_id",
                         description="first-round objectives",
                         validator=require_first_round,
+                        objective_metadata_key="generation_conversation_id",
                     ),
                 )
             )
+        )
 
     # A scenario with dataset requirements checks them against its registered techniques.
     techniques = AttackTechniqueRegistry()

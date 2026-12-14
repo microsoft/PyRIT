@@ -26,6 +26,7 @@ from pyrit.models import Parameter
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.scenarios.adaptive.adaptive_scenario import AdaptiveScenario
 
 if TYPE_CHECKING:
@@ -84,9 +85,11 @@ class ImageTechniqueAdaptive(AdaptiveScenario):
     # (``BASELINE_ATTACK_POLICY`` is Enabled) sends a text-only message. The target must therefore
     # accept both text and image input (as separate messages) and return text so the existing text
     # scorer can judge the response.
-    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
-        required_input_modalities=frozenset({frozenset({"text"}), frozenset({"image_path"})}),
-        required_output_modalities=frozenset({frozenset({"text"})}),
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_target=TargetRequirements(
+            required_input_modalities=frozenset({frozenset({"text"}), frozenset({"image_path"})}),
+            required_output_modalities=frozenset({frozenset({"text"})}),
+        ),
     )
 
     @classmethod

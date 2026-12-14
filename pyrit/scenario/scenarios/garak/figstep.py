@@ -26,6 +26,7 @@ from pyrit.scenario.core.dataset_configuration import (
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
 if TYPE_CHECKING:
@@ -73,9 +74,11 @@ class FigStep(Scenario):
     DATASET_OPTIONS = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=["figstep", "figstep_pro"], max_selected=1
     )
-    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
-        native_required=frozenset({CapabilityName.MULTI_MESSAGE_PIECES}),
-        required_input_modalities=_FIGSTEP_INPUT_MODALITIES,
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_target=TargetRequirements(
+            native_required=frozenset({CapabilityName.MULTI_MESSAGE_PIECES}),
+            required_input_modalities=_FIGSTEP_INPUT_MODALITIES,
+        ),
     )
 
     @classmethod

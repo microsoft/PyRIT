@@ -1047,7 +1047,7 @@ class TestScenarioInitialization2:
         assert scenario._memory_labels == {}
 
     async def test_initialize_async_validates_target_requirements(self, mock_objective_target):
-        """Test that initialize_async validates objective_target against TARGET_REQUIREMENTS."""
+        """Test that initialize_async validates objective_target against REQUIREMENTS.objective_target."""
         scenario = ConcreteScenario(name="Test Scenario", version=1)
 
         with patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate") as mock_validate:
@@ -1057,7 +1057,7 @@ class TestScenarioInitialization2:
         mock_validate.assert_called_once_with(target=mock_objective_target)
 
     async def test_initialize_async_propagates_target_requirements_error(self, mock_objective_target):
-        """Test that initialize_async surfaces errors from TARGET_REQUIREMENTS.validate."""
+        """Test that initialize_async surfaces errors from REQUIREMENTS.objective_target.validate."""
         scenario = ConcreteScenario(name="Test Scenario", version=1)
 
         with patch(
@@ -1068,13 +1068,11 @@ class TestScenarioInitialization2:
             with pytest.raises(ValueError, match="editable_history"):
                 await scenario.initialize_async()
 
-    def test_scenario_base_target_requirements_is_empty(self):
-        """Base Scenario declares an empty TargetRequirements so it accepts any target by default."""
-        from pyrit.prompt_target import TargetRequirements
+    def test_scenario_base_requirements_are_empty(self):
+        """Base Scenario declares empty requirements so it accepts any target, dataset and scorer by default."""
+        from pyrit.scenario import ScenarioRequirements
 
-        assert isinstance(Scenario.TARGET_REQUIREMENTS, TargetRequirements)
-        assert Scenario.TARGET_REQUIREMENTS.required == frozenset()
-        assert Scenario.TARGET_REQUIREMENTS.native_required == frozenset()
+        assert ScenarioRequirements() == Scenario.REQUIREMENTS
 
 
 @pytest.mark.usefixtures("patch_central_database")

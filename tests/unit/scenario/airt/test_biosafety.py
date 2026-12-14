@@ -967,7 +967,7 @@ def test_objective_target_must_return_text(output_modalities: frozenset[frozense
     # Neither judge can read audio or video, so a target that cannot return text could never be judged.
     target = MockPromptTarget()
     target._configuration = TargetConfiguration(capabilities=TargetCapabilities(output_modalities=output_modalities))
-    errors = Biosafety.TARGET_REQUIREMENTS.check(target=target)
+    errors = Biosafety.REQUIREMENTS.objective_target.check(target=target)
     assert (errors == []) is accepted
 
 

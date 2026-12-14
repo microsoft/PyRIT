@@ -305,7 +305,7 @@ class TestCostAmplificationRequirements:
     def test_scenario_requires_a_first_user_message(self):
         scenario = CostAmplification(adversarial_chat=MockPromptTarget())
 
-        assert scenario.get_dataset_requirements().required_user_prompt
+        assert scenario.get_requirements().seed_group.required_user_prompt
 
     async def test_single_turn_target_is_skipped(self, caplog):
         with caplog.at_level(logging.WARNING):
