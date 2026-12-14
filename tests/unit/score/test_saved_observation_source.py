@@ -279,7 +279,7 @@ async def test_malformed_record_is_rejected_not_completed_with_defaults_async(
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("id", str(uuid.uuid4())),
+        ("id", str(uuid.UUID(int=1))),
         ("id", None),
         ("source_identifier", {"class_name": "Collector", "class_module": "tests"}),
         ("source_identifier", None),
