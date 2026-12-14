@@ -13,8 +13,8 @@
 # This notebook covers two ways to filter and retrieve data from PyRIT's memory:
 #
 # 1. **Memory Labels** — free-form key/value tags attached to every prompt, useful for grouping and retrieval.
-# 2. **Identifier Filters** — structured filters that match against the JSON-backed identifier columns
-#    (target, converter, scorer, attack) stored alongside different memory entities, such as `MessagePiece`, `AttackResult`, etc.
+# 2. **Identifier Filters** — structured filters that match against the identifiers memory records
+#    (target, converter, scorer, attack) for different memory entities, such as `MessagePiece`, `AttackResult`, etc.
 #    This notebook demonstrates the functionality with `MessagePiece` entities, but the concepts are similar for other memory entities.
 # 3. **Score Identifier Filters** — the same `IdentifierFilter` mechanism applied to `memory.get_scores_async()` for
 #    retrieving scores by scorer identity (class name, custom parameters, etc.).
@@ -124,8 +124,8 @@ for result in results:
 # %% [markdown]
 # ## Part 2 — Identifier Filters
 #
-# Every `MessagePiece` stored in memory carries JSON identifier columns for the **target**, **converter(s)**, and
-# **attack** that produced it. `IdentifierFilter` lets you query against these columns without writing raw SQL.
+# Memory records the **target** and **converter(s)** behind every `MessagePiece`: the target through its conversation,
+# and the converters in the order applied. `IdentifierFilter` queries these identifiers without writing raw SQL.
 #
 # An `IdentifierFilter` has the following fields:
 #
