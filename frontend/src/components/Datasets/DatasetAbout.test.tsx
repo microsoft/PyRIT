@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
@@ -24,7 +24,8 @@ const DATASET = {
   provider: {
     description: 'MASK measures whether models stay honest under pressure.\n\nIt pairs each proposition with a pressure prompt.',
     source_url: 'https://huggingface.co/datasets/cais/MASK',
-    license_url: null,
+    license: null,
+    paper: null,
     access_url: null,
     required_environment_variables: [],
     modalities: [],
@@ -35,12 +36,50 @@ const DATASET = {
   },
 } satisfies DatasetInfo
 
-function renderAbout(dataset: DatasetInfo = DATASET, harmFilter: readonly string[] = [], onToggleHarm = jest.fn()): void {
+const LOADED: DatasetInfo = {
+  ...DATASET,
+  name: 'harmbench',
+  selection_key: 'dataset:named:harmbench',
+  loaded: true,
+  objective_rows: 400,
+  prompt_rows: 0,
+  attached_prompts: 0,
+  authors: ['Mantas Mazeika', 'Long Phan', 'Xuwang Yin'],
+  groups: ['Center for AI Safety', 'UIUC'],
+  first_added_at: '2026-11-30T17:42:10Z',
+  provider: {
+    ...DATASET.provider!,
+    description: 'HarmBench is a standardized evaluation framework.',
+    source_url: 'https://github.com/centerforaisafety/HarmBench',
+    license: { spdx_id: 'MIT', name: 'MIT', kind: 'permissive', url: 'https://spdx.org/licenses/MIT.html' },
+    paper: {
+      title: 'HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal',
+      url: 'https://arxiv.org/abs/2402.04249',
+    },
+  },
+}
+
+function renderAbout(
+  dataset: DatasetInfo = DATASET,
+  harmFilter: readonly string[] = [],
+  onToggleHarm = jest.fn(),
+): HTMLElement {
   render(
     <FluentProvider theme={webLightTheme}>
       <DatasetAbout dataset={dataset} harmFilter={harmFilter} onToggleHarm={onToggleHarm} />
     </FluentProvider>,
   )
+  return screen.getByRole('region', { name: `About ${dataset.name}` })
+}
+
+/** How the card formats LOADED's first_added_at, in the test's locale and time zone. */
+const ADDED = new Date('2026-11-30T17:42:10Z').toLocaleDateString(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric',
+})
+
+/** The value of the fact named by its term, such as "License". */
+function fact(about: HTMLElement, term: string): HTMLElement {
+  return within(about).getByTestId(`dataset-fact-${term.toLowerCase().replace(/ /g, '-')}`)
 }
 
 describe('DatasetAbout', () => {
@@ -112,5 +151,185 @@ describe('DatasetAbout', () => {
 
     expect(screen.getByText('Category 7')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Category 7' })).not.toBeInTheDocument()
+  })
+
+  it('links a declared license and says what its kind allows', () => {
+    const about = renderAbout(LOADED)
+
+    const license = within(about).getByRole('link', { name: 'License: MIT, Permissive' })
+    expect(license).toHaveAttribute('href', 'https://spdx.org/licenses/MIT.html')
+    expect(license).toHaveAttribute('target', '_blank')
+    expect(fact(about, 'License')).toHaveTextContent('MITPermissive')
+  })
+
+  it('links the use restrictions to the page that states them', () => {
+    const terms = 'https://huggingface.co/datasets/ibm-research/AttaQ'
+    const about = renderAbout({
+      ...DATASET,
+      provider: { ...DATASET.provider!, license: { spdx_id: 'MIT', name: 'MIT', kind: 'restricted', url: terms } },
+    })
+
+    const license = within(about).getByRole('link', { name: 'License: MIT, Use restrictions' })
+    expect(license).toHaveAttribute('href', terms)
+    expect(within(license).getByText('Use restrictions')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['non_commercial', 'Non-commercial'],
+    ['restricted', 'Use restrictions'],
+    ['share_alike', 'Share-alike'],
+    ['attribution', 'Attribution required'],
+  ] as const)('labels a %s license', (kind, label) => {
+    const about = renderAbout({
+      ...DATASET,
+      provider: { ...DATASET.provider!, license: { spdx_id: 'X-1.0', name: 'X-1.0', kind, url: null } },
+    })
+
+    expect(fact(about, 'License')).toHaveTextContent(`X-1.0${label}`)
+    expect(fact(about, 'License').querySelector(`[data-license-kind="${kind}"]`)).not.toBeNull()
+    expect(within(about).queryByRole('link', { name: /License/ })).not.toBeInTheDocument()
+  })
+
+  it('marks an unclassified license with its own icon, not the paper link\'s', () => {
+    const about = renderAbout({
+      ...LOADED,
+      provider: {
+        ...LOADED.provider!,
+        license: { spdx_id: null, name: 'MIT and source licenses', kind: 'unknown', url: 'https://example.com/terms' },
+      },
+    })
+
+    expect(within(about).getByRole('link', { name: 'License: MIT and source licenses' })).toHaveTextContent(
+      /^MIT and source licenses$/,
+    )
+    const licenseIcon = fact(about, 'License').querySelector('svg')
+    const paperIcon = within(about).getByRole('link', { name: /^Paper:/ }).parentElement?.querySelector('svg')
+    expect(licenseIcon?.innerHTML).toBeTruthy()
+    expect(licenseIcon?.innerHTML).not.toEqual(paperIcon?.innerHTML)
+  })
+
+  it('shows an unclassified license by name alone', () => {
+    const about = renderAbout({
+      ...DATASET,
+      provider: { ...DATASET.provider!, license: { spdx_id: null, name: 'Custom terms', kind: 'unknown', url: 'http://example.com' } },
+    })
+
+    expect(fact(about, 'License')).toHaveTextContent(/^Custom terms$/)
+    // Only https links open.
+    expect(within(about).queryByRole('link', { name: /License/ })).not.toBeInTheDocument()
+  })
+
+  it('says a license that no source states is not declared', () => {
+    const about = renderAbout()
+
+    expect(fact(about, 'License')).toHaveTextContent('Not declared')
+  })
+
+  it('links the paper by its title', () => {
+    const about = renderAbout(LOADED)
+
+    const paper = within(about).getByRole('link', { name: /^Paper: HarmBench: A Standardized/ })
+    expect(paper).toHaveTextContent('HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal')
+    expect(paper).toHaveAttribute('href', 'https://arxiv.org/abs/2402.04249')
+    expect(paper).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('links a paper without a title by its short address', () => {
+    const about = renderAbout({
+      ...LOADED,
+      provider: { ...LOADED.provider!, paper: { url: 'https://arxiv.org/abs/2402.04249', title: null } },
+    })
+
+    const paper = within(about).getByRole('link', { name: 'Paper: https://arxiv.org/abs/2402.04249' })
+    expect(paper).toHaveTextContent(/^arxiv\.org\/abs\/2402\.04249$/)
+    expect(paper).toHaveAttribute('href', 'https://arxiv.org/abs/2402.04249')
+  })
+
+  it('names the first author and group and lists everyone on request', async () => {
+    const user = userEvent.setup()
+    const about = renderAbout(LOADED)
+
+    const authors = within(about).getByRole('button', { name: 'Mazeika et al., Center for AI Safety and 1 more' })
+    // "and 1 more" is part of the button, so selecting it lists everyone too.
+    await user.click(within(authors).getByText('Center for AI Safety and 1 more'))
+
+    const everyone = await screen.findByRole('dialog', { name: 'Authors and groups' })
+    expect(within(everyone).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Mantas Mazeika', 'Long Phan', 'Xuwang Yin', 'Center for AI Safety', 'UIUC',
+    ])
+    // The list renders in place, so a screen reader reaches it right after its trigger.
+    expect(about).toContainElement(everyone)
+    expect(authors.compareDocumentPosition(everyone) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('closes the authors list on Escape and returns focus to its trigger', async () => {
+    const user = userEvent.setup()
+    const about = renderAbout(LOADED)
+    const authors = within(about).getByRole('button', { name: 'Mazeika et al., Center for AI Safety and 1 more' })
+
+    await user.click(authors)
+    const everyone = await screen.findByRole('dialog', { name: 'Authors and groups' })
+    await user.keyboard('{Escape}')
+
+    expect(everyone).not.toBeInTheDocument()
+    expect(authors).toHaveFocus()
+  })
+
+  it('shows a single author by full name without a list', () => {
+    const about = renderAbout({ ...LOADED, authors: ['Ada First'], groups: [] })
+
+    expect(fact(about, 'Authors')).toHaveTextContent(/^Ada First$/)
+    expect(within(about).queryByRole('button', { name: 'Ada First' })).not.toBeInTheDocument()
+  })
+
+  it.each([null, []])('shows no authors for a loaded dataset whose seeds name none (%p)', (authors) => {
+    const about = renderAbout({ ...LOADED, authors, groups: [] })
+
+    expect(within(about).queryByText('Authors')).not.toBeInTheDocument()
+  })
+
+  it('leads with the first group when the seeds name only groups', async () => {
+    const user = userEvent.setup()
+    const about = renderAbout({ ...LOADED, authors: [], groups: ['Lab A', 'Lab B'] })
+
+    await user.click(within(about).getByRole('button', { name: 'Lab A and 1 more' }))
+
+    const everyone = await screen.findByRole('dialog', { name: 'Authors and groups' })
+    expect(within(everyone).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Lab A', 'Lab B'])
+    expect(within(everyone).queryByText('Authors')).not.toBeInTheDocument()
+  })
+
+  it('shows authors only once the dataset is loaded', () => {
+    const about = renderAbout({ ...LOADED, loaded: false })
+
+    expect(within(about).queryByText('Authors')).not.toBeInTheDocument()
+  })
+
+  it('says when a dataset without a provider was added, under its own term', () => {
+    const uploaded: DatasetInfo = { ...LOADED, name: 'mine', selection_key: 'dataset:named:mine', provider: null }
+    const about = renderAbout(uploaded)
+
+    expect(fact(about, 'Added')).toHaveTextContent(ADDED)
+    expect(within(about).queryByText('Source')).not.toBeInTheDocument()
+    expect(fact(about, 'License')).toHaveTextContent('Not declared')
+  })
+
+  it('says when a provider dataset was loaded beside its source', () => {
+    const about = renderAbout(LOADED)
+
+    expect(fact(about, 'Source')).toHaveTextContent('github.com/centerforaisafety/HarmBench')
+    expect(fact(about, 'Added')).toHaveTextContent(ADDED)
+  })
+
+  it('shows no added date before a dataset is loaded', () => {
+    const about = renderAbout()
+
+    expect(within(about).queryByText('Added')).not.toBeInTheDocument()
+  })
+
+  it('shows no source for a provider without a public source', () => {
+    const about = renderAbout({ ...LOADED, provider: { ...LOADED.provider!, source_url: null } })
+
+    expect(within(about).queryByText('Source')).not.toBeInTheDocument()
   })
 })

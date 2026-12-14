@@ -15,7 +15,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, MutableSequence, Sequence
 from contextlib import closing
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, NoReturn, ParamSpec, Self, TypeVar, cast
@@ -7093,6 +7093,51 @@ class MemoryInterface(abc.ABC):
             raise
 
     @staticmethod
+    def _seed_provenance_statement(scope: "ColumnElement[bool]") -> "Select[list[str] | None, list[str] | None, Any]":
+        """
+        Build a query of the distinct author and group lists among the matching seeds and when each was first added.
+
+        Args:
+            scope (ColumnElement[bool]): The seeds to read, such as one dataset's.
+
+        Returns:
+            Select[Any]: Rows with ``authors``, ``groups``, and ``first_added_at`` columns.
+        """
+        return (
+            select(SeedEntry.authors, SeedEntry.groups, func.min(SeedEntry.date_added).label("first_added_at"))
+            .where(scope)
+            .group_by(SeedEntry.authors, SeedEntry.groups)
+        )
+
+    def _execute_get_seed_dataset_summary(self, *, dataset_name: str | None) -> SeedDatasetSummary | None:
+        """
+        Summarize one stored dataset, counting inline media and reading its authors, groups, and first added time.
+
+        Authors and groups follow the order the seeds were added: the lists of the earliest-added seeds first,
+        then each name not yet listed. Lists added at the same time go in order of their names, so every
+        backend returns the same order.
+
+        Args:
+            dataset_name (str | None): The dataset; None or an empty name selects the seeds without a dataset name.
+
+        Returns:
+            SeedDatasetSummary | None: The summary, or None when the dataset stores no seeds.
+        """
+        scope = self._seed_example_scope(dataset_name=dataset_name)
+        summaries = self._execute_get_seed_dataset_summaries(scope=scope)
+        if not summaries:
+            return None
+        with closing(self._get_session()) as session:
+            rows = session.execute(self._seed_provenance_statement(scope)).all()
+        ordered = sorted(rows, key=lambda row: (row.first_added_at, tuple(row.authors or ()), tuple(row.groups or ())))
+        return replace(
+            summaries[0],
+            authors=SeedDatasetSummary.merge_names(row.authors for row in ordered),
+            groups=SeedDatasetSummary.merge_names(row.groups for row in ordered),
+            first_added_at=ordered[0].first_added_at if ordered else None,
+        )
+
+    @staticmethod
     def _seed_example_scope(*, dataset_name: str | None) -> "ColumnElement[bool]":
         if dataset_name:
             return SeedEntry.dataset_name == dataset_name
@@ -7329,6 +7374,25 @@ class MemoryInterface(abc.ABC):
                 example_ids=[example_id],
             )
         return seeds.get(example_id, [])
+
+    def _execute_get_seed_examples_by_ids(
+        self, *, dataset_name: str | None, example_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, list[SeedRecord]]:
+        """
+        Read the stored members of specific logical examples in one dataset.
+
+        Returns:
+            dict[uuid.UUID, list[SeedRecord]]: Members keyed by the requested ids that this
+            dataset contains, in request order. Ids with no members are omitted.
+        """
+        if not example_ids:
+            return {}
+        with closing(self._get_session()) as session:
+            return self._get_seed_example_seeds(
+                session=session,
+                scope=self._seed_example_scope(dataset_name=dataset_name),
+                example_ids=example_ids,
+            )
 
     def _execute_get_seed_dataset_names(self) -> Sequence[str]:
         """
@@ -12448,8 +12512,9 @@ class MemoryInterface(abc.ABC):
         unnamed population so their shared logical groups are counted exactly once.
 
         The media rows show beside their main prompt are not counted, so ``inline_media``
-        and ``attached_prompts`` are None: counting them groups every row's seeds.
-        ``get_seed_dataset_summary_async`` counts them for one dataset.
+        and ``attached_prompts`` are None: counting them groups every row's seeds. Authors,
+        groups, and the first added time are not read either, so they are None.
+        ``get_seed_dataset_summary_async`` counts and reads them for one dataset.
 
         Returns:
             Sequence[SeedDatasetSummary]: One summary for each stored dataset, including
@@ -12459,20 +12524,23 @@ class MemoryInterface(abc.ABC):
 
     async def get_seed_dataset_summary_async(self, *, dataset_name: str | None) -> SeedDatasetSummary | None:
         """
-        Return one stored dataset's summary, counting the media its rows show beside their main prompt.
+        Return one stored dataset's summary, counting the media its rows show beside their main prompt
+        and reading who wrote its seeds and when the first was added.
+
+        Authors and groups keep the order the seeds were added: the lists of the earliest-added
+        seeds first, then each name not yet listed.
 
         Args:
             dataset_name (str | None): The dataset. None or an empty name selects the seeds
                 without a dataset name, as in ``get_seed_examples_async``.
 
         Returns:
-            SeedDatasetSummary | None: The summary with ``inline_media`` and ``attached_prompts``
-            counted, or None when the dataset stores no seeds.
+            SeedDatasetSummary | None: The summary with ``inline_media``, ``attached_prompts``,
+            ``authors``, ``groups``, and ``first_added_at`` set, or None when the dataset stores no seeds.
         """
-        summaries = await self._run_database_operation_async(
-            self._execute_get_seed_dataset_summaries, scope=self._seed_example_scope(dataset_name=dataset_name)
+        return await self._run_database_operation_async(
+            self._execute_get_seed_dataset_summary, dataset_name=dataset_name
         )
-        return summaries[0] if summaries else None
 
     async def get_seed_examples_async(
         self,
@@ -12566,6 +12634,28 @@ class MemoryInterface(abc.ABC):
         """
         return await self._run_database_operation_async(
             self._execute_get_seed_example, dataset_name=dataset_name, example_id=example_id
+        )
+
+    async def get_seed_examples_by_ids_async(
+        self, *, dataset_name: str | None, example_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, list[SeedRecord]]:
+        """
+        Read specific logical examples from one dataset in one query.
+
+        This is the batch form of ``get_seed_example_async``. The paginated reader keeps the
+        name ``get_seed_examples_async``. Ids are not looked up in any other dataset.
+
+        Args:
+            dataset_name: The dataset name. None or an empty string selects seeds without a dataset name.
+            example_ids: Example ids to read. Each id is a ``prompt_group_id``, or a seed id when
+                the seed has no group.
+
+        Returns:
+            dict[uuid.UUID, list[SeedRecord]]: Stored members for the ids this dataset contains,
+            in ``example_ids`` order, objectives first. Missing ids are omitted.
+        """
+        return await self._run_database_operation_async(
+            self._execute_get_seed_examples_by_ids, dataset_name=dataset_name, example_ids=example_ids
         )
 
     def get_seed_dataset_names(self) -> Sequence[str]:

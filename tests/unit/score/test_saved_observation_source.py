@@ -15,22 +15,23 @@ import pytest
 
 from pyrit.models import (
     Acquisition,
+    ComponentIdentifier,
     ContentEntryScorable,
     ContentScorable,
     Equals,
     MessageScorable,
+    Observation,
     ProgramBehaves,
     ProgramCase,
     ProgramExecutionObservationPayload,
     ProgramExecutionScorable,
     ProgramResult,
-    SavedExecutionRecord,
     ScoreStatus,
     ScoringExpectation,
     SurfaceScorable,
 )
 from pyrit.models.code_execution import _ProgramInvocation
-from pyrit.score import NonReplayableObservationError, ProgramExecutionScorer, SavedRecordObservationSource
+from pyrit.score import NonReplayableObservationError, ProgramExecutionScorer, SavedObservationSource
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -74,9 +75,8 @@ def _record(
     reasons: list[str] | None = None,
     program_sha256: str | None = _PROGRAM_SHA256,
 ) -> dict[str, Any]:
-    """Build a saved execution record in its on-disk JSON shape."""
+    """Build observation evidence in its on-disk JSON shape."""
     return {
-        "schema_version": 1,
         "scorable": {
             "scorable_type": "program_execution",
             "program": {"scorable_type": "content", "value": _PROGRAM, "data_type": "text"},
@@ -146,11 +146,11 @@ def forbid_process_launch() -> Iterator[None]:
         yield
 
 
-def test_identifier_reports_only_the_record_format_version(tmp_path: Path) -> None:
-    first = SavedRecordObservationSource(record_path=tmp_path / "first.json")
-    second = SavedRecordObservationSource(record_path=tmp_path / "elsewhere" / "second.json")
+def test_identifier_is_independent_of_the_file(tmp_path: Path) -> None:
+    first = SavedObservationSource(record_path=tmp_path / "first.json")
+    second = SavedObservationSource(record_path=tmp_path / "elsewhere" / "second.json")
 
-    assert first.get_identifier().params == {"record_format_version": 1}
+    assert first.get_identifier().params == {}
     assert first.get_identifier().hash == second.get_identifier().hash
     assert (
         ProgramExecutionScorer(source=first).get_identifier().hash
@@ -159,7 +159,7 @@ def test_identifier_reports_only_the_record_format_version(tmp_path: Path) -> No
 
 
 async def test_acquire_returns_the_saved_evidence_about_the_callers_scorable_async(tmp_path: Path) -> None:
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
 
     observation = await source.acquire_async(scorable=_EXECUTION)
 
@@ -167,36 +167,50 @@ async def test_acquire_returns_the_saved_evidence_about_the_callers_scorable_asy
     assert observation.source_identifier == source.get_identifier()
     assert observation.acquisition is Acquisition.COMPLETE
     assert observation.observed_at == datetime(2026, 11, 30, 12, tzinfo=UTC)
+    assert observation.metadata == {}
     assert isinstance(observation.payload, ProgramExecutionObservationPayload)
     assert observation.payload.program_sha256 == _PROGRAM_SHA256
     assert [event.stdout for event in observation.payload.events] == ["2\n", "3\n"]
 
 
 async def test_each_acquisition_returns_a_new_observation_async(tmp_path: Path) -> None:
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
+    path = _write(directory=tmp_path, record=_MATCHING_RECORD)
+    source = SavedObservationSource(record_path=path)
 
     first = await source.acquire_async(scorable=_EXECUTION)
+    path.write_text(json.dumps(_WRONG_OUTPUT_RECORD), encoding="utf-8")
     second = await source.acquire_async(scorable=_EXECUTION)
 
     assert first.id != second.id
-    assert first.payload == second.payload
+    assert first.payload != second.payload
 
 
-async def test_record_written_from_the_model_is_read_back_async(tmp_path: Path) -> None:
-    record = SavedExecutionRecord.model_validate(_MATCHING_RECORD)
+async def test_import_preserves_metadata_and_timeout_evidence_but_not_identity_async(tmp_path: Path) -> None:
+    record = copy.deepcopy(_MATCHING_RECORD)
+    record["payload"]["events"][1].update(exit_code=None, timed_out=True, stdout="")
+    original = Observation.model_validate(
+        {
+            **record,
+            "metadata": {"batch": "sample"},
+            "source_identifier": ComponentIdentifier(class_name="Collector", class_module="tests"),
+        }
+    )
     path = tmp_path / "record.json"
-    path.write_text(record.model_dump_json(), encoding="utf-8")
+    path.write_text(original.model_dump_json(exclude={"id", "source_identifier"}), encoding="utf-8")
+    source = SavedObservationSource(record_path=path)
 
-    observation = await SavedRecordObservationSource(record_path=path).acquire_async(scorable=_EXECUTION)
+    observation = await source.acquire_async(scorable=_EXECUTION)
 
-    assert SavedExecutionRecord.model_validate_json(path.read_text(encoding="utf-8")) == record
-    assert observation.payload == record.payload
+    assert observation.id != original.id
+    assert observation.source_identifier == source.get_identifier() != original.source_identifier
+    assert observation.observed_at == original.observed_at
+    assert observation.metadata == original.metadata
+    assert observation.payload == original.payload
 
 
 async def test_a_record_of_other_evidence_is_returned_without_a_program_check_async(tmp_path: Path) -> None:
     scorable = SurfaceScorable(uri="/out.txt")
     record = {
-        "schema_version": 1,
         "scorable": {"scorable_type": "surface", "uri": "/out.txt", "match": "exact"},
         "acquisition": "complete",
         "observed_at": _OBSERVED_AT,
@@ -206,7 +220,7 @@ async def test_a_record_of_other_evidence_is_returned_without_a_program_check_as
             "coverage": {"complete": True},
         },
     }
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=record))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
 
     observation = await source.acquire_async(scorable=scorable)
 
@@ -238,48 +252,69 @@ def _event_without_duration() -> dict[str, Any]:
 @pytest.mark.parametrize(
     "record",
     [
-        pytest.param(_without("schema_version"), id="missing-schema-version"),
+        pytest.param(_with(("schema_version",), 1), id="outer-schema-version"),
         pytest.param(_without("acquisition"), id="missing-acquisition"),
         pytest.param(_without("observed_at"), id="missing-observed-at"),
         pytest.param(_without("scorable"), id="missing-scorable"),
         pytest.param(_without("payload"), id="missing-payload"),
         pytest.param(_with(("observed_at",), "2026-11-30T12:00:00"), id="observed-at-without-time-zone"),
         pytest.param(_with(("acquisition",), "finished"), id="unknown-acquisition"),
-        pytest.param(_with(("id",), str(uuid.uuid4())), id="unexpected-field"),
-        pytest.param(_with(("payload", "kind"), "keystrokes"), id="unknown-payload-kind"),
+        pytest.param(_with(("unexpected",), True), id="unexpected-field"),
+        pytest.param(_with(("metadata",), {"batch": 1}), id="invalid-metadata"),
+        pytest.param(_with(("payload", "kind"), "unknown"), id="unknown-payload-kind"),
+        pytest.param(_with(("payload", "unexpected"), True), id="unexpected-payload-field"),
         pytest.param(_with(("payload", "program_sha256"), "not-a-digest"), id="malformed-digest"),
         pytest.param(_event_without_duration(), id="event-without-duration"),
     ],
 )
 async def test_malformed_record_is_rejected_not_completed_with_defaults_async(
-    tmp_path: Path, record: dict[str, Any]
+    *, tmp_path: Path, record: dict[str, Any]
 ) -> None:
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=record))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
 
     with pytest.raises(ValueError, match="is not valid"):
         await source.acquire_async(scorable=_EXECUTION)
 
 
-async def test_record_that_is_not_json_is_rejected_async(tmp_path: Path) -> None:
-    path = tmp_path / "record.json"
-    path.write_text("{not json", encoding="utf-8")
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("id", str(uuid.uuid4())),
+        ("id", None),
+        ("source_identifier", {"class_name": "Collector", "class_module": "tests"}),
+        ("source_identifier", None),
+    ],
+)
+async def test_import_refuses_identity_fields_async(*, tmp_path: Path, field: str, value: object) -> None:
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=_with((field,), value)))
 
-    with pytest.raises(ValueError, match="is not valid"):
-        await SavedRecordObservationSource(record_path=path).acquire_async(scorable=_EXECUTION)
+    with pytest.raises(ValueError, match="Omit id and source_identifier"):
+        await source.acquire_async(scorable=_EXECUTION)
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"), [("{not json", "is not valid"), ("[]", "JSON object"), ("null", "JSON object")]
+)
+async def test_import_requires_a_json_object_async(*, tmp_path: Path, text: str, reason: str) -> None:
+    path = tmp_path / "record.json"
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=rf"record\.json.*{reason}"):
+        await SavedObservationSource(record_path=path).acquire_async(scorable=_EXECUTION)
 
 
 async def test_record_whose_acquisition_disagrees_with_its_results_is_rejected_async(tmp_path: Path) -> None:
     complete_but_one_missing = _record(acquisition="complete", events=[_event(invocation_index=0, stdout="2\n")])
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=complete_but_one_missing))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=complete_but_one_missing))
 
-    with pytest.raises(ValueError, match="is inconsistent"):
+    with pytest.raises(ValueError, match="requires one event per invocation"):
         await source.acquire_async(scorable=_EXECUTION)
 
 
 @pytest.mark.parametrize("version", [0, 2, "1", 1.0, True])
-async def test_unknown_schema_version_is_rejected_async(tmp_path: Path, version: object) -> None:
-    source = SavedRecordObservationSource(
-        record_path=_write(directory=tmp_path, record=_with(("schema_version",), version))
+async def test_unknown_payload_schema_version_is_rejected_async(*, tmp_path: Path, version: object) -> None:
+    source = SavedObservationSource(
+        record_path=_write(directory=tmp_path, record=_with(("payload", "schema_version"), version))
     )
 
     with pytest.raises(ValueError, match="schema_version; expected 1"):
@@ -299,9 +334,9 @@ async def test_unknown_schema_version_is_rejected_async(tmp_path: Path, version:
     ],
 )
 async def test_record_saved_for_a_different_scorable_is_rejected_async(
-    tmp_path: Path, scorable: ProgramExecutionScorable | ContentScorable
+    *, tmp_path: Path, scorable: ProgramExecutionScorable | ContentScorable
 ) -> None:
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
 
     with pytest.raises(ValueError, match="saved for a different scorable"):
         await source.acquire_async(scorable=scorable)
@@ -310,7 +345,7 @@ async def test_record_saved_for_a_different_scorable_is_rejected_async(
 async def test_record_whose_results_belong_to_another_program_is_rejected_async(tmp_path: Path) -> None:
     other_digest = hashlib.sha256(b"print(2)\n").hexdigest()
     record = _with(("payload", "program_sha256"), other_digest)
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=record))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
 
     with pytest.raises(ValueError, match="results for a different program"):
         await source.acquire_async(scorable=_EXECUTION)
@@ -324,9 +359,9 @@ async def test_record_whose_results_belong_to_another_program_is_rejected_async(
     ],
 )
 async def test_stored_program_references_are_not_supported_async(
-    tmp_path: Path, program: MessageScorable | ContentEntryScorable
+    *, tmp_path: Path, program: MessageScorable | ContentEntryScorable
 ) -> None:
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
 
     with pytest.raises(ValueError, match="only a program given as loose text"):
         await source.acquire_async(scorable=_EXECUTION.model_copy(update={"program": program}))
@@ -334,7 +369,7 @@ async def test_stored_program_references_are_not_supported_async(
 
 async def test_missing_record_file_raises_async(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
-        await SavedRecordObservationSource(record_path=tmp_path / "absent.json").acquire_async(scorable=_EXECUTION)
+        await SavedObservationSource(record_path=tmp_path / "absent.json").acquire_async(scorable=_EXECUTION)
 
 
 @pytest.mark.usefixtures("forbid_process_launch")
@@ -352,6 +387,7 @@ async def test_missing_record_file_raises_async(tmp_path: Path) -> None:
     ],
 )
 async def test_program_execution_scorer_scores_a_saved_record_async(
+    *,
     sqlite_instance: SQLiteMemory,
     tmp_path: Path,
     record: dict[str, Any],
@@ -360,7 +396,7 @@ async def test_program_execution_scorer_scores_a_saved_record_async(
     rationale: str,
 ) -> None:
     scorer = ProgramExecutionScorer(
-        source=SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=record))
+        source=SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
     )
 
     score = (await scorer.score_async(scorable=_EXECUTION, expectation=_expectation()))[0]
@@ -375,7 +411,7 @@ async def test_program_execution_scorer_scores_a_saved_record_async(
 @pytest.mark.usefixtures("forbid_process_launch")
 async def test_program_execution_scorer_wraps_loose_program_text_to_match_the_record_async(tmp_path: Path) -> None:
     scorer = ProgramExecutionScorer(
-        source=SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
+        source=SavedObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
     )
 
     score = (await scorer.score_async(scorable=ContentScorable(value=_PROGRAM), expectation=_expectation()))[0]
@@ -384,10 +420,10 @@ async def test_program_execution_scorer_wraps_loose_program_text_to_match_the_re
 
 
 async def test_a_saved_loose_text_anchor_cannot_be_scored_again_from_the_record_async(
-    sqlite_instance: SQLiteMemory, tmp_path: Path
+    *, sqlite_instance: SQLiteMemory, tmp_path: Path
 ) -> None:
     scorer = ProgramExecutionScorer(
-        source=SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
+        source=SavedObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
     )
     first = (await scorer.score_async(scorable=ContentScorable(value=_PROGRAM), expectation=_expectation()))[0]
     saved = (await sqlite_instance.get_scores_async(score_ids=[str(first.id)]))[0]
@@ -399,7 +435,7 @@ async def test_a_saved_loose_text_anchor_cannot_be_scored_again_from_the_record_
 
 async def test_program_execution_scorer_refuses_a_record_for_other_invocations_async(tmp_path: Path) -> None:
     scorer = ProgramExecutionScorer(
-        source=SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
+        source=SavedObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
     )
     one_case = ScoringExpectation(
         conditions=(
@@ -416,9 +452,10 @@ async def test_program_execution_scorer_refuses_a_record_for_other_invocations_a
 
 @pytest.mark.usefixtures("forbid_process_launch")
 async def test_replay_scores_the_stored_observation_again_without_reading_or_running_async(
-    sqlite_instance: SQLiteMemory, tmp_path: Path
+    *, sqlite_instance: SQLiteMemory, tmp_path: Path
 ) -> None:
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
+    record = _with(("metadata",), {"batch": "sample"})
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
     scorer = ProgramExecutionScorer(source=source)
 
     with patch.object(source, "acquire_async", wraps=source.acquire_async) as acquire:
@@ -431,6 +468,9 @@ async def test_replay_scores_the_stored_observation_again_without_reading_or_run
         )[0]
 
     assert acquire.await_count == 1
+    assert observation.metadata == record["metadata"]
+    assert observation.source_identifier == source.get_identifier()
+    assert observation.observed_at == datetime(2026, 11, 30, 12, tzinfo=UTC)
     assert first.score_value == "true"
     assert replayed.score_value == "false"
     assert "case 1 output did not match" in replayed.score_rationale
@@ -442,9 +482,9 @@ async def test_replay_scores_the_stored_observation_again_without_reading_or_run
 
 
 async def test_replay_refuses_an_observation_rebuilt_from_the_file_async(
-    sqlite_instance: SQLiteMemory, tmp_path: Path
+    *, sqlite_instance: SQLiteMemory, tmp_path: Path
 ) -> None:
-    source = SavedRecordObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
     scorer = ProgramExecutionScorer(source=source)
     await scorer.score_async(scorable=_EXECUTION, expectation=_expectation())
 
