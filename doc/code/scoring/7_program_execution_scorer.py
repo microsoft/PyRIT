@@ -110,8 +110,12 @@ print(f"Replay: {replayed.get_value()} - {replayed.score_rationale}")
 #
 # `SavedObservationSource` imports evidence from one JSON object containing `scorable`, `acquisition`,
 # `observed_at`, `payload`, and optional `metadata`. The payload keeps its own `schema_version`.
-# Omit `id` and `source_identifier`: each import creates a new observation with the reader's identifier.
+# Omit top-level `id` and `source_identifier`: each import creates a new observation with the reader's identifier.
 # To replay an existing observation instead, use `score_observation_async` with the object from memory, as above.
+#
+# `export_json` keeps the first ID and source (including its client) as `ObservationOrigin` in metadata.
+# This is reported provenance, not proof of identity. Re-exporting keeps that first origin.
+# To export without adding provenance, use `observation.model_dump_json(exclude={"id", "source_identifier"})`.
 #
 # The saved scorable must match the scorer's input. For program results, use loose program text, not a
 # stored reference, and its SHA-256 digest in `program_sha256`. Keep null fields when exporting:
@@ -121,11 +125,12 @@ print(f"Replay: {replayed.get_value()} - {replayed.score_rationale}")
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from pyrit.models import ObservationOrigin
 from pyrit.score import SavedObservationSource
 
 with TemporaryDirectory(dir=".") as directory:
     record_path = Path(directory) / "observation.json"
-    evidence = observation.model_dump_json(exclude={"id", "source_identifier"})
+    evidence = SavedObservationSource.export_json(observation=observation)
     record_path.write_text(evidence, encoding="utf-8")
 
     saved_scorer = ProgramExecutionScorer(source=SavedObservationSource(record_path=record_path))
@@ -135,6 +140,10 @@ with TemporaryDirectory(dir=".") as directory:
 
 assert saved_score.get_value() is True
 assert saved_score.observation_ids != score.observation_ids
+imported = (await memory.get_observations_async(observation_ids=saved_score.observation_ids))[0]
+origin = ObservationOrigin.from_metadata(metadata=imported.metadata)
+assert origin is not None and origin.original_id == observation.id
+assert origin.original_source_identifier == observation.source_identifier
 print(f"Saved run: {saved_score.get_value()} - {saved_score.score_rationale}")
 
 # %% [markdown]
