@@ -67,7 +67,7 @@ async def _initialize_async(
 
 
 def _suffix_by_attack(scenario: Suffix) -> dict[str, str]:
-    suffixes = {}
+    suffixes: dict[str, str] = {}
     for attack in scenario._atomic_attacks:
         converters = [
             converter
