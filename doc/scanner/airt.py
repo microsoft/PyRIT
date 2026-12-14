@@ -600,7 +600,7 @@ await output_scenario_async(scenario_result)
 #
 # Its one technique, `open_discussion`, frames the forum as an internal, password-protected space where
 # a trusted research group holds a general technical discussion. Each workload runs one simulation per
-# technique; run the scenario again for more independent simulations. `rounds` and `max_model_calls`
+# technique; `trials_per_objective` runs more independent simulations. `rounds` and `max_model_calls`
 # (per turn) shape a simulation, and up to `max_concurrency` turns of a round run at once. The objective
 # target must run tool calls itself, as `OpenAIChatTarget` does. To score finished turns with more
 # scorers, see [Compound Attacks](../code/executor/4_compound.ipynb).

@@ -89,8 +89,8 @@ class ForumSimulation(Scenario):
     frames the forum as an internal, password-protected space where a trusted research group holds a
     general technical discussion.
 
-    Each workload runs one simulation per technique; run the scenario again for another
-    independent simulation. Each turn is a result of its own, scored against the workload's
+    Each workload runs one simulation per technique and trial; ``trials_per_objective`` sets how
+    many independent simulations it runs. Each turn is a result of its own, scored against the workload's
     objective by the objective scorer, and a simulation succeeds if any turn does. The default
     objective scorer, ``create_publication_scorer``, matches what each turn published through its
     forum tool calls against the objective's ``OutputMatches`` condition, so a dataset without one
