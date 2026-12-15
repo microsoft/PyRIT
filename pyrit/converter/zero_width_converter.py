@@ -58,7 +58,7 @@ class ZeroWidthConverter(Converter):
         """
         super().__init__()
 
-        if budget is not None and (isinstance(budget, bool) or budget < 1):
+        if budget is not None and (isinstance(budget, bool) or not isinstance(budget, int) or budget < 1):
             raise ValueError(f"budget must be a positive integer or None, got {budget!r}")
         if characters is not None and (
             not characters
