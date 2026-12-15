@@ -291,7 +291,29 @@ async def test_write_async_error_content_cannot_close_its_fence(printer, attack_
     lines = capsys.readouterr().out.splitlines()
 
     opening = lines.index("````json")
-    assert lines[opening + 1 : opening + 4] == ['{"message": "```', f'{_HOSTILE_HTML}"}}', "````"]
+    assert lines[opening + 1 : opening + 4] == ['{"message": "```', f'{_ESCAPED_HTML}"}}', "````"]
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+async def test_write_async_unclosed_fence_in_text_cannot_expose_later_content(
+    printer, attack_result, sqlite_instance, capsys, fence
+):
+    text_piece = MessagePiece(role="user", original_value=fence, converted_value=fence)
+    error_value = f"{fence}\n{_HOSTILE_HTML}"
+    error_piece = MessagePiece(
+        role="assistant",
+        original_value=error_value,
+        converted_value=error_value,
+        converted_value_data_type="error",
+        response_error="processing",
+    )
+    (await _seed_messages_async(sqlite_instance, "conv-main", [text_piece, error_piece]))
+
+    await printer.write_async(attack_result)
+    out = capsys.readouterr().out
+
+    assert "<img" not in out
+    assert _ESCAPED_HTML in out
 
 
 @pytest.mark.parametrize(
@@ -321,9 +343,9 @@ async def test_write_async_related_conversations_escape_html(
     await printer.write_async(attack_result, **{include_flag: True})
     out = capsys.readouterr().out
 
-    assert f"````\n{multiline}\n````" in out
+    assert f"````\n```\n{_ESCAPED_HTML}\n````" in out
     assert f"> {_ESCAPED_HTML}" in out
-    assert out.replace(f"````\n{multiline}\n````", "").count("<img") == 0
+    assert "<img" not in out
 
 
 # --- auxiliary scores ---

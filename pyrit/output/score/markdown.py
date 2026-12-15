@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 
 from pyrit.models import Score, UndeterminedScoreError
-from pyrit.output._markdown_utils import escape_markdown_html
+from pyrit.output._markdown_utils import escape_markdown_html, markdown_code_span
 from pyrit.output.base import PrinterBase
 from pyrit.output.sink import Sink
 
@@ -64,7 +64,7 @@ class MarkdownScorePrinter(PrinterBase):
                 lines.append(f"{indent}- **Rationale:** {rationale}")
 
         if score.score_metadata:
-            lines.append(f"{indent}- **Metadata:** {escape_markdown_html(str(score.score_metadata))}")
+            lines.append(f"{indent}- **Metadata:** {markdown_code_span(str(score.score_metadata))}")
 
         return "\n".join(lines)
 
