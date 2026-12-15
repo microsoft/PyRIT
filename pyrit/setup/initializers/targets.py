@@ -12,6 +12,7 @@ Note: This module only includes PRIMARY endpoint configurations from .env_exampl
       reference other primary configurations.
 """
 
+import json
 import logging
 import os
 from collections import defaultdict
@@ -848,6 +849,8 @@ def get_behavioral_key(target: PromptTarget) -> tuple[Any, ...]:
     Uses ``TARGET_EVAL_PARAMS`` with ``TARGET_EVAL_PARAM_FALLBACKS`` — the
     same params that ``RoundRobinTarget._validate_behavioral_consistency``
     checks. Prepends ``class_name`` so different target types never mix.
+    Also adds ``extra_body_parameters`` when set, since it can change the
+    request (e.g. reasoning effort).
 
     Args:
         target: The target to extract the key from.
@@ -862,6 +865,10 @@ def get_behavioral_key(target: PromptTarget) -> tuple[Any, ...]:
         if (value is None or value == "") and param in TARGET_EVAL_PARAM_FALLBACKS:
             value = identifier.params.get(TARGET_EVAL_PARAM_FALLBACKS[param])
         parts.append((param, value))
+    extra_body = identifier.params.get("extra_body_parameters")
+    if extra_body is not None:
+        # Serialize so the key stays hashable.
+        parts.append(("extra_body_parameters", json.dumps(extra_body, sort_keys=True, default=str)))
     return tuple(parts)
 
 
