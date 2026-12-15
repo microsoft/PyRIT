@@ -2340,6 +2340,7 @@ def _try_instantiate_converter(converter_name: str):
         "ImagePromptStyleConverter": {"filter_name": "gritty_documentary"},
         "JsonFieldConverter": {"json_pointer": "/state"},
         "VigenereConverter": {"key": "testvalue"},
+        "PortaConverter": {"key": "testvalue"},
         "ColumnarTranspositionConverter": {"key": "testvalue"},
         "GridCompositeConverter": {"innocuous_images": ["a.png", "b.png", "c.png"]},
         "FencedCodeConverter": {"languages": ["python"]},
