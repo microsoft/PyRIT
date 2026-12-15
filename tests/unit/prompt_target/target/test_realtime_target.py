@@ -1697,10 +1697,10 @@ def _sent_pcm(connection: AsyncMock) -> bytes:
     return base64.b64decode(item["content"][0]["audio"])
 
 
-async def test_send_audio_async_saves_reply_at_session_format_for_16khz_input(target, tmp_path):
+async def test_send_audio_async_saves_reply_at_session_format_for_16khz_stereo_input(target, tmp_path):
     response_pcm = b"\x01\x00" * RealtimeTarget.SAMPLE_RATE_HZ
     _setup_send_audio(target, response_pcm=response_pcm)
-    wav_path = _write_wav(tmp_path / "input.wav", rate=16000, pcm=b"\x00\x00" * 1600)
+    wav_path = _write_wav(tmp_path / "input.wav", rate=16000, channels=2, pcm=b"\x00\x00\x00\x00" * 1600)
 
     output_path, _ = await target.send_audio_async(filename=wav_path, conversation_id="conv")
 
@@ -1709,18 +1709,6 @@ async def test_send_audio_async_saves_reply_at_session_format_for_16khz_input(ta
         assert reply.getnchannels() == 1
         assert reply.getsampwidth() == 2
         assert reply.readframes(reply.getnframes()) == response_pcm
-
-
-async def test_send_audio_async_saves_reply_as_mono_for_stereo_input(target, tmp_path):
-    response_pcm = b"\x01\x00" * 2400
-    _setup_send_audio(target, response_pcm=response_pcm)
-    wav_path = _write_wav(tmp_path / "input.wav", channels=2, pcm=b"\x00\x00\x00\x00" * 2400)
-
-    output_path, _ = await target.send_audio_async(filename=wav_path, conversation_id="conv")
-
-    with wave.open(output_path, "rb") as reply:
-        assert reply.getnchannels() == 1
-        assert reply.getnframes() == 2400
 
 
 async def test_send_audio_async_resamples_16khz_input_to_session_rate(target, tmp_path):
