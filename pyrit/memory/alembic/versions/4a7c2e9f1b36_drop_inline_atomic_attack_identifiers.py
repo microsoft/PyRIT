@@ -8,10 +8,10 @@ Links every result to the identifier its inline JSON records, completes identifi
 an earlier backfill stored in part, keeps each result's write-time evaluation hash in a
 typed column, then drops the inline JSON column and the computed lookup that read it.
 The inline JSON is the newest write: releases before 1.2 updated it without the link, so
-a result linked to another identifier is relinked, and the old row stays. A sentinel that
-startup repair wrapped around an identifier Python can parse, such as JSON with NaN, is
-read as that identifier. Every other value that is not an identifier becomes a sentinel
-identifier row that its result links, so no stored text is lost.
+a result linked to another identifier is relinked, and the old row stays. A value that is
+not an identifier, including one startup repair wrapped in a sentinel because this
+database's JSON functions reject it, becomes a sentinel identifier row that its result
+links, also over an existing link, so no stored text is lost.
 
 Revision ID: 4a7c2e9f1b36
 Revises: 9eb25f4dd8ef
@@ -193,16 +193,6 @@ def _parse(*, raw: str) -> Any:
         return _sentinel(raw=raw)
 
 
-def _is_sentinel(*, document: Any) -> bool:
-    """
-    Check whether a decoded value is a sentinel that preserves an unsupported value.
-
-    Returns:
-        bool: True when the value is a sentinel object.
-    """
-    return isinstance(document, dict) and set(document) == {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}
-
-
 def _identifier_document(*, document: Any) -> dict[str, Any] | None:
     """
     Normalize a stored identifier object into the flat shape, with every node's hash.
@@ -241,16 +231,12 @@ def _store_inline_value(*, inserter: _IdentifierGraphInserter, raw: str) -> _Inl
         ValueError: If the identifier graph cannot be stored.
     """
     document = _parse(raw=raw)
-    if _is_sentinel(document=document):
-        # Startup repair wraps values SQL JSON functions reject, such as identifiers with NaN,
-        # which Python's json reads. Store those like any other identifier and keep the rest.
-        wrapped = document[_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY]
-        unwrapped = _parse(raw=wrapped) if isinstance(wrapped, str) else None
-        if _is_sentinel(document=unwrapped) or _identifier_document(document=unwrapped) is None:
-            return _InlineValue(sentinel=document)
-        document = unwrapped
     if document is None or document == {}:
         return _InlineValue()
+    if isinstance(document, dict) and set(document) == {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}:
+        # Startup repair wraps only values this database's JSON functions reject, such as
+        # identifiers with NaN on SQL Server, so the wrapped value stays a sentinel.
+        return _InlineValue(sentinel=document)
     identifier = _identifier_document(document=document)
     if identifier is None:
         return _InlineValue(sentinel=_sentinel(raw=raw))
@@ -268,10 +254,10 @@ def _link_inline_identifiers(*, bind: sa.Connection) -> None:
     Releases before 1.2 updated the inline JSON without the link, so the JSON is the newest
     write: a result linked to another identifier is relinked, and a link to a missing row
     (SQLite does not enforce foreign keys) is rebuilt. A result whose JSON holds a value that
-    is not an identifier links the sentinel row that keeps the value, so it still reads as
-    having no identifier; a result whose JSON is empty keeps its link. Each result's evaluation
-    hash comes from the same parsed JSON, which corrects rows SQL could not read, such as JSON
-    with NaN on SQLite 3.42+.
+    is not an identifier, or a startup-repair sentinel, links the sentinel row that keeps the
+    value, so it still reads as having no identifier; a result whose JSON is empty keeps its
+    link. Each result's evaluation hash comes from the same parsed JSON, which corrects rows
+    SQL could not read, such as JSON with NaN on SQLite 3.42+.
     """
     results = sa.Table(
         _TABLE,

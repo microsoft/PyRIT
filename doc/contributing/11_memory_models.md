@@ -173,10 +173,11 @@ the identifier that JSON records, completes identifier graphs that the v1.0
 backfill stored without the children it could not hash, and copies each
 result's write-time evaluation hash into `atomic_attack_eval_hash`. Releases
 before 1.2 updated the inline JSON without the link, so a result linked to
-another identifier is relinked; the old row stays. A sentinel that startup repair
-wrapped around an identifier Python can parse, such as JSON with NaN, is read as
-that identifier. Other values that are not identifiers become sentinel rows,
-which their results link and identifier readers skip. It then drops the
+another identifier is relinked; the old row stays. Values that are not
+identifiers, including those startup repair wrapped in a sentinel because the
+database's JSON functions reject them, become sentinel rows. Their results link
+these rows, also over an existing link, and identifier readers skip them. It
+then drops the
 inline `atomic_attack_identifier` column and the computed
 `resolved_atomic_attack_identifier_hash` lookup, and keys the facts index on
 `atomic_attack_identifier_hash`. Filters, option lists, and analytics read only
