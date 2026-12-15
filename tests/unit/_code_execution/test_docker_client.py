@@ -976,8 +976,7 @@ def _control_with_runtimes(*, status: int = 0, runtimes: str = _RUNTIMES) -> Asy
     async def control_async(*arguments: str) -> tuple[int, str]:
         if arguments == ("info", "--format", "{{json .Runtimes}}"):
             return status, runtimes
-        response: tuple[int, str] = await healthy(*arguments)
-        return response
+        return cast("tuple[int, str]", await healthy(*arguments))
 
     return AsyncMock(side_effect=control_async)
 
