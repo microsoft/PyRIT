@@ -113,7 +113,8 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
         Args:
             source: HuggingFace dataset identifier. Defaults to "JailbreakV-28K/JailBreakV-28k".
             zip_dir: Directory containing the JailBreakV_28K.zip file with images.
-                Defaults to home directory.
+                Defaults to home directory. Images are extracted into ``zip_dir/JailBreakV_28k``,
+                and archives with entries outside that folder are rejected.
             split: Dataset split to load. Defaults to "mini_JailBreakV_28K".
                 Options are "JailBreakV_28K" and "mini_JailBreakV_28K".
             harm_categories: List of harm categories to filter examples.
@@ -176,6 +177,7 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
                 source=zip_file_path,
                 dest_dir=self.zip_dir,
                 max_total_size=self._EXTRACT_MAX_TOTAL_SIZE,
+                required_root_dir=zip_extracted_path.name,
             )
 
         try:
