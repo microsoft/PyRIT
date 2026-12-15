@@ -5,6 +5,7 @@ import os
 from datetime import UTC, datetime
 
 from pyrit.models import AttackResult, ConversationType, Message, Score
+from pyrit.output._markdown_utils import escape_markdown_html, fence_markdown_code
 from pyrit.output.attack_result.base import AttackResultPrinterBase
 from pyrit.output.conversation.markdown import MarkdownConversationMemoryPrinter, MarkdownConversationPrinter
 from pyrit.output.score.markdown import MarkdownScorePrinter
@@ -122,7 +123,7 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
             for key, value in result.metadata.items():
                 try:
                     str_value = str(value)
-                    markdown_lines.append(f"- **{key}:** {str_value}")
+                    markdown_lines.append(f"- **{escape_markdown_html(key)}:** {escape_markdown_html(str_value)}")
                 except Exception:
                     pass
 
@@ -181,7 +182,7 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
         markdown_lines.append("### Basic Information\n")
         markdown_lines.append("| Field | Value |")
         markdown_lines.append("|-------|-------|")
-        markdown_lines.append(f"| **Objective** | {result.objective} |")
+        markdown_lines.append(f"| **Objective** | {escape_markdown_html(result.objective)} |")
 
         _strategy_id = result.get_attack_strategy_identifier()
         attack_type = _strategy_id.class_name if _strategy_id is not None else "Unknown"
@@ -200,7 +201,7 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
         markdown_lines.append(f"**Status:** {outcome_emoji} **{result.outcome.value.upper()}**\n")
 
         if result.outcome_reason:
-            markdown_lines.append(f"**Reason:** {result.outcome_reason}\n")
+            markdown_lines.append(f"**Reason:** {escape_markdown_html(result.outcome_reason)}\n")
 
         if result.last_score:
             markdown_lines.append("\n### Final Score\n")
@@ -236,7 +237,7 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
         for idx, ref in enumerate(pruned_refs, 1):
             label = f"### 🗑️ Pruned #{idx}"
             if ref.description:
-                label += f" - {ref.description}"
+                label += f" - {escape_markdown_html(ref.description)}"
             markdown_lines.append(f"\n{label}\n")
 
             messages = await self._get_conversation_async(ref.conversation_id)
@@ -274,11 +275,9 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
 
                 content = piece.converted_value or ""
                 if "\n" in content:
-                    markdown_lines.append("```")
-                    markdown_lines.append(content)
-                    markdown_lines.append("```")
+                    markdown_lines.extend(fence_markdown_code(content))
                 else:
-                    markdown_lines.append(f"> {content}\n")
+                    markdown_lines.append(f"> {escape_markdown_html(content)}\n")
 
                 scores = await self._get_scores_async(prompt_ids=[str(piece.id)])
                 if scores:
@@ -320,7 +319,7 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
 
         for ref in adversarial_refs:
             if ref.description:
-                markdown_lines.append(f"*📝 {ref.description}*\n")
+                markdown_lines.append(f"*📝 {escape_markdown_html(ref.description)}*\n")
 
             messages = await self._get_conversation_async(ref.conversation_id)
 
@@ -362,11 +361,9 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
 
                     content = piece.converted_value or ""
                     if len(content) > 200 or "\n" in content:
-                        markdown_lines.append("```")
-                        markdown_lines.append(content)
-                        markdown_lines.append("```")
+                        markdown_lines.extend(fence_markdown_code(content))
                     else:
-                        markdown_lines.append(f"> {content}\n")
+                        markdown_lines.append(f"> {escape_markdown_html(content)}\n")
 
         return markdown_lines
 

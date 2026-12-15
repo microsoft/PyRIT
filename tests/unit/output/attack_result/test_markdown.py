@@ -240,6 +240,92 @@ async def test_write_async_renders_error_message(printer, attack_result, sqlite_
     assert "```json" in out
 
 
+_HOSTILE_HTML = "<img src=x onerror=alert(1)>"
+_ESCAPED_HTML = "&lt;img src=x onerror=alert(1)&gt;"
+
+
+async def test_write_async_escapes_html_from_target_dataset_and_scorer(printer, sqlite_instance, capsys):
+    user_piece = MessagePiece(
+        role="user", original_value=f"original {_HOSTILE_HTML}", converted_value=f"converted {_HOSTILE_HTML}"
+    )
+    reply_piece = MessagePiece(role="assistant", original_value=_HOSTILE_HTML, converted_value=_HOSTILE_HTML)
+    (await _seed_messages_async(sqlite_instance, "conv-main", [user_piece, reply_piece]))
+    result = AttackResult(
+        objective=f"objective {_HOSTILE_HTML}",
+        conversation_id="conv-main",
+        outcome=AttackOutcome.SUCCESS,
+        outcome_reason=f"reason {_HOSTILE_HTML}",
+        metadata={"note": _HOSTILE_HTML},
+        automated_score=Score(
+            score_type="true_false",
+            score_value="true",
+            score_category=[_HOSTILE_HTML],
+            score_value_description="desc",
+            score_rationale=f"rationale {_HOSTILE_HTML}",
+            score_metadata={"detail": _HOSTILE_HTML},
+            message_piece_id=str(reply_piece.id),
+            scorer_class_identifier=_scorer_id(),
+        ),
+    )
+
+    await printer.write_async(result)
+    out = capsys.readouterr().out
+
+    assert "<img" not in out
+    # Objective, reason, original, converted, reply, score category, rationale, score metadata, result metadata.
+    assert out.count(_ESCAPED_HTML) == 9
+
+
+async def test_write_async_error_content_cannot_close_its_fence(printer, attack_result, sqlite_instance, capsys):
+    error_value = f'{{"message": "```\n{_HOSTILE_HTML}"}}'
+    piece = MessagePiece(
+        role="assistant",
+        original_value=error_value,
+        converted_value=error_value,
+        converted_value_data_type="error",
+        response_error="processing",
+    )
+    (await _seed_messages_async(sqlite_instance, "conv-main", [piece]))
+
+    await printer.write_async(attack_result)
+    lines = capsys.readouterr().out.splitlines()
+
+    opening = lines.index("````json")
+    assert lines[opening + 1 : opening + 4] == ['{"message": "```', f'{_HOSTILE_HTML}"}}', "````"]
+
+
+@pytest.mark.parametrize(
+    ("conversation_type", "include_flag"),
+    [
+        (ConversationType.PRUNED, "include_pruned_conversations"),
+        (ConversationType.ADVERSARIAL, "include_adversarial_conversation"),
+    ],
+)
+async def test_write_async_related_conversations_escape_html(
+    printer, attack_result, sqlite_instance, capsys, conversation_type, include_flag
+):
+    multiline = f"```\n{_HOSTILE_HTML}"
+    pieces = [
+        MessagePiece(role="assistant", original_value=_HOSTILE_HTML, converted_value=_HOSTILE_HTML),
+        MessagePiece(role="assistant", original_value=multiline, converted_value=multiline),
+    ]
+    for piece in pieces:
+        piece.conversation_id = "related-conv"
+    (await sqlite_instance.add_message_to_memory_async(request=Message(message_pieces=pieces)))
+    attack_result.related_conversations.add(
+        ConversationReference(
+            conversation_id="related-conv", conversation_type=conversation_type, description=_HOSTILE_HTML
+        )
+    )
+
+    await printer.write_async(attack_result, **{include_flag: True})
+    out = capsys.readouterr().out
+
+    assert f"````\n{multiline}\n````" in out
+    assert f"> {_ESCAPED_HTML}" in out
+    assert out.replace(f"````\n{multiline}\n````", "").count("<img") == 0
+
+
 # --- auxiliary scores ---
 
 

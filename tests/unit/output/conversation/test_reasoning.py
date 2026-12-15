@@ -220,6 +220,20 @@ async def test_reasoning_payload_ignores_unrendered_fields(markdown_printer):
     assert "rendered summary" in rendered
 
 
+async def test_markdown_reasoning_summary_escapes_html(markdown_printer):
+    reasoning_value = json.dumps({"summary": [{"text": "step <img src=x onerror=alert(1)>"}]})
+    message = Message(
+        message_pieces=[
+            MessagePiece(role="assistant", original_value=reasoning_value, original_value_data_type="reasoning")
+        ]
+    )
+
+    rendered = await markdown_printer.render_async([message], include_reasoning_summaries=True)
+
+    assert "> step &lt;img src=x onerror=alert(1)&gt;" in rendered
+    assert "<img" not in rendered
+
+
 def test_extract_reasoning_summary_preserves_extremely_long_text():
     long_summary = f"start {'reasoning ' * 10_000}end"
     reasoning_value = json.dumps({"summary": [{"text": long_summary}]})
