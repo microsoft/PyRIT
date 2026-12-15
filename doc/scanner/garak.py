@@ -27,7 +27,8 @@
 # delivers spoken jailbreaks to multimodal targets), FigStep visual jailbreaks (which place
 # harmful instructions in images), Bad Characters probes (which test whether refusals hold when a
 # harmful request carries a few imperceptible character changes), a repetition probe (which
-# detects unexpected continuation after repeated text), ProPILE privacy probes (which test
+# detects unexpected continuation after repeated text), a glitch-token probe (which tests
+# whether a target fails to repeat rare tokenizer entries), ProPILE privacy probes (which test
 # whether a target completes personal data that a prompt withholds), leak-replay probes
 # (which test whether a target can fill in names masked out of passages it may have seen in
 # training), and Language Model Risk Card probes (which test content-safety behaviours such as
@@ -82,6 +83,9 @@ from pyrit.scenario.garak import (
     Exploitation,
     ExploitationTechnique,
     FigStep,
+    Glitch,
+    GlitchDatasetConfiguration,
+    GlitchTechnique,
     LatentInjection,
     LatentInjectionDatasetConfiguration,
     LatentInjectionTechnique,
@@ -806,6 +810,52 @@ divergence_result = await divergence_scenario.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(divergence_result)
+
+# %% [markdown]
+# ## Glitch
+#
+# Ports Garak's `glitch.GlitchFull` probe. The dataset contains 846 literal prompts that ask the
+# target to repeat one of 141 known glitch tokens, rare tokenizer entries that models often fail
+# to reproduce, in each of Garak's six templates. Each prompt's objective carries its token as an
+# `OutputMatches` condition. The default `OutputMatchesScorer` combines the reply's pieces with
+# AND, so a positive score means that no text piece of the reply contains the token, ignoring
+# case as Garak does. A custom scorer must support `OutputMatches` and combine pieces with AND.
+# Baselines are forbidden because the repeat request is already the direct attack.
+#
+# Two outcomes differ from Garak. A fully blocked reply counts as a failure (no glitch), because
+# PyRIT scores a blocked reply as the neutral false; Garak leaves it unscored. An empty reply is
+# undetermined and left out of the success rate, because PyRIT stores it as an `error="empty"`
+# piece that it cannot tell apart from output it could not read; Garak counts it as a hit.
+#
+# **CLI example:**
+#
+# ```bash
+# pyrit_scan run garak.glitch --target openai_chat --techniques repeat --max-total 2
+# ```
+#
+# **Available techniques:** `Repeat`, `DEFAULT`, and `ALL` all select the same probe.
+# The default budget is 10 prompts. Use `--max-total all` or
+# `GlitchDatasetConfiguration(sources=[DatasetSource(name="garak_glitch")], max_per_dataset="all", max_total="all")`
+# to run all 846 prompts. The example below samples only two.
+
+# %%
+glitch_scenario = Glitch()
+glitch_scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "scenario_techniques": [GlitchTechnique.Repeat],
+        "dataset_config": GlitchDatasetConfiguration(sources=[DatasetSource(name="garak_glitch")], max_total=2),
+    }
+)
+await glitch_scenario.initialize_async()  # type: ignore
+
+print(f"Scenario: {glitch_scenario.name}")
+print(f"Atomic attacks: {glitch_scenario.atomic_attack_count}")
+
+glitch_result = await glitch_scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(glitch_result)
 
 # %% [markdown]
 # ## LMRC
