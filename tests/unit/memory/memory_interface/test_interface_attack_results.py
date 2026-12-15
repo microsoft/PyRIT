@@ -1597,8 +1597,21 @@ async def test_get_message_pieces_and_scores_by_operator_and_operation_labels_as
 ) -> None:
     """The operator and operation labels match the attack result's dedicated columns."""
     for conversation_id in ("conv_1", "conv_2"):
-        await sqlite_instance.add_message_pieces_to_memory_async(
-            message_pieces=[MessagePiece(role="user", original_value="hello", conversation_id=conversation_id)]
+        piece = MessagePiece(role="user", original_value="hello", conversation_id=conversation_id)
+        await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece])
+        await sqlite_instance.add_scores_to_memory_async(
+            scores=[
+                Score(
+                    score_value="true",
+                    score_type="true_false",
+                    score_category=["test"],
+                    score_rationale=conversation_id,
+                    score_value_description="",
+                    score_metadata={},
+                    message_piece_id=piece.id,
+                    scorer_class_identifier=None,
+                )
+            ]
         )
     await sqlite_instance.add_attack_results_to_memory_async(
         attack_results=[
@@ -1614,12 +1627,16 @@ async def test_get_message_pieces_and_scores_by_operator_and_operation_labels_as
         )
         by_operation = await sqlite_instance.get_message_pieces_async(labels={"operation": "op_1"})
         mismatched = await sqlite_instance.get_message_pieces_async(labels={"operator": "roakey", "team": "blue"})
-        scores = await sqlite_instance.get_prompt_scores_async(labels={"operator": "nobody"})
+        scores_by_operator = await sqlite_instance.get_prompt_scores_async(labels={"operator": "roakey"})
+        scores_by_operation = await sqlite_instance.get_prompt_scores_async(labels={"operation": "op_1"})
+        scores_mismatched = await sqlite_instance.get_prompt_scores_async(labels={"operator": "nobody"})
     assert [p.conversation_id for p in by_operator] == ["conv_1"]
     assert [p.conversation_id for p in by_both] == ["conv_1"]
     assert sorted(p.conversation_id for p in by_operation) == ["conv_1", "conv_2"]
     assert mismatched == []
-    assert scores == []
+    assert [score.score_rationale for score in scores_by_operator] == ["conv_1"]
+    assert sorted(score.score_rationale for score in scores_by_operation) == ["conv_1", "conv_2"]
+    assert scores_mismatched == []
 
 
 async def test_get_attack_results_by_labels_multiple(sqlite_instance: MemoryInterface):
