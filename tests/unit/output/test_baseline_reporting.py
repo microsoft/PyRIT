@@ -4,6 +4,7 @@
 """A baseline must never dilute the attack success denominator in reports."""
 
 import json
+from unittest.mock import patch
 
 import pytest
 from unit.mocks import make_suite_execution, make_suite_execution_entry, make_suite_scenario_result
@@ -93,6 +94,10 @@ async def test_mixed_populations_keep_baseline_out_of_attack_rate(shared_name):
     payload = json.loads(await JsonScenarioResultPrinter().render_async(result))
     assert payload["stats"]["overall_success_rate"] == 100
     assert payload["baseline_statistics"]["success_percentage"] == 0
+    html = await HtmlScenarioReportPrinter().render_async(
+        {"scenario_result_id": str(result.id), "overview": payload, "conversations": []}
+    )
+    assert "Baseline/control groups are excluded from the attack totals above" in html
     text = await PrettyScenarioResultPrinter(enable_colors=False).render_async(result)
     assert "Overall Success Rate: 100%" in text
     assert "Baseline Statistics" in text
@@ -132,6 +137,7 @@ async def test_baseline_only_is_not_an_attack_failure(baseline_outcome):
     )
     assert ">N/A</div>" in html
     assert "None%" not in html
+    assert "Baseline/control groups are excluded from the attack totals above" in html
     payload = json.loads(
         await JsonScenarioSuiteResultPrinter().render_async(execution, results={str(result.id): result})
     )
@@ -139,7 +145,7 @@ async def test_baseline_only_is_not_an_attack_failure(baseline_outcome):
     assert payload["entries"][0]["baseline_statistics"]["completed"] == 1
 
 
-def test_legacy_name_does_not_invent_baseline_identity():
+async def test_legacy_name_does_not_invent_baseline_identity():
     _, result = _result()
     result.metadata.pop(SCENARIO_RUN_PLAN_METADATA_KEY)
     result.attack_results["baseline"] = result.attack_results.pop("control")
@@ -147,6 +153,11 @@ def test_legacy_name_does_not_invent_baseline_identity():
     assert overview.baseline is None
     assert overview.objective_executions == 2
     assert overview.success_rate == 50
+    payload = json.loads(await JsonScenarioResultPrinter().render_async(result))
+    html = await HtmlScenarioReportPrinter().render_async(
+        {"scenario_result_id": str(result.id), "overview": payload, "conversations": []}
+    )
+    assert "Baseline/control groups are excluded" not in html
 
 
 def test_plan_without_kinds_keeps_historical_counts():
@@ -197,3 +208,12 @@ def test_baseline_scorer_binding_prevents_attack_run_scorer_fallback():
     assert attack_scorer.attribution == ScenarioObjectiveScorerAttribution.UNKNOWN
     assert attack_scorer.scorer_hash is None
     assert overview.objective_scorer_scope == ScenarioObjectiveScorerScope.UNKNOWN_SCORER
+
+
+@pytest.mark.parametrize("printer_class", [JsonScenarioSuiteResultPrinter, PrettyScenarioSuiteResultPrinter])
+@pytest.mark.parametrize("baseline_only", [False, True])
+async def test_suite_computes_both_populations_once(printer_class, baseline_only):
+    execution, result = _result(baseline_only=baseline_only)
+    with patch("pyrit.output._derivation.compute_scenario_statistics", wraps=compute_scenario_statistics) as compute:
+        await printer_class().render_async(execution, results={str(result.id): result})
+    compute.assert_called_once_with(result)

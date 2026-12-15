@@ -80,6 +80,11 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
     {% endif %}
   </div>
 
+  {% if report.overview.baseline_statistics %}
+  <p class="muted">Baseline/control groups are excluded from the attack totals above
+    and remain visible in the group breakdown.</p>
+  {% endif %}
+
   <h2>Target</h2>
   <table>
     <tr><th>Type</th><td>{{ report.overview.target.type or "Unknown" }}</td></tr>

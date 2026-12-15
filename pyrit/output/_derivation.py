@@ -207,8 +207,24 @@ def suite_entry_statistics(result: ScenarioResult) -> SuiteEntryStatistics:
     Returns:
         SuiteEntryStatistics: Latest-unit counts and the all-outcome success rate.
     """
+    return suite_entry_populations(result)[0]
+
+
+def suite_entry_populations(result: ScenarioResult) -> tuple[SuiteEntryStatistics, SuiteEntryStatistics | None]:
+    """
+    Adapt one analytics result to the suite entry's attack and optional baseline summaries.
+
+    Args:
+        result (ScenarioResult): The entry's scenario result.
+
+    Returns:
+        tuple[SuiteEntryStatistics, SuiteEntryStatistics | None]: Attack counts and explicit baseline counts.
+    """
     statistics = compute_scenario_statistics(result)
-    return _suite_entry_counts(statistics.attack_counts if statistics.attack_counts is not None else statistics.overall)
+    return (
+        _suite_entry_counts(statistics.attack_counts if statistics.attack_counts is not None else statistics.overall),
+        _suite_entry_counts(statistics.baseline_counts) if statistics.baseline_counts is not None else None,
+    )
 
 
 def _suite_entry_counts(counts: ScenarioProgressCounts) -> SuiteEntryStatistics:
