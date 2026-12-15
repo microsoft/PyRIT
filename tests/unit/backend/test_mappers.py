@@ -1243,12 +1243,12 @@ class TestGetSasForBlobAsync:
         attack_mappers._delegation_key_cache.clear()
 
     async def test_sas_is_scoped_to_the_signed_blob(self) -> None:
-        expiry = datetime.now(tz=UTC) + timedelta(hours=1)
+        start = datetime.now(tz=UTC) - timedelta(minutes=5)
         with patch.object(
             attack_mappers,
             "_get_user_delegation_key_async",
             new_callable=AsyncMock,
-            return_value=(_fake_user_delegation_key(), expiry),
+            return_value=(_fake_user_delegation_key(), start, start + timedelta(hours=1)),
         ):
             sas = await attack_mappers._get_sas_for_blob_async(
                 account_url="https://acct.blob.core.windows.net",
@@ -1277,6 +1277,35 @@ class TestGetSasForBlobAsync:
 
         service_client.get_user_delegation_key.assert_awaited_once()
         assert first != second
+
+    async def test_signed_url_is_stable_while_key_is_cached(self) -> None:
+        start = datetime(2026, 1, 1, tzinfo=UTC)
+
+        class _AdvancingClock(datetime):
+            calls = 0
+
+            @classmethod
+            def now(cls, tz=None):  # type: ignore[override]
+                cls.calls += 1
+                return start + timedelta(minutes=cls.calls)
+
+        with (
+            patch.object(attack_mappers, "datetime", _AdvancingClock),
+            patch.object(
+                attack_mappers,
+                "_get_user_delegation_key_async",
+                new_callable=AsyncMock,
+                return_value=(_fake_user_delegation_key(), start, start + timedelta(hours=1)),
+            ),
+        ):
+            first = await attack_mappers._get_sas_for_blob_async(
+                account_url="https://acct.blob.core.windows.net", container_name="c", blob_name="a/1.png"
+            )
+            second = await attack_mappers._get_sas_for_blob_async(
+                account_url="https://acct.blob.core.windows.net", container_name="c", blob_name="a/1.png"
+            )
+
+        assert first == second
 
 
 class TestResolveMediaUrl:

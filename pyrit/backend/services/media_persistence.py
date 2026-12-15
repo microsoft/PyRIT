@@ -246,19 +246,21 @@ async def persist_media_value_async(
     Local paths and ``/api/media`` references must be in a media subdirectory
     of the configured results directory, as required by ``GET /api/media``.
     When results are stored in Azure Blob Storage, HTTP(S) URLs must name a file
-    in a media subdirectory of the results container. Otherwise, the query and
-    fragment of an HTTP(S) URL carrying a SAS signature are dropped.
+    in a media subdirectory of the results container. Otherwise, HTTP(S) URLs
+    carrying a SAS signature are rejected, since the stored value would hold the credential.
 
     Returns:
         A typed result containing the resolved value and persistence metadata.
+
+    Raises:
+        ValueError: If a media reference has no path, or local results storage would keep a SAS-signed URL.
     """
     if value.lower().startswith(("http://", "https://")):
         container_url = results_container_url()
         if container_url:
             value = validate_blob_media_url(url=value, container_url=container_url)
         elif has_sas_signature(value):
-            # Never persist a SAS credential; stored values are returned to every reader.
-            value = urlparse(value)._replace(query="", fragment="").geturl()
+            raise ValueError("Media URLs with a SAS token can't be stored. Upload the media file instead.")
         return MediaPersistenceResult(
             value=value,
             origin=MediaOrigin.REMOTE_URL,

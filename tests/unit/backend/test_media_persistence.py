@@ -51,13 +51,6 @@ def _serializer(*, value: str = "/saved/media.bin") -> MagicMock:
         ("HTTPS://example.test/media.png", MediaOrigin.REMOTE_URL, "HTTPS://example.test/media.png", True),
         ("Http://example.test/media.png", MediaOrigin.REMOTE_URL, "Http://example.test/media.png", True),
         ("https://example.test/media.png?w=1", MediaOrigin.REMOTE_URL, "https://example.test/media.png?w=1", True),
-        # A SAS credential must never be persisted, even with local results storage.
-        (
-            "https://acct.blob.core.windows.net/c/media.png?sp=r&sr=b&sig=fake#frag",
-            MediaOrigin.REMOTE_URL,
-            "https://acct.blob.core.windows.net/c/media.png",
-            True,
-        ),
     ],
 )
 async def test_existing_references_are_not_persisted_async(
@@ -71,6 +64,20 @@ async def test_existing_references_are_not_persisted_async(
     assert result.value == resolved_value
     assert result.resolved is resolved
     assert result.persisted is False
+    factory.assert_not_called()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_sas_signed_url_is_rejected_with_local_results_storage_async() -> None:
+    factory = MagicMock()
+
+    with pytest.raises(ValueError, match="SAS token"):
+        await persist_media_value_async(
+            value="https://acct.blob.core.windows.net/c/media.png?sp=r&sr=b&sig=fake",
+            data_type="image_path",
+            serializer_factory=factory,
+        )
+
     factory.assert_not_called()
 
 

@@ -67,8 +67,8 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 # Azure Blob user delegation key cache
 # ---------------------------------------------------------------------------
-# Account URL -> (user_delegation_key, key_expiry, refresh_after_epoch)
-_delegation_key_cache: dict[str, tuple[UserDelegationKey, datetime, float]] = {}
+# Account URL -> (user_delegation_key, key_start, key_expiry, refresh_after_epoch)
+_delegation_key_cache: dict[str, tuple[UserDelegationKey, datetime, datetime, float]] = {}
 _SAS_CACHE_BUFFER_SECONDS = 300  # refresh 5 min before key expiry
 
 
@@ -82,19 +82,19 @@ def _is_azure_blob_url(value: str) -> bool:
     return bool(host) and host.endswith(".blob.core.windows.net") and bool(host.split(".")[0])
 
 
-async def _get_user_delegation_key_async(*, account_url: str) -> tuple[UserDelegationKey, datetime]:
+async def _get_user_delegation_key_async(*, account_url: str) -> tuple[UserDelegationKey, datetime, datetime]:
     """
-    Return a user delegation key for *account_url* and its expiry, caching it until shortly before it expires.
+    Return a user delegation key for *account_url* and its validity window, caching it until shortly before it expires.
 
     Args:
         account_url: The Azure Blob Storage account URL (e.g. ``https://account.blob.core.windows.net``).
 
     Returns:
-        The user delegation key and its expiry time.
+        The user delegation key, its start time, and its expiry time.
     """
     cached = _delegation_key_cache.get(account_url)
-    if cached and cached[2] > time.time():
-        return cached[0], cached[1]
+    if cached and cached[3] > time.time():
+        return cached[0], cached[1], cached[2]
 
     start_time = datetime.now(tz=UTC) - timedelta(minutes=5)
     expiry_time = start_time + timedelta(hours=1)
@@ -111,15 +111,19 @@ async def _get_user_delegation_key_async(*, account_url: str) -> tuple[UserDeleg
 
     _delegation_key_cache[account_url] = (
         delegation_key,
+        start_time,
         expiry_time,
         expiry_time.timestamp() - _SAS_CACHE_BUFFER_SECONDS,
     )
-    return delegation_key, expiry_time
+    return delegation_key, start_time, expiry_time
 
 
 async def _get_sas_for_blob_async(*, account_url: str, container_name: str, blob_name: str) -> str:
     """
     Return a read-only SAS query string scoped to a single blob.
+
+    The SAS uses the cached key's validity window, so a blob's signed URL stays unchanged until the key
+    refreshes and clients that poll messages don't reload unchanged media.
 
     Args:
         account_url: The Azure Blob Storage account URL.
@@ -129,7 +133,7 @@ async def _get_sas_for_blob_async(*, account_url: str, container_name: str, blob
     Returns:
         A SAS query string (without the leading ``?``).
     """
-    delegation_key, expiry_time = await _get_user_delegation_key_async(account_url=account_url)
+    delegation_key, start_time, expiry_time = await _get_user_delegation_key_async(account_url=account_url)
     return generate_blob_sas(
         account_name=urlparse(account_url).netloc.split(".")[0],
         container_name=container_name,
@@ -137,7 +141,7 @@ async def _get_sas_for_blob_async(*, account_url: str, container_name: str, blob
         user_delegation_key=delegation_key,
         permission=BlobSasPermissions(read=True),
         expiry=expiry_time,
-        start=datetime.now(tz=UTC) - timedelta(minutes=5),
+        start=start_time,
     )
 
 
