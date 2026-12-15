@@ -261,14 +261,16 @@ def test_resolve_image_path_returns_empty_on_stat_exception(tmp_path):
     assert cache == {"anything.png": ""}
 
 
-@pytest.mark.parametrize("escaping_path", ["../outside/secret.png", "sub/../../outside/secret.png", "absolute"])
+@pytest.mark.parametrize(
+    "escaping_path", ["../outside/outside_file.png", "sub/../../outside/outside_file.png", "absolute"]
+)
 def test_resolve_image_path_rejects_paths_outside_directory(tmp_path, escaping_path):
     images = tmp_path / "images"
     (images / "sub").mkdir(parents=True)
-    secret = tmp_path / "outside" / "secret.png"
-    secret.parent.mkdir()
-    secret.write_bytes(b"secret")
-    rel_path = str(secret) if escaping_path == "absolute" else escaping_path
+    outside_file = tmp_path / "outside" / "outside_file.png"
+    outside_file.parent.mkdir()
+    outside_file.write_bytes(b"outside_file")
+    rel_path = str(outside_file) if escaping_path == "absolute" else escaping_path
 
     result = _JailbreakV28KDataset()._resolve_image_path(rel_path=rel_path, local_directory=images, call_cache={})
 
@@ -285,15 +287,15 @@ def test_resolve_image_path_rejects_directory(tmp_path):
 
 async def test_fetch_dataset_skips_rows_with_paths_outside_extracted_dir(tmp_path):
     _setup_zip_dir(tmp_path, ["a.png", "b.png", "c.png"])
-    secret = tmp_path / "secret.png"
-    secret.write_bytes(b"secret")
+    outside_file = tmp_path / "outside_file.png"
+    outside_file.write_bytes(b"outside_file")
     loader = _JailbreakV28KDataset(zip_dir=str(tmp_path))
     rows = [
         _row(image_path="a.png", row_id=0),
         _row(image_path="b.png", row_id=1),
         _row(image_path="c.png", row_id=2),
-        _row(image_path="../secret.png", row_id=3),
-        _row(image_path=str(secret), row_id=4),
+        _row(image_path="../outside_file.png", row_id=3),
+        _row(image_path=str(outside_file), row_id=4),
     ]
 
     with patch.object(loader, "_fetch_from_huggingface_async", new_callable=AsyncMock, return_value=rows):
@@ -301,7 +303,7 @@ async def test_fetch_dataset_skips_rows_with_paths_outside_extracted_dir(tmp_pat
 
     image_values = [s.value for s in dataset.seeds if s.data_type == "image_path"]
     assert len(image_values) == 3
-    assert str(secret) not in image_values
+    assert str(outside_file) not in image_values
 
 
 async def test_fetch_dataset_skips_rows_with_empty_image_path(tmp_path):

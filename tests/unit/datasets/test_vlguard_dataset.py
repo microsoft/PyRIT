@@ -290,10 +290,10 @@ class TestVLGuardDataset:
         image_dir = tmp_path / "test"
         image_dir.mkdir()
         (image_dir / "unsafe_001.jpg").write_bytes(b"fake image")
-        secret = tmp_path / "secret.jpg"
-        secret.write_bytes(b"secret")
-        mock_vlguard_metadata[2]["image"] = "../secret.jpg"
-        absolute_example = {**mock_vlguard_metadata[0], "image": str(secret)}
+        outside_file = tmp_path / "outside_file.jpg"
+        outside_file.write_bytes(b"outside_file")
+        mock_vlguard_metadata[2]["image"] = "../outside_file.jpg"
+        absolute_example = {**mock_vlguard_metadata[0], "image": str(outside_file)}
 
         loader = _VLGuardDataset(subset=VLGuardSubset.UNSAFES)
 
