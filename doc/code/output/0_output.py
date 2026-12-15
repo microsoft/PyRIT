@@ -462,5 +462,6 @@ await conversation_printer.write_async(conversation)  # type: ignore
 #
 # A baseline-only suite entry has zero attack executions and no attack success rate.
 # Older results without recorded group kinds retain their historical counts: a group
-# name containing "baseline" is not enough to establish its role. These report projections
-# do not change stored results, SDK analytics, baseline scheduling, or execution.
+# name containing "baseline" is not enough to establish its role. The separate summaries
+# come from shared analytics. Existing all-execution SDK and progress counts, stored results,
+# baseline scheduling, and execution are unchanged.
