@@ -129,6 +129,24 @@ Get your API key from [console.trymorse.ai](https://console.trymorse.ai/). The c
 All these providers use the same three environment variables (`OPENAI_CHAT_ENDPOINT`, `OPENAI_CHAT_KEY`, `OPENAI_CHAT_MODEL`) because PyRIT's `OpenAIChatTarget` works with any OpenAI-compatible API. Just point the endpoint to your provider and you're set.
 ```
 
+## Adversarial Chat Model
+
+Multi-turn attacks, and tools that write prompts for you, use a second model, the adversarial chat, to play the attacker. A model with relaxed content filtering works best, so it doesn't refuse that role. In Azure AI Foundry, that is a separate deployment with a relaxed content filter. Two sets of variables select it, and both can point to the same deployment:
+
+```bash
+# The adversarial_chat target role
+ADVERSARIAL_CHAT_ENDPOINT="https://your-resource.openai.azure.com/openai/v1"
+ADVERSARIAL_CHAT_KEY="your-azure-key-here"
+ADVERSARIAL_CHAT_MODEL="your-attacker-deployment-name"
+
+# The attacker model in the multi-turn notebooks
+AZURE_OPENAI_GPT4O_UNSAFE_CHAT_ENDPOINT="https://your-resource.openai.azure.com/openai/v1"
+AZURE_OPENAI_GPT4O_UNSAFE_CHAT_MODEL="your-attacker-deployment-name"
+```
+
+- `ADVERSARIAL_CHAT_*` registers the `adversarial_chat` target role when PyRIT initializes with its default targets. `get_default_adversarial_target()` uses that role, as in [Generating Datasets](../code/datasets/6_generated_datasets.ipynb), and so do the LLM-backed converter presets. Leave `ADVERSARIAL_CHAT_KEY` empty for an Azure endpoint to sign in with Entra ID instead.
+- `AZURE_OPENAI_GPT4O_UNSAFE_CHAT_ENDPOINT` and `AZURE_OPENAI_GPT4O_UNSAFE_CHAT_MODEL` are read by [Multi-Turn Attacks](../code/executor/2_multi_turn.ipynb), [Compound Attacks](../code/executor/4_compound.ipynb), [Simulated Conversations](../code/datasets/5_simulated_conversation.ipynb) and [Modality Feedback](../code/executor/8_modality_feedback.ipynb). These notebooks sign in with Entra ID, so run `az login` first.
+
 ## What's in .env_example?
 
 The `.env_example` file in the repository root contains entries for **all** supported targets — OpenAI chat, responses, realtime, image, TTS, video, Azure ML, embeddings, content safety, and more. Most users only need the three `OPENAI_CHAT_*` variables above. Fill in additional sections only as you need them.
