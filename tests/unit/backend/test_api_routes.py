@@ -2342,6 +2342,7 @@ class TestConverterRoutes:
                 mock_service.preview_conversion_async.assert_awaited_once()
             else:
                 assert response.status_code == status.HTTP_403_FORBIDDEN
+                assert response.json()["title"] == "Forbidden"
                 assert "administrator" in response.json()["detail"]
                 mock_service.preview_conversion_async.assert_not_awaited()
 

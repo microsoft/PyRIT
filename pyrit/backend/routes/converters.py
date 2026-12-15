@@ -231,13 +231,13 @@ async def preview_conversion(  # pyrit-async-suffix-exempt
         ConverterPreviewResponse: Original, converted values, and conversion steps.
 
     Raises:
-        HTTPException: 403 when a non-administrator previews a ``url`` input, which converters
-            download from the server, 400 for an invalid pipeline, or 500 when conversion fails.
+        PermissionError: When a non-administrator previews a ``url`` input, which converters
+            download from the server.
+        HTTPException: 400 for an invalid pipeline, or 500 when conversion fails.
     """
     if body.original_value_data_type == "url" and not has_admin_access(request):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Previewing a 'url' input makes this server fetch the URL and requires administrator access.",
+        raise PermissionError(
+            "Previewing a 'url' input makes this server fetch the URL and requires administrator access."
         )
     service = get_converter_service()
 
