@@ -375,13 +375,13 @@ class TestScenarioRetry:
 
         async def run_pending_then_success_async(*args, **kwargs):
             call_count[0] += 1
-            results = [pending] if call_count[0] == 1 else [sample_attack_results[0]]
+            results = [pending] if call_count[0] == 1 else [sample_attack_results[1]]
             await save_attack_results_to_memory_async(results, atomic_attack=mock_atomic_attacks[0])
             return AttackExecutorResult(completed_results=results, incomplete_objectives=[])
 
         mock_atomic_attacks[0].run_async = run_pending_then_success_async
         mock_atomic_attacks[1].run_async = create_mock_run_async(
-            [sample_attack_results[1]], atomic_attack=mock_atomic_attacks[1]
+            [sample_attack_results[2]], atomic_attack=mock_atomic_attacks[1]
         )
         scenario = ConcreteScenario(name="Test Scenario", version=1, atomic_attacks_to_return=mock_atomic_attacks)
         scenario.set_params_from_args(
@@ -393,6 +393,11 @@ class TestScenarioRetry:
 
         assert call_count[0] == 2
         assert result.scenario_run_state == ScenarioRunState.COMPLETED
+        successes = {
+            name: [r.objective for r in results if r.outcome == AttackOutcome.SUCCESS]
+            for name, results in result.attack_results.items()
+        }
+        assert successes == {"attack_run_1": ["objective1"], "attack_run_2": ["objective2"]}
 
     async def test_exhausts_retries_and_fails(self, mock_atomic_attacks, mock_objective_target):
         """Test that scenario fails after exhausting all retries."""
