@@ -92,7 +92,7 @@ class AttackStats:
 class TechniqueRequestStats:
     """Successes and objective-target requests over the attack results of a technique that recorded a request count."""
 
-    results: int
+    total_results: int
     successes: int
     total_requests: int
 

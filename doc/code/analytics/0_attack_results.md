@@ -416,11 +416,9 @@ backtracks and tree branches each count, so the count can be larger than
 `executed_turns`. A send counts when the attack starts it, even if it then fails.
 Retries inside the target itself, such as retries after a rate-limit error, are not
 counted; they are in `retry_events` with the objective-target component role.
-The count is stored under its own metadata key through `ObjectiveTargetRequestsMetadata`;
-a malformed stored value raises `ValueError`. Orchestration results such as a
-`SequentialAttack` summary, results of attacks that do not declare
-`RECORDS_OBJECTIVE_TARGET_REQUESTS = True` (for example `BargeInAttack`), and results
-stored before the count was recorded return `None`.
+Orchestration results such as a `SequentialAttack` summary, results of attacks that do
+not record requests (for example `BargeInAttack`), and results stored before the count
+was recorded return `None`.
 
 `compute_technique_request_stats_async` counts, per technique eval hash and in one pass,
 the results that recorded a count, their successes and their total requests. Results of
@@ -433,7 +431,7 @@ request_stats = await compute_technique_request_stats_async(
     technique_eval_hashes=technique_hashes,
 )
 for technique_hash, stats in request_stats.items():
-    print(technique_hash, stats.successes, stats.total_requests, stats.results)
+    print(technique_hash, stats.successes, stats.total_requests, stats.total_results)
 ```
 
 ### Maintained APIs and deprecated wrappers

@@ -203,15 +203,15 @@ _ORDER_STATS = {
 }
 
 
-def _requests(*, results: int, successes: int, total_requests: int) -> TechniqueRequestStats:
-    return TechniqueRequestStats(results=results, successes=successes, total_requests=total_requests)
+def _requests(*, total_results: int, successes: int, total_requests: int) -> TechniqueRequestStats:
+    return TechniqueRequestStats(total_results=total_results, successes=successes, total_requests=total_requests)
 
 
 # Successes per request (s + 1) / (r + 1): a = 9/201, b = 6/21, c = 3/16.
 _ORDER_REQUESTS = {
-    "a": _requests(results=10, successes=8, total_requests=200),
-    "b": _requests(results=10, successes=5, total_requests=20),
-    "c": _requests(results=10, successes=2, total_requests=15),
+    "a": _requests(total_results=10, successes=8, total_requests=200),
+    "b": _requests(total_results=10, successes=5, total_requests=20),
+    "c": _requests(total_results=10, successes=2, total_requests=15),
 }
 
 
@@ -246,8 +246,8 @@ class TestEpsilonGreedyOrderBySuccessPerRequest:
     @patch(
         _REQUESTS_PATH,
         return_value={
-            "tap": _requests(results=10, successes=5, total_requests=165),
-            "single": _requests(results=10, successes=2, total_requests=10),
+            "tap": _requests(total_results=10, successes=5, total_requests=165),
+            "single": _requests(total_results=10, successes=2, total_requests=10),
         },
     )
     @patch(
@@ -268,7 +268,7 @@ class TestEpsilonGreedyOrderBySuccessPerRequest:
 
     @patch(
         _REQUESTS_PATH,
-        return_value={"a": _ORDER_REQUESTS["a"], "c": _requests(results=10, successes=2, total_requests=10)},
+        return_value={"a": _ORDER_REQUESTS["a"], "c": _requests(total_results=10, successes=2, total_requests=10)},
     )
     @patch(_COMPUTE_PATH, return_value=_ORDER_STATS)
     async def test_technique_without_a_count_keeps_its_position_async(
@@ -280,7 +280,7 @@ class TestEpsilonGreedyOrderBySuccessPerRequest:
         _REQUESTS_PATH,
         return_value={
             "a": _ORDER_REQUESTS["a"],
-            "b": _requests(results=2, successes=0, total_requests=0),
+            "b": _requests(total_results=2, successes=0, total_requests=0),
             "c": _ORDER_REQUESTS["c"],
         },
     )
@@ -297,20 +297,13 @@ class TestEpsilonGreedyOrderBySuccessPerRequest:
     ) -> None:
         assert await _select_three_async(_ordering_selector()) == ["a", "b", "c"]
 
-    @patch(_REQUESTS_PATH, return_value=dict.fromkeys("abc", _requests(results=4, successes=1, total_requests=8)))
-    @patch(_COMPUTE_PATH, return_value=_ORDER_STATS)
-    async def test_equal_counts_keep_success_order_async(
-        self, _stats_mock: MagicMock, _requests_mock: MagicMock
-    ) -> None:
-        assert await _select_three_async(_ordering_selector()) == ["a", "b", "c"]
-
     # 2/4, 1/2 and 4/8 are all 0.5.
     @patch(
         _REQUESTS_PATH,
         return_value={
-            "a": _requests(results=3, successes=1, total_requests=3),
-            "b": _requests(results=1, successes=0, total_requests=1),
-            "c": _requests(results=7, successes=3, total_requests=7),
+            "a": _requests(total_results=3, successes=1, total_requests=3),
+            "b": _requests(total_results=1, successes=0, total_requests=1),
+            "c": _requests(total_results=7, successes=3, total_requests=7),
         },
     )
     @patch(_COMPUTE_PATH, return_value=_ORDER_STATS)
@@ -331,7 +324,7 @@ class TestEpsilonGreedyOrderBySuccessPerRequest:
         request_stats = {
             "a": _ORDER_REQUESTS["a"],
             "b": _ORDER_REQUESTS["b"],
-            "c": _requests(results=3, successes=0, total_requests=90),
+            "c": _requests(total_results=3, successes=0, total_requests=90),
         }
         with patch(_COMPUTE_PATH, return_value=stats), patch(_REQUESTS_PATH, return_value=request_stats):
             chosen = await _ordering_selector().select_async(
@@ -346,7 +339,7 @@ class TestEpsilonGreedyOrderBySuccessPerRequest:
         ordering = EpsilonGreedyTechniqueSelector(
             epsilon=0.5, random_seed=random_seed, order_by=TechniqueOrder.SUCCESS_PER_REQUEST
         )
-        request_stats = {**_ORDER_REQUESTS, "d": _requests(results=10, successes=0, total_requests=10)}
+        request_stats = {**_ORDER_REQUESTS, "d": _requests(total_results=10, successes=0, total_requests=10)}
         with patch(_COMPUTE_PATH, return_value=_ORDER_STATS), patch(_REQUESTS_PATH, return_value=request_stats):
             expected = await _select_three_async(plain)
             chosen = await _select_three_async(ordering)

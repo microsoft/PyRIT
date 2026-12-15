@@ -107,11 +107,12 @@ await printer.write_async(image_result)  # type: ignore
 #   `epsilon=0.2`. Set `order_by=TechniqueOrder.SUCCESS_PER_REQUEST` to run the chosen
 #   techniques in order of estimated success per objective-target request, so a cheaper
 #   technique with a similar success rate goes first. Techniques without recorded request
-#   counts keep their positions.
+#   counts keep their positions. Import `TechniqueOrder` from
+#   `pyrit.scenario.scenarios.adaptive`, the same module as the selector.
 # - **`scenario_techniques`** (a run param) — restricts which techniques the
 #   selector can pick from. Use `TextAdaptive.get_technique_class()` to access the enum.
 #
-# The cell below exercises all of them at once.
+# The cell below sets all three and keeps the default `order_by`.
 
 # %%
 from pyrit.scenario.scenarios.adaptive import EpsilonGreedyTechniqueSelector

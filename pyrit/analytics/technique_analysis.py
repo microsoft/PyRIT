@@ -234,7 +234,7 @@ async def compute_technique_request_stats_async(
 
     return {
         eval_hash: TechniqueRequestStats(
-            results=len(runs),
+            total_results=len(runs),
             successes=sum(outcome == AttackOutcome.SUCCESS for outcome, _ in runs),
             total_requests=sum(requests for _, requests in runs),
         )

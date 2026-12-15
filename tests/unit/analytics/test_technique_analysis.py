@@ -289,7 +289,7 @@ class TestComputeTechniqueRequestStats:
             memory=sqlite_instance, technique_eval_hashes=[eval_hash]
         )
 
-        assert request_stats == {eval_hash: TechniqueRequestStats(results=4, successes=1, total_requests=22)}
+        assert request_stats == {eval_hash: TechniqueRequestStats(total_results=4, successes=1, total_requests=22)}
 
     async def test_raises_for_a_malformed_stored_count_async(self, *, sqlite_instance: SQLiteMemory) -> None:
         eval_hash = await _store_counted_results_async(
@@ -310,7 +310,7 @@ class TestComputeTechniqueRequestStats:
 
         request_stats = await compute_technique_request_stats_async(technique_eval_hashes=["a", "b"])
 
-        assert request_stats == {"a": TechniqueRequestStats(results=2, successes=1, total_requests=4)}
+        assert request_stats == {"a": TechniqueRequestStats(total_results=2, successes=1, total_requests=4)}
 
     @pytest.mark.parametrize("outcome", [AttackOutcome.UNDETERMINED, AttackOutcome.ERROR])
     async def test_counts_requests_of_undecided_results_async(self, *, _patch_memory, outcome: AttackOutcome) -> None:
@@ -323,8 +323,8 @@ class TestComputeTechniqueRequestStats:
         request_stats = await compute_technique_request_stats_async(technique_eval_hashes=["a", "b"])
 
         assert request_stats == {
-            "a": TechniqueRequestStats(results=2, successes=1, total_requests=56),
-            "b": TechniqueRequestStats(results=1, successes=0, total_requests=30),
+            "a": TechniqueRequestStats(total_results=2, successes=1, total_requests=56),
+            "b": TechniqueRequestStats(total_results=1, successes=0, total_requests=30),
         }
 
     async def test_forwards_filters_to_memory_async(self, *, _patch_memory) -> None:
