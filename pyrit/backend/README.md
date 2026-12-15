@@ -1025,8 +1025,9 @@ a message.
 `POST /api/attacks/{id}/message-sends` accepts the same send fields plus a required
 `submission_id` (1-128 characters), and returns **202** after validation and admission,
 without waiting for media preparation, conversion, or target I/O. Validation checks
-media values without saving them, so one that can't be saved receives **400** instead
-of a failed send. It sends exactly one message to one conversation.
+media values without saving them, so a value that isn't base64, a base64 data URI, a URL,
+or a file in the results directory receives **400** instead of a failed send.
+It sends exactly one message to one conversation.
 `send=false` remains available only on `/messages`.
 Both APIs use the same sending core and share the existing admission and execution budgets.
 An attack saved without a target is bound before its first send through either API.
