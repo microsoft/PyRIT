@@ -31,6 +31,12 @@ export function getTargetParameterPolicy(
   if (targetType === 'RoundRobinTarget' && (parameterName === 'targets' || parameterName === 'weights')) {
     return { owner: 'round_robin' }
   }
+  if (targetType === 'CopilotStudioTarget' && parameterName === 'auth_token') {
+    return {
+      owner: 'unsupported',
+      reason: 'A Microsoft Entra user token cannot be configured in CopyRIT. Configure this target through the Python framework.',
+    }
+  }
   return TARGET_PARAMETER_POLICIES[parameterName]
 }
 

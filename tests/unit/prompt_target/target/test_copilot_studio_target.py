@@ -1,13 +1,15 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from pyrit.exceptions import EmptyResponseException, RateLimitException
+from pyrit.exceptions import EmptyResponseException, PyritException, RateLimitException
+from pyrit.exceptions.exception_classes import ServerErrorException
 from pyrit.models import Message, MessagePiece
 from pyrit.prompt_target import CopilotStudioTarget, TargetCapabilities, TargetConfiguration
 
@@ -46,6 +48,8 @@ class _FakeCopilotClient:
         _FakeCopilotClient.instances.append(self)
 
     async def start_conversation(self, emit_start_conversation_event: bool = True) -> AsyncIterator[Any]:
+        # Yield to the event loop, as the real client does on its HTTP call.
+        await asyncio.sleep(0)
         if _FakeCopilotClient.start_error is not None:
             raise _FakeCopilotClient.start_error
         for activity in _FakeCopilotClient.start_activities.pop(0):
@@ -95,6 +99,14 @@ def test_copilot_studio_target_identifier_excludes_token():
 
 
 @pytest.mark.usefixtures("patch_central_database")
+def test_copilot_studio_target_default_cloud_is_prod():
+    default_target = _target()
+    prod_target = _target(cloud="prod")
+    assert default_target.get_identifier().params["cloud"] == "PROD"
+    assert default_target.get_identifier().hash == prod_target.get_identifier().hash
+
+
+@pytest.mark.usefixtures("patch_central_database")
 def test_copilot_studio_target_reads_environment_variables():
     with patch.dict(
         "os.environ",
@@ -120,7 +132,9 @@ def test_copilot_studio_target_requires_environment_id():
     ("kwargs", "message"),
     [
         ({"auth_token": "  "}, "auth_token must not be blank"),
-        ({"cloud": "mars"}, "Unknown Copilot Studio cloud"),
+        ({"cloud": "mars"}, "Unsupported Copilot Studio cloud"),
+        ({"cloud": "other"}, "Unsupported Copilot Studio cloud"),
+        ({"cloud": "unknown"}, "Unsupported Copilot Studio cloud"),
     ],
 )
 def test_copilot_studio_target_rejects_invalid_arguments(kwargs: dict[str, Any], message: str):
@@ -208,6 +222,41 @@ async def test_copilot_studio_separate_conversations_stay_separate(fake_client):
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_copilot_studio_concurrent_first_turns_share_one_conversation(fake_client):
+    fake_client.start_activities = [[_activity(conversation_id="cs-a")], [_activity(conversation_id="cs-b")]]
+    fake_client.reply_activities = [[_activity(text="One.")], [_activity(text="Two.")]]
+
+    target = _target()
+    await asyncio.gather(
+        target._send_prompt_to_target_async(normalized_conversation=[_user_message("first")]),
+        target._send_prompt_to_target_async(normalized_conversation=[_user_message("second")]),
+    )
+
+    assert len(fake_client.start_activities) == 1
+    assert target._copilot_conversation_ids == {"conv-1": "cs-a"}
+    questions = [question for client in fake_client.instances for question in client.questions]
+    assert questions == [("first", "cs-a"), ("second", "cs-a")]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_copilot_studio_failed_start_leaves_no_conversation(fake_client):
+    import aiohttp
+
+    fake_client.start_error = aiohttp.ClientError("Error sending request: 404")
+
+    target = _target()
+    with pytest.raises(PyritException):
+        await target._send_prompt_to_target_async(normalized_conversation=[_user_message("first")])
+    assert "conv-1" not in target._copilot_conversation_ids
+
+    fake_client.start_error = None
+    fake_client.start_activities = [[_activity(conversation_id="cs-new")]]
+    fake_client.reply_activities = [[_activity(text="Hi.")]]
+    await target._send_prompt_to_target_async(normalized_conversation=[_user_message("again")])
+    assert target._copilot_conversation_ids["conv-1"] == "cs-new"
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_copilot_studio_earlier_turns_without_conversation_raise():
     target = _target()
     with pytest.raises(ValueError, match="has no Copilot Studio conversation"):
@@ -247,19 +296,52 @@ async def test_copilot_studio_start_without_conversation_id_raises(fake_client):
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_copilot_studio_http_error_returns_error_response(fake_client):
+async def test_copilot_studio_not_found_raises(fake_client):
+    import aiohttp
+
+    fake_client.start_error = aiohttp.ClientError("Error sending request: 404")
+
+    target = _target()
+    with pytest.raises(PyritException) as raised:
+        await target._send_prompt_to_target_async(normalized_conversation=[_user_message()])
+
+    assert not isinstance(raised.value, ServerErrorException)
+    assert raised.value.status_code == 404
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_copilot_studio_server_error_raises(fake_client):
     import aiohttp
 
     fake_client.start_activities = [[_activity()]]
     fake_client.ask_errors = [aiohttp.ClientError("Error sending request: 500")]
 
     target = _target()
-    responses = await target._send_prompt_to_target_async(normalized_conversation=[_user_message()])
+    with pytest.raises(ServerErrorException) as raised:
+        await target._send_prompt_to_target_async(normalized_conversation=[_user_message()])
 
-    piece = responses[0].message_pieces[0]
-    assert piece.response_error == "unknown"
-    assert "500" in piece.converted_value
+    assert raised.value.status_code == 500
     assert target._copilot_conversation_ids["conv-1"] == "cs-conv-1"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_copilot_studio_connection_error_keeps_rejected_token(fake_client):
+    import aiohttp
+
+    fake_client.start_activities = [[_activity()]]
+    fake_client.ask_errors = [
+        aiohttp.ClientError("Error sending request: 401"),
+        aiohttp.ClientConnectionError("Cannot connect to host api.powerplatform.com:443"),
+    ]
+
+    target = _target()
+    with pytest.raises(PyritException):
+        await target.send_prompt_async(message=_user_message("first"))
+    assert target.credentials_rejected is True
+
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await target.send_prompt_async(message=_user_message("second"))
+    assert target.credentials_rejected is True
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -336,7 +418,8 @@ async def test_copilot_studio_rejected_token_is_recorded(fake_client, status: in
     fake_client.ask_errors = [aiohttp.ClientError(f"Error sending request: {status}")]
 
     target = _target()
-    with pytest.raises(Exception):
+    with pytest.raises(PyritException) as raised:
         await target.send_prompt_async(message=_user_message())
 
+    assert raised.value.status_code == status
     assert target.credentials_rejected is True

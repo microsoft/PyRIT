@@ -13,7 +13,9 @@ Install the optional client with `pip install "pyrit[copilot-studio]"` (also inc
 The target needs the agent's environment ID and schema name, both shown in Copilot Studio under
 **Settings** > **Advanced** > **Metadata**. Pass them as `environment_id` and `agent_identifier`, or
 set `COPILOT_STUDIO_ENVIRONMENT_ID` and `COPILOT_STUDIO_AGENT_IDENTIFIER`. For a government or
-other sovereign cloud, set `cloud` to a `PowerPlatformCloud` name such as `"GOV"`.
+other sovereign cloud, set `cloud` to a `PowerPlatformCloud` name such as `"GOV"`. The default is
+`"PROD"`, the public cloud. `"OTHER"` and `"UNKNOWN"` are refused, because the target cannot pass a
+custom cloud address.
 
 The agent runs as the signed-in user, so `auth_token` is an Entra user token for the Power
 Platform API. Register an app with the delegated `CopilotStudio.Copilots.Invoke`
@@ -73,6 +75,7 @@ The agent owns that state: a conversation with earlier turns that this target in
 raises an error rather than starting over. Use `reset_conversation_async` to forget a conversation.
 
 The text of every message the agent sends in a turn is joined into one response. A turn with no text,
-for example one that only shows an adaptive card, raises `EmptyResponseException`. An HTTP error is
-saved as an error response, except 401 and 403, which raise so the target records the token
-as rejected. HTTP 429 is retried.
+for example one that only shows an adaptive card, raises `EmptyResponseException`. HTTP 429 is
+retried. Every other HTTP error raises, and so does a connection error: a 5xx status raises
+`ServerErrorException`, any other status raises `PyritException` with the status code. A 401 or 403
+marks the token as rejected, and a 404 usually means a wrong environment ID or agent identifier.

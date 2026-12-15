@@ -1761,6 +1761,7 @@ class TestFrontendBackendCompatibilitySync:
                 unsupported_required[metadata.class_name] = sorted(unsupported_names)
 
         assert unsupported_required == {
+            "CopilotStudioTarget": ["auth_token"],
             "PlaywrightCopilotTarget": ["page"],
             "PlaywrightTarget": ["interaction_func", "page"],
             "WebsocketTarget": ["initialization_strings", "message_builder", "response_parser"],

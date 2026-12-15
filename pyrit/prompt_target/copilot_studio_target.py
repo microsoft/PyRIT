@@ -6,13 +6,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping  # noqa: TC003 - registry annotation resolution
-from types import MappingProxyType
+from collections.abc import Awaitable, Callable  # noqa: TC003 - registry annotation resolution
 from typing import TYPE_CHECKING, ClassVar
 from weakref import WeakValueDictionary
 
 from pyrit.common import default_values
 from pyrit.exceptions import EmptyResponseException, PyritException, RateLimitException, pyrit_target_retry
+from pyrit.exceptions.exception_classes import ServerErrorException
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, construct_response_from_request
 from pyrit.prompt_target.common.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_capabilities import CapabilityName, TargetCapabilities
@@ -26,7 +26,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # The client reports a failed request as "Error sending request: <status>" without the status as a field.
-_STATUS_IN_CLIENT_ERROR = re.compile(r"\b(\d{3})\b")
+# Matched in full, so a port number in a connection error is never read as a status.
+_STATUS_IN_CLIENT_ERROR = re.compile(r"Error sending request: (\d{3})")
+
+# The target has no way to pass a custom cloud address, and the client treats UNKNOWN as the public cloud.
+_UNSUPPORTED_CLOUDS = frozenset({"OTHER", "UNKNOWN"})
 
 
 class CopilotStudioTarget(PromptTarget):
@@ -47,8 +51,8 @@ class CopilotStudioTarget(PromptTarget):
     ENVIRONMENT_ID_ENVIRONMENT_VARIABLE: str = "COPILOT_STUDIO_ENVIRONMENT_ID"
     AGENT_IDENTIFIER_ENVIRONMENT_VARIABLE: str = "COPILOT_STUDIO_AGENT_IDENTIFIER"
 
-    destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType(
-        {"environment_id": True, "agent_identifier": True}
+    not_saveable_reason: ClassVar[str | None] = (
+        "It needs a Microsoft Entra user token, which saved targets can't hold yet."
     )
     environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"environment_id", "agent_identifier"})
 
@@ -82,7 +86,7 @@ class CopilotStudioTarget(PromptTarget):
             agent_identifier (str | None): Schema name of the agent, for example `cr123_myAgent`.
                 Defaults to the `COPILOT_STUDIO_AGENT_IDENTIFIER` environment variable.
             cloud (str | None): Name of a `PowerPlatformCloud` member, for example "PROD" or "GOV".
-                Defaults to None, which means the public cloud.
+                "OTHER" and "UNKNOWN" are not accepted. Defaults to None, which means "PROD", the public cloud.
             max_requests_per_minute (int | None): Rate limit for requests to the agent.
             custom_configuration (TargetConfiguration | None): Custom target capabilities override.
 
@@ -109,9 +113,11 @@ class CopilotStudioTarget(PromptTarget):
         resolved_agent_identifier = default_values.get_required_value(
             env_var_name=self.AGENT_IDENTIFIER_ENVIRONMENT_VARIABLE, passed_value=agent_identifier
         )
-        if cloud is not None and cloud.upper() not in PowerPlatformCloud.__members__:
+        allowed_clouds = [name for name in PowerPlatformCloud.__members__ if name not in _UNSUPPORTED_CLOUDS]
+        resolved_cloud = "PROD" if cloud is None else cloud.upper()
+        if resolved_cloud not in allowed_clouds:
             raise ValueError(
-                f"Unknown Copilot Studio cloud '{cloud}'. Expected one of: {', '.join(PowerPlatformCloud.__members__)}."
+                f"Unsupported Copilot Studio cloud '{cloud}'. Expected one of: {', '.join(allowed_clouds)}."
             )
 
         super().__init__(
@@ -122,7 +128,7 @@ class CopilotStudioTarget(PromptTarget):
         self._auth_token = auth_token
         self._environment_id: str = resolved_environment_id
         self._agent_identifier: str = resolved_agent_identifier
-        self._cloud: str | None = cloud.upper() if cloud is not None else None
+        self._cloud: str = resolved_cloud
         self._copilot_conversation_ids: dict[str, str] = {}
         self._conversation_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
@@ -185,7 +191,7 @@ class CopilotStudioTarget(PromptTarget):
         settings = ConnectionSettings(
             environment_id=self._environment_id,
             agent_identifier=self._agent_identifier,
-            cloud=PowerPlatformCloud[self._cloud] if self._cloud else None,
+            cloud=PowerPlatformCloud[self._cloud],
         )
         return CopilotClient(settings, await self._get_token_async())
 
@@ -193,13 +199,19 @@ class CopilotStudioTarget(PromptTarget):
     def _raise_for_status(exc: Exception) -> None:
         status = getattr(exc, "status", None)
         if status is None:
-            match = _STATUS_IN_CLIENT_ERROR.search(str(exc))
+            match = _STATUS_IN_CLIENT_ERROR.fullmatch(str(exc))
             status = int(match.group(1)) if match else None
+        if status is None:
+            return
         if status == 429:
             raise RateLimitException(message=f"Copilot Studio rate limited the request: {exc}") from exc
-        # Raised rather than returned as an error response, so the target records its credentials as rejected.
+        if status >= 500:
+            raise ServerErrorException(
+                status_code=status, message=f"Copilot Studio returned a server error: {exc}"
+            ) from exc
         if status in (401, 403):
             raise PyritException(status_code=status, message=f"Copilot Studio refused the token: {exc}") from exc
+        raise PyritException(status_code=status, message=f"Copilot Studio refused the request: {exc}") from exc
 
     @pyrit_target_retry
     @limit_requests_per_minute
@@ -246,7 +258,9 @@ class CopilotStudioTarget(PromptTarget):
         Raises:
             ValueError: If no conversation is provided, or earlier turns exist without a Copilot Studio conversation.
             RateLimitException: If the agent still rate limits after retries.
-            PyritException: If Copilot Studio refuses the token (HTTP 401 or 403).
+            ServerErrorException: If Copilot Studio returns an HTTP 5xx status.
+            PyritException: If Copilot Studio returns any other HTTP error status, such as 401 or 403 for a refused
+                token or 404 for a wrong environment ID or agent identifier.
             EmptyResponseException: If the agent's turn contains no text.
         """
         if not normalized_conversation:
@@ -269,8 +283,6 @@ class CopilotStudioTarget(PromptTarget):
     async def _send_turn_async(
         self, *, request: MessagePiece, conversation_id: str, has_earlier_turns: bool
     ) -> Message:
-        import aiohttp
-
         copilot_conversation_id = self._copilot_conversation_ids.get(conversation_id)
         if copilot_conversation_id is None and has_earlier_turns:
             raise ValueError(
@@ -278,18 +290,12 @@ class CopilotStudioTarget(PromptTarget):
                 "The agent keeps the conversation state, so earlier turns cannot be replayed."
             )
 
-        try:
-            if copilot_conversation_id is None:
-                copilot_conversation_id = await self._start_conversation_async()
-                self._copilot_conversation_ids[conversation_id] = copilot_conversation_id
-            activities = await self._ask_question_async(
-                text=request.converted_value, copilot_conversation_id=copilot_conversation_id
-            )
-        except aiohttp.ClientError as exc:
-            logger.warning("Copilot Studio agent %s returned an error: %s", self._agent_identifier, exc)
-            return construct_response_from_request(
-                request=request, response_text_pieces=[str(exc)], response_type="error", error="unknown"
-            )
+        if copilot_conversation_id is None:
+            copilot_conversation_id = await self._start_conversation_async()
+            self._copilot_conversation_ids[conversation_id] = copilot_conversation_id
+        activities = await self._ask_question_async(
+            text=request.converted_value, copilot_conversation_id=copilot_conversation_id
+        )
 
         reply_text = self._extract_reply_text(activities)
         if not reply_text:
