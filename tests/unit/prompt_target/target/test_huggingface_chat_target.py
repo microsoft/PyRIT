@@ -27,7 +27,7 @@ from pyrit.models import (
     MessagePiece,
     TokenUsage,
 )
-from pyrit.prompt_target import HuggingFaceChatTarget
+from pyrit.prompt_target import HuggingFaceChatTarget, TargetCapabilities, TargetConfiguration
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -1118,9 +1118,25 @@ async def test_history_message_with_several_text_pieces_sends_all_text():
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
 @pytest.mark.usefixtures("patch_central_database")
-async def test_non_text_piece_in_conversation_raises():
-    """A non-text piece raises instead of being sent to the chat template as text."""
-    target = HuggingFaceChatTarget(model_id="test_model", use_cuda=False)
+async def test_non_text_history_piece_raises_when_configuration_accepts_it():
+    """A non-text history piece raises instead of being sent to the chat template as text.
+
+    The default configuration rejects non-text input before the target sees it, so only a
+    custom_configuration that declares non-text input can reach this error.
+    """
+    target = HuggingFaceChatTarget(
+        model_id="test_model",
+        use_cuda=False,
+        custom_configuration=TargetConfiguration(
+            capabilities=TargetCapabilities(
+                supports_multi_turn=True,
+                supports_editable_history=True,
+                supports_system_prompt=True,
+                supports_prefill=True,
+                input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "image_path"})}),
+            )
+        ),
+    )
     await target.load_model_and_tokenizer_async()
 
     history_msg = Message(
@@ -1135,10 +1151,18 @@ async def test_non_text_piece_in_conversation_raises():
             ),
         ]
     )
-    user_msg = _user_message("Hello")
+    user_msg = Message(
+        message_pieces=[MessagePiece(role="user", original_value="Hello", conversation_id="conv1", sequence=1)]
+    )
 
-    with pytest.raises(ValueError, match="only supports text pieces. Received: image_path"):
-        target._build_chat_messages(normalized_conversation=[history_msg, user_msg])
+    with (
+        patch.object(target._memory, "get_conversation_messages_async", AsyncMock(return_value=[history_msg])),
+        patch.object(target, "_apply_chat_template") as mock_template,
+        pytest.raises(ValueError, match="only supports text pieces. Received: image_path"),
+    ):
+        await target.send_prompt_async(message=user_msg)
+
+    mock_template.assert_not_called()
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
