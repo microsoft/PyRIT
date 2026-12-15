@@ -116,10 +116,10 @@ class MultiPromptSendingAttackParameters(AttackParameters):
 
         # Retain execution criteria separately from the messages sent to the target.
         return cls(
-            objective=seed_group.objective.value,
+            objective=overrides.get("objective", seed_group.objective.value),
             memory_labels=overrides.get("memory_labels", {}),
             operation_id=overrides.get("operation_id"),
-            user_messages=user_messages,
+            user_messages=overrides.get("user_messages", user_messages),
             prepended_conversation=prepended_conversation,
             expectation=AttackParameters._resolve_seed_expectation(seed_group=seed_group, overrides=overrides),
             targeted_harm_categories=list(seed_group.harm_categories),
