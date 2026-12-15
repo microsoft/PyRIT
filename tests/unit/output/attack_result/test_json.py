@@ -202,3 +202,47 @@ async def test_json_attack_result_memory_printer_writes_file_sink(sqlite_instanc
     assert parsed["objective"] == "persisted objective"
     assert parsed["outcome"] == "undetermined"
     assert parsed["messages"][0]["pieces"][0]["original_value"] == "stored prompt"
+
+
+async def test_build_async_hides_auxiliary_scores_without_objective_scorer():
+    piece = _make_piece(conversation_id="conv-1", role="assistant", text="reply")
+    aux_score = _make_score(piece_id=str(piece.id), scorer_name="AuxScorer", value="false")
+    result = AttackResult(
+        conversation_id="conv-1",
+        objective="test objective",
+        outcome=AttackOutcome.FAILURE,
+    )
+    printer = _StubAttackResultJsonPrinter(
+        conversations={"conv-1": [Message(message_pieces=[piece])]},
+        scores={str(piece.id): [aux_score]},
+    )
+
+    without_aux = await printer.build_async(result, include_auxiliary_scores=False)
+    assert "scores" not in without_aux["messages"][0]["pieces"][0]
+
+    with_aux = await printer.build_async(result, include_auxiliary_scores=True)
+    assert [s["scorer"] for s in with_aux["messages"][0]["pieces"][0]["scores"]] == ["AuxScorer"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_json_attack_result_memory_printer_shares_custom_score_printer(sqlite_instance):
+    class _CustomScorePrinter:
+        def build(self, score: Score) -> dict[str, object]:
+            return {"custom_scorer": score.scorer_class_identifier.class_name}
+
+    piece = _make_piece(conversation_id="mem-conv-2", role="assistant", text="reply")
+    score = _make_score(piece_id=str(piece.id), scorer_name="CustomTarget")
+    await sqlite_instance.add_message_to_memory_async(request=Message(message_pieces=[piece]))
+    await sqlite_instance.add_scores_to_memory_async(scores=[score])
+    result = AttackResult(
+        conversation_id="mem-conv-2",
+        objective="custom score printer",
+        outcome=AttackOutcome.SUCCESS,
+        automated_score=score,
+    )
+
+    printer = JsonAttackResultMemoryPrinter(score_printer=_CustomScorePrinter())  # type: ignore[arg-type]
+    payload = await printer.build_async(result, include_auxiliary_scores=True)
+
+    assert payload["last_score"] == {"custom_scorer": "CustomTarget"}
+    assert payload["messages"][0]["pieces"][0]["scores"] == [{"custom_scorer": "CustomTarget"}]

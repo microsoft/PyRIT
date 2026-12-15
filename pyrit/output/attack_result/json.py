@@ -7,7 +7,7 @@ from typing import Any
 from pyrit.models import AttackResult, ConversationType, Message, Score
 from pyrit.output._derivation import attack_objective_scorer_identifier
 from pyrit.output.attack_result.base import AttackResultPrinterBase
-from pyrit.output.conversation.json import JsonConversationMemoryPrinter, JsonConversationPrinter
+from pyrit.output.conversation.json import JsonConversationPrinter
 from pyrit.output.conversation.source import ConversationSource
 from pyrit.output.score.json import JsonScorePrinter
 from pyrit.output.sink import Sink
@@ -98,10 +98,11 @@ class JsonAttackResultPrinter(AttackResultPrinterBase):
         )
         strategy_id = result.get_attack_strategy_identifier()
 
+        include_scores = include_auxiliary_scores or objective_scorer_identifier is not None
         main_messages = await self._get_conversation_async(result.conversation_id) if result.conversation_id else []
         serialized_main = await self._conversation_printer.build_async(
             main_messages,
-            include_scores=True,
+            include_scores=include_scores,
             include_reasoning_summaries=include_reasoning_summaries,
             objective_scorer_identifier=objective_scorer_identifier,
         )
@@ -127,7 +128,7 @@ class JsonAttackResultPrinter(AttackResultPrinterBase):
                     "description": ref.description,
                     "messages": await self._conversation_printer.build_async(
                         await self._get_conversation_async(ref.conversation_id),
-                        include_scores=True,
+                        include_scores=include_scores,
                         include_reasoning_summaries=include_reasoning_summaries,
                         objective_scorer_identifier=objective_scorer_identifier,
                     ),
@@ -210,11 +211,10 @@ class JsonAttackResultMemoryPrinter(JsonAttackResultPrinter):
         from pyrit.memory import CentralMemory
 
         resolved_score_printer = score_printer or JsonScorePrinter()
-        resolved_conversation_printer = conversation_printer or JsonConversationMemoryPrinter(sink=sink, indent=indent)
         super().__init__(
             sink=sink,
             indent=indent,
-            conversation_printer=resolved_conversation_printer,
+            conversation_printer=conversation_printer,
             score_printer=resolved_score_printer,
         )
         self._memory = CentralMemory.get_memory_instance()
