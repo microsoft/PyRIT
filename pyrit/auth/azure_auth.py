@@ -116,6 +116,26 @@ def _get_token_expiry(token: str) -> int:
     return int(min(latest, expires_on))
 
 
+async def resolve_token_async(*, token_provider: Callable[[], str | Awaitable[str]]) -> str:
+    """
+    Call a token provider and await the result if it is awaitable.
+
+    Supports both synchronous providers returning a token string and asynchronous
+    providers (or synchronous providers returning an awaitable).
+
+    Args:
+        token_provider (Callable[[], str | Awaitable[str]]): A callable that returns a token
+            string or an awaitable resolving to a token string.
+
+    Returns:
+        str: The resolved token.
+    """
+    token = token_provider()
+    if inspect.isawaitable(token):
+        token = await token
+    return cast("str", token)
+
+
 class TokenProviderCredential:
     """
     Wrapper to convert a token provider callable into an Azure TokenCredential.
@@ -177,12 +197,7 @@ class AsyncTokenProviderCredential:
         Returns:
             AccessToken: The access token with expiration time.
         """
-        result = self._token_provider()
-        if inspect.isawaitable(result):
-            token = await result
-        else:
-            token = result
-        token = str(token)
+        token = str(await resolve_token_async(token_provider=self._token_provider))
         return AccessToken(token, _get_token_expiry(token))
 
     async def close(self) -> None:  # pyrit-async-suffix-exempt
@@ -601,9 +616,7 @@ async def get_speech_config_async(
             )
             raise e
 
-        token = token_provider()
-        if inspect.isawaitable(token):
-            token = await token
+        token = await resolve_token_async(token_provider=token_provider)
         auth_token = f"aad#{resource_id}#{token}"
         return speechsdk.SpeechConfig(auth_token=auth_token, region=region)
 
