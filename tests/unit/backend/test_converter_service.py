@@ -10,7 +10,6 @@ import base64
 import codecs
 import json
 from collections.abc import AsyncGenerator, Iterator
-from contextlib import nullcontext
 from functools import partial
 from io import BytesIO
 from pathlib import Path
@@ -2092,35 +2091,61 @@ class TestPreviewConversion:
         )
         assert unconverted.converted_value_url == f"/api/media?path={quote(unconverted.converted_value)}"
 
-    @pytest.mark.parametrize(
-        ("output", "is_file_error"),
-        [
-            ("/missing/preview.png", None),
-            ("/" + "a" * 5000 + ".png", None),
-            ("/stored/preview.png", PermissionError("permission denied")),
-            ("https://[malformed/preview.png", None),
-        ],
-        ids=["missing-path", "path-too-long", "permission-error", "malformed-url"],
-    )
-    async def test_preview_leaves_media_url_unset_when_lookup_fails_async(
-        self, *, output: str, is_file_error: OSError | None
-    ) -> None:
-        """A failed display URL lookup never fails the preview; the client falls back to the stored value."""
+    @staticmethod
+    def _media_output_service(*, output: str) -> ConverterService:
         service = ConverterService()
         mock_converter = MagicMock(spec=converter.Converter)
         mock_converter.convert_tokens_async = AsyncMock(
             return_value=converter.ConverterResult(output_text=output, output_type="image_path")
         )
         service._registry.instances.register(mock_converter, name="draw")
+        return service
 
-        with patch.object(Path, "is_file", side_effect=is_file_error) if is_file_error else nullcontext():
-            result = await service.preview_conversion_async(
-                request=ConverterPreviewRequest(original_value="hello", converter_ids=["draw"])
-            )
+    async def test_preview_missing_media_file_url_is_stored_value_async(self) -> None:
+        """A missing local file gets the stored value as its display URL, like chat messages and datasets."""
+        output = "/missing/preview.png"
+        service = self._media_output_service(output=output)
+
+        result = await service.preview_conversion_async(
+            request=ConverterPreviewRequest(original_value="hello", converter_ids=["draw"])
+        )
 
         assert result.converted_value == output
-        assert result.steps[0].output_value_url is None
-        assert result.converted_value_url is None
+        assert result.steps[0].output_value_url == output
+        assert result.converted_value_url == output
+
+    async def test_preview_malformed_media_url_fails_preview_async(
+        self, *, compatibility_headers: dict[str, str]
+    ) -> None:
+        """A malformed media URL fails the preview with 400 instead of hiding the display URL."""
+        output = "https://[malformed/preview.png"
+        service = self._media_output_service(output=output)
+        request = ConverterPreviewRequest(original_value="hello", converter_ids=["draw"])
+
+        with pytest.raises(ValueError, match="Invalid IPv6 URL"):
+            await service.preview_conversion_async(request=request)
+
+        with patch.object(converter_routes, "get_converter_service", return_value=service):
+            response = await asyncio.to_thread(
+                TestClient(app).post,
+                "/api/converters/preview",
+                json=request.model_dump(mode="json"),
+                headers=compatibility_headers,
+            )
+        assert response.status_code == 400
+        assert "Invalid IPv6 URL" in response.json()["detail"]
+
+    async def test_preview_media_file_lookup_error_propagates_async(self) -> None:
+        """An OS error while looking up a media file fails the preview instead of hiding the display URL."""
+        service = self._media_output_service(output="/stored/preview.png")
+
+        with (
+            patch.object(Path, "is_file", side_effect=PermissionError("permission denied")),
+            pytest.raises(PermissionError, match="permission denied"),
+        ):
+            await service.preview_conversion_async(
+                request=ConverterPreviewRequest(original_value="hello", converter_ids=["draw"])
+            )
 
     async def test_preview_conversion_persists_data_uri_for_image_path(self) -> None:
         """Data URIs on *_path types are decoded via the DEFAULT_MEDIA_EXTENSIONS map and persisted."""
@@ -2205,9 +2230,16 @@ class TestPreviewConversion:
             original_value_data_type="audio_path",
             converter_ids=[],
         )
+        real_is_file = Path.is_file
+
+        def inspect_path(path: Path) -> bool:
+            # Fail only the input inspection; the persisted output's display URL lookup must succeed.
+            if str(path) == raw_b64:
+                raise path_error
+            return real_is_file(path)
 
         with (
-            patch.object(Path, "is_file", side_effect=path_error),
+            patch.object(Path, "is_file", autospec=True, side_effect=inspect_path),
             patch(
                 "pyrit.backend.services.converter_service.data_serializer_factory",
                 return_value=mock_serializer,
