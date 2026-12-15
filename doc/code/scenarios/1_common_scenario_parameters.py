@@ -185,6 +185,25 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # techniques only: an optional baseline skips groups it can't use under either policy.
 
 # %% [markdown]
+# ## Trials Per Objective
+#
+# `trials_per_objective` sends each objective that many independent times with each technique, in
+# fresh conversations, even after a success. These are not retries: the objective succeeds if any
+# trial succeeds. Each trial is its own atomic attack (`..._trial_1`, `..._trial_2`, and so on, in the
+# same display group), so a resumed run reruns only unfinished trials. The default is 1; a scenario
+# may set its own, as Biosafety does with 5.
+#
+# ```python
+# scenario = RedTeamAgent()
+# scenario.set_params_from_args(args={"objective_target": objective_target, "trials_per_objective": 3})
+# await scenario.initialize_async()
+# ```
+#
+# Use `--trials-per-objective 3` on the CLI or `trials_per_objective: 3` in YAML. Adaptive scenarios
+# don't offer it; they set attempts with `max_attempts_per_objective`. `AdversarialBenchmark` rejects
+# more than one trial with `use_cached`, since a reused result stands for one run of its objective.
+
+# %% [markdown]
 # ## Custom Scorers
 #
 # By default, `RedTeamAgent` uses a composite scorer with Azure Content Filter and SelfAsk Refusal

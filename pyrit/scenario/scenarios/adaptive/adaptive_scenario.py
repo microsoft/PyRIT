@@ -26,6 +26,7 @@ from pyrit.common.utils import to_sha256
 from pyrit.executor.attack import AttackScoringConfig
 from pyrit.models import (
     BoundedDatasetSize,
+    Parameter,
     ScenarioRunPlanGroupKind,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
@@ -78,6 +79,19 @@ class AdaptiveScenario(Scenario):
         merge their resume bookkeeping silently.
         """
         raise NotImplementedError
+
+    @classmethod
+    def supported_parameters(cls) -> list[Parameter]:
+        """
+        Leave out ``trials_per_objective``: an objective's attempts are its adaptive technique choices.
+
+        Each objective is one adaptive group whose saved choices are keyed by its name, and
+        ``max_attempts_per_objective`` already sets how often it is tried.
+
+        Returns:
+            list[Parameter]: The base parameters without ``trials_per_objective``.
+        """
+        return [parameter for parameter in super().supported_parameters() if parameter.name != "trials_per_objective"]
 
     @classmethod
     @abstractmethod
