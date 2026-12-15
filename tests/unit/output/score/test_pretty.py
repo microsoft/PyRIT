@@ -12,10 +12,10 @@ async def test_render_async_supports_unknown_score_type() -> None:
     printer = PrettyScorePrinter(enable_colors=False)
     score = Score(score_value="opaque", score_type="unknown")
 
-    output = await printer.render_async([score])
+    output = await printer.render_async([score], indent_level=1)
 
-    assert "Type: unknown" in output
-    assert "Value: opaque" in output
+    assert "  • Type: unknown" in output.splitlines()
+    assert "  • Value: opaque" in output.splitlines()
 
 
 async def test_render_async_supports_undetermined_score() -> None:

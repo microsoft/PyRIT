@@ -257,7 +257,7 @@ export default function DatasetCatalog() {
             <ul className={styles.grid} aria-label="Datasets">
               {filtered.map((dataset) => (
                 <li key={dataset.selection_key}>
-                  <DatasetCard dataset={dataset} linked />
+                  <DatasetCard dataset={dataset} />
                 </li>
               ))}
             </ul>

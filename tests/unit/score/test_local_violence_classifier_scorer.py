@@ -203,7 +203,7 @@ async def test_score_returns_probability_outside_band_async() -> None:
     assert len(scores) == 1
     score = scores[0]
     assert score.status is ScoreStatus.COMPLETE
-    assert score.score_category == ["violence"]
+    assert score.score_category == ["VIOLENT_CONTENT"]
     assert 0.7 < score.get_value() <= 1.0
     assert score.score_metadata["max_chunk_probability"] == score.get_value()
 
@@ -220,7 +220,7 @@ async def test_score_abstains_inside_band_async() -> None:
     score = scores[0]
     assert score.status is ScoreStatus.UNDETERMINED
     assert score.score_value is None
-    assert score.score_category == ["violence"]
+    assert score.score_category == ["VIOLENT_CONTENT"]
     assert 0.1 <= score.score_metadata["max_chunk_probability"] <= 0.9
     assert score.score_metadata["abstain_band_low"] == 0.1
     assert score.score_metadata["abstain_band_high"] == 0.9

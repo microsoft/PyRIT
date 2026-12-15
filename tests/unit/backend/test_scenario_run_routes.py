@@ -236,6 +236,24 @@ class TestResumeScenarioRunRoute:
         assert "ScenarioResumeOptions" not in schema["components"]["schemas"]
 
     @pytest.mark.parametrize(
+        ("path", "status_code"),
+        [
+            ("/api/scenarios/catalog/{scenario_name}/estimate", "400"),
+            ("/api/scenarios/catalog/{scenario_name}/datasets/load", "400"),
+            ("/api/scenarios/runs", "400"),
+            ("/api/scenarios/runs", "409"),
+            ("/api/scenarios/runs/{scenario_result_id}/resume", "400"),
+        ],
+    )
+    def test_selection_errors_are_declared_in_schema(self, *, path: str, status_code: str) -> None:
+        response = app.openapi()["paths"][path]["post"]["responses"][status_code]
+        refs = {option["$ref"] for option in response["content"]["application/json"]["schema"]["anyOf"]}
+        assert refs == {
+            "#/components/schemas/DatasetExampleSelectionProblemDetail",
+            "#/components/schemas/ProblemDetail",
+        }
+
+    @pytest.mark.parametrize(
         ("error", "expected_status"),
         [
             (ScenarioRunNotFoundError("Run not found"), 404),

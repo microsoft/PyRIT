@@ -3,7 +3,7 @@
 
 from mimetypes import guess_extension, guess_type
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 _EXTENSION_TO_MIME_TYPE: dict[str, str] = {
     ".txt": "text/plain",
@@ -84,6 +84,25 @@ def get_file_mime_type(file_path: str | Path) -> str:
     """
     path = urlparse(file_path).path if isinstance(file_path, str) and "://" in file_path else file_path
     return get_mime_type(path) or "application/octet-stream"
+
+
+def get_file_name(file_path: str | Path) -> str:
+    """
+    Get the name a stored file is sent under.
+
+    A storage URL is read by its decoded path, so a query string such as a SAS token is dropped
+    and ``my%20report.pdf`` is named ``my report.pdf``. A local path is used as is, so ``#``,
+    ``?`` and ``;`` stay part of the name.
+
+    Args:
+        file_path (str | Path): The local path or storage URL of the file.
+
+    Returns:
+        str: The file's name, with its extension.
+    """
+    if isinstance(file_path, str) and "://" in file_path:
+        return Path(unquote(urlparse(file_path).path)).name
+    return Path(file_path).name
 
 
 def get_file_extension(mime_type: str) -> str | None:

@@ -1,16 +1,14 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import io
 import logging
 import math
 from typing import Any, Literal
 
 import numpy as np
-from scipy.io import wavfile
 
+from pyrit.converter._audio_wav import apply_per_channel, convert_wav_async
 from pyrit.converter.converter import Converter, ConverterResult
-from pyrit.memory import data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType
 
 logger = logging.getLogger(__name__)
@@ -114,34 +112,11 @@ class AudioVolumeConverter(Converter):
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
         try:
-            # Create serializer to read audio data
-            audio_serializer = data_serializer_factory(
-                category="prompt-memory-entries", data_type="audio_path", extension=self._output_format, value=prompt
+            audio_serializer_file = await convert_wav_async(
+                prompt=prompt,
+                output_format=self._output_format,
+                transform=lambda _sample_rate, data: apply_per_channel(data=data, fn=self._apply_volume),
             )
-            audio_bytes = await audio_serializer.read_data_async()
-
-            # Read the audio file bytes and process the data
-            bytes_io = io.BytesIO(audio_bytes)
-            sample_rate, data = wavfile.read(bytes_io)
-            original_dtype = data.dtype
-
-            # Apply volume scaling to each channel
-            if data.ndim == 1:
-                # Mono audio
-                volume_data = self._apply_volume(data).astype(original_dtype)
-            else:
-                # Multi-channel audio (e.g., stereo)
-                channels = [self._apply_volume(data[:, ch]) for ch in range(data.shape[1])]
-                volume_data = np.column_stack(channels).astype(original_dtype)
-
-            # Write the processed data as a new WAV file
-            output_bytes_io = io.BytesIO()
-            wavfile.write(output_bytes_io, sample_rate, volume_data)
-
-            # Save the converted bytes using the serializer
-            converted_bytes = output_bytes_io.getvalue()
-            await audio_serializer.save_data_async(data=converted_bytes)
-            audio_serializer_file = str(audio_serializer.value)
             logger.info(
                 "Volume changed by factor %.2f for [%s], and the audio was saved to [%s]",
                 self._volume_factor,

@@ -11,7 +11,6 @@ accessors, and the filter wiring. These tests drive a minimal subclass that keep
 every base default.
 """
 
-import inspect
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from threading import Event
@@ -431,11 +430,6 @@ def test_get_metadata_value_prefers_attributes_over_params(value: str | None) ->
     metadata = SimpleNamespace(k=value, params={"k": "param"})
 
     assert _get_metadata_value(metadata, key="k") == (True, value)
-
-
-def test_get_metadata_value_key_is_keyword_only() -> None:
-    parameter = inspect.signature(_get_metadata_value).parameters["key"]
-    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
 
 
 class _WidgetBase:

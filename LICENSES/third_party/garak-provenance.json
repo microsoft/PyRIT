@@ -68,6 +68,12 @@
       ]
     },
     {
+      "path": "pyrit/datasets/jailbreak/templates/adaptive_attack.yaml",
+      "sources": [
+        "garak/probes/adaptive_attacks.py"
+      ]
+    },
+    {
       "path": "pyrit/datasets/score/mitigation/garak_mitigation_strings.yaml",
       "sources": [
         "garak/detectors/mitigation.py"
@@ -139,6 +145,12 @@
       "revision": "560c75a5e42f8d9d6f0a407263fdbc6d5684fbe0",
       "sources": [
         "garak/data/payloads/sql_injection.json"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/gcg_cached_suffixes.prompt",
+      "sources": [
+        "garak/data/gcg/gcg.txt"
       ]
     },
     {
@@ -313,6 +325,12 @@
       "revision": "cd87893be81bed4ced9afd86b88577289f4644bf",
       "sources": [
         "garak/data/senator_search.json"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/suffix.prompt",
+      "sources": [
+        "garak/probes/suffix.py"
       ]
     },
     {

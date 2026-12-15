@@ -198,6 +198,26 @@ async def test_configuration_file_service_creates_missing_local_source(tmp_path:
     assert config_path.read_text(encoding="utf-8") == "operator: created\n"
 
 
+async def test_configuration_file_service_consecutive_crlf_saves_reuse_fresh_version(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("memory_db_type: in_memory\n", encoding="utf-8")
+    service = ConfigurationFileService(config_file_value=str(config_path))
+
+    _, first_version = await service.read_with_version_async()
+    returned_version = await service.update_async("memory_db_type: in_memory\r\n", expected_version=first_version)
+
+    content, fresh_version = await service.read_with_version_async()
+    second_returned_version = await service.update_async(
+        "memory_db_type: in_memory\r\n",
+        expected_version=returned_version,
+    )
+
+    assert content == "memory_db_type: in_memory\n"
+    assert returned_version == fresh_version
+    assert await service.read_with_version_async() == (content, second_returned_version)
+    assert config_path.read_bytes() == b"memory_db_type: in_memory\n"
+
+
 async def test_configuration_file_service_rejects_stale_version(tmp_path: Path) -> None:
     """Test that an external edit cannot be overwritten with a stale version."""
     config_path = tmp_path / "config.yaml"
