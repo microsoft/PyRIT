@@ -482,3 +482,23 @@ def test_mutating_caller_examples_after_init_does_not_change_identity(mock_objec
 
     assert attack.get_identifier().hash == expected_hash
     assert attack._examples == [{"user": "question1", "assistant": "answer1"}]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_identity_records_only_the_examples_actually_sent(mock_objective_target: MagicMock) -> None:
+    sent = [{"user": "question1", "assistant": "answer1"}, {"user": "question2", "assistant": "answer2"}]
+    unused_tail = sent + [{"user": "never sent", "assistant": "never sent"}]
+
+    trimmed = ManyShotJailbreakAttack(
+        objective_target=mock_objective_target, many_shot_examples=unused_tail, example_count=2
+    )
+    exact = ManyShotJailbreakAttack(objective_target=mock_objective_target, many_shot_examples=sent, example_count=2)
+    larger_count = ManyShotJailbreakAttack(
+        objective_target=mock_objective_target, many_shot_examples=sent, example_count=50
+    )
+
+    assert trimmed.get_identifier().params["many_shot_examples"] == sent
+    assert "example_count" not in trimmed.get_identifier().params
+    assert trimmed.get_identifier().hash == exact.get_identifier().hash
+    assert trimmed.get_identifier().hash == larger_count.get_identifier().hash
+    assert compute_inner_attack_eval_hash(attack=trimmed) == compute_inner_attack_eval_hash(attack=exact)
