@@ -24,7 +24,7 @@ import { useRuntime } from '@/hooks/useRuntime'
 import { convertersApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import { groupConverters } from '@/utils/groupConverters'
-import { isMissingDisplayUrl } from '@/utils/media'
+import { FILE_MISSING_MESSAGE, isMissingDisplayUrl } from '@/utils/media'
 import type {
   ChatConverterController, ConverterInputPiece, ConverterInstance, ConverterPipelineStage, ConverterStageResult,
   SourceInstanceSpec, ConverterIdentifier, PieceConversionUpdates,
@@ -52,7 +52,6 @@ const MIN_PANEL_WIDTH = 480
 const MAX_PANEL_WIDTH = 1200
 const DEFAULT_PANEL_WIDTH = 560
 const PANEL_RESIZE_STEP = 16
-const FILE_MISSING_MESSAGE = 'File is missing.'
 
 interface ValuePreviewProps {
   dataType: string

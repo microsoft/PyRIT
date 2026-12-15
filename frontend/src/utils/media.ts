@@ -110,6 +110,9 @@ function isFetchableMediaUrl(value: string): boolean {
     || value.startsWith('blob:')
 }
 
+/** Shown wherever a media preview's file is missing. */
+export const FILE_MISSING_MESSAGE = 'File is missing.'
+
 /** A backend display URL that is not a fetchable URL means the stored file is missing. */
 export function isMissingDisplayUrl(valueUrl: string | null | undefined): boolean {
   const explicit = valueUrl?.trim() ?? ''

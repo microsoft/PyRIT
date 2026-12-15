@@ -9253,9 +9253,7 @@ describe("ChatWindow Integration", () => {
   const signedQrStored = "https://acct.blob.core.windows.net/results/prompt-memory-entries/images/qr.png";
   const signedQrUrl = `${signedQrStored}?sv=2024&sig=test`;
 
-  async function convertTextToSignedQrImage(): Promise<void> {
-    const stored = signedQrStored;
-    const signed = signedQrUrl;
+  async function convertTextToSignedQrImage(stored = signedQrStored, signed = signedQrUrl): Promise<void> {
     const imageTarget = {
       ...mockTarget,
       capabilities: buildCapabilities({ supported_input_modalities: ["text", "image_path"] }),
@@ -9331,6 +9329,26 @@ describe("ChatWindow Integration", () => {
     const editor = within(await screen.findByTestId("conversation-editor"));
     expect(editor.getByTestId("converted-file-preview-image")).toHaveAttribute("src", signedQrUrl);
     expect(editor.getByTestId("converted-file-open")).toHaveAttribute("href", signedQrUrl);
+  });
+
+  it("should show the missing-file state in the composer and editor chips when the display URL is not a URL", async () => {
+    const user = userEvent.setup();
+    // The shared mapper returns the stored path as the display URL when a local file is missing.
+    const missing = "/results/missing/qr.png";
+    await convertTextToSignedQrImage(missing, missing);
+
+    const chip = within(screen.getByTestId("converted-file-chip"));
+    expect(chip.getByRole("status")).toHaveTextContent("File is missing.");
+    expect(chip.getByText("qr.png")).toBeInTheDocument();
+    expect(chip.queryByTestId("converted-file-preview-image")).not.toBeInTheDocument();
+    expect(chip.queryByTestId("converted-file-open")).not.toBeInTheDocument();
+    expect(chip.getByRole("button", { name: "Clear converted file" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Edit Conversation", exact: true }));
+    const editorChip = within(within(await screen.findByTestId("conversation-editor")).getByTestId("converted-file-chip"));
+    expect(editorChip.getByRole("status")).toHaveTextContent("File is missing.");
+    expect(editorChip.queryByTestId("converted-file-preview-image")).not.toBeInTheDocument();
+    expect(editorChip.queryByTestId("converted-file-open")).not.toBeInTheDocument();
   });
 
   it("should auto-clear a stale text→text conversion when the typed text diverges from the original", async () => {

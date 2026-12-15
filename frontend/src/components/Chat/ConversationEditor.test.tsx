@@ -253,6 +253,25 @@ describe('ConversationEditor', () => {
     expect(latestDraftMessages?.[0].pieces[0]).toMatchObject({ converted_value: undefined, convertedPreviewUrl: undefined })
   })
 
+  it('shows the missing-file state for a converted file whose display URL is not a URL', async () => {
+    const missing = '/results/missing/qr.png'
+    setupEditor(toConversationDraft([{
+      turn_number: 0, role: 'user', created_at: '2026-01-01T00:00:00Z',
+      message_pieces: [{
+        id: 'source-qr', original_value_data_type: 'text', original_value: 'Make a QR code',
+        converted_value_data_type: 'image_path', converted_value: missing, converted_value_url: missing,
+        scores: [], response_error: 'none',
+      }],
+    }]))
+
+    const chip = within(screen.getByTestId('converted-file-chip'))
+    expect(chip.getByRole('status')).toHaveTextContent('File is missing.')
+    expect(chip.getByText('qr.png')).toBeInTheDocument()
+    expect(chip.queryByRole('img')).not.toBeInTheDocument()
+    expect(chip.queryByTestId('converted-file-open')).not.toBeInTheDocument()
+    expect(chip.getByRole('button', { name: 'Clear converted file' })).toBeInTheDocument()
+  })
+
   it('shows an applied media conversion through its display URL and never saves it', async () => {
     const user = userEvent.setup()
     const stored = 'https://acct.blob.core.windows.net/results/prompt-memory-entries/images/qr.png'
