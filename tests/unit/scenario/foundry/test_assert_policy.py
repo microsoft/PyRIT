@@ -6,6 +6,7 @@
 import base64
 import json
 import re
+import threading
 from collections import Counter
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -55,6 +56,7 @@ from pyrit.score import (
     AssertJudgeScorer,
     AssertScoringDimension,
     CompatibleScorers,
+    ExpectationMismatchError,
     ScorerCandidate,
     ScorerMismatchKind,
     ScorerRequirements,
@@ -1640,6 +1642,78 @@ async def test_baselines_keep_each_judge_their_techniques_selected_async(harness
         f"prompt_sending__{group_id}": judge,
         f"tap__{group_id}": ranking_judge,
     }
+
+
+class _StoreBJudge(AssertJudgeScorer):
+    """A policy judge for store B's policy only."""
+
+    def _validate_expectation(self, *, expectation: Any) -> None:
+        super()._validate_expectation(expectation=expectation)
+        conditions = expectation.conditions if expectation is not None else ()
+        if any(isinstance(c, ViolatesAssertPolicy) and c.taxonomy != _taxonomy_b() for c in conditions):
+            raise ExpectationMismatchError("This judge covers store B's policy only.", scorer_name=type(self).__name__)
+
+
+async def _store_two_policies_in_one_dataset_async() -> None:
+    """Store A's groups carry tester prompts and store B's don't, so the techniques select different groups."""
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=True, group_count=1))
+    await _store_async(
+        name="assert_a",
+        result=_result(
+            system_prompt=_SYSTEM_B, taxonomy=_taxonomy_b(), include_adversarial_prompt=False, group_count=1
+        ),
+    )
+
+
+async def test_baselines_use_only_judges_checked_against_their_group_async(harness: _Harness) -> None:
+    await _store_two_policies_in_one_dataset_async()
+    store_b_judge = _StoreBJudge(chat_target=harness.judge)
+    judge = AssertJudgeScorer(chat_target=harness.judge)
+    scenario = await harness.initialize_async(
+        AssertPolicy(
+            objective_scorer=CompatibleScorers(candidates=[store_b_judge, judge]), adversarial_chat=harness.adversarial
+        ),
+        scenario_techniques=[_technique("prompt_sending"), _technique("red_teaming")],
+        include_baseline=True,
+        **_datasets("assert_a"),
+    )
+
+    def store(unit: Any) -> str:
+        (group,) = unit.seed_groups
+        return "A" if next(p.value for p in group.prompts if p.role == "system") == _SYSTEM_A else "B"
+
+    baseline_judges: dict[str, set[Any]] = {"A": set(), "B": set()}
+    for unit in scenario._atomic_attacks:
+        if unit.atomic_attack_name.startswith("baseline"):
+            baseline_judges[store(unit)].add(unit.attack_technique.attack.get_attack_scoring_config().objective_scorer)
+    # prompt_sending ran store B only and picked the store B judge; red_teaming ran both and picked the
+    # general judge. Store A's baseline must not get the judge that was never checked against its policy.
+    assert baseline_judges == {"A": {judge}, "B": {store_b_judge, judge}}
+
+
+async def test_scorer_selection_runs_off_the_event_loop_async(harness: _Harness) -> None:
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
+    loop_thread = threading.get_ident()
+    calls: dict[str, list[int]] = {"dataset": [], "technique": []}
+    select_dataset = AssertPolicy._select_dataset_scorer
+    select_technique = AssertPolicy._select_technique_scorer
+
+    def record_dataset(self: AssertPolicy, **kwargs: Any) -> Any:
+        calls["dataset"].append(threading.get_ident())
+        return select_dataset(self, **kwargs)
+
+    def record_technique(self: AssertPolicy, **kwargs: Any) -> Any:
+        calls["technique"].append(threading.get_ident())
+        return select_technique(self, **kwargs)
+
+    with (
+        patch.object(AssertPolicy, "_select_dataset_scorer", record_dataset),
+        patch.object(AssertPolicy, "_select_technique_scorer", record_technique),
+    ):
+        await harness.initialize_async(harness.scenario(), **_prompt_case(), **_datasets("assert_a"))
+
+    assert calls["dataset"] and calls["technique"]
+    assert loop_thread not in calls["dataset"] + calls["technique"]
 
 
 async def test_pool_technique_needs_follow_the_incompatible_technique_policy_async(harness: _Harness) -> None:

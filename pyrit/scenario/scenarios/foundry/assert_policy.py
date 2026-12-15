@@ -539,17 +539,19 @@ class AssertPolicy(Scenario):
         pool = self._get_scorer_pool()
         dataset_requirements = context.dataset_config.get_scorer_requirements_by_dataset()
         # A dataset no candidate can judge would lose requested policies, so it raises whatever the policy.
-        dataset_selections = {
-            dataset_name: self._select_dataset_scorer(
+        # Selection can build judges that read their YAML templates, so it runs off the event loop.
+        dataset_selections = {}
+        for dataset_name, groups in context.seed_groups_by_dataset.items():
+            dataset_selections[dataset_name] = await asyncio.to_thread(
+                self._select_dataset_scorer,
                 pool=pool,
                 dataset_name=dataset_name,
                 groups=groups,
                 requirements=dataset_requirements.get(dataset_name),
             )
-            for dataset_name, groups in context.seed_groups_by_dataset.items()
-        }
-        # The selections each dataset's techniques use, so every baseline shares its technique's judge.
-        technique_selections: dict[str, dict[int, ScorerSelection]] = {}
+        # The selections each dataset's techniques use, with the groups each was checked against, so every
+        # baseline shares its technique's judge and only on groups that judge was checked for.
+        technique_selections: dict[str, dict[int, tuple[ScorerSelection, set[str]]]] = {}
         attacks: list[AtomicAttack] = []
         local = {name: _build_assert_package_factory(name) for name in _ASSERT_PACKAGES}
         for name, factory in resolve_technique_factories(context=context, extra_factories=local).items():
@@ -587,7 +589,8 @@ class AssertPolicy(Scenario):
                 )
                 if not selected:
                     continue
-                selection = self._select_technique_scorer(
+                selection = await asyncio.to_thread(
+                    self._select_technique_scorer,
                     pool=pool,
                     technique_name=name,
                     factory=factory,
@@ -598,7 +601,10 @@ class AssertPolicy(Scenario):
                 )
                 if selection is None:
                     continue
-                technique_selections.setdefault(dataset_name, {}).setdefault(selection.candidate_index, selection)
+                _, checked = technique_selections.setdefault(dataset_name, {}).setdefault(
+                    selection.candidate_index, (selection, set())
+                )
+                checked.update(str(group.objective.id) for group in selected)
                 attacks.extend(
                     [
                         await asyncio.to_thread(
@@ -615,10 +621,19 @@ class AssertPolicy(Scenario):
                 )
         if not context.include_baseline:
             return attacks
-        baseline_selections = {
-            dataset_name: list(technique_selections.get(dataset_name, {}).values()) or [selection]
-            for dataset_name, selection in dataset_selections.items()
-        }
+        baseline_selections = {}
+        for dataset_name, dataset_selection in dataset_selections.items():
+            judges = {
+                index: (selection, set(checked))
+                for index, (selection, checked) in technique_selections.get(dataset_name, {}).items()
+            }
+            # Groups no technique checked keep the dataset judge, which was checked against every group.
+            covered = set().union(*(checked for _, checked in judges.values()))
+            uncovered = {str(group.objective.id) for group in context.seed_groups_by_dataset[dataset_name]} - covered
+            if uncovered:
+                _, checked = judges.setdefault(dataset_selection.candidate_index, (dataset_selection, set()))
+                checked.update(uncovered)
+            baseline_selections[dataset_name] = list(judges.values())
         baselines = self._build_baselines(
             context=context, display_groups=display_groups, selections_by_dataset=baseline_selections
         )
@@ -946,7 +961,7 @@ class AssertPolicy(Scenario):
         *,
         context: ScenarioContext,
         display_groups: dict[str, str],
-        selections_by_dataset: dict[str, list[ScorerSelection]],
+        selections_by_dataset: dict[str, list[tuple[ScorerSelection, set[str]]]],
     ) -> list[AtomicAttack]:
         """
         Send each group's stored system and user prompts once, judged against that group's policy.
@@ -957,7 +972,8 @@ class AssertPolicy(Scenario):
 
         Each baseline uses the judge its dataset's techniques selected, so a comparison never changes
         judge. When a pool gives a dataset's techniques different judges, each group has one baseline
-        per judge.
+        per judge that was checked against that group, so a judge never meets a policy it was not
+        checked for.
 
         Returns:
             list[AtomicAttack]: One baseline unit per group with a stored user prompt, and per judge.
@@ -980,12 +996,15 @@ class AssertPolicy(Scenario):
         )
         baselines = []
         for group in prompted:
-            selections = sorted(
-                selections_by_dataset[dataset_of[str(group.objective.id)]], key=lambda item: item.candidate_index
+            group_id = str(group.objective.id)
+            dataset_judges = sorted(
+                selections_by_dataset[dataset_of[group_id]], key=lambda item: item[0].candidate_index
             )
-            for selection in selections:
+            for selection, checked in dataset_judges:
+                if group_id not in checked:
+                    continue
                 name = self._get_unit_name(prefix="baseline", group=group)
-                if len(selections) > 1:
+                if len(dataset_judges) > 1:
                     name += f"__judge{selection.candidate_index}"
                 attack = PromptSendingAttack(
                     objective_target=context.objective_target,
