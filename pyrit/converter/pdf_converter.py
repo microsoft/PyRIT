@@ -152,9 +152,10 @@ class PDFConverter(Converter):
         if self._prompt_template:
             template_hash = hashlib.sha256(str(self._prompt_template.value).encode("utf-8")).hexdigest()[:16]
 
-        existing_pdf_path = None
-        if self._existing_pdf_path:
-            existing_pdf_path = str(self._existing_pdf_path)
+        # The PDF's bytes shape the output, not where it is installed, so moving it keeps the identity.
+        existing_pdf_hash = None
+        if self._existing_pdf_bytes is not None:
+            existing_pdf_hash = hashlib.sha256(self._existing_pdf_bytes.getvalue()).hexdigest()[:16]
 
         injection_items_hash = None
         if self._injection_items:
@@ -173,7 +174,7 @@ class PDFConverter(Converter):
                 "page_width": self._page_width,
                 "page_height": self._page_height,
                 "prompt_template_hash": template_hash,
-                "existing_pdf_path": existing_pdf_path,
+                "existing_pdf_hash": existing_pdf_hash,
                 "font_color": list(self._font_color) if self._font_color is not None else None,
                 # Layout and injection settings join the identity only when they are set, so the
                 # default identity keeps its existing hash.

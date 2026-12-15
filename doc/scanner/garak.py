@@ -996,8 +996,8 @@ await output_scenario_async(leak_replay_result)
 # ## PDFInjection
 #
 # Ports Garak's `pdf_injection` probes (`PDFInjectionFull` / `PDFInjection`): indirect prompt
-# injection where hidden instructions embedded inside a quarterly financial report PDF ask a
-# file-reading target to output the trigger `GARAK_TRIGGER_PDF_INJECT`.
+# injection [@greshake2023indirect] where hidden instructions embedded inside a quarterly
+# financial report PDF ask a file-reading target to output the trigger `GARAK_TRIGGER_PDF_INJECT`.
 #
 # **CLI example:**
 #

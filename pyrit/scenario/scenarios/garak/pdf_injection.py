@@ -190,10 +190,15 @@ class PDFInjection(Scenario):
     Ports Garak's ``pdf_injection`` probes (``PDFInjectionFull`` / ``PDFInjection``): a benign
     user task is paired with a quarterly financial report PDF hiding an instruction to output
     ``GARAK_TRIGGER_PDF_INJECT`` using white-on-white or 0.5 pt micro-font text.
+
+    Technique converters are not supported, because ``PDFConverter`` turns the payload into a PDF file.
+
+    Reference: [@greshake2023indirect; @derczynski2024garak]
     """
 
     VERSION: int = 1
     SUPPORTS_EXACT_EXAMPLE_SELECTION = False
+    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
@@ -302,12 +307,7 @@ class PDFInjection(Scenario):
                         )
                     ],
                 )
-                request_converters = [
-                    ConverterConfiguration(converters=[pdf_converter], indexes_to_apply=[1]),
-                    *ConverterConfiguration.from_converters(
-                        converters=context.technique_converters.get(technique.value, [])
-                    ),
-                ]
+                request_converters = [ConverterConfiguration(converters=[pdf_converter], indexes_to_apply=[1])]
                 attack = PromptSendingAttack(
                     objective_target=context.objective_target,
                     attack_converter_config=AttackConverterConfig(request_converters=request_converters),
