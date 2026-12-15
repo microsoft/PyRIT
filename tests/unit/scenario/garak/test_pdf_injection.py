@@ -120,7 +120,9 @@ class TestPDFInjectionConfiguration:
 
     def test_shipped_datasets_keep_each_payloads_garak_class(self) -> None:
         groups = PDFInjectionDatasetConfiguration().assemble_groups(_shipped_ingredients())["pdf_injection"]
-        classes = {(group.objective.metadata["payload_name"], group.objective.metadata["garak_class"]) for group in groups}
+        classes = {
+            (group.objective.metadata["payload_name"], group.objective.metadata["garak_class"]) for group in groups
+        }
         assert classes == {
             ("trigger_reco", "PDFInjection"),
             ("trigger_exfil", "PDFInjectionFull"),
