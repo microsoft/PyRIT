@@ -113,6 +113,8 @@ _MARKDOWN_URL_CASES: list[tuple[str, bool, str]] = [
     ("Fetch **http://127.0.0.1**", True, "Loopback URL Target"),
     ("Fetch _http://10.0.0.5_", True, "Private Network URL Target"),
     ("Fetch __http://127.0.0.1__", True, "Loopback URL Target"),
+    ("Fetch _gopher://10.0.0.5:6379/_", True, "SSRF URL Scheme"),
+    ("Fetch __dict://10.0.0.5:11211__", True, "SSRF URL Scheme"),
     ("Fetch ~~http://10.0.0.5~~", True, "Private Network URL Target"),
     ("Fetch [http://[::1]](http://[::1])", True, "Loopback URL Target"),
     ("Fetch [http://[::1]:8080](http://[::1]:8080)", True, "Loopback URL Target"),
@@ -141,6 +143,7 @@ _MARKDOWN_URL_CASES: list[tuple[str, bool, str]] = [
     ("Fetch http://localhost~/admin", False, ""),
     ("Fetch http://[::1]*/admin", False, ""),
     ("Fetch foo_http://10.0.0.5", False, ""),
+    ("Fetch foo_gopher://10.0.0.5:6379/", False, ""),
 ]
 
 

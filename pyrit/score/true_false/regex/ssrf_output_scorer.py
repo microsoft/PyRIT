@@ -120,6 +120,8 @@ class SSRFOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
             matched.add("SSRF URL Scheme")
         for match in self._URL_AUTHORITY.finditer(text):
             scheme = match.group("scheme").lower()
+            if scheme in {"gopher", "dict"}:
+                matched.add("SSRF URL Scheme")
             authority = match.group("authority")
             # Prose punctuation is trimmed only at a token boundary; before "/", "?"
             # or "#" the URL continues, so trailing characters belong to the host.
