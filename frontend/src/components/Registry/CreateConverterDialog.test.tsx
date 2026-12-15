@@ -658,11 +658,11 @@ describe('CreateConverterDialog', () => {
   })
 
   it.each(['picker', 'drop'])('should preview an image from %s without changing its stored value and restore paths on Remove', async (method: string) => {
-    const user = userEvent.setup()
+    const user = setupFakeTimerUser()
     mockConverterParameters([{ name: 'source', type_name: 'Path', required: true }], 'PathConverter')
     const click = jest.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => undefined)
     renderDialog()
-    await selectConverterType('PathConverter')
+    await selectConverterType('PathConverter', user)
     const file = new File(['image'], 'sample.png', { type: 'image/png' })
     if (method === 'drop') fireEvent.drop(screen.getByRole('textbox', { name: 'source *' }), {
       dataTransfer: { types: ['Files'], files: [file, new File(['ignored'], 'second.png', { type: 'image/png' })] },
@@ -696,6 +696,7 @@ describe('CreateConverterDialog', () => {
     expect(path).toHaveValue('/sample/new.png')
     fireEvent.drop(path, { dataTransfer: { types: ['Files'], files: [file] } })
     await screen.findByAltText('Preview for source')
+    runPastSaveabilityDebounce()
     await user.click(await screen.findByRole('button', { name: 'Create as Temporary' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'path_converter', type: 'PathConverter', persist: false, params: { source: 'data:image/png;base64,aW1hZ2U=' },

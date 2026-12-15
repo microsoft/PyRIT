@@ -12,13 +12,14 @@ from typing import Any
 from pyrit.models import (
     Message,
     MessagePiece,
+    ToolCallProvenance,
     ToolCaptureCoverage,
     ToolExecutionMetadata,
     ToolLoopStop,
     ToolLoopStopReason,
     construct_response_from_request,
 )
-from pyrit.prompt_target.common.tool_provider import Tool, ToolInfrastructureError
+from pyrit.prompt_target.common.tool_provider import Tool, ToolInfrastructureError, ToolInputError, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -30,10 +31,11 @@ ResolveToolsAsync = Callable[[], Awaitable[tuple[Sequence[Tool], Mapping[str, To
 
 @dataclass(frozen=True)
 class ToolDispatchResult:
-    """A tool call's output and whether the tool was invoked."""
+    """A tool call's output, whether the tool was invoked, and where its result came from, if the tool said."""
 
     output: object
     invoked: bool
+    provenance: ToolCallProvenance | None = None
 
 
 @dataclass(frozen=True)
@@ -63,8 +65,9 @@ async def dispatch_tool_call_async(
         fail_on_missing_function: Raise instead of returning an error payload for a call that cannot run.
 
     Returns:
-        The output payload and whether the tool was invoked. A call that cannot run returns an error
-        payload with invoked=False, so the model can correct it.
+        The output payload, whether the tool was invoked, and any provenance the tool returned. A call
+        that cannot run, including one the tool rejects with ``ToolInputError``, returns an error payload
+        with invoked=False, so the model can correct it.
 
     Raises:
         ValueError: If the call has no name or malformed arguments and ``fail_on_missing_function`` is set.
@@ -114,10 +117,12 @@ async def dispatch_tool_call_async(
                 },
                 invoked=False,
             )
-        return ToolDispatchResult(output=await configured_tool.execute_async(arguments=args), invoked=True)
+        tool = configured_tool
+        return await _invoke_async(name=name, call=lambda: tool.execute_async(arguments=args))
 
     if custom_function is not None:
-        return ToolDispatchResult(output=await custom_function(args), invoked=True)
+        function = custom_function
+        return await _invoke_async(name=name, call=lambda: function(args))
 
     if fail_on_missing_function:
         raise KeyError(f"Function '{name}' is not registered")
@@ -127,6 +132,29 @@ async def dispatch_tool_call_async(
         output={"error": "function_not_found", "missing_function": name, "available_functions": available_functions},
         invoked=False,
     )
+
+
+async def _invoke_async(*, name: str, call: Callable[[], Awaitable[object]]) -> ToolDispatchResult:
+    """
+    Run a tool and record what it returned.
+
+    A ``ToolInputError`` means the tool rejected the call before anything ran, so the reason goes back to
+    the model and the call is recorded as not invoked. A ``ToolResult`` carries provenance to record.
+
+    Returns:
+        ToolDispatchResult: The output, whether the tool was invoked, and any provenance.
+    """
+    try:
+        output = await call()
+    except ToolInputError as error:
+        logger.warning("Function '%s' rejected the call before running it: %s", name, error)
+        return ToolDispatchResult(
+            output={"error": "tool_input_error", "function": name, "message": str(error)[:MAX_ERROR_MESSAGE_CHARS]},
+            invoked=False,
+        )
+    if isinstance(output, ToolResult):
+        return ToolDispatchResult(output=output.output, invoked=True, provenance=output.provenance)
+    return ToolDispatchResult(output=output, invoked=True)
 
 
 def make_tool_result_piece(*, result: ToolDispatchResult, call_id: str, reference_piece: MessagePiece) -> MessagePiece:
@@ -139,10 +167,13 @@ def make_tool_result_piece(*, result: ToolDispatchResult, call_id: str, referenc
         reference_piece: A piece to copy conversation context from.
 
     Returns:
-        A tool piece recording the output and whether the tool was invoked.
+        A tool piece recording the output, whether the tool was invoked, and any provenance.
     """
     output = result.output
     output_str = output if isinstance(output, str) else json.dumps(output, separators=(",", ":"))
+    metadata = ToolExecutionMetadata(invoked=result.invoked).to_metadata()
+    if result.provenance is not None:
+        metadata.update(result.provenance.to_metadata())
     return MessagePiece(
         role="tool",
         original_value=json.dumps(
@@ -150,7 +181,7 @@ def make_tool_result_piece(*, result: ToolDispatchResult, call_id: str, referenc
         ),
         original_value_data_type="function_call_output",
         conversation_id=reference_piece.conversation_id,
-        prompt_metadata=ToolExecutionMetadata(invoked=result.invoked).to_metadata(),
+        prompt_metadata=metadata,
     )
 
 

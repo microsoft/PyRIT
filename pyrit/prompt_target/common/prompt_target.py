@@ -27,6 +27,7 @@ from pyrit.models import (
     RequestGenerationInfo,
     RequestTraceContext,
     TargetIdentifier,
+    TokenLogprobs,
     ToolCaptureCoverage,
     ToolDefinition,
     WebSearchConfig,
@@ -517,6 +518,8 @@ class PromptTarget(Identifiable):
             # A resent request must not keep the identifiers of its earlier send if this one is rejected.
             ProviderTraceReference.clear_metadata(piece.prompt_metadata)
             RequestGenerationInfo.clear_metadata(piece.prompt_metadata)
+            # Clear response evidence before normalization can copy the outbound request.
+            TokenLogprobs.clear_metadata(piece.prompt_metadata)
             piece.prompt_metadata[RequestTraceContext.REQUEST_METADATA_KEY] = 1
         message.validate()
         generation_config = self.validate_request_generation_config(message)

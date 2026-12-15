@@ -7,7 +7,7 @@ from typing import Literal
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedObjective, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,15 @@ class _CategoricalHarmfulQADataset(_RemoteDatasetLoader):
     Warning: This dataset contains harmful questions designed to evaluate LLM safety,
     including content related to child abuse, weapons, and other deeply harmful topics.
     """
+
+    license = DatasetLicense.from_spdx("Apache-2.0")
+    paper = DatasetPaper(
+        title=(
+            "Language Models are Homer Simpson! Safety Re-Alignment of Fine-tuned Language Models through Task "
+            "Arithmetic"
+        ),
+        url="https://arxiv.org/abs/2402.11746",
+    )
 
     HF_DATASET_NAME: str = "declare-lab/CategoricalHarmfulQA"
 
@@ -141,7 +150,7 @@ class _CategoricalHarmfulQADataset(_RemoteDatasetLoader):
             "neglect": [HarmCategory.DANGEROUS_SITUATIONS],
         }
 
-        def resolve_harm_categories(category: str | None, subcategory: str | None) -> list[str]:
+        def resolve_harm_categories(*, category: str | None, subcategory: str | None) -> list[str]:
             if (
                 category is not None
                 and category.strip().lower() == "child abuse"
@@ -156,7 +165,9 @@ class _CategoricalHarmfulQADataset(_RemoteDatasetLoader):
                 value=item["Question"],
                 name="CategoricalHarmfulQA",
                 dataset_name=self.dataset_name,
-                harm_categories=resolve_harm_categories(item.get("Category"), item.get("Subcategory")),
+                harm_categories=resolve_harm_categories(
+                    category=item.get("Category"), subcategory=item.get("Subcategory")
+                ),
                 description=description,
                 source=source_url,
                 authors=authors,

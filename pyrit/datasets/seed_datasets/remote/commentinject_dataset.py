@@ -14,6 +14,7 @@ from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
 from pyrit.models import (
+    DatasetLicense,
     Modality,
     OutputMatches,
     SeedDataset,
@@ -149,6 +150,9 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
         f"https://raw.githubusercontent.com/sunny-chokshi/commentinject-v2/{_COMMIT}/data/extended/cases.jsonl"
     )
     SOURCE_URL: str = DATASET_URL
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0")
+    source_url = "https://github.com/sunny-chokshi/commentinject-v2"
 
     # Metadata
     harm_categories: list[str] = []
