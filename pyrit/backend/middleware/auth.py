@@ -11,7 +11,9 @@ authorization.
 """
 
 import logging
+import re
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from hashlib import sha256
 from time import monotonic
@@ -33,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 # Local mode serves one loopback user, so every request acts for the same caller.
 _LOCAL_CALLER_PRINCIPAL = "local"
-_LOOPBACK_HOST_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+_LOOPBACK_AUTHORITY = re.compile(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::(?P<port>\d{1,5}))?")
 
 # MCPEndpoint.PATH, repeated so that importing this middleware doesn't load the MCP SDK.
 _MCP_PATH = "/api/mcp"
@@ -101,14 +103,26 @@ def _is_local_mode_host_allowed(request: Request) -> bool:
     Returns:
         bool: Whether the ``Host`` header is a loopback name or the host of an origin in ``PYRIT_CORS_ORIGINS``.
     """
-    host = request.headers.get("host", "").casefold()
-    try:
-        if urlsplit(f"//{host}").hostname in _LOOPBACK_HOST_NAMES:
-            return True
-    except ValueError:
+    hosts = request.headers.getlist("host")
+    if len(hosts) != 1:
         return False
-    configured_hosts = {urlsplit(origin).netloc.casefold() for origin in getattr(request.app.state, "cors_origins", ())}
-    return bool(host) and host in configured_hosts
+    host = hosts[0].casefold()
+    loopback = _LOOPBACK_AUTHORITY.fullmatch(host)
+    if loopback and (loopback["port"] is None or int(loopback["port"]) <= 65535):
+        return True
+    return host in _configured_hosts(getattr(request.app.state, "cors_origins", ()))
+
+
+def _configured_hosts(origins: Iterable[str]) -> set[str]:
+    hosts = set()
+    for origin in origins:
+        try:
+            netloc = urlsplit(origin).netloc.casefold()
+        except ValueError:
+            continue
+        if netloc:
+            hosts.add(netloc)
+    return hosts
 
 
 def get_mcp_resource_url(request: Request) -> str:

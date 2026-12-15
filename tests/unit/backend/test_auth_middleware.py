@@ -415,7 +415,7 @@ def _local_app(*, cors_origins: frozenset[str] = frozenset()) -> FastAPI:
     "host", ["localhost", "localhost:8000", "LOCALHOST:8000", "127.0.0.1:8000", "[::1]:8000", "pyrit.example:8443"]
 )
 def test_local_mode_allows_loopback_and_configured_hosts(host: str) -> None:
-    app = _local_app(cors_origins=frozenset({"https://pyrit.example:8443"}))
+    app = _local_app(cors_origins=frozenset({"https://pyrit.example:8443", "http://[bad", "*"}))
 
     response = TestClient(app).get("/api/targets", headers={"Host": host})
 
@@ -423,13 +423,35 @@ def test_local_mode_allows_loopback_and_configured_hosts(host: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "host", ["rebind.attacker.test:8000", "127.0.0.1.attacker.test", "localhost.attacker.test", "[bad", ""]
+    "host",
+    [
+        "rebind.attacker.test:8000",
+        "127.0.0.1.attacker.test",
+        "localhost.attacker.test",
+        "attacker.test@localhost",
+        "localhost:abc",
+        "localhost:65536",
+        "[::1]:",
+        "[bad",
+        "",
+    ],
 )
 def test_local_mode_rejects_other_hosts(host: str) -> None:
-    response = TestClient(_local_app()).get("/api/targets", headers={"Host": host})
+    response = TestClient(_local_app(cors_origins=frozenset({"*"}))).get("/api/targets", headers={"Host": host})
 
     assert response.status_code == 400
     assert response.json() == {"detail": "Invalid host header"}
+
+
+async def test_local_mode_rejects_duplicate_host_headers() -> None:
+    request = _request_with_policy(AuthenticationPolicy(mode="local"))
+    request.scope["headers"] = [(b"host", b"localhost"), (b"host", b"localhost")]
+    call_next_async = AsyncMock()
+
+    response = await _make_middleware().dispatch(request, call_next_async)
+
+    assert response.status_code == 400
+    call_next_async.assert_not_called()
 
 
 def test_entra_mode_does_not_check_host() -> None:
