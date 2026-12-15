@@ -320,6 +320,39 @@ class TestTemporaryComponents:
         assert properties["register"]["default"] is True
         assert "register_instance" not in properties
 
+    @pytest.mark.parametrize("register", [True, False])
+    @pytest.mark.parametrize(
+        ("router", "path", "type_name", "params", "missing", "registry"),
+        [
+            (converters.router, "/api/converters", "CaesarConverter", {}, "caesar_offset", ConverterRegistry),
+            (scorers.router, "/api/scorers", "SubStringScorer", {}, "substring", ScorerRegistry),
+            # An empty target reference is treated as omitted.
+            (scorers.router, "/api/scorers", "HarmBenchScorer", {"chat_target": ""}, "chat_target", ScorerRegistry),
+        ],
+    )
+    def test_rest_build_reports_a_missing_required_parameter(
+        self,
+        *,
+        router: APIRouter,
+        path: str,
+        type_name: str,
+        params: dict[str, JSONValue],
+        missing: str,
+        registry: type[ConverterRegistry] | type[ScorerRegistry],
+        register: bool,
+    ) -> None:
+        app = FastAPI()
+        app.state.authentication_policy = AuthenticationPolicy(mode="local")
+        app.include_router(router, prefix="/api")
+        payload: dict[str, JSONValue] = {"type": type_name, "params": params, "register": register}
+        if register:
+            payload["name"] = "created"
+        with TestClient(app) as client:
+            response = client.post(path, json=payload)
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"] == f"'{type_name}' is missing required parameter(s): {missing}"
+        assert registry.get_registry_singleton().instances.get_names() == []
+
     async def test_temperature_reconstruction_is_private_and_preserves_auth_async(self) -> None:
         source = source_target()
         registry = TargetRegistry.get_registry_singleton()
