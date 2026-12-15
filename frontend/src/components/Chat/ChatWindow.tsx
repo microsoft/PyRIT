@@ -1543,6 +1543,7 @@ export default function ChatWindow({
           const conversion = activePieceConversions[piece.draftId]
           return conversion ? {
             ...piece, converted_value: conversion.convertedValue,
+            convertedPreviewUrl: conversion.convertedValueUrl,
             converted_value_data_type: conversion.convertedDataType,
             applied_converter_ids: conversion.converterInstanceIds,
             applied_converter_provenance: conversion.converterProvenance,

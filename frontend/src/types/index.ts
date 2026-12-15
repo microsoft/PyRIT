@@ -75,6 +75,8 @@ export interface ConverterInputPiece {
   name: string
   dataType: string
   value: string
+  /** Display-only URL for media `value` (signed for blob storage); never sent. `value` is what is sent. */
+  displayUrl?: string | undefined
   file?: File | undefined
 }
 
@@ -1248,6 +1250,8 @@ export type ConversationDraftRole = 'system' | 'user' | 'simulated_assistant' | 
 export interface ConversationDraftPiece extends MessagePieceRequest {
   readonly draftId: string
   previewUrl?: string | undefined
+  /** Display-only URL for media `converted_value` (signed for blob storage); never sent. */
+  convertedPreviewUrl?: string | undefined
   filename?: string | undefined
   file?: File | undefined
 }

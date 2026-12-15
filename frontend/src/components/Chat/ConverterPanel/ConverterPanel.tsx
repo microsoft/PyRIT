@@ -24,6 +24,7 @@ import { useRuntime } from '@/hooks/useRuntime'
 import { convertersApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import { groupConverters } from '@/utils/groupConverters'
+import { isMissingDisplayUrl } from '@/utils/media'
 import type {
   ChatConverterController, ConverterInputPiece, ConverterInstance, ConverterPipelineStage, ConverterStageResult,
   SourceInstanceSpec, ConverterIdentifier, PieceConversionUpdates,
@@ -51,6 +52,7 @@ const MIN_PANEL_WIDTH = 480
 const MAX_PANEL_WIDTH = 1200
 const DEFAULT_PANEL_WIDTH = 560
 const PANEL_RESIZE_STEP = 16
+const FILE_MISSING_MESSAGE = 'File is missing.'
 
 interface ValuePreviewProps {
   dataType: string
@@ -59,7 +61,7 @@ interface ValuePreviewProps {
   sectionTestId?: string
   testId?: string | undefined
   value?: string | undefined
-  /** Fetchable URL for media `value` from the server (signed for blob storage). */
+  /** Display URL for media `value` from the server (signed for blob storage); a non-URL means the file is missing. */
   displayUrl?: string | null | undefined
   editorLabel?: string
   allowSelection?: boolean
@@ -115,6 +117,8 @@ function ValuePreview({
     content = <Text className={styles.emptyPreview}>{emptyText}</Text>
   } else if (!isPathDataType(dataType)) {
     content = <pre className={styles.previewPre}>{value}</pre>
+  } else if (isMissingDisplayUrl(displayUrl)) {
+    content = <Text className={styles.hintText} role="status">{FILE_MISSING_MESSAGE}</Text>
   } else {
     const mediaUrl = displayUrl ?? (value.startsWith('blob:') ? value : buildMediaUrl(value))
     const attachmentKind = dataTypeToAttachmentKind(dataType)
@@ -502,6 +506,7 @@ export default function ConverterPanel({
               : undefined}
             testId="converter-input-value"
             value={workingInputs[input.id] ?? input.value}
+            displayUrl={workingInputs[input.id] === undefined ? input.displayUrl : undefined}
           />)}
           {isLoading && (
             <div className={styles.loading} data-testid="converter-panel-loading">
@@ -640,6 +645,7 @@ export default function ConverterPanel({
                         label="Original message"
                         dataType={input.dataType}
                         value={input.value}
+                        displayUrl={input.displayUrl}
                         emptyText="The original message is empty."
                         testId="converter-original-message"
                       />

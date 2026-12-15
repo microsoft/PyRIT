@@ -110,6 +110,12 @@ function isFetchableMediaUrl(value: string): boolean {
     || value.startsWith('blob:')
 }
 
+/** A backend display URL that is not a fetchable URL means the stored file is missing. */
+export function isMissingDisplayUrl(valueUrl: string | null | undefined): boolean {
+  const explicit = valueUrl?.trim() ?? ''
+  return explicit !== '' && !isFetchableMediaUrl(explicit)
+}
+
 function referencePath(url: string): string {
   if (url.startsWith('/api/media')) {
     const queryIndex = url.indexOf('?')
@@ -205,7 +211,7 @@ export function mapMediaUrl({ dataType, value, valueUrl }: MapMediaUrlInput): Ma
 
   const explicit = valueUrl?.trim() ?? ''
   const stored = value.trim()
-  if (explicit && !isFetchableMediaUrl(explicit)) return { status: 'missing' }
+  if (isMissingDisplayUrl(explicit)) return { status: 'missing' }
 
   const url = explicit || (isFetchableMediaUrl(stored) ? stored : '')
   if (!url) return { status: 'missing' }
