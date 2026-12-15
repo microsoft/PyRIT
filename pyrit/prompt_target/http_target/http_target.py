@@ -129,7 +129,13 @@ class HTTPTarget(PromptTarget):
 
     @classmethod
     def _is_credential_header(cls, name: str) -> bool:
-        return name.lower() in cls._CREDENTIAL_HEADERS or cls._is_sensitive_query_param(name)
+        # Header names arrive lower-cased, so compound names such as `accesstoken` or `clientsecret`
+        # have no camelCase boundary; match words that end in a credential term instead.
+        name = name.lower()
+        if name in cls._CREDENTIAL_HEADERS:
+            return True
+        words = (word for word in re.split(r"[^a-z0-9]+", name) if word)
+        return any(word.endswith(term) for word in words for term in cls._CREDENTIAL_QUERY_NAME_TOKENS)
 
     def __init__(
         self,
@@ -395,13 +401,15 @@ class HTTPTarget(PromptTarget):
         Raises:
             httpx.TooManyRedirects: If the client's redirect limit is exceeded.
         """
+        origin = (request.url.scheme, request.url.host, request.url.port)
         response = await client.send(request, follow_redirects=False)
         history: list[httpx.Response] = []
         while self.follow_redirects and response.next_request is not None:
             if len(history) >= client.max_redirects:
                 raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=response.next_request)
             next_request = response.next_request
-            if self._get_destination_origin(str(next_request.url)) != self._destination_origin:
+            # httpx.URL drops default ports, so an explicit `:443` still matches its redirects.
+            if (next_request.url.scheme, next_request.url.host, next_request.url.port) != origin:
                 for name in [name for name in next_request.headers if self._is_credential_header(name)]:
                     del next_request.headers[name]
             history.append(response)

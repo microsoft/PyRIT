@@ -59,7 +59,9 @@ def mock_http_response() -> httpx.Response:
 
 
 def _sent_request(mock_send: AsyncMock, *, call_index: int = -1) -> httpx.Request:
-    return mock_send.call_args_list[call_index].args[0]
+    request = mock_send.call_args_list[call_index].args[0]
+    assert isinstance(request, httpx.Request)
+    return request
 
 
 def _assert_sent_json_prompt(request: httpx.Request, *, prompt: str) -> None:
@@ -510,9 +512,18 @@ async def test_send_prompt_async_without_callback_stores_decoded_text(mock_send,
 
 _CREDENTIAL_REDIRECT_REQUEST = (
     "POST /api HTTP/1.1\nHost: example.com\nAuthorization: Bearer secret\nApi-Key: secret\n"
-    "X-Session-Token: secret\nCookie: session=secret\nX-Trace: keep\n\n{PROMPT}"
+    "X-Session-Token: secret\naccessToken: secret\nclientSecret: secret\nauthToken: secret\n"
+    "Cookie: session=secret\nX-Trace: keep\n\n{PROMPT}"
 )
-_CREDENTIAL_HEADER_NAMES = ("authorization", "api-key", "x-session-token", "cookie")
+_CREDENTIAL_HEADER_NAMES = (
+    "authorization",
+    "api-key",
+    "x-session-token",
+    "accesstoken",
+    "clientsecret",
+    "authtoken",
+    "cookie",
+)
 
 
 def _redirecting_transport(*, location: str, requests: list[httpx.Request]) -> httpx.MockTransport:
@@ -546,20 +557,19 @@ async def test_send_prompt_async_drops_credential_headers_on_cross_origin_redire
     assert requests[1].content == b"prompt"
 
 
-async def test_send_prompt_async_keeps_credential_headers_on_same_origin_redirect(patch_central_database):
+@pytest.mark.parametrize("host", ["example.com", "example.com:443"])
+async def test_send_prompt_async_keeps_credential_headers_on_same_origin_redirect(patch_central_database, host):
     requests: list[httpx.Request] = []
     target = HTTPTarget(
-        http_request=_CREDENTIAL_REDIRECT_REQUEST,
-        transport=_redirecting_transport(location="/moved", requests=requests),
+        http_request=_CREDENTIAL_REDIRECT_REQUEST.replace("Host: example.com", f"Host: {host}"),
+        transport=_redirecting_transport(location="https://example.com/moved", requests=requests),
     )
 
     response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
 
     assert response[0].get_value() == "final"
     assert str(requests[1].url) == "https://example.com/moved"
-    assert requests[1].headers["api-key"] == "secret"
-    assert requests[1].headers["x-session-token"] == "secret"
-    assert requests[1].headers["authorization"] == "Bearer secret"
+    assert all(requests[1].headers[name] for name in _CREDENTIAL_HEADER_NAMES if name != "cookie")
 
 
 async def test_send_prompt_async_disables_redirects_when_requested(patch_central_database):

@@ -164,7 +164,7 @@ async def test_send_prompt_async_redirect_keeps_credential_headers_only_on_origi
     target = HTTPXAPITarget(
         http_url="https://example.com/data/",
         method="POST",
-        headers={"Api-Key": "secret", "X-Trace": "keep"},
+        headers={"Api-Key": "secret", "clientSecret": "secret", "X-Trace": "keep"},
         json_data={"payload": "value"},
         transport=_redirecting_transport(location=location, requests=requests),
     )
@@ -174,6 +174,7 @@ async def test_send_prompt_async_redirect_keeps_credential_headers_only_on_origi
     assert response[0].get_value() == "final"
     assert [str(request.url) for request in requests] == ["https://example.com/data/", location]
     assert ("api-key" in requests[1].headers) is keeps_credentials
+    assert ("clientsecret" in requests[1].headers) is keeps_credentials
     assert requests[1].headers["x-trace"] == "keep"
 
 
