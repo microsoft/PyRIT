@@ -1175,7 +1175,10 @@ or `ENTRA_ADMIN_GROUP_ID` groups, and members of `ENTRA_ADMIN_GROUP_ID` are admi
 local mode (`PYRIT_AUTH_MODE=local`), meant for loopback-only development, requests are not
 authenticated: anyone who can reach the server is an API caller, and callers are administrators
 only when the server sets `PYRIT_ALLOW_UNAUTHENTICATED_ADMIN=true`. Other API callers receive
-**403** for administrator-only operations.
+**403** for administrator-only operations. Local mode also answers **400** to a request whose
+`Host` is not `localhost`, `127.0.0.1`, `[::1]`, or the host of an origin in
+`PYRIT_CORS_ORIGINS`, so a web page cannot reach the server by pointing its own host name at
+the loopback address.
 
 API callers are trusted operators, so these are intentional exceptions:
 

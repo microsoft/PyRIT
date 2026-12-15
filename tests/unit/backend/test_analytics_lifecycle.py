@@ -428,7 +428,7 @@ async def test_actual_app_lifespan_restarts_with_a_fresh_native_sdk_async(
                 assert app.state.runtime_lifecycle.state == "ready"
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app),
-                    base_url="http://test",
+                    base_url="http://localhost",
                     headers=compatibility_headers,
                 ) as client:
                     response = await client.post("/api/analytics/attacks/query", json={})
