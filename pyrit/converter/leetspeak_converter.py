@@ -45,7 +45,8 @@ class LeetspeakConverter(_CharacterSubstitutionConverter):
             custom_substitutions (dict | None): A dictionary of custom substitutions to override the defaults.
                 Each key is a single character, matched case-insensitively, and maps to a non-empty
                 list of replacement strings. A key matches a character only when it stands alone, not
-                inside a grapheme cluster such as a letter with a combining mark or an emoji with U+FE0F.
+                inside a multi-code-point grapheme cluster such as a letter with a combining mark or an
+                emoji with U+FE0F.
             word_selection_strategy (WordSelectionStrategy | None): Strategy for selecting which words to convert.
                 If None, all words will be converted.
 
