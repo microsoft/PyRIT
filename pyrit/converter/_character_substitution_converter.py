@@ -35,7 +35,8 @@ class _CharacterSubstitutionConverter(WordLevelConverter):
 
         Args:
             substitutions (dict[str, list[str]]): Map of single characters to a non-empty list of
-                replacement strings. Assumed already validated/normalized by the subclass.
+                replacement strings. Assumed already validated/normalized by the subclass. A key matches
+                only a standalone character, never one inside a multi-code-point grapheme cluster.
             deterministic (bool): If True, always use the first replacement for each character;
                 if False, choose one at random.
             word_selection_strategy (WordSelectionStrategy | None): Strategy for selecting which words
