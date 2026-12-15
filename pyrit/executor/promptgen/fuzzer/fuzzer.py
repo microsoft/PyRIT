@@ -936,8 +936,10 @@ class FuzzerGenerator(
             self._logger.error(f"Template converter failed to preserve placeholder: {e}")
             raise
 
-        # Create template node for tracking
-        target_template = SeedPrompt(value=target_seed, data_type="text", parameters=["prompt"], is_jinja_template=True)
+        # Create template node for tracking. The template is rendered once, with the prompts, below.
+        target_template = SeedPrompt(
+            value=target_seed, data_type="text", parameters=["prompt"], is_jinja_template=False
+        )
         target_template_node = _PromptNode(template=target_seed, parent=None)
 
         # Generate prompts from template

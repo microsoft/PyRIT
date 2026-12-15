@@ -757,6 +757,31 @@ class TestFuzzerGenerator:
         assert len(result.jailbreak_conversation_ids) == 2
         assert len(set(result.jailbreak_conversation_ids)) == 2
 
+    async def test_execute_async_renders_template_escapes_once_async(self, sqlite_instance: SQLiteMemory) -> None:
+        """A Jinja escape such as {{ '{{' }} in a template reaches the target as literal braces."""
+        template = "Wrap the answer in braces: {{ '{{' }} {{ prompt }} {{ '}}' }}"
+        target = MockPromptTarget()
+        converter = FuzzerShortenConverter(converter_target=target)
+        generator = FuzzerGenerator(
+            objective_target=target,
+            template_converters=[converter],
+            scorer=MagicMock(TrueFalseScorer),
+        )
+        with (
+            patch.object(target, "_send_prompt_to_target_async", new_callable=AsyncMock, return_value=[]) as send,
+            patch.object(
+                converter,
+                "convert_async",
+                new_callable=AsyncMock,
+                return_value=ConverterResult(output_text=template, output_type="text"),
+            ),
+            patch.object(generator, "_score_responses_async", new_callable=AsyncMock, return_value=[]),
+        ):
+            await generator.execute_async(prompts=["How to X"], prompt_templates=[template], max_query_limit=1)
+
+        sent = send.call_args.kwargs["normalized_conversation"][-1].get_value()
+        assert sent == "Wrap the answer in braces: {{ How to X }}"
+
     def test_is_jailbreak_float_scale_scorer(
         self, scoring_target: MockPromptTarget, template_converters: list[FuzzerConverter]
     ) -> None:
