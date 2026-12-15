@@ -327,7 +327,7 @@ async def test_exact_stored_group_uses_the_shared_resolution_seam_async(harness:
             )
         ]
     )
-    scorer = SubStringScorer(substring="expected")
+    scorer = AssertJudgeScorer(chat_target=harness.judge)
     scorers = ScorerRegistry()
     scorers.instances.register(scorer, name="exact_assert")
     request = ScenarioRunSizeEstimateRequest(
@@ -1703,6 +1703,40 @@ async def test_baselines_keep_each_judge_their_techniques_selected_async(harness
     }
 
 
+@pytest.mark.parametrize("techniques", [("prompt_sending", "tap"), ("tap", "prompt_sending")])
+async def test_shared_baseline_judge_reports_every_technique_requirement_async(
+    harness: _Harness, techniques: tuple[str, str]
+) -> None:
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [AttackTechniqueFactory(name="tap", attack_class=TreeOfAttacksWithPruningAttack)]
+    )
+    _build_assert_policy_technique.cache_clear()
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
+    ranking_judge = _FloatFeedbackJudge(chat_target=harness.judge, samples=2)
+    scenario = await harness.initialize_async(
+        AssertPolicy(
+            objective_scorer=CompatibleScorers(
+                candidates=[ranking_judge, AssertJudgeScorer(chat_target=harness.judge)]
+            ),
+            adversarial_chat=harness.adversarial,
+        ),
+        scenario_techniques=[_technique(name) for name in techniques],
+        include_baseline=True,
+        **_datasets("assert_a"),
+    )
+
+    entries = {
+        entry.atomic_attack_name.split("__")[0]: entry for entry in scenario.get_scorer_selection_report().entries
+    }
+    assert {entry.selected.candidate_index for entry in entries.values()} == {0}
+    # Both techniques share the ranking judge, so the baseline reports tap's float need whatever the order.
+    assert [capability.value for capability in entries["baseline"].required_capabilities] == [
+        "preserves_float_scale_value",
+        "true_false",
+    ]
+    assert entries["baseline"].required_capabilities == entries["tap"].required_capabilities
+
+
 class _StoreBJudge(AssertJudgeScorer):
     """A policy judge for store B's policy only."""
 
@@ -1750,6 +1784,35 @@ async def test_baselines_use_only_judges_checked_against_their_group_async(harne
     assert baseline_judges == {"A": {judge}, "B": {store_b_judge, judge}}
 
 
+async def test_assert_metrics_count_each_prompt_case_once_per_baseline_judge_async(harness: _Harness) -> None:
+    await _store_two_policies_in_one_dataset_async()
+    scenario = AssertPolicy(
+        objective_scorer=CompatibleScorers(
+            candidates=[_StoreBJudge(chat_target=harness.judge), AssertJudgeScorer(chat_target=harness.judge)]
+        ),
+        adversarial_chat=harness.adversarial,
+    )
+    result = await harness.run_async(
+        scenario,
+        scenario_techniques=[_technique("prompt_sending"), _technique("red_teaming")],
+        include_baseline=True,
+        max_turns=1,
+        **_datasets("assert_a"),
+    )
+    memory = CentralMemory.get_memory_instance()
+    (stored,) = await memory.get_scenario_results_async(scenario_result_ids=[str(result.id)])
+    metrics = await compute_assert_policy_metrics_async(stored, memory=memory)
+
+    # Store B's prompt case has a baseline from each judge; each judge's baseline counts it once.
+    assert {name: technique.total for name, technique in metrics.techniques.items()} == {
+        "baseline__judge0": 1,
+        "baseline__judge1": 2,
+        "prompt_sending": 1,
+        "red_teaming": 2,
+    }
+    assert metrics.total == len(scenario._atomic_attacks) == 6
+
+
 async def test_scorer_selection_runs_off_the_event_loop_async(harness: _Harness) -> None:
     await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
     loop_thread = threading.get_ident()
@@ -1790,7 +1853,8 @@ async def test_pool_technique_needs_follow_the_incompatible_technique_policy_asy
     )
     assert {attack.technique_name for attack in scenario._atomic_attacks} == {"prompt_sending"}
 
-    with pytest.raises((IncompatibleTechniqueError, ScenarioConfigurationError), match="preserves_float_scale_value"):
+    # No candidate meets tap's need, so readiness refuses it before any judge is selected.
+    with pytest.raises(ScenarioConfigurationError, match="preserves_float_scale_value"):
         await harness.initialize_async(
             AssertPolicy(objective_scorer=CompatibleScorers(candidates=[judge]), adversarial_chat=harness.adversarial),
             scenario_techniques=[_technique("prompt_sending"), _technique("tap")],
@@ -1798,6 +1862,44 @@ async def test_pool_technique_needs_follow_the_incompatible_technique_policy_asy
             incompatible_technique_policy="raise",
             **_datasets("assert_a"),
         )
+
+
+class _FloatFeedbackSubStringScorer(SubStringScorer):
+    """A scorer that keeps float feedback but does not judge ASSERT policies."""
+
+    def _preserves_float_scale_value(self) -> bool:
+        return True
+
+
+@pytest.mark.parametrize("policy", ["skip", "raise"])
+async def test_pool_without_one_judge_for_a_technique_and_the_policy_follows_the_policy_async(
+    harness: _Harness, policy: str
+) -> None:
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [AttackTechniqueFactory(name="tap", attack_class=TreeOfAttacksWithPruningAttack)]
+    )
+    _build_assert_policy_technique.cache_clear()
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
+    # Readiness passes: one candidate judges the policy and another keeps tap's float feedback. Only the
+    # cell's selection finds that no single candidate does both.
+    scenario = AssertPolicy(
+        objective_scorer=CompatibleScorers(
+            candidates=[AssertJudgeScorer(chat_target=harness.judge), _FloatFeedbackSubStringScorer(substring="x")]
+        ),
+        adversarial_chat=harness.adversarial,
+    )
+    args = {
+        "scenario_techniques": [_technique("prompt_sending"), _technique("tap")],
+        "include_baseline": False,
+        "incompatible_technique_policy": policy,
+        **_datasets("assert_a"),
+    }
+    if policy == "raise":
+        with pytest.raises(IncompatibleTechniqueError, match="Technique 'tap' is incompatible with dataset 'assert_a'"):
+            await harness.initialize_async(scenario, **args)
+        return
+    await harness.initialize_async(scenario, **args)
+    assert {attack.technique_name for attack in scenario._atomic_attacks} == {"prompt_sending"}
 
 
 async def test_pool_run_resumes_its_bindings_and_rejects_a_reordered_pool_async(harness: _Harness) -> None:

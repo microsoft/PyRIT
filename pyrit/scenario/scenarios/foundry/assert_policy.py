@@ -602,10 +602,12 @@ class AssertPolicy(Scenario):
                 )
                 if selection is None:
                     continue
-                _, checked = technique_selections.setdefault(dataset_name, {}).setdefault(
-                    selection.candidate_index, (selection, set())
-                )
+                # The shared baseline reports what every technique using this judge required.
+                dataset_judges = technique_selections.setdefault(dataset_name, {})
+                stored, checked = dataset_judges.get(selection.candidate_index, (selection, set()))
                 checked.update(str(group.objective.id) for group in selected)
+                combined = ScorerRequirements.combine(stored.requirements, selection.requirements)
+                dataset_judges[selection.candidate_index] = (replace(stored, requirements=combined), checked)
                 attacks.extend(
                     [
                         await asyncio.to_thread(
