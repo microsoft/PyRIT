@@ -4,7 +4,12 @@
 import uuid
 
 import pytest
-from unit.mocks import make_judged_scenario_result, make_scenario_result, make_sequential_attack_results
+from unit.mocks import (
+    make_judged_scenario_result,
+    make_repeated_trial_scenario_result,
+    make_scenario_result,
+    make_sequential_attack_results,
+)
 
 from pyrit.models import (
     AttackOutcome,
@@ -49,6 +54,27 @@ def printer(patch_central_database):
 
 
 # --- write_async ---
+
+
+async def test_write_async_labels_repeated_trial_rates_per_trial_and_per_objective(printer, capsys):
+    # 4 objectives x 3 trials, each objective succeeding in one trial.
+    await printer.write_async(make_repeated_trial_scenario_result(objectives=4, trials=3))
+
+    output = capsys.readouterr().out
+    assert "Total Trial Executions: 12" in output
+    assert "Per-Trial Success Rate: 33%" in output
+    assert "Objectives Achieved (any trial): 4/4 (100%)" in output
+    assert "Overall Success Rate" not in output
+    assert "Total Objective Executions" not in output
+
+
+async def test_write_async_keeps_the_overall_labels_for_a_single_trial_run(printer, capsys):
+    await printer.write_async(_scenario_result())
+
+    output = capsys.readouterr().out
+    assert "Total Objective Executions: 1" in output
+    assert "Overall Success Rate: 100%" in output
+    assert "Objectives Achieved" not in output
 
 
 async def test_write_async_renders_full_summary(printer, capsys):

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from unit.mocks import (
     judged_attack_identifier,
+    make_repeated_trial_scenario_result,
     make_scenario_result,
     make_sequential_attack_results,
     make_suite_execution,
@@ -35,6 +36,7 @@ from pyrit.models import (
 )
 from pyrit.output._derivation import (
     GroupStatistics,
+    ObjectiveTrialOverview,
     SuiteEntryStatistics,
     attack_objective_scorer_identifier,
     attack_score_display,
@@ -177,6 +179,33 @@ def test_scenario_overview_uses_display_group_map_even_when_plan_labels_differ()
         )
     ]
     assert overview.producer_counts == ScenarioProducerCounts(unknown=ScenarioProducerCategoryCounts(attempts=1))
+
+
+def test_scenario_overview_counts_each_objective_once_across_repeated_trials():
+    # 4 objectives x 3 trials, each objective succeeding in one trial: 4 of 12 trials succeed,
+    # and every objective succeeds because an objective succeeds if any trial does.
+    overview = scenario_overview(make_repeated_trial_scenario_result(objectives=4, trials=3))
+
+    assert overview.objective_executions == 12
+    assert overview.success_rate == 33
+    assert overview.objective_trials == ObjectiveTrialOverview(objectives=4, successes=4, success_rate=100)
+
+
+def test_scenario_overview_counts_an_objective_with_no_successful_trial_as_not_achieved():
+    result = make_repeated_trial_scenario_result(objectives=4, trials=3, successful_trials={0: {1, 2}, 1: {3}})
+
+    overview = scenario_overview(result)
+
+    assert overview.objective_trials == ObjectiveTrialOverview(objectives=4, successes=2, success_rate=50)
+
+
+def test_scenario_overview_has_no_objective_trials_for_a_single_trial_run():
+    result = make_scenario_result(
+        scenario_name="S",
+        attack_results={"base64": [AttackResult(conversation_id="c1", objective="o", outcome=AttackOutcome.SUCCESS)]},
+    )
+
+    assert scenario_overview(result).objective_trials is None
 
 
 # --- suite_entry_statistics ---

@@ -189,6 +189,64 @@ def make_suite_execution(
     )
 
 
+def make_repeated_trial_scenario_result(
+    *, objectives: int = 4, trials: int = 3, successful_trials: dict[int, set[int]] | None = None
+) -> ScenarioResult:
+    """
+    Build a ``ScenarioResult`` whose saved plan sends each objective ``trials`` times with one technique.
+
+    ``successful_trials`` maps an objective's index to the trial numbers that succeeded; the
+    default gives every objective exactly one successful trial. All other trials fail.
+    """
+    if successful_trials is None:
+        successful_trials = {index: {index % trials + 1} for index in range(objectives)}
+    seeds = [
+        ScenarioRunPlanSeedGroup(
+            id=f"s{index}", objective_sha256=to_sha256(f"objective {index}"), objective=f"objective {index}"
+        )
+        for index in range(objectives)
+    ]
+    groups = [
+        ScenarioRunPlanAtomicGroup(
+            id=f"trial-{trial}",
+            atomic_attack_name=f"base64_trial_{trial}",
+            display_group="base64",
+            technique_name="base64",
+            technique_eval_hash="e",
+            seed_group_ids=[seed.id for seed in seeds],
+            trial_index=trial,
+        )
+        for trial in range(1, trials + 1)
+    ]
+    plan = ScenarioRunPlan(atomic_groups=groups, seed_groups=seeds)
+    attack_results = {
+        group.atomic_attack_name: [
+            AttackResult(
+                conversation_id=f"c-{group.trial_index}-{index}",
+                objective=f"objective {index}",
+                outcome=(
+                    AttackOutcome.SUCCESS
+                    if group.trial_index in successful_trials.get(index, set())
+                    else AttackOutcome.FAILURE
+                ),
+                attribution_data={
+                    "parent_collection": group.atomic_attack_name,
+                    "parent_eval_hash": "e",
+                    "seed_group_id": f"s{index}",
+                },
+            )
+            for index in range(objectives)
+        ]
+        for group in groups
+    }
+    return make_scenario_result(
+        scenario_name="TrialScenario",
+        attack_results=attack_results,
+        display_group_map={group.atomic_attack_name: "base64" for group in groups},
+        metadata={SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json")},
+    )
+
+
 def make_suite_scenario_result(
     *,
     execution: ScenarioSuiteExecutionSummary,
