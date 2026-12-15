@@ -23,7 +23,7 @@ class MarkdownScorePrinter(PrinterBase):
         """
         super().__init__(sink=sink)
 
-    def _format_score(self, score: Score, indent: str = "") -> str:
+    def _format_score(self, *, score: Score, indent: str = "") -> str:
         """
         Format a score object as markdown with proper styling.
 
@@ -77,4 +77,4 @@ class MarkdownScorePrinter(PrinterBase):
         Returns:
             str: The rendered scores markdown text.
         """
-        return "\n".join(self._format_score(score, indent=indent) for score in scores)
+        return "\n".join(self._format_score(score=score, indent=indent) for score in scores)

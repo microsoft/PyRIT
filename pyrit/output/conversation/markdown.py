@@ -438,7 +438,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
             scores = await self._get_piece_scores_async(piece=piece, objective_scores=objective_scores)
             if scores:
                 lines.append("\n##### Scores\n")
-                lines.extend(self._score_printer._format_score(score, indent="") for score in scores)
+                lines.extend(self._score_printer._format_score(score=score, indent="") for score in scores)
                 lines.append("")
         return lines
 

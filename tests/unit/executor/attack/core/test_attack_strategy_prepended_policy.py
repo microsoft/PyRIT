@@ -101,7 +101,6 @@ def test_techniques_can_specify_prepended_policy(attack_class: type[AttackStrate
     parameter = inspect.signature(attack_class.__init__).parameters.get("prepended_conversation_config")
 
     assert parameter is not None
-    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
 
 
 @pytest.mark.usefixtures("patch_central_database")

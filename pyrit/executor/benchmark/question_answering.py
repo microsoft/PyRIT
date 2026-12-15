@@ -177,6 +177,9 @@ class QuestionAnsweringBenchmark(Strategy[QuestionAnsweringBenchmarkContext, Att
                 AnswerMatches(
                     correct_answer=str(entry.get_correct_answer_text()),
                     correct_answer_label=str(entry.correct_answer),
+                    other_answer_labels=tuple(
+                        str(choice.index) for choice in entry.choices if str(choice.index) != str(entry.correct_answer)
+                    ),
                 )
             ],
         )
