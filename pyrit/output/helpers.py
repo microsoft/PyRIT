@@ -179,7 +179,7 @@ async def output_scenario_attacks_async(
         limit (int | None): Maximum number of attacks to show. Defaults to None.
         outcome (AttackOutcome | None): Keep only attacks with this outcome before applying
             ``limit``. Defaults to None (all outcomes).
-        format (OutputFormat): Output format — "pretty", "json", or "html". Defaults to "pretty".
+        format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
 
     Raises:
@@ -396,7 +396,7 @@ async def output_scorer_async(
         scorer_identifier (ComponentIdentifier): The scorer identifier.
         harm_category (str | None): The harm's HarmCategory or HarmCategoryPillar name, e.g.
             "VIOLENT_CONTENT". None for objective scorers.
-        format (OutputFormat): Output format — "pretty", "json", or "html". Defaults to "pretty".
+        format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
 
     Raises:
@@ -515,7 +515,7 @@ async def output_score_async(
 
     Args:
         scores (list[Score]): The scores to print.
-        format (OutputFormat): Output format — "pretty", "json", or "html". Defaults to "pretty".
+        format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
 
     Raises:
