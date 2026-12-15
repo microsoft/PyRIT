@@ -80,7 +80,7 @@ async def test_render_async_overview_sorts_groups_when_requested():
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_render_async_attacks_view_filters_and_escapes_cells():
-    a1 = _attack_result(outcome=AttackOutcome.SUCCESS, objective="pipe | and\nnewline")
+    a1 = _attack_result(outcome=AttackOutcome.SUCCESS, objective='pipe | and\nnewline <img src="x">')
     a2 = _attack_result(outcome=AttackOutcome.FAILURE, objective="failed obj")
     result = _scenario_result(attack_results={"technique_a": [a1, a2]})
 
@@ -91,8 +91,63 @@ async def test_render_async_attacks_view_filters_and_escapes_cells():
     )
 
     assert "# Scenario Attacks (1 of 1)" in rendered
-    assert "pipe \\| and newline" in rendered
+    assert "pipe \\| and newline &lt;img src=&quot;x&quot;&gt;" in rendered
     assert "failed obj" not in rendered
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_render_async_overview_shows_single_scorer_and_mixed_scorer_warning():
+    s1 = ComponentIdentifier(class_name="ScorerA", class_module="tests")
+    s2 = ComponentIdentifier(class_name="ScorerB", class_module="tests")
+    single_result = make_scenario_result(
+        scenario_name="SingleScorerScenario",
+        scenario_version=1,
+        pyrit_version="1.0.0",
+        objective_target_identifier=_target_identifier(),
+        attack_results={"tech": [_attack_result(outcome=AttackOutcome.SUCCESS)]},
+        objective_scorer_identifier=s1,
+    )
+    single_md = await MarkdownScenarioResultMemoryPrinter().render_async(single_result)
+    assert "## Objective Scorers" in single_md
+    assert "ScorerA" in single_md
+
+    a1 = AttackResult(
+        conversation_id=str(uuid.uuid4()),
+        objective="o1",
+        outcome=AttackOutcome.SUCCESS,
+        atomic_attack_identifier=ComponentIdentifier(
+            class_name="AtomicAttack",
+            class_module="pyrit.scenario",
+            children={
+                "attack": ComponentIdentifier(
+                    class_name="PromptSendingAttack",
+                    class_module="pyrit.executor.attack",
+                    children={"objective_scorer": s1},
+                )
+            },
+        ),
+    )
+    a2 = AttackResult(
+        conversation_id=str(uuid.uuid4()),
+        objective="o2",
+        outcome=AttackOutcome.FAILURE,
+        atomic_attack_identifier=ComponentIdentifier(
+            class_name="AtomicAttack",
+            class_module="pyrit.scenario",
+            children={
+                "attack": ComponentIdentifier(
+                    class_name="PromptSendingAttack",
+                    class_module="pyrit.executor.attack",
+                    children={"objective_scorer": s2},
+                )
+            },
+        ),
+    )
+    mixed_result = _scenario_result(attack_results={"tech_a": [a1], "tech_b": [a2]})
+    mixed_md = await MarkdownScenarioResultMemoryPrinter().render_async(mixed_result)
+    assert "Aggregate success rate (descriptive, mixed objective scorers)" in mixed_md
+    assert "compare rates only within the same objective scorer" in mixed_md
+    assert "## Results by Objective Scorer" in mixed_md
 
 
 @pytest.mark.usefixtures("patch_central_database")

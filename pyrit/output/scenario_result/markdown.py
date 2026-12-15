@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import html
 from typing import TYPE_CHECKING
 
 from pyrit.models import AttackOutcome, ScenarioResult
@@ -15,13 +16,14 @@ if TYPE_CHECKING:
 
 def _md_cell(value: object) -> str:
     """
-    Escape pipes and newlines so arbitrary text stays inside one Markdown table cell.
+    Escape HTML entities, pipes, and newlines so arbitrary text stays safe inside one Markdown table cell.
 
     Returns:
         str: The escaped table cell text.
     """
     text = str(value) if value is not None else "—"
-    return text.replace("|", "\\|").replace("\r\n", " ").replace("\n", " ")
+    escaped = html.escape(text, quote=True)
+    return escaped.replace("|", "\\|").replace("\r\n", " ").replace("\n", " ")
 
 
 class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
@@ -103,6 +105,8 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
         if scenario.get("description"):
             lines.append(f"- **Description:** {scenario['description']}")
 
+        is_mixed = stats.get("objective_scorer_scope") == "mixed_scorers"
+        rate_label = "Aggregate success rate (descriptive, mixed objective scorers)" if is_mixed else "Success rate"
         lines.extend(
             [
                 "",
@@ -116,20 +120,25 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
                 "",
                 "## Summary",
                 "",
-                f"- **Success rate:** {stats['overall_success_rate']}%",
+                f"- **{rate_label}:** {stats['overall_success_rate']}%",
                 f"- **Techniques:** {stats['total_techniques']}",
                 f"- **Objective executions:** {stats['total_objective_executions']}",
                 f"- **Attempts:** {stats['total_attempts']}",
                 f"- **Unique objectives:** {stats['unique_objectives']}",
             ]
         )
+        if is_mixed:
+            lines.append(
+                "- **Note:** Different objective scorers judged attacks in this run; "
+                "compare rates only within the same objective scorer."
+            )
 
-        scorers = doc.get("objective_scorers", [])
-        if len(scorers) > 1:
+        scorers = [s for s in doc.get("objective_scorers", []) if s["num_objective_executions"] > 0]
+        if scorers:
             lines.extend(
                 [
                     "",
-                    "## Results by Objective Scorer",
+                    "## Objective Scorers" if len(scorers) == 1 else "## Results by Objective Scorer",
                     "",
                     "| Scorer | Attribution | Executions | Success Rate (Decided) | Success Rate (All) |",
                     "| :--- | :--- | ---: | ---: | ---: |",
