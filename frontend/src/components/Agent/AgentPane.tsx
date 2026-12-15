@@ -83,7 +83,7 @@ export default function AgentPane({ registry, onOpenTargetSetup, agent, conversa
     : null
   // The target block or a notice already says what's wrong when the agent can't be used.
   const emptyText = opening || pickerLoading || pickerError || noAgentTargets || agent.error !== null ? null
-    : chosenTarget ? 'Ask about your targets, attacks, and scans, or have the agent propose a scan.'
+    : chosenTarget ? 'Ask about your targets, attacks, and scans.'
     : 'Choose an agent target, then ask about your targets, attacks, and scans.'
 
   const send = (): void => {
@@ -100,7 +100,8 @@ export default function AgentPane({ registry, onOpenTargetSetup, agent, conversa
   }
 
   const openConversation = (conversationId: string): void => {
-    if (conversationId !== conversation.conversationId) conversation.open(conversationId)
+    // An idle conversation may have new messages from another tab. A running turn already polls.
+    if (conversationId !== conversation.conversationId || !responding) conversation.open(conversationId)
     // The chosen entry closes with History, so focus moves once the conversation shows.
     flushSync(() => { setShowHistory(false) })
     historyButtonRef.current?.focus()
@@ -193,8 +194,7 @@ export default function AgentPane({ registry, onOpenTargetSetup, agent, conversa
           )}
           <AgentConversation messages={conversation.messages} messageDetails={conversation.messageDetails}
             activeLookups={activeLookups} responding={responding} interrupted={conversation.interrupted} follow={follow}
-            targets={targets} emptyText={emptyText}
-            onStartProposal={conversation.canContinue ? conversation.startProposal : undefined} />
+            targets={targets} emptyText={emptyText} />
           {conversation.error && (
             <MessageBar intent="error" layout="multiline" className={styles.notice}>
               <MessageBarBody>{conversation.error}</MessageBarBody>

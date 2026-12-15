@@ -204,6 +204,7 @@ from pyrit.models import (
     SeedType,
     SeedUnion,
     TargetIdentifier,
+    flatten_to_message_pieces,
     group_conversation_message_pieces_by_sequence,
     group_message_pieces_into_conversations,
     sort_message_pieces,
@@ -5122,7 +5123,7 @@ class MemoryInterface(abc.ABC):
         Args:
             request (Message): The message to add to the memory.
         """
-        if not self._persist_message(request):
+        if not self._persist_messages([request]):
             return
         if self.memory_embedding:
             embedding_entries = [
@@ -5132,42 +5133,43 @@ class MemoryInterface(abc.ABC):
             ]
             self._add_embeddings_to_memory(embedding_data=embedding_entries)
 
-    def _persist_message(self, request: Message) -> bool:
+    def _persist_messages(self, messages: Sequence[Message]) -> Sequence[MessagePiece]:
         """
-        Persist a validated message before generating optional embeddings.
+        Append one conversation's messages in a single insert transaction.
 
         Returns:
-            bool: Whether any message pieces were persisted.
+            Sequence[MessagePiece]: The pieces passed to storage, for optional embedding.
+
+        Raises:
+            ValueError: If the messages are invalid or belong to different conversations.
         """
-        request.validate()
-        if not any(not piece.not_in_memory for piece in request.message_pieces):
-            return False
-        self._update_sequence(message_pieces=request.message_pieces)
+        stored: list[Message] = []
+        for message in messages:
+            message.validate()
+            if any(not piece.not_in_memory for piece in message.message_pieces):
+                stored.append(message)
+        if not stored:
+            return ()
+        if any(message.conversation_id != stored[0].conversation_id for message in stored[1:]):
+            raise ValueError("Messages must belong to the same conversation.")
+        self._update_sequence(messages=stored)
+        pieces = flatten_to_message_pieces(stored)
         self._dispatch_memory_operation(
             "add_message_pieces_to_memory",
             self._execute_add_message_pieces_to_memory,
-            message_pieces=request.message_pieces,
+            message_pieces=pieces,
         )
-        return True
+        return pieces
 
-    def _update_sequence(self, *, message_pieces: Sequence[MessagePiece]) -> None:
-        """
-        Update the sequence number of the message pieces in the conversation.
-
-        Args:
-            message_pieces (Sequence[MessagePiece]): The list of message pieces to update.
-        """
-        prev_conversations = self._dispatch_memory_operation(
-            "get_message_pieces", self._execute_get_message_pieces, conversation_id=message_pieces[0].conversation_id
+    def _update_sequence(self, *, messages: Sequence[Message]) -> None:
+        """Assign consecutive sequence numbers, keeping each message's pieces together."""
+        previous = self._dispatch_memory_operation(
+            "get_message_pieces", self._execute_get_message_pieces, conversation_id=messages[0].conversation_id
         )
-
-        sequence = 0
-
-        if len(prev_conversations) > 0:
-            sequence = max(prev_conversations, key=lambda item: item.sequence).sequence + 1
-
-        for piece in message_pieces:
-            piece.sequence = sequence
+        next_sequence = max((piece.sequence for piece in previous), default=-1) + 1
+        for sequence, message in enumerate(messages, start=next_sequence):
+            for piece in message.message_pieces:
+                piece.sequence = sequence
 
     def _execute_update_prompt_entries_by_conversation_id(
         self, *, conversation_id: str, update_fields: dict[str, Any]
@@ -11927,12 +11929,25 @@ class MemoryInterface(abc.ABC):
         Args:
             request (Message): The message to add to the memory.
         """
-        if not await self._run_database_operation_async(self._persist_message, request):
-            return
-        if self.memory_embedding:
+        await self.add_messages_to_memory_async(messages=[request])
+
+    async def add_messages_to_memory_async(self, *, messages: Sequence[Message]) -> None:
+        """
+        Append messages to one conversation in order, then generate optional text embeddings.
+
+        The message pieces commit together, so readers never see a partial batch.
+
+        Args:
+            messages (Sequence[Message]): Messages to append, each assigned the next sequence number.
+
+        Raises:
+            ValueError: If the messages are invalid or belong to different conversations.
+        """
+        pieces = await self._run_database_operation_async(self._persist_messages, messages)
+        if pieces and self.memory_embedding:
             entries = [
                 await asyncio.to_thread(self.memory_embedding.generate_embedding_memory_data, message_piece=piece)
-                for piece in request.message_pieces
+                for piece in pieces
                 if not piece.not_in_memory and piece.converted_value_data_type == "text"
             ]
             await self._run_database_operation_async(self._add_embeddings_to_memory, embedding_data=entries)

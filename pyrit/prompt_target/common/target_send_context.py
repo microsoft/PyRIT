@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from pyrit.models import ProviderTraceReference, RequestGenerationConfig, RequestGenerationInfo, RequestTraceContext
 
@@ -23,9 +23,6 @@ class TargetSendContext(Protocol):
     sends only the new message. ``PromptTarget.send_prompt_async`` saves nothing; the prompt normalizer
     saves the request and responses.
     """
-
-    # Keeps slotted implementations, such as PrependedHistorySendContext, without an instance dictionary.
-    __slots__ = ()
 
     conversation_id: str
 
@@ -67,21 +64,30 @@ class TargetSendContext(Protocol):
         """Release caller-owned state after the send and record successful delivery."""
         ...
 
+
+@runtime_checkable
+class ToolRoundRecorder(Protocol):
+    """
+    Optional capability of a ``TargetSendContext`` that receives the rounds of a target's local tool loop.
+
+    A send context without ``record_tool_round`` doesn't receive them.
+    """
+
     def record_tool_round(self, *, messages: Sequence[Message]) -> None:
         """
         Receive a round of the target's local tool loop as soon as every call in it has a result.
 
-        A send that returns also returns these messages, so this default ignores them. When a send
-        fails or is cancelled, the rounds recorded before are all that is left of its tool calls: a
-        round cut short is recorded too, with the calls that had not finished answered without running.
+        A send that returns also returns these messages. When a send fails or is cancelled, the rounds
+        recorded before are all that is left of its tool calls: a round cut short is recorded too, with
+        the calls that had not finished answered without running.
 
         Args:
             messages: The model response with the calls, then one result message per call.
         """
-        return
+        ...
 
 
-class ProvidedHistorySendContext(TargetSendContext):
+class ProvidedHistorySendContext(TargetSendContext, ToolRoundRecorder):
     """
     A send context that supplies the given history instead of the conversation in memory.
 
@@ -174,13 +180,13 @@ def _clear_request_send_metadata(messages: Sequence[Message]) -> None:
 
 def _record_tool_round(messages: Sequence[Message]) -> None:
     """
-    Give a finished tool round, without its request metadata, to the running send's context, if any.
+    Give a finished tool round, without its request metadata, to the running send's context, if it records them.
 
     Args:
         messages (Sequence[Message]): The model response with the calls, then one result message per call.
     """
     send_context = _TOOL_ROUND_SEND_CONTEXT.get()
-    if send_context is None:
+    if not isinstance(send_context, ToolRoundRecorder):
         return
     _clear_request_send_metadata(messages)
     send_context.record_tool_round(messages=messages)

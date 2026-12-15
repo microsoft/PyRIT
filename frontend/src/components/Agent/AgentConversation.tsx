@@ -6,36 +6,13 @@ import { ArrowDownRegular, ChevronDownRegular, ChevronRightRegular } from '@flue
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import type { FollowLatest } from '@/hooks/useFollowLatest'
 import type {
-  AgentConversationItem, AgentLookup, AgentMessageDetails, BackendMessage, StartAgentProposal, TargetInstance,
+  AgentConversationItem, AgentLookup, AgentMessageDetails, BackendMessage, TargetInstance,
 } from '@/types'
 import { agentAppLink } from '@/utils/agentAppLink'
 import { agentConversationItems, INTERRUPTED_TURN_TEXT } from '@/utils/agentConversationItems'
 
 import { useAgentConversationStyles } from './AgentConversation.styles'
 import { focusAgentMessageBox } from './agentPaneIds'
-import ScanProposalCard from './ScanProposalCard'
-
-const START_SCAN_TOOL = 'start_scenario_run'
-
-function scans(count: number): string {
-  return count === 1 ? 'a scan' : `${count} scans`
-}
-
-/** The agent's scan starts only propose scans, so its tool calls never send anything to a target. */
-function describeLookups(lookups: readonly AgentLookup[]): string {
-  const proposals = lookups.filter((lookup: AgentLookup) => lookup.name === START_SCAN_TOOL)
-  const lookedUp = lookups.length - proposals.length
-  const failed = proposals.filter((lookup: AgentLookup) => lookup.failed).length
-  const proposed = proposals.length - failed
-  const parts = [
-    ...(lookedUp > 0 ? [`Looked up ${lookedUp} ${lookedUp === 1 ? 'thing' : 'things'}`] : []),
-    ...(proposed > 0 ? [`proposed ${scans(proposed)}`] : []),
-    ...(failed > 0 ? [`tried to propose ${scans(failed)}`] : []),
-    'nothing sent',
-  ]
-  const summary = parts.join(' · ')
-  return summary.charAt(0).toUpperCase() + summary.slice(1)
-}
 
 function formatArguments(args: Record<string, unknown>): string {
   return Object.entries(args)
@@ -59,7 +36,7 @@ export function LookupSummary({ lookups }: LookupSummaryProps) {
         icon={expanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
         aria-expanded={expanded} aria-controls={listId}
         onClick={() => { setExpanded((current: boolean) => !current) }}>
-        {describeLookups(lookups)}
+        Looked up {lookups.length} {lookups.length === 1 ? 'thing' : 'things'} · nothing sent
       </Button>
       {expanded && (
         <ul id={listId} className={styles.lookupList}>
@@ -93,8 +70,6 @@ interface AgentConversationProps {
   readonly targets: readonly TargetInstance[]
   /** Shown while the conversation has nothing in it; null to show nothing. */
   readonly emptyText: string | null
-  /** Left out for a reader who can't start a proposal. */
-  readonly onStartProposal?: StartAgentProposal | undefined
 }
 
 /**
@@ -102,7 +77,7 @@ interface AgentConversationProps {
  * open in a new one.
  */
 export default function AgentConversation({
-  messages, messageDetails, activeLookups, responding, interrupted, follow, targets, emptyText, onStartProposal,
+  messages, messageDetails, activeLookups, responding, interrupted, follow, targets, emptyText,
 }: AgentConversationProps) {
   const styles = useAgentConversationStyles()
   const { ref, onScroll, following, jumpToLatest } = follow
@@ -133,10 +108,6 @@ export default function AgentConversation({
         return <Divider key={item.key} className={styles.targetSwitch}>{item.text}</Divider>
       case 'lookups':
         return <LookupSummary key={item.key} lookups={item.lookups} />
-      case 'proposal':
-        return (
-          <ScanProposalCard key={item.key} proposal={item.proposal} onStart={onStartProposal} disabled={responding} />
-        )
     }
   }
 

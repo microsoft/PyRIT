@@ -1,7 +1,5 @@
 import { details } from '@/test-utils/agentFixtures'
-import type {
-  AgentConversationItem, AgentLookup, AgentProposalStart, AgentScanProposal, BackendMessage, BackendMessagePiece,
-} from '@/types'
+import type { AgentConversationItem, AgentLookup, BackendMessage, BackendMessagePiece } from '@/types'
 
 import { agentConversationItems, INTERRUPTED_TURN_TEXT } from './agentConversationItems'
 
@@ -34,13 +32,10 @@ function message(turn: number, role: string, ...pieces: PieceSpec[]): BackendMes
   }
 }
 
-function shownValue(item: AgentConversationItem): unknown {
-  if (item.kind === 'lookups') return item.lookups
-  return item.kind === 'proposal' ? [item.proposal.id, item.proposal.start?.status ?? null] : item.text
-}
-
 const shown = (items: AgentConversationItem[]): Array<[string, unknown]> =>
-  items.map((item: AgentConversationItem): [string, unknown] => [item.kind, shownValue(item)])
+  items.map((item: AgentConversationItem): [string, unknown] => [
+    item.kind, item.kind === 'lookups' ? item.lookups : item.text,
+  ])
 
 describe('agentConversationItems', () => {
   it("should group each turn's lookups into one item, in order, where the turn's first call is", () => {
@@ -80,13 +75,13 @@ describe('agentConversationItems', () => {
   it('should show a turn that ended without a reply by its turn end, with the outcome the backend read', () => {
     const failed: Partial<BackendMessagePiece> = { response_error: 'processing' }
     const items = agentConversationItems([
-      message(0, 'user', text('Start a scan')),
-      message(1, 'assistant', piece('reasoning', REASONING, failed), call('c1', 'start_scenario_run', failed)),
+      message(0, 'user', text('List my scans')),
+      message(1, 'assistant', piece('reasoning', REASONING, failed), call('c1', 'list_scenario_runs', failed)),
       message(2, 'assistant', text('The model asked for tools that could not run.', failed)),
       message(3, 'user', text('Try again')),
       message(4, 'assistant', text('Stopped', failed)),
     ], [
-      details(1, { lookups: [lookup('start_scenario_run', {}, true)] }),
+      details(1, { lookups: [lookup('list_scenario_runs', {}, true)] }),
       details(4, { turn_end: 'stopped' }),
     ], [], [])
 
@@ -117,37 +112,5 @@ describe('agentConversationItems', () => {
       ['reply', 'Yes.'],
     ])
     expect(items[1]).toMatchObject({ outcome: 'interrupted' })
-  })
-})
-
-describe('agentConversationItems with proposals', () => {
-  const proposal = (id: string, start: AgentProposalStart | null = null): AgentScanProposal =>
-    ({ id, request: { scenario_name: 'airt.jailbreak' }, start })
-
-  it("should show each proposal after its turn, without its start records' own text", () => {
-    const started: AgentProposalStart = { proposal_id: 'p1', status: 'started', scenario_result_id: 's1' }
-    const items = agentConversationItems([
-      message(0, 'user', text('Plan two scans')),
-      message(1, 'assistant', call('c1', 'start_scenario_run'), call('c2', 'start_scenario_run')),
-      message(2, 'tool', output('c1')),
-      message(3, 'tool', output('c2')),
-      message(4, 'assistant', text('Press Start on either.')),
-      message(5, 'assistant', text('You pressed Start on the agent\'s proposal.')),
-      message(6, 'assistant', text('You started scan s1 from the agent\'s proposal.')),
-      message(7, 'user', text('Is it running?')),
-    ], [
-      details(2, { proposals: [proposal('p1', started)] }),
-      details(3, { proposals: [proposal('p2')] }),
-      details(5, { proposal_start: { proposal_id: 'p1', status: 'starting', scenario_result_id: null } }),
-      details(6, { proposal_start: started }),
-    ], [], [])
-
-    expect(shown(items)).toEqual([
-      ['operator', 'Plan two scans'],
-      ['reply', 'Press Start on either.'],
-      ['proposal', ['p1', 'started']],
-      ['proposal', ['p2', null]],
-      ['operator', 'Is it running?'],
-    ])
   })
 })

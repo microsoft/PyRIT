@@ -845,3 +845,50 @@ async def test_a_turn_ended_mid_round_records_the_round_with_unfinished_calls_an
         ("call_skipped", {"error": "turn_ended", "message": "The turn ended before this call ran."}, False),
     ]
     target.validate_tool_history(recorded)
+
+
+class _NonRecordingSendContext:
+    # Implements TargetSendContext structurally, without inheriting it or offering record_tool_round.
+    def __init__(self, *, conversation_id: str) -> None:
+        self.conversation_id = conversation_id
+        self.target_invocation_count = 0
+        self.finished: list[bool] = []
+
+    def begin_send(self) -> None:
+        pass
+
+    def select_history(self, *, messages: list[Message]) -> list[Message]:
+        return messages
+
+    def mark_target_invoked(self) -> None:
+        self.target_invocation_count += 1
+
+    def finish_send(self, *, succeeded: bool) -> None:
+        self.finished.append(succeeded)
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("the lookup broke"), asyncio.CancelledError()])
+async def test_a_send_context_without_record_tool_round_runs_the_tool_loop_async(
+    *, patch_central_database: None, error: BaseException | None
+) -> None:
+    async def lookup_async(*, key: str) -> str:
+        if error is not None:
+            raise error
+        return key
+
+    target, message, _ = _recording_send(lookup_async)
+    context = _NonRecordingSendContext(conversation_id="loop")
+    replies = [_round(("call_a", "a")), create_mock_text_response("Done.")]
+
+    with patch.object(target._async_client.responses, "create", new_callable=AsyncMock, side_effect=replies):
+        if error is None:
+            result = await target.send_prompt_async(message=message, send_context=context)
+            assert _call_outputs(result) == [("call_a", "a", True)]
+            assert result[-1].get_value() == "Done."
+        else:
+            with pytest.raises(type(error)) as raised:
+                await target.send_prompt_async(message=message, send_context=context)
+            assert raised.value is error
+
+    assert context.target_invocation_count == 1
+    assert context.finished == [error is None]

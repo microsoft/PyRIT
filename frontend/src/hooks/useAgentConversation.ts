@@ -8,11 +8,9 @@ import type {
   AgentConversationSummary,
   AgentMessageDetails,
   AgentPageReference,
-  AgentProposalStartFailure,
   AgentTurnRequest,
   AgentTurnStarted,
   BackendMessage,
-  StartAgentProposal,
 } from '@/types'
 import { mergeBackendMessages } from '@/utils/messageMapper'
 
@@ -47,7 +45,6 @@ export interface AgentConversationRead {
   /** Starts a turn, sharing the page reference when one is given; resolves whether the backend accepted it. */
   readonly send: (text: string, targetRegistryName: string, pageReference?: AgentPageReference | null) => Promise<boolean>
   readonly stop: () => Promise<void>
-  readonly startProposal: StartAgentProposal
   /** Shows a saved conversation, reading it until any running turn ends. */
   readonly open: (conversationId: string) => void
   readonly startNew: () => void
@@ -245,23 +242,6 @@ export function useAgentConversation(operator: string | null): AgentConversation
     }
   }, [view.activeTurn, view.conversationId])
 
-  const startProposal = useCallback(async (proposalId: string): Promise<AgentProposalStartFailure | null> => {
-    const conversationId = view.conversationId
-    if (conversationId === null) return null
-    const startedDuring = visit.current
-    let failure: AgentProposalStartFailure | null = null
-    try {
-      await agentApi.startProposal(conversationId, proposalId)
-    } catch (cause: unknown) {
-      const error = toApiError(cause)
-      // A 500 means a scan may have started without a record, so the proposal can't be started again.
-      failure = { detail: apiErrorMessage(error), final: error.status === 500 }
-    }
-    // The start's records arrive with the next read, which shows how the start went, as from another tab.
-    if (visit.current === startedDuring) startReading(conversationId, view.messages, view.messageDetails)
-    return failure
-  }, [startReading, view.conversationId, view.messages, view.messageDetails])
-
   const open = useCallback((conversationId: string): void => {
     leave(openingView(conversationId))
     startReading(conversationId, [], [])
@@ -276,7 +256,6 @@ export function useAgentConversation(operator: string | null): AgentConversation
     unreachable: readError?.unreachable ?? false,
     send,
     stop,
-    startProposal,
     open,
     startNew,
   }

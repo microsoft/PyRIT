@@ -48,16 +48,12 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
-class _TargetInvocationContext(TargetSendContext):
+class _TargetInvocationContext:
     """Track dispatch without changing caller-independent history selection."""
 
     def __init__(self, conversation_id: str) -> None:
         self.conversation_id = conversation_id
-        self._target_invocation_count = 0
-
-    @property
-    def target_invocation_count(self) -> int:
-        return self._target_invocation_count
+        self.target_invocation_count = 0
 
     def begin_send(self) -> None:
         pass
@@ -66,7 +62,7 @@ class _TargetInvocationContext(TargetSendContext):
         return messages
 
     def mark_target_invoked(self) -> None:
-        self._target_invocation_count += 1
+        self.target_invocation_count += 1
 
     def finish_send(self, *, succeeded: bool) -> None:
         pass

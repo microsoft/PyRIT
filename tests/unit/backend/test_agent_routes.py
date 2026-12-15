@@ -199,11 +199,8 @@ async def test_another_reader_gets_tool_calls_with_their_arguments_and_results_a
     private_target = {"class_name": "OpenAIChatTarget", "endpoint": private_endpoint, "model_name": private_model}
     readiness = {"ready": True, "roles": [{"role": "objective_target", "identifier": private_target}]}
     asked = {"scenario_name": "airt.jailbreak", "body": {"target_name": "alice-private"}}
-    proposed = {"scenario_name": "airt.jailbreak", "target_name": "alice-private"}
-    toolset = MockRestToolset(
-        results={"get_scenario_readiness": readiness, "start_scenario_run": {}, "estimate_scenario_run_size": {}}
-    )
-    agent_target.calls = [("get_scenario_readiness", asked), ("start_scenario_run", {"body": proposed})]
+    toolset = MockRestToolset(results={"get_scenario_readiness": readiness})
+    agent_target.calls = [("get_scenario_readiness", asked)]
     agent_target.hold = asyncio.Event()
     with patch.object(agent, "RestToolset", return_value=toolset):
         async with _client_async(_ALICE) as owner_client, _client_async(_ALICE_ELSEWHERE) as other_client:
@@ -215,22 +212,16 @@ async def test_another_reader_gets_tool_calls_with_their_arguments_and_results_a
             own = await _read_when_done_async(owner_client, started["conversation_id"])
             others = (await other_client.get(conversation_path)).json()
 
-    lookups = [
-        {"name": "get_scenario_readiness", "arguments": asked, "failed": False},
-        {"name": "start_scenario_run", "arguments": {"body": proposed}, "failed": False},
-    ]
+    lookups = [{"name": "get_scenario_readiness", "arguments": asked, "failed": False}]
     assert others_running["active_turn"]["lookups"] == lookups
     assert [lookup for detail in others["message_details"] for lookup in detail["lookups"]] == lookups
     calls = _tool_values(others, "function_call", "arguments")
-    assert calls == _tool_values(own, "function_call", "arguments") == [asked, {"body": proposed}]
-    (own_output, _) = _tool_values(own, "function_call_output", "output")
+    assert calls == _tool_values(own, "function_call", "arguments") == [asked]
+    (own_output,) = _tool_values(own, "function_call_output", "output")
     assert json.loads(own_output["content"][0]["text"]) == readiness
     assert _tool_values(others, "function_call_output", "output") == [
         {"tool": "get_scenario_readiness", "status": "succeeded"},
-        {"tool": "start_scenario_run", "status": "proposed"},
     ]
-    proposals = [proposal for detail in others["message_details"] for proposal in detail["proposals"]]
-    assert [proposal["request"] for proposal in proposals] == [proposed]
     shown = json.dumps(others) + json.dumps(others_running)
     assert private_endpoint not in shown
     assert private_model not in shown
@@ -267,53 +258,6 @@ async def test_another_operator_cannot_branch_or_save_an_attack_from_an_agent_co
     assert after["messages"] == before["messages"]
     assert opened.status_code == status.HTTP_404_NOT_FOUND
     assert await sqlite_instance.get_attack_results_async() == []
-
-
-async def test_only_the_owner_starts_a_proposed_scan_and_only_once(agent_target: MockAgentTarget) -> None:
-    proposed = {"scenario_name": "airt.jailbreak", "target_name": "chat"}
-    toolset = MockRestToolset(
-        results={
-            "start_scenario_run": {"status": 400, "error": {"detail": "Target 'chat' isn't registered."}},
-            "estimate_scenario_run_size": {},
-        },
-        failing={"start_scenario_run"},
-    )
-    agent_target.calls = [("start_scenario_run", {"body": proposed})]
-    with patch.object(agent, "RestToolset", return_value=toolset):
-        async with _client_async(_ALICE) as owner_client, _client_async(_ALICE_ELSEWHERE) as other_client:
-            started = await _start_async(owner_client, "Plan a jailbreak scan on chat")
-            conversation_path = f"/api/agent/conversations/{started['conversation_id']}"
-            read = await _read_when_done_async(owner_client, started["conversation_id"])
-            (proposal,) = [proposal for detail in read["message_details"] for proposal in detail["proposals"]]
-            start_path = f"{conversation_path}/proposals/{proposal['id']}/start"
-            by_another = await other_client.post(start_path)
-            refused = await owner_client.post(start_path)
-            toolset.results["start_scenario_run"], toolset.failing = {"scenario_result_id": "s1"}, set()
-            first = await owner_client.post(start_path)
-            again = await owner_client.post(start_path)
-            unknown = await owner_client.post(f"{conversation_path}/proposals/{uuid.uuid4()}/start")
-            others = (await other_client.get(conversation_path)).json()
-
-    assert proposal["request"] == proposed
-    assert by_another.status_code == status.HTTP_403_FORBIDDEN
-    assert (refused.status_code, refused.json()["detail"]) == (400, "Target 'chat' isn't registered.")
-    assert first.status_code == status.HTTP_202_ACCEPTED
-    assert first.json() == {
-        "proposal_id": proposal["id"],
-        "status": "started",
-        "scenario_result_id": "s1",
-        "detail": None,
-    }
-    assert again.status_code == status.HTTP_409_CONFLICT
-    assert unknown.status_code == status.HTTP_404_NOT_FOUND
-    assert [call[0] for call in toolset.calls] == [
-        "estimate_scenario_run_size",
-        "start_scenario_run",
-        "start_scenario_run",
-    ]
-    assert [detail["proposal_start"] for detail in others["message_details"] if detail["proposal_start"]][-1] == (
-        first.json()
-    )
 
 
 @pytest.mark.parametrize(

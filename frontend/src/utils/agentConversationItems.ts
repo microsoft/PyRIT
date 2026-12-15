@@ -1,6 +1,5 @@
 import type {
-  AgentConversationItem, AgentLookup, AgentMessageDetails, AgentScanProposal, BackendMessage, BackendMessagePiece,
-  TargetInstance,
+  AgentConversationItem, AgentLookup, AgentMessageDetails, BackendMessage, BackendMessagePiece, TargetInstance,
 } from '@/types'
 import { backendMessageToFrontend } from '@/utils/messageMapper'
 
@@ -35,9 +34,8 @@ function textItem(
 /**
  * What the agent conversation shows: the operator's messages, the agent's replies, a line for each
  * turn that ended without one, and a divider where the operator switched agent targets. The backend's
- * details for each message say its target, how its turn ended, its tool calls, and the scans it
- * proposed; a turn's tool calls become one lookups item where its first call is, and its proposals
- * follow the turn. The running turn's lookups follow its operator message until the turn's own saved
+ * details for each message say its target, how its turn ended, and its tool calls. A turn's tool calls
+ * become one lookups item where its first call is. The running turn's lookups follow its operator message until its saved
  * messages arrive; a read made while the turn is being saved can return both, and the saved calls win.
  */
 export function agentConversationItems(
@@ -50,21 +48,10 @@ export function agentConversationItems(
   const items: AgentConversationItem[] = []
   let turnKey = 'start'
   let turnLookupsAt: number | undefined
-  let turnProposals: AgentScanProposal[] = []
   let previousTarget: string | undefined
-  const endTurn = (): void => {
-    for (const proposal of turnProposals) {
-      items.push({ kind: 'proposal', key: `proposal-${proposal.id}`, proposal })
-    }
-    turnProposals = []
-  }
   for (const message of messages) {
     const key = String(message.turn_number)
     const detail = detailsBySequence.get(message.turn_number)
-    if (message.role === 'user') endTurn()
-    turnProposals.push(...(detail?.proposals ?? []))
-    // A start's record shows on its proposal.
-    if (detail?.proposal_start) continue
     if (detail?.follows_unanswered) {
       items.push({ kind: 'turnEnd', key: `interrupted-${turnKey}`, text: INTERRUPTED_TURN_TEXT, outcome: 'interrupted' })
     }
@@ -91,7 +78,6 @@ export function agentConversationItems(
       items.push({ kind: 'lookups', key: `lookups-${turnKey}`, lookups })
     }
   }
-  endTurn()
   const lastRole = messages[messages.length - 1]?.role
   const runningTurnSaved = lastRole !== undefined && lastRole !== 'user'
   if (activeLookups.length > 0 && !runningTurnSaved) {
