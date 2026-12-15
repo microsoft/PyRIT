@@ -50,6 +50,14 @@ def _serializer(*, value: str = "/saved/media.bin") -> MagicMock:
         # RFC 3986 schemes are case-insensitive; the original spelling must be preserved.
         ("HTTPS://example.test/media.png", MediaOrigin.REMOTE_URL, "HTTPS://example.test/media.png", True),
         ("Http://example.test/media.png", MediaOrigin.REMOTE_URL, "Http://example.test/media.png", True),
+        ("https://example.test/media.png?w=1", MediaOrigin.REMOTE_URL, "https://example.test/media.png?w=1", True),
+        # A SAS credential must never be persisted, even with local results storage.
+        (
+            "https://acct.blob.core.windows.net/c/media.png?sp=r&sr=b&sig=fake#frag",
+            MediaOrigin.REMOTE_URL,
+            "https://acct.blob.core.windows.net/c/media.png",
+            True,
+        ),
     ],
 )
 async def test_existing_references_are_not_persisted_async(

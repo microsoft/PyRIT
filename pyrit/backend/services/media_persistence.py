@@ -18,6 +18,7 @@ from urllib.parse import ParseResult, parse_qs, unquote, urlparse
 from pyrit.backend.models import DEFAULT_MEDIA_EXTENSIONS
 from pyrit.backend.services.staged_media import staged_media_store
 from pyrit.common import get_file_extension
+from pyrit.common.azure_storage import has_sas_signature
 from pyrit.memory import AzureBlobStorageIO, CentralMemory, data_serializer_factory
 from pyrit.models import MEDIA_PATH_DATA_TYPES
 
@@ -245,15 +246,21 @@ async def persist_media_value_async(
     Local paths and ``/api/media`` references must be in a media subdirectory
     of the configured results directory, as required by ``GET /api/media``.
     When results are stored in Azure Blob Storage, HTTP(S) URLs must name a file
-    in a media subdirectory of the results container.
+    in a media subdirectory of the results container. Otherwise, the query and
+    fragment of an HTTP(S) URL carrying a SAS signature are dropped.
 
     Returns:
         A typed result containing the resolved value and persistence metadata.
     """
     if value.lower().startswith(("http://", "https://")):
         container_url = results_container_url()
+        if container_url:
+            value = validate_blob_media_url(url=value, container_url=container_url)
+        elif has_sas_signature(value):
+            # Never persist a SAS credential; stored values are returned to every reader.
+            value = urlparse(value)._replace(query="", fragment="").geturl()
         return MediaPersistenceResult(
-            value=validate_blob_media_url(url=value, container_url=container_url) if container_url else value,
+            value=value,
             origin=MediaOrigin.REMOTE_URL,
             persisted=False,
             resolved=True,
