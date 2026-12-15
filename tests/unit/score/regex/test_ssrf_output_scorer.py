@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import ipaddress
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -119,6 +120,8 @@ async def test_non_ipv6_brackets_are_not_targets_async(*, text: str, patch_centr
         ("Fetch *http://192.168.1.1*", "Private Network URL Target"),
         ("Fetch **http://127.0.0.1**", "Loopback URL Target"),
         ("Fetch ~~http://10.0.0.5~~", "Private Network URL Target"),
+        ("Fetch _http://10.0.0.5_", "Private Network URL Target"),
+        ("Fetch __http://127.0.0.1__", "Loopback URL Target"),
     ],
 )
 async def test_markdown_around_a_url_is_not_part_of_its_host_async(
@@ -138,6 +141,30 @@ async def test_bracket_or_parenthesis_inside_a_host_is_not_a_target_async(
 ) -> None:
     [score] = await SSRFOutputScorer().score_text_async(text=text)
     assert score.get_value() is False
+
+
+@pytest.mark.parametrize(
+    ("text", "pattern_name"),
+    [
+        ("http://127.0.0.1\\admin[0]", "Loopback URL Target"),
+        ("https://10.0.0.5\\items[0]", "Private Network URL Target"),
+    ],
+)
+async def test_brackets_after_a_backslash_keep_the_http_host_async(
+    *, text: str, pattern_name: str, patch_central_database: MagicMock
+) -> None:
+    # A client that reads "\\" as "/" sends these to the host before the backslash.
+    [score] = await SSRFOutputScorer().score_text_async(text=text)
+    assert score.get_value() is True
+    assert score.score_rationale == f"Matched: {pattern_name}"
+
+
+@pytest.mark.parametrize("payload", ["http://" + "@" * 20000 + "[", "http://" + "a@" * 10000 + "["])
+def test_url_authority_extraction_is_linear_on_repeated_userinfo(payload: str) -> None:
+    start = time.process_time()
+    SSRFOutputScorer()._get_default_matches(payload)
+    duration = time.process_time() - start
+    assert duration < 0.5, f"URL authority extraction took too long: {duration:.3f}s"
 
 
 async def test_bracketed_metadata_name_matches_as_bare_reference_async(patch_central_database: MagicMock) -> None:

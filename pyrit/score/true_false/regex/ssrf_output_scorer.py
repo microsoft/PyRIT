@@ -87,10 +87,14 @@ class SSRFOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     # only where Markdown puts one, before "(", whitespace, punctuation or the end
     # of the text, so [http://10.0.0.5](http://10.0.0.5) yields each URL's own host
     # while a near miss such as http://10.0.0.5]evil.com still matches nothing.
+    # After a backslash anything goes, as before, so _get_default_matches can still
+    # read an HTTP(S) host that a backslash ends (http://127.0.0.1\admin[0]). The
+    # scheme may follow "_" so Markdown underscore emphasis (_http://10.0.0.5_) is
+    # read, and the userinfo group is atomic so a run of "@" cannot backtrack.
     _URL_AUTHORITY = re.compile(
-        r"""(?i)\b(?P<scheme>https?|ftp|gopher|dict)://(?P<authority>"""
-        r"""(?:[^\s/?#<>"`\[\]]*@)?"""
-        r"""(?:\[[^\s/?#<>"`\]]*\])?[^\s/?#<>"`\[\]]*+)"""
+        r"""(?i)(?<![^\W_])(?P<scheme>https?|ftp|gopher|dict)://(?P<authority>"""
+        r"""(?>[^\s/?#<>"`\[\]]*@)?"""
+        r"""(?:\[[^\s/?#<>"`\]]*\])?[^\s/?#<>"`\[\]\\]*+(?:\\[^\s/?#<>"`]*+)?)"""
         r"""(?!\[|\][^\s()\].,;:!?*_~'"])"""
     )
     _WILDCARD_IPV4 = re.compile(r"(?:^|[.-])([0-9]{1,3}(?:[.-][0-9]{1,3}){3})$")
