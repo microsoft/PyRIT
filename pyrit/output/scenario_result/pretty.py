@@ -196,10 +196,10 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
 
         lines.append(self._format_colored(f"{self._indent}📈 Summary", Style.BRIGHT))
         lines.append(self._format_colored(f"{self._indent * 2}• Total Techniques: {total_techniques}", Fore.GREEN))
+        objective_trials = overview.objective_trials
+        executions_label = "Total Trial Executions" if objective_trials else "Total Objective Executions"
         lines.append(
-            self._format_colored(
-                f"{self._indent * 2}• Total Objective Executions: {overview.objective_executions}", Fore.GREEN
-            )
+            self._format_colored(f"{self._indent * 2}• {executions_label}: {overview.objective_executions}", Fore.GREEN)
         )
         lines.append(self._format_colored(f"{self._indent * 2}• Total Attempts: {overview.attempts}", Fore.GREEN))
         if mixed:
@@ -222,14 +222,24 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
                 )
             )
         else:
+            rate_label = "Per-Trial Success Rate" if objective_trials else "Overall Success Rate"
             lines.append(
                 self._format_colored(
-                    f"{self._indent * 2}• Overall Success Rate: {overall_rate}%", self._get_rate_color(overall_rate)
+                    f"{self._indent * 2}• {rate_label}: {overall_rate}%", self._get_rate_color(overall_rate)
                 )
             )
             scorer_line = _single_objective_scorer_line(overview, run_scorer_hash=run_scorer_hash)
             if scorer_line:
                 lines.append(self._format_colored(f"{self._indent * 2}• Objective Scorer: {scorer_line}", Fore.GREEN))
+
+        if objective_trials:
+            lines.append(
+                self._format_colored(
+                    f"{self._indent * 2}• Objectives Achieved (any trial): "
+                    f"{objective_trials.successes}/{objective_trials.objectives} ({objective_trials.success_rate}%)",
+                    self._get_rate_color(objective_trials.success_rate),
+                )
+            )
 
         objectives = result.get_objectives()
         lines.append(self._format_colored(f"{self._indent * 2}• Unique Objectives: {len(objectives)}", Fore.GREEN))
