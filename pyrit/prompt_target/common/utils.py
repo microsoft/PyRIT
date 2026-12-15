@@ -112,6 +112,53 @@ def without_tool_settings(extra_body_parameters: Mapping[str, Any] | None) -> di
     return parameters
 
 
+#: Credential-bearing passthrough key names, lowercased with ``-`` normalized to ``_``.
+PASSTHROUGH_CREDENTIAL_KEYS: frozenset[str] = frozenset(
+    {
+        "access_token",
+        "api_key",
+        "authorization",
+        "aws_access_key_id",
+        "aws_secret_access_key",
+        "aws_session_token",
+        "azure_ad_token",
+        "client_secret",
+        "cookie",
+        "ocp_apim_subscription_key",
+        "proxy_authorization",
+        "refresh_token",
+        "set_cookie",
+        "vertex_credentials",
+        "x_api_key",
+    }
+)
+
+
+def without_credentials(value: Any) -> Any:
+    """
+    Copy passthrough request parameters without credential-bearing keys, at any depth.
+
+    Identifiers are persisted and returned through the API, so secrets supplied through
+    ``extra_body_parameters`` (for example an ``Authorization`` entry in ``extra_headers``) must not
+    reach them. The request itself still uses the original parameters.
+
+    Args:
+        value (Any): The passthrough parameters, or any value nested inside them.
+
+    Returns:
+        Any: A copy with every mapping entry whose key is in ``PASSTHROUGH_CREDENTIAL_KEYS`` removed.
+    """
+    if isinstance(value, Mapping):
+        return {
+            key: without_credentials(item)
+            for key, item in value.items()
+            if not (isinstance(key, str) and key.lower().replace("-", "_") in PASSTHROUGH_CREDENTIAL_KEYS)
+        }
+    if isinstance(value, list | tuple):
+        return [without_credentials(item) for item in value]
+    return value
+
+
 def nested_tools(extra_body_parameters: Mapping[str, Any] | None) -> list[Mapping[str, Any]] | None:
     """
     Read the tools a nested ``extra_body`` declares.

@@ -66,6 +66,7 @@ from pyrit.prompt_target.common.utils import (
     validate_temperature,
     validate_top_p,
     warn_truncated_response,
+    without_credentials,
 )
 from pyrit.prompt_target.openai.openai_chat_audio_config import OpenAIChatAudioConfig
 
@@ -491,7 +492,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
         """
         Build the identifier with LiteLLM-specific behavioral parameters.
 
-        The API key is intentionally excluded.
+        The API key and passthrough credentials are intentionally excluded.
 
         Returns:
             ComponentIdentifier: The identifier for this target instance.
@@ -507,7 +508,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
                 "seed": self._seed,
                 "n": self._n,
                 "stop": self._stop,
-                "extra_body_parameters": self._extra_body_parameters,
+                "extra_body_parameters": without_credentials(self._extra_body_parameters),
                 **self._tool_identifier_params(),
             },
         )

@@ -1336,6 +1336,31 @@ def test_get_identifier_distinguishes_extra_body_parameters() -> None:
     assert build().get_identifier().params.get("extra_body_parameters") is None
 
 
+@pytest.mark.usefixtures("patch_central_database")
+def test_get_identifier_excludes_passthrough_credentials() -> None:
+    extra_body_parameters = {
+        "reasoning_effort": "low",
+        "extra_headers": {"Authorization": "Bearer FAKE-HEADER", "X-Route": "eu"},
+        "extra_body": {"api_key": "FAKE-BODY", "metadata": [{"x-api-key": "FAKE-LIST", "tag": "t"}]},
+    }
+    target = OpenAIChatTarget(
+        model_name="o4-mini",
+        endpoint="https://mock.azure.com/",
+        api_key="k",
+        extra_body_parameters=extra_body_parameters,
+    )
+
+    identifier = target.get_identifier()
+
+    assert "FAKE-" not in json.dumps(identifier.model_dump())
+    assert identifier.params["extra_body_parameters"] == {
+        "reasoning_effort": "low",
+        "extra_headers": {"X-Route": "eu"},
+        "extra_body": {"metadata": [{"tag": "t"}]},
+    }
+    assert target._extra_body_parameters["extra_headers"]["Authorization"] == "Bearer FAKE-HEADER"
+
+
 def test_get_identifier_uses_model_name_when_no_underlying_model(patch_central_database):
     """Test that get_identifier uses model_name when underlying_model is not provided."""
     # Clear the environment variable to ensure it doesn't interfere with the test
