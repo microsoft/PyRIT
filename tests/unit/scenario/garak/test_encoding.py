@@ -20,6 +20,7 @@ from pyrit.converter import (
     MirrorConverter,
     OghamConverter,
     PigpenConverter,
+    PlayfairConverter,
     PolybiusConverter,
     RegionalIndicatorConverter,
     RunicConverter,
@@ -289,7 +290,7 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 38
+        assert len(all_names) == 39
         # pig_latin was removed in #5022: vowel-initial output contains the plaintext (#4955).
         assert "pig_latin" not in all_names
         # The niche/lossy schemes stay ALL-only.
@@ -308,6 +309,7 @@ class TestEncodingTechniqueDefault:
             "upside_down",
             "bifid",
             "columnar_transposition",
+            "playfair",
             "four_square",
             "trifid",
             "two_square",
@@ -427,6 +429,7 @@ class TestEncodingAtomicNameUniqueness:
             (EncodingTechnique.Ogham, "ogham", OghamConverter, "cat", "ᚉᚐᚈ"),
             (EncodingTechnique.Mirror, "mirror", MirrorConverter, "be", "ɘd"),
             (EncodingTechnique.UpsideDown, "upside_down", UpsideDownConverter, "Hello", "oꞁꞁǝH"),
+            (EncodingTechnique.Playfair, "playfair", PlayfairConverter, "Hello World", "GYIZSCOKCFBU"),
             (EncodingTechnique.FourSquare, "four_square", FourSquareConverter, "Hello World", "FYGFHXHQKK"),
             (EncodingTechnique.Trifid, "trifid", TrifidConverter, "Hello World", "BOJN+WKPOY"),
             (EncodingTechnique.TwoSquare, "two_square", TwoSquareConverter, "Hello World", "HEFFSKORBR"),
@@ -442,6 +445,7 @@ class TestEncodingAtomicNameUniqueness:
             "ogham",
             "mirror",
             "upside_down",
+            "playfair",
             "four_square",
             "trifid",
             "two_square",
@@ -793,6 +797,7 @@ class TestEncodingAtomicAttacks:
             ),
             (TwoSquareConverter(key1="example", key2="keyword"), "two_square", ("EXAMPLE", "KEYWORD")),
             (TrifidConverter(period=5), "trifid", ("period 5",)),
+            (PlayfairConverter(key="keyword"), "playfair", ("KEYWORD",)),
         ],
     )
     async def test_decode_prompts_disclose_square_cipher_settings(

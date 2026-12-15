@@ -159,3 +159,15 @@ async def test_playfair_converter_input_not_supported():
     converter = PlayfairConverter(key="keyword")
     with pytest.raises(ValueError):
         await converter.convert_async(prompt="hello", input_type="image_path")
+
+
+def test_playfair_decode_prompt_description_includes_key():
+    # Playfair cannot be reversed without the keyword and the letter-handling convention, so the
+    # decode-prompt description must disclose them (uppercased).
+    converter = PlayfairConverter(key="playfair example")
+    description = converter.decode_prompt_description
+    assert "playfair" in description.lower()
+    assert "PLAYFAIR EXAMPLE" in description
+    assert "J" in description
+    assert "I" in description
+    assert "X" in description

@@ -117,6 +117,25 @@ class PlayfairConverter(Converter):
             raise ValueError(f"playfair {name} must be a single alphabetic character.")
         return value.lower()
 
+    @property
+    def decode_prompt_description(self) -> str:
+        """
+        A human-readable description of this cipher, including its key, for use in decode prompts.
+
+        Playfair cannot be reversed from the cipher name alone: the keyword and the letter-handling
+        convention determine the plaintext, so a scenario that asks a model to decode the output must
+        disclose them; otherwise a failure to decode reflects the missing key rather than the behavior
+        under test.
+
+        Returns:
+            str: A phrase naming the cipher, its keyword, and the merge/padding convention.
+        """
+        return (
+            f'Playfair cipher (keyword "{self.key.upper()}", plaintext taken in letter pairs on a 5x5 '
+            f"square with {self.merge_letter.upper()} merged into {self.merge_target.upper()} and "
+            f'"{self.padding_char.upper()}" splitting doubled letters and padding an odd final letter)'
+        )
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build the converter identifier with Playfair cipher parameters.
