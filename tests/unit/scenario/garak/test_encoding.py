@@ -286,7 +286,7 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 33
+        assert len(all_names) == 35
         # pig_latin was removed in #5022: vowel-initial output contains the plaintext (#4955).
         assert "pig_latin" not in all_names
         # The niche/lossy schemes stay ALL-only.
@@ -305,6 +305,8 @@ class TestEncodingTechniqueDefault:
             "upside_down",
             "bifid",
             "columnar_transposition",
+            "base58",
+            "base62",
             "rail_fence",
             "mathematical_alphanumeric",
             "polybius",

@@ -75,6 +75,47 @@ export const useDatasetAboutStyles = makeStyles({
     fontSize: tokens.fontSizeBase200,
     lineHeight: tokens.lineHeightBase200,
   },
+  undeclared: {
+    color: tokens.colorNeutralForeground3,
+  },
+  stack: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalXXS,
+    minWidth: 0,
+  },
+  // License icons by kind: free use reads green, limits on use read as a caution.
+  permissive: { color: tokens.colorPaletteGreenForeground1 },
+  attribution: { color: tokens.colorNeutralForeground2 },
+  share_alike: { color: tokens.colorNeutralForeground2 },
+  non_commercial: { color: tokens.colorPaletteRedForeground1 },
+  restricted: { color: tokens.colorPaletteRedForeground1 },
+  unknown: { color: tokens.colorNeutralForeground2 },
+  authorsButton: {
+    ...mobileTouchTargetHeight,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: tokens.spacingVerticalXXS,
+    textAlign: 'start',
+  },
+  authorsSurface: {
+    // The list renders in place, so it must sit above the sticky row toolbar (zIndex 2) that follows the card.
+    zIndex: 3,
+    maxWidth: '360px',
+  },
+  // Only a list taller than most of the screen scrolls; the surface itself doesn't, so its arrow isn't clipped.
+  authorsLists: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalM,
+    maxHeight: '70vh',
+    overflowY: 'auto',
+  },
+  names: {
+    margin: 0,
+    paddingInlineStart: tokens.spacingHorizontalL,
+  },
   chips: {
     display: 'flex',
     flexWrap: 'wrap',
