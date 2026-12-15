@@ -249,6 +249,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
     """
 
     server_fallback_parameters: ClassVar[Mapping[str, str | None]] = MappingProxyType({"api_key": None})
+    destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"endpoint": True})
     # A model name's provider prefix chooses where requests and the key go.
     COPY_LOCKED_PARAMETER_NAMES: ClassVar[frozenset[str]] = frozenset(
         {"model_name", "endpoint", "api_key", "headers", "extra_body_parameters"}
