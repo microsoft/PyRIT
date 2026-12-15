@@ -1068,19 +1068,27 @@ class TestCreateTargetServerFallback:
     @staticmethod
     async def _built_params_async(request: CreateTargetRequest, *, is_admin: bool = False) -> dict[str, object]:
         service = TargetService()
-        stop = RuntimeError("stop after construction")
+        built: dict[str, object] = {}
+
+        async def capture_async(*, params: dict[str, object], **_: object) -> None:
+            built.update(params)
+            raise RuntimeError("stop after construction")
+
         with (
-            patch.object(service._registry, "create_instance_async", side_effect=stop) as create_instance,
+            patch.object(service._registry, "create_instance_async", side_effect=capture_async),
             pytest.raises(RuntimeError, match="stop after construction"),
         ):
             await service.create_target_async(request=request, is_admin=is_admin)
-        return create_instance.call_args.kwargs["params"]
+        return built
 
     @pytest.mark.parametrize(
         ("target_type", "params"),
         [
             ("OpenAIChatTarget", {}),
             ("OpenAIChatTarget", {"api_key": "   "}),
+            ("OpenAIChatTarget", {"api_key": False}),
+            ("OpenAIChatTarget", {"api_key": 0}),
+            ("OpenAIChatTarget", {"api_key": {}}),
             ("OpenAIResponseTarget", {}),
             ("AzureMLChatTarget", {}),
             ("PromptShieldTarget", {}),
@@ -1099,9 +1107,10 @@ class TestCreateTargetServerFallback:
 
         create_instance.assert_not_called()
 
-    async def test_a_caller_key_does_not_pick_up_the_server_headers(self) -> None:
+    @pytest.mark.parametrize("headers", [None, False, {}])
+    async def test_a_caller_key_does_not_pick_up_the_server_headers(self, headers: object) -> None:
         with patch.dict(os.environ, {"OPENAI_ADDITIONAL_REQUEST_HEADERS": '{"Ocp-Apim-Subscription-Key": "server"}'}):
-            params = await self._built_params_async(self._request(api_key="caller-key"))
+            params = await self._built_params_async(self._request(api_key="caller-key", headers=headers))
 
         assert (params["api_key"], params["headers"]) == ("caller-key", "{}")
 
@@ -1121,16 +1130,30 @@ class TestCreateTargetServerFallback:
 
         assert "api_key" not in params
 
-    async def test_sdk_environment_headers_require_admin(self) -> None:
+    @pytest.mark.parametrize(
+        ("target_type", "params"),
+        [("OpenAIChatTarget", {}), ("LiteLLMChatTarget", {"model_name": "openai/gpt-4o"})],
+    )
+    async def test_sdk_environment_headers_require_admin(self, target_type: str, params: dict[str, object]) -> None:
         service = TargetService()
         with (
             patch.dict(os.environ, {"OPENAI_CUSTOM_HEADERS": "X-Secret: server"}),
             patch.object(service._registry, "create_instance_async") as create_instance,
             pytest.raises(PermissionError, match="sets OPENAI_CUSTOM_HEADERS"),
         ):
-            await service.create_target_async(request=self._request(api_key="caller-key"), is_admin=False)
+            await service.create_target_async(
+                request=self._request(target_type, api_key="caller-key", **params), is_admin=False
+            )
 
         create_instance.assert_not_called()
+
+    async def test_sdk_environment_headers_do_not_block_the_native_claude_route(self) -> None:
+        with patch.dict(os.environ, {"OPENAI_CUSTOM_HEADERS": "X-Secret: server"}):
+            params = await self._built_params_async(
+                self._request("ClaudeChatTarget", api_key="caller-key", model_name="claude-x")
+            )
+
+        assert params["api_key"] == "caller-key"
 
     async def test_no_key_auth_turns_the_server_headers_off_without_admin(self) -> None:
         request = self._request().model_copy(update={"auth_mode": "none"})

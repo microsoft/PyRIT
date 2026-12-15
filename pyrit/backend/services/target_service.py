@@ -1215,12 +1215,12 @@ class TargetService:
 
 def _has_value(value: object) -> bool:
     """
-    Return whether a parameter value is set, counting a blank string as unset.
+    Return whether a parameter value is set, as the credential resolvers read it.
 
     Returns:
-        bool: True unless the value is None or a blank string.
+        bool: True unless the value is falsy, such as None, ``False``, ``0``, or ``{}``, or a blank string.
     """
-    return value is not None and not (isinstance(value, str) and not value.strip())
+    return bool(value.strip()) if isinstance(value, str) else bool(value)
 
 
 class CredentialUpdateConflictError(ValueError):

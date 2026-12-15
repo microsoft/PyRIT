@@ -1157,8 +1157,8 @@ uses them:
 - Through the API, a non-administrator who sets a target's endpoint (OpenAI, Azure ML, Prompt
   Shield, LiteLLM, and Claude targets) can't have it use this server's credentials there: an empty
   key in `api_key` mode returns **403**, an OpenAI target's empty `headers` is set to `"{}"` so
-  `OPENAI_ADDITIONAL_REQUEST_HEADERS` isn't sent, and an OpenAI target can't be created while the
-  server sets `OPENAI_CUSTOM_HEADERS` (**403**). Supply your own key, pick a server credential an
+  `OPENAI_ADDITIONAL_REQUEST_HEADERS` isn't sent, and an OpenAI or LiteLLM (not Claude) target can't be
+  created while the server sets `OPENAI_CUSTOM_HEADERS` (**403**). Supply your own key, pick a server credential an
   administrator listed in `server_credentials`, or use `"auth_mode": "identity"` or `"none"`.
 - `HTTPXAPITarget`, which uploads local files, can be created through the API only when
   `target_upload_directory` is set in `.pyrit_conf`; it then uploads files only from that
