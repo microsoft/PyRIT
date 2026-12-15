@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -13,6 +14,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pyrit.models.seeds.attack_seed_group import AttackSeedGroup
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -23,8 +26,9 @@ class SeedGroupCheck:
     The validator receives the whole group and raises ``ValueError`` when the group fails.
     ``objective_metadata_key`` names the objective metadata the check reads, if any: a group
     without that key fails before the validator runs, and stored dataset profiles use the key
-    to rule datasets out without loading them. Bump ``version`` when the groups the check
-    accepts change.
+    to rule datasets out without loading them. ``version`` reaches technique identity only: bump
+    it when the groups a technique's check accepts change. A check a scenario declares is
+    versioned through the scenario's ``VERSION`` instead.
     """
 
     name: str
@@ -72,6 +76,8 @@ class SeedGroupRequirements:
         Inspect the source group without changing it or applying adaptation.
 
         A check whose validator raises fails with the error as its detail; no exception escapes.
+        An error other than ``ValueError`` is also logged with its traceback, so a crashing
+        validator can be told apart from bad data.
 
         Args:
             seed_group (AttackSeedGroup): The incoming dataset group, without technique seeds.
@@ -104,6 +110,7 @@ class SeedGroupRequirements:
                 except ValueError as error:
                     detail = str(error)
                 except Exception as error:
+                    logger.warning("Seed group check '%s' raised an unexpected error.", group_check.name, exc_info=True)
                     detail = f"{type(error).__name__}: {error}"
                 else:
                     continue

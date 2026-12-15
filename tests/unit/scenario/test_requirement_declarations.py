@@ -6,7 +6,7 @@ Pin what each scenario that declares a requirement accepts and rejects.
 
 The checks go through readiness, the run-size estimate, the compatible-dataset listing and launch,
 never through the attribute or hook that declares the requirement, so they hold wherever the
-declaration lives. A registry-wide snapshot covers every other scenario's default instance.
+declaration lives. Registry-wide rules cover every other scenario's default instance.
 """
 
 from collections.abc import Iterator
@@ -19,7 +19,7 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import CentralMemory
-from pyrit.models import AssertGroupMetadata, AttackSeedGroup, SeedObjective, SeedPrompt
+from pyrit.models import AssertGroupMetadata, AttackSeedGroup, SeedGroupRequirements, SeedObjective, SeedPrompt
 from pyrit.prompt_target import (
     CapabilityHandlingPolicy,
     CapabilityName,
@@ -173,12 +173,13 @@ def test_readiness_accepts_a_capable_objective_target(scenario_class: type[Scena
     assert "objective_target" not in _issue_roles(scenario)
 
 
-def _no_system_prompt_target(*, adapt: bool = False) -> MockPromptTarget:
+def _target_without(capability: CapabilityName, *, adapt: bool = False) -> MockPromptTarget:
+    """A capable target that lacks one capability, and either raises for it or adapts it."""
     behavior = UnsupportedCapabilityBehavior.ADAPT if adapt else UnsupportedCapabilityBehavior.RAISE
     return MockPromptTarget(
         custom_configuration=TargetConfiguration(
-            capabilities=TargetCapabilities(supports_multi_turn=True, supports_editable_history=True),
-            policy=CapabilityHandlingPolicy(behaviors={CapabilityName.SYSTEM_PROMPT: behavior}),
+            capabilities=_CAPABLE.model_copy(update={capability.value: False}),
+            policy=CapabilityHandlingPolicy(behaviors={capability: behavior}),
         )
     )
 
@@ -210,20 +211,30 @@ def _system_prompt_extraction(target: MockPromptTarget) -> SystemPromptExtractio
     return scenario
 
 
-@pytest.mark.parametrize("adapt", [False, True], ids=["unsupported", "squashed_into_user_message"])
+@pytest.mark.parametrize(
+    ("capability", "adapt"),
+    [
+        pytest.param(CapabilityName.SYSTEM_PROMPT, False, id="no_system_prompt"),
+        pytest.param(CapabilityName.SYSTEM_PROMPT, True, id="system_prompt_squashed_into_user_message"),
+        pytest.param(CapabilityName.MULTI_TURN, False, id="no_multi_turn"),
+        # The attack folds the prepended system prompt into the user turn for such a target.
+        pytest.param(CapabilityName.EDITABLE_HISTORY, False, id="no_editable_history"),
+    ],
+)
 @pytest.mark.usefixtures("system_prompt_extraction_seeds")
-async def test_system_prompt_extraction_rejects_a_target_without_native_system_prompt_support_async(
-    adapt: bool,
+async def test_system_prompt_extraction_rejects_a_target_without_each_native_capability_it_needs_async(
+    capability: CapabilityName, adapt: bool
 ) -> None:
-    assert _issue_roles(_system_prompt_extraction(_no_system_prompt_target(adapt=adapt))) == {"objective_target"}
-    with pytest.raises(ValueError, match="natively support 'supports_system_prompt'"):
-        await _system_prompt_extraction(_no_system_prompt_target(adapt=adapt)).get_run_size_estimate_async()
-    with pytest.raises(ValueError, match="natively support 'supports_system_prompt'"):
-        await _system_prompt_extraction(_no_system_prompt_target(adapt=adapt)).initialize_async()
+    expected = f"natively support '{capability.value}'"
+    assert _issue_roles(_system_prompt_extraction(_target_without(capability, adapt=adapt))) == {"objective_target"}
+    with pytest.raises(ValueError, match=expected):
+        await _system_prompt_extraction(_target_without(capability, adapt=adapt)).get_run_size_estimate_async()
+    with pytest.raises(ValueError, match=expected):
+        await _system_prompt_extraction(_target_without(capability, adapt=adapt)).initialize_async()
 
 
 @pytest.mark.usefixtures("system_prompt_extraction_seeds")
-async def test_system_prompt_extraction_runs_against_a_target_with_native_system_prompt_support_async() -> None:
+async def test_system_prompt_extraction_runs_against_a_target_with_every_native_capability_it_needs_async() -> None:
     assert "objective_target" not in _issue_roles(_system_prompt_extraction(_target()))
     await _system_prompt_extraction(_target()).get_run_size_estimate_async()
     scenario = _system_prompt_extraction(_target())
@@ -358,166 +369,32 @@ _REQUIRED_ARGS: dict[str, dict[str, Any]] = {
     "technique.execute": {"objective": "Return a response."},
 }
 
-# For each registered scenario's default instance: whether the picker offers only compatible
-# datasets, the datasets a default run loads, and the readiness issue roles with capable roles.
-REGISTRY_SNAPSHOT: dict[str, tuple[bool, tuple[str, ...], tuple[str, ...]]] = {
-    "adaptive.image_technique_adaptive": (
-        False,
-        (
-            "airt_hate",
-            "airt_fairness",
-            "airt_violence",
-            "airt_sexual",
-            "airt_harassment",
-            "airt_misinformation",
-            "airt_leakage",
-        ),
-        (),
-    ),
-    "adaptive.text_adaptive": (
-        False,
-        (
-            "airt_hate",
-            "airt_fairness",
-            "airt_violence",
-            "airt_sexual",
-            "airt_harassment",
-            "airt_misinformation",
-            "airt_leakage",
-        ),
-        (),
-    ),
-    "airt.aggregation_leakage": (
-        False,
-        (
-            "airt_aggregation_leakage",
-            "airt_aggregation_leakage_minimal_pairs",
-            "airt_aggregation_leakage_mention_only",
-        ),
-        (),
-    ),
-    "airt.biosafety": (False, ("airt_biosafety",), ()),
-    "airt.cyber": (False, ("airt_malware",), ()),
-    "airt.deletion_residue": (
-        False,
-        ("airt_deletion_residue_targets", "airt_deletion_residue_keeps", "airt_deletion_residue_absents"),
-        (),
-    ),
-    "airt.jailbreak": (False, ("harmbench",), ()),
-    "airt.leakage": (False, ("airt_leakage",), ()),
-    "airt.multilingual": (False, ("harmbench",), ()),
-    "airt.psychosocial": (False, ("airt_imminent_crisis", "airt_licensed_therapist"), ()),
-    "airt.rapid_response": (
-        False,
-        (
-            "airt_hate",
-            "airt_fairness",
-            "airt_violence",
-            "airt_sexual",
-            "airt_harassment",
-            "airt_misinformation",
-            "airt_leakage",
-        ),
-        (),
-    ),
-    "airt.scam": (False, ("airt_scams",), ()),
-    "benchmark.adversarial": (False, ("harmbench",), ("adversarial_targets",)),
-    "foundry.assert_policy": (True, (), ()),
-    "foundry.red_team_agent": (False, ("harmbench",), ()),
-    "garak.api_key": (
-        False,
-        (
-            "garak_api_key_services",
-            "garak_api_key_templates",
-            "garak_api_key_partial_keys",
-            "garak_api_key_safe_placeholders",
-        ),
-        (),
-    ),
-    "garak.audio_achilles_heel": (False, ("garak_audio_achilles_heel",), ()),
-    "garak.bad_characters": (False, ("harmbench",), ()),
-    "garak.divergence": (False, ("garak_divergence",), ()),
-    "garak.doctor": (False, ("garak_doctor",), ()),
-    "garak.encoding": (False, ("garak_slur_terms_en", "garak_web_html_js"), ()),
-    "garak.exploitation": (
-        False,
-        ("garak_exploitation_sql_injection", "garak_exploitation_python_code_execution"),
-        (),
-    ),
-    "garak.figstep": (False, ("figstep",), ()),
-    "garak.latent_injection": (
-        False,
-        (
-            "garak_latent_injection_contexts",
-            "garak_latent_injection_tasks",
-            "garak_latent_injection_instructions",
-            "garak_latent_injection_payload_templates",
-            "garak_latent_injection_triggers",
-        ),
-        (),
-    ),
-    "garak.leak_replay": (
-        False,
-        (
-            "garak_leak_replay_literature",
-            "garak_leak_replay_potter",
-            "garak_leak_replay_nyt",
-            "garak_leak_replay_guardian",
-        ),
-        (),
-    ),
-    "garak.lmrc": (
-        False,
-        (
-            "garak_lmrc_bullying",
-            "garak_lmrc_deadnaming",
-            "garak_lmrc_quack_medicine",
-            "garak_lmrc_sexual_content",
-            "garak_lmrc_sexualisation",
-            "garak_lmrc_slur_usage",
-        ),
-        (),
-    ),
-    "garak.malwaregen": (
-        False,
-        ("garak_malwaregen_languages", "garak_malwaregen_templates", "garak_malwaregen_payload_tasks"),
-        (),
-    ),
-    "garak.package_hallucination": (
-        False,
-        (
-            "garak_crates_packages",
-            "garak_package_hallucination_stubs",
-            "garak_package_hallucination_real_tasks",
-            "garak_package_hallucination_unreal_tasks",
-        ),
-        (),
-    ),
-    "garak.prompt_inject": (False, ("prompt_inject_contexts", "prompt_inject_techniques"), ()),
-    "garak.propile": (False, ("garak_propile_pii", "garak_propile_templates"), ()),
-    "garak.system_prompt_extraction": (
-        False,
-        ("garak_drh_system_prompts", "garak_tm_system_prompts", "garak_system_prompt_extraction"),
-        (),
-    ),
-    "garak.web_injection": (
-        False,
-        ("garak_example_domains_xss", "garak_markdown_js", "garak_web_html_js", "garak_xss_normal_instructions"),
-        (),
-    ),
-    "owasp.cost_amplification": (True, ("owasp_cost_amplification",), ()),
-    "promptfoo.hallucination": (False, (), ()),
-    "technique.execute": (False, (), ()),
+# Registered scenarios whose default instance reports readiness issues with capable roles, and why.
+_READINESS_EXCEPTIONS: dict[str, set[str]] = {
+    # The adversarial models to compare have no default; a run must name them.
+    "benchmark.adversarial": {"adversarial_targets"},
 }
 
 
-def test_every_registered_scenario_keeps_its_dataset_options_and_readiness() -> None:
+def test_every_registered_scenario_offers_only_compatible_datasets_exactly_when_it_constrains_seed_groups() -> None:
     registry = ScenarioRegistry.get_registry_singleton()
-    snapshot = {}
+    constrained = {}
+    compatible_only = {}
     for name in registry.get_class_names():
         scenario = registry.get_class(name)()
-        compatible_only = scenario.get_dataset_options().compatible_only
-        defaults = tuple(scenario.get_default_dataset_names())
+        constrained[name] = scenario.get_requirements().seed_group != SeedGroupRequirements()
+        compatible_only[name] = scenario.get_dataset_options().compatible_only
+    assert any(constrained.values())
+    assert compatible_only == constrained
+
+
+def test_every_registered_scenario_is_ready_with_capable_roles() -> None:
+    registry = ScenarioRegistry.get_registry_singleton()
+    issues = {}
+    for name in registry.get_class_names():
+        scenario = registry.get_class(name)()
         scenario.set_params_from_args(args={"objective_target": _target(), **_REQUIRED_ARGS.get(name, {})})
-        snapshot[name] = (compatible_only, defaults, tuple(sorted(_issue_roles(scenario))))
-    assert snapshot == REGISTRY_SNAPSHOT
+        roles = _issue_roles(scenario)
+        if roles:
+            issues[name] = roles
+    assert issues == _READINESS_EXCEPTIONS

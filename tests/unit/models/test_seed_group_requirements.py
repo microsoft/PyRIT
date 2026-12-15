@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import logging
 from dataclasses import FrozenInstanceError
 from unittest.mock import Mock
 
@@ -108,12 +109,28 @@ def test_check_without_a_key_runs_on_every_group() -> None:
     assert requirements.check(seed_group=group) == ["Requires valid two-prompt case (two_prompts): found 1 prompt(s)."]
 
 
-def test_check_that_raises_another_exception_fails_without_escaping() -> None:
+def test_check_that_raises_another_exception_fails_and_logs_its_traceback(caplog: pytest.LogCaptureFixture) -> None:
     requirements = SeedGroupRequirements(
         checks=(SeedGroupCheck(name="broken", description="broken parser", validator=Mock(side_effect=KeyError("x"))),)
     )
     group = AttackSeedGroup(seeds=[SeedObjective(value="objective")])
-    assert requirements.check(seed_group=group) == ["Requires valid broken parser (broken): KeyError: 'x'"]
+    with caplog.at_level(logging.WARNING, logger="pyrit.models.seeds.seed_group_requirements"):
+        assert requirements.check(seed_group=group) == ["Requires valid broken parser (broken): KeyError: 'x'"]
+    # The traceback tells a crashing validator apart from data that fails the check.
+    [record] = caplog.records
+    assert "'broken'" in record.getMessage()
+    assert record.exc_info is not None
+    assert record.exc_info[0] is KeyError
+
+
+def test_check_that_fails_with_a_value_error_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    requirements = SeedGroupRequirements(
+        checks=(SeedGroupCheck(name="strict", description="strict case", validator=Mock(side_effect=ValueError("no"))),)
+    )
+    group = AttackSeedGroup(seeds=[SeedObjective(value="objective")])
+    with caplog.at_level(logging.DEBUG, logger="pyrit.models.seeds.seed_group_requirements"):
+        assert requirements.check(seed_group=group) == ["Requires valid strict case (strict): no"]
+    assert caplog.records == []
 
 
 def test_check_names_must_be_present_and_unique() -> None:

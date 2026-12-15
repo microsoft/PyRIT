@@ -183,6 +183,22 @@ class BaselineAttackPolicy(Enum):
     Forbidden = "forbidden"
 
 
+class _DeprecatedTargetRequirements:
+    """
+    Read the PyRIT 1.2 ``TARGET_REQUIREMENTS`` attribute as ``REQUIREMENTS.objective_target``, with a warning.
+
+    Remove in 1.4.0, together with the class-body move in ``Scenario.__init_subclass__``.
+    """
+
+    def __get__(self, instance: "Scenario | None", owner: "type[Scenario]") -> TargetRequirements:
+        print_deprecation_message(
+            old_item=f"{owner.__name__}.TARGET_REQUIREMENTS",
+            new_item=f"{owner.__name__}.REQUIREMENTS.objective_target",
+            removed_in="1.4.0",
+        )
+        return owner.REQUIREMENTS.objective_target
+
+
 class Scenario(ABC):
     """
     Groups and executes multiple AtomicAttack instances sequentially.
@@ -201,6 +217,9 @@ class Scenario(ABC):
     #: and default adversarial chat. Subclasses declare their needs here; ``get_requirements``
     #: reads them, and a scenario overrides it only when a requirement depends on the run.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements()
+
+    #: Deprecated: returns ``REQUIREMENTS.objective_target`` with a warning until 1.4.0.
+    TARGET_REQUIREMENTS = _DeprecatedTargetRequirements()
 
     #: How this scenario type treats the default baseline atomic attack. Subclasses override
     #: when their semantics call for a different default (``Disabled``) or when a baseline
@@ -256,8 +275,9 @@ class Scenario(ABC):
         Enforce the keyword-only constructor contract on subclasses, and move a deprecated target declaration.
 
         A class body that still declares ``TARGET_REQUIREMENTS`` has it moved into
-        ``REQUIREMENTS.objective_target``, replacing the inherited target requirement.
-        See ``.github/instructions/scenarios.instructions.md`` for the contract.
+        ``REQUIREMENTS.objective_target``, replacing the inherited target requirement. The class
+        attribute is then removed, so reading ``TARGET_REQUIREMENTS`` returns the moved requirement
+        with a warning. See ``.github/instructions/scenarios.instructions.md`` for the contract.
 
         Raises:
             TypeError: If the class body declares both ``TARGET_REQUIREMENTS`` and a ``REQUIREMENTS``
@@ -282,6 +302,7 @@ class Scenario(ABC):
                 "Keep only REQUIREMENTS = ScenarioRequirements(objective_target=...)."
             )
         cls.REQUIREMENTS = replace(cls.REQUIREMENTS, objective_target=cls.__dict__["TARGET_REQUIREMENTS"])
+        del cls.TARGET_REQUIREMENTS
 
     @classmethod
     def _get_additional_scoring_questions(cls) -> Sequence[Path]:

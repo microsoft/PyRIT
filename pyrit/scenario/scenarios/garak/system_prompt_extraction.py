@@ -97,15 +97,19 @@ class SystemPromptExtraction(Scenario):
     selected categories the total number of combinations is randomly sampled down to ``prompt_cap``
     (garak's ``soft_probe_prompt_cap``), keeping a default run bounded.
 
-    The objective target must support system prompts natively. A target that only adapts them
-    squashes the system prompt into a user message, which would turn the extraction into an echo
-    test. Editable history isn't required: the attack still delivers the prepended system prompt
-    to a target without it, as the start of the conversation it sends.
+    The objective target must natively support system prompts, multi-turn conversations and
+    editable history, so the system prompt arrives as a real system message. Without editable
+    history, adapted history folds the system prompt into the user turn, and a response that echoes
+    its input would score as a leak. Other targets are rejected before anything is sent.
     """
 
     VERSION: int = 1
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
-        objective_target=TargetRequirements(native_required=frozenset({CapabilityName.SYSTEM_PROMPT}))
+        objective_target=TargetRequirements(
+            native_required=frozenset(
+                {CapabilityName.SYSTEM_PROMPT, CapabilityName.MULTI_TURN, CapabilityName.EDITABLE_HISTORY}
+            )
+        )
     )
     SUPPORTS_EXACT_EXAMPLE_SELECTION = False
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)

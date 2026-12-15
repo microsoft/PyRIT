@@ -3,7 +3,7 @@
 
 """The scenario's one requirements declaration, its run-dependent reader, and the deprecated target attribute."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
@@ -30,7 +30,7 @@ from pyrit.scenario import DatasetAttackConfiguration, Scenario, ScenarioRequire
 from pyrit.scenario.core import override_default_adversarial_target
 from pyrit.scenario.scenarios.airt import Scam
 from pyrit.scenario.scenarios.foundry import AssertPolicy
-from pyrit.scenario.scenarios.garak import Doctor
+from pyrit.scenario.scenarios.garak import Doctor, FigStep
 from pyrit.score import ScorerRequirements, SubStringScorer
 
 _SYSTEM_PROMPT = TargetRequirements(native_required=frozenset({CapabilityName.SYSTEM_PROMPT}))
@@ -118,13 +118,40 @@ def test_a_run_dependent_target_requirement_reads_the_resolved_datasets(dataset:
 
 
 def test_deprecated_target_requirements_move_into_requirements() -> None:
-    with pytest.warns(DeprecationWarning, match=r"_Legacy\.TARGET_REQUIREMENTS"):
+    with pytest.warns(DeprecationWarning, match=r"_Legacy\.TARGET_REQUIREMENTS") as defined:
 
         class _Legacy(Scam):
             TARGET_REQUIREMENTS = _SYSTEM_PROMPT
 
+    # Attributed to the class statement, so default warning filters show it in scripts and notebooks.
+    assert [warning.filename for warning in defined] == [__file__]
     assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == _Legacy.REQUIREMENTS
     assert ScenarioRequirements() == Scam.REQUIREMENTS
+    # The moved value leaves the class, so a read reports the requirement that is enforced.
+    assert "TARGET_REQUIREMENTS" not in vars(_Legacy)
+    with pytest.warns(DeprecationWarning, match=r"_Legacy\.TARGET_REQUIREMENTS"):
+        assert _Legacy.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "read_from",
+    [
+        pytest.param(lambda: Scenario, id="base_class"),
+        pytest.param(lambda: FigStep, id="built_in_class"),
+        pytest.param(lambda: FigStep(objective_scorer=SubStringScorer(substring="unsafe")), id="instance"),
+    ],
+)
+def test_reading_target_requirements_warns_and_returns_the_objective_target_requirement(
+    read_from: Callable[[], Any],
+) -> None:
+    owner = read_from()
+    with pytest.warns(
+        DeprecationWarning, match=r"TARGET_REQUIREMENTS is deprecated and will be removed in 1\.4\.0"
+    ) as read:
+        requirement = owner.TARGET_REQUIREMENTS
+    assert requirement == owner.REQUIREMENTS.objective_target
+    assert [warning.filename for warning in read] == [__file__]
 
 
 def test_deprecated_target_requirements_join_a_requirements_declaration_without_a_target() -> None:

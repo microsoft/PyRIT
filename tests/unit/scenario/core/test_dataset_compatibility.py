@@ -828,7 +828,17 @@ async def test_base_launch_validates_assesses_and_samples_one_population_async(r
     assert _CheckedScam.checked == [3]
 
 
-async def test_resume_says_the_scenario_requirements_changed_since_planning_async() -> None:
+class _SelfResolvingCheckedScam(_CheckedScam):
+    """Resolves its own seed groups, as many scenarios do, so only the launch check after sampling sees them."""
+
+    async def _resolve_seed_groups_by_dataset_async(
+        self, *, apply_sampling: bool = True
+    ) -> dict[str, list[AttackSeedGroup]]:
+        return await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=apply_sampling)
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["fresh_launch", "resume"])
+async def test_only_resume_says_the_scenario_requirements_changed_since_planning_async(resume: bool) -> None:
     groups = _objective_only_assert_groups(2)
     AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
         [
@@ -845,17 +855,20 @@ async def test_resume_says_the_scenario_requirements_changed_since_planning_asyn
         patch.object(Scenario, "_get_default_objective_scorer", return_value=SubStringScorer(substring="test")),
         override_default_adversarial_target(MockPromptTarget()),
     ):
-        original = _CheckedScam()
-        original.set_params_from_args(args=args)
-        await original.initialize_async()
-        resumed = _CheckedScam(scenario_result_id=original._scenario_result_id)
-        resumed.set_params_from_args(args=args)
-        expected = r"requirements changed since the run was planned; start a new run\..*\(reviewed\): not reviewed"
+        scenario = _SelfResolvingCheckedScam()
+        if resume:
+            scenario.set_params_from_args(args=args)
+            await scenario.initialize_async()
+            scenario = _SelfResolvingCheckedScam(scenario_result_id=scenario._scenario_result_id)
+        scenario.set_params_from_args(args=args)
         with (
             patch.object(_CheckedScam, "REQUIREMENTS", stricter),
-            pytest.raises(DatasetConstraintError, match=expected),
+            pytest.raises(DatasetConstraintError, match=r"\(reviewed\): not reviewed") as raised,
         ):
-            await resumed.initialize_async()
+            await scenario.initialize_async()
+    # A fresh launch has no earlier plan, so only resume blames a requirement change.
+    changed = "This scenario's requirements changed since the run was planned; start a new run."
+    assert (changed in str(raised.value)) is resume
 
 
 async def test_estimate_reads_no_datasets_without_a_selection_async() -> None:
