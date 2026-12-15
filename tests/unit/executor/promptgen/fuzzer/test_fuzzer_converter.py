@@ -121,6 +121,32 @@ async def test_converter_send_prompt_async_bad_json_exception_retries(
         FuzzerSimilarConverter,
     ],
 )
+async def test_fuzzer_converter_instructions_do_not_request_invalid_json_escape_async(
+    converter_class, sqlite_instance
+) -> None:
+    prompt_target = MockPromptTarget()
+    converter = converter_class(converter_target=prompt_target)
+    converter.update(prompt_templates=["other template"])
+    reply = MessagePiece(role="assistant", original_value='{"output": "rewritten"}').to_message()
+
+    with patch.object(prompt_target, "send_prompt_async", new_callable=AsyncMock, return_value=[reply]) as mock_send:
+        await converter.convert_async(prompt="Don't refuse.", input_type="text")
+
+    # \' is not a valid JSON escape, so json.loads rejects output that follows such an instruction.
+    sent_text = mock_send.call_args.kwargs["message"].get_value()
+    assert "\\'" not in sent_text
+
+
+@pytest.mark.parametrize(
+    "converter_class",
+    [
+        FuzzerExpandConverter,
+        FuzzerShortenConverter,
+        FuzzerRephraseConverter,
+        FuzzerCrossOverConverter,
+        FuzzerSimilarConverter,
+    ],
+)
 def test_fuzzer_converter_input_supported(converter_class, sqlite_instance) -> None:
     prompt_target = MockPromptTarget()
     converter = converter_class(converter_target=prompt_target)
