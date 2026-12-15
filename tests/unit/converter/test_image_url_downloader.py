@@ -90,10 +90,13 @@ async def test_download_image_from_url_async_wraps_non_success_response():
     assert exc_info.value.__cause__ is error
 
 
-async def test_download_image_from_url_async_wraps_connection_error():
-    """Connection failures retain the existing RuntimeError contract."""
+@pytest.mark.parametrize(
+    "error",
+    [aiohttp.ClientConnectionError("connection failed"), TimeoutError()],
+)
+async def test_download_image_from_url_async_wraps_connection_error(error: Exception):
+    """Connection failures and timeouts retain the existing RuntimeError contract."""
     url = "https://example.com/image.png"
-    error = aiohttp.ClientConnectionError("connection failed")
     client_session, session, _ = _mock_download_session()
     session.get.return_value.__aenter__.side_effect = error
 
@@ -178,6 +181,8 @@ async def test_download_image_from_url_async_rejects_oversized_body():
         "http://192.168.1.1/image.png",
         "http://169.254.169.254/image.png",
         "http://0.0.0.0:9/image.png",
+        "http://[fec0::1]:9/image.png",
+        "http://[4000::1]:9/image.png",
     ],
 )
 async def test_download_image_from_url_async_refuses_non_public_addresses(url: str):

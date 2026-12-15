@@ -32,7 +32,8 @@ def _create_public_socket(addr_info: aiohttp.AddrInfoType) -> socket.socket:
     ip = ipaddress.ip_address(address[0])
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    if not ip.is_global or ip.is_multicast:
+    site_local = isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local
+    if not ip.is_global or ip.is_multicast or ip.is_reserved or site_local:
         raise OSError(errno.EACCES, f"Refusing to connect to non-public address {address[0]}")
     return socket.socket(family=family, type=type_, proto=proto)
 
@@ -72,7 +73,7 @@ async def _download_image_from_url_async(url: str) -> bytes:
         bytes: The content of the image as bytes.
 
     Raises:
-        RuntimeError: If an aiohttp client error occurs during the download process, the
+        RuntimeError: If an aiohttp client error or timeout occurs during the download process, the
             destination is not publicly routable, or the body exceeds the size limit.
     """
     try:
@@ -85,5 +86,5 @@ async def _download_image_from_url_async(url: str) -> bytes:
         ):
             response.raise_for_status()
             return await _read_limited_body_async(response)
-    except aiohttp.ClientError as e:
+    except (aiohttp.ClientError, TimeoutError) as e:
         raise RuntimeError(f"Failed to download content from URL {url}: {str(e)}") from e
