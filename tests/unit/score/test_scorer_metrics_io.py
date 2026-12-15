@@ -515,6 +515,34 @@ def test_add_evaluation_results_appends_multiple(tmp_path):
         sio._file_write_locks = original_locks
 
 
+@pytest.mark.parametrize("ending", [b"", b"\n", b"\r\n", b"\r"], ids=["unterminated", "lf", "crlf", "cr"])
+def test_add_evaluation_results_preserves_last_record(tmp_path: Path, ending: bytes) -> None:
+    path = tmp_path / "metrics.jsonl"
+    identifier = _make_identifier()
+    metrics = _make_objective_metrics()
+    add_evaluation_results(file_path=path, scorer_identifier=identifier, eval_hash="first", metrics=metrics)
+    original = path.read_bytes().rstrip(b"\r\n")
+    path.write_bytes(original + ending)
+
+    add_evaluation_results(file_path=path, scorer_identifier=identifier, eval_hash="second", metrics=metrics)
+
+    with path.open("rb") as reader:
+        lines = list(reader)
+    assert [json.loads(line)["eval_hash"] for line in lines] == ["first", "second"]
+    assert lines[0].rstrip(b"\r\n") == original
+
+
+@pytest.mark.parametrize("probe_error", [PermissionError, OSError], ids=["write-only", "probe-failure"])
+def test_add_evaluation_results_to_write_only_registry(tmp_path: Path, probe_error: type[OSError]) -> None:
+    path = tmp_path / "metrics.jsonl"
+    path.write_bytes(b'{"eval_hash":"first"}')
+    with patch.object(Path, "open", side_effect=probe_error):
+        add_evaluation_results(
+            file_path=path, scorer_identifier=_make_identifier(), eval_hash="second", metrics=_make_objective_metrics()
+        )
+    assert [entry["eval_hash"] for entry in _load_jsonl(path)] == ["first", "second"]
+
+
 # --- replace_evaluation_results tests ---
 
 

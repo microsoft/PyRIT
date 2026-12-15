@@ -1152,6 +1152,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     await user.type(await screen.findByTestId('preset-description-input'), ' Updated.')
 
     // Back is a POP, which the router handles on another path than a link or a navigate call.
+    await user.tab()
     await act(async () => { void router.navigate(-1) })
     expect(await screen.findByRole('dialog', { name: /discard/i })).toBeInTheDocument()
 
@@ -1590,7 +1591,8 @@ describe('ScenarioPresetEditor dataset loading', () => {
     const user = userEvent.setup()
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValueOnce({ items: [{
       name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: false, provider_available: true,
-      logical_examples: null, seed_pieces: null, objectives: null, modalities: [], harm_categories: [],
+      logical_examples: null, seed_pieces: null, objectives: null, objective_rows: null, prompt_rows: null,
+      attached_prompts: null, seed_types: [], modalities: [], harm_categories: [],
       has_unlabeled_harm_categories: false,
     }] })
     mockGet.mockResolvedValue({

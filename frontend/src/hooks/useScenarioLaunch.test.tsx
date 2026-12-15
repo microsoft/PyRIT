@@ -1,4 +1,4 @@
-import type { FormEvent } from 'react'
+import type { SubmitEvent } from 'react'
 
 import { act, renderHook, waitFor } from '@testing-library/react'
 
@@ -50,8 +50,8 @@ function renderLaunch(initial: Props = {}) {
   return { view, onLaunched }
 }
 
-function submitEvent(): FormEvent<HTMLFormElement> {
-  return { preventDefault: jest.fn() } as unknown as FormEvent<HTMLFormElement>
+function submitEvent(): SubmitEvent<HTMLFormElement> {
+  return { preventDefault: jest.fn() } as unknown as SubmitEvent<HTMLFormElement>
 }
 
 describe('useScenarioLaunch', () => {

@@ -192,15 +192,15 @@ def assign_decomposition_identity(*, target: Seed[Any], source: Seed[Any]) -> No
 
 
 def _apply_identity(*, seed: Seed[Any], identity: DecompositionIdentity) -> Seed[Any]:
-    def mapped(value: uuid.UUID | None, mapping: dict[uuid.UUID, uuid.UUID]) -> uuid.UUID | None:
+    def mapped(*, value: uuid.UUID | None, mapping: dict[uuid.UUID, uuid.UUID]) -> uuid.UUID | None:
         return mapping.get(value, value) if value is not None else None
 
     update: dict[str, Any] = {
-        "id": mapped(seed.id, identity.seed_ids),
-        "prompt_group_id": mapped(seed.prompt_group_id, identity.group_ids),
+        "id": mapped(value=seed.id, mapping=identity.seed_ids),
+        "prompt_group_id": mapped(value=seed.prompt_group_id, mapping=identity.group_ids),
     }
     if isinstance(seed, SeedObjective):
-        update["parent_objective_id"] = mapped(seed.parent_objective_id, identity.seed_ids)
+        update["parent_objective_id"] = mapped(value=seed.parent_objective_id, mapping=identity.seed_ids)
         update["paths"] = tuple(
             path.model_copy(
                 update={

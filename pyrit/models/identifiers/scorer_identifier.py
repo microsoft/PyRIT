@@ -39,10 +39,16 @@ class ScorerIdentifier(ComponentIdentifier):
     The optional ``sub_scorers_order_independent`` param declares that the
     aggregation verdict does not depend on child order.
 
+    A scorer's behavior lives mostly in undeclared params (prompts, rubrics,
+    thresholds), so ``eval_keeps_undeclared_params`` makes ``Evaluate.Exclude()``
+    drop only the excluded field, here ``require_refuses_condition``, from the eval hash.
+
     A source-backed scorer's ``source`` and ``trace_source`` constructor arguments
-    are references resolved by name from the source registry. A wrapper scorer's
-    ``scorer``, ``fallback_scorer``, ``text_capable_scorer``, ``image_capable_scorer``
-    and ``audio_scorer`` arguments are references resolved by name from the scorer
+    are references resolved by name from the source registry, and a scorer's
+    ``expansion_target`` (a second model, as in ``CyberSecEvalMitreScorer``) is
+    resolved from the target registry. A wrapper scorer's ``scorer``,
+    ``fallback_scorer``, ``text_capable_scorer``, ``image_capable_scorer`` and
+    ``audio_scorer`` arguments are references resolved by name from the scorer
     registry. Their identities already sit in ``children`` (a wrapper's are its
     ``sub_scorers``), so they are declared in ``constructor_references`` rather than
     promoted to typed fields. The registry does not check what kind of scorer a
@@ -54,6 +60,7 @@ class ScorerIdentifier(ComponentIdentifier):
         {
             "source": ComponentType.SOURCE,
             "trace_source": ComponentType.SOURCE,
+            "expansion_target": ComponentType.TARGET,
             "scorer": ComponentType.SCORER,
             "fallback_scorer": ComponentType.SCORER,
             "text_capable_scorer": ComponentType.SCORER,
@@ -61,11 +68,16 @@ class ScorerIdentifier(ComponentIdentifier):
             "audio_scorer": ComponentType.SCORER,
         }
     )
+    eval_keeps_undeclared_params: ClassVar[bool] = True
 
     #: The scorer category (e.g., ``"true_false"`` or ``"float_scale"``).
     scorer_type: Annotated[str | None, Evaluate.Include()] = None
     #: Name of the aggregator function combining sub-scores (e.g., ``"AND_"``).
     score_aggregator: Annotated[str | None, Evaluate.Include()] = None
+    #: Set when a ``SelfAskRefusalScorer`` judges only objectives that declare ``Refuses``.
+    #: It selects which objectives the scorer accepts, not how it judges, so the scorer
+    #: keeps the plain refusal scorer's eval hash and metrics.
+    require_refuses_condition: Annotated[bool | None, Evaluate.Exclude()] = None
     #: Target an LLM-backed scorer calls (e.g., ``SelfAskScaleScorer``). The
     #: constructor arg is ``chat_target``, so the build marker aliases it.
     prompt_target: Annotated[TargetIdentifier | None, Evaluate.Include(), Param.Include(alias="chat_target")] = None

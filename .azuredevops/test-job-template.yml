@@ -113,7 +113,6 @@ jobs:
       cd ..
       mkdir -p $NEW_DIR/tests
       cp -r $PyRIT_DIR/doc $NEW_DIR
-      cp -r $PyRIT_DIR/assets $NEW_DIR
       cp -r $PyRIT_DIR/tests/${{ parameters.testsFolder }} $NEW_DIR/tests
       cd $NEW_DIR
     displayName: "Create and switch to new test directory"

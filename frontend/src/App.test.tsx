@@ -902,10 +902,10 @@ describe("App", () => {
     expect(screen.getByLabelText("Analytics URL")).toHaveTextContent(originalPath);
   });
 
-  it("renders with FluentProvider and MainLayout", () => {
+  it("renders with FluentProvider and MainLayout", async () => {
     renderApp();
     expect(screen.getByTestId("main-layout")).toBeInTheDocument();
-    expect(screen.getByTestId("home-view")).toBeInTheDocument();
+    expect(await screen.findByTestId("home-view")).toBeInTheDocument();
   });
 
   it("keeps run labels account-scoped and derives the operator without saving it", async () => {
@@ -919,12 +919,16 @@ describe("App", () => {
     expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"operator":"alice"');
     expect(screen.getByTestId("operator-read-only")).toHaveTextContent("true");
 
-    mockGetActiveAccount.mockReturnValue(bob);
-    rerender(<MemoryRouter><App /></MemoryRouter>);
+    await act(async () => {
+      mockGetActiveAccount.mockReturnValue(bob);
+      rerender(<MemoryRouter><App /></MemoryRouter>);
+    });
     expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"operator":"bob"');
     expect(screen.getByTestId("home-labels-json")).not.toHaveTextContent("op_edited");
-    mockGetActiveAccount.mockReturnValue(alice);
-    rerender(<MemoryRouter><App /></MemoryRouter>);
+    await act(async () => {
+      mockGetActiveAccount.mockReturnValue(alice);
+      rerender(<MemoryRouter><App /></MemoryRouter>);
+    });
     expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"campaign":"op_edited"');
     expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"team":"red"');
   });
@@ -1059,14 +1063,14 @@ describe("App", () => {
     expect(scheduleIdlePrefetch).not.toHaveBeenCalled();
   });
 
-  it("starts in home view", () => {
+  it("starts in home view", async () => {
     renderApp();
 
     expect(screen.getByTestId("main-layout")).toHaveAttribute(
       "data-current-view",
       "home"
     );
-    expect(screen.getByTestId("home-view")).toBeInTheDocument();
+    expect(await screen.findByTestId("home-view")).toBeInTheDocument();
   });
 
   it("says inside the app's layout and theme that saved entries couldn't be restored", async () => {
@@ -1500,12 +1504,13 @@ describe("App", () => {
   });
 
   it("sets conversationId from chat window", async () => {
+    const user = userEvent.setup();
     renderApp();
 
-    fireEvent.click(screen.getByTestId("nav-chat"));
+    await user.click(screen.getByTestId("nav-chat"));
     expect(await screen.findByTestId("conversation-id")).toHaveTextContent("none");
 
-    fireEvent.click(screen.getByTestId("set-conversation"));
+    await user.click(screen.getByTestId("set-conversation"));
     expect(screen.getByTestId("conversation-id")).toHaveTextContent("conv-123");
   });
 
@@ -1555,13 +1560,14 @@ describe("App", () => {
   });
 
   it("clears conversationId on new attack", async () => {
+    const user = userEvent.setup();
     renderApp();
 
-    fireEvent.click(screen.getByTestId("nav-chat"));
-    fireEvent.click(await screen.findByTestId("set-conversation"));
+    await user.click(screen.getByTestId("nav-chat"));
+    await user.click(await screen.findByTestId("set-conversation"));
     expect(screen.getByTestId("conversation-id")).toHaveTextContent("conv-123");
 
-    fireEvent.click(screen.getByRole("button", { name: "New attack", exact: true }));
+    await user.click(screen.getByRole("button", { name: "New attack", exact: true }));
     expect(screen.getByTestId("conversation-id")).toHaveTextContent("none");
   });
 
@@ -2127,17 +2133,18 @@ describe("App", () => {
   });
 
   it("sets active conversation when onSelectConversation is called", async () => {
+    const user = userEvent.setup();
     renderApp();
 
-    fireEvent.click(screen.getByTestId("nav-chat"));
+    await user.click(screen.getByTestId("nav-chat"));
 
     // First create a conversation to have an attack
-    fireEvent.click(await screen.findByTestId("set-conversation"));
+    await user.click(await screen.findByTestId("set-conversation"));
     expect(screen.getByTestId("conversation-id")).toHaveTextContent("conv-123");
 
     // Now select a different conversation
-    fireEvent.click(screen.getByTestId("select-conversation"));
-    // The component re-renders with the new conversation ID
+    await user.click(screen.getByTestId("select-conversation"));
+    expect(screen.getByTestId("active-conversation-id")).toHaveTextContent("conv-456");
   });
 
   it("hydrates attack state when deep-linked to /attack/chat/:attackId", async () => {
@@ -2342,13 +2349,14 @@ describe("App", () => {
   });
 
   it("writes filter changes into the URL", async () => {
+    const user = userEvent.setup();
     renderApp("/attack/history");
 
     expect(
       JSON.parse((await screen.findByTestId("history-filters")).textContent ?? "{}").outcome
     ).toBe("");
 
-    fireEvent.click(screen.getByTestId("set-outcome-filter"));
+    await user.click(screen.getByTestId("set-outcome-filter"));
 
     // The change flows out to the URL and back into the derived filters prop.
     expect(

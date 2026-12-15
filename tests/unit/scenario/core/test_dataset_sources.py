@@ -51,6 +51,7 @@ from pyrit.scenario.core import (
     AttackTechnique,
     BaselineAttackPolicy,
     DatasetConstraintError,
+    DatasetFetchError,
     ScenarioTechnique,
     dataset_configuration,
 )
@@ -480,6 +481,29 @@ async def test_provider_failure_is_not_cached_or_persisted(*, memory: MagicMock,
             with pytest.raises(RuntimeError, match="provider failed"):
                 await config.prepare_async()
     assert provider.fetch_dataset_async.await_count == 2
+    memory.add_seed_datasets_to_memory_async.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [ValueError("Expecting value: line 1 column 1 (char 0)"), ConnectionError("Max retries exceeded")],
+    ids=["provider-value-error", "unreachable-source"],
+)
+async def test_provider_fetch_failure_raises_dataset_fetch_error_naming_the_dataset(
+    *, memory: MagicMock, failure: Exception
+) -> None:
+    provider = MagicMock(spec=SeedDatasetProvider)
+    provider.dataset_name = "fresh"
+    provider.fetch_dataset_async.side_effect = failure
+    config = DatasetAttackConfiguration(sources=[DatasetSource(name="fresh", provider=provider)])
+    with (
+        patch.object(CentralMemory, "get_memory_instance", return_value=memory),
+        pytest.raises(DatasetFetchError) as raised,
+    ):
+        await config.prepare_async()
+    assert raised.value.dataset_name == "fresh"
+    assert raised.value.__cause__ is failure
+    assert str(raised.value) == f"Couldn't fetch dataset 'fresh' from its provider: {type(failure).__name__}: {failure}"
     memory.add_seed_datasets_to_memory_async.assert_not_awaited()
 
 
