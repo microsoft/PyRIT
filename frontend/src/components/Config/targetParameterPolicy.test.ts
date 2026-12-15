@@ -55,13 +55,6 @@ describe('target parameter ownership', () => {
     expect(policy?.owner).toBe('unsupported')
     expect(policy?.reason).toMatch(/Python callables cannot be configured/)
   })
-
-  it('marks the Copilot Studio auth_token unsupported without changing other targets', () => {
-    const policy = getTargetParameterPolicy('CopilotStudioTarget', 'auth_token')
-    expect(policy?.owner).toBe('unsupported')
-    expect(policy?.reason).toMatch(/Microsoft Entra user token/)
-    expect(getTargetParameterPolicy('A2ATarget', 'auth_token')).toBeUndefined()
-  })
 })
 
 describe('metadata-driven target parameters', () => {

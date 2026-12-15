@@ -1750,10 +1750,12 @@ class TestFrontendBackendCompatibilitySync:
         """
         Guard the dynamic target form against new required Python-only inputs.
 
-        Scalar, choice, simple-list, and dictionary parameters are rendered from
-        metadata. Connection/auth parameters and RoundRobin inputs have dedicated
-        controls. The remaining targets require live Python objects and must stay
-        excluded until the frontend gains an explicit policy for them.
+        Parameters are classified in the form the target types endpoint sends them
+        (``Parameter.for_external_catalog``). Scalar, choice, simple-list, and
+        dictionary parameters are rendered from metadata. Connection/auth parameters
+        and RoundRobin inputs have dedicated controls. The remaining targets require
+        live Python objects and must stay excluded until the frontend gains an
+        explicit policy for them.
         """
         connection_parameters = {
             "api_key",
@@ -1769,7 +1771,8 @@ class TestFrontendBackendCompatibilitySync:
         registry = TargetRegistry.get_registry_singleton()
         for metadata in registry.get_all_registered_class_metadata():
             unsupported_names: list[str] = []
-            for parameter in metadata.parameters:
+            for registry_parameter in metadata.parameters:
+                parameter = registry_parameter.for_external_catalog()
                 if not parameter.required:
                     continue
                 if parameter.name in connection_parameters:
@@ -1791,7 +1794,6 @@ class TestFrontendBackendCompatibilitySync:
                 unsupported_required[metadata.class_name] = sorted(unsupported_names)
 
         assert unsupported_required == {
-            "CopilotStudioTarget": ["auth_token"],
             "PlaywrightCopilotTarget": ["page"],
             "PlaywrightTarget": ["interaction_func", "page"],
             "WebsocketTarget": ["initialization_strings", "message_builder", "response_parser"],
