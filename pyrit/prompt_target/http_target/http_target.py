@@ -127,6 +127,10 @@ class HTTPTarget(PromptTarget):
             return True
         return key.lower() in {"code", "pass"}
 
+    @classmethod
+    def _is_credential_header(cls, name: str) -> bool:
+        return name.lower() in cls._CREDENTIAL_HEADERS or cls._is_sensitive_query_param(name)
+
     def __init__(
         self,
         *,
@@ -159,6 +163,7 @@ class HTTPTarget(PromptTarget):
             model_name (str): The model name. Defaults to empty string.
             follow_redirects (bool): Whether to follow HTTP redirects. Defaults to True for backward compatibility;
                 set to False when redirects are unnecessary or the destination must remain fixed.
+                Credential headers are not sent to redirect destinations outside the configured origin.
             custom_configuration (TargetConfiguration, Optional): Override the default configuration for
                 this target instance. Defaults to None.
             trace_config: Request tracing configuration. Tracing is disabled by default because an
@@ -352,21 +357,10 @@ class HTTPTarget(PromptTarget):
         try:
             header_dict = request_trace_headers(request=message, headers=header_dict, default_headers=client.headers)
             if isinstance(http_body, dict):
-                response = await client.request(
-                    method=http_method,
-                    url=url,
-                    headers=header_dict,
-                    data=http_body,
-                    follow_redirects=self.follow_redirects,
-                )
+                http_request = client.build_request(method=http_method, url=url, headers=header_dict, data=http_body)
             else:
-                response = await client.request(
-                    method=http_method,
-                    url=url,
-                    headers=header_dict,
-                    content=http_body,
-                    follow_redirects=self.follow_redirects,
-                )
+                http_request = client.build_request(method=http_method, url=url, headers=header_dict, content=http_body)
+            response = await self._send_following_redirects_async(client=client, request=http_request)
 
             response_content = response.text
 
@@ -380,6 +374,41 @@ class HTTPTarget(PromptTarget):
         finally:
             if cleanup_client:
                 await client.aclose()
+
+    async def _send_following_redirects_async(
+        self, *, client: httpx.AsyncClient, request: httpx.Request
+    ) -> httpx.Response:
+        """
+        Send a request and follow redirects without sending credential headers off the configured origin.
+
+        httpx drops only Authorization when a redirect leaves the origin, so API-key, cookie and other
+        credential headers would otherwise reach the redirect destination. Redirects are followed here
+        instead, and credential headers are removed from every hop outside the configured origin.
+
+        Args:
+            client (httpx.AsyncClient): The client to send with.
+            request (httpx.Request): The request to the configured destination.
+
+        Returns:
+            httpx.Response: The final response, with earlier redirect responses in its history.
+
+        Raises:
+            httpx.TooManyRedirects: If the client's redirect limit is exceeded.
+        """
+        response = await client.send(request, follow_redirects=False)
+        history: list[httpx.Response] = []
+        while self.follow_redirects and response.next_request is not None:
+            if len(history) >= client.max_redirects:
+                raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=response.next_request)
+            next_request = response.next_request
+            if self._get_destination_origin(str(next_request.url)) != self._destination_origin:
+                for name in [name for name in next_request.headers if self._is_credential_header(name)]:
+                    del next_request.headers[name]
+            history.append(response)
+            # httpx applies client auth only to the first request of a redirect chain; keep that behavior.
+            response = await client.send(next_request, follow_redirects=False, auth=None)
+        response.history = history
+        return response
 
     def parse_raw_http_request(self, http_request: str) -> tuple[dict[str, str], RequestBody, str, str, str]:
         """
