@@ -15,6 +15,7 @@ from pyrit.auth import (
     get_default_azure_scope,
     is_azure_ml_endpoint,
     is_azure_openai_endpoint,
+    resolve_token_async,
 )
 from pyrit.auth.azure_auth import (
     get_speech_config,
@@ -38,6 +39,30 @@ async def test_ensure_async_token_provider_preserves_string_and_awaitable_result
     wrapped = ensure_async_token_provider(provider)
     assert callable(wrapped)
     assert await wrapped() == mock_token
+
+
+async def test_resolve_token_async_with_sync_provider():
+    def provider() -> str:
+        return mock_token
+
+    assert await resolve_token_async(token_provider=provider) == mock_token
+
+
+async def test_resolve_token_async_with_async_provider():
+    async def provider() -> str:
+        return mock_token
+
+    assert await resolve_token_async(token_provider=provider) == mock_token
+
+
+async def test_resolve_token_async_with_sync_provider_returning_awaitable():
+    async def token_async() -> str:
+        return mock_token
+
+    def provider():
+        return token_async()
+
+    assert await resolve_token_async(token_provider=provider) == mock_token
 
 
 def is_speechsdk_installed():
