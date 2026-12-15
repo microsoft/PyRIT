@@ -251,7 +251,18 @@ def test_required_root_dir_extracts_members_inside_root(tmp_path):
     assert (out / "data" / "nested" / "a.txt").read_bytes() == b"hi"
 
 
-@pytest.mark.parametrize("name", [".bashrc", ".ssh/authorized_keys", "other/a.txt", "data/../.bashrc", "data2/a.txt"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".bashrc",
+        ".ssh/authorized_keys",
+        "other/a.txt",
+        "data/../.bashrc",
+        "data2/a.txt",
+        "other/../data/a.txt",
+        "data/x/../a.txt",
+    ],
+)
 def test_required_root_dir_rejects_members_outside_root(tmp_path, name):
     existing = tmp_path / ".bashrc"
     existing.write_bytes(b"original")

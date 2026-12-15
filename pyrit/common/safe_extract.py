@@ -207,6 +207,10 @@ def _reject_path_traversal(m: zipfile.ZipInfo, *, dest_real: Path) -> None:
 def _reject_outside_root(m: zipfile.ZipInfo, *, dest_real: Path, root_real: Path) -> None:
     if root_real == dest_real:
         return
+    # ZipFile.extract drops ".." components instead of resolving them, so a
+    # name that resolves inside the root can still be written outside it.
+    if ".." in m.filename.replace("\\", "/").split("/"):
+        raise UnsafeArchiveError(f"archive entry {m.filename!r} contains '..' and is outside required root {root_real}")
     if not (dest_real / m.filename).resolve().is_relative_to(root_real):
         raise UnsafeArchiveError(f"archive entry {m.filename!r} is outside required root {root_real}")
 
