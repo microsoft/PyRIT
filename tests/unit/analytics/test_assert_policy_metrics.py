@@ -527,14 +527,18 @@ async def test_plan_separates_baseline_and_excludes_unplanned_units(policy: Viol
 @pytest.mark.parametrize(
     ("baseline_judges", "expected"),
     [
+        # Seed "b" has a baseline from each judge, so each judge's baseline is its own row.
         ((1, 0, 1), {"baseline__judge0": 1, "baseline__judge1": 2, "my_technique": 2}),
+        # One judge for every seed keeps one baseline row.
         ((1, 1), {"baseline": 2, "my_technique": 2}),
+        # A judge per dataset gives each seed one baseline, so nothing counts twice and one row remains.
+        ((0, 1), {"baseline": 2, "my_technique": 2}),
     ],
 )
 async def test_pool_baselines_count_each_prompt_case_once_per_judge(
     policy: ViolatesAssertPolicy, baseline_judges: tuple[int, ...], expected: dict[str, int]
 ) -> None:
-    # Seed "a" has a baseline from judge 1; seed "b" from each judge whose technique ran it, as ASSERT pools plan.
+    # Baselines in order for seeds "a", "b", "b", each from the listed judge, as ASSERT pools plan them.
     seeds = ["a", "b", "b"][: len(baseline_judges)]
     groups = [
         ScenarioRunPlanAtomicGroup(

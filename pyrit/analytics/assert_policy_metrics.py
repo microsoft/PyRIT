@@ -86,9 +86,9 @@ async def compute_assert_policy_metrics_async(
 
     Each effective execution unit (the latest top-level attempt for a planned group and seed group,
     as in ``compute_scenario_statistics``) is one conversation. Rates are reported per technique name,
-    with the baseline separate, and never pooled. When a scorer pool gives baselines more than one judge,
-    each judge's baseline is its own ``baseline__judge<N>`` entry, for pool candidate N, so no prompt case
-    counts twice in one baseline. Each judge dimension is read independently from the
+    with the baseline separate, and never pooled. When a scorer pool gives a prompt case baselines from
+    more than one judge, each judge's baseline is its own ``baseline__judge<N>`` entry, for pool candidate
+    N, so no prompt case counts twice in one baseline. Each judge dimension is read independently from the
     newest ASSERT judge score on the same response; the permissibility split uses the
     ``policy_violation`` judge.
 
@@ -231,17 +231,18 @@ def _select_effective_results(scenario_result: ScenarioResult) -> list[_Effectiv
     plan = load_scenario_run_plan(scenario_result)
     groups = {group.id: group for group in plan.atomic_groups} if plan is not None else {}
     # A scorer pool can give one prompt case a baseline per judge; one row per judge counts each case once.
-    baseline_judges = {
-        group.objective_scorer_binding.candidate_index
-        for group in groups.values()
-        if group.kind == ScenarioRunPlanGroupKind.BASELINE and group.objective_scorer_binding is not None
-    }
+    baseline_judges: dict[str, set[int]] = {}
+    for group in groups.values():
+        if group.kind == ScenarioRunPlanGroupKind.BASELINE and group.objective_scorer_binding is not None:
+            for seed_group_id in group.seed_group_ids:
+                baseline_judges.setdefault(seed_group_id, set()).add(group.objective_scorer_binding.candidate_index)
+    baseline_per_judge = any(len(judges) > 1 for judges in baseline_judges.values())
     return [
         _EffectiveResult(
             technique=_technique(
                 attempt.atomic_attack_name,
                 group=groups.get(unit.atomic_group_id),
-                baseline_per_judge=len(baseline_judges) > 1,
+                baseline_per_judge=baseline_per_judge,
             ),
             result=result,
         )
@@ -249,9 +250,7 @@ def _select_effective_results(scenario_result: ScenarioResult) -> list[_Effectiv
     ]
 
 
-def _technique(
-    atomic_attack_name: str, *, group: ScenarioRunPlanAtomicGroup | None, baseline_per_judge: bool = False
-) -> str:
+def _technique(atomic_attack_name: str, *, group: ScenarioRunPlanAtomicGroup | None, baseline_per_judge: bool) -> str:
     if group is not None and group.kind == ScenarioRunPlanGroupKind.BASELINE:
         binding = group.objective_scorer_binding
         if baseline_per_judge and binding is not None:
