@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 from typing_extensions import TypeVar
@@ -48,12 +48,12 @@ class RequestGenerationConfig(BaseModel):
     top_logprobs: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
-    def _validate_logprobs(self) -> RequestGenerationConfig:
+    def _validate_logprobs(self) -> Self:
         """
         Require log probabilities when requesting alternatives.
 
         Returns:
-            RequestGenerationConfig: The validated configuration.
+            Self: The validated configuration.
 
         Raises:
             ValueError: Alternatives were requested without enabling log probabilities.
@@ -68,7 +68,7 @@ class RequestGenerationConfig(BaseModel):
         return frozenset(self.FIELD_CAPABILITIES[name] for name in self.model_dump(exclude_none=True))
 
     @classmethod
-    def from_metadata(cls, *, metadata: dict[str, Any] | None) -> RequestGenerationConfig:
+    def from_metadata(cls, *, metadata: dict[str, Any] | None) -> Self:
         """
         Read generation options from the canonical metadata envelope.
 
@@ -83,7 +83,7 @@ class RequestGenerationConfig(BaseModel):
         return cls() if value is None else cls.model_validate(value)
 
     @classmethod
-    def from_message(cls, message: Message) -> RequestGenerationConfig:
+    def from_message(cls, message: Message) -> Self:
         """
         Read all current pieces.
 
@@ -157,7 +157,7 @@ class RequestGenerationInfo(BaseModel):
         return {self.METADATA_KEY: self.model_dump(mode="json", exclude=excluded)}
 
     @classmethod
-    def from_metadata(cls, *, metadata: dict[str, Any] | None) -> RequestGenerationInfo | None:
+    def from_metadata(cls, *, metadata: dict[str, Any] | None) -> Self | None:
         """
         Read framework-authored evidence from the canonical metadata envelope.
 
@@ -177,7 +177,7 @@ class RequestGenerationInfo(BaseModel):
         metadata.pop(cls.METADATA_KEY, None)
 
     @classmethod
-    def _from_record(cls, value: Any) -> RequestGenerationInfo:
+    def _from_record(cls, value: Any) -> Self:
         # JSON represents tuples as arrays; validate all other fields strictly.
         if isinstance(value, dict) and isinstance(value.get("request_piece_ids"), list):
             value = {**value, "request_piece_ids": tuple(value["request_piece_ids"])}

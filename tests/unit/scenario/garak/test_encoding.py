@@ -18,7 +18,6 @@ from pyrit.converter import (
     Converter,
     MirrorConverter,
     OghamConverter,
-    PigLatinConverter,
     PigpenConverter,
     PolybiusConverter,
     RegionalIndicatorConverter,
@@ -287,7 +286,9 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 34
+        assert len(all_names) == 35
+        # pig_latin was removed in #5022: vowel-initial output contains the plaintext (#4955).
+        assert "pig_latin" not in all_names
         # The niche/lossy schemes stay ALL-only.
         assert all_names - default_names == {
             "braille",
@@ -304,13 +305,14 @@ class TestEncodingTechniqueDefault:
             "upside_down",
             "bifid",
             "columnar_transposition",
+            "base58",
+            "base62",
             "rail_fence",
             "mathematical_alphanumeric",
             "polybius",
             "regional_indicator",
             "tap_code",
             "base91",
-            "pig_latin",
         }
 
     def test_get_aggregate_tags_includes_default(self):
@@ -397,7 +399,6 @@ class TestEncodingAtomicNameUniqueness:
         "technique, display_group, converter_type, sample, expected",
         [
             (EncodingTechnique.Disemvowel, "disemvowel", SearchReplaceConverter, "Hello World", "Hll Wrld"),
-            (EncodingTechnique.PigLatin, "pig_latin", PigLatinConverter, "Hello World", "Ellohay Orldway"),
             (EncodingTechnique.UbbiDubbi, "ubbi_dubbi", SearchReplaceConverter, "speak", "spubeak"),
             (EncodingTechnique.Pigpen, "pigpen", PigpenConverter, "cat", "└┘▷"),
             (EncodingTechnique.Base91, "base91", Base91Converter, "Hello World!", ">OwJh>Io0Tv!8PE"),
@@ -423,7 +424,6 @@ class TestEncodingAtomicNameUniqueness:
         ],
         ids=[
             "disemvowel",
-            "pig_latin",
             "ubbi_dubbi",
             "pigpen",
             "base91",

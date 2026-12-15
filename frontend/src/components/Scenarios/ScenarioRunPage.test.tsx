@@ -154,6 +154,7 @@ async function expand(user: ReturnType<typeof userEvent.setup>): Promise<void> {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  jest.mocked(scenariosApi.getRunHierarchy).mockReset().mockImplementation(() => new Promise(() => {}))
   mockUseScenarioQueue.mockReturnValue({
     snapshot: { revision: 0, snapshot_at: '2026-01-01T00:00:00Z', active: null, queued: [] },
     loading: false,
@@ -557,6 +558,7 @@ describe('ScenarioRunPage', () => {
     state = { ...state, run: { ...RUN, status: 'COMPLETED' }, activeConversations: [],
       results: [failed, { ...ATTEMPT, attack_result_id: 'retry', conversation_id: 'retry-main', timestamp: '2026-01-02T00:00:00Z' }] }
     view.rerender(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await waitFor(() => expect(screen.queryByText('Loading attached findings...')).not.toBeInTheDocument())
     expect(screen.getByRole('region', { name: 'Attack details' })).toBe(card)
     expect(within(card).getByRole('link', { name: 'Open conversation' })).toHaveAttribute(
       'href', `/attack/chat/retry/conversations/retry-main?scenarioResultId=${RUN_ID}`,
@@ -1188,7 +1190,7 @@ describe('ScenarioRunPage', () => {
     expect(wrapper).toHaveAttribute('inert')
   })
 
-  it('shows a single completed atomic attack as one framed card without group sections', () => {
+  it('shows a single completed atomic attack as one framed card without group sections', async () => {
     state = makeState({
       plan: SINGLE_PLAN,
       run: { ...RUN, scenario_registry_name: 'technique.execute', status: 'COMPLETED' },
@@ -1197,6 +1199,7 @@ describe('ScenarioRunPage', () => {
     })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     const details = within(screen.getByRole('region', { name: 'Attack details' }))
+    await waitFor(() => expect(details.queryByText('Loading attached findings...')).not.toBeInTheDocument())
     expect(screen.queryByRole('heading', { name: 'Atomic attack groups' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Datasets & objectives' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Scenario configuration' })).not.toBeInTheDocument()
@@ -1240,12 +1243,13 @@ describe('ScenarioRunPage', () => {
       results: [ATTEMPT], activeConversations: [],
     })
     view.rerender(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await waitFor(() => expect(screen.queryByText('Loading attached findings...')).not.toBeInTheDocument())
     expect(screen.getByRole('region', { name: 'Attack details' })).toBe(details)
     expect(screen.getByText('True', { exact: true })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open conversation' })).toBeInTheDocument()
   })
 
-  it('shows a completed single attack error once while keeping scan-level notices', () => {
+  it('shows a completed single attack error once while keeping scan-level notices', async () => {
     state = makeState({
       plan: SINGLE_PLAN,
       run: { ...RUN, status: 'FAILED', error: 'The target timed out.', error_type: 'TimeoutError' },
@@ -1254,6 +1258,7 @@ describe('ScenarioRunPage', () => {
       planComplete: false,
     })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await waitFor(() => expect(screen.queryByText('Loading attached findings...')).not.toBeInTheDocument())
     expect(screen.getAllByText('TimeoutError: The target timed out.', { exact: true })).toHaveLength(1)
     expect(screen.queryByText('Scan failed. Resume to continue remaining attacks.')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Error details' })).not.toBeInTheDocument()
