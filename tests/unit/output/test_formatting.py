@@ -4,7 +4,7 @@
 import pytest
 from colorama import Fore, Style
 
-from pyrit.output._formatting import _PrettyPrinterMixin
+from pyrit.output._formatting import _format_markdown_code_block, _PrettyPrinterMixin
 
 
 class _TestPrettyPrinter(_PrettyPrinterMixin):
@@ -64,3 +64,20 @@ def test_pretty_report_framing_preserves_layout(enable_colors: bool) -> None:
         f"{cyan}{section_separator}{reset}\n"
         f"\n{cyan}============{reset}\n\n"
     )
+
+
+@pytest.mark.parametrize(
+    "content,language,expected",
+    [
+        ("plain\ntext", "", ["```", "plain\ntext", "```"]),
+        ("uses `inline` and ``double``", "", ["```", "uses `inline` and ``double``", "```"]),
+        ('{"code": 500}', "json", ["```json", '{"code": 500}', "```"]),
+        ("```\ncode\n```", "", ["````", "```\ncode\n```", "````"]),
+        ("`````\ncode\n`````", "json", ["``````json", "`````\ncode\n`````", "``````"]),
+        ("", "", ["```", "", "```"]),
+    ],
+)
+def test_format_markdown_code_block_outlasts_fences_in_content(
+    content: str, language: str, expected: list[str]
+) -> None:
+    assert _format_markdown_code_block(content=content, language=language) == expected

@@ -12,6 +12,7 @@ from urllib.parse import quote, quote_from_bytes
 
 from pyrit.common import get_file_mime_type
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
+from pyrit.output._formatting import _format_markdown_code_block
 from pyrit.output.conversation.base import ConversationPrinterBase
 from pyrit.output.conversation.source import ConversationSource, MemoryConversationSource
 from pyrit.output.score.markdown import MarkdownScorePrinter
@@ -411,9 +412,8 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         lines: list[str] = []
         lines.append("**Error Response:**\n")
         lines.append(f"*Error Type: {piece.response_error}*\n")
-        lines.append("```json")
-        lines.append(piece.converted_value)
-        lines.append("```\n")
+        lines.extend(_format_markdown_code_block(content=piece.converted_value, language="json"))
+        lines.append("")
         return lines
 
     async def _format_message_scores_async(

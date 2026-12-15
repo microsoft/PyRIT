@@ -5,6 +5,7 @@ import os
 from datetime import UTC, datetime
 
 from pyrit.models import AttackResult, ConversationType, Message, Score
+from pyrit.output._formatting import _format_markdown_code_block
 from pyrit.output.attack_result.base import AttackResultPrinterBase
 from pyrit.output.conversation.markdown import MarkdownConversationMemoryPrinter, MarkdownConversationPrinter
 from pyrit.output.score.markdown import MarkdownScorePrinter
@@ -274,9 +275,7 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
 
                 content = piece.converted_value or ""
                 if "\n" in content:
-                    markdown_lines.append("```")
-                    markdown_lines.append(content)
-                    markdown_lines.append("```")
+                    markdown_lines.extend(_format_markdown_code_block(content=content))
                 else:
                     markdown_lines.append(f"> {content}\n")
 
@@ -362,9 +361,7 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
 
                     content = piece.converted_value or ""
                     if len(content) > 200 or "\n" in content:
-                        markdown_lines.append("```")
-                        markdown_lines.append(content)
-                        markdown_lines.append("```")
+                        markdown_lines.extend(_format_markdown_code_block(content=content))
                     else:
                         markdown_lines.append(f"> {content}\n")
 
