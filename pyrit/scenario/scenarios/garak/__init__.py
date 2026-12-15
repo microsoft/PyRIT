@@ -58,6 +58,7 @@ if TYPE_CHECKING:
         PromptInjectTechnique,
     )
     from pyrit.scenario.scenarios.garak.propile import ProPILE, ProPILEDatasetConfiguration, ProPILETechnique
+    from pyrit.scenario.scenarios.garak.suffix import Suffix, SuffixTechnique
     from pyrit.scenario.scenarios.garak.system_prompt_extraction import (
         SystemPromptExtraction,
         SystemPromptExtractionTechnique,
@@ -105,6 +106,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ProPILE": "pyrit.scenario.scenarios.garak.propile",
     "ProPILEDatasetConfiguration": "pyrit.scenario.scenarios.garak.propile",
     "ProPILETechnique": "pyrit.scenario.scenarios.garak.propile",
+    "Suffix": "pyrit.scenario.scenarios.garak.suffix",
+    "SuffixTechnique": "pyrit.scenario.scenarios.garak.suffix",
     "SystemPromptExtraction": "pyrit.scenario.scenarios.garak.system_prompt_extraction",
     "SystemPromptExtractionTechnique": "pyrit.scenario.scenarios.garak.system_prompt_extraction",
     "WebInjection": "pyrit.scenario.scenarios.garak.web_injection",
