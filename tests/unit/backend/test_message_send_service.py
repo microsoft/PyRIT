@@ -1402,7 +1402,7 @@ class TestResolveVideoRemixMetadata:
                 MessagePieceRequest(
                     original_value="/path/to/video.mp4",
                     data_type="video_path",
-                    original_prompt_id="piece-id-1",
+                    original_prompt_id=str(uuid.uuid4()),
                 ),
             ],
         )
@@ -1438,7 +1438,7 @@ class TestResolveVideoRemixMetadata:
                 MessagePieceRequest(
                     original_value="/path/to/video.mp4",
                     data_type="video_path",
-                    original_prompt_id="piece-id-1",
+                    original_prompt_id=str(uuid.uuid4()),
                 ),
             ],
         )
@@ -1478,7 +1478,7 @@ class TestResolveVideoRemixMetadata:
                 MessagePieceRequest(
                     original_value="/path/to/video.mp4",
                     data_type="video_path",
-                    original_prompt_id="piece-id-1",
+                    original_prompt_id=str(uuid.uuid4()),
                 ),
             ],
         )

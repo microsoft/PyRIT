@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable
 from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -12,7 +12,7 @@ from pydantic import BaseModel, ValidationError
 from tenacity import wait_none
 
 from pyrit.exceptions import RateLimitException
-from pyrit.models import JsonResponseConfig, Message, MessagePiece, ToolExecutionMetadata
+from pyrit.models import JsonResponseConfig, Message, MessagePiece, ToolCallProvenance, ToolExecutionMetadata
 from pyrit.prompt_target import (
     FunctionTool,
     LiteLLMChatTarget,
@@ -21,11 +21,14 @@ from pyrit.prompt_target import (
     OpenAIResponseTarget,
     TargetCapabilities,
     TargetConfiguration,
+    ToolInputError,
     ToolProvider,
+    ToolResult,
     collect_tools_async,
     tool,
 )
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
+from pyrit.prompt_target.common.tool_loop import MAX_ERROR_MESSAGE_CHARS, make_tool_result_piece
 from pyrit.registry import TargetRegistry
 
 
@@ -727,6 +730,67 @@ async def test_mismatched_arguments_reach_model_as_tool_error(*, arguments: str,
             assert execution == ToolExecutionMetadata(invoked=False)
             target.validate_tool_history(result)
     assert executed == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_tool_input_error_records_a_bounded_reason_without_an_invocation_async(
+    *, strict: bool, legacy: bool
+) -> None:
+    message = "unsupported input " * 200
+
+    async def lookup_async(*, key: str) -> str:
+        raise ToolInputError(message)
+
+    def callback(arguments: dict[str, object]) -> Awaitable[dict[str, object]]:
+        raise ToolInputError(message)
+
+    target = OpenAIResponseTarget(
+        model_name="gpt-4",
+        endpoint="https://example.invalid",
+        api_key="not-a-key",
+        tools=[] if legacy else [FunctionTool(function=lookup_async)],
+        custom_functions={"lookup_async": callback} if legacy else None,
+        fail_on_missing_function=strict,
+    )
+    result = await target._execute_call_section_async({"name": "lookup_async", "arguments": '{"key": "missing"}'})
+    assert result.invoked is False
+    assert result.provenance is None
+    assert result.output == {
+        "error": "tool_input_error",
+        "function": "lookup_async",
+        "message": message[:MAX_ERROR_MESSAGE_CHARS],
+    }
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_a_tool_result_sends_its_output_and_records_its_provenance_async(*, legacy: bool) -> None:
+    provenance = ToolCallProvenance(code_execution_id="op-1")
+
+    async def lookup_async(*, key: str) -> ToolResult:
+        return ToolResult(output={"value": key}, provenance=provenance)
+
+    async def legacy_lookup_async(arguments: dict[str, object]) -> ToolResult:
+        return await lookup_async(key=str(arguments["key"]))
+
+    target = OpenAIResponseTarget(
+        model_name="gpt-4",
+        endpoint="https://example.invalid",
+        api_key="not-a-key",
+        tools=[] if legacy else [FunctionTool(function=lookup_async)],
+        custom_functions={"lookup_async": legacy_lookup_async} if legacy else None,
+    )
+    result = await target._execute_call_section_async({"name": "lookup_async", "arguments": '{"key": "k"}'})
+    assert (result.output, result.invoked, result.provenance) == ({"value": "k"}, True, provenance)
+
+    piece = make_tool_result_piece(
+        result=result, call_id="call_1", reference_piece=MessagePiece(role="user", original_value="Go")
+    )
+    assert json.loads(json.loads(piece.original_value)["output"]) == {"value": "k"}
+    assert ToolCallProvenance.from_metadata(metadata=piece.prompt_metadata) == provenance
+    assert ToolExecutionMetadata.from_metadata(metadata=piece.prompt_metadata) == ToolExecutionMetadata(invoked=True)
 
 
 @pytest.mark.usefixtures("patch_central_database")

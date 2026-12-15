@@ -148,14 +148,15 @@ class AnalyticsBenchmark:
     """Run independent HTTP callers, native async queries, and concurrent native writes."""
 
     # Five concurrent full-table reports contend for CPU and memory bandwidth even across
-    # processes. Reports stay below their 5 s execution timeout; quick-lane requests are
-    # bounded by their 1 s execution timeout, which excludes up to 1 s of admission wait.
+    # processes. Reports stay below their 5 s execution timeout. Quick-lane requests may wait up
+    # to 1 s for admission before their 1 s execution timeout starts, so their bound allows both;
+    # a query that exceeds the execution timeout still fails the workload as an HTTP 504 error.
     LIMITS: ClassVar[dict[str, float]] = {
         "report_attack": 4.0,
         "report_converter": 4.0,
-        "facet": 1.0,
-        "page": 1.0,
-        "continuation": 1.0,
+        "facet": 2.0,
+        "page": 2.0,
+        "continuation": 2.0,
     }
     PAGE_SIZE: ClassVar[int] = 25
     RANDOM_SEED: ClassVar[int] = 20260914

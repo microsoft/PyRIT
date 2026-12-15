@@ -1633,6 +1633,17 @@ describe("api service", () => {
       });
     });
 
+    it("lists one dataset when given its selection key", async () => {
+      (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: { items: [] } });
+
+      await datasetsApi.listDatasets({ loaded_only: false, selection_key: "dataset:named:harmbench" });
+
+      expect(apiClient.get).toHaveBeenCalledWith("/datasets", {
+        params: { loaded_only: false, selection_key: "dataset:named:harmbench" },
+        signal: undefined,
+      });
+    });
+
     it("lists one seed page with repeated singular filters and a capped search", async () => {
       const payload = {
         items: [],

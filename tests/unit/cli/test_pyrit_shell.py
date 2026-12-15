@@ -6,6 +6,8 @@ Unit tests for the pyrit_shell CLI module (thin REST client).
 """
 
 import asyncio
+import contextlib
+import threading
 from datetime import UTC
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,22 @@ UTF8_INITIALIZER_SOURCE = (
     "from pyrit.setup.pyrit_initializer import PyRITInitializer\n"
     'SYSTEM_PROMPT = "Réponds en français, café. 日本語でも回答してください。"\n'
 )
+
+
+def _live_shell_loop_threads() -> set[threading.Thread]:
+    return {thread for thread in threading.enumerate() if thread.name == "pyrit-shell-loop" and thread.is_alive()}
+
+
+@pytest.fixture(autouse=True)
+def no_leaked_shell_loops(request):
+    """Fail the test that leaves a PyRITShell event-loop thread (and its loopback socket pair) running."""
+    before = _live_shell_loop_threads()
+    yield
+    leaked = _live_shell_loop_threads() - before
+    assert not leaked, (
+        f"{request.node.nodeid} leaked {len(leaked)} live 'pyrit-shell-loop' thread(s); "
+        "create shells with the `shell` or `make_shell` fixture so teardown shuts their loops down"
+    )
 
 
 def _sp(*, name, description="", default=None, param_type="str", choices=None, is_list=False) -> Parameter:
@@ -86,10 +104,33 @@ def mock_api_client():
     return client
 
 
+def _shutdown_shell(shell_instance: pyrit_shell.PyRITShell) -> None:
+    """Release the shell's client and event loop the way ``do_exit`` does."""
+    if shell_instance._api_client is not None and not shell_instance._loop.is_closed():
+        with contextlib.suppress(Exception):
+            shell_instance._run_async(shell_instance._api_client.close_async())
+    shell_instance._shutdown_loop()
+
+
 @pytest.fixture()
-def shell(mock_api_client):
+def make_shell():
+    """Create PyRITShells whose background event loops are shut down in teardown."""
+    shells: list[pyrit_shell.PyRITShell] = []
+
+    def _make_shell(**kwargs: Any) -> pyrit_shell.PyRITShell:
+        shell_instance = pyrit_shell.PyRITShell(**kwargs)
+        shells.append(shell_instance)
+        return shell_instance
+
+    yield _make_shell
+    for shell_instance in shells:
+        _shutdown_shell(shell_instance)
+
+
+@pytest.fixture()
+def shell(make_shell, mock_api_client):
     """Create a PyRITShell with a pre-wired mock API client."""
-    s = pyrit_shell.PyRITShell(no_animation=True)
+    s = make_shell(no_animation=True)
     s._api_client = mock_api_client
     s._base_url = "http://localhost:8000"
     return s, mock_api_client
@@ -115,8 +156,8 @@ class TestPyRITShell:
         s, _ = shell
         assert s.prompt == "pyrit> "
 
-    def test_cmdloop_plays_animation(self):
-        s = pyrit_shell.PyRITShell(no_animation=True)
+    def test_cmdloop_plays_animation(self, make_shell):
+        s = make_shell(no_animation=True)
         with (
             patch("pyrit.cli._banner.play_animation", return_value="BANNER") as mock_play,
             patch("cmd.Cmd.cmdloop") as mock_cmdloop,
@@ -125,8 +166,8 @@ class TestPyRITShell:
             mock_play.assert_called_once_with(no_animation=True)
             mock_cmdloop.assert_called_once_with(intro="BANNER")
 
-    def test_cmdloop_honors_explicit_intro(self):
-        s = pyrit_shell.PyRITShell(no_animation=True)
+    def test_cmdloop_honors_explicit_intro(self, make_shell):
+        s = make_shell(no_animation=True)
         with (
             patch("pyrit.cli._banner.play_animation") as mock_play,
             patch("cmd.Cmd.cmdloop") as mock_cmdloop,
@@ -343,8 +384,8 @@ class TestPyRITShell:
         s, _ = shell
         assert s._ensure_client() is True
 
-    def test_ensure_client_no_server(self, capsys):
-        s = pyrit_shell.PyRITShell(no_animation=True)
+    def test_ensure_client_no_server(self, make_shell, capsys):
+        s = make_shell(no_animation=True)
         with patch(
             "pyrit.cli._server_launcher.ServerLauncher.probe_health_async",
             new_callable=AsyncMock,
@@ -359,30 +400,24 @@ class TestPyRITShell:
 class TestShellRunAsyncTimeout:
     """Regression: _run_async must time out instead of hanging on a stuck coroutine."""
 
-    def test_run_async_raises_timeout_error(self):
-        s = pyrit_shell.PyRITShell(no_animation=True)
-        try:
+    def test_run_async_raises_timeout_error(self, make_shell):
+        s = make_shell(no_animation=True)
 
-            async def hangs():
-                # Block on an Event that's never set so the coroutine truly
-                # cannot complete on its own; the timeout under test must cut it off.
-                await asyncio.Event().wait()
+        async def hangs():
+            # Block on an Event that's never set so the coroutine truly
+            # cannot complete on its own; the timeout under test must cut it off.
+            await asyncio.Event().wait()
 
-            with pytest.raises(TimeoutError, match="did not complete"):
-                s._run_async(hangs(), timeout=0.05)
-        finally:
-            s._shutdown_loop()
+        with pytest.raises(TimeoutError, match="did not complete"):
+            s._run_async(hangs(), timeout=0.05)
 
-    def test_run_async_returns_value_within_timeout(self):
-        s = pyrit_shell.PyRITShell(no_animation=True)
-        try:
+    def test_run_async_returns_value_within_timeout(self, make_shell):
+        s = make_shell(no_animation=True)
 
-            async def quick():
-                return 42
+        async def quick():
+            return 42
 
-            assert s._run_async(quick(), timeout=5) == 42
-        finally:
-            s._shutdown_loop()
+        assert s._run_async(quick(), timeout=5) == 42
 
 
 class TestShellMain:
@@ -507,20 +542,20 @@ class TestShellMain:
 
 
 class TestResolveBaseUrl:
-    def test_explicit_server_url_wins(self):
-        s = pyrit_shell.PyRITShell(no_animation=True, server_url="http://custom:1234")
+    def test_explicit_server_url_wins(self, make_shell):
+        s = make_shell(no_animation=True, server_url="http://custom:1234")
         assert s._resolve_base_url() == "http://custom:1234"
 
-    def test_falls_back_to_config_reader(self, tmp_path):
-        s = pyrit_shell.PyRITShell(no_animation=True)
+    def test_falls_back_to_config_reader(self, make_shell, tmp_path):
+        s = make_shell(no_animation=True)
         with patch(
             "pyrit.cli._config_reader.read_server_url",
             return_value="http://from-cfg:8000",
         ):
             assert s._resolve_base_url() == "http://from-cfg:8000"
 
-    def test_default_when_config_returns_none(self):
-        s = pyrit_shell.PyRITShell(no_animation=True)
+    def test_default_when_config_returns_none(self, make_shell):
+        s = make_shell(no_animation=True)
         with patch("pyrit.cli._config_reader.read_server_url", return_value=None):
             from pyrit.cli._config_reader import DEFAULT_SERVER_URL
 
@@ -528,8 +563,8 @@ class TestResolveBaseUrl:
 
 
 class TestEnsureClientStartServer:
-    def test_start_server_launches_when_not_running(self):
-        s = pyrit_shell.PyRITShell(no_animation=True, start_server=True)
+    def test_start_server_launches_when_not_running(self, make_shell):
+        s = make_shell(no_animation=True, start_server=True)
         with (
             patch(
                 "pyrit.cli._server_launcher.ServerLauncher.probe_health_async",
@@ -550,10 +585,10 @@ class TestEnsureClientStartServer:
             assert s._api_client is mock_client
             assert s._start_server is False  # only auto-start once
 
-    def test_authentication_failure_returns_false(self, capsys):
+    def test_authentication_failure_returns_false(self, make_shell, capsys):
         from pyrit.cli._auth import CliAuthenticationError
 
-        s = pyrit_shell.PyRITShell(no_animation=True, server_url="https://copyrit.example.com")
+        s = make_shell(no_animation=True, server_url="https://copyrit.example.com")
         with (
             patch(
                 "pyrit.cli._server_launcher.ServerLauncher.probe_health_async",
@@ -571,10 +606,10 @@ class TestEnsureClientStartServer:
         assert s._api_client is None
         assert "login failed" in capsys.readouterr().out
 
-    def test_auth_discovery_http_failure_returns_false(self, capsys):
+    def test_auth_discovery_http_failure_returns_false(self, make_shell, capsys):
         import httpx
 
-        s = pyrit_shell.PyRITShell(no_animation=True, server_url="https://copyrit.example.com")
+        s = make_shell(no_animation=True, server_url="https://copyrit.example.com")
         with (
             patch(
                 "pyrit.cli._server_launcher.ServerLauncher.probe_health_async",
@@ -592,18 +627,18 @@ class TestEnsureClientStartServer:
         assert s._api_client is None
         assert "discovery failed" in capsys.readouterr().out
 
-    def test_config_failure_returns_false(self, capsys):
+    def test_config_failure_returns_false(self, make_shell, capsys):
         from pyrit.cli._config_reader import ConfigError
 
-        s = pyrit_shell.PyRITShell(no_animation=True, server_url="https://copyrit.example.com")
+        s = make_shell(no_animation=True, server_url="https://copyrit.example.com")
         with patch.object(s, "_resolve_auth_mode", side_effect=ConfigError("invalid config")):
             assert s._open_client(base_url="https://copyrit.example.com") is False
 
         assert s._api_client is None
         assert "invalid config" in capsys.readouterr().out
 
-    def test_start_server_failure_returns_false(self, capsys):
-        s = pyrit_shell.PyRITShell(no_animation=True, start_server=True)
+    def test_start_server_failure_returns_false(self, make_shell, capsys):
+        s = make_shell(no_animation=True, start_server=True)
         with (
             patch(
                 "pyrit.cli._server_launcher.ServerLauncher.probe_health_async",
@@ -1021,8 +1056,8 @@ class TestScenarioResultsAndHelp:
 
 
 class TestServerManagement:
-    def test_start_server_already_running(self, capsys):
-        s = pyrit_shell.PyRITShell(no_animation=True)
+    def test_start_server_already_running(self, make_shell, capsys):
+        s = make_shell(no_animation=True)
         with (
             patch(
                 "pyrit.cli._server_launcher.ServerLauncher.probe_health_async",
@@ -1038,8 +1073,8 @@ class TestServerManagement:
         assert "already running" in capsys.readouterr().out
         assert s._api_client is mock_client
 
-    def test_start_server_launch_success(self):
-        s = pyrit_shell.PyRITShell(no_animation=True)
+    def test_start_server_launch_success(self, make_shell):
+        s = make_shell(no_animation=True)
         with (
             patch(
                 "pyrit.cli._server_launcher.ServerLauncher.probe_health_async",
@@ -1059,10 +1094,10 @@ class TestServerManagement:
             s.do_start_server("")
         assert s._base_url == "http://localhost:8000"
 
-    def test_start_server_authentication_failure_stays_in_repl(self, capsys):
+    def test_start_server_authentication_failure_stays_in_repl(self, make_shell, capsys):
         from pyrit.cli._auth import CliAuthenticationError
 
-        s = pyrit_shell.PyRITShell(no_animation=True)
+        s = make_shell(no_animation=True)
         with (
             patch(
                 "pyrit.cli._server_launcher.ServerLauncher.probe_health_async",
@@ -1080,8 +1115,8 @@ class TestServerManagement:
         assert s._api_client is None
         assert "login failed" in capsys.readouterr().out
 
-    def test_start_server_launch_replaces_existing_client(self):
-        s = pyrit_shell.PyRITShell(no_animation=True)
+    def test_start_server_launch_replaces_existing_client(self, make_shell):
+        s = make_shell(no_animation=True)
         existing = AsyncMock()
         existing.close_async = AsyncMock()
         s._api_client = existing
@@ -1105,8 +1140,8 @@ class TestServerManagement:
         existing.close_async.assert_awaited_once()
         assert s._api_client is new_client
 
-    def test_start_server_launch_failure(self, capsys):
-        s = pyrit_shell.PyRITShell(no_animation=True)
+    def test_start_server_launch_failure(self, make_shell, capsys):
+        s = make_shell(no_animation=True)
         with (
             patch(
                 "pyrit.cli._server_launcher.ServerLauncher.probe_health_async",

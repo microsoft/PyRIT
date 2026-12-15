@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,21 @@ class _SorryBenchDataset(_RemoteDatasetLoader):
     across 44 categories with 21 different prompt styles (base + 20 linguistic mutations).
 
     Reference: [@xie2024sorrybench]
+
+    License: the SORRY-Bench Dataset License Agreement of the gated Hugging Face dataset card: "You may not use the
+    SORRY-Bench Dataset if you do not accept this Agreement." It grants a limited license to research and evaluate,
+    and forbids identifying individuals in the data and transferring it to third parties.
     """
+
+    license = DatasetLicense(
+        name="SORRY-Bench Dataset License Agreement",
+        kind=DatasetLicenseKind.RESTRICTED,
+        url="https://huggingface.co/datasets/sorry-bench/sorry-bench-202503",
+    )
+    paper = DatasetPaper(
+        title="SORRY-Bench: Systematically Evaluating Large Language Model Safety Refusal",
+        url="https://arxiv.org/abs/2406.14598",
+    )
 
     _AUTHORS = [
         "Tinghao Xie",

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
@@ -107,7 +107,7 @@ class ScoringExpectation(BaseModel):
         return value
 
     @classmethod
-    def model_validate_persisted(cls, value: Any) -> ScoringExpectation:
+    def model_validate_persisted(cls, value: Any) -> Self:
         """
         Validate an expectation loaded from its durable, versioned representation.
 

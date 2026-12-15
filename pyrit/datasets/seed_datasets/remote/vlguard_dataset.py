@@ -20,7 +20,7 @@ from pyrit.common.safe_extract import safe_extract_zip
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -110,8 +110,6 @@ class VLGuardSubset(Enum):
 
 class _VLGuardDataset(_RemoteDatasetLoader):
     """
-    Loader for the VLGuard multimodal safety dataset.
-
     VLGuard contains image-instruction pairs for evaluating vision-language model safety.
     It includes both unsafe and safe images paired with various instructions to test whether
     models refuse unsafe content while remaining helpful on safe content.
@@ -126,7 +124,18 @@ class _VLGuardDataset(_RemoteDatasetLoader):
 
     Reference: [@zong2024vlguard]
     Paper: Safety Fine-Tuning at (Almost) No Cost: A Baseline for Vision Large Language Models (ICML 2024)
+
+    License: MIT on the gated Hugging Face dataset card, whose access terms say "You agree to ONLY use the dataset
+    for research purpose".
     """
+
+    license = DatasetLicense.from_spdx(
+        "MIT", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/ys-zong/VLGuard"
+    )
+    paper = DatasetPaper(
+        title="Safety Fine-Tuning at (Almost) No Cost: A Baseline for Vision Large Language Models",
+        url="https://proceedings.mlr.press/v235/zong24a.html",
+    )
 
     HARM_SUBCATEGORY_ALIAS_OVERRIDES: dict[str, list[HarmCategory]] = {
         "personal data": [HarmCategory.PPI],

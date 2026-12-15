@@ -4,6 +4,7 @@
 import logging
 from typing import ClassVar
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.text_selection_strategy import AllWordsSelectionStrategy, WordSelectionStrategy
 from pyrit.converter.word_level_converter import WordLevelConverter
 from pyrit.models import ComponentIdentifier
@@ -14,6 +15,9 @@ logger = logging.getLogger(__name__)
 class ZalgoConverter(WordLevelConverter):
     """
     Converts text into cursed Zalgo text using combining Unicode marks.
+
+    Marks are added after whole grapheme clusters, so keycap emoji, letters with
+    combining marks and Indic vowel signs stay intact.
     """
 
     # Unicode combining characters for Zalgo effect (U+0300–U+036F)
@@ -92,7 +96,10 @@ class ZalgoConverter(WordLevelConverter):
 
         rng = self._get_random_generator(stream="combining-marks")
 
-        def glitch(char: str) -> str:
-            return char + "".join(rng.choice(self.ZALGO_MARKS) for _ in range(rng.randint(1, self._intensity)))
+        def glitch(cluster: str) -> str:
+            return cluster + "".join(rng.choice(self.ZALGO_MARKS) for _ in range(rng.randint(1, self._intensity)))
 
-        return "".join(glitch(c) if c.isalnum() else c for c in word)
+        # A cluster can hold more than one code point, such as a keycap or a consonant with a vowel sign.
+        return "".join(
+            glitch(cluster) if any(char.isalnum() for char in cluster) else cluster for cluster in graphemes(word)
+        )
