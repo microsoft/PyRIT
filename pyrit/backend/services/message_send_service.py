@@ -42,7 +42,7 @@ from pyrit.backend.services.manual_send_scheduler import (
     complete_owned_write_async,
     get_manual_send_scheduler,
 )
-from pyrit.backend.services.media_persistence import persist_message_pieces_async
+from pyrit.backend.services.media_persistence import persist_message_pieces_async, validate_message_pieces_async
 from pyrit.backend.services.target_service import get_target_service
 from pyrit.common.attack_result_scope import attack_result_id_scope
 from pyrit.memory import CentralMemory, data_serializer_factory
@@ -353,6 +353,9 @@ class MessageSendService:
 
         if request.send and not target_registry_name:
             raise ValueError("target_registry_name is required when send=True")
+
+        # Media is saved only after a queued send is accepted, so reject values it can't save now.
+        await validate_message_pieces_async(pieces=request.pieces)
 
         request_converter_configs = self._resolve_request_converter_configs(request=request)
         response_converter_configs = self._resolve_converter_configs(

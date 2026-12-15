@@ -30,6 +30,7 @@ from pyrit.backend.services.media_persistence import (
     results_container_url,
     validate_blob_media_url,
     validate_media_path,
+    validate_message_pieces_async,
 )
 from pyrit.memory import AzureBlobStorageIO, CentralMemory, DiskStorageIO, SQLiteMemory, data_serializer_factory
 from unit.async_utils import TEST_WATCHDOG_SECONDS, settle_tasks_async, wait_for_completion_async, wait_for_event_async
@@ -513,6 +514,30 @@ async def test_non_base64_media_is_rejected_without_saving(value: str) -> None:
     factory.assert_not_called()
 
 
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("original_value", "converted_value", "valid"),
+    [
+        ("aW1hZ2U=", "data:image/png;base64,QUJD", True),
+        ("@@@@", None, False),
+        ("aW1hZ2U=", "pics/dog1.png", False),
+    ],
+)
+async def test_validate_message_pieces_checks_media_without_saving(
+    *, sqlite_instance: SQLiteMemory, original_value: str, converted_value: str | None, valid: bool
+) -> None:
+    piece = MessagePieceRequest(data_type="image_path", original_value=original_value, converted_value=converted_value)
+
+    if valid:
+        await validate_message_pieces_async(pieces=[piece])
+    else:
+        with pytest.raises(InvalidMediaValueError, match="Invalid image_path value"):
+            await validate_message_pieces_async(pieces=[piece])
+
+    assert (piece.original_value, piece.converted_value) == (original_value, converted_value)
+    assert not [path for path in Path(sqlite_instance.results_path).rglob("*") if path.is_file()]
+
+
 @pytest.mark.parametrize(
     "value",
     [
@@ -596,6 +621,44 @@ async def test_write_that_fails_partway_is_removed(sqlite_instance: SQLiteMemory
         await persist_message_pieces_async(pieces=[piece])
 
     assert piece.original_value == "aW1hZ2U="
+    assert not [path for path in Path(sqlite_instance.results_path).rglob("*") if path.is_file()]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.timeout(TEST_WATCHDOG_SECONDS)
+async def test_cancelled_message_removes_media_it_saved_async(sqlite_instance: SQLiteMemory) -> None:
+    """Without persisted_paths, a save cancelled during its second write removes both files and keeps the pieces."""
+    pieces = [
+        MessagePieceRequest(data_type="image_path", original_value="aW1hZ2U=", mime_type="image/png"),
+        MessagePieceRequest(data_type="image_path", original_value="aW1hZ2U=", mime_type="image/png"),
+    ]
+    storage = sqlite_instance.results_storage_io
+    write = storage.write_file_async
+    second_write_started, release_write = asyncio.Event(), asyncio.Event()
+    writes = 0
+
+    async def blocked_second_write_async(*args: Any, **kwargs: Any) -> None:
+        nonlocal writes
+        writes += 1
+        if writes == 2:
+            second_write_started.set()
+            await release_write.wait()
+        await write(*args, **kwargs)
+
+    with patch.object(storage, "write_file_async", side_effect=blocked_second_write_async):
+        task = asyncio.create_task(persist_message_pieces_async(pieces=pieces))
+        try:
+            await wait_for_event_async(event=second_write_started, tasks=[task])
+            task.cancel()
+            release_write.set()
+            with pytest.raises(asyncio.CancelledError):
+                await wait_for_completion_async(future=task)
+        finally:
+            release_write.set()
+            await settle_tasks_async(task)
+
+    assert writes == 2
+    assert [piece.original_value for piece in pieces] == ["aW1hZ2U=", "aW1hZ2U="]
     assert not [path for path in Path(sqlite_instance.results_path).rglob("*") if path.is_file()]
 
 

@@ -35,6 +35,7 @@ from pyrit.backend.services.manual_send_scheduler import (
     ManualSendScheduler,
     get_manual_send_scheduler,
 )
+from pyrit.backend.services.media_persistence import InvalidMediaValueError, MediaAccessDeniedError
 from pyrit.backend.services.message_send_service import (
     MessageSendNotFoundError,
     MessageSendService,
@@ -2850,6 +2851,46 @@ class TestLocalMediaInputs:
             )
 
         send.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        ("value", "error", "message"),
+        [
+            ("pics/dog1.png", InvalidMediaValueError, "Invalid image_path value"),
+            ("data:image/png;base64,@@@@", InvalidMediaValueError, "Invalid image_path value"),
+            (None, MediaAccessDeniedError, "outside the allowed results directory"),
+        ],
+    )
+    async def test_queued_send_rejects_media_it_cannot_save_before_admission_async(
+        self,
+        *,
+        real_send_context: tuple[MessageSendService, AttackResult, MockPromptTarget, Base64Converter],
+        tmp_path: Path,
+        value: str | None,
+        error: type[ValueError],
+        message: str,
+    ) -> None:
+        """A queued send rejects bad media when submitted, instead of failing later with a generic error."""
+        service, attack, target, _ = real_send_context
+        if value is None:
+            outside = tmp_path / "outside.png"
+            outside.write_bytes(b"image")
+            value = str(outside)
+        request = MessageSendRequest(
+            pieces=[MessagePieceRequest(data_type="image_path", original_value=value, mime_type="image/png")],
+            target_conversation_id=attack.conversation_id,
+            target_registry_name="target",
+            submission_id="media",
+        )
+
+        with pytest.raises(error, match=message):
+            await service.submit_async(attack_result_id=attack.attack_result_id, request=request)
+
+        assert target.prompt_sent == []
+        # Nothing was admitted, so the conversation is free for the next send.
+        status = await service.submit_async(
+            attack_result_id=attack.attack_result_id, request=_submission(conversation_id=attack.conversation_id)
+        )
+        assert (await _settle_send_async(service=service, status=status)).state == MessageSendState.COMPLETED
 
 
 def _submission(

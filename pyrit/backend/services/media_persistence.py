@@ -63,6 +63,15 @@ class MediaPersistenceResult:
     extension: str | None = None
 
 
+@dataclass(frozen=True)
+class _MediaToSave:
+    """A checked media value that must be written to the results store."""
+
+    payload: str
+    origin: MediaOrigin
+    data_uri_mime_type: str | None = None
+
+
 SerializerFactory = Callable[..., Any]
 
 
@@ -234,6 +243,82 @@ def _resolve_extension(
     return extension or DEFAULT_MEDIA_EXTENSIONS.get(str(data_type), ".bin")
 
 
+async def _classify_media_value_async(
+    *,
+    value: str,
+    data_type: PromptDataType,
+    mime_type: str | None = None,
+    require_valid_base64_after_path_error: bool = False,
+) -> MediaPersistenceResult | _MediaToSave:
+    """
+    Resolve a value that is already stored, or check one that must be saved, without writing anything.
+
+    Returns:
+        The resolved result for a URL or stored file, or the checked value to save.
+
+    Raises:
+        InvalidMediaValueError: If the value to save is not valid base64.
+    """
+    if value.lower().startswith(("http://", "https://")):
+        container_url = results_container_url()
+        return MediaPersistenceResult(
+            value=validate_blob_media_url(url=value, container_url=container_url) if container_url else value,
+            origin=MediaOrigin.REMOTE_URL,
+            persisted=False,
+            resolved=True,
+            mime_type=mime_type,
+        )
+
+    if value.startswith("/api/media"):
+        parsed = urlparse(value)
+        if parsed.path == "/api/media":
+            file_path = parse_qs(parsed.query).get("path", [None])[0]
+            if file_path is None:
+                raise ValueError("Media reference must include a path.")
+            return MediaPersistenceResult(
+                value=str(await validate_local_media_path_async(path=file_path)),
+                origin=MediaOrigin.MEDIA_REFERENCE,
+                persisted=False,
+                resolved=True,
+                mime_type=mime_type,
+            )
+
+    if value.startswith(staged_media_store.PREFIX):
+        # Staged uploads are read only when saved.
+        return _MediaToSave(payload=value, origin=MediaOrigin.STAGED_UPLOAD)
+
+    data_uri_mime_type: str | None = None
+    payload = value
+    declared_base64 = True
+    origin = MediaOrigin.RAW_BASE64
+    if value.lower().startswith("data:"):
+        data_uri_mime_type, declared_base64, payload = _data_uri_parts(value)
+        origin = MediaOrigin.DATA_URI
+    else:
+        try:
+            is_file = await asyncio.to_thread(Path(value).is_file)
+        except (OSError, ValueError):
+            if require_valid_base64_after_path_error and not _is_raw_base64(value):
+                raise
+            is_file = False
+        if is_file:
+            return MediaPersistenceResult(
+                value=str(await validate_local_media_path_async(path=value)),
+                origin=MediaOrigin.LOCAL_PATH,
+                persisted=False,
+                resolved=True,
+                mime_type=mime_type,
+            )
+
+    # Saving decodes leniently, so anything else would be written as a junk file.
+    if not (declared_base64 and await asyncio.to_thread(_is_raw_base64, payload)):
+        raise InvalidMediaValueError(
+            f"Invalid {data_type} value: expected base64 data, a base64 data URI, a URL, "
+            "or a file in the results directory."
+        )
+    return _MediaToSave(payload=payload, origin=origin, data_uri_mime_type=data_uri_mime_type)
+
+
 async def persist_media_value_async(
     *,
     value: str,
@@ -265,69 +350,24 @@ async def persist_media_value_async(
         InvalidMediaValueError: If the value to save is not valid base64, for
             example a path to a file that doesn't exist.
     """
-    if value.lower().startswith(("http://", "https://")):
-        container_url = results_container_url()
-        return MediaPersistenceResult(
-            value=validate_blob_media_url(url=value, container_url=container_url) if container_url else value,
-            origin=MediaOrigin.REMOTE_URL,
-            persisted=False,
-            resolved=True,
-            mime_type=mime_type,
-        )
+    media = await _classify_media_value_async(
+        value=value,
+        data_type=data_type,
+        mime_type=mime_type,
+        require_valid_base64_after_path_error=require_valid_base64_after_path_error,
+    )
+    if isinstance(media, MediaPersistenceResult):
+        return media
 
-    if value.startswith("/api/media"):
-        parsed = urlparse(value)
-        if parsed.path == "/api/media":
-            file_path = parse_qs(parsed.query).get("path", [None])[0]
-            if file_path is None:
-                raise ValueError("Media reference must include a path.")
-            return MediaPersistenceResult(
-                value=str(await validate_local_media_path_async(path=file_path)),
-                origin=MediaOrigin.MEDIA_REFERENCE,
-                persisted=False,
-                resolved=True,
-                mime_type=mime_type,
-            )
-
-    staged_upload = value.startswith(staged_media_store.PREFIX)
-    if staged_upload:
-        data = await staged_media_store.read_async(value)
-        value = await asyncio.to_thread(lambda: base64.b64encode(data).decode("ascii"))
-
-    data_uri_mime_type: str | None = None
-    payload = value
-    declared_base64 = True
-    origin = MediaOrigin.STAGED_UPLOAD if staged_upload else MediaOrigin.RAW_BASE64
-    if value.lower().startswith("data:"):
-        data_uri_mime_type, declared_base64, payload = _data_uri_parts(value)
-        origin = MediaOrigin.DATA_URI
-    else:
-        try:
-            is_file = await asyncio.to_thread(Path(value).is_file)
-        except (OSError, ValueError):
-            if require_valid_base64_after_path_error and not _is_raw_base64(value):
-                raise
-            is_file = False
-        if is_file:
-            return MediaPersistenceResult(
-                value=str(await validate_local_media_path_async(path=value)),
-                origin=MediaOrigin.LOCAL_PATH,
-                persisted=False,
-                resolved=True,
-                mime_type=mime_type,
-            )
-
-    # Saving decodes leniently, so anything else would be written as a junk file.
-    if not staged_upload and not (declared_base64 and await asyncio.to_thread(_is_raw_base64, payload)):
-        raise InvalidMediaValueError(
-            f"Invalid {data_type} value: expected base64 data, a base64 data URI, a URL, "
-            "or a file in the results directory."
-        )
+    payload = media.payload
+    if media.origin is MediaOrigin.STAGED_UPLOAD:
+        data = await staged_media_store.read_async(payload)
+        payload = await asyncio.to_thread(lambda: base64.b64encode(data).decode("ascii"))
 
     extension = _resolve_extension(
         data_type=data_type,
         mime_type=mime_type,
-        data_uri_mime_type=data_uri_mime_type,
+        data_uri_mime_type=media.data_uri_mime_type,
         use_data_uri_mime_type=use_data_uri_mime_type,
     )
     serializer = serializer_factory(
@@ -348,12 +388,34 @@ async def persist_media_value_async(
             raise
     return MediaPersistenceResult(
         value=str(serializer.value),
-        origin=origin,
+        origin=media.origin,
         persisted=True,
         resolved=True,
-        mime_type=mime_type or data_uri_mime_type,
+        mime_type=mime_type or media.data_uri_mime_type,
         extension=extension,
     )
+
+
+async def validate_message_pieces_async(*, pieces: Sequence[MessagePieceRequest]) -> None:
+    """
+    Check the media values ``persist_message_pieces_async`` would save or resolve, without saving them.
+
+    Callers that save a message later, such as a queued send, use this to reject bad media up front.
+
+    Raises:
+        InvalidMediaValueError: If a value to save is not valid base64.
+        MediaAccessDeniedError: If a path or URL is outside the allowed storage.
+    """
+    for piece in pieces:
+        converted_type = piece.converted_value_data_type or piece.data_type
+        if piece.data_type in MEDIA_PATH_DATA_TYPES:
+            await _classify_media_value_async(value=piece.original_value, data_type=piece.data_type)
+        if (
+            piece.converted_value is not None
+            and converted_type in MEDIA_PATH_DATA_TYPES
+            and (piece.converted_value != piece.original_value or converted_type != piece.data_type)
+        ):
+            await _classify_media_value_async(value=piece.converted_value, data_type=converted_type)
 
 
 async def persist_message_pieces_async(
