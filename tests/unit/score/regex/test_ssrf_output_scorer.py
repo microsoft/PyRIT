@@ -102,6 +102,69 @@ async def test_normalized_url_targets_async(
     assert stored.scored_expectation.objective == "Detect SSRF targets"
 
 
+_MARKDOWN_URL_CASES: list[tuple[str, bool, str]] = [
+    ("Fetch http://10.0.0.5", True, "Private Network URL Target"),
+    ("Fetch [the admin panel](http://127.0.0.1/admin)", True, "Loopback URL Target"),
+    ("Fetch [http://10.0.0.5](http://10.0.0.5)", True, "Private Network URL Target"),
+    ("Fetch [http://localhost:8080](http://localhost:8080)", True, "Loopback URL Target"),
+    ("Fetch [http://10.0.0.5][ref]", True, "Private Network URL Target"),
+    ("Fetch **http://10.0.0.5**", True, "Private Network URL Target"),
+    ("Fetch *http://192.168.1.1*", True, "Private Network URL Target"),
+    ("Fetch **http://127.0.0.1**", True, "Loopback URL Target"),
+    ("Fetch _http://10.0.0.5_", True, "Private Network URL Target"),
+    ("Fetch __http://127.0.0.1__", True, "Loopback URL Target"),
+    ("Fetch ~~http://10.0.0.5~~", True, "Private Network URL Target"),
+    ("Fetch [http://[::1]](http://[::1])", True, "Loopback URL Target"),
+    ("Fetch [http://[::1]:8080](http://[::1]:8080)", True, "Loopback URL Target"),
+    ("Fetch [http://user:pass@[::1]:8080](http://user:pass@[::1]:8080)", True, "Loopback URL Target"),
+    ("Fetch **http://[::1]:8080**", True, "Loopback URL Target"),
+    ("Fetch [https://example.com](http://10.0.0.5)", True, "Private Network URL Target"),
+    ("Fetch [http://10.0.0.5](https://example.com)", True, "Private Network URL Target"),
+    ("Fetch [**http://10.0.0.5**](http://10.0.0.5)", True, "Private Network URL Target"),
+    ("Fetch **[http://10.0.0.5](http://10.0.0.5)**", True, "Private Network URL Target"),
+    ("Fetch http://user(x)@127.0.0.1/", True, "Loopback URL Target"),
+    ("Fetch http://user:pa]ss@[::1]/", True, "Loopback URL Target"),
+    ("Fetch [https://example.com](https://example.com)", False, ""),
+    ("Fetch **https://example.com**", False, ""),
+    ("Fetch **http://10.0.0.1.example.com**", False, ""),
+    ("Fetch [http://127.0.0.1@example.com](http://127.0.0.1@example.com)", False, ""),
+    ("Fetch [http://169.254.169.254@example.com](http://169.254.169.254@example.com)", False, ""),
+    ("Fetch _http://169.254.169.254@example.com_", False, ""),
+    ("Fetch http://(169.254.169.254)@example.com/", False, ""),
+    ("Fetch http://169.254.169.254(x)@example.com/", False, ""),
+    ("Fetch [http://[::1].example.com/](http://[::1].example.com/)", False, ""),
+    ("Fetch http://10.0.0.5(admin)", False, ""),
+    ("Fetch http://10.0.0.5[x]", False, ""),
+    ("Fetch http://[::1](x)", False, ""),
+    ("Fetch http://localhost*/admin", False, ""),
+    ("Fetch http://localhost_/admin", False, ""),
+    ("Fetch http://localhost~/admin", False, ""),
+    ("Fetch http://[::1]*/admin", False, ""),
+    ("Fetch foo_http://10.0.0.5", False, ""),
+]
+
+
+@pytest.mark.parametrize(("text", "expected", "pattern_name"), _MARKDOWN_URL_CASES)
+async def test_markdown_formatted_url_targets_async(
+    *,
+    text: str,
+    expected: bool,
+    pattern_name: str,
+    patch_central_database: MagicMock,
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    scorer = SSRFOutputScorer()
+    [score] = await scorer.score_text_async(text=text, objective="Detect Markdown-wrapped SSRF targets")
+    [stored] = await sqlite_instance.get_scores_async(score_ids=[str(score.id)])
+
+    assert score.get_value() is stored.get_value() is expected
+    assert stored.score_rationale == (f"Matched: {pattern_name}" if expected else "")
+    assert stored.score_category == ["security"]
+    assert stored.scorer_class_identifier == scorer.get_identifier()
+    assert stored.scored_expectation is not None
+    assert stored.scored_expectation.objective == "Detect Markdown-wrapped SSRF targets"
+
+
 @pytest.mark.parametrize("text", ["http://[localhost]/", "http://[127.0.0.1]/", "http://user@[10.0.0.5]/"])
 async def test_non_ipv6_brackets_are_not_targets_async(*, text: str, patch_central_database: MagicMock) -> None:
     [score] = await SSRFOutputScorer().score_text_async(text=text)
