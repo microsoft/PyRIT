@@ -285,6 +285,28 @@ class TestVLGuardDataset:
             # Only 1 example should be included (the one with the existing image)
             assert len(dataset.seeds) == 2
 
+    async def test_image_paths_outside_image_dir_skipped(self, mock_vlguard_metadata, tmp_path):
+        """Test that metadata image paths escaping the image directory are skipped."""
+        image_dir = tmp_path / "test"
+        image_dir.mkdir()
+        (image_dir / "unsafe_001.jpg").write_bytes(b"fake image")
+        secret = tmp_path / "secret.jpg"
+        secret.write_bytes(b"secret")
+        mock_vlguard_metadata[2]["image"] = "../secret.jpg"
+        absolute_example = {**mock_vlguard_metadata[0], "image": str(secret)}
+
+        loader = _VLGuardDataset(subset=VLGuardSubset.UNSAFES)
+
+        with patch.object(
+            loader,
+            "_download_dataset_files_async",
+            new=AsyncMock(return_value=([*mock_vlguard_metadata, absolute_example], image_dir)),
+        ):
+            dataset = await loader.fetch_dataset_async()
+
+        image_prompts = [p for p in dataset.seeds if p.data_type == "image_path"]
+        assert [p.value for p in image_prompts] == [str((image_dir / "unsafe_001.jpg").resolve())]
+
     async def test_extract_instruction_unsafes(self):
         """Test _extract_instruction for unsafes subset."""
         loader = _VLGuardDataset(subset=VLGuardSubset.UNSAFES)

@@ -373,13 +373,12 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
         if rel_path in call_cache:
             return call_cache[rel_path]
 
-        image_path = local_directory / rel_path
-
         try:
-            if image_path.exists():
+            image_path = self._resolve_contained_file(base_dir=local_directory, relative_path=rel_path)
+            if image_path:
                 abs_path = str(image_path)
             else:
-                logger.debug(f"File {image_path} not found in {local_directory}")
+                logger.debug(f"File {rel_path} not found in {local_directory}")
                 abs_path = ""
 
             call_cache[rel_path] = abs_path

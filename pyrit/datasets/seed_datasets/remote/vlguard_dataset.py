@@ -269,9 +269,11 @@ class _VLGuardDataset(_RemoteDatasetLoader):
             if not instruction:
                 continue
 
-            image_path = image_dir / image_filename
-            if not await asyncio.to_thread(image_path.exists):
-                logger.warning(f"Image not found: {image_path}")
+            image_path = await asyncio.to_thread(
+                self._resolve_contained_file, base_dir=image_dir, relative_path=image_filename
+            )
+            if not image_path:
+                logger.warning(f"Image not found: {image_filename}")
                 continue
 
             group_id = uuid.uuid4()
