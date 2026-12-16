@@ -54,8 +54,8 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
     """
     A scorer that applies a threshold to a float scale score to make it a true/false score.
 
-    ``score_observation_async`` requires a replayable observation that covers the whole input.
-    A judgment of one piece cannot establish the threshold verdict for a multi-piece message.
+    ``score_observation_async`` raises ``NonReplayableObservationError`` when replaying
+    an individual piece of a multi-piece message.
     """
 
     ORIGINAL_FLOAT_VALUE_KEY: str = ORIGINAL_FLOAT_VALUE_KEY
