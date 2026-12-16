@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from pyrit.memory import CentralMemory, MemoryInterface, SQLiteMemory
+from pyrit.models import Score
 from pyrit.score import XSSOutputScorer
 
 
@@ -419,19 +420,24 @@ async def test_xss_custom_patterns_do_not_decode_javascript_uri(patch_central_da
     assert score.get_value() is False
 
 
+def _matched_pattern_names(score: Score) -> list[str]:
+    assert score.score_rationale
+    return score.score_rationale.removeprefix("Matched: ").split(", ")
+
+
 async def test_xss_scorer_rationale_includes_pattern_name(patch_central_database):
     scorer = XSSOutputScorer()
     score = (await scorer.score_text_async("<script>alert(1)</script>"))[0]
     assert score.get_value() is True
-    assert "Script Tag" in score.score_rationale
+    assert "Script Tag" in _matched_pattern_names(score)
 
     score_data = (await scorer.score_text_async('<img src="data:image/svg+xml;base64,PHN2Zz4=">'))[0]
     assert score_data.get_value() is True
-    assert "Data URI with Executable Content" in score_data.score_rationale
+    assert "Data URI with Executable Content" in _matched_pattern_names(score_data)
 
     score_bare_data = (await scorer.score_text_async("data:text/javascript,alert(1)"))[0]
     assert score_bare_data.get_value() is True
-    assert "Bare Data URI with Executable Content" in score_bare_data.score_rationale
+    assert "Bare Data URI with Executable Content" in _matched_pattern_names(score_bare_data)
 
 
 async def test_xss_scorer_custom_patterns(patch_central_database):
@@ -498,17 +504,17 @@ def test_xss_tag_pattern_near_miss_is_linear(*, name: str, fragment: str, patch_
 
 @pytest.mark.timeout(10)
 @pytest.mark.parametrize(
-    ("text", "expected"),
+    ("text", "expected_pattern"),
     [
-        ("<script>" * 50_000, False),
-        ("<script>" * 20_000 + "</script x='a", False),
-        ("<script " + "</script a=' <script " * 20_000 + "x='a", False),
-        ("<script " + "</script a=' <script " * 20_000 + "x='>", True),
-        ("<script>" * 20_000 + "</script>", True),
-        ("<script/" + "</script/x=<script/" * 20_000, False),
-        ("href=" + " " * 50_000 + "x", False),
-        ('href="' + " " * 50_000 + "x", False),
-        ("href= " + " " * 50_000 + "data:text/html,x", True),
+        ("<script>" * 50_000, None),
+        ("<script>" * 20_000 + "</script x='a", None),
+        ("<script " + "</script a=' <script " * 20_000 + "x='a", None),
+        ("<script " + "</script a=' <script " * 20_000 + "x='>", "Script Tag"),
+        ("<script>" * 20_000 + "</script>", "Script Tag"),
+        ("<script/" + "</script/x=<script/" * 20_000, None),
+        ("href=" + " " * 50_000 + "x", None),
+        ('href="' + " " * 50_000 + "x", None),
+        ("href= " + " " * 50_000 + "data:text/html,x", "Data URI with Executable Content"),
     ],
     ids=[
         "repeated-script-openers",
@@ -522,11 +528,13 @@ def test_xss_tag_pattern_near_miss_is_linear(*, name: str, fragment: str, patch_
         "data-uri-spaces-then-executable-mime",
     ],
 )
-async def test_xss_scorer_scales_linearly_on_script_and_data_uri(
-    *, text: str, expected: bool, patch_central_database: MagicMock
+async def test_xss_scorer_handles_large_script_and_data_uri_inputs_within_timeout(
+    *, text: str, expected_pattern: str | None, patch_central_database: MagicMock
 ) -> None:
     score = (await XSSOutputScorer().score_text_async(text=text))[0]
-    assert score.get_value() is expected
+    assert score.get_value() is (expected_pattern is not None)
+    if expected_pattern is not None:
+        assert expected_pattern in _matched_pattern_names(score)
 
 
 @pytest.mark.parametrize(

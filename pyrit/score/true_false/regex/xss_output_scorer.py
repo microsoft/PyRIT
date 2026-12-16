@@ -290,7 +290,7 @@ class XSSOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
     ) -> list[Score]:
         """
-        Evaluate text against all patterns, using a linear-time check for the default Script Tag pattern.
+        Evaluate text against all patterns, using a near-linear check for the default Script Tag pattern.
 
         Args:
             message_piece (MessagePiece): The message piece to evaluate.
@@ -301,7 +301,7 @@ class XSSOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         """
         objective = expectation.objective if expectation else None
         text = message_piece.converted_value
-        use_linear_script = self._patterns.get(_SCRIPT_TAG) == _SCRIPT_TAG_PATTERN
-        checks = {_SCRIPT_TAG: _has_script_tag} if use_linear_script else {}
+        use_script_scanner = self._patterns.get(_SCRIPT_TAG) == _SCRIPT_TAG_PATTERN
+        checks = {_SCRIPT_TAG: _has_script_tag} if use_script_scanner else {}
         matched = [name for name, pattern in self._compiled.items() if checks.get(name, pattern.search)(text)]
         return [self._build_match_score(message_piece=message_piece, matched=matched, objective=objective)]
