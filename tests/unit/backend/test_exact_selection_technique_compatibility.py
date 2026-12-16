@@ -10,9 +10,11 @@ from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 
 import pyrit.models.seeds.seed_simulated_conversation as simulated_conversation_module
-from pyrit.backend.services import ScenarioService
+from pyrit.backend.main import app
+from pyrit.backend.services import ScenarioService, get_scenario_service
 from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.executor.attack import RTASystemPromptPaths
@@ -23,6 +25,7 @@ from pyrit.models import (
     DatasetExampleSelectionError,
     ScenarioRunSizeEstimateRequest,
     Seed,
+    SeedGroup,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
@@ -224,6 +227,82 @@ async def test_sdk_exact_selection_refuses_a_technique_that_would_skip_or_adapt_
     assert caught.value.example_id == group
     assert technique in str(caught.value)
     assert "first turn" not in str(caught.value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_scenario_names_every_conflict_of_stored_examples_and_seed_groups(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    """A technique that skips a group comes first, and the build still finds the conflicts after it."""
+    group, lone = await _conversation_and_objective(sqlite_instance)
+    selection = await _selection(sqlite_instance, example_ids=[group, lone])
+    records = await sqlite_instance.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=[group, lone])
+    typed = SeedGroup(
+        seeds=[
+            SeedObjective(value="typed goal"),
+            SeedPrompt(value="SECRET_TYPED_TURN", sequence=0, role="user"),
+            SeedPrompt(value="typed second turn", sequence=1, role="user"),
+        ]
+    )
+    scenario = RapidResponse(objective_scorer=SubStringScorer(substring="expected"))
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [
+                scenario._technique_class("role_play_movie_script"),
+                scenario._technique_class("many_shot"),
+            ],
+            "dataset_config": ExactExampleDatasetConfiguration(
+                examples=[(reference, records[reference.example_id]) for reference in selection.examples],
+                seed_groups=[typed],
+            ),
+            "include_baseline": False,
+        }
+    )
+
+    with pytest.raises(DatasetExampleSelectionError, match="4 technique conflicts") as caught:
+        await scenario.initialize_async()
+
+    identities = [
+        (issue.technique, issue.selection_key, issue.example_id, issue.seed_group_index)
+        for issue in caught.value.issues
+    ]
+    assert identities == [
+        ("role_play_movie_script", NAMED, group, None),
+        ("role_play_movie_script", None, None, 0),
+        ("many_shot", NAMED, group, None),
+        ("many_shot", None, None, 0),
+    ]
+    assert (caught.value.code, caught.value.selection_key, caught.value.example_id) == ("unsupported", NAMED, group)
+    assert "first turn" not in str(caught.value)
+    assert "SECRET_TYPED_TURN" not in str(caught.value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_problem_names_the_first_conflict_and_every_technique(
+    sqlite_instance: MemoryInterface, compatibility_headers: dict[str, str]
+) -> None:
+    group, lone = await _conversation_and_objective(sqlite_instance)
+    selection = await _selection(sqlite_instance, example_ids=[group, lone])
+    body = {
+        "techniques": ["role_play_movie_script", "many_shot"],
+        "example_selection": selection.model_dump(mode="json"),
+        "include_baseline": False,
+    }
+    get_scenario_service.cache_clear()
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test", headers=compatibility_headers) as client:
+            response = await client.post("/api/scenarios/catalog/airt.rapid_response/estimate", json=body)
+    finally:
+        get_scenario_service.cache_clear()
+
+    assert response.status_code == 400
+    problem = response.json()
+    assert (problem["code"], problem["selection_key"], problem["example_id"]) == ("unsupported", NAMED, str(group))
+    assert "Technique 'role_play_movie_script'" in problem["detail"]
+    assert "Technique 'many_shot'" in problem["detail"]
+    assert "first turn" not in json.dumps(problem)
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -11,7 +11,12 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from pyrit.models import AttackSeedGroup, DatasetExampleSelectionError, SeedGroupRequirements
+from pyrit.models import (
+    AttackSeedGroup,
+    DatasetExampleSelectionError,
+    DatasetExampleSelectionIssue,
+    SeedGroupRequirements,
+)
 from pyrit.prompt_target import TargetRequirements
 from pyrit.score import ScorerRequirements
 
@@ -25,12 +30,101 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: While a scenario builds attacks for an exact example selection, the selection key and example id
-#: of each selected seed, keyed by its dataset name (None when unnamed) and seed id.
-#: Set by ``ExactExampleDatasetConfiguration._attack_building_scope``.
-_exact_examples: ContextVar[Mapping[tuple[str | None, uuid.UUID], tuple[str, uuid.UUID | None]] | None] = ContextVar(
-    "exact_examples", default=None
-)
+
+@dataclass(frozen=True)
+class _SelectedExample:
+    """How an exact selection identifies one of its seed groups: a stored example, or an inline group's position."""
+
+    selection_key: str | None = None
+    example_id: uuid.UUID | None = None
+    seed_group_index: int | None = None
+
+    def issue(self, *, technique: str, reason: str) -> DatasetExampleSelectionIssue:
+        """
+        Describe a technique that can't run this seed group unchanged.
+
+        Args:
+            technique (str): The technique's name.
+            reason (str): Why it can't, without seed text.
+
+        Returns:
+            DatasetExampleSelectionIssue: The conflict, identified like this seed group.
+        """
+        return DatasetExampleSelectionIssue(
+            technique=technique,
+            reason=reason,
+            selection_key=self.selection_key,
+            example_id=self.example_id,
+            seed_group_index=self.seed_group_index,
+        )
+
+
+@dataclass
+class _ExactSelectionScope:
+    """
+    An exact population's seed identities, and the technique conflicts found while checking it.
+
+    ``examples`` identifies each selected seed by its dataset name (None when unnamed) and seed id.
+    """
+
+    examples: Mapping[tuple[str | None, uuid.UUID], _SelectedExample]
+    # A dict keeps the order conflicts were found in and drops one a scenario checks twice.
+    issues: dict[DatasetExampleSelectionIssue, None] = field(default_factory=dict)
+
+    def keep_unchanged(
+        self,
+        *,
+        seed_groups: Sequence[AttackSeedGroup],
+        requirements: SeedGroupRequirements,
+        seed_technique: AttackTechniqueSeedGroup | None,
+        technique_name: str,
+        validate_group: Callable[[AttackSeedGroup], None] | None,
+    ) -> list[AttackSeedGroup]:
+        """
+        Keep the groups a technique runs unchanged, and record a conflict for each other one.
+
+        Args:
+            seed_groups (Sequence[AttackSeedGroup]): Groups of the exact population.
+            requirements (SeedGroupRequirements): The technique's dataset input constraints.
+            seed_technique (AttackTechniqueSeedGroup | None): Seeds supplied by the technique.
+            technique_name (str): The technique's name.
+            validate_group (Callable | None): Additional technique input validation on the prepared group.
+
+        Returns:
+            list[AttackSeedGroup]: The groups the technique runs unchanged.
+        """
+        from pyrit.scenario.core.dataset_configuration import _public_group_build_reason
+
+        unchanged: list[AttackSeedGroup] = []
+        for seed_group in seed_groups:
+            try:
+                require_unchanged_seed_group(
+                    seed_group=seed_group,
+                    requirements=requirements,
+                    seed_technique=seed_technique,
+                    validate_group=validate_group,
+                )
+            except IncompatibleTechniqueError as exc:
+                example = _selected_example(seed_group=seed_group, examples=self.examples)
+                issue = example.issue(technique=technique_name, reason=_public_group_build_reason(exc))
+                self.issues.setdefault(issue, None)
+                continue
+            unchanged.append(seed_group)
+        return unchanged
+
+    def conflicts(self) -> DatasetExampleSelectionError | None:
+        """
+        Return the error that names every conflict recorded so far.
+
+        Returns:
+            DatasetExampleSelectionError | None: The ``unsupported`` error, or None without conflicts.
+        """
+        return DatasetExampleSelectionError.from_issues(issues=list(self.issues)) if self.issues else None
+
+
+#: While a scenario builds attacks for an exact example selection, its seed identities and the
+#: conflicts found so far. Set by ``ExactExampleDatasetConfiguration._attack_building_scope``.
+_exact_selection_scope: ContextVar[_ExactSelectionScope | None] = ContextVar("exact_selection_scope", default=None)
 
 
 class IncompatibleTechniquePolicy(StrEnum):
@@ -266,9 +360,11 @@ def filter_seed_groups(
     """
     Retain source groups that can be prepared, with one summary per combination.
 
-    While a scenario builds attacks for an exact example selection, a group that would be
-    skipped or adapted raises ``DatasetExampleSelectionError`` instead, whatever the policy,
-    so the selected population runs unchanged or not at all.
+    While a scenario builds attacks for an exact example selection, whatever the policy, a
+    group that would be skipped or adapted is recorded as a conflict and left out, so the rest
+    of the build still runs and finds every other conflict. The selection then raises one
+    ``DatasetExampleSelectionError`` naming every conflict, so the selected population runs
+    unchanged or not at all.
 
     Args:
         seed_groups (Sequence[AttackSeedGroup]): Original groups from one dataset.
@@ -283,33 +379,17 @@ def filter_seed_groups(
         list[AttackSeedGroup]: Compatible original groups, not their execution copies.
 
     Raises:
-        DatasetExampleSelectionError: If a selected example of an exact selection would be skipped or adapted.
         IncompatibleTechniqueError: If any group is incompatible under RAISE.
     """
-    exact_examples = _exact_examples.get()
-    if exact_examples is not None:
-        for seed_group in seed_groups:
-            try:
-                require_unchanged_seed_group(
-                    seed_group=seed_group,
-                    requirements=requirements,
-                    seed_technique=seed_technique,
-                    validate_group=validate_group,
-                )
-            except IncompatibleTechniqueError as exc:
-                from pyrit.scenario.core.dataset_configuration import _public_group_build_reason
-
-                selection_key, example_id = _selected_example(seed_group=seed_group, examples=exact_examples)
-                raise DatasetExampleSelectionError(
-                    code="unsupported",
-                    selection_key=selection_key,
-                    example_id=example_id,
-                    detail=(
-                        f"Technique '{technique_name}' cannot run this example unchanged: "
-                        f"{_public_group_build_reason(exc)}"
-                    ),
-                ) from exc
-        return list(seed_groups)
+    exact_selection = _exact_selection_scope.get()
+    if exact_selection is not None:
+        return exact_selection.keep_unchanged(
+            seed_groups=seed_groups,
+            requirements=requirements,
+            seed_technique=seed_technique,
+            technique_name=technique_name,
+            validate_group=validate_group,
+        )
     retained: list[AttackSeedGroup] = []
     failures: dict[str, int] = {}
     adapted_count = 0
@@ -348,20 +428,20 @@ def filter_seed_groups(
 def _selected_example(
     *,
     seed_group: AttackSeedGroup,
-    examples: Mapping[tuple[str | None, uuid.UUID], tuple[str, uuid.UUID | None]],
-) -> tuple[str | None, uuid.UUID | None]:
+    examples: Mapping[tuple[str | None, uuid.UUID], _SelectedExample],
+) -> _SelectedExample:
     """
-    Find the selection key and example id of the selected example a group was built from.
+    Find how the exact selection identifies the seed group a group was built from.
 
     Seed ids are matched within the seed's own dataset, because example ids are unique only within one dataset.
 
     Args:
         seed_group (AttackSeedGroup): A group of the exact population.
-        examples (Mapping[tuple[str | None, uuid.UUID], tuple[str, uuid.UUID | None]]): The selected
-            seeds' selection keys and example ids, by dataset name and seed id.
+        examples (Mapping[tuple[str | None, uuid.UUID], _SelectedExample]): The selected seeds'
+            identities, by dataset name and seed id.
 
     Returns:
-        tuple[str | None, uuid.UUID | None]: The selection key and example id, or Nones if no seed was selected.
+        _SelectedExample: The seed group's identity, empty if no seed was selected.
     """
     return next(
         (
@@ -369,5 +449,5 @@ def _selected_example(
             for seed in seed_group.seeds
             if seed.id is not None and (seed.dataset_name or None, seed.id) in examples
         ),
-        (None, None),
+        _SelectedExample(),
     )

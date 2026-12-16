@@ -71,6 +71,7 @@ if TYPE_CHECKING:
     from pyrit.memory import MemoryInterface
     from pyrit.memory.memory_interface import PreparedSeedBatch
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+    from pyrit.scenario.core.technique_requirements import _SelectedExample
     from pyrit.score import ScorerRequirements
 
 logger = logging.getLogger(__name__)
@@ -639,7 +640,9 @@ class DatasetConfiguration:
         Args:
             seeds (Sequence[Seed] | None): Explicit, inline seeds (never touches memory).
             seed_groups (list[SeedGroup] | None): Explicit, inline seed groups (never
-                touches memory).
+                touches memory). ``DatasetAttackConfiguration`` samples inline seeds and seed
+                groups like any population (``max_total`` defaults to 5); to run exactly the
+                seed groups you pass, use ``ExactExampleDatasetConfiguration``.
             sources (Sequence[DatasetSource] | None): Named datasets to prepare and read.
             max_per_dataset (DatasetLimit): Source cap. None, empty, and "default" use the default;
                 "all" removes the cap.
@@ -1305,6 +1308,9 @@ class DatasetAttackConfiguration(DatasetConfiguration):
 
     Both run ``validators`` against the full resolved seed set before sampling.
 
+    Inline ``seeds`` and ``seed_groups`` are sampled too: ``max_total`` defaults to 5 for them.
+    To run exactly the seed groups you pass, in order, use ``ExactExampleDatasetConfiguration``.
+
     Override ``_build_attack_groups`` to change how raw seeds become attack groups
     (e.g. synthesizing a per-prompt objective). The default regroups by
     ``prompt_group_id`` via ``group_seeds_into_attack_groups``.
@@ -1543,27 +1549,45 @@ _INSPECTION_FIELDS = {
 
 class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
     """
-    Inline population of already resolved dataset examples.
+    Inline population that runs exactly the given stored examples and seed groups.
 
-    Sampling is off and the size budget is the example count. The scenario estimate reads
-    that budget and does not build seeds. ``SeedPrompt`` and ``SeedObjective`` objects are
-    built from the stored records when the selected techniques are checked and at launch.
-    A simulated conversation stays stored JSON until that build, which is also when a
-    legacy prompt file is opened.
+    Pass already resolved dataset examples, seed groups, or both. Stored examples run first,
+    then seed groups, each in the order given. Nothing is sampled, skipped, or adapted: the
+    size budget is the number of examples and seed groups, and a selected technique that
+    can't run one of them unchanged fails initialization with ``DatasetExampleSelectionError``,
+    whose ``issues`` name every such conflict. The scenario estimate reads the budget and does
+    not build seeds. ``SeedPrompt`` and ``SeedObjective`` objects are built from the stored
+    records when the selected techniques are checked and at launch. A simulated conversation
+    stays stored JSON until that build, which is also when a legacy prompt file is opened.
     """
 
-    def __init__(self, *, examples: Sequence[tuple[DatasetExampleReference, Sequence[SeedRecord]]]) -> None:
+    def __init__(
+        self,
+        *,
+        examples: Sequence[tuple[DatasetExampleReference, Sequence[SeedRecord]]] = (),
+        seed_groups: Sequence[SeedGroup] | None = None,
+    ) -> None:
         """
-        Hold resolved examples without reading memory again.
+        Hold the examples and seed groups to run, without reading memory again.
 
         Args:
-            examples: References and their stored members, in request order.
+            examples (Sequence[tuple[DatasetExampleReference, Sequence[SeedRecord]]]): Stored examples'
+                references and members, in request order.
+            seed_groups (Sequence[SeedGroup] | None): Seed groups to run after the stored examples, in
+                order. Errors identify each by its position, ``seed_group_index``.
+
+        Raises:
+            ValueError: If neither examples nor seed groups are given.
+            DatasetExampleSelectionError: If a seed group doesn't have exactly one objective
+                (``unsupported``), or shares a seed with another seed group or a stored example
+                (``duplicate``).
         """
-        # Exact selections never fetch; the caller didn't choose the deprecated policy.
-        with _without_fetch_deprecation():
-            super().__init__(max_per_dataset="all", max_total="all", fetch=DatasetFetchPolicy.NEVER)
-        self._selected_examples = tuple((reference, tuple(members)) for reference, members in examples)
-        self._resume_only = False
+        if not examples and not seed_groups:
+            raise ValueError(
+                "Pass 'examples', 'seed_groups', or both. "
+                "A resumed run uses ExactExampleDatasetConfiguration.for_resume()."
+            )
+        self._hold(examples=examples, seed_groups=seed_groups or ())
 
     @classmethod
     def for_resume(cls) -> ExactExampleDatasetConfiguration:
@@ -1571,25 +1595,43 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
         Return the exact-selection configuration a resumed run passes to its scenario.
 
         Resume rebuilds the population from the seed groups stored with the run, so the
-        selected examples are not read again and a later edit or delete of a selected row
-        doesn't affect the run. The configuration keeps the exact-selection identity the run
-        was planned with and holds no examples. Building groups from it raises.
+        selected examples and seed groups are not read again and a later edit or delete of a
+        selected row doesn't affect the run. The configuration keeps the exact-selection
+        identity the run was planned with and holds no examples. Building groups from it raises.
 
         Returns:
             ExactExampleDatasetConfiguration: An exact-selection configuration for resume only.
         """
-        configuration = cls(examples=())
+        # Construction rejects an empty population; only a resumed run holds none.
+        configuration = cls.__new__(cls)
+        configuration._hold(examples=(), seed_groups=())
         configuration._resume_only = True
         return configuration
 
+    def _hold(
+        self,
+        *,
+        examples: Sequence[tuple[DatasetExampleReference, Sequence[SeedRecord]]],
+        seed_groups: Sequence[SeedGroup],
+    ) -> None:
+        # Exact selections never fetch; the caller didn't choose the deprecated policy.
+        with _without_fetch_deprecation():
+            super().__init__(max_per_dataset="all", max_total="all", fetch=DatasetFetchPolicy.NEVER)
+        self._selected_examples = tuple((reference, tuple(members)) for reference, members in examples)
+        self._inline_groups = tuple(
+            _inline_attack_group(index=index, group=group) for index, group in enumerate(seed_groups)
+        )
+        _reject_duplicate_seeds(examples=self._selected_examples, groups=self._inline_groups)
+        self._resume_only = False
+
     @property
     def source_kind(self) -> DatasetSourceKind:
-        """Exact examples are inline records, not a named dataset read."""
+        """Exact examples and seed groups are inline, not a named dataset read."""
         return DatasetSourceKind.INLINE
 
     @property
     def has_exact_population(self) -> bool:
-        """Selected examples run unchanged, at the resolved example count."""
+        """Selected examples and seed groups run unchanged, at their count."""
         return True
 
     def _default_max_total(self) -> ResolvedDatasetLimit:
@@ -1620,25 +1662,30 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
 
     def get_size_budget(self) -> BoundedDatasetSize:
         """
-        Return the resolved example count.
+        Return the resolved example and seed group count.
 
         An inline configuration with ``max_total="all"`` would otherwise report that the
-        count is unavailable. The examples are already known, so the budget is N.
+        count is unavailable. The examples and seed groups are already known, so the budget is N.
 
         Returns:
-            BoundedDatasetSize: One unit per selected example.
+            BoundedDatasetSize: One unit per selected example and seed group.
         """
-        return BoundedDatasetSize(value=len(self._selected_examples))
+        return BoundedDatasetSize(value=len(self._selected_examples) + len(self._inline_groups))
 
     @contextmanager
     def _attack_building_scope(self, *, planned_groups: Sequence[AttackSeedGroup] | None = None) -> Generator[None]:
         """
         Keep this exact population unchanged while a scenario builds its attacks.
 
-        Inside the scope, ``filter_seed_groups`` raises ``DatasetExampleSelectionError`` with code
-        ``unsupported`` instead of skipping or adapting a selected example. A new run identifies each
-        selected seed by its reference. A resumed run identifies the seeds of its stored planned groups:
-        the selection key comes from the seed's dataset name and the example id from a group of several
+        Inside the scope, whatever the policy, ``filter_seed_groups`` records a conflict for each selected
+        seed group a technique would skip or adapt, and leaves that group out so the build goes on to find
+        every other conflict. When the build ends, the scope raises one ``DatasetExampleSelectionError``
+        with code ``unsupported`` that names every conflict. If the build fails with conflicts pending,
+        that error is raised from the failure.
+
+        A new run identifies each stored example's seeds by its reference, and each inline seed group's
+        seeds by its position. A resumed run identifies the seeds of its stored planned groups: the
+        selection key comes from the seed's dataset name and the example id from a group of several
         seeds, which share it. A stored single-seed group doesn't record whether its example id was the
         seed id or a group id, so its error has no example id.
 
@@ -1647,34 +1694,71 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
 
         Yields:
             None: Control while the scenario builds its attacks.
-        """
-        from pyrit.scenario.core.technique_requirements import _exact_examples
 
-        examples: dict[tuple[str | None, uuid.UUID], tuple[str, uuid.UUID | None]] = {
-            (member.dataset_name or None, member.id): (reference.selection_key, reference.example_id)
+        Raises:
+            DatasetExampleSelectionError: If a selected technique can't run a selected seed group unchanged.
+        """
+        from pyrit.scenario.core.technique_requirements import _exact_selection_scope, _ExactSelectionScope
+
+        scope = _ExactSelectionScope(examples=self._seed_identities(planned_groups=planned_groups))
+        token = _exact_selection_scope.set(scope)
+        try:
+            yield
+        except Exception as failure:
+            if (conflicts := scope.conflicts()) is not None:
+                # The conflicts are what the caller can fix; the failure they caused stays as the cause.
+                raise conflicts from failure
+            raise
+        finally:
+            _exact_selection_scope.reset(token)
+        if (conflicts := scope.conflicts()) is not None:
+            raise conflicts
+
+    def _seed_identities(
+        self, *, planned_groups: Sequence[AttackSeedGroup] | None = None
+    ) -> dict[tuple[str | None, uuid.UUID], _SelectedExample]:
+        """
+        Identify every selected seed by its dataset name and id, so a conflict names its seed group.
+
+        Args:
+            planned_groups: A resumed run's stored groups, identified only where no selected seed matches.
+
+        Returns:
+            dict[tuple[str | None, uuid.UUID], _SelectedExample]: Each seed's stored example or inline position.
+        """
+        from pyrit.scenario.core.technique_requirements import _SelectedExample
+
+        examples = {
+            (member.dataset_name or None, member.id): _SelectedExample(
+                selection_key=reference.selection_key, example_id=reference.example_id
+            )
             for reference, members in self._selected_examples
             for member in members
         }
+        for index, group in enumerate(self._inline_groups):
+            for seed in group.seeds:
+                if seed.id is not None:
+                    examples[(seed.dataset_name or None, seed.id)] = _SelectedExample(seed_group_index=index)
         for group in planned_groups or ():
             example_id = group.seeds[0].prompt_group_id if len(group.seeds) > 1 else None
             for seed in group.seeds:
                 if seed.id is not None:
                     examples.setdefault(
-                        (seed.dataset_name or None, seed.id), (_dataset_selection_key(seed.dataset_name), example_id)
+                        (seed.dataset_name or None, seed.id),
+                        _SelectedExample(
+                            selection_key=_dataset_selection_key(seed.dataset_name), example_id=example_id
+                        ),
                     )
-        token = _exact_examples.set(examples)
-        try:
-            yield
-        finally:
-            _exact_examples.reset(token)
+        return examples
 
     async def _build_groups_by_dataset_async(self) -> tuple[dict[str, list[AttackSeedGroup]], ResolvedDataset]:
         """
         Build exact groups at the shared resolution seam, without reading memory again.
 
-        Each group is keyed by the dataset its example was selected from, in request order,
-        so scenarios that group or name attacks by dataset keep that identity. An example
-        from an unnamed dataset is keyed by ``INLINE_DATASET_NAME``.
+        Each group is keyed by its first seed's dataset name, in order: stored examples first,
+        then inline seed groups. Scenarios that group or name attacks by dataset keep that
+        identity. A group from an unnamed dataset, such as a typed seed group, is keyed by
+        ``INLINE_DATASET_NAME``.
 
         Returns:
             tuple[dict[str, list[AttackSeedGroup]], ResolvedDataset]: Selected groups and their full seed population.
@@ -1699,11 +1783,13 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
         self, factories: Mapping[str, AttackTechniqueFactory], *, inspect_only: bool = False
     ) -> None:
         """
-        Reject techniques that would skip a selected example or change its content.
+        Reject techniques that would skip a selected example or seed group, or change its content.
 
         Uses the shared technique compatibility checks. The scenario's skip policy and
         objective-only adaptation would otherwise run fewer examples, or fewer prompts,
-        than were selected. This builds the selected groups, so call it off the event loop.
+        than were selected. Every technique is checked against every example and seed group,
+        and one error names every conflict. This builds the selected groups, so call it off
+        the event loop.
 
         With ``inspect_only`` the groups are built from stored inspection data: seed types,
         roles, sequences, and a simulated conversation's stored ``num_turns`` and ``sequence``.
@@ -1716,54 +1802,47 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
             inspect_only: Check stored inspection data instead of rebuilding executable seeds.
 
         Raises:
-            DatasetExampleSelectionError: If a technique cannot run a selected example unchanged,
-                or the example cannot be built into one group.
+            DatasetExampleSelectionError: If a technique cannot run a selected example or seed group
+                unchanged (``issues`` holds each conflict, in technique order, then selection order),
+                or a stored example cannot be built into one group.
         """
-        from pyrit.scenario.core.technique_requirements import (
-            IncompatibleTechniqueError,
-            require_unchanged_seed_group,
-        )
+        from pyrit.scenario.core.technique_requirements import _ExactSelectionScope
 
         if not factories:
             return
         groups = self._build_selected_groups(inspect_only=inspect_only)
+        # The same check a scenario's build makes inside ``_attack_building_scope``, so both find the same conflicts.
+        scope = _ExactSelectionScope(examples=self._seed_identities())
         for name, factory in factories.items():
-            for (reference, _), group in zip(self._selected_examples, groups, strict=True):
-                try:
-                    require_unchanged_seed_group(
-                        seed_group=group,
-                        requirements=factory.requirements.seed_group,
-                        seed_technique=factory.seed_technique,
-                        validate_group=factory.validate_group_adversarial_prompts,
-                    )
-                except IncompatibleTechniqueError as exc:
-                    raise DatasetExampleSelectionError(
-                        code="unsupported",
-                        selection_key=reference.selection_key,
-                        example_id=reference.example_id,
-                        detail=(
-                            f"Technique '{name}' cannot run this example unchanged: {_public_group_build_reason(exc)}"
-                        ),
-                    ) from exc
+            scope.keep_unchanged(
+                seed_groups=groups,
+                requirements=factory.requirements.seed_group,
+                seed_technique=factory.seed_technique,
+                technique_name=name,
+                validate_group=factory.validate_group_adversarial_prompts,
+            )
+        if (conflicts := scope.conflicts()) is not None:
+            raise conflicts
 
     def _build_selected_groups(self, *, inspect_only: bool = False) -> list[AttackSeedGroup]:
         """
-        Build every selected group off the event loop, in request order.
+        Build every stored example's group off the event loop, then add the inline seed groups, in order.
 
         Args:
             inspect_only: Represent a simulated conversation by its stored inspection data
                 instead of rebuilding it, so no prompt template is loaded.
 
         Returns:
-            list[AttackSeedGroup]: One group per selected example.
+            list[AttackSeedGroup]: One group per selected example, then the inline seed groups.
 
         Raises:
             DatasetExampleSelectionError: If a stored example cannot be built into one group.
         """
-        return [
+        stored = [
             self._build_attack_group(reference=reference, members=members, inspect_only=inspect_only)
             for reference, members in self._selected_examples
         ]
+        return [*stored, *self._inline_groups]
 
     def _build_attack_group(
         self, *, reference: DatasetExampleReference, members: Sequence[SeedRecord], inspect_only: bool = False
@@ -1831,6 +1910,62 @@ def _dataset_selection_key(dataset_name: str | None) -> str:
         str: ``dataset:named:<name>``, or ``dataset:unnamed`` for seeds without a dataset name.
     """
     return f"dataset:named:{dataset_name}" if dataset_name else "dataset:unnamed"
+
+
+def _inline_attack_group(*, index: int, group: SeedGroup) -> AttackSeedGroup:
+    """
+    Build the attack group an exact selection runs for one inline seed group.
+
+    Returns:
+        AttackSeedGroup: The group itself when it already is one, otherwise an attack group of its seeds.
+
+    Raises:
+        DatasetExampleSelectionError: If the group doesn't have exactly one objective.
+    """
+    if isinstance(group, AttackSeedGroup):
+        return group
+    try:
+        return AttackSeedGroup(seeds=list(group.seeds))
+    except ValueError as exc:
+        raise DatasetExampleSelectionError(
+            code="unsupported",
+            detail=f"Seed group {index} can't run as an attack group: {_public_group_build_reason(exc)}",
+        ) from exc
+
+
+def _reject_duplicate_seeds(
+    *,
+    examples: Sequence[tuple[DatasetExampleReference, Sequence[SeedRecord]]],
+    groups: Sequence[AttackSeedGroup],
+) -> None:
+    """
+    Reject an inline seed that another inline group or a stored example also holds, within one dataset name.
+
+    Attack building and a run's stored plan identify seeds by id, so a shared seed would be ambiguous.
+
+    Raises:
+        DatasetExampleSelectionError: With code ``duplicate``, naming the seed groups that share a seed.
+    """
+    stored = {
+        (member.dataset_name or None, member.id): reference for reference, members in examples for member in members
+    }
+    first_holder: dict[tuple[str | None, uuid.UUID], int] = {}
+    for index, group in enumerate(groups):
+        for seed in group.seeds:
+            if seed.id is None:
+                continue
+            key = (seed.dataset_name or None, seed.id)
+            if (reference := stored.get(key)) is not None:
+                raise DatasetExampleSelectionError(
+                    code="duplicate",
+                    selection_key=reference.selection_key,
+                    example_id=reference.example_id,
+                    detail=f"Seed group {index} also holds seed {seed.id} of this example.",
+                )
+            if (holder := first_holder.setdefault(key, index)) != index:
+                raise DatasetExampleSelectionError(
+                    code="duplicate", detail=f"Seed groups {holder} and {index} both hold seed {seed.id}."
+                )
 
 
 def _seed_from_record(
