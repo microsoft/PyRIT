@@ -12,7 +12,6 @@ from pyrit.models import (
     ComponentIdentifier,
     ComponentType,
     ConverterIdentifier,
-    ObservationSourceIdentifier,
     ScorerIdentifier,
     SeedIdentifier,
     TargetIdentifier,
@@ -84,19 +83,6 @@ def _scorer_with_child_identifier() -> ComponentIdentifier:
     )
 
 
-def _program_source_identifier() -> ComponentIdentifier:
-    """A program execution source with an execution client and a converter child."""
-    return ComponentIdentifier(
-        class_name="ProgramExecutionSource",
-        class_module="pyrit.score.observation.program_execution_source",
-        params={"acquisition_version": 3, "max_output_chars": 4000},
-        children={
-            "client": ComponentIdentifier(class_name="DockerExecutionClient", class_module="pyrit._code_execution"),
-            "message_program_converter": _converter_identifier(),
-        },
-    )
-
-
 class TestPromoteInvariant:
     """The core round-trip guarantee: from_component_identifier() preserves identity and serialization."""
 
@@ -107,8 +93,6 @@ class TestPromoteInvariant:
             (ConverterIdentifier, _converter_identifier),
             (TargetIdentifier, _round_robin_identifier),
             (ScorerIdentifier, _scorer_with_child_identifier),
-            (ObservationSourceIdentifier, _program_source_identifier),
-            (ObservationSourceIdentifier, _scorer_with_child_identifier),
         ],
     )
     def test_hash_preserved(self, typed_cls, factory):
@@ -123,8 +107,6 @@ class TestPromoteInvariant:
             (ConverterIdentifier, _converter_identifier),
             (TargetIdentifier, _round_robin_identifier),
             (ScorerIdentifier, _scorer_with_child_identifier),
-            (ObservationSourceIdentifier, _program_source_identifier),
-            (ObservationSourceIdentifier, _scorer_with_child_identifier),
         ],
     )
     def test_full_structure_preserved(self, typed_cls, factory):
@@ -139,8 +121,6 @@ class TestPromoteInvariant:
             (ConverterIdentifier, _converter_identifier),
             (TargetIdentifier, _round_robin_identifier),
             (ScorerIdentifier, _scorer_with_child_identifier),
-            (ObservationSourceIdentifier, _program_source_identifier),
-            (ObservationSourceIdentifier, _scorer_with_child_identifier),
         ],
     )
     def test_hash_recomputed_from_scratch_matches(self, typed_cls, factory):
@@ -238,16 +218,6 @@ class TestScorerIdentifier:
         assert sd.scorer_type == "float_scale"
         assert isinstance(sd.prompt_target, TargetIdentifier)
         assert sd.prompt_target.endpoint == "https://c"
-
-
-class TestObservationSourceIdentifier:
-    """Only the child with an identifier table of its own is promoted."""
-
-    def test_promotes_message_program_converter(self):
-        source = ObservationSourceIdentifier.from_component_identifier(_program_source_identifier())
-        assert isinstance(source.message_program_converter, ConverterIdentifier)
-        assert source.message_program_converter.supported_input_types == ["text"]
-        assert type(source.children["client"]) is ComponentIdentifier
 
 
 class TestComponentType:

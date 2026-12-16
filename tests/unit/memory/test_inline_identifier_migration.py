@@ -388,10 +388,11 @@ def test_upgrade_links_every_observation_source_and_drops_the_column(seeded_obse
     with engine.connect() as connection:
         columns = {column["name"]: column for column in inspect(connection).get_columns("ObservationEntries")}
         links = dict(connection.execute(text('SELECT id, source_identifier_hash FROM "ObservationEntries"')).fetchall())
+        source_columns = {column["name"] for column in inspect(connection).get_columns("ObservationSourceIdentifiers")}
         stored = {
-            identifier_hash: (json.loads(identifier_json), converter_hash)
-            for identifier_hash, identifier_json, converter_hash in connection.execute(
-                text('SELECT hash, identifier_json, message_program_converter_hash FROM "ObservationSourceIdentifiers"')
+            identifier_hash: json.loads(identifier_json)
+            for identifier_hash, identifier_json in connection.execute(
+                text('SELECT hash, identifier_json FROM "ObservationSourceIdentifiers"')
             ).fetchall()
         }
         converter_rows = connection.execute(
@@ -400,13 +401,15 @@ def test_upgrade_links_every_observation_source_and_drops_the_column(seeded_obse
         ).scalar_one()
     assert "source_identifier" not in columns
     assert columns["source_identifier_hash"]["nullable"] is False
+    assert source_columns == {"hash", "class_name", "class_module", "identifier_json", "pyrit_version"}
     assert links[observation_ids["judgment"]] == links[observation_ids["newer_judgment"]] == _JUDGE.hash
-    assert stored[_JUDGE.hash][0] == json.loads(_JUDGE.model_dump_json())
-    assert stored[links[observation_ids["program"]]][1] == _MESSAGE_PROGRAM_CONVERTER.hash
-    assert converter_rows == 1
-    assert stored[links[observation_ids["hashless"]]][0] == _HASHLESS_SOURCE
-    assert stored[links[observation_ids["unreadable"]]][0] == {"__pyrit_legacy_unsupported_identifier__": "not-json"}
-    assert stored[links[observation_ids["empty"]]][0] == {}
+    assert stored[_JUDGE.hash] == json.loads(_JUDGE.model_dump_json())
+    assert links[observation_ids["program"]] == _PROGRAM_SOURCE.hash
+    assert stored[_PROGRAM_SOURCE.hash] == json.loads(_PROGRAM_SOURCE.model_dump_json())
+    assert converter_rows == 0
+    assert stored[links[observation_ids["hashless"]]] == _HASHLESS_SOURCE
+    assert stored[links[observation_ids["unreadable"]]] == {"__pyrit_legacy_unsupported_identifier__": "not-json"}
+    assert stored[links[observation_ids["empty"]]] == {}
     assert (
         "ObservationEntries.source_identifier: linked 3 row(s) by their recorded hash and 2 legacy row(s) "
         "without one, and kept 1 unreadable value(s) in sentinel rows; 0 row(s) record no identifier."

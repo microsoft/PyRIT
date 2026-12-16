@@ -55,7 +55,6 @@ from pyrit.models import (
     ConversationType,
     ConverterIdentifier,
     MessagePiece,
-    ObservationSourceIdentifier,
     ScenarioIdentifier,
     ScenarioResult,
     Score,
@@ -255,7 +254,7 @@ def test_scorer_identifier_entry_constructs_hash_only_sub_scorer_edges():
         (AttackIdentifier, AttackIdentifierEntry),
         (AttackTechniqueIdentifier, AttackTechniqueIdentifierEntry),
         (AtomicAttackIdentifier, AtomicAttackIdentifierEntry),
-        (ObservationSourceIdentifier, ObservationSourceIdentifierEntry),
+        (ComponentIdentifier, ObservationSourceIdentifierEntry),
     ],
 )
 def test_identifier_entry_maps_promoted_children_by_cardinality(
@@ -300,7 +299,7 @@ def test_identifier_child_relationships_delete_orphans() -> None:
         (AttackIdentifier, AttackIdentifierEntry),
         (AttackTechniqueIdentifier, AttackTechniqueIdentifierEntry),
         (AtomicAttackIdentifier, AtomicAttackIdentifierEntry),
-        (ObservationSourceIdentifier, ObservationSourceIdentifierEntry),
+        (ComponentIdentifier, ObservationSourceIdentifierEntry),
     ],
 )
 def test_identifier_entry_maps_promoted_scalars_to_columns(

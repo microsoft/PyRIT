@@ -66,7 +66,6 @@ from pyrit.models import (
     FindingEvidence,
     MessagePiece,
     Observation,
-    ObservationSourceIdentifier,
     Operation,
     PromptDataType,
     PromptGenerationProgress,
@@ -1420,22 +1419,16 @@ class AtomicAttackSeedIdentifierEntry(Base):
     )
 
 
-class ObservationSourceIdentifierEntry(ComponentIdentifierEntry[ObservationSourceIdentifier]):
-    """Content-addressed store of ``ObservationSourceIdentifier`` projections."""
+class ObservationSourceIdentifierEntry(ComponentIdentifierEntry[ComponentIdentifier]):
+    """
+    Content-addressed store of observation source identifiers.
+
+    A source is an ``ObservationSource`` or the judging scorer for the judgments it retains. No
+    filter or listing reads a source's settings or children, so each is stored as it is.
+    """
 
     __tablename__ = "ObservationSourceIdentifiers"
     __table_args__ = {"extend_existing": True}
-
-    CHILD_HASH_COLUMNS: ClassVar[dict[str, str]] = {"message_program_converter": "message_program_converter_hash"}
-
-    message_program_converter_hash: Mapped[str | None] = mapped_column(
-        String(64), ForeignKey(f"{ConverterIdentifierEntry.__tablename__}.hash"), nullable=True
-    )
-
-    message_program_converter: Mapped["ConverterIdentifierEntry | None"] = relationship(
-        "ConverterIdentifierEntry",
-        foreign_keys=[message_program_converter_hash],
-    )
 
 
 class ConversationEntry(Base):

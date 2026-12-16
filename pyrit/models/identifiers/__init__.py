@@ -41,7 +41,6 @@ if TYPE_CHECKING:
     from pyrit.models.identifiers.evaluation_markers import EvalMarker, Evaluate, Exclude, Include, Unwrap
     from pyrit.models.identifiers.identifier_filters import IdentifierFilter, IdentifierType
     from pyrit.models.identifiers.identifier_projection import project_behavioral_identity
-    from pyrit.models.identifiers.observation_source_identifier import ObservationSourceIdentifier
     from pyrit.models.identifiers.param_markers import Param, ParamMarker
     from pyrit.models.identifiers.scenario_identifier import ScenarioIdentifier
     from pyrit.models.identifiers.scorer_identifier import ScorerIdentifier
@@ -68,7 +67,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "Include": "pyrit.models.identifiers.evaluation_markers",
     "JSONValue": "pyrit.models.identifiers.component_identifier",
     "ObjectiveTargetEvaluationIdentifier": "pyrit.models.identifiers.evaluation_identifier",
-    "ObservationSourceIdentifier": "pyrit.models.identifiers.observation_source_identifier",
     "REGISTRY_NAME_PATTERN": "pyrit.models.identifiers.class_name_utils",
     "Param": "pyrit.models.identifiers.param_markers",
     "ParamMarker": "pyrit.models.identifiers.param_markers",

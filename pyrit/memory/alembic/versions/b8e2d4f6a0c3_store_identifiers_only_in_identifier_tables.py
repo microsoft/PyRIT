@@ -104,18 +104,16 @@ def _insert_observation_source(  # pyrit-keyword-only-exempt v1.0 link step call
     inserter: Any, identifier: dict[str, Any]
 ) -> str:
     """
-    Insert an observation source graph: the converter it selects programs with, if any, then its row.
+    Insert an observation source's row. No reader filters on a source's children, so they stay in its JSON.
 
     Returns:
         str: The stored hash.
     """
-    converter = inserter._child(identifier, "message_program_converter")
     return _insert_identifier_row(
         bind=inserter._bind,
         table="ObservationSourceIdentifiers",
         document=identifier,
         identifier_hash=identifier["hash"],
-        extra={"message_program_converter_hash": inserter.insert_converter(converter) if converter else None},
     )
 
 
@@ -397,7 +395,6 @@ def _insert_identifier_row(
     table: str,
     document: dict[str, Any],
     identifier_hash: str | None = None,
-    extra: dict[str, Any] | None = None,
 ) -> str:
     """
     Store ``document`` in an identifier row unless that hash already has one.
@@ -407,7 +404,6 @@ def _insert_identifier_row(
         table (str): The identifier table.
         document (dict[str, Any]): The identifier JSON to store.
         identifier_hash (str | None): The hash to store it under. Defaults to the SHA-256 of its JSON.
-        extra (dict[str, Any] | None): Values for the table's own columns, such as child hashes.
 
     Returns:
         str: The identifier row's hash.
@@ -424,7 +420,6 @@ def _insert_identifier_row(
         "class_module": class_module,
         "identifier_json": identifier_json,
         "pyrit_version": pyrit_version if isinstance(pyrit_version, str) else None,
-        **(extra or {}),
     }
     bind.execute(
         sa.text(f'INSERT INTO "{table}" ({", ".join(values)}) VALUES ({", ".join(f":{name}" for name in values)})'),
@@ -567,12 +562,6 @@ def _create_observation_source_identifiers_table() -> None:
         sa.Column("class_module", sa.String(), nullable=True),
         sa.Column("identifier_json", sa.JSON(), nullable=True),
         sa.Column("pyrit_version", sa.String(), nullable=True),
-        sa.Column("message_program_converter_hash", sa.String(64), nullable=True),
-        sa.ForeignKeyConstraint(
-            ["message_program_converter_hash"],
-            ["ConverterIdentifiers.hash"],
-            name="fk_observation_source_identifiers_message_program_converter_hash",
-        ),
     )
 
 

@@ -178,7 +178,6 @@ from pyrit.models import (
     MessagePiece,
     MessageScorable,
     Observation,
-    ObservationSourceIdentifier,
     Operation,
     OperationUsage,
     PromptDataType,
@@ -2883,8 +2882,26 @@ class MemoryInterface(abc.ABC):
         cls._persist_identifier(session=session, identifier=target_identifier)
 
     @classmethod
-    def _persist_identifier(cls, *, session: Any, identifier: ComponentIdentifier) -> None:
-        entry_type = cls._get_identifier_entry_type(identifier)
+    def _persist_identifier(
+        cls,
+        *,
+        session: Any,
+        identifier: ComponentIdentifier,
+        entry_type: type[ComponentIdentifierEntry[Any]] | None = None,
+    ) -> None:
+        """
+        Store an identifier and its promoted children once in their identifier tables.
+
+        Args:
+            session (Any): The active SQLAlchemy session (the caller's transaction).
+            identifier (ComponentIdentifier): The identifier to store.
+            entry_type (type[ComponentIdentifierEntry[Any]] | None): The table to store it in. Defaults
+                to the table for the identifier's typed projection.
+
+        Raises:
+            IntegrityError: If the row cannot be inserted and no concurrent writer stored it.
+        """
+        entry_type = entry_type or cls._get_identifier_entry_type(identifier)
         if session.get(entry_type, identifier.hash) is not None:
             return
 
@@ -2921,8 +2938,6 @@ class MemoryInterface(abc.ABC):
             return ScorerIdentifierEntry
         if isinstance(identifier, ScenarioIdentifier):
             return ScenarioIdentifierEntry
-        if isinstance(identifier, ObservationSourceIdentifier):
-            return ObservationSourceIdentifierEntry
         raise TypeError(f"Identifier type {type(identifier).__name__} does not have a persistence entry.")
 
     @staticmethod
@@ -4283,9 +4298,7 @@ class MemoryInterface(abc.ABC):
             )
         sources = {observation.source_identifier.hash: observation.source_identifier for observation in observations}
         for source in sources.values():
-            self._persist_identifier(
-                session=session, identifier=ObservationSourceIdentifier.from_component_identifier(source)
-            )
+            self._persist_identifier(session=session, identifier=source, entry_type=ObservationSourceIdentifierEntry)
         session.add_all(observation_entries)
         session.add_all(observation_message_links)
         session.add_all(entries)

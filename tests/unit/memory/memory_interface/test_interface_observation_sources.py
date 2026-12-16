@@ -42,14 +42,14 @@ def _trace_source(max_spans: int = 100) -> ComponentIdentifier:
     )
 
 
-def _program_source() -> ComponentIdentifier:
+def _program_source(converter: ComponentIdentifier = _CONVERTER) -> ComponentIdentifier:
     return ComponentIdentifier(
         class_name="ProgramExecutionSource",
         class_module="pyrit.score.observation.program_execution_source",
         params={"acquisition_version": 3},
         children={
             "client": ComponentIdentifier(class_name="DockerExecutionClient", class_module="pyrit._code_execution"),
-            "message_program_converter": _CONVERTER,
+            "message_program_converter": converter,
         },
     )
 
@@ -89,22 +89,34 @@ async def test_observation_rows_store_the_link_instead_of_the_identifier(sqlite_
     assert stored.source_identifier.model_dump() == source.model_dump()
 
 
-async def test_program_source_converter_lands_in_converter_identifiers(sqlite_instance: MemoryInterface):
-    observation = _observation(_program_source())
+@pytest.mark.parametrize("temperature", [None, 0], ids=["no-target", "temperature-0-target"])
+async def test_program_source_is_stored_as_it_is_with_its_converter(
+    sqlite_instance: MemoryInterface, temperature: int | None
+):
+    converter = _CONVERTER
+    if temperature is not None:
+        # A typed projection would coerce this to 0.0 and hash differently from the source it stores.
+        target = ComponentIdentifier(
+            class_name="OpenAIChatTarget", class_module="pyrit.prompt_target", params={"temperature": temperature}
+        )
+        converter = ComponentIdentifier(
+            class_name="LLMGenericTextConverter", class_module="pyrit.converter", children={"converter_target": target}
+        )
+    source = _program_source(converter)
+    observation = _observation(source)
 
     await _store(sqlite_instance, observation)
 
     with sqlite_instance.engine.connect() as connection:
-        converter_hash = connection.execute(
-            text('SELECT message_program_converter_hash FROM "ObservationSourceIdentifiers"')
-        ).scalar_one()
-        converter_rows = connection.execute(
-            text('SELECT COUNT(*) FROM "ConverterIdentifiers" WHERE hash = :hash'), {"hash": _CONVERTER.hash}
-        ).scalar_one()
-    assert converter_hash == _CONVERTER.hash
-    assert converter_rows == 1
+        columns = {column["name"] for column in inspect(connection).get_columns("ObservationSourceIdentifiers")}
+        source_hash = connection.execute(text('SELECT hash FROM "ObservationSourceIdentifiers"')).scalar_one()
+        converter_rows = connection.execute(text('SELECT COUNT(*) FROM "ConverterIdentifiers"')).scalar_one()
+    assert columns == {"hash", "class_name", "class_module", "identifier_json", "pyrit_version"}
+    assert source_hash == source.hash
+    assert converter_rows == 0
     (stored,) = await sqlite_instance.get_observations_async(observation_ids=[observation.id])
-    assert stored.source_identifier.children["message_program_converter"].params["languages"] == ["py"]
+    assert stored.source_identifier == source
+    assert stored.source_identifier.model_dump() == source.model_dump()
 
 
 async def test_get_observations_loads_source_identifiers_in_one_query(sqlite_instance: MemoryInterface):
