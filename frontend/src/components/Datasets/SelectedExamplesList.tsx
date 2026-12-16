@@ -12,7 +12,7 @@ function selectionKeyDataset(selectionKey: string): string {
 }
 
 /** One selected example, named by the dataset it was browsed under and its stored id. */
-export function selectedExampleIdentity(example: DatasetExampleReference): string {
+function selectedExampleIdentity(example: DatasetExampleReference): string {
   return `${selectionKeyDataset(example.selection_key)} · ${example.example_id}`
 }
 

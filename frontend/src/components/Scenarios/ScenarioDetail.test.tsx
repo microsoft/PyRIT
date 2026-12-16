@@ -702,6 +702,31 @@ describe('ScenarioDetail', () => {
       expect(mockStartRun).not.toHaveBeenCalled()
     })
 
+    it('shows why launch is blocked when a selected example goes stale after a successful estimate', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await screen.findByTestId('exact-example-selection')
+      await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
+
+      mockEstimateRun.mockRejectedValue({
+        isAxiosError: true,
+        response: {
+          status: 409,
+          data: {
+            type: '/errors/dataset-example-selection', title: 'Conflict', status: 409, code: 'stale',
+            detail: 'The stored example changed. Refresh the dataset or choose the example again.',
+          },
+        },
+      })
+      await user.click(screen.getByRole('checkbox', { name: 'baseline', exact: true }))
+
+      const dialog = await openRunPreview(user)
+      expect(await within(dialog).findByText(/The stored example changed/)).toBeInTheDocument()
+      expect(within(dialog).queryByText('Previous estimate')).not.toBeInTheDocument()
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
     it('returns to the datasets only when asked', async () => {
       const user = userEvent.setup()
       renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })

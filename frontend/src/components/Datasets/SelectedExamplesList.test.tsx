@@ -1,19 +1,20 @@
 import { render, screen, within } from '@testing-library/react'
 
-import SelectedExamplesList, { selectedExampleIdentity } from './SelectedExamplesList'
+import SelectedExamplesList from './SelectedExamplesList'
 
 describe('SelectedExamplesList', () => {
-  it('names each example by the dataset it was browsed under and its stored id', () => {
-    expect(selectedExampleIdentity({
-      selection_key: 'dataset:named:harmbench', example_id: 'ex-1', fingerprint: 'a'.repeat(64),
-    })).toBe('harmbench \u00b7 ex-1')
-    expect(selectedExampleIdentity({
-      selection_key: 'dataset:unnamed', example_id: 'ex-2', fingerprint: 'b'.repeat(64),
-    })).toBe('Unnamed seeds \u00b7 ex-2')
-    // A key the catalog doesn't define stays readable as sent.
-    expect(selectedExampleIdentity({
-      selection_key: 'dataset:named:', example_id: 'ex-3', fingerprint: 'c'.repeat(64),
-    })).toBe('dataset:named: \u00b7 ex-3')
+  it('names each example by the dataset it was browsed under, or by its key when that names no dataset', () => {
+    render(<SelectedExamplesList selection={{
+      examples: [
+        { selection_key: 'dataset:named:harmbench', example_id: 'ex-1', fingerprint: 'a'.repeat(64) },
+        { selection_key: 'dataset:unnamed', example_id: 'ex-2', fingerprint: 'b'.repeat(64) },
+        // A key the catalog doesn't define stays readable as sent.
+        { selection_key: 'dataset:named:', example_id: 'ex-3', fingerprint: 'c'.repeat(64) },
+      ],
+    }} />)
+
+    expect(screen.getAllByRole('listitem').map((item) => item.textContent))
+      .toEqual(['harmbench \u00b7 ex-1', 'Unnamed seeds \u00b7 ex-2', 'dataset:named: \u00b7 ex-3'])
   })
 
   it('lists the selected examples in order, read-only', () => {

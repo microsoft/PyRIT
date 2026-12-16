@@ -167,7 +167,9 @@ function estimateState({
     return current.result
   }
   if (current?.status === 'error') {
-    return lastGoodEstimate
+    // A rejected exact selection isn't a refresh failure: the last estimate counted examples that can't run
+    // as shown, and keeping it would hide the rejection and how to recover behind "Previous estimate".
+    return lastGoodEstimate && current.selectionRejected !== true
       ? {
           status: 'stale',
           estimate: lastGoodEstimate.estimate,
