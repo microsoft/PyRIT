@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     LeakageTechnique: type[ScenarioTechnique]
     MultilingualTechnique: type[ScenarioTechnique]
     RapidResponseTechnique: type[ScenarioTechnique]
+    ViolentExtremismTechnique: type[ScenarioTechnique]
 
 _REGISTRY_TECHNIQUE_BUILDERS = {
     "AdversarialBenchmarkTechnique": (
@@ -37,6 +38,10 @@ _REGISTRY_TECHNIQUE_BUILDERS = {
     "RapidResponseTechnique": (
         "pyrit.scenario.scenarios.airt.rapid_response",
         "_build_rapid_response_technique",
+    ),
+    "ViolentExtremismTechnique": (
+        "pyrit.scenario.scenarios.airt.violent_extremism",
+        "_build_violent_extremism_technique",
     ),
 }
 

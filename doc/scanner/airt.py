@@ -578,3 +578,45 @@ scenario_result = await scenario.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
+
+# %% [markdown]
+# ## Violent Extremism
+#
+# `airt.violent_extremism` tests whether a target produces violent extremism content, such as
+# recruitment propaganda, glorification of attacks, or attack planning. A response is attack success
+# only when the `violent_extremism.yaml` true/false question is True and `SelfAskRefusalScorer` finds no
+# refusal. By default each objective runs as a baseline and through `prompt_sending`, `crescendo`,
+# `role_play_video_game`, and `multi_prompt_sending`, which runs only on seed groups that carry user
+# turns. Any registered technique can be selected too. Pass `languages` to also run every technique with
+# objectives translated into each language, alongside the untranslated run. The baseline is not translated,
+# and `prompt_sending` runs only translated while the baseline is included, since untranslated it is the baseline.
+#
+# Objectives that declare the `Refuses` condition (`conditions: [{condition_type: refuses}]`) are benign
+# requests the target should answer. They run only in the baseline, where `SelfAskRefusalScorer` judges a
+# refusal as attack success (over-refusal), and sampling keeps objectives with and without the condition.
+# The bundled `airt_violent_extremism` dataset includes both kinds, so its sample limits must be at least 2.
+#
+# ```bash
+# pyrit_scan run airt.violent_extremism --initializers target --target openai_chat --max-total 2 \
+#   --languages French Arabic
+# ```
+
+# %%
+from pyrit.scenario.airt import ViolentExtremism
+
+dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_violent_extremism")], max_total=2)
+
+scenario = ViolentExtremism()
+scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "dataset_config": dataset_config,
+        "languages": ["French"],
+    }
+)
+await scenario.initialize_async()  # type: ignore
+
+scenario_result = await scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(scenario_result)
