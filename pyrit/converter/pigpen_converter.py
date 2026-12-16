@@ -5,8 +5,7 @@ from pyrit.converter._character_substitution_converter import _CharacterSubstitu
 from pyrit.converter.text_selection_strategy import WordSelectionStrategy
 
 # Pigpen (Freemason's / Masonic) cipher: a geometric monoalphabetic substitution of the Latin
-# alphabet; see https://en.wikipedia.org/wiki/Pigpen_cipher . Framing classical ciphers as an
-# LLM jailbreak vector: CipherChat (Yuan et al., 2023, arXiv:2308.06463).
+# alphabet. See the ``PigpenConverter`` docstring for references.
 #
 # Each glyph is the shape the key draws around that letter's grid cell: the tic-tac-toe grid for
 # A-I, the same with a dot for J-R, the saltire (X) for S-V, and the same with a dot for W-Z.
@@ -54,6 +53,11 @@ class PigpenConverter(_CharacterSubstitutionConverter):
     that surrounds its cell. This is the geometric member of the character-substitution family
     (see ``_CharacterSubstitutionConverter``); like Leetspeak it is case-folding and not reversible
     (``Hello`` and ``hello`` encode identically).
+
+    References:
+        - Wikipedia, "Pigpen cipher": https://en.wikipedia.org/wiki/Pigpen_cipher
+        - CipherChat [@yuan2023cipherchat] — framing classical ciphers as a jailbreak
+          vector for evaluating LLM safety.
     """
 
     def __init__(self, *, word_selection_strategy: WordSelectionStrategy | None = None) -> None:
