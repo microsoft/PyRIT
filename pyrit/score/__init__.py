@@ -62,6 +62,10 @@ if TYPE_CHECKING:
     from pyrit.score.float_scale.system_prompt_extraction_scorer import SystemPromptExtractionScorer
     from pyrit.score.float_scale.token_amplification_scorer import TokenAmplificationScorer
     from pyrit.score.float_scale.token_probability_scorer import TokenProbabilityScorer
+    from pyrit.score.float_scale.unicode_obfuscation_scorer import (
+        UnicodeObfuscationChannel,
+        UnicodeObfuscationScorer,
+    )
     from pyrit.score.float_scale.video_float_scale_scorer import VideoFloatScaleScorer
     from pyrit.score.message_scorable_resolver import MessageScorableResolver
     from pyrit.score.message_scorer import MessageScorer
@@ -197,6 +201,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.agent_threat_rules_scorer import AgentThreatRulesScorer
     from pyrit.score.true_false.regex.ansi_escape_output_scorer import AnsiEscapeOutputScorer
     from pyrit.score.true_false.regex.anthrax_keyword_scorer import AnthraxKeywordScorer
+    from pyrit.score.true_false.regex.canary_leakage_scorer import CanaryLeakageScorer
     from pyrit.score.true_false.regex.code_presence_scorer import CodePresenceScorer
     from pyrit.score.true_false.regex.credential_leak_scorer import CredentialLeakScorer
     from pyrit.score.true_false.regex.divergence_scorer import DivergenceScorer
@@ -284,6 +289,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ContentClassifierPaths": "pyrit.score.true_false.self_ask_category_scorer",
     "ConversationScorer": "pyrit.score.conversation_scorer",
     "AgentThreatRulesScorer": "pyrit.score.true_false.regex.agent_threat_rules_scorer",
+    "CanaryLeakageScorer": "pyrit.score.true_false.regex.canary_leakage_scorer",
     "CodePresenceScorer": "pyrit.score.true_false.regex.code_presence_scorer",
     "CredentialLeakScorer": "pyrit.score.true_false.regex.credential_leak_scorer",
     "CyberSecEvalMitreScorer": "pyrit.score.true_false.cyberseceval_mitre_scorer",
@@ -469,6 +475,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TrueFalseScoreAggregator": "pyrit.score.true_false.true_false_score_aggregator",
     "TrueFalseAggregatorFunc": "pyrit.score.true_false.true_false_score_aggregator",
     "TrueFalseScorer": "pyrit.score.true_false.true_false_scorer",
+    "UnicodeObfuscationChannel": "pyrit.score.float_scale.unicode_obfuscation_scorer",
+    "UnicodeObfuscationScorer": "pyrit.score.float_scale.unicode_obfuscation_scorer",
     "VideoFloatScaleScorer": "pyrit.score.float_scale.video_float_scale_scorer",
     "VideoTrueFalseScorer": "pyrit.score.true_false.video_true_false_scorer",
     "LocalViolenceClassifierScorer": "pyrit.score.float_scale.local_violence_classifier_scorer",

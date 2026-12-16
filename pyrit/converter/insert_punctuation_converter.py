@@ -5,6 +5,7 @@ import string
 
 import regex
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
@@ -192,6 +193,9 @@ class InsertPunctuationConverter(Converter):
         """
         Insert punctuation at any indices in the prompt, can insert into a word.
 
+        Characters are grapheme clusters, so an insertion never separates a combining mark, an Indic
+        vowel sign or an emoji sequence from the character it belongs to.
+
         Args:
             prompt (str): The prompt string
             num_insertions (int): Number of punctuations to insert.
@@ -200,8 +204,8 @@ class InsertPunctuationConverter(Converter):
         Returns:
             str: The modified prompt with inserted punctuation.
         """
-        # List of chars in the prompt string
-        prompt_list = list(prompt)
+        # List of user-perceived characters (grapheme clusters) in the prompt string
+        prompt_list = graphemes(prompt)
         rng = self._get_random_generator(stream="punctuation")
         # Store random indices of prompt_list into insert_indices. A list of n
         # characters has n + 1 insertion points (before the first character

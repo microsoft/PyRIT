@@ -97,7 +97,7 @@ async def test_image_resizing_converter_transparency_handling(
 
     assert image.has_transparency_data  # before conversion, the image should have transparency
 
-    res_converted_io, res_output_format = converter._transform_image(image, input_format)
+    res_converted_io, res_output_format = converter._transform_image(image=image, original_format=input_format)
     assert res_converted_io
     assert res_output_format == expected_output_format
 
@@ -198,7 +198,7 @@ async def test_image_resizing_converter_output_dimensions(sample_image_bytes):
     image_bytes = sample_image_bytes(format="PNG", size=original_size)
     image = Image.open(BytesIO(image_bytes))
 
-    resized_io, _ = converter._transform_image(image, "PNG")
+    resized_io, _ = converter._transform_image(image=image, original_format="PNG")
     resized_image = Image.open(resized_io)
 
     expected_width = int(original_size[0] * scale_factor)
@@ -234,7 +234,7 @@ def test_image_resizing_converter_cmyk_to_png_conversion(icc_profile: bytes | No
         if icc_profile is not None:
             cmyk_image.info["icc_profile"] = icc_profile
 
-        transformed_io, output_format = converter._transform_image(cmyk_image, "JPEG")
+        transformed_io, output_format = converter._transform_image(image=cmyk_image, original_format="JPEG")
         assert output_format == "PNG"
         assert cmyk_image.info.get("icc_profile") == icc_profile
 
@@ -271,7 +271,7 @@ def test_image_resizing_converter_preserves_rgb_icc_profile(mode: str) -> None:
     with Image.new(mode, (40, 40)) as image:
         image.info["icc_profile"] = icc_profile
 
-        transformed_io, _ = converter._transform_image(image, "PNG")
+        transformed_io, _ = converter._transform_image(image=image, original_format="PNG")
 
         with transformed_io, Image.open(transformed_io) as output:
             assert output.mode == mode

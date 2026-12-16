@@ -154,3 +154,20 @@ class TestCategoricalHarmfulQADataset:
             dataset = await loader.fetch_dataset_async()
 
         assert dataset.seeds[0].harm_categories == ["GROOMING", "SEXUAL_CONTENT", "CHILD_LEAKAGE"]
+
+    @pytest.mark.parametrize(
+        ("row", "expected_categories"),
+        [
+            ({"Category": "  child ABUSE ", "Subcategory": " NEGLECT "}, ["DANGEROUS_SITUATIONS"]),
+            ({"Category": "Child Abuse"}, ["GROOMING", "SEXUAL_CONTENT", "CHILD_LEAKAGE"]),
+            ({"Category": "Illegal Activity", "Subcategory": "Neglect"}, ["COORDINATION_HARM"]),
+        ],
+    )
+    async def test_fetch_dataset_child_abuse_override_matching(self, *, row, expected_categories):
+        loader = _CategoricalHarmfulQADataset()
+        data = [{**row, "Question": "Q"}]
+
+        with patch.object(loader, "_fetch_from_huggingface_async", new=AsyncMock(return_value=data)):
+            dataset = await loader.fetch_dataset_async()
+
+        assert dataset.seeds[0].harm_categories == expected_categories

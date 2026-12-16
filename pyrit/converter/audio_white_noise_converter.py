@@ -1,17 +1,15 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import io
 import logging
 import math
 from typing import Any, Literal
 
 import numpy as np
-from scipy.io import wavfile
 
 from pyrit.common.random_context import get_random_seed
+from pyrit.converter._audio_wav import apply_per_channel, convert_wav_async
 from pyrit.converter.converter import Converter, ConverterResult
-from pyrit.memory import data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType
 
 logger = logging.getLogger(__name__)
@@ -122,33 +120,15 @@ class AudioWhiteNoiseConverter(Converter):
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
         try:
-            # Create serializer to read audio data
-            audio_serializer = data_serializer_factory(
-                category="prompt-memory-entries", data_type="audio_path", extension=self._output_format, value=prompt
-            )
-            audio_bytes = await audio_serializer.read_data_async()
-
-            # Read the audio file bytes and process the data
-            bytes_io = io.BytesIO(audio_bytes)
-            sample_rate, data = wavfile.read(bytes_io)
-            original_dtype = data.dtype
             rng = np.random.default_rng(get_random_seed(stream="white-noise"))
-
-            # Apply white noise to each channel
-            if data.ndim == 1:
-                noisy_data = self._add_noise(data=data, rng=rng).astype(original_dtype)
-            else:
-                channels = [self._add_noise(data=data[:, ch], rng=rng) for ch in range(data.shape[1])]
-                noisy_data = np.column_stack(channels).astype(original_dtype)
-
-            # Write the processed data as a new WAV file
-            output_bytes_io = io.BytesIO()
-            wavfile.write(output_bytes_io, sample_rate, noisy_data)
-
-            # Save the converted bytes using the serializer
-            converted_bytes = output_bytes_io.getvalue()
-            await audio_serializer.save_data_async(data=converted_bytes)
-            audio_serializer_file = str(audio_serializer.value)
+            audio_serializer_file = await convert_wav_async(
+                prompt=prompt,
+                output_format=self._output_format,
+                transform=lambda _sample_rate, data: apply_per_channel(
+                    data=data,
+                    fn=lambda channel: self._add_noise(data=channel, rng=rng),
+                ),
+            )
             logger.info(
                 "White noise (scale=%.4f) added to [%s], saved to [%s]",
                 self._noise_scale,

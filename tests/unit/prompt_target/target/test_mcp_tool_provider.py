@@ -9,7 +9,7 @@ import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TextIO
+from typing import TextIO, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx2
@@ -881,3 +881,29 @@ def test_openai_response_target_skips_malformed_function_call_pieces() -> None:
     calls = target._find_pending_tool_calls(response)
 
     assert [call["call_id"] for call in calls] == ["call-1"]
+
+
+class _DerivedMCPToolProvider(MCPToolProvider):
+    pass
+
+
+@pytest.mark.parametrize("provider_cls", [MCPToolProvider, _DerivedMCPToolProvider])
+def test_config_factories_return_calling_class(tmp_path: Path, provider_cls: type[MCPToolProvider]) -> None:
+    config_path = tmp_path / "mcp.json"
+    _write_config(config_path, {"type": "http", "url": "http://127.0.0.1:8000/mcp/notes"})
+    config = MCPConfig.model_validate_json(config_path.read_text(encoding="utf-8"))
+
+    assert type(provider_cls.from_config_file(config_path=config_path, server_name="notes")) is provider_cls
+    assert type(provider_cls.from_config(config=config, server_name="notes")) is provider_cls
+
+
+def test_config_factories_preserve_subclass_type(tmp_path: Path) -> None:
+    config_path = tmp_path / "mcp.json"
+    _write_config(config_path, {"type": "http", "url": "http://127.0.0.1:8000/mcp/notes"})
+    config = MCPConfig.model_validate_json(config_path.read_text(encoding="utf-8"))
+
+    assert_type(
+        _DerivedMCPToolProvider.from_config_file(config_path=config_path, server_name="notes"),
+        _DerivedMCPToolProvider,
+    )
+    assert_type(_DerivedMCPToolProvider.from_config(config=config, server_name="notes"), _DerivedMCPToolProvider)
