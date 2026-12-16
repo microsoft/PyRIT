@@ -413,6 +413,48 @@ print(publisher.items["1"]["Priority"], "/", publisher.items["1"]["Category"])
 print(publisher.items["1"]["body"])
 
 # %% [markdown]
+# ### Publishing to Azure DevOps
+#
+# `AzureDevOpsWorkItemPublisher` creates Azure DevOps work items under an existing work item, which
+# the destination names by its ID or link. Each finding becomes a work item of `work_item_type`,
+# linked under the destination or its parent finding's new item, with the destination's Area and
+# Iteration. It is assigned to the requester's email, and its History records the run and finding
+# IDs. Map finding fields to the type's fields by reference name, and name an HTML field, such as
+# `System.Description`, as the body. A `TEXT` value is written as is, so map a custom HTML field as
+# `RICH_TEXT`. Building the publisher and calling `check_fields` contact nothing; requests sign in
+# with `DefaultAzureCredential` unless you pass a `token_provider`. This example needs an Azure
+# DevOps project, so it isn't run here:
+#
+# ```python
+# from pyrit.models import WorkItemPublishRequester
+# from pyrit.output import AzureDevOpsWorkItemPublisher
+#
+# ado = AzureDevOpsWorkItemPublisher(
+#     organization="contoso",
+#     project="Red Team",
+#     work_item_type="Issue",
+#     destination_work_item_types={"Epic"},
+#     field_map=WorkItemFieldMap(
+#         fields={
+#             "severity": DestinationField("Custom.FindingSeverity", FieldKind.TEXT),
+#             "harm_type": DestinationField("Custom.HarmType", FieldKind.TEXT),
+#         },
+#         body=DestinationField("System.Description", FieldKind.RICH_TEXT),
+#     ),
+# )
+# ado.check_fields(fields=DEFAULT_FINDING_FIELDS)
+#
+# preview = await ado.preview_async(selection=publish_selection, fields=DEFAULT_FINDING_FIELDS, destination="12345")
+# result = await ado.publish_async(
+#     selection=publish_selection,
+#     fields=DEFAULT_FINDING_FIELDS,
+#     destination="12345",
+#     requested_by=WorkItemPublishRequester(name="Ada Lovelace", email="ada@example.com"),
+#     expected_plan_digest=preview.plan_digest,
+# )
+# ```
+
+# %% [markdown]
 # ## Sinks — Redirecting Output
 #
 # All printers write through a **Sink**. The default is `StdoutSink`, but you
