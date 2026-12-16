@@ -54,7 +54,8 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
       ({{ report.overview.objective_scorers | selectattr("num_objective_executions") | list | length }}
       objective scorers, descriptive)
       {%- else %}Success rate{% endif %}</div>
-      <div class="value">{{ report.overview.stats.overall_success_rate }}%</div>
+      {% set rate = report.overview.stats.overall_success_rate %}
+      <div class="value">{% if rate is not none %}{{ rate }}%{% else %}N/A{% endif %}</div>
       {%- if report.overview.stats.objective_scorer_scope in ("single_scorer", "unknown_scorer") %}
       {%- set objective_scorer = report.overview.objective_scorers | selectattr("num_objective_executions") | first %}
       <div class="muted">Objective Scorer: {{ objective_scorer.label }} ({{ objective_scorer.attribution }})</div>
@@ -78,6 +79,11 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
     {% endif %}
     {% endif %}
   </div>
+
+  {% if report.overview.baseline_statistics %}
+  <p class="muted">Baseline/control groups are excluded from the attack totals above
+    and remain visible in the group breakdown.</p>
+  {% endif %}
 
   <h2>Target</h2>
   <table>
