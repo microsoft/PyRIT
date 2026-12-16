@@ -1717,7 +1717,7 @@ class ObservationEntry(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     metadata_json: Mapped[dict[str, str]] = mapped_column("metadata", JSON, nullable=False)
     pyrit_version = mapped_column(String, nullable=True)
-    source_identifier_entry: Mapped["ObservationSourceIdentifierEntry"] = relationship(
+    source_identifier_entry: Mapped["ObservationSourceIdentifierEntry | None"] = relationship(
         "ObservationSourceIdentifierEntry",
         foreign_keys=[source_identifier_hash],
         lazy="selectin",

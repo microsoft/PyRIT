@@ -2760,7 +2760,7 @@ class MemoryInterface(abc.ABC):
                 raise ValueError(
                     f"Conversation {conversation.conversation_id} is already registered with a different "
                     f"target ({existing_target.model_dump()!r}); a conversation is held with exactly one "
-                    f"target and cannot be re-registered with {conversation.target_identifier.model_dump()!r}."
+                    f"target and cannot be re-registered with {target.model_dump()!r}."
                 )
         if entry.attack_result_id is None or existing.attack_result_id == entry.attack_result_id:
             return

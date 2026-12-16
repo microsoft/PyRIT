@@ -737,7 +737,7 @@ def _empty_converter_entries(raw_value: Any) -> int:
 
 
 def _records_no_converter(value: Any) -> bool:
-    return value is None or value == {}
+    return value is None or (isinstance(value, dict) and not value)
 
 
 def _store_converter(*, bind: Any, inserter: Any, raw_value: Any, value: Any, counts: _ConverterListCounts) -> str:
