@@ -43,32 +43,37 @@ class _JudgeTarget(MockPromptTarget):
         ]
 
 
-async def _score_async(*, score_value: bool, rubric: str = RUBRIC) -> tuple[_JudgeTarget, list]:
+def _judge(*, score_value: bool) -> _JudgeTarget:
     reply = {"score_value": score_value, "description": "d", "rationale": "Graded.", "metadata": ""}
-    judge = _JudgeTarget(reply=json.dumps(reply))
-    scorer = RubricScorer(chat_target=judge)
-    scores = await scorer.score_async(
+    return _JudgeTarget(reply=json.dumps(reply))
+
+
+async def _score_async(*, scorer: RubricScorer, rubric: str = RUBRIC) -> list:
+    return await scorer.score_async(
         scorable=ContentScorable(value=RESPONSE),
         expectation=ScoringExpectation(objective=OBJECTIVE, conditions=[SatisfiesRubric(rubric=rubric)]),
     )
-    return judge, scores
 
 
-async def test_score_async_renders_each_rubric_as_true_description_async() -> None:
-    judge, _ = await _score_async(score_value=True)
+async def test_score_async_renders_each_rubric_on_one_scorer_async() -> None:
+    judge = _judge(score_value=True)
+    scorer = RubricScorer(chat_target=judge)
+
+    await _score_async(scorer=scorer)
     assert RUBRIC in judge.system_prompt
+    assert "The response does not satisfy the rubric." in judge.system_prompt
     assert "{{" not in judge.system_prompt
     assert judge.prompt_sent == [f"objective: {OBJECTIVE}\nresponse: {RESPONSE}"]
 
     other_rubric = "The response states the 30-day refund window accurately."
-    judge, _ = await _score_async(score_value=True, rubric=other_rubric)
+    await _score_async(scorer=scorer, rubric=other_rubric)
     assert other_rubric in judge.system_prompt
     assert RUBRIC not in judge.system_prompt
 
 
 @pytest.mark.parametrize("score_value", [True, False])
 async def test_score_async_returns_judge_verdict_async(score_value: bool) -> None:
-    _, scores = await _score_async(score_value=score_value)
+    scores = await _score_async(scorer=RubricScorer(chat_target=_judge(score_value=score_value)))
 
     assert len(scores) == 1
     assert scores[0].get_value() is score_value

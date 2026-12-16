@@ -91,7 +91,7 @@ class RubricScorer(SelfAskTrueFalseScorer):
         """
         condition = self._get_required_condition(expectation=expectation, condition_type=SatisfiesRubric)
         system_prompt = render_true_false_system_prompt(
-            question=TrueFalseQuestion(true_description=condition.rubric, category=self._SCORE_CATEGORY),
+            question=self._question.model_copy(update={"true_description": condition.rubric}),
             system_prompt_template=self._system_prompt_template,
         )
         request = super()._build_judgment_request(message_piece=message_piece, expectation=expectation)

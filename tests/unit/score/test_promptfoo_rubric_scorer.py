@@ -83,7 +83,7 @@ async def test_score_async_returns_promptfoo_pass_verdict_async(passed: bool) ->
     assert len(scores) == 1
     assert scores[0].get_value() is passed
     assert scores[0].score_rationale == "Graded."
-    assert scores[0].score_category == ["rubric"]
+    assert scores[0].score_category == ["promptfoo_rubric"]
     assert scores[0].score_metadata == {"promptfoo_pass": str(passed).lower(), "promptfoo_score": 0.5}
 
 

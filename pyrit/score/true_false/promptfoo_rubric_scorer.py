@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.exceptions import InvalidJsonException
@@ -76,6 +76,7 @@ class PromptfooRubricScorer(RubricScorer):
     """
 
     TARGET_REQUIREMENTS = CHAT_TARGET_REQUIREMENTS
+    _SCORE_CATEGORY: ClassVar[str] = "promptfoo_rubric"
     SYSTEM_PROMPT_PATH = SCORER_SEED_PROMPT_PATH / "promptfoo" / "llm_rubric_system_prompt.yaml"
     USER_PROMPT_PATH = SCORER_SEED_PROMPT_PATH / "promptfoo" / "llm_rubric_user_prompt.yaml"
     _DEFAULT_VALIDATOR: ScorerPromptValidator = ScorerPromptValidator(supported_data_types=["text"])
