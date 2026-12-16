@@ -52,7 +52,7 @@ const configuredEstimate = {
   datasets: [datasetSummary],
   effective_parameters: {
     num_jailbreaks: 2,
-    num_jailbreak_attempts: 1,
+    trials_per_objective: 1,
   },
   note: "The backend total is authoritative.",
 };
@@ -97,7 +97,7 @@ const catalogScenario = {
   supported_parameter_names: [
     "objective_target", "scenario_techniques", "dataset_config", "memory_labels",
     "max_concurrency", "max_retries", "include_baseline", "num_jailbreaks",
-    "num_jailbreak_attempts", "jailbreak_names",
+    "trials_per_objective", "jailbreak_names",
   ],
   supported_parameters: [
     {
@@ -110,13 +110,13 @@ const catalogScenario = {
       description: "Draw this many random jailbreak templates for the run.",
     },
     {
-      name: "num_jailbreak_attempts",
+      name: "trials_per_objective",
       type_name: "int",
       required: false,
       default: "1",
       choices: null,
       is_list: false,
-      description: "Number of times to try each combination.",
+      description: "Independent times each technique sends each objective, even after a success. The objective succeeds if any trial does.",
     },
     {
       name: "jailbreak_names",
@@ -143,7 +143,7 @@ const catalogScenario = {
     datasets: [datasetSummary],
     effective_parameters: {
       num_jailbreaks: 2,
-      num_jailbreak_attempts: 1,
+      trials_per_objective: 1,
     },
     note: "Retries and internal turns are excluded.",
   },
@@ -188,7 +188,7 @@ const runSummary = {
   datasets_used: ["harmbench"],
   scenario_parameters: {
     num_jailbreaks: 2,
-    num_jailbreak_attempts: 1,
+    trials_per_objective: 1,
   },
   target: {
     target_type: "OpenAIChatTarget",
@@ -370,7 +370,7 @@ async function mockScenarioAPIs(
       && techniques[0] === "prompt_sending"
       && request.include_baseline === false
       && scenarioParams?.num_jailbreaks === 2
-      && scenarioParams?.num_jailbreak_attempts === 1;
+      && scenarioParams?.trials_per_objective === 1;
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -646,7 +646,7 @@ async function configurePromptSendingRun(page: Page): Promise<void> {
   await page.getByTestId("technique-prompt_sending").check();
   await page.getByTestId("technique-jailbreak_system_prompt").uncheck();
   await page.getByTestId("scenario-param-num_jailbreaks").fill("2");
-  await page.getByTestId("scenario-param-num_jailbreak_attempts").fill("1");
+  await page.getByTestId("scenario-param-trials_per_objective").fill("1");
   await expect(page.getByTestId("baseline-checkbox")).not.toBeChecked();
   await expect(page.getByTestId("run-estimate").getByText("8", { exact: true })).toBeVisible();
 }
@@ -717,7 +717,7 @@ test.describe("Scenario catalog, history, and live run routing", () => {
       include_baseline: false,
       scenario_params: {
         num_jailbreaks: 2,
-        num_jailbreak_attempts: 1,
+        trials_per_objective: 1,
       },
     };
     await expect.poll(() => {
