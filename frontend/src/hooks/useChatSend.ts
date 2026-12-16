@@ -757,13 +757,16 @@ export function useChatSend({
     const displayContent = isTextTextConversion && convertedValue != null ? convertedValue : originalValue
     const optimisticAttachments: MessageAttachment[] = [...attachments]
     if (isTextFileConversion && textConversion) {
-      const url = buildMediaUrl(textConversion.convertedValue)
+      const url = textConversion.convertedValueUrl ?? buildMediaUrl(textConversion.convertedValue)
       const kind = dataTypeToAttachmentKind(textConversion.convertedDataType)
       optimisticAttachments.push({
         type: kind,
         name: basenameFromValue(textConversion.convertedValue, `output.${kind}`),
         url,
         mimeType: 'application/octet-stream',
+        // Copying this bubble sends the stored reference, not the display URL.
+        sourceValue: textConversion.convertedValue,
+        sourceDataType: textConversion.convertedDataType,
       })
     }
 
