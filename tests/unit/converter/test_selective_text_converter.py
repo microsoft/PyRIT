@@ -819,6 +819,14 @@ class TestSelectiveTextConverter:
         assert instances.get(first.get_identifier().unique_name) is first
         assert instances.get(second.get_identifier().unique_name) is second
 
+    def test_empty_word_separator_raises_value_error(self) -> None:
+        with pytest.raises(ValueError, match="word_separator"):
+            SelectiveTextConverter(
+                sub_converter=Base64Converter(),
+                selection_strategy=WordIndexSelectionStrategy(indices=[0]),
+                word_separator="",
+            )
+
 
 def test_identifier_distinguishes_word_separator_for_word_level_strategies() -> None:
     space = SelectiveTextConverter(
