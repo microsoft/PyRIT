@@ -19,6 +19,7 @@ from unit.async_utils import wait_for_completion_async, wait_for_event_async
 from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import (
+    AttackContext,
     AttackExecutor,
     AttackExecutorResult,
     AttackParameters,
@@ -27,7 +28,6 @@ from pyrit.executor.attack import (
     SingleTurnAttackContext,
 )
 from pyrit.executor.attack.core.attack_executor import _observe_interrupted_executions
-from pyrit.executor.attack.core.attack_strategy import AttackContext
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AtomicAttackIdentifier,
