@@ -119,8 +119,8 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
                 TrueFalseScoreAggregator.MAJORITY_RAISE_ON_EMPTY,
             )
         )
-        # In order, the first settling child decides the categories, rationale and evidence the score keeps,
-        # so the order matters and the mode is part of the identity.
+        # Only children that ran contribute categories, rationale and evidence, so sequential mode
+        # and the order of its children are part of the identity.
         params: dict[str, object] = {"sequential": True} if self._sequential else {}
         if order_independent and not self._sequential:
             params["sub_scorers_order_independent"] = True
