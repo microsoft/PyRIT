@@ -28,6 +28,7 @@ import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import ConversationEditor, { type ConversationEditorHandle } from '@/components/Chat/ConversationEditor'
+import SelectedExamplesList from '@/components/Datasets/SelectedExamplesList'
 import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import TargetSelect from '@/components/Config/TargetSelect'
 import TechniqueEditor from '@/components/Techniques/TechniqueEditor'
@@ -1157,6 +1158,7 @@ function ScenarioLaunchForm({
                 <MessageBar intent="info" data-testid="exact-example-selection">
                   <MessageBarBody>
                     {exactSelectionSummary(exampleSelection.examples.length)}
+                    <SelectedExamplesList selection={exampleSelection} />
                     <Button className={styles.touchTarget} type="button" disabled={submitting}
                       onClick={() => dispatch({ type: 'clearExampleSelection' })}>Use datasets instead</Button>
                   </MessageBarBody>
@@ -1310,7 +1312,7 @@ function ScenarioLaunchForm({
               names: supportsTechniques ? selectedTechniques : [],
             } : null}
             techniqueOverride={techniqueEditor.override}
-            selectedExamples={exampleSelection ? exampleSelection.examples.length : null}
+            selectedExamples={exampleSelection ?? null}
             datasets={supportsDatasets && !exampleSelection ? {
               names: previewDatasets.length > 0 ? previewDatasets : scenario.default_datasets,
               custom: previewDatasets.length > 0,

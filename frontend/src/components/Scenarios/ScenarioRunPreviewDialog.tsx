@@ -13,7 +13,8 @@ import {
 } from '@fluentui/react-components'
 
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
-import type { Parameter, ScenarioRunEstimateState, TechniqueOverride } from '@/types'
+import SelectedExamplesList from '@/components/Datasets/SelectedExamplesList'
+import type { DatasetExampleSelection, Parameter, ScenarioRunEstimateState, TechniqueOverride } from '@/types'
 
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import { ScenarioRunEstimateDetails } from './ScenarioRunEstimate'
@@ -57,8 +58,8 @@ interface ScenarioRunPreviewDialogProps {
   techniques: { baseline: boolean, names: string[] } | null
   techniqueOverride?: TechniqueOverride | undefined
   datasets: DatasetSelectionPreview | null
-  /** How many exact examples replace the datasets, or null when the run uses named datasets. */
-  selectedExamples?: number | null
+  /** The exact examples that replace the datasets, or null when the run uses named datasets. */
+  selectedExamples?: DatasetExampleSelection | null
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
   /** Preset parameters sent verbatim that have no rendered field, already formatted. */
@@ -152,7 +153,12 @@ export default function ScenarioRunPreviewDialog({
                 <dt>Datasets</dt>
                 <dd>
                   <div className={styles.previewStack}>
-                    <Text>{selectedExamples === 1 ? '1 selected example' : `${selectedExamples} selected examples`}</Text>
+                    <Text>
+                      {selectedExamples.examples.length === 1
+                        ? '1 selected example'
+                        : `${selectedExamples.examples.length} selected examples`}
+                    </Text>
+                    <SelectedExamplesList selection={selectedExamples} />
                     <Text size={200} className={styles.hint}>
                       Exact selection - runs these examples as shown, without dataset limits or filters
                     </Text>

@@ -660,11 +660,18 @@ describe('ScenarioDetail', () => {
       renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
 
       expect(await screen.findByTestId('exact-example-selection')).toHaveTextContent('This scan runs the 2 examples selected')
+      expect(within(screen.getByTestId('exact-example-selection')).getByRole('list', { name: 'Selected examples' }))
+        .toHaveTextContent('harmbench · 00000000-0000-0000-0000-000000000001')
       expect(screen.queryByRole('radio', { name: 'Cached' })).not.toBeInTheDocument()
       await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1].example_selection).toEqual(exampleSelection))
       expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('datasets')
       const dialog = await openRunPreview(user)
       expect(within(dialog).getByText('2 selected examples')).toBeInTheDocument()
+      // The preview names each selected example by its dataset and stored id, not only how many there are.
+      expect(within(dialog).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+        'harmbench · 00000000-0000-0000-0000-000000000001',
+        'harmbench · 00000000-0000-0000-0000-000000000002',
+      ])
       expect(within(dialog).queryByText('Dataset filters')).not.toBeInTheDocument()
       await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
       await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
