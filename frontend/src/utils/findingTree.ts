@@ -75,6 +75,37 @@ export function findingDescendantIds<T extends FindingNode>(
   return descendants
 }
 
+/** What a selection of findings includes, given that a selected finding includes all of its sub-findings. */
+export interface FindingTreeSelection<T extends FindingNode> {
+  readonly children: ReadonlyMap<string | null, readonly T[]>
+  readonly roots: readonly T[]
+  /** Findings included with a selected ancestor, which show as checked and can't be unchecked alone. */
+  readonly implied: ReadonlySet<string>
+  /** Every finding the selection includes, in listing order. */
+  readonly included: readonly T[]
+  /** The selected findings to send, in tree order, leaving out those an ancestor already includes. */
+  readonly selectedIds: string[]
+  /** Whether the selection includes every finding. */
+  readonly allSelected: boolean
+}
+
+/** Works out what the selected findings include, for a selection tree and the request it sends. */
+export function findingTreeSelection<T extends FindingNode>(
+  findings: readonly T[], selected: ReadonlySet<string>,
+): FindingTreeSelection<T> {
+  const children = findingChildren(findings)
+  const implied = new Set(findings.filter(finding => selected.has(finding.id))
+    .flatMap(finding => findingDescendantIds(children, finding.id)))
+  const included = findings.filter(finding => selected.has(finding.id) || implied.has(finding.id))
+  const selectedIds = flattenFindingTree(findings)
+    .map(({ finding }) => finding.id)
+    .filter(findingId => selected.has(findingId) && !implied.has(findingId))
+  return {
+    children, roots: children.get(null) ?? [], implied, included, selectedIds,
+    allSelected: included.length === findings.length,
+  }
+}
+
 /**
  * The numbers the report gives a finding's direct sub-findings: the parent's number, then each one's position in the
  * order listed, so "1.2" is the second sub-finding of finding 1.
