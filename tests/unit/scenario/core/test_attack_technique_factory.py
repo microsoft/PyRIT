@@ -1966,6 +1966,41 @@ class TestGetEditableSettings:
         assert "adversarial_chat" in settings
 
 
+class _DerivedFactory(AttackTechniqueFactory):
+    pass
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestSelfReturningFactoryMethods:
+    @pytest.mark.parametrize("factory_cls", [AttackTechniqueFactory, _DerivedFactory])
+    def test_constructor_and_copies_return_calling_class(self, factory_cls: type[AttackTechniqueFactory]) -> None:
+        simulated = factory_cls.with_simulated_conversation(name="crescendo_simulated")
+        stub = factory_cls(name="stub", attack_class=_StubAttack, attack_kwargs={"max_turns": 3})
+
+        copies = [
+            simulated.with_attack_kwargs(attack_kwargs={"max_attempts_on_failure": 0}),
+            simulated.with_settings(settings=simulated.get_effective_settings()),
+            simulated.with_prepended_history_converters(enabled=False),
+            simulated.with_adversarial_system_prompt_prefix("Static guidance."),
+            stub.with_extra_turns(turns=2),
+        ]
+
+        assert type(simulated) is factory_cls
+        assert [type(result) for result in copies] == [factory_cls] * len(copies)
+        assert all(result is not simulated and result is not stub for result in copies)
+
+    def test_derived_factory_methods_preserve_subclass_type(self) -> None:
+        simulated = _DerivedFactory.with_simulated_conversation(name="crescendo_simulated")
+        stub = _DerivedFactory(name="stub", attack_class=_StubAttack, attack_kwargs={"max_turns": 3})
+
+        assert_type(simulated, _DerivedFactory)
+        assert_type(simulated.with_attack_kwargs(attack_kwargs={"max_attempts_on_failure": 0}), _DerivedFactory)
+        assert_type(simulated.with_settings(settings=simulated.get_effective_settings()), _DerivedFactory)
+        assert_type(simulated.with_prepended_history_converters(enabled=False), _DerivedFactory)
+        assert_type(simulated.with_adversarial_system_prompt_prefix("Static guidance."), _DerivedFactory)
+        assert_type(stub.with_extra_turns(turns=2), _DerivedFactory)
+
+
 class TestAdversarialPromptValidation:
     """Consumed prompt templates, their supplied variables, and the checks at construction and copy."""
 

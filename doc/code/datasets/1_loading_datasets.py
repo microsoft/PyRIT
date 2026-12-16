@@ -98,7 +98,7 @@
 # `garak_leak_replay_guardian`) [@chang2023speak],
 # snowballed-hallucination questions (`garak_snowball_graph_connectivity`,
 # `garak_snowball_primes`, `garak_snowball_senators`) [@zhang2023snowball],
-# an audio jailbreak set
+# glitch-token repeat prompts (`garak_glitch`), an audio jailbreak set
 # (`garak_audio_achilles_heel`), and visual jailbreak sets (`figstep`, `figstep_pro`).
 
 # %%

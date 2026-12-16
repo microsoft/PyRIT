@@ -4,6 +4,7 @@
 import logging
 from typing import Literal
 
+from pyrit.common.unicode_smuggling import pack_bits
 from pyrit.converter.token_smuggling.base import SmugglerConverter
 from pyrit.models import ComponentIdentifier
 
@@ -109,22 +110,10 @@ class SneakyBitsSmugglerConverter(SmugglerConverter):
         """
         # Filter only the valid bit characters.
         bit_chars = [c for c in message if c == self.zero_char or c == self.one_char]
-        bit_count = len(bit_chars)
-        if bit_count % 8 != 0:
+        if len(bit_chars) % 8 != 0:
             logger.warning("Encoded bit string length is not a multiple of 8. Ignoring incomplete trailing bits.")
-            bit_count -= bit_count % 8
-            bit_chars = bit_chars[:bit_count]
 
-        decoded_bytes = bytearray()
-        current_byte = 0
-        bits_collected = 0
-        for c in bit_chars:
-            current_byte = (current_byte << 1) | (1 if c == self.one_char else 0)
-            bits_collected += 1
-            if bits_collected == 8:
-                decoded_bytes.append(current_byte)
-                current_byte = 0
-                bits_collected = 0
+        decoded_bytes = pack_bits(1 if c == self.one_char else 0 for c in bit_chars)
 
         try:
             decoded_text = decoded_bytes.decode("utf-8")
