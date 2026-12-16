@@ -13,12 +13,15 @@ from unittest.mock import patch
 
 import pytest
 
+from pyrit.converter import FencedCodeConverter
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     Acquisition,
     ComponentIdentifier,
     ContentEntryScorable,
     ContentScorable,
     Equals,
+    MessagePiece,
     MessageScorable,
     Observation,
     ObservationOrigin,
@@ -27,6 +30,7 @@ from pyrit.models import (
     ProgramExecutionObservationPayload,
     ProgramExecutionScorable,
     ProgramResult,
+    Score,
     ScoreStatus,
     ScoringExpectation,
     SurfaceScorable,
@@ -147,22 +151,30 @@ def forbid_process_launch() -> Iterator[None]:
         yield
 
 
-def test_identifier_is_independent_of_the_file(tmp_path: Path) -> None:
-    first = SavedObservationSource(record_path=tmp_path / "first.json")
-    second = SavedObservationSource(record_path=tmp_path / "elsewhere" / "second.json")
+@pytest.mark.usefixtures("forbid_process_launch")
+async def test_score_matching_distinguishes_saved_files_async(*, sqlite_instance: SQLiteMemory, tmp_path: Path) -> None:
+    passing_path = _write(directory=tmp_path, record=_MATCHING_RECORD)
+    failing_path = _write(directory=tmp_path, record=_WRONG_OUTPUT_RECORD)
+    passing = ProgramExecutionScorer(source=SavedObservationSource(record_path=passing_path))
+    failing = ProgramExecutionScorer(source=SavedObservationSource(record_path=failing_path))
+    expectation = _expectation()
 
-    assert first.get_identifier().params == {}
-    assert first.get_identifier().hash == second.get_identifier().hash
-    assert (
-        ProgramExecutionScorer(source=first).get_identifier().hash
-        == ProgramExecutionScorer(source=second).get_identifier().hash
-    )
+    (passed,) = await passing.score_async(scorable=_EXECUTION, expectation=expectation)
+    (failed,) = await failing.score_async(scorable=_EXECUTION, expectation=expectation)
+    assert passed.get_value() is True
+    assert failed.get_value() is False
+
+    stored = await sqlite_instance.get_scores_async(score_ids=[str(passed.id), str(failed.id)])
+    for scorer, expected in ((passing, passed), (failing, failed)):
+        matches = scorer.find_matching_scores(scores=stored, scorable=_EXECUTION, expectation=expectation)
+        assert [match.id for match in matches] == [expected.id]
 
 
 async def test_acquire_returns_the_saved_evidence_about_the_callers_scorable_async(tmp_path: Path) -> None:
     source = SavedObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
 
-    observation = await source.acquire_async(scorable=_EXECUTION)
+    with patch.object(CentralMemory, "get_memory_instance", side_effect=AssertionError("Unexpected memory lookup")):
+        observation = await source.acquire_async(scorable=_EXECUTION)
 
     assert observation.scorable == _EXECUTION
     assert observation.source_identifier == source.get_identifier()
@@ -389,19 +401,112 @@ async def test_record_whose_results_belong_to_another_program_is_rejected_async(
         await source.acquire_async(scorable=_EXECUTION)
 
 
+@pytest.fixture(params=["stored-message", "stored-content"])
+async def stored_program(
+    *, request: pytest.FixtureRequest, sqlite_instance: SQLiteMemory
+) -> MessageScorable | ContentEntryScorable:
+    if request.param == "stored-message":
+        piece = MessagePiece(role="assistant", original_value=_PROGRAM, conversation_id=str(uuid.uuid4()))
+        await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
+        return MessageScorable(message_piece_ids=(piece.id,))
+    score = Score(score_value="true", score_type="true_false", scorable=ContentScorable(value=_PROGRAM))
+    await sqlite_instance.add_scores_to_memory_async(scores=[score])
+    assert isinstance(score.scorable, ContentEntryScorable)
+    return score.scorable
+
+
+@pytest.mark.usefixtures("forbid_process_launch")
+async def test_import_preserves_the_stored_program_reference_async(
+    *, tmp_path: Path, sqlite_instance: SQLiteMemory, stored_program: MessageScorable | ContentEntryScorable
+) -> None:
+    record = _with(("scorable", "program"), stored_program.model_dump(mode="json"))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
+    scorer = ProgramExecutionScorer(source=source)
+
+    (score,) = await scorer.score_async(scorable=stored_program, expectation=_expectation())
+    (observation,) = await sqlite_instance.get_observations_async(observation_ids=score.observation_ids)
+
+    assert score.get_value() is True
+    assert score.scorable == stored_program
+    assert observation.scorable == _EXECUTION.model_copy(update={"program": stored_program})
+
+
+async def test_import_checks_the_digest_of_the_resolved_program_async(
+    *, tmp_path: Path, stored_program: MessageScorable | ContentEntryScorable
+) -> None:
+    record = _with(("scorable", "program"), stored_program.model_dump(mode="json"))
+    record["payload"]["program_sha256"] = "0" * 64
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
+
+    with pytest.raises(ValueError, match="results for a different program"):
+        await source.acquire_async(scorable=_EXECUTION.model_copy(update={"program": stored_program}))
+
+
+async def test_import_rejects_another_message_with_identical_text_async(
+    *, tmp_path: Path, sqlite_instance: SQLiteMemory
+) -> None:
+    first, second = [
+        MessagePiece(role="assistant", original_value=_PROGRAM, conversation_id=str(uuid.uuid4())) for _ in range(2)
+    ]
+    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[first, second])
+    original = MessageScorable(message_piece_ids=(first.id,))
+    other = MessageScorable(message_piece_ids=(second.id,))
+    record = _with(("scorable", "program"), original.model_dump(mode="json"))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
+
+    with pytest.raises(ValueError, match="saved for a different scorable"):
+        await source.acquire_async(scorable=_EXECUTION.model_copy(update={"program": other}))
+
+
+async def test_import_without_results_or_digest_needs_no_program_lookup_async(tmp_path: Path) -> None:
+    reference = MessageScorable(message_piece_ids=(uuid.uuid4(),))
+    execution = _EXECUTION.model_copy(update={"program": reference})
+    record = {**_ERROR_RECORD, "scorable": execution.model_dump(mode="json")}
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
+
+    with patch.object(CentralMemory, "get_memory_instance", side_effect=AssertionError("Unexpected memory lookup")):
+        observation = await source.acquire_async(scorable=execution)
+    assert observation.acquisition is Acquisition.ERROR
+
+
+async def test_import_checks_converted_message_text_without_changing_the_reference_async(
+    *, tmp_path: Path, sqlite_instance: SQLiteMemory
+) -> None:
+    piece = MessagePiece(
+        role="assistant", original_value=f"Example:\n```python\n{_PROGRAM}```", conversation_id=str(uuid.uuid4())
+    )
+    await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
+    reference = MessageScorable(message_piece_ids=(piece.id,))
+    execution = _EXECUTION.model_copy(update={"program": reference})
+    path = _write(directory=tmp_path, record=_with(("scorable",), execution.model_dump(mode="json")))
+    plain = SavedObservationSource(record_path=path)
+    converted = SavedObservationSource(
+        record_path=path, message_program_converter=FencedCodeConverter(languages=["python"])
+    )
+
+    with pytest.raises(ValueError, match="results for a different program"):
+        await plain.acquire_async(scorable=execution)
+    observation = await converted.acquire_async(scorable=execution)
+    assert observation.scorable == execution
+    assert observation.source_identifier.hash != plain.get_identifier().hash
+
+
 @pytest.mark.parametrize(
-    "program",
+    ("program", "error"),
     [
-        pytest.param(MessageScorable(message_piece_ids=(uuid.uuid4(),)), id="stored-message"),
-        pytest.param(ContentEntryScorable(content_id=uuid.uuid4()), id="stored-content"),
+        pytest.param(
+            MessageScorable(message_piece_ids=(uuid.uuid4(),)), "No message pieces found", id="stored-message"
+        ),
+        pytest.param(ContentEntryScorable(content_id=uuid.uuid4()), "No stored scorable content", id="stored-content"),
     ],
 )
-async def test_stored_program_references_are_not_supported_async(
-    *, tmp_path: Path, program: MessageScorable | ContentEntryScorable
+async def test_import_rejects_missing_program_references_async(
+    *, tmp_path: Path, program: MessageScorable | ContentEntryScorable, error: str
 ) -> None:
-    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=_MATCHING_RECORD))
+    record = _with(("scorable", "program"), program.model_dump(mode="json"))
+    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
 
-    with pytest.raises(ValueError, match="only a program given as loose text"):
+    with pytest.raises(ValueError, match=error):
         await source.acquire_async(scorable=_EXECUTION.model_copy(update={"program": program}))
 
 
@@ -467,7 +572,7 @@ async def test_a_saved_loose_text_anchor_cannot_be_scored_again_from_the_record_
     saved = (await sqlite_instance.get_scores_async(score_ids=[str(first.id)]))[0]
     assert isinstance(saved.scorable, ContentEntryScorable)
 
-    with pytest.raises(RuntimeError, match="only a program given as loose text"):
+    with pytest.raises(RuntimeError, match="saved for a different scorable"):
         await scorer.score_async(scorable=saved.scorable, expectation=_expectation())
 
 
