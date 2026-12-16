@@ -38,6 +38,7 @@ from pyrit.prompt_target import (
     OpenAIChatTarget,
     OpenAIResponseTarget,
     PromptTarget,
+    RoundRobinTarget,
     TargetCapabilities,
     TargetConfiguration,
     discover_target_capabilities_async,
@@ -135,6 +136,41 @@ def test_init_with_removed_max_tokens_raises(patch_central_database):
             api_key="mock-api-key",
             max_tokens=100,
         )
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "round-robin"])
+@pytest.mark.usefixtures("patch_central_database")
+async def test_replay_omits_history_reasoning_without_changing_saved_pieces_async(
+    wrapped: bool,
+) -> None:
+    def assistant_piece(value: str) -> MessagePiece:
+        return MessagePiece(
+            role="assistant", conversation_id="history", original_value=value, original_value_data_type="reasoning"
+        )
+
+    answer = Message(
+        message_pieces=[
+            assistant_piece("reasoning"),
+            MessagePiece(role="assistant", conversation_id="history", original_value="Answer"),
+        ]
+    )
+    history = [answer, assistant_piece("reasoning only").to_message()]
+    context = ProvidedHistorySendContext(conversation_id="history", history=history)
+    request = MessagePiece(role="user", conversation_id="history", original_value="Continue").to_message()
+    target = _make_chat_target()
+    sender = RoundRobinTarget(targets=[target, _make_chat_target()]) if wrapped else target
+    sender.validate_history(history)
+    with patch.object(type(target._async_client.chat.completions), "create", new_callable=AsyncMock) as create:
+        create.return_value = create_mock_completion()
+        await sender.send_prompt_async(message=request, send_context=context)
+
+    assert create.await_args.kwargs["messages"] == [
+        {"role": "assistant", "content": "Answer"},
+        {"role": "user", "content": "Continue"},
+    ]
+    assert answer.get_values() == ["reasoning", "Answer"]
+    with pytest.raises(ValueError, match="reasoning"):
+        await sender.send_prompt_async(message=assistant_piece("current").to_message())
 
 
 async def test_build_chat_messages_for_multi_modal(target: OpenAIChatTarget):

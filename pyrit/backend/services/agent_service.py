@@ -80,7 +80,7 @@ def make_agent_system_prompt(*, target_name: str, target: PromptTarget) -> str:
         if model
         else f"through Co-PyRIT's agent target '{target_name}'; its model isn't known."
     )
-    return _SYSTEM_PROMPT_TEMPLATE.render_template_value(runs_on=runs_on, tool_guide=RestToolset.GUIDE)
+    return _SYSTEM_PROMPT_TEMPLATE.render_template_value(runs_on=runs_on, tool_guide=RestToolset.guide(read_only=True))
 
 
 def make_agent_title(text: str) -> str:
@@ -131,15 +131,6 @@ async def _save_messages_async(*, conversation_id: uuid.UUID, messages: Sequence
 def _page_notes(*, conversation_id: str, message: Message) -> list[Message]:
     context = CoPyRITAgentMessageContext.from_message(message)
     return [] if context is None else context.page_notes(conversation_id=conversation_id)
-
-
-def _without_reasoning(messages: Sequence[Message]) -> list[Message]:
-    # A reasoning piece is one provider's replay data; Chat Completions targets refuse it.
-    kept = (
-        [piece for piece in message.message_pieces if piece.converted_value_data_type != "reasoning"]
-        for message in messages
-    )
-    return [Message(message_pieces=pieces) for pieces in kept if pieces]
 
 
 async def _release_turn_target_async(target: PromptTarget) -> None:
@@ -287,9 +278,7 @@ class AgentService:
                 memory = CentralMemory.get_memory_instance()
                 if saved is None:
                     history: list[Message] = []
-                    # The question is saved first, so no conversation is listed without one.
-                    await memory.add_message_to_memory_async(request=question)
-                    await memory.add_copyrit_agent_conversation_async(conversation=conversation)
+                    await memory.add_copyrit_agent_conversation_async(conversation=conversation, first_message=question)
                 else:
                     history = await _read_messages_async(conversation_id=conversation.id)
                     await _save_messages_async(conversation_id=conversation.id, messages=[question])
@@ -528,10 +517,8 @@ class AgentService:
         # The turn's saved history. A question that got no reply is kept, followed by a note saying why, as
         # the operator sees it. A question sent with a page reference follows a note naming the page.
         system = MessagePiece(role="system", conversation_id=conversation_id, original_value=system_prompt)
-        replayed = _without_reasoning(
-            filter_non_replayable_messages(
-                messages=CoPyRITAgentTurnEnd.history_with_notes(conversation_id=conversation_id, history=history)
-            )
+        replayed = filter_non_replayable_messages(
+            messages=CoPyRITAgentTurnEnd.history_with_notes(conversation_id=conversation_id, history=history)
         )
         with_page_notes = [
             sent
@@ -565,8 +552,7 @@ class AgentService:
             try:
                 await _release_turn_target_async(turn.target)
             finally:
-                # Removed once saving the record finishes or fails; a turn whose record wasn't saved reads as
-                # interrupted.
+                # Once inactive, a question or tool round without a final reply or turn end reads as interrupted.
                 del self._turns[turn.conversation_id]
 
     async def _save_reply_async(self, *, turn: ActiveAgentTurn, messages: list[Message]) -> None:

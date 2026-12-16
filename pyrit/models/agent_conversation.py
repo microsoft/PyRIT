@@ -288,9 +288,9 @@ class CoPyRITAgentTurnEnd(BaseModel):
         Return saved messages as the agent reads them: each turn end replaced by a note saying why the
         question above it got no reply.
 
-        A question cut off without a saved turn end, as ``CoPyRITAgentMessageDetails.unanswered`` finds,
-        is followed by the interrupted note. A response the tool loop couldn't use, such as one with invalid
-        tool calls, is left out on its own.
+        For a turn cut off without a saved turn end, the interrupted note follows the last completed
+        lookup or the question if there were no lookups. A response the tool loop couldn't use, such
+        as one with invalid tool calls, is left out.
 
         Args:
             conversation_id (str): The agent conversation's ID.
@@ -305,9 +305,8 @@ class CoPyRITAgentTurnEnd(BaseModel):
             if turn_end is not None:
                 sent.append(_note(conversation_id=conversation_id, text=cls.NOTES[turn_end.outcome]))
                 continue
-            if any(piece.response_error == "processing" for piece in message.message_pieces):
-                continue
-            sent.append(message)
+            if not any(piece.response_error == "processing" for piece in message.message_pieces):
+                sent.append(message)
             if unanswered:
                 interrupted = cls.NOTES[CoPyRITAgentTurnOutcome.INTERRUPTED]
                 sent.append(_note(conversation_id=conversation_id, text=interrupted))
@@ -414,20 +413,23 @@ class CoPyRITAgentMessageDetails(BaseModel):
     @staticmethod
     def unanswered(messages: Sequence[Message]) -> list[bool]:
         """
-        Find the operator messages whose turn was cut off without a reply or a saved turn end, as after a crash:
-        those with nothing saved after them before the next operator message.
+        Mark the last saved message of each turn cut off without a final reply or a saved turn end.
 
-        The last message counts when it's the operator's; a caller that knows its turn is still running
-        reads it as running instead.
+        A question or tool round alone isn't an answer. A caller that knows the last turn is still
+        running reads it as running instead.
 
         Args:
             messages (Sequence[Message]): Consecutive saved messages, oldest first.
 
         Returns:
-            list[bool]: For each message, whether it's an unanswered operator message.
+            list[bool]: For each message, whether an interruption follows it.
         """
         return [
-            message.api_role == "user" and (index + 1 == len(messages) or messages[index + 1].api_role == "user")
+            (index + 1 == len(messages) or messages[index + 1].api_role == "user")
+            and (
+                message.api_role in ("user", "tool")
+                or bool(message.get_pieces_by_type(converted_value_data_type="function_call"))
+            )
             for index, message in enumerate(messages)
         ]
 
@@ -436,7 +438,7 @@ class CoPyRITAgentMessageDetails(BaseModel):
         """
         Return how the last turn among saved messages ended without a reply.
 
-        A turn end gives its outcome, and an unanswered operator message (see ``unanswered``) reads as interrupted.
+        A turn end gives its outcome. An unfinished turn (see ``unanswered``) reads as interrupted.
 
         Args:
             messages (Sequence[Message]): Consecutive saved messages, oldest first, ending with the conversation's

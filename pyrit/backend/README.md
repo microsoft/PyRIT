@@ -1110,43 +1110,33 @@ must be able to copy it. The status endpoint lists each target that can't, with 
   A cursor works only with the operators it was listed with; another returns **400**.
 - `GET /api/agent/conversations/{id}?after=&wait_ms=` - The messages after sequence `after`,
   in the same format as attack messages, plus the running turn (`active_turn`), `interrupted`,
-  and `can_continue`. `message_details` describes those messages. `interrupted` is
-  true when the last reply was cut off and nothing was saved, as after a crash. `can_continue` is true
-  when the caller owns the conversation. `wait_ms` (0-1000) waits for the reply to finish, without
-  cancelling it. Keep reading until `active_turn` is null.
+  and `can_continue`. `interrupted` is true if the last turn is no longer running and has
+  neither a final reply nor a saved turn end, even if it has completed lookups. `can_continue`
+  is true when the caller owns the conversation. `wait_ms` (0-1000) waits for the reply to
+  finish without cancelling it. Keep reading until `active_turn` is null.
 - `POST /api/agent/conversations/{id}/turns/{turn_id}/stop` - Stop the reply. Returns
   **204** once the turn has ended, or **404** if it already ended, for example because the
   reply just finished. Read the conversation again to see how it ended.
 
-Anyone can list and read conversations, but only a conversation's owner can send a message or
-stop a reply (others get **403**). Another reader gets each tool call as the agent made it, but
-each tool result as its tool's name and status only: results come back as the owner's and can
-name the owner's private registry entries,
-such as a target's endpoint and model. The agent's replies are shown to every reader as written.
-The owner is whoever started it: the signed-in user, or, in local mode, the local user. `operator`
-only labels a new conversation and is ignored with sign-in. A conversation outside an attack, such
-as an agent conversation, can't be branched into an attack, prepended to a scan, or taken as a saved
-conversation's `save_id`.
+`message_details` has one entry per returned message, in order, with its sequence, agent target
+name, turn outcome, whether it follows an unanswered turn, and `lookups` as applicable.
+Each lookup contains the tool `name`, its `arguments`, and `failed`, which is true if the call
+didn't run, has no matching result, or returned an error. `active_turn.lookups` lists the calls
+in completed rounds while the reply is running.
 
-Each conversation's header is saved in the `AgentConversationEntries` table, and its messages in
-`PromptMemoryEntries` under the conversation's ID, which is registered in `Conversations` outside
-any attack, so attack history and attack analytics leave them out. When a turn ends without a
-reply, because it was stopped, failed, hit the five-minute limit, or was interrupted, it is saved as
-an assistant error message with `prompt_metadata.pyrit_copyrit_turn_end.outcome`. A failed turn's
-message names the error that ended it, and the backend logs it with its traceback, as it logs a turn
-end that couldn't be saved. If the target's tool loop stops early, after 10
-rounds of tool calls or, for Chat Completions targets, on tool calls it can't read, the calls it
-made are saved and the turn ends as failed, with the loop's reason in its message.
+Anyone can list and read conversations, but only the owner can send a message or stop a reply
+(others get **403**). The owner is the signed-in user who started the conversation, or the local
+user in local mode. `operator` is only a label and is ignored with sign-in. Other readers see
+the calls, arguments, and replies as written, but only the tool name and status for each result,
+since results can include private registry entries. An agent conversation can't be branched
+into an attack or prepended to a scan.
 
-Each turn sends through a copy of its agent target whose tools are this server's read-only
-[REST tools](#rest-tools), the operations the [MCP endpoint](#mcp) serves except
-`start_scenario_run`. The agent calls them in-process with the
-caller's `Authorization` header, so lookups see what the caller can. The copy runs those tools
-itself and keeps none of the target's own tools or tool settings. The model's tool calls
-and their results are saved in the conversation, and later turns send them back to the model.
-While a turn runs, `active_turn.lookups` lists the calls of the tool rounds it has finished, by
-the same rule as the saved messages' `lookups`. A turn that is stopped, hits the time limit,
-fails with an error, or is interrupted saves those rounds before its turn end.
+Each turn uses a copy of the agent target with only the server's read-only [REST tools](#rest-tools).
+The copy runs lookups in-process with the caller's `Authorization` header. Later turns replay the
+saved calls and results. Completed rounds remain in the [saved conversation](../../doc/code/memory/3_memory_data_types.md#agent-conversations)
+even when a turn stops, fails, or is interrupted. Exceeding five minutes or 10 tool rounds,
+or requesting tool calls the target can't read, ends the turn as failed. The message gives
+the reason. The backend logs failures with their tracebacks, including failures to save a turn end.
 
 Each conversation runs one turn at a time, inside this backend process. Live runtime
 reinitialization is refused while turns run, and shutdown saves them as interrupted. Nothing
@@ -1159,9 +1149,10 @@ reach the same worker.
 
 MCP tools are generated from this server's OpenAPI document; none are hand-written. To offer
 another operation as a tool, add its route function's name to `RestToolset.OPERATIONS` in
-`pyrit/backend/rest_tools.py`. The list is curated because every tool schema is sent with each
-model request, and some operations, such as reading environment files, must not be given to a
-model.
+`pyrit/backend/rest_tools.py`. Set its `read_only` flag to `True` only for lookups. The Agent
+pane offers only those operations, while MCP offers the full set. The list is curated because
+every tool schema is sent with each model request, and some operations, such as reading
+environment files, must not be given to a model.
 
 ### MCP
 

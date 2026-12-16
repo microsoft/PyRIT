@@ -6,7 +6,7 @@ import { backendMessageToFrontend } from '@/utils/messageMapper'
 // A provider's own tool, such as a web search, is saved as a `tool_call` piece; it isn't reply text.
 const HIDDEN_DATA_TYPES: ReadonlySet<string> = new Set(['reasoning', 'tool_call', 'function_call', 'function_call_output'])
 
-/** Shown for a turn cut off before anything after its question was saved, as after a crash. */
+/** Shown when a question or lookup round has no final reply or saved turn end. */
 export const INTERRUPTED_TURN_TEXT = 'The backend stopped before the reply finished.'
 
 function describeSwitch(targetName: string, targets: readonly TargetInstance[]): string {

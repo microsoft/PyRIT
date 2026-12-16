@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import type { RefObject } from 'react'
+import type { Dispatch, RefObject, SetStateAction } from 'react'
 
-interface MeasuredElement {
+export interface MeasuredElement {
   readonly element: HTMLElement
   readonly width: number
 }
@@ -13,7 +13,14 @@ interface MeasuredElement {
  */
 export function useMeasuredElement(ref: RefObject<HTMLElement | null>): MeasuredElement | null {
   const [measurement, setMeasurement] = useState<MeasuredElement | null>(null)
+  useElementWidthObserver(ref, setMeasurement)
+  return measurement
+}
 
+/** Observe for the lifetime of the component that mounts the element, even if its state lives above it. */
+export function useElementWidthObserver(
+  ref: RefObject<HTMLElement | null>, setMeasurement: Dispatch<SetStateAction<MeasuredElement | null>>,
+): void {
   useEffect(() => {
     const element = ref.current
     if (!element) return
@@ -27,8 +34,9 @@ export function useMeasuredElement(ref: RefObject<HTMLElement | null>): Measured
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
-    return () => { observer.disconnect() }
-  }, [ref])
-
-  return measurement
+    return () => {
+      observer.disconnect()
+      setMeasurement(null)
+    }
+  }, [ref, setMeasurement])
 }

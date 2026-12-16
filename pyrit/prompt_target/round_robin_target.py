@@ -3,6 +3,7 @@
 
 import itertools
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from pyrit.models import (
@@ -155,6 +156,15 @@ class RoundRobinTarget(PromptTarget):
             list[PromptTarget]: A copy of the inner targets.
         """
         return list(self._targets)
+
+    def _history_for_replay(self, messages: Sequence[Message]) -> Sequence[Message]:
+        """
+        Prepare history without advancing the rotation.
+
+        Returns:
+            Sequence[Message]: The history prepared by the adapter shared by all children.
+        """
+        return self._targets[0]._history_for_replay(messages)
 
     def _get_history_piece_data_type(
         self, *, message_piece: MessagePiece, has_text_piece: bool

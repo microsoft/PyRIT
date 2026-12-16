@@ -150,13 +150,13 @@ During execution the ID is available as `AttackContext.attack_result_id`, and `g
 
 ## Agent Conversations
 
-[`CoPyRITAgentConversation`](../../../pyrit/models/agent_conversation.py) is the header of a conversation with Co-PyRIT's agent: its `id`, `operator`, the `owner_principal` allowed to continue it, a `title`, and `created_at` and `updated_at` times. Headers are stored in the `AgentConversationEntries` table, and `add_copyrit_agent_conversation_async` also registers the conversation in `Conversations`, without an attack. Use `add_copyrit_agent_conversation_async`, `mark_copyrit_agent_conversation_updated_async`, `get_copyrit_agent_conversation_async`, and `get_copyrit_agent_conversations_async` to work with them.
+[`CoPyRITAgentConversation`](../../../pyrit/models/agent_conversation.py) is the header of a conversation with Co-PyRIT's agent. It holds the `id`, `operator` label, `owner_principal` allowed to continue it, `title`, `created_at`, and `updated_at`. See the [memory API reference](../../api/pyrit_memory.md).
 
-The conversation's messages are ordinary `Message` objects in `PromptMemoryEntries`, with the header's ID as their conversation ID. The agent saves each tool call message and all its results together with `add_messages_to_memory_async`. It saves other messages with `add_message_to_memory_async`. Read them with `get_message_pieces_async(conversation_id=...)`.
+Memory generates any embeddings for the first question before opening a transaction. It then saves the header in `AgentConversationEntries`, registers the ID in `Conversations`, and saves the first question and its embeddings together. All messages are ordinary `Message` objects in `PromptMemoryEntries` under that ID. Each tool call message and its results commit together.
 
 The conversation belongs to no attack execution, so attack history, attack analytics, and a `BatchScorer` run with labels leave it out. Readers of every piece, such as `ConversationAnalytics` or a `BatchScorer` run with only a time window, include it, as they include judge and adversarial conversations.
 
-An operator's message records the agent target it was sent to and the page the operator was viewing in `prompt_metadata`, under `pyrit_copyrit_message`. A turn that ended without a reply records how it ended under `pyrit_copyrit_turn_end`. `CoPyRITAgentMessageContext` and `CoPyRITAgentTurnEnd` write and read these values; a missing value, or one this version doesn't recognize, reads as unset.
+An operator's message records the agent target and optional page reference in `prompt_metadata.pyrit_copyrit_message`. An assistant error message records a stopped, failed, or interrupted turn in `prompt_metadata.pyrit_copyrit_turn_end`. `CoPyRITAgentMessageContext` and `CoPyRITAgentTurnEnd` read missing or unrecognized values as unset.
 
 (componentidentifiers)=
 ## ComponentIdentifiers

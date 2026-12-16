@@ -407,6 +407,26 @@ describe("MainLayout", () => {
       expect(agentButton).toHaveFocus();
     });
 
+    it("should mount the overlay in the replacement workspace without losing the draft", async () => {
+      const user = userEvent.setup();
+      mockAppWidth(750);
+      const layout = (key: string) => (
+        <MemoryRouter>
+          <MainLayout key={key} {...defaultProps} agentPane={<PaneWithStatus registry={NO_REGISTRY} />}>
+            <div>Page</div>
+          </MainLayout>
+        </MemoryRouter>
+      );
+      const { rerender } = render(layout("initial"), { wrapper: AgentPaneProviders });
+      await user.click(screen.getByRole("button", { name: "Agent" }));
+      await user.type(await screen.findByRole("textbox", { name: "Message the agent" }), "Unsent");
+
+      rerender(layout("replacement"));
+
+      expect(await screen.findByRole("dialog", { name: "Agent conversation" })).toBeInTheDocument();
+      expect(screen.getByRole("textbox", { name: "Message the agent" })).toHaveValue("Unsent");
+    });
+
     it("should return focus to the Agent button when the pane collapses itself", async () => {
       const user = userEvent.setup();
       renderLayout();

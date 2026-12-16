@@ -38,7 +38,7 @@ class AgentToolProvider:
         return [
             _RestTool(operation=operation, provider=self)
             for operation in self._toolset.operations
-            if operation.name != "start_scenario_run"
+            if operation.read_only
         ]
 
     async def _call_tool_async(self, *, name: str, arguments: dict[str, Any]) -> dict[str, object]:

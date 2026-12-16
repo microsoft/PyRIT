@@ -129,7 +129,14 @@ def toolset() -> Iterator[RestToolset]:
     # Like the bundled frontend, a mount registered last that takes every path no route matched.
     app.mount("/", Starlette())
 
-    offered = ("get_thing", "list_things", "get_notes", "get_conversation", "create_thing", "get_file")
+    offered = {
+        "get_thing": True,
+        "list_things": True,
+        "get_notes": True,
+        "get_conversation": True,
+        "create_thing": False,
+        "get_file": True,
+    }
     with patch.object(RestToolset, "OPERATIONS", offered):
         yield RestToolset(app=app)
 
@@ -344,7 +351,7 @@ async def test_response_fields_report_a_field_the_response_never_returns(toolset
 
 def test_missing_offered_operation_is_reported(toolset: RestToolset) -> None:
     with (
-        patch.object(RestToolset, "OPERATIONS", ("get_thing", "no_such_route")),
+        patch.object(RestToolset, "OPERATIONS", {"get_thing": True, "no_such_route": True}),
         pytest.raises(ValueError, match="no_such_route"),
     ):
         _ = toolset.operations

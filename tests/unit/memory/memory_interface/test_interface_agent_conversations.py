@@ -41,7 +41,8 @@ async def test_agent_conversation_header_round_trips_and_is_marked_updated(sqlit
     conversation = CoPyRITAgentConversation(
         title="Which targets do I have?", operator="alice", created_at=CREATED_AT, updated_at=CREATED_AT
     )
-    await sqlite_instance.add_copyrit_agent_conversation_async(conversation=conversation)
+    question = _text_message(conversation=conversation, role="user", text="Hello")
+    await sqlite_instance.add_copyrit_agent_conversation_async(conversation=conversation, first_message=question)
 
     assert await sqlite_instance.get_copyrit_agent_conversation_async(conversation_id=conversation.id) == conversation
     await sqlite_instance.mark_copyrit_agent_conversation_updated_async(conversation_id=conversation.id)
@@ -55,6 +56,25 @@ async def test_marking_an_unknown_agent_conversation_updated_raises(sqlite_insta
     conversation = CoPyRITAgentConversation(title="Never saved")
     with pytest.raises(LookupError, match=str(conversation.id)):
         await sqlite_instance.mark_copyrit_agent_conversation_updated_async(conversation_id=conversation.id)
+
+
+@pytest.mark.parametrize("invalid", ["different conversation", "assistant", "ephemeral"])
+async def test_invalid_first_question_does_not_create_an_agent_conversation_async(
+    sqlite_instance: MemoryInterface, invalid: str
+) -> None:
+    conversation = CoPyRITAgentConversation(title="Hello")
+    question = MessagePiece(
+        role="assistant" if invalid == "assistant" else "user",
+        conversation_id=str(uuid.uuid4() if invalid == "different conversation" else conversation.id),
+        original_value="Hello",
+        not_in_memory=invalid == "ephemeral",
+    )
+    with pytest.raises(ValueError, match="first message"):
+        await sqlite_instance.add_copyrit_agent_conversation_async(
+            conversation=conversation, first_message=question.to_message()
+        )
+    assert await sqlite_instance.get_copyrit_agent_conversation_async(conversation_id=conversation.id) is None
+    assert await sqlite_instance.get_message_pieces_async() == []
 
 
 async def test_agent_conversation_operators_are_listed_once_each(sqlite_instance: MemoryInterface) -> None:

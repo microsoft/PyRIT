@@ -58,9 +58,16 @@ class MockRestToolset:
     With ``hold``, each call waits for it after being recorded, and sets ``entered``.
     """
 
-    def __init__(self, *, results: Mapping[str, object] | None = None, failing: Collection[str] = ()) -> None:
+    def __init__(
+        self,
+        *,
+        results: Mapping[str, object] | None = None,
+        failing: Collection[str] = (),
+        writes: Collection[str] = (),
+    ) -> None:
         self.results = dict(results or {})
         self.failing = set(failing)
+        self.writes = set(writes)
         self.calls: list[tuple[str, dict[str, Any], str | None]] = []
         self.entered = asyncio.Event()
         self.hold: asyncio.Event | None = None
@@ -70,6 +77,7 @@ class MockRestToolset:
         return [
             RestOperation(
                 name=name,
+                read_only=name not in self.writes,
                 method="get",
                 path=f"/api/{name}",
                 description=f"Call {name}.",

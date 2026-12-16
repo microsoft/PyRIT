@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from pyrit.backend.models.agent import AgentConversationResponse
 from pyrit.backend.rest_tools import RestToolset
@@ -257,7 +258,9 @@ async def test_a_turn_whose_question_cant_be_saved_releases_its_copy_without_hid
         patch.object(
             MockAgentTarget, "cleanup_target_async", side_effect=RuntimeError("client already closed")
         ) as release,
-        patch.object(sqlite_instance, "add_message_to_memory_async", side_effect=RuntimeError("database is locked")),
+        patch.object(
+            sqlite_instance, "add_copyrit_agent_conversation_async", side_effect=RuntimeError("database is locked")
+        ),
         pytest.raises(RuntimeError, match="database is locked"),
     ):
         await _send_async(service, "Hi")
@@ -266,6 +269,24 @@ async def test_a_turn_whose_question_cant_be_saved_releases_its_copy_without_hid
     assert agent_target.received == []
     assert not service.has_active_work()
     assert await sqlite_instance.get_copyrit_agent_conversations_async(limit=10) == []
+
+
+async def test_failed_header_insert_leaves_no_question_or_conversation_async(
+    agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+) -> None:
+    async with await sqlite_instance.get_session_async() as session, session.begin():
+        await session.execute(
+            text(
+                "CREATE TRIGGER fail_header BEFORE INSERT ON AgentConversationEntries "
+                "BEGIN SELECT RAISE(ABORT, 'header unavailable'); END"
+            )
+        )
+    with pytest.raises(IntegrityError, match="header unavailable"):
+        await _send_async(AgentService(), "Hello")
+    assert agent_target.received == []
+    assert await sqlite_instance.get_message_pieces_async() == []
+    async with await sqlite_instance.get_session_async() as session:
+        assert await session.scalar(text("SELECT count(*) FROM Conversations")) == 0
 
 
 @pytest.mark.parametrize(
@@ -435,6 +456,7 @@ async def test_reading_during_a_turn_lists_its_lookups_by_the_rule_its_saved_mes
     lookup_tools.failing.add("get_target")
     # The shared toolset has a write operation, but the agent's tool loop must not dispatch it.
     lookup_tools.results["start_scenario_run"] = {}
+    lookup_tools.writes.add("start_scenario_run")
     agent_target.calls = [("list_targets", {}), ("get_target", {"name": "chat"}), ("start_scenario_run", {})]
     agent_target.hold = asyncio.Event()
     service = AgentService()
@@ -460,7 +482,10 @@ async def test_reading_during_a_turn_lists_its_lookups_by_the_rule_its_saved_mes
 def test_the_system_prompt_limits_the_shared_tool_guide_to_lookups() -> None:
     prompt = make_agent_system_prompt(target_name="agent", target=MockAgentTarget())
 
-    assert RestToolset.GUIDE in prompt
+    assert "Look things up with them instead of guessing" in prompt
+    assert "Start a run" not in prompt
+    assert "Starting a run" not in prompt
+    assert "Start a run" in RestToolset.guide(read_only=False)
     assert "you cannot start or propose scans" in prompt
 
 
@@ -624,6 +649,32 @@ async def test_a_turn_end_that_cant_be_saved_is_logged_with_its_conversation(
     [logged] = [record for record in caplog.records if record.exc_info and record.exc_info[1] is unsaved]
     assert str(conversation.id) in logged.getMessage()
     assert str(turn_id) in logged.getMessage()
+
+
+async def test_missing_turn_end_after_a_lookup_is_interrupted_in_history_and_on_replay_async(
+    agent_target: MockAgentTarget, lookup_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    agent_target.calls = [("list_targets", {})]
+    service = AgentService()
+    with failing_saves(
+        sqlite_instance, when=lambda request: request.api_role == "assistant", error=RuntimeError("write failed")
+    ):
+        conversation, _ = await _send_async(service, toolset=lookup_tools, wait=False)
+        with pytest.raises(RuntimeError, match="write failed"):
+            await _finish_turn_async(service, conversation.id)
+
+    read = await _read_async(service, conversation.id, after_sequence=0)
+    assert read.interrupted
+    assert [lookup.name for detail in read.message_details for lookup in detail.lookups] == ["list_targets"]
+    assert (await service.list_conversations_async()).items[0].last_state == CoPyRITAgentTurnOutcome.INTERRUPTED
+
+    agent_target.calls = []
+    await _send_async(service, "Continue", conversation_id=conversation.id)
+    follow_up = await _read_async(service, conversation.id, after_sequence=read.message_details[-1].sequence)
+    assert follow_up.message_details[0].follows_unanswered
+    assert not follow_up.interrupted
+    assert agent_target.received[-1][-3].api_role == "tool"
+    assert agent_target.received[-1][-2].get_value() == CoPyRITAgentTurnEnd.NOTES[CoPyRITAgentTurnOutcome.INTERRUPTED]
 
 
 async def test_backend_shutdown_saves_active_turns_as_interrupted_even_when_one_save_fails(

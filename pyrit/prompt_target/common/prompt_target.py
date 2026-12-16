@@ -411,6 +411,7 @@ class PromptTarget(Identifiable):
         Raises:
             ValueError: An effective data type or file type is unsupported or tool history is invalid.
         """
+        messages = self._history_for_replay(messages)
         supported = set(self.capabilities.supported_input_modalities)
         unsupported = {
             piece.converted_value_data_type for message in messages for piece in message.message_pieces
@@ -869,6 +870,10 @@ class PromptTarget(Identifiable):
         """
         return frozenset()
 
+    def _history_for_replay(self, messages: Sequence[Message]) -> Sequence[Message]:
+        """Return the history this adapter can replay, without changing saved messages."""
+        return messages
+
     def _get_history_piece_data_type(
         self, *, message_piece: MessagePiece, has_text_piece: bool
     ) -> PromptDataType | None:
@@ -933,7 +938,7 @@ class PromptTarget(Identifiable):
         )
         persisted_messages = filter_non_replayable_messages(messages=persisted_messages)
         history = send_context.select_history(messages=persisted_messages) if send_context else persisted_messages
-        conversation = [*history, message]
+        conversation = [*self._history_for_replay(history), message]
         normalized = await self.configuration.normalize_async(
             messages=conversation,
             normalizer_overrides=normalizer_overrides,

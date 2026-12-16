@@ -1216,6 +1216,18 @@ async def test_send_prompt_parses_audio_response(patch_central_database, litellm
     assert audio_piece.converted_value == "/path/to/audio.wav"
 
 
+async def test_replay_skips_reasoning_only_history_async(
+    target: LiteLLMChatTarget, litellm_stub: Any, sqlite_instance: SQLiteMemory
+) -> None:
+    history = MessagePiece(
+        role="assistant", original_value="reasoning", original_value_data_type="reasoning", conversation_id="convo"
+    )
+    await sqlite_instance.add_message_to_memory_async(request=history.to_message())
+    litellm_stub.acompletion = AsyncMock(return_value=_mock_response())
+    await target.send_prompt_async(message=_user_message("Continue"))
+    assert litellm_stub.acompletion.await_args.kwargs["messages"] == [{"role": "user", "content": "Continue"}]
+
+
 async def test_send_prompt_replays_audio_response_as_transcript_without_audio_input(patch_central_database, tmp_path):
     """Stored assistant audio must not block the next text turn when the adapter sends only its transcript."""
     audio_file = tmp_path / "response.wav"

@@ -3,13 +3,25 @@
 
 import json
 
+from pyrit.backend.main import app
+from pyrit.backend.rest_tools import RestToolset
 from pyrit.backend.services.agent_tools import AgentToolProvider
 from unit.backend.mocks import MockRestToolset
 
 
+async def test_the_agent_exposes_only_explicitly_read_only_rest_operations_async() -> None:
+    toolset = RestToolset(app=app)
+    tools = await AgentToolProvider(toolset=toolset, authorization=None).get_tools_async()
+    assert [tool.name for tool in tools] == [operation.name for operation in toolset.operations if operation.read_only]
+    names = {tool.name for tool in tools}
+    assert {"estimate_scenario_run_size", "get_scenario_readiness", "query_analytics"} <= names
+    assert "start_scenario_run" not in names
+
+
 async def test_only_lookups_are_offered_and_called_as_the_caller() -> None:
     toolset = MockRestToolset(
-        results={"list_targets": {"items": []}, "start_scenario_run": {}, "get_target": {"name": "chat"}},
+        results={"list_targets": {"items": []}, "new_write": {}, "get_target": {"name": "chat"}},
+        writes={"new_write"},
         failing={"get_target"},
     )
     provider = AgentToolProvider(toolset=toolset, authorization="Bearer alice-token")

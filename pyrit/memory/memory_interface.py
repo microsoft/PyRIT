@@ -2122,16 +2122,38 @@ class MemoryInterface(abc.ABC):
         # A decomposition is usually written step by step, so a parent's sub-findings read oldest first.
         return FindingEntry.created_at.asc(), FindingEntry.id.asc()
 
-    async def add_copyrit_agent_conversation_async(self, *, conversation: CoPyRITAgentConversation) -> None:
+    async def add_copyrit_agent_conversation_async(
+        self, *, conversation: CoPyRITAgentConversation, first_message: Message
+    ) -> None:
         """
-        Save a new Co-PyRIT agent conversation's header, and register its conversation outside any attack.
+        Save the header, conversation registration, first question, and any embeddings in one transaction.
 
-        Its messages are saved with ``add_message_to_memory_async`` under the conversation's ID. Save the first one
-        before the header, so no conversation is listed without one.
+        Args:
+            conversation (CoPyRITAgentConversation): The new conversation's header.
+            first_message (Message): The operator's first message, saved at sequence zero.
+
+        Raises:
+            ValueError: If the question cannot be stored in this conversation.
         """
+        first_message.validate()
+        if first_message.api_role != "user" or first_message.conversation_id != str(conversation.id):
+            raise ValueError("The first message must be a user message for this agent conversation.")
+        pieces = first_message.message_pieces
+        if all(piece.not_in_memory for piece in pieces):
+            raise ValueError("The first message must have a piece to save.")
+        for piece in pieces:
+            piece.sequence = 0
+        embeddings = await self._generate_message_embeddings_async(pieces)
         async with await self.get_session_async() as session, session.begin():
             session.add(AgentConversationEntry(conversation))
             session.add(ConversationEntry(conversation=Conversation(conversation_id=str(conversation.id))))
+            await session.run_sync(
+                lambda sync_session: self._add_message_pieces_to_session(session=sync_session, message_pieces=pieces)
+            )
+            if embeddings:
+                # Embeddings reference the message pieces by foreign key.
+                await session.flush()
+                session.add_all(embeddings)
 
     async def mark_copyrit_agent_conversation_updated_async(self, *, conversation_id: uuid.UUID) -> None:
         """
@@ -2147,14 +2169,19 @@ class MemoryInterface(abc.ABC):
             header.updated_at = datetime.now(UTC)
 
     async def get_copyrit_agent_conversation_async(
-        self, *, conversation_id: uuid.UUID
+        self, *, conversation_id: uuid.UUID | str
     ) -> CoPyRITAgentConversation | None:
         """
-        Read a Co-PyRIT agent conversation's header.
+        Read a Co-PyRIT agent conversation's header. A non-UUID library ID cannot name an agent conversation.
 
         Returns:
             CoPyRITAgentConversation | None: The header, or None when the conversation does not exist.
         """
+        if isinstance(conversation_id, str):
+            try:
+                conversation_id = uuid.UUID(conversation_id.strip())
+            except ValueError:
+                return None
         async with await self.get_session_async() as session:
             entry = await session.get(AgentConversationEntry, conversation_id)
             return None if entry is None else entry.get_copyrit_agent_conversation()
@@ -11944,13 +11971,25 @@ class MemoryInterface(abc.ABC):
             ValueError: If the messages are invalid or belong to different conversations.
         """
         pieces = await self._run_database_operation_async(self._persist_messages, messages)
-        if pieces and self.memory_embedding:
-            entries = [
-                await asyncio.to_thread(self.memory_embedding.generate_embedding_memory_data, message_piece=piece)
-                for piece in pieces
-                if not piece.not_in_memory and piece.converted_value_data_type == "text"
-            ]
+        entries = await self._generate_message_embeddings_async(pieces)
+        if entries:
             await self._run_database_operation_async(self._add_embeddings_to_memory, embedding_data=entries)
+
+    async def _generate_message_embeddings_async(self, pieces: Sequence[MessagePiece]) -> list[EmbeddingDataEntry]:
+        """
+        Generate optional embeddings without holding a database transaction open.
+
+        Returns:
+            list[EmbeddingDataEntry]: Embeddings for the text pieces selected for storage.
+        """
+        embedding = self.memory_embedding
+        if embedding is None:
+            return []
+        return [
+            await asyncio.to_thread(embedding.generate_embedding_memory_data, message_piece=piece)
+            for piece in pieces
+            if not piece.not_in_memory and piece.converted_value_data_type == "text"
+        ]
 
     def update_prompt_entries_by_conversation_id(self, *, conversation_id: str, update_fields: dict[str, Any]) -> bool:
         """

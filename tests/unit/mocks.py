@@ -710,10 +710,10 @@ class MockAgentTarget(MockPromptTarget):
 async def save_agent_conversation_async(
     *, memory: MemoryInterface, conversation: CoPyRITAgentConversation, messages: Sequence[Message]
 ) -> None:
-    """Save an agent conversation as the agent service does: its messages, then its header."""
-    for message in messages:
-        await memory.add_message_to_memory_async(request=message)
-    await memory.add_copyrit_agent_conversation_async(conversation=conversation)
+    """Save the first question with its header, then the rest of the conversation."""
+    await memory.add_copyrit_agent_conversation_async(conversation=conversation, first_message=messages[0])
+    if len(messages) > 1:
+        await memory.add_messages_to_memory_async(messages=messages[1:])
 
 
 async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:

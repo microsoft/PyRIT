@@ -1015,18 +1015,16 @@ class ScenarioRunService:
 
     async def _validate_prepended_conversation_async(self, *, request: RunScenarioRequest) -> None:
         """
-        Accept a conversation to copy into the scan as history only when it belongs to an attack.
+        Keep the agent owner's tool results out of scan history.
 
         Raises:
-            ValueError: If ``prepended_conversation_id`` names a conversation outside any attack.
+            ValueError: If ``prepended_conversation_id`` names an agent conversation.
         """
-        from pyrit.backend.services.attack_service import get_attack_service
-
         conversation_id = (request.scenario_params or {}).get("prepended_conversation_id")
         if not isinstance(conversation_id, str) or not conversation_id.strip():
             return
-        if not await get_attack_service().conversation_belongs_to_attack_async(conversation_id=conversation_id):
-            raise ValueError(f"Prepended conversation '{conversation_id}' is not part of an attack")
+        if await self._memory.get_copyrit_agent_conversation_async(conversation_id=conversation_id):
+            raise ValueError("Cannot prepend an agent conversation to a scan.")
 
     async def _validate_run_operation_async(self, *, request: RunScenarioRequest) -> RunScenarioRequest:
         """

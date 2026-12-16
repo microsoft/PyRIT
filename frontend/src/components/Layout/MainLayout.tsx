@@ -15,6 +15,7 @@ import LabelsBar, { type OperationControlProps } from '@/components/Labels/Label
 import Navigation, { type ViewName } from '@/components/Sidebar/Navigation'
 import { UserAccountButton } from '@/components/UserAccountButton'
 import { useAgentPane } from '@/hooks/useAgentPane'
+import { useElementWidthObserver } from '@/hooks/useMeasuredElement'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useTheme } from '@/hooks/useTheme'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
@@ -68,9 +69,10 @@ export default function MainLayout({
   const styles = useMainLayoutStyles()
   const { background } = useTheme()
   const { preferences, updatePreferences } = useUserPreferences()
-  const { open: agentPaneOpen, setOpen: setAgentPaneOpen } = useAgentPane()
-  const agentButtonRef = useRef<HTMLButtonElement>(null)
+  const { open: agentPaneOpen, setOpen: setAgentPaneOpen, setWorkspace } = useAgentPane()
   const workspaceRef = useRef<HTMLDivElement>(null)
+  useElementWidthObserver(workspaceRef, setWorkspace)
+  const agentButtonRef = useRef<HTMLButtonElement>(null)
   const [version, setVersion] = useState<string>('Loading...')
   const [commit, setCommit] = useState<string | null>(null)
   const [databaseInfo, setDatabaseInfo] = useState<string | null>(null)
@@ -223,7 +225,7 @@ export default function MainLayout({
             {children}
           </main>
           {agentPane && (
-            <AgentPaneDrawer workspaceRef={workspaceRef} returnFocusRef={agentButtonRef}>
+            <AgentPaneDrawer returnFocusRef={agentButtonRef}>
               {agentPane}
             </AgentPaneDrawer>
           )}

@@ -8,7 +8,9 @@ import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import type { ViewName } from '@/components/Sidebar/Navigation'
 import { useAgentConversation } from '@/hooks/useAgentConversation'
 import { useAgentPageReference } from '@/hooks/useAgentPageReference'
+import { useAgentPane } from '@/hooks/useAgentPane'
 import { useAgentStatus } from '@/hooks/useAgentStatus'
+import { useElementWidthObserver } from '@/hooks/useMeasuredElement'
 import { agentApi, attacksApi, labelsApi } from '@/services/api'
 import { details, message, read, saveAgentPane } from '@/test-utils/agentFixtures'
 import { AgentPaneProviders, PaneWithStatus } from '@/test-utils/agentPane'
@@ -700,6 +702,8 @@ describe('AgentPane', () => {
     function Shell({ unsavedWork }: { readonly unsavedWork: boolean }) {
       const { pathname } = useLocation()
       const workspaceRef = useRef<HTMLDivElement>(null)
+      const { setWorkspace } = useAgentPane()
+      useElementWidthObserver(workspaceRef, setWorkspace)
       const returnFocusRef = useRef<HTMLButtonElement>(null)
       const agent = useAgentStatus(REGISTRY.targets)
       const conversation = useAgentConversation('alice')
@@ -710,7 +714,7 @@ describe('AgentPane', () => {
             <output aria-label="Current page">{pathname}</output>
             {unsavedWork && <UnsavedWork />}
           </div>
-          <AgentPaneDrawer workspaceRef={workspaceRef} returnFocusRef={returnFocusRef}>
+          <AgentPaneDrawer returnFocusRef={returnFocusRef}>
             <AgentPane registry={REGISTRY} onOpenTargetSetup={jest.fn()} agent={agent} conversation={conversation} page={page}
               operator="alice" />
           </AgentPaneDrawer>

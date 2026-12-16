@@ -55,7 +55,7 @@ class MCPEndpoint:
         self._allowed_origins = None if "*" in allowed_origins else frozenset(allowed_origins)
         self._server: Server[Any] = Server(
             "PyRIT",
-            instructions=RestToolset.GUIDE,
+            instructions=toolset.guide(read_only=False),
             on_list_tools=self._list_tools_async,
             on_call_tool=self._call_tool_async,
         )

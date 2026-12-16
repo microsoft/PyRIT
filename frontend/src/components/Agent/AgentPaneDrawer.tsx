@@ -1,36 +1,27 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { Drawer } from '@fluentui/react-components'
 import { useLocation } from 'react-router'
 
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { useAgentPane } from '@/hooks/useAgentPane'
-import { useMeasuredElement } from '@/hooks/useMeasuredElement'
-import { useMediaQuery } from '@/hooks/useMediaQuery'
-import { AGENT_PANE_OVERLAY_QUERY, agentPaneWidthBounds } from '@/utils/agentPaneWidth'
 
 import { useAgentPaneStyles } from './AgentPane.styles'
 import { AGENT_PANE_ID, focusAgentMessageBox } from './agentPaneIds'
 import PaneResizeHandle from './PaneResizeHandle'
 
 interface AgentPaneDrawerProps {
-  /** The area the pane shares with the page; an overlay covers only this area. */
-  workspaceRef: RefObject<HTMLDivElement | null>
   /** The Agent button, which gets focus back when the pane collapses. */
   returnFocusRef: RefObject<HTMLButtonElement | null>
   children: ReactNode
 }
 
 /** Docks the Agent pane beside the workspace, or overlays it at app widths of 750px or less. */
-export default function AgentPaneDrawer({ workspaceRef, returnFocusRef, children }: AgentPaneDrawerProps) {
+export default function AgentPaneDrawer({ returnFocusRef, children }: AgentPaneDrawerProps) {
   const styles = useAgentPaneStyles()
-  const { open, setOpen, takeOpenRequest, width, setWidth } = useAgentPane()
-  const overlay = useMediaQuery(AGENT_PANE_OVERLAY_QUERY)
-  const workspace = useMeasuredElement(workspaceRef)
-  const bounds = agentPaneWidthBounds(workspace?.width || Number.POSITIVE_INFINITY, overlay)
-  // A drag redraws the pane on every move but saves its width once, on release.
-  const [dragWidth, setDragWidth] = useState<number | null>(null)
-  const paneWidth = dragWidth ?? Math.min(bounds.max, Math.max(bounds.min, width))
+  const {
+    open, setOpen, takeOpenRequest, overlay, workspaceElement, bounds, drawnWidth, setDragWidth, setWidth,
+  } = useAgentPane()
   const { key: locationKey } = useLocation()
 
   // Focus moves only when this tab opens or collapses the pane, not when a refresh restores it, the window
@@ -59,7 +50,7 @@ export default function AgentPaneDrawer({ workspaceRef, returnFocusRef, children
   }, [locationKey, overlay, open, setOpen])
 
   // Until the workspace is measured, an overlay would cover the whole window and then move into the workspace.
-  if (overlay && !workspace) return null
+  if (overlay && !workspaceElement) return null
 
   return (
     <Drawer
@@ -67,15 +58,15 @@ export default function AgentPaneDrawer({ workspaceRef, returnFocusRef, children
       as="aside"
       aria-label="Agent conversation"
       type={overlay ? 'overlay' : 'inline'}
-      mountNode={workspace?.element}
+      mountNode={workspaceElement}
       position="end"
       separator
       open={open}
       onOpenChange={(_event: unknown, data: { open: boolean }) => { setOpen(data.open) }}
       className={styles.drawer}
-      style={{ width: paneWidth }}
+      style={{ width: drawnWidth }}
     >
-      <PaneResizeHandle width={paneWidth} min={bounds.min} max={bounds.max} onPreview={setDragWidth} onResize={setWidth} />
+      <PaneResizeHandle width={drawnWidth} min={bounds.min} max={bounds.max} onPreview={setDragWidth} onResize={setWidth} />
       <ErrorBoundary variant="section">{children}</ErrorBoundary>
     </Drawer>
   )
