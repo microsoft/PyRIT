@@ -361,6 +361,9 @@ class FeatureResult(_StoredRecord):
     ``items`` holds everything the capture recorded, and ``gaps`` says why it does not, without typed values.
     ``item_count`` is how many items the capture counted where it ran. ``capture_ended_at`` is when the
     capture closed, on the call's clock. ``clock`` is the clock of every item's ``at``.
+
+    This record checks item structure and result consistency. Consumers use the feature definition to
+    determine which item kinds belong to a given feature and version.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -447,8 +450,11 @@ class ExecuteCallEvidence(_StoredRecord):
     run until that point. ``collector_endpoint`` is where the program was told to send, or None when the
     request did not say.
 
-    ``requested`` names every feature the client asked for, and ``results`` holds exactly one result for each.
-    A feature requested but not returned is written as ``unavailable``; a feature not requested is absent.
+    ``requested`` stores feature names only, not their arguments. ``results`` holds one result per name,
+    including the feature version and available context for interpreting it.
+    Producers mark a missing result as ``unavailable`` and omit features they did not request.
+    Validation compares results with the recorded names, not the original request. Replay uses the stored
+    evidence, which may not suffice to reconstruct that request.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

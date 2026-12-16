@@ -175,6 +175,33 @@ def test_each_code_execution_is_recorded_once() -> None:
         FeatureResultsObservationPayload(calls=(_CALL, _CALL))
 
 
+def test_observation_json_preserves_call_order_and_result_grouping() -> None:
+    later = ExecuteCallEvidence.model_validate(
+        {
+            "code_execution_id": "run-2",
+            "started_at": "2026-12-03T17:05:00Z",
+            "ended_at": "2026-12-03T17:05:01Z",
+            "requested": ["lines", "words"],
+            "results": [_result("lines", {"kind": "count", "value": 3}, feature_version=2), _result("words")],
+        }
+    )
+    earlier = ExecuteCallEvidence.model_validate(
+        {
+            "code_execution_id": "run-1",
+            "started_at": "2026-12-03T17:04:00Z",
+            "ended_at": "2026-12-03T17:04:01Z",
+            "requested": ["lines"],
+            "results": [_result("lines", {"kind": "count", "value": 1})],
+        }
+    )
+    observation = _observation(acquisition=Acquisition.COMPLETE, calls=(later, earlier))
+
+    restored = Observation.model_validate_json(observation.model_dump_json())
+
+    assert isinstance(restored.payload, FeatureResultsObservationPayload)
+    assert restored.payload.calls == (later, earlier)
+
+
 def test_schema_version_is_not_coerced() -> None:
     with pytest.raises(ValidationError, match="schema_version"):
         FeatureResultsObservationPayload.model_validate({"kind": "feature_results", "schema_version": "1"})
