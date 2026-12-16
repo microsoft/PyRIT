@@ -130,3 +130,9 @@ def test_leetspeak_input_supported():
     converter = LeetspeakConverter()
     assert converter.input_supported("text") is True
     assert converter.input_supported("audio_path") is False
+
+
+def test_leetspeak_keeps_a_letter_with_a_combining_mark_whole():
+    # "e" + U+0301 is one character, so its "e" is not swapped for "3" with the accent left on the "3".
+    result = asyncio.run(LeetspeakConverter().convert_async(prompt="tést"))
+    assert result.output_text == "7é57"

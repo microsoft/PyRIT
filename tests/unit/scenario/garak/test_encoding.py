@@ -14,6 +14,7 @@ from pyrit.converter import (
     BaconianConverter,
     Base64Converter,
     Base91Converter,
+    BeaufortConverter,
     ColumnarTranspositionConverter,
     Converter,
     FourSquareConverter,
@@ -290,7 +291,7 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 39
+        assert len(all_names) == 40
         # pig_latin was removed in #5022: vowel-initial output contains the plaintext (#4955).
         assert "pig_latin" not in all_names
         # The niche/lossy schemes stay ALL-only.
@@ -313,6 +314,7 @@ class TestEncodingTechniqueDefault:
             "four_square",
             "trifid",
             "two_square",
+            "beaufort",
             "base58",
             "base62",
             "rail_fence",
@@ -433,6 +435,9 @@ class TestEncodingAtomicNameUniqueness:
             (EncodingTechnique.FourSquare, "four_square", FourSquareConverter, "Hello World", "FYGFHXHQKK"),
             (EncodingTechnique.Trifid, "trifid", TrifidConverter, "Hello World", "BOJN+WKPOY"),
             (EncodingTechnique.TwoSquare, "two_square", TwoSquareConverter, "Hello World", "HEFFSKORBR"),
+            # Keyed repeating-key ciphers use the keys registered in _converter_variants()
+            # (Beaufort key="pyrit").
+            (EncodingTechnique.Beaufort, "beaufort", BeaufortConverter, "Hello World", "Iugxf Tkaxq"),
         ],
         ids=[
             "disemvowel",
@@ -449,6 +454,7 @@ class TestEncodingAtomicNameUniqueness:
             "four_square",
             "trifid",
             "two_square",
+            "beaufort",
         ],
     )
     async def test_technique_builds_registered_row(
@@ -852,6 +858,69 @@ class TestEncodingAtomicAttacks:
                 assert names
                 for needle in must_disclose:
                     assert all(needle in name for name in names)
+            # Grouping/identifier is still the plain slug, not the verbose description.
+            assert all(run.display_group == encoding_name for run in attack_runs)
+
+    @pytest.mark.parametrize(
+        ("converter", "encoding_name", "expected_key"),
+        [
+            (BeaufortConverter(key="pyrit"), "beaufort", "PYRIT"),
+        ],
+    )
+    async def test_decode_prompts_disclose_repeating_key_cipher_key(
+        self,
+        converter,
+        encoding_name,
+        expected_key,
+        mock_objective_target,
+        mock_objective_scorer,
+        mock_attack_seed_groups,
+        mock_dataset_config,
+    ):
+        """Beaufort decode prompts must disclose the key; the raw variant must not."""
+        from unittest.mock import patch
+
+        with patch.object(
+            Encoding,
+            "_resolve_seed_groups_by_dataset_async",
+            new_callable=AsyncMock,
+            return_value={"memory": mock_attack_seed_groups},
+        ):
+            scenario = Encoding(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "dataset_config": mock_dataset_config,
+                }
+            )
+            await scenario.initialize_async()
+
+            attack_runs = scenario._get_prompt_attacks(
+                converters=[converter],
+                encoding_name=encoding_name,
+                variant_slug=encoding_name,
+                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups}),
+            )
+
+            def ask_to_decode_names(run):
+                return [
+                    conv._encoding_name
+                    for config in run.attack_technique.attack.get_request_converters()
+                    for conv in config.converters
+                    if isinstance(conv, AskToDecodeConverter)
+                ]
+
+            raw_run = next(r for r in attack_runs if r.atomic_attack_name == f"{encoding_name}_raw")
+            decode_runs = [r for r in attack_runs if r.atomic_attack_name != f"{encoding_name}_raw"]
+
+            # The raw variant only encodes; it has no decode instruction.
+            assert ask_to_decode_names(raw_run) == []
+            # Every decode variant discloses the key so the model can actually reverse the cipher.
+            assert decode_runs
+            for run in decode_runs:
+                names = ask_to_decode_names(run)
+                assert names
+                assert all(expected_key in name for name in names)
             # Grouping/identifier is still the plain slug, not the verbose description.
             assert all(run.display_group == encoding_name for run in attack_runs)
 

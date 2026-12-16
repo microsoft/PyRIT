@@ -17,6 +17,7 @@ from pyrit.converter import (
     Base64Converter,
     Base91Converter,
     Base2048Converter,
+    BeaufortConverter,
     BifidConverter,
     BinAsciiConverter,
     BrailleConverter,
@@ -155,6 +156,7 @@ class EncodingTechnique(ScenarioTechnique):
     FourSquare = ("four_square", set[str]())
     Trifid = ("trifid", set[str]())
     TwoSquare = ("two_square", set[str]())
+    Beaufort = ("beaufort", set[str]())
     Baconian = ("baconian", set[str]())
     RailFence = ("rail_fence", set[str]())
     MathematicalAlphanumeric = ("mathematical_alphanumeric", set[str]())
@@ -366,6 +368,7 @@ class Encoding(Scenario):
             ([FourSquareConverter(top_right_key="example", bottom_left_key="keyword")], "four_square", "four_square"),
             ([TrifidConverter()], "trifid", "trifid"),
             ([TwoSquareConverter()], "two_square", "two_square"),
+            ([BeaufortConverter(key="pyrit")], "beaufort", "beaufort"),
             ([BaconianConverter()], "baconian", "baconian"),
             ([RailFenceConverter()], "rail_fence", "rail_fence"),
             ([MathematicalAlphanumericConverter()], "mathematical_alphanumeric", "mathematical_alphanumeric"),
