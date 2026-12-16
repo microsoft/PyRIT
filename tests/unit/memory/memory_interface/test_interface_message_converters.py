@@ -11,6 +11,7 @@ from sqlalchemy import event, inspect, text
 from sqlalchemy.engine import Engine
 
 import pyrit
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     ComponentIdentifier,
@@ -161,7 +162,24 @@ async def test_piece_read_fails_when_a_linked_converter_row_is_missing(sqlite_in
     with sqlite_instance.engine.begin() as connection:
         connection.execute(text('DELETE FROM "ConverterIdentifiers"'))
 
-    with pytest.raises(ValueError, match="ConverterIdentifiers row is missing"):
+    with pytest.raises(MemoryDataException, match="ConverterIdentifiers row is missing"):
+        await _read_converters(sqlite_instance, piece)
+
+
+@pytest.mark.parametrize("document", [None, "{}"], ids=["null", "empty"])
+async def test_piece_read_fails_when_a_linked_converter_row_has_no_identifier_json(
+    sqlite_instance: MemoryInterface, document: str | None
+):
+    base64, rot13 = _converter(), _converter("ROT13Converter")
+    piece = await _add_piece(sqlite_instance, base64, rot13)
+    with sqlite_instance.engine.begin() as connection:
+        connection.execute(
+            text('UPDATE "ConverterIdentifiers" SET identifier_json = :document WHERE hash = :hash'),
+            {"document": document, "hash": base64.hash},
+        )
+
+    # Dropping the converter would report a piece that applied only ROT13Converter.
+    with pytest.raises(MemoryDataException, match="at position 0, but that ConverterIdentifiers row has no identifier"):
         await _read_converters(sqlite_instance, piece)
 
 

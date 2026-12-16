@@ -10,6 +10,7 @@ from sqlalchemy import event, inspect, text
 from sqlalchemy.engine import Engine
 
 import pyrit
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     Acquisition,
@@ -147,7 +148,7 @@ async def test_get_observations_fails_when_linked_source_row_is_missing(sqlite_i
     with sqlite_instance.engine.begin() as connection:
         connection.execute(text('DELETE FROM "ObservationSourceIdentifiers"'))
 
-    with pytest.raises(ValueError, match="ObservationSourceIdentifiers row is missing"):
+    with pytest.raises(MemoryDataException, match="ObservationSourceIdentifiers row is missing"):
         await sqlite_instance.get_observations_async(observation_ids=[observation.id])
 
 

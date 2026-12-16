@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import MappedColumn
 
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import (
     AttackResultEntry,
     CentralMemory,
@@ -1022,7 +1023,9 @@ class TestScenarioResultEntry:
     def test_get_scenario_result_with_a_missing_identifier_row_raises(self):
         sr = self._make_scenario_result()
         entry = ScenarioResultEntry(entry=sr)
-        with pytest.raises(ValueError, match=f"links scenario identifier {sr.scenario_identifier.hash}, but that"):
+        with pytest.raises(
+            MemoryDataException, match=f"links scenario identifier {sr.scenario_identifier.hash}, but that"
+        ):
             entry.get_scenario_result()
 
     def test_roundtrip_display_group_map(self) -> None:

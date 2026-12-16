@@ -67,6 +67,7 @@ from pyrit.common import print_deprecation_message
 from pyrit.common.async_compatibility import legacy_sync_override, run_legacy_sync_async
 from pyrit.common.pagination import DecodedKeysetCursor
 from pyrit.common.task_utils import gather_with_cleanup_async
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory._finding_decomposition import (
     FindingHierarchyError,
     delete_subtree_async,
@@ -92,7 +93,6 @@ from pyrit.memory.analytics_sql import (
     JsonArrayJoin,
     JsonArrayValue,
     JsonContainer,
-    JsonKeyPresent,
     UnicodeLower,
     UuidHex,
     text_match,
@@ -106,7 +106,6 @@ if TYPE_CHECKING:
     from pyrit.memory.memory_embedding import MemoryEmbedding
 
 from pyrit.memory.memory_models import (
-    _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY,
     AtomicAttackIdentifierEntry,
     AttackIdentifierEntry,
     AttackResultEntry,
@@ -136,8 +135,9 @@ from pyrit.memory.memory_models import (
     SeedEntry,
     SeedIdentifierEntry,
     TargetIdentifierEntry,
+    _is_preserved_legacy_identifier,
+    _linked_identifier_json,
     _stored_scorer_identifier,
-    _unreadable_identifier_message,
 )
 from pyrit.memory.memory_session import MemorySession, _begin_sqlite_write, _lock_observations
 from pyrit.memory.storage import (
@@ -2992,43 +2992,26 @@ class MemoryInterface(abc.ABC):
         ]
         identifiers: list[IdentifierModel] = []
         seen_hashes: set[str] = set()
+        table = entry_type.__tablename__
         for entry in sorted(entries, key=lambda item: item.hash):
-            if entry.hash in seen_hashes:
-                continue
-            if entry.identifier_json is None:
-                raise ValueError(f"Identifier row {entry.hash} in {entry_type.__tablename__} has no identifier JSON.")
-            if self._is_legacy_identifier_row(identifier_hash=entry.hash, identifier_json=entry.identifier_json):
+            if not isinstance(entry.identifier_json, dict) or not entry.identifier_json:
+                raise MemoryDataException(message=f"Identifier row {entry.hash} in {table} has no identifier JSON.")
+            if _is_preserved_legacy_identifier(identifier_hash=entry.hash, identifier_json=entry.identifier_json):
                 continue
             identifier = identifier_type.model_validate(entry.identifier_json)
-            if identifier.hash != entry.hash:
-                raise ValueError(
-                    f"Identifier row {entry.hash} in {entry_type.__tablename__} does not match its stored JSON hash."
+            # Upgrades link a row under the hash its writer recorded, which can differ from the typed
+            # projection's hash (for example, an integer temperature the projection makes a float). That
+            # row lists as its typed identifier, once with the row stored under the typed hash.
+            recorded_hash = entry.identifier_json.get("hash")
+            if identifier.hash != entry.hash and recorded_hash != entry.hash:
+                raise MemoryDataException(
+                    message=f"Identifier row {entry.hash} in {table} does not match its stored JSON hash."
                 )
+            if identifier.hash in seen_hashes:
+                continue
             identifiers.append(identifier)
-            seen_hashes.add(entry.hash)
+            seen_hashes.add(identifier.hash)
         return identifiers
-
-    @staticmethod
-    def _is_legacy_identifier_row(*, identifier_hash: str, identifier_json: dict[str, Any]) -> bool:
-        """
-        Report whether the b8e2d4f6a0c3 upgrade stored this row for a value that records no usable hash.
-
-        The upgrade keeps such values (identifiers written before PyRIT recorded a hash, and unreadable
-        values) in rows of their own, keyed by the SHA-256 of their JSON, so the results citing them stay
-        linked. They were never listed, and no identifier reads back under their row hash.
-
-        Args:
-            identifier_hash (str): The row's hash.
-            identifier_json (dict[str, Any]): The row's stored identifier JSON.
-
-        Returns:
-            bool: True for a row without a 64-character recorded hash that is keyed by the SHA-256 of its JSON.
-        """
-        recorded_hash = identifier_json.get("hash")
-        if isinstance(recorded_hash, str) and len(recorded_hash) == 64:
-            return False
-        document = json.dumps(identifier_json, sort_keys=True)
-        return identifier_hash == hashlib.sha256(document.encode("utf-8")).hexdigest()
 
     def _execute_get_target_identifiers(
         self,
@@ -9744,11 +9727,13 @@ class MemoryInterface(abc.ABC):
         )
         score = None
         if row["score_id"] is not None:
-            link = f"Score {row['score_id']} links scorer identifier {row['scorer_identifier_hash']}"
-            if row["scorer_identifier_hash"] is not None and row["scorer_identifier_row_hash"] is None:
-                raise ValueError(f"{link}, but that ScorerIdentifiers row is missing.")
-            if row["scorer_identifier_is_unreadable"]:
-                raise ValueError(_unreadable_identifier_message(link=link, table="ScorerIdentifiers"))
+            _linked_identifier_json(
+                identifier_hash=row["scorer_identifier_hash"],
+                row_found=row["scorer_identifier_row_hash"] is not None,
+                identifier_json=row["scorer_identifier_json"],
+                link=f"Score {row['score_id']} links scorer identifier {row['scorer_identifier_hash']}",
+                table="ScorerIdentifiers",
+            )
             score = ScenarioProgressScore(
                 scorer_name=row["scorer_class_name"] or "Unknown",
                 score_type=row["score_type"],
@@ -9817,10 +9802,8 @@ class MemoryInterface(abc.ABC):
             ScoreEntry.score_category,
             ScoreEntry.scorer_identifier_hash,
             ScorerIdentifierEntry.hash.label("scorer_identifier_row_hash"),
-            # The upgrade keeps an unreadable legacy scorer in a row holding only this key.
-            JsonKeyPresent(ScorerIdentifierEntry.identifier_json, "$", _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY).label(
-                "scorer_identifier_is_unreadable"
-            ),
+            # Read with the same rule as every linked identifier: a missing, empty, or unreadable row raises.
+            ScorerIdentifierEntry.identifier_json.label("scorer_identifier_json"),
             ScorerIdentifierEntry.class_name.label("scorer_class_name"),
         ).outerjoin(
             outerjoin(

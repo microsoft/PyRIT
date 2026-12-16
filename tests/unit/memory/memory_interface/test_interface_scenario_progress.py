@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import text
 from unit.mocks import get_mock_target_identifier, make_scenario_result
 
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import AttackResultKeysetCursor, MemoryInterface
 from pyrit.models import (
     AtomicAttackIdentifier,
@@ -198,7 +199,7 @@ async def test_scenario_progress_delta_rejects_an_unreadable_legacy_scorer_row(
         )
 
     with pytest.raises(
-        ValueError, match=f"links scorer identifier {scorer.hash}, but that ScorerIdentifiers row holds"
+        MemoryDataException, match=f"links scorer identifier {scorer.hash}, but that ScorerIdentifiers row holds"
     ):
         await sqlite_instance.get_scenario_attack_result_deltas_async(scenario_result_id=scenario_result_id, limit=1)
 
@@ -213,7 +214,9 @@ async def test_scenario_progress_delta_rejects_a_missing_scorer_identifier_row(
     with sqlite_instance.engine.begin() as connection:
         connection.execute(text('DELETE FROM "ScorerIdentifiers" WHERE hash = :hash'), {"hash": scorer.hash})
 
-    with pytest.raises(ValueError, match=f"links scorer identifier {scorer.hash}, but that ScorerIdentifiers row is"):
+    with pytest.raises(
+        MemoryDataException, match=f"links scorer identifier {scorer.hash}, but that ScorerIdentifiers row is"
+    ):
         await sqlite_instance.get_scenario_attack_result_deltas_async(scenario_result_id=scenario_result_id, limit=1)
 
 

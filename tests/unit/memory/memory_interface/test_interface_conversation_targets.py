@@ -11,6 +11,7 @@ from sqlalchemy import event, inspect, text
 from sqlalchemy.engine import Engine
 
 import pyrit
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     ComponentIdentifier,
@@ -183,7 +184,7 @@ async def test_conversation_read_fails_when_linked_identifier_row_is_missing(sql
     with sqlite_instance.engine.begin() as connection:
         connection.execute(text('DELETE FROM "TargetIdentifiers"'))
 
-    with pytest.raises(ValueError, match="TargetIdentifiers row is missing"):
+    with pytest.raises(MemoryDataException, match="TargetIdentifiers row is missing"):
         await sqlite_instance.get_conversation_metadata_async(conversation_id=conversation_id)
 
 

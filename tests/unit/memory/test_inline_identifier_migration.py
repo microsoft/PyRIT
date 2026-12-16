@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
 from pyrit.common import Singleton
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import SQLiteMemory
 from pyrit.memory.memory_models import LEGACY_PYRIT_VERSION, _load_identifier
 from pyrit.memory.migration import run_schema_migrations
@@ -35,6 +36,7 @@ from pyrit.models import (
     ScenarioEvaluationIdentifier,
     ScenarioIdentifier,
     ScorerEvaluationIdentifier,
+    ScorerIdentifier,
     TargetIdentifier,
     ToolEventsObservationPayload,
     TraceCoverage,
@@ -191,8 +193,74 @@ async def test_upgraded_score_with_an_unreadable_identifier_raises_on_read(seede
     engine, db_path, score_ids, _ = seeded_database
     run_schema_migrations(engine=engine, silent=True)
 
-    with pytest.raises(ValueError, match="that ScorerIdentifiers row holds an unreadable legacy identifier"):
+    with pytest.raises(MemoryDataException, match="that ScorerIdentifiers row holds an unreadable legacy identifier"):
         await _read_scores(db_path, score_ids=[score_ids["unreadable"]])
+
+
+async def test_upgrade_of_rows_linked_by_a_plain_hash_keeps_the_identifier_listings_readable():
+    # The previous release stored typed rows but linked each score and conversation by its plain hash, which
+    # differs when the typed projection makes the prompt target's temperature 0 a float. The upgrade relinks
+    # them under that recorded hash, so the listings meet a row keyed by a hash its typed JSON does not produce.
+    target = ComponentIdentifier(
+        class_name="OpenAIChatTarget", class_module="pyrit.prompt_target", params={"temperature": 0}
+    )
+    scorer = ComponentIdentifier(
+        class_name="SelfAskTrueFalseScorer",
+        class_module="pyrit.score",
+        params={"scorer_type": "true_false"},
+        children={"prompt_target": target},
+    ).with_eval_hash(_CURRENT_EVAL_HASH)
+    typed_target = TargetIdentifier.from_component_identifier(target)
+    typed_scorer = ScorerIdentifier.from_component_identifier(scorer)
+    assert (typed_target.hash, typed_scorer.hash) != (target.hash, scorer.hash)
+    with tempfile.TemporaryDirectory() as temp_dir:
+        db_path = os.path.join(temp_dir, "plain-links.db")
+        engine = create_engine(f"sqlite:///{db_path}")
+        try:
+            with engine.begin() as connection:
+                command.upgrade(_config(connection), _PREVIOUS_REVISION)
+                connection.execute(
+                    text(
+                        'INSERT INTO "TargetIdentifiers" (hash, class_name, class_module, identifier_json, '
+                        "pyrit_version) VALUES (:hash, 'OpenAIChatTarget', 'pyrit.prompt_target', :json, '1.0.0')"
+                    ),
+                    {"hash": typed_target.hash, "json": typed_target.model_dump_json()},
+                )
+                connection.execute(
+                    text(
+                        'INSERT INTO "ScorerIdentifiers" (hash, class_name, class_module, identifier_json, '
+                        "pyrit_version, prompt_target_hash) "
+                        "VALUES (:hash, 'SelfAskTrueFalseScorer', 'pyrit.score', :json, '1.0.0', :target)"
+                    ),
+                    {"hash": typed_scorer.hash, "json": typed_scorer.model_dump_json(), "target": typed_target.hash},
+                )
+                score_id = _insert_score(connection, inline=scorer.model_dump_json(), identifier_hash=scorer.hash)
+                connection.execute(
+                    text(
+                        'INSERT INTO "Conversations" (conversation_id, target_identifier, target_identifier_hash, '
+                        "pyrit_version) VALUES ('plain-link', :inline, :hash, '1.0.0')"
+                    ),
+                    {"inline": target.model_dump_json(), "hash": target.hash},
+                )
+            run_schema_migrations(engine=engine, silent=True)
+        finally:
+            engine.dispose()
+
+        with patch.dict(Singleton._instances):
+            Singleton._instances.pop(SQLiteMemory, None)
+            memory = SQLiteMemory(db_path=db_path)
+            try:
+                (score,) = await memory.get_scores_async(score_ids=[score_id])
+                conversation = await memory.get_conversation_metadata_async(conversation_id="plain-link")
+                scorers = await memory.get_scorer_identifiers_async()
+                targets = await memory.get_target_identifiers_async()
+            finally:
+                await memory.dispose_engine_async()
+
+    assert score.scorer_class_identifier == scorer
+    assert conversation.target_identifier == target
+    assert [identifier.hash for identifier in scorers] == [typed_scorer.hash]
+    assert [identifier.hash for identifier in targets] == [typed_target.hash]
 
 
 @pytest.mark.parametrize("eval_hash", [_CURRENT_EVAL_HASH, _OLDER_EVAL_HASH])
@@ -434,12 +502,15 @@ async def test_upgraded_observations_read_the_source_identifiers_they_stored_inl
             assert observation.source_identifier.model_dump() == expected.model_dump()
 
 
-@pytest.mark.parametrize("name", ["unreadable", "empty"])
-async def test_upgraded_observations_without_a_readable_source_fail_loudly(seeded_observations, name):
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [("unreadable", "holds an unreadable legacy identifier"), ("empty", "has no identifier JSON")],
+)
+async def test_upgraded_observations_without_a_readable_source_fail_loudly(seeded_observations, name, reason):
     engine, db_path, observation_ids, _ = seeded_observations
     run_schema_migrations(engine=engine, silent=True)
 
-    with pytest.raises(ValueError, match="has no source identifier"):
+    with pytest.raises(MemoryDataException, match=f"but that ObservationSourceIdentifiers row {reason}"):
         await _read_observations(db_path, [observation_ids[name]])
 
 
@@ -673,7 +744,9 @@ async def test_upgraded_conversation_with_an_unreadable_target_raises_on_read(se
     run_schema_migrations(engine=engine, silent=True)
 
     async with _conversation_memory(db_path) as memory:
-        with pytest.raises(ValueError, match="that TargetIdentifiers row holds an unreadable legacy identifier"):
+        with pytest.raises(
+            MemoryDataException, match="that TargetIdentifiers row holds an unreadable legacy identifier"
+        ):
             await memory.get_conversation_metadata_async(conversation_id=conversation_ids["unreadable"])
 
 
@@ -967,7 +1040,9 @@ async def test_upgraded_piece_with_an_unreadable_converter_raises_on_read(seeded
     run_schema_migrations(engine=engine, silent=True)
 
     async with _conversation_memory(db_path) as memory:
-        with pytest.raises(ValueError, match="that ConverterIdentifiers row holds an unreadable legacy identifier"):
+        with pytest.raises(
+            MemoryDataException, match="that ConverterIdentifiers row holds an unreadable legacy identifier"
+        ):
             await memory.get_message_pieces_async(prompt_ids=[piece_ids[name]])
 
 
@@ -1410,7 +1485,9 @@ async def test_upgraded_scenario_result_with_an_unreadable_identifier_raises_on_
     run_schema_migrations(engine=engine, silent=True)
 
     async with _conversation_memory(db_path) as memory:
-        with pytest.raises(ValueError, match="that ScenarioIdentifiers row holds an unreadable legacy identifier"):
+        with pytest.raises(
+            MemoryDataException, match="that ScenarioIdentifiers row holds an unreadable legacy identifier"
+        ):
             await memory.get_scenario_results_async(scenario_result_ids=[result_ids["unreadable"]])
 
 

@@ -10,6 +10,7 @@ from sqlalchemy import event, inspect, text
 from sqlalchemy.engine import Engine
 
 import pyrit
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     ComponentIdentifier,
@@ -123,7 +124,7 @@ async def test_get_scores_fails_when_linked_identifier_row_is_missing(sqlite_ins
     with sqlite_instance.engine.begin() as connection:
         connection.execute(text('DELETE FROM "ScorerIdentifiers"'))
 
-    with pytest.raises(ValueError, match="ScorerIdentifiers row is missing"):
+    with pytest.raises(MemoryDataException, match="ScorerIdentifiers row is missing"):
         await sqlite_instance.get_scores_async(score_ids=[str(score.id)])
 
 

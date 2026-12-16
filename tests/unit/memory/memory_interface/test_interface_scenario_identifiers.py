@@ -8,6 +8,7 @@ from sqlalchemy import event, inspect, text
 from sqlalchemy.engine import Engine
 from unit.mocks import get_mock_scorer_identifier, get_mock_target_identifier, make_scenario_result
 
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     IdentifierFilter,
@@ -99,7 +100,7 @@ async def test_get_scenario_results_fails_loudly_when_a_linked_identifier_row_is
             text('DELETE FROM "ScenarioIdentifiers" WHERE hash = :hash'), {"hash": result.scenario_identifier.hash}
         )
 
-    with pytest.raises(ValueError, match="but that ScenarioIdentifiers row is missing"):
+    with pytest.raises(MemoryDataException, match="but that ScenarioIdentifiers row is missing"):
         await sqlite_instance.get_scenario_results_async(scenario_result_ids=[str(result.id)])
 
 

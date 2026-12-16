@@ -28,7 +28,7 @@ from pyrit.memory.memory_models import (
     ScenarioResultEntry,
     ScorerIdentifierEntry,
     TargetIdentifierEntry,
-    _readable_identifier_json,
+    _linked_identifier_json,
 )
 from pyrit.models import SCENARIO_CONVERSATIONS_METADATA_KEY, ScenarioDatasetPreparation
 
@@ -233,13 +233,13 @@ class _ScenarioHistoryQueries:
                 scenario_name=row.scenario_name,
                 scenario_version=row.scenario_version,
                 pyrit_version=row.pyrit_version,
-                scenario_identifier=_linked_identifier_json(row=row, link="scenario", table="ScenarioIdentifiers")
+                scenario_identifier=_history_identifier_json(row=row, link="scenario", table="ScenarioIdentifiers")
                 or {},
-                objective_target_identifier=_linked_identifier_json(
+                objective_target_identifier=_history_identifier_json(
                     row=row, link="objective_target", table="TargetIdentifiers"
                 )
                 or {},
-                objective_scorer_identifier=_linked_identifier_json(
+                objective_scorer_identifier=_history_identifier_json(
                     row=row, link="objective_scorer", table="ScorerIdentifiers"
                 ),
                 status=row.scenario_run_state,
@@ -334,9 +334,9 @@ class _ScenarioHistoryQueries:
         )
 
 
-def _linked_identifier_json(*, row: Any, link: str, table: str) -> Any:
+def _history_identifier_json(*, row: Any, link: str, table: str) -> Any:
     """
-    Return one history row's joined identifier JSON, refusing a link whose identifier row is missing.
+    Return one history row's joined identifier JSON, refusing a link memory cannot read.
 
     Args:
         row (Any): The history row, with ``<link>_identifier_hash``, ``<link>_identifier_row_hash``, and
@@ -348,13 +348,17 @@ def _linked_identifier_json(*, row: Any, link: str, table: str) -> Any:
         Any: The identifier JSON, or None when the run links no identifier.
 
     Raises:
-        ValueError: If the run links an identifier whose row is missing or holds an unreadable legacy identifier.
+        MemoryDataException: If the run links an identifier whose row is missing, has no identifier JSON, or
+            holds an unreadable legacy identifier.
     """
     identifier_hash = getattr(row, f"{link}_identifier_hash")
-    description = f"Scenario result {row.id} links {link.replace('_', ' ')} identifier {identifier_hash}"
-    if identifier_hash is not None and getattr(row, f"{link}_identifier_row_hash") is None:
-        raise ValueError(f"{description}, but that {table} row is missing.")
-    return _readable_identifier_json(getattr(row, f"{link}_identifier"), link=description, table=table)
+    return _linked_identifier_json(
+        identifier_hash=identifier_hash,
+        row_found=getattr(row, f"{link}_identifier_row_hash") is not None,
+        identifier_json=getattr(row, f"{link}_identifier"),
+        link=f"Scenario result {row.id} links {link.replace('_', ' ')} identifier {identifier_hash}",
+        table=table,
+    )
 
 
 def _parse_scenario_started_at(*, raw_value: Any) -> datetime | None:

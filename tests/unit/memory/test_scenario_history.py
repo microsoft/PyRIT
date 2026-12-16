@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import text, update
 from sqlalchemy.orm import Session
 
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import MemoryInterface, ScenarioHistoryKeysetCursor, ScenarioHistoryRunRecord
 from pyrit.memory._scenario_history import _ScenarioHistoryQueries
 from pyrit.memory.memory_models import ScenarioResultEntry
@@ -292,7 +293,9 @@ async def test_get_page_rejects_a_link_to_a_missing_identifier_row_async(
     with sqlite_instance.engine.begin() as connection:
         connection.execute(text(f'DELETE FROM "{table}"'))
 
-    with pytest.raises(ValueError, match=f"links {link} identifier [0-9a-f]{{64}}, but that {table} row is missing"):
+    with pytest.raises(
+        MemoryDataException, match=f"links {link} identifier [0-9a-f]{{64}}, but that {table} row is missing"
+    ):
         await _get_page_async(_ScenarioHistoryQueries(memory=sqlite_instance))
 
 
@@ -323,7 +326,8 @@ async def test_get_page_rejects_a_link_to_an_unreadable_legacy_identifier_async(
         )
 
     with pytest.raises(
-        ValueError, match=f"links {link} identifier [0-9a-f]{{64}}, but that {table} row holds an unreadable legacy"
+        MemoryDataException,
+        match=f"links {link} identifier [0-9a-f]{{64}}, but that {table} row holds an unreadable legacy",
     ):
         await _get_page_async(_ScenarioHistoryQueries(memory=sqlite_instance))
 
