@@ -226,9 +226,9 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
     # Concurrent scenario writers can wait several seconds for SQLite's single write lock,
     # which outlasts sqlite3's 5 second default.
     _FILE_BUSY_TIMEOUT_SECONDS: ClassVar[float] = 30.0
-    # Memory migrations drop columns natively and analytics materializes reused projections;
-    # SQLite added both in 3.35.
-    _MINIMUM_SQLITE_VERSION: ClassVar[tuple[int, int, int]] = (3, 35, 0)
+    # Memory migrations drop columns natively and analytics materializes reused projections. SQLite added both
+    # in 3.35, and 3.35.5 fixed defects in the new DROP COLUMN that could corrupt the database file.
+    _MINIMUM_SQLITE_VERSION: ClassVar[tuple[int, int, int]] = (3, 35, 5)
 
     def __init__(
         self,

@@ -40,7 +40,7 @@ The `MemoryDatabaseType` is a `Literal` with 3 options: IN_MEMORY, SQLITE, AZURE
 
 ##  Memory Database Type Options
 
-Both SQLite options need Python to link SQLite 3.35 or newer, and raise an error naming the found version otherwise.
+Both SQLite options need Python to link SQLite 3.35.5 or newer, and raise an error naming the found version otherwise.
 
 **IN_MEMORY:** _In-Memory SQLite Database_
    - This option can be preferable if the user does not care about storing conversations or scores in memory beyond the current process. It is used as the default in most of the PyRIT notebooks.

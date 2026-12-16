@@ -206,7 +206,7 @@ class _ConverterListCounts:
 def upgrade() -> None:
     """Link every inline identifier, then drop the inline columns."""
     bind = op.get_bind()
-    # SQLite memory requires SQLite 3.35, which drops columns in place, so dropping an inline column does not
+    # SQLite memory requires SQLite 3.35.5, which drops columns in place, so dropping an inline column does not
     # rebuild its table. Only making a column required or adding a foreign key still rebuilds one.
     op.add_column("ScoreEntries", sa.Column("scorer_eval_hash", sa.String(64), nullable=True))
     _copy_eval_hashes(bind=bind, inline=_SCORER_IDENTIFIER, eval_hash_column="scorer_eval_hash")
