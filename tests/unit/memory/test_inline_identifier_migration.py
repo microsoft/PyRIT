@@ -289,6 +289,40 @@ async def test_upgraded_eval_hash_filters_return_the_rows_inline_filters_returne
     assert len(inline_matches) == (2 if eval_hash == _CURRENT_EVAL_HASH else 1)
 
 
+@pytest.mark.parametrize("linked", [False, True], ids=["never-linked", "linked"])
+async def test_upgrade_keeps_the_eval_hash_of_a_scorer_that_holds_nan(seeded_database, linked):
+    # SQLite's json_valid and SQL Server's ISJSON reject the NaN that json.dumps writes for a non-finite param.
+    engine, db_path, _, _ = seeded_database
+    scorer = ComponentIdentifier(
+        class_name="FloatScaleThresholdScorer", class_module="pyrit.score", params={"threshold": float("nan")}
+    ).with_eval_hash(_OLDER_EVAL_HASH)
+    with engine.begin() as connection:
+        score_id = _insert_score(
+            connection, inline=json.dumps(scorer.model_dump()), identifier_hash=scorer.hash if linked else None
+        )
+        assert (
+            connection.execute(
+                text('SELECT json_valid(scorer_class_identifier) FROM "ScoreEntries" WHERE id = :id'), {"id": score_id}
+            ).scalar_one()
+            == 0
+        )
+
+    run_schema_migrations(engine=engine, silent=True)
+
+    with engine.connect() as connection:
+        stored_eval_hash = connection.execute(
+            text('SELECT scorer_eval_hash FROM "ScoreEntries" WHERE id = :id'), {"id": score_id}
+        ).scalar_one()
+    assert stored_eval_hash == _OLDER_EVAL_HASH
+    scores = await _read_scores(
+        db_path,
+        identifier_filters=[
+            IdentifierFilter(identifier_type=IdentifierType.SCORER, property_path="$.eval_hash", value=_OLDER_EVAL_HASH)
+        ],
+    )
+    assert score_id in {str(score.id) for score in scores}
+
+
 async def test_upgrade_relinks_a_score_whose_link_names_a_missing_row(seeded_database):
     engine, db_path, _, _ = seeded_database
     scorer = ComponentIdentifier(
@@ -606,6 +640,8 @@ def _seed_conversations(connection: Connection) -> dict[str, str]:
     rows = {
         "current": (_CHAT_TARGET.model_dump_json(), _CHAT_TARGET.hash, "1.0.0"),
         "newer": (_chat_target(pyrit_version="1.1.0").model_dump_json(), _CHAT_TARGET.hash, "1.1.0"),
+        # b2f4c6a8d1e3 backfilled conversations with no version; only the inline target records the writer's.
+        "backfilled": (_chat_target("gpt-backfilled", pyrit_version="1.1.0").model_dump_json(), None, None),
         "never_linked": (_MULTI_TARGET.model_dump_json(), None, "1.0.0"),
         "pre_v1": (json.dumps(_PRE_V1_TARGET), None, None),
         "unreadable": ("not-json", None, "1.0.0"),
@@ -682,6 +718,7 @@ def test_upgrade_links_every_conversation_target_and_drops_the_column(seeded_con
         ).fetchall()
     assert "target_identifier" not in columns
     assert links[conversation_ids["current"]] == links[conversation_ids["newer"]] == _CHAT_TARGET.hash
+    assert links[conversation_ids["backfilled"]] == _chat_target("gpt-backfilled").hash
     assert links[conversation_ids["never_linked"]] == _MULTI_TARGET.hash
     assert sorted(edges) == [(0, _chat_target("gpt-a").hash), (1, _chat_target("gpt-b").hash)]
     assert links[conversation_ids["long_id"]] == _PROBE_TARGET.hash
@@ -690,9 +727,26 @@ def test_upgrade_links_every_conversation_target_and_drops_the_column(seeded_con
     assert links[conversation_ids["empty"]] is None
     assert links[conversation_ids["null"]] is None
     assert (
-        "Conversations.target_identifier: linked 2 row(s) by their recorded hash and 1 legacy row(s) "
+        "Conversations.target_identifier: linked 3 row(s) by their recorded hash and 1 legacy row(s) "
         "without one, and kept 1 unreadable value(s) in sentinel rows; 1 row(s) record no identifier."
     ) in capsys.readouterr().out
+
+
+def test_upgrade_keeps_the_writer_version_of_each_conversation(seeded_conversations):
+    engine, _, conversation_ids, _ = seeded_conversations
+
+    run_schema_migrations(engine=engine, silent=True)
+
+    with engine.connect() as connection:
+        versions = dict(
+            connection.execute(text('SELECT conversation_id, pyrit_version FROM "Conversations"')).fetchall()
+        )
+    # The backfilled row takes its inline target's version; a row that records its own keeps it.
+    assert versions[conversation_ids["backfilled"]] == "1.1.0"
+    assert versions[conversation_ids["current"]] == "1.0.0"
+    assert versions[conversation_ids["newer"]] == "1.1.0"
+    # A pre-v1.0 target records no version, so its conversation stays unversioned.
+    assert versions[conversation_ids["pre_v1"]] is None
 
 
 async def test_upgraded_conversations_read_the_targets_they_stored_inline(seeded_conversations):
@@ -706,11 +760,14 @@ async def test_upgraded_conversations_read_the_targets_they_stored_inline(seeded
             if name != "unreadable"
         }
 
-    for name in ("current", "newer", "never_linked", "pre_v1", "long_id"):
+    for name in ("current", "newer", "backfilled", "never_linked", "pre_v1", "long_id"):
         inline, version = inline_values[conversation_ids[name]]
+        # A backfilled conversation reports the version its inline target recorded.
+        version = version or json.loads(inline).get("pyrit_version")
         expected = _load_identifier(json.loads(inline), pyrit_version=version or LEGACY_PYRIT_VERSION)
         assert stored[name].target_identifier == expected
         assert stored[name].target_identifier.model_dump() == expected.model_dump()
+    assert stored["backfilled"].target_identifier.pyrit_version == "1.1.0"
     assert stored["pre_v1"].target_identifier.params == {"endpoint": "https://legacy.invalid", "model_name": "gpt-35"}
     for name in ("empty", "null"):
         assert stored[name].target_identifier is None
@@ -775,7 +832,7 @@ async def test_upgrade_relinks_a_conversation_whose_link_names_a_missing_row(see
     ("property_path", "value", "inline_match_count"),
     [
         ("$.eval_hash", ObjectiveTargetEvaluationIdentifier(_CHAT_TARGET).eval_hash, 0),
-        ("$.pyrit_version", "1.1.0", 1),
+        ("$.pyrit_version", "1.1.0", 2),
         ("$.model_name", "gpt-4o", 2),
         ("$.class_name", "RoundRobinTarget", 1),
     ],
@@ -819,7 +876,7 @@ def test_upgrade_keeps_the_conversation_column_when_a_row_cannot_be_linked(seede
 
     with (
         patch.object(v1_identifiers, "_update_conversation_target_links", return_value=(0, 0)),
-        pytest.raises(RuntimeError, match=r"4 Conversations\.target_identifier value\(s\) could not be linked"),
+        pytest.raises(RuntimeError, match=r"5 Conversations\.target_identifier value\(s\) could not be linked"),
     ):
         run_schema_migrations(engine=engine, silent=True)
 
@@ -840,7 +897,7 @@ def test_downgrade_restores_each_conversation_inline_target(seeded_conversations
         )
 
     assert columns["target_identifier"]["nullable"] is True
-    for name in ("current", "never_linked", "pre_v1", "long_id"):
+    for name in ("current", "backfilled", "never_linked", "pre_v1", "long_id"):
         conversation_id = conversation_ids[name]
         assert json.loads(restored[conversation_id]) == json.loads(inline_values[conversation_id][0])
     # Conversations of one target share its first writer's row, so the newer one gets that value back.
@@ -888,6 +945,8 @@ def _seed_pieces(connection: Connection) -> dict[str, str]:
         # The v1.0 backfill skipped the converter without a hash and numbered the rest without it.
         "renumbered": (json.dumps([_PRE_V1_CONVERTER, base64]), [_BASE64.hash], "1.0.0"),
         "never_linked": (json.dumps([_stored(_TRANSLATION), base64]), [], "1.0.0"),
+        # Entries that record no converter, which the previous release skipped when it read the list.
+        "nothing": (json.dumps([None, {}, base64]), [], "1.0.0"),
         "pre_v1": (json.dumps([_PRE_V1_CONVERTER]), [], None),
         "unreadable_element": (json.dumps(["not-a-converter", base64]), [], "1.0.0"),
         "unreadable": ("not-json", [], "1.0.0"),
@@ -992,6 +1051,7 @@ def test_upgrade_links_every_converter_list_in_order_and_drops_the_column(seeded
     assert (stored[legacy_hash][:2], base64_hash) == ((_PRE_V1_CONVERTER, "ROT13Converter"), _BASE64.hash)
     assert links[piece_ids["pre_v1"]] == [legacy_hash]
     assert links[piece_ids["never_linked"]] == [_TRANSLATION.hash, _BASE64.hash]
+    assert links[piece_ids["nothing"]] == [_BASE64.hash]
     assert stored[_TRANSLATION.hash][2] == _chat_target("gpt-4o-mini").hash
     sentinel_hash, base64_hash = links[piece_ids["unreadable_element"]]
     assert (stored[sentinel_hash][0], base64_hash) == (
@@ -1005,9 +1065,10 @@ def test_upgrade_links_every_converter_list_in_order_and_drops_the_column(seeded
     for name in ("stale_links", "empty", "null"):
         assert piece_ids[name] not in links
     assert (
-        "PromptMemoryEntries.converter_identifiers: kept 3 piece(s) already linked in order, linked 5 never-linked "
+        "PromptMemoryEntries.converter_identifiers: kept 3 piece(s) already linked in order, linked 6 never-linked "
         "piece(s), and relinked 2 whose links differed from their list; stored 2 converter(s) without a recorded "
-        "hash as written and kept 3 unreadable value(s) in sentinel rows."
+        "hash as written and kept 3 unreadable value(s) in sentinel rows; skipped 2 null or empty value(s) that "
+        "record no converter."
     ) in capsys.readouterr().out
 
 
@@ -1019,11 +1080,13 @@ async def test_upgraded_pieces_read_the_converters_they_stored_inline(seeded_pie
         pieces = await memory.get_message_pieces_async(prompt_ids=_readable_piece_ids(piece_ids))
     stored = {str(piece.id): piece.converter_identifiers for piece in pieces}
 
-    for name in ("linked", "repeated", "newer", "renumbered", "never_linked", "pre_v1"):
+    for name in ("linked", "repeated", "newer", "renumbered", "never_linked", "nothing", "pre_v1"):
         inline, version = inline_values[piece_ids[name]]
+        # The previous release read null and {} entries as no converter and left them out.
         expected = [
             _load_identifier(converter, pyrit_version=version or LEGACY_PYRIT_VERSION)
             for converter in json.loads(inline)
+            if converter
         ]
         assert stored[piece_ids[name]] == expected
         assert [converter.model_dump() for converter in stored[piece_ids[name]]] == [
@@ -1049,8 +1112,8 @@ async def test_upgraded_piece_with_an_unreadable_converter_raises_on_read(seeded
 @pytest.mark.parametrize(
     ("element_path", "value", "inline_match_count"),
     [
-        ("$.class_name", "base64converter", 6),
-        ("$.hash", _BASE64.hash, 6),
+        ("$.class_name", "base64converter", 7),
+        ("$.hash", _BASE64.hash, 7),
         ("$.pyrit_version", "1.1.0", 1),
         ("$.children.converter_target.model_name", "gpt-4o-mini", 1),
         ("$.eval_hash", _CURRENT_EVAL_HASH, 0),
@@ -1100,7 +1163,7 @@ def test_upgrade_keeps_the_converter_column_when_a_list_cannot_be_linked(seeded_
     with (
         patch.object(v1_identifiers, "_insert_converter_link_chunks"),
         pytest.raises(
-            RuntimeError, match=r"6 PromptMemoryEntries\.converter_identifiers list\(s\) could not be linked in order"
+            RuntimeError, match=r"7 PromptMemoryEntries\.converter_identifiers list\(s\) could not be linked in order"
         ),
     ):
         run_schema_migrations(engine=engine, silent=True)

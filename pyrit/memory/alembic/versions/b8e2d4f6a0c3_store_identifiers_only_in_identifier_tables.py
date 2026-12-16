@@ -18,7 +18,8 @@ inline columns. Upgrade a deployment's database before deploying code from this 
   observation must have. No filter reads a per-observation stamp from the source identifier.
 * ``Conversations.target_identifier``: conversations link ``TargetIdentifiers`` through
   ``target_identifier_hash``. Targets carry no eval hash, and the version that wrote each
-  conversation stays in ``Conversations.pyrit_version``.
+  conversation stays in ``Conversations.pyrit_version``, which takes the inline target's version
+  where the ``b2f4c6a8d1e3`` backfill left it NULL.
 * ``PromptMemoryEntries.converter_identifiers``: each message piece links its converters in
   ``ConverterIdentifiers``, in the order it applied them, through ``PromptConverterIdentifiers``.
   The v1.0 backfill skipped converters it could not read and numbered the rest without them, so
@@ -199,6 +200,7 @@ class _ConverterListCounts:
     relinked: int = 0
     legacy: int = 0
     sentinel: int = 0
+    empty: int = 0
 
 
 def upgrade() -> None:
@@ -207,7 +209,11 @@ def upgrade() -> None:
     # SQLite memory requires SQLite 3.35.5, which drops columns in place, so dropping an inline column does not
     # rebuild its table. Only making a column required or adding a foreign key still rebuilds one.
     op.add_column("ScoreEntries", sa.Column("scorer_eval_hash", sa.String(64), nullable=True))
-    _copy_eval_hashes(bind=bind, inline=_SCORER_IDENTIFIER, eval_hash_column="scorer_eval_hash")
+    _copy_inline_stamps(
+        bind=bind,
+        inline=_SCORER_IDENTIFIER,
+        stamps=[_InlineStamp(key="eval_hash", column="scorer_eval_hash", max_length=_EVAL_HASH_STAMP_LENGTH)],
+    )
     _unlink_missing_identifier_rows(bind=bind, inline=_SCORER_IDENTIFIER)
     _link_inline_identifiers(bind=bind, inline=_SCORER_IDENTIFIER)
     op.drop_column("ScoreEntries", "scorer_class_identifier")
@@ -224,6 +230,12 @@ def upgrade() -> None:
         )
         batch_op.drop_column("source_identifier")
 
+    # Conversations b2f4c6a8d1e3 backfilled record their writer's version only in the inline target.
+    _copy_inline_stamps(
+        bind=bind,
+        inline=_CONVERSATION_TARGET_IDENTIFIER,
+        stamps=[_InlineStamp(key="pyrit_version", column="pyrit_version")],
+    )
     _unlink_missing_identifier_rows(bind=bind, inline=_CONVERSATION_TARGET_IDENTIFIER)
     _link_inline_identifiers(bind=bind, inline=_CONVERSATION_TARGET_IDENTIFIER)
     op.drop_column("Conversations", "target_identifier")
@@ -232,7 +244,11 @@ def upgrade() -> None:
     op.drop_column("PromptMemoryEntries", "converter_identifiers")
 
     _add_scenario_result_links(bind=bind)
-    _copy_eval_hashes(bind=bind, inline=_SCENARIO_SCORER_IDENTIFIER, eval_hash_column="objective_scorer_eval_hash")
+    _copy_inline_stamps(
+        bind=bind,
+        inline=_SCENARIO_SCORER_IDENTIFIER,
+        stamps=[_InlineStamp(key="eval_hash", column="objective_scorer_eval_hash", max_length=_EVAL_HASH_STAMP_LENGTH)],
+    )
     _unlink_missing_identifier_rows(bind=bind, inline=_SCENARIO_IDENTIFIER)
     for inline in (_SCENARIO_IDENTIFIER, _SCENARIO_TARGET_IDENTIFIER, _SCENARIO_SCORER_IDENTIFIER):
         _link_inline_identifiers(bind=bind, inline=inline)
@@ -443,20 +459,50 @@ def _legacy_class(value: dict[str, Any]) -> tuple[str | None, str | None]:
     )
 
 
-def _copy_eval_hashes(*, bind: Any, inline: _InlineIdentifier, eval_hash_column: str) -> None:
-    """Keep the eval hash each row was written with; the shared identifier row cannot hold it."""
-    if bind.dialect.name == "mssql":
-        is_json = f'ISJSON("{inline.column}") = 1'
-        eval_hash = f"JSON_VALUE(\"{inline.column}\", '$.eval_hash')"
-    else:
-        is_json = f'json_valid("{inline.column}")'
-        eval_hash = f"json_extract(\"{inline.column}\", '$.eval_hash')"
-    bind.execute(
+@dataclass(frozen=True)
+class _InlineStamp:
+    """A stamp an inline identifier records, and the column on its own row that keeps it once the copy is gone."""
+
+    key: str
+    column: str
+    #: The longest value the column stores.
+    max_length: int | None = None
+
+
+_EVAL_HASH_STAMP_LENGTH = 64
+
+
+def _copy_inline_stamps(*, bind: Any, inline: _InlineIdentifier, stamps: Sequence[_InlineStamp]) -> None:
+    """
+    Keep the stamps each row's inline identifier was written with, which the shared identifier row cannot hold.
+
+    Each stamp is copied, when it is a string that fits, into a column that is still NULL. The values are decoded
+    in Python, as the link pass decodes them, so JSON the database's own JSON functions reject (such as ``NaN``)
+    keeps its stamps too.
+    """
+    null_columns = " OR ".join(f'"{stamp.column}" IS NULL' for stamp in stamps)
+    selected = ", ".join(f'"{stamp.column}"' for stamp in stamps)
+    rows = bind.execute(
         sa.text(
-            f'UPDATE "{inline.table}" SET "{eval_hash_column}" = CASE WHEN {is_json} THEN {eval_hash} END '
-            f"WHERE {is_json}"
+            f'SELECT "{inline.id_column}", "{inline.column}", {selected} FROM "{inline.table}" '
+            f'WHERE "{inline.column}" IS NOT NULL AND ({null_columns})'
         )
-    )
+    ).fetchall()
+    for stamp_index, stamp in enumerate(stamps):
+        updates = []
+        for row in rows:
+            value = _decode(row[1])
+            stamped = value.get(stamp.key) if isinstance(value, dict) else None
+            if row[2 + stamp_index] is not None or not isinstance(stamped, str):
+                continue
+            if stamp.max_length is not None and len(stamped) > stamp.max_length:
+                continue
+            updates.append({"row_id": row[0], "value": stamped})
+        if updates:
+            bind.execute(
+                sa.text(f'UPDATE "{inline.table}" SET "{stamp.column}" = :value WHERE "{inline.id_column}" = :row_id'),
+                updates,
+            )
 
 
 def _restore_inline_identifiers(
@@ -592,7 +638,7 @@ def _link_converter_lists(*, bind: Any) -> None:
     Converters carrying the hash they were written with get the v1.0 identifier graph. Older dicts the
     identifier models still read are stored as written under the SHA-256 of their JSON, and anything
     else, including a stored value that is not a list, is kept verbatim in a sentinel row. A piece that
-    applied one converter twice links it twice.
+    applied one converter twice links it twice. Entries that record no converter (null or ``{}``) are skipped.
 
     Raises:
         RuntimeError: If a piece's links still differ from its inline list, so the column must stay.
@@ -602,6 +648,7 @@ def _link_converter_lists(*, bind: Any) -> None:
     relinked_piece_ids: list[Any] = []
     new_links: list[tuple[Any, int, str]] = []
     for piece_id, raw_value, links in _converter_lists(bind=bind):
+        counts.empty += _empty_converter_entries(raw_value)
         hashes = [
             _store_converter(bind=bind, inserter=inserter, raw_value=raw, value=value, counts=counts)
             for raw, value in _inline_converters(raw_value)
@@ -631,7 +678,7 @@ def _link_converter_lists(*, bind: Any) -> None:
         f"PromptMemoryEntries.converter_identifiers: kept {counts.kept} piece(s) already linked in order, linked "
         f"{counts.linked} never-linked piece(s), and relinked {counts.relinked} whose links differed from their "
         f"list; stored {counts.legacy} converter(s) without a recorded hash as written and kept {counts.sentinel} "
-        "unreadable value(s) in sentinel rows."
+        f"unreadable value(s) in sentinel rows; skipped {counts.empty} null or empty value(s) that record no converter."
     )
 
 
@@ -663,18 +710,34 @@ def _piece_key(piece_id: Any) -> str:
 
 def _inline_converters(raw_value: Any) -> list[tuple[Any, Any]]:
     """
-    Split a stored converter list into its converters.
+    Split a stored converter list into the converters it records.
 
     Returns:
         list[tuple[Any, Any]]: Each converter's stored and decoded value. A stored value that is not a
-            list is one unreadable converter, kept whole.
+            list is one unreadable converter, kept whole. Entries that record no converter (null or
+            ``{}``) are left out, as the previous release skipped them when it read the list.
     """
     value = _decode(raw_value)
     if value is None:
         return []
     if not isinstance(value, list):
         return [(raw_value, _UNREADABLE)]
-    return [(converter, converter) for converter in value]
+    return [(converter, converter) for converter in value if not _records_no_converter(converter)]
+
+
+def _empty_converter_entries(raw_value: Any) -> int:
+    """
+    Count the entries of a stored converter list that record no converter.
+
+    Returns:
+        int: The number of null or ``{}`` entries.
+    """
+    value = _decode(raw_value)
+    return sum(1 for converter in value if _records_no_converter(converter)) if isinstance(value, list) else 0
+
+
+def _records_no_converter(value: Any) -> bool:
+    return value is None or value == {}
 
 
 def _store_converter(*, bind: Any, inserter: Any, raw_value: Any, value: Any, counts: _ConverterListCounts) -> str:
