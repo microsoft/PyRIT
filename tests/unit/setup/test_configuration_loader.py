@@ -1072,20 +1072,20 @@ def test_load_with_overrides_rejects_scenario_config_block():
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_load_with_overrides_skips_directory_in_place_of_default_config(tmp_path, caplog, strict):
-    # Docker creates a directory when a file it bind-mounts is missing, as the GUI service in
-    # docker/docker-compose.yaml does for ~/.pyrit/.pyrit_conf. The GUI backend loads strictly.
+def test_load_with_overrides_rejects_directory_in_place_of_default_config(tmp_path: pathlib.Path, strict: bool) -> None:
     config_path = tmp_path / ".pyrit_conf"
     config_path.mkdir()
 
     with (
         mock.patch("pyrit.setup.configuration_loader.DEFAULT_CONFIG_PATH", config_path),
-        caplog.at_level("WARNING", logger="pyrit.setup.environment_loading"),
+        pytest.raises(ValueError) as error,
     ):
-        config = ConfigurationLoader.load_with_overrides(strict=strict)
+        ConfigurationLoader.load_with_overrides(strict=strict)
 
-    assert config.memory_db_type == ConfigurationLoader().memory_db_type
-    assert f"Ignoring {config_path}: it is a directory, not a file" in caplog.text
+    assert str(config_path) in str(error.value)
+    assert "not a regular file" in str(error.value)
+    assert "Docker" in str(error.value)
+    assert "replace it with a file" in str(error.value)
 
 
 def test_load_with_overrides_rejects_scenario_block_in_default_config(tmp_path):

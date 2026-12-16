@@ -19,6 +19,7 @@ from pyrit.setup.environment_loading import (
     _warn_about_dotenv_file,
     load_environment_async,
     load_environment_files,
+    resolve_environment_async,
 )
 
 
@@ -50,6 +51,40 @@ class TestLoadEnvironmentFiles:
         ):
             assert load_environment_files(env_files=None, silent=True) is expected_loaded
             assert os.environ == expected_environment
+
+    @pytest.mark.parametrize("filename", [".env", ".env.local"])
+    def test_default_directory_is_rejected(self, tmp_path: pathlib.Path, filename: str) -> None:
+        directory = tmp_path / filename
+        directory.mkdir()
+
+        with (
+            mock.patch("pyrit.setup.environment_loading.path.CONFIGURATION_DIRECTORY_PATH", tmp_path),
+            mock.patch.dict(os.environ, {}, clear=True),
+            pytest.raises(ValueError) as error,
+        ):
+            load_environment_files(env_files=None, silent=True)
+
+        assert str(directory) in str(error.value)
+        assert "Docker" in str(error.value)
+        assert "replace it with a file" in str(error.value)
+
+    @pytest.mark.parametrize("filename", [".env", ".env.local"])
+    @pytest.mark.parametrize("mode", ["load", "resolve"])
+    async def test_default_directory_is_rejected_async(self, tmp_path: pathlib.Path, filename: str, mode: str) -> None:
+        directory = tmp_path / filename
+        directory.mkdir()
+        loader = load_environment_async if mode == "load" else resolve_environment_async
+
+        with (
+            mock.patch("pyrit.setup.environment_loading.path.CONFIGURATION_DIRECTORY_PATH", tmp_path),
+            mock.patch.dict(os.environ, {}, clear=True),
+            pytest.raises(ValueError) as error,
+        ):
+            await loader(env_files=None, env_akv_ref=None, env_akv_strict=True, silent=True)
+
+        assert str(directory) in str(error.value)
+        assert "Docker" in str(error.value)
+        assert "replace it with a file" in str(error.value)
 
     @pytest.mark.parametrize(
         ("base", "local", "initial_environment", "include_default_base", "expected_environment"),
@@ -123,27 +158,6 @@ class TestLoadEnvironmentFiles:
 
                 assert loaded is False
                 assert "EXPORTED_SECRET" not in os.environ
-
-    @mock.patch("pyrit.setup.environment_loading.path.CONFIGURATION_DIRECTORY_PATH")
-    def test_default_discovery_skips_directory_in_place_of_env_local(self, mock_config_path, caplog):
-        # Docker creates a directory when a file it bind-mounts is missing, as
-        # docker/docker-compose.yaml does for ~/.pyrit/.env.local.
-        with tempfile.TemporaryDirectory() as temp_dir:
-            temp_path = pathlib.Path(temp_dir)
-            (temp_path / ".env").write_text("FROM_BASE=base", encoding="utf-8")
-            (temp_path / ".env.local").mkdir()
-            mock_config_path.__truediv__ = lambda self, other: temp_path / other
-
-            with (
-                mock.patch.dict(os.environ, {}, clear=True),
-                caplog.at_level("WARNING", logger="pyrit.setup.environment_loading"),
-            ):
-                loaded = load_environment_files(env_files=None)
-
-                assert loaded is True
-                assert os.environ["FROM_BASE"] == "base"
-
-        assert f"Ignoring {temp_path / '.env.local'}: it is a directory, not a file" in caplog.text
 
     @mock.patch("pyrit.setup.environment_loading.path.CONFIGURATION_DIRECTORY_PATH")
     def test_explicit_env_file_does_not_emit_auto_discovery_warning(self, mock_config_path, caplog):

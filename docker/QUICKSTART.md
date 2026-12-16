@@ -6,7 +6,7 @@ Docker container for PyRIT with support for both **Jupyter Notebook** and **GUI*
 - Docker installed and running
 - `~/.pyrit/.env` with your API keys
 - `~/.pyrit/.pyrit_conf` with your configuration (operator, operation, initializers)
-- Optionally, `~/.pyrit/.env.local` for additional environment overrides
+- `~/.pyrit/.env.local` for additional environment overrides (optional with the Python launcher; required for Compose)
 
 ## Azure Authentication in Docker
 
@@ -86,6 +86,12 @@ First follow [Source Build Provenance](./README.md#source-build-provenance) to
 export the full source commit and exact dirty flag in the current shell, and
 build the devcontainer base image as described in [Build and Start](./README.md#build-and-start).
 From the `docker/` directory, use profiles to run specific modes:
+
+Unlike the Python run script, Compose requires `.env.local` for both profiles
+and a valid `.pyrit_conf` for the GUI, even when you need no overrides.
+Follow [environment-file setup](../doc/getting_started/install_docker.md#2-set-up-environment-files)
+first. `.env.local` can be empty, and `{}` in `.pyrit_conf` keeps the defaults.
+Docker can otherwise create directories at these file paths.
 
 ```bash
 # Jupyter mode
