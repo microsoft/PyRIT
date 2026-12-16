@@ -61,15 +61,18 @@ async def test_render_async_escapes_html_and_pipes_in_cells(printer):
         preset_name='suite | <img src="x">',
         state=ScenarioSuiteSubmissionState.SUBMISSION_FAILED,
     )
-    entry.error = "bad <script>alert(1)</script> | pipe\nline2"
+    entry.error = "bad <script>alert(1)</script> | ![img](https://evil.test/x)\r\nline2\rline3\x1b]0;osc\x07"
     execution = make_suite_execution(entries=[entry])
 
     rendered = await printer.render_async(execution, results={})
 
     assert "<img " not in rendered
     assert "<script>" not in rendered
+    assert "\x1b" not in rendered
+    assert "\r" not in rendered
     assert "suite \\| &lt;img src=&quot;x&quot;&gt;" in rendered
-    assert "error: bad &lt;script&gt;alert(1)&lt;/script&gt; \\| pipe line2" in rendered
+    assert "\\!\\[img\\]\\(https://evil.test/x\\)" in rendered
+    assert "line2 line3" in rendered
 
 
 async def test_memory_printer_loads_missing_results_and_writes_file(tmp_path: Path):
