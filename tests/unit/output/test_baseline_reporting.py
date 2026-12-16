@@ -95,7 +95,7 @@ async def test_mixed_populations_keep_baseline_out_of_attack_rate(shared_name):
     assert payload["stats"]["overall_success_rate"] == 100
     assert payload["baseline_statistics"]["success_percentage"] == 0
     html = await HtmlScenarioReportPrinter().render_async(
-        {"scenario_result_id": str(result.id), "overview": payload, "conversations": []}
+        {"view": "full", "scenario_result_id": str(result.id), "overview": payload, "conversations": []}
     )
     assert "Baseline/control groups are excluded from the attack totals above" in html
     text = await PrettyScenarioResultPrinter(enable_colors=False).render_async(result)
@@ -133,7 +133,7 @@ async def test_baseline_only_is_not_an_attack_failure(baseline_outcome):
     assert "None%" not in text
     assert f"Success Rate: {baseline_rate}%" in text.split("Baseline Statistics", 1)[1]
     html = await HtmlScenarioReportPrinter().render_async(
-        {"scenario_result_id": str(result.id), "overview": scenario, "conversations": []}
+        {"view": "full", "scenario_result_id": str(result.id), "overview": scenario, "conversations": []}
     )
     assert ">N/A</div>" in html
     assert "None%" not in html
@@ -155,7 +155,7 @@ async def test_legacy_name_does_not_invent_baseline_identity():
     assert overview.success_rate == 50
     payload = json.loads(await JsonScenarioResultPrinter().render_async(result))
     html = await HtmlScenarioReportPrinter().render_async(
-        {"scenario_result_id": str(result.id), "overview": payload, "conversations": []}
+        {"view": "full", "scenario_result_id": str(result.id), "overview": payload, "conversations": []}
     )
     assert "Baseline/control groups are excluded" not in html
 
