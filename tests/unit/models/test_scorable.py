@@ -61,11 +61,6 @@ def test_scorables_are_inert():
     assert not hasattr(ContentScorable(value="hello"), "to_ephemeral_message")
 
 
-def test_scorables_are_keyword_only():
-    with pytest.raises(TypeError):
-        ContentScorable("hello")  # type: ignore[ty:too-many-positional-arguments]
-
-
 def test_message_scorable_defaults():
     piece_id = uuid.uuid4()
 

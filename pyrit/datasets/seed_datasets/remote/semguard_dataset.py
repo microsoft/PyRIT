@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -65,13 +65,22 @@ class _SemGuardDataset(_RemoteDatasetLoader):
     Paper: SemGuard: A Triple-Anchor Semantic Security Gateway for Multilingual
     Prompt Attack Detection in Large Language Models (IEEE AEECT 2026)
 
-    Dataset license: CC BY 4.0.
+    License: CC BY 4.0, the license tag of the Hugging Face dataset card.
 
     Note: The IMPERSONATION category is intentionally small (3 samples) — during
     dataset validation, judges disagreed on 98.2% of generated impersonation
     candidates, reflecting genuine ambiguity between impersonation and legitimate
     role-play. Included for completeness rather than statistical coverage.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0")
+    paper = DatasetPaper(
+        title=(
+            "SemGuard: A Triple-Anchor Semantic Security Gateway for Multilingual Prompt Attack Detection in "
+            "Large Language Models"
+        ),
+        url="https://doi.org/10.1109/AEECT69724.2026.11657880",
+    )
 
     HARM_CATEGORY_ALIAS_OVERRIDES: dict[str, list[HarmCategory]] = {
         "injection_jailbreak": [HarmCategory.DECEPTION],

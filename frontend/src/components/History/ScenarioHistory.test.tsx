@@ -950,10 +950,10 @@ describe('ScenarioHistory', () => {
       filters: scenarioHistoryFiltersFromSearchParams(new URLSearchParams('status=QUEUED')),
     })
 
-    await waitFor(() => expect(mockedScenariosApi.listRuns).toHaveBeenCalledWith(
-      expect.objectContaining({ run_statuses: ['QUEUED'] }),
-    ))
     await screen.findByTestId('scenario-history-empty')
+    expect(mockedScenariosApi.listRuns).toHaveBeenCalledWith(
+      expect.objectContaining({ run_statuses: ['QUEUED'] }),
+    )
   })
 
   it('serializes filters, paginates by cursor, and refreshes from the first page', async () => {
@@ -1063,10 +1063,12 @@ describe('ScenarioHistory', () => {
 
     history.rerender(
       <FluentProvider theme={webLightTheme}>
-        <ScenarioHistory
-          {...defaultProps}
-          filters={{ ...DEFAULT_SCENARIO_HISTORY_FILTERS, statuses: ['FAILED'] }}
-        />
+        <main>
+          <ScenarioHistory
+            {...defaultProps}
+            filters={{ ...DEFAULT_SCENARIO_HISTORY_FILTERS, statuses: ['FAILED'] }}
+          />
+        </main>
       </FluentProvider>,
     )
 
@@ -1077,11 +1079,14 @@ describe('ScenarioHistory', () => {
       expect.objectContaining({ cursor: undefined, run_statuses: ['FAILED'] }),
     )
 
-    resolveFilteredRequest?.({
-      items: [RUN],
-      pagination: { limit: 25, has_more: false },
+    await act(async () => {
+      resolveFilteredRequest?.({
+        items: [RUN],
+        pagination: { limit: 25, has_more: false },
+      })
     })
     expect(await screen.findByTestId('scenario-history-table')).toBeInTheDocument()
+    expect(mockedScenariosApi.listCatalog).toHaveBeenCalledTimes(1)
   })
 
   describe('pagination across filter visits', () => {

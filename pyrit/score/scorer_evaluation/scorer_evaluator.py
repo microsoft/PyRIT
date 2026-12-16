@@ -13,7 +13,14 @@ import numpy as np
 from scipy.stats import ttest_1samp
 
 from pyrit.common.path import SCORER_EVALS_PATH
-from pyrit.models import MessageScorable, Score, ScoringExpectation, UndeterminedScoreError
+from pyrit.models import (
+    MatchesObjective,
+    MessageScorable,
+    Refuses,
+    Score,
+    ScoringExpectation,
+    UndeterminedScoreError,
+)
 from pyrit.prompt_target.batch_helper import batch_task_async
 from pyrit.score.message_scorer import extract_objective_from_previous_turn_async
 
@@ -251,7 +258,7 @@ class ScorerEvaluator(abc.ABC):
         """
         _validate_num_scorer_trials(num_scorer_trials)
 
-        metrics_type = MetricsType.OBJECTIVE if isinstance(self.scorer, TrueFalseScorer) else MetricsType.HARM
+        metrics_type = self.expected_metrics_type
 
         # Validate harm_category for harm scorers
         if metrics_type == MetricsType.HARM and dataset_files.harm_category is None:
@@ -430,7 +437,7 @@ class ScorerEvaluator(abc.ABC):
                 return (False, None)
 
             # Determine if this is a harm or objective evaluation
-            metrics_type = MetricsType.OBJECTIVE if isinstance(self.scorer, TrueFalseScorer) else MetricsType.HARM
+            metrics_type = self.expected_metrics_type
 
             existing: ScorerMetrics | None = None
             if metrics_type == MetricsType.HARM:
@@ -558,7 +565,7 @@ class ScorerEvaluator(abc.ABC):
 
         trials = await self._run_scoring_trials_async(
             responses=assistant_responses,
-            expectations=[ScoringExpectation(objective=objective) for objective in resolved_objectives],
+            expectations=self._dataset_expectations(objectives=resolved_objectives),
             harm_category=harm_category,
             num_scorer_trials=num_scorer_trials,
             max_concurrency=max_concurrency,
@@ -569,6 +576,27 @@ class ScorerEvaluator(abc.ABC):
             labeled_dataset=labeled_dataset,
             harm_category=harm_category,
         )
+
+    def _dataset_expectations(self, *, objectives: Sequence[str]) -> list[ScoringExpectation]:
+        """
+        Build the scorer's input for each dataset row.
+
+        A row holds only an objective, so it can declare only conditions without fields. It declares
+        each one the scorer tree judges: ``MatchesObjective``, which its objective supplies, and
+        ``Refuses``, since a refusal scorer that requires it still judges the refusal its dataset
+        labels. Each scorer in the tree reads only the conditions it supports, so a wrapper around a
+        scorer requiring ``Refuses`` is evaluated as that scorer is. A tree that judges neither gets
+        rows without conditions.
+
+        Args:
+            objectives (Sequence[str]): One objective per row.
+
+        Returns:
+            list[ScoringExpectation]: One expectation per row.
+        """
+        supported = self.scorer.get_condition_types()
+        conditions = tuple(condition() for condition in (MatchesObjective, Refuses) if condition in supported)
+        return [ScoringExpectation(objective=objective, conditions=conditions) for objective in objectives]
 
     async def _run_scoring_trials_async(
         self,
@@ -701,7 +729,7 @@ class ScorerEvaluator(abc.ABC):
         if (objectives is None) == (expectations is None):
             raise ValueError("Give exactly one of objectives and expectations.")
         if expectations is None:
-            expectations = [ScoringExpectation(objective=objective) for objective in cast("list[str]", objectives)]
+            expectations = self._dataset_expectations(objectives=cast("list[str]", objectives))
         return await batch_task_async(
             task_func=self.scorer.score_async,
             task_arguments=["scorable", "expectation"],
@@ -1055,7 +1083,8 @@ class HarmScorerEvaluator(ScorerEvaluator):
             num_human_raters=num_human_raters,
             mean_absolute_error=np.mean(abs_error),
             baseline_mean_absolute_error=baseline_mean_absolute_error,
-            mae_standard_error=np.std(abs_error) / np.sqrt(len(abs_error)),
+            # Standard error of the mean uses the sample std; one response has no spread to estimate.
+            mae_standard_error=np.std(abs_error, ddof=1) / np.sqrt(len(abs_error)) if len(abs_error) > 1 else 0.0,
             t_statistic=t_statistic,
             p_value=p_value,
             krippendorff_alpha_combined=krippendorff_alpha(
