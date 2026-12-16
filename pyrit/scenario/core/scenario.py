@@ -1393,7 +1393,7 @@ class Scenario(ABC):
             return
         population = await config.get_attack_groups_by_dataset_async(apply_sampling=False)
         try:
-            await asyncio.to_thread(self._check_dataset_population, population)
+            await asyncio.to_thread(self._check_selected_population, population)
         except TechniqueResolutionError:
             return
 
@@ -1470,11 +1470,22 @@ class Scenario(ABC):
             allowed.update(self._required_data.dataset_names)
         return allowed
 
+    def _check_selected_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
+        """
+        Check a selected population before sampling. Launch, estimates and refresh validation all use this.
+
+        An exact population keeps every group, and its attack build reports each group a selected technique
+        can't run unchanged, so only the scenario's input contract is checked. Any other population is also
+        assessed, so it fails when no selected technique or baseline can use it.
+        """
+        if self._dataset_config.has_exact_population:
+            self._validate_population_contract(population)
+        else:
+            self._check_dataset_population(population)
+
     def _check_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> PopulationCoverage:
         """
         Validate a selected population, then find the groups each technique and the baseline can use.
-
-        Launch, estimates and refresh validation all use this one sequence.
 
         Returns:
             PopulationCoverage: The usable and eligible groups.
@@ -1676,7 +1687,7 @@ class Scenario(ABC):
 
     async def _validate_prepared_population_async(self) -> None:
         population = await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=False)
-        await asyncio.to_thread(self._check_dataset_population, population)
+        await asyncio.to_thread(self._check_selected_population, population)
 
     def _validate_runtime_configuration(self) -> None:
         """
@@ -2941,14 +2952,10 @@ class Scenario(ABC):
             return await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=apply_sampling)
         selection = await self._dataset_config._resolve_attack_groups_async()
         population = selection.select(apply_sampling=False)
-        if self._dataset_config.has_exact_population:
-            # An exact population keeps every group. The attack build reports each group a selected
-            # technique can't run unchanged, so only the scenario's input contract is checked here.
-            await asyncio.to_thread(self._validate_population_contract, population)
-            return population
         # The checks run every technique's rules on every group; keep that work off the event loop.
-        if not apply_sampling:
-            await asyncio.to_thread(self._check_dataset_population, population)
+        # An exact population is never sampled.
+        if not apply_sampling or self._dataset_config.has_exact_population:
+            await asyncio.to_thread(self._check_selected_population, population)
             return population
         return await asyncio.to_thread(self._sample_dataset_population, population=population, selection=selection)
 

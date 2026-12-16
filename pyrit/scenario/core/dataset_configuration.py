@@ -31,6 +31,7 @@ import asyncio
 import copy
 import logging
 import random
+import uuid
 from collections import Counter
 from contextlib import AbstractContextManager, AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -64,7 +65,6 @@ from pyrit.models.dataset_limit import DatasetLimit, ResolvedDatasetLimit, norma
 from pyrit.models.seeds.seed_record import _build_seed, _reject_objective_only_fields, _simulated_conversation_config
 
 if TYPE_CHECKING:
-    import uuid
     from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 
     from pyrit.datasets import SeedDatasetProvider
@@ -1553,9 +1553,7 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
 
     Pass already resolved dataset examples, seed groups, or both. Each group is keyed by its
     first seed's dataset name, and a group without one, such as a typed seed group, by
-    ``INLINE_DATASET_NAME``. Datasets run in the order they first appear, with stored examples
-    before seed groups, and each dataset's groups run in the order given. So a seed group from
-    the same dataset as a stored example runs right after that dataset's stored examples.
+    ``INLINE_DATASET_NAME``.
 
     Nothing is sampled, skipped, or adapted: the size budget is the number of examples and seed
     groups, and a selected technique that can't run one of them unchanged fails initialization
@@ -1579,7 +1577,8 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
             examples (Sequence[tuple[DatasetExampleReference, Sequence[SeedRecord]]]): Stored examples'
                 references and members, in request order.
             seed_groups (Sequence[SeedGroup] | None): Seed groups to run, keyed by dataset name like the
-                stored examples. Errors identify each by its position, ``seed_group_index``.
+                stored examples. Errors identify each by its position, ``seed_group_index``. A group
+                with a seed that has no id runs as a copy in which that seed has a new id.
 
         Raises:
             ValueError: If neither examples nor seed groups are given.
@@ -1623,10 +1622,9 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
         with _without_fetch_deprecation():
             super().__init__(max_per_dataset="all", max_total="all", fetch=DatasetFetchPolicy.NEVER)
         self._selected_examples = tuple((reference, tuple(members)) for reference, members in examples)
-        self._inline_groups = tuple(
-            _inline_attack_group(index=index, group=group) for index, group in enumerate(seed_groups)
-        )
-        _reject_duplicate_seeds(examples=self._selected_examples, groups=self._inline_groups)
+        inline_groups = [_inline_attack_group(index=index, group=group) for index, group in enumerate(seed_groups)]
+        _reject_duplicate_seeds(examples=self._selected_examples, groups=inline_groups)
+        self._inline_groups = tuple(_with_seed_ids(group) for group in inline_groups)
         self._resume_only = False
 
     @property
@@ -1684,9 +1682,9 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
 
         Inside the scope, whatever the policy, ``filter_seed_groups`` records a conflict for each selected
         seed group a technique would skip or adapt, and leaves that group out so the build goes on to find
-        every other conflict. When the build ends, the scope raises one ``DatasetExampleSelectionError``
-        with code ``unsupported`` that names every conflict. If the build fails with conflicts pending,
-        that error is raised from the failure.
+        every other conflict. An optional technique, such as a baseline, only leaves the group out. When the
+        build ends, the scope raises one ``DatasetExampleSelectionError`` with code ``unsupported`` that
+        names every conflict. If the build fails with conflicts pending, that error is raised from the failure.
 
         A new run identifies each stored example's seeds by its reference, and each inline seed group's
         seeds by its position. A resumed run identifies the seeds of its stored planned groups: the
@@ -1725,6 +1723,9 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
         """
         Identify every selected seed by its dataset name and id, so a conflict names its seed group.
 
+        Each group also gets its position in the population: stored examples, then inline seed groups,
+        then a resumed run's planned groups. Conflicts are reported in that order.
+
         Args:
             planned_groups: A resumed run's stored groups, identified only where no selected seed matches.
 
@@ -1735,23 +1736,29 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
 
         examples = {
             (member.dataset_name or None, member.id): _SelectedExample(
-                selection_key=reference.selection_key, example_id=reference.example_id
+                position=position, selection_key=reference.selection_key, example_id=reference.example_id
             )
-            for reference, members in self._selected_examples
+            for position, (reference, members) in enumerate(self._selected_examples)
             for member in members
         }
+        position = len(self._selected_examples)
         for index, group in enumerate(self._inline_groups):
             for seed in group.seeds:
                 if seed.id is not None:
-                    examples[(seed.dataset_name or None, seed.id)] = _SelectedExample(seed_group_index=index)
-        for group in planned_groups or ():
+                    examples[(seed.dataset_name or None, seed.id)] = _SelectedExample(
+                        position=position + index, seed_group_index=index
+                    )
+        position += len(self._inline_groups)
+        for index, group in enumerate(planned_groups or ()):
             example_id = group.seeds[0].prompt_group_id if len(group.seeds) > 1 else None
             for seed in group.seeds:
                 if seed.id is not None:
                     examples.setdefault(
                         (seed.dataset_name or None, seed.id),
                         _SelectedExample(
-                            selection_key=_dataset_selection_key(seed.dataset_name), example_id=example_id
+                            position=position + index,
+                            selection_key=_dataset_selection_key(seed.dataset_name),
+                            example_id=example_id,
                         ),
                     )
         return examples
@@ -1808,7 +1815,7 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
 
         Raises:
             DatasetExampleSelectionError: If a technique cannot run a selected example or seed group
-                unchanged (``issues`` holds each conflict, in technique order, then selection order),
+                unchanged (``issues`` holds each conflict, in selection order, then technique order),
                 or a stored example cannot be built into one group.
         """
         from pyrit.scenario.core.technique_requirements import _ExactSelectionScope
@@ -1816,9 +1823,8 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
         if not factories:
             return
         groups = self._build_selected_groups(inspect_only=inspect_only)
-        # The same check a scenario's build makes inside ``_attack_building_scope``, so both find the same
-        # conflicts. The build checks one dataset name's groups at a time, so when dataset names interleave
-        # in the selection, it can report them, and name a different first conflict, in another order.
+        # The same check a scenario's build makes inside ``_attack_building_scope``, so both report the same
+        # conflicts in the same order.
         scope = _ExactSelectionScope(examples=self._seed_identities())
         for name, factory in factories.items():
             scope.keep_unchanged(
@@ -1949,6 +1955,8 @@ def _reject_duplicate_seeds(
     Reject an inline seed that another inline group or a stored example also holds, within one dataset name.
 
     Attack building and a run's stored plan identify seeds by id, so a shared seed would be ambiguous.
+    A seed without an id is shared only when the same seed object is passed again, such as one group
+    passed twice.
 
     Raises:
         DatasetExampleSelectionError: With code ``duplicate``, naming the seed groups that share a seed.
@@ -1956,23 +1964,38 @@ def _reject_duplicate_seeds(
     stored = {
         (member.dataset_name or None, member.id): reference for reference, members in examples for member in members
     }
-    first_holder: dict[tuple[str | None, uuid.UUID], int] = {}
+    first_holder: dict[tuple[str | None, uuid.UUID] | int, int] = {}
     for index, group in enumerate(groups):
         for seed in group.seeds:
-            if seed.id is None:
-                continue
-            key = (seed.dataset_name or None, seed.id)
-            if (reference := stored.get(key)) is not None:
-                raise DatasetExampleSelectionError(
-                    code="duplicate",
-                    selection_key=reference.selection_key,
-                    example_id=reference.example_id,
-                    detail=f"Seed group {index} also holds seed {seed.id} of this example.",
-                )
+            key: tuple[str | None, uuid.UUID] | int = id(seed)
+            if seed.id is not None:
+                key = (seed.dataset_name or None, seed.id)
+                if (reference := stored.get(key)) is not None:
+                    raise DatasetExampleSelectionError(
+                        code="duplicate",
+                        selection_key=reference.selection_key,
+                        example_id=reference.example_id,
+                        detail=f"Seed group {index} also holds seed {seed.id} of this example.",
+                    )
             if (holder := first_holder.setdefault(key, index)) != index:
+                shared = f"seed {seed.id}" if seed.id is not None else "the same seed, which has no id"
                 raise DatasetExampleSelectionError(
-                    code="duplicate", detail=f"Seed groups {holder} and {index} both hold seed {seed.id}."
+                    code="duplicate", detail=f"Seed groups {holder} and {index} both hold {shared}."
                 )
+
+
+def _with_seed_ids(group: AttackSeedGroup) -> AttackSeedGroup:
+    """
+    Give each seed without an id a new one, so conflicts and a run's stored plan can identify its group.
+
+    Returns:
+        AttackSeedGroup: The group itself when every seed has an id, otherwise a copy whose seeds all have one.
+            The caller's seeds are not changed.
+    """
+    if all(seed.id is not None for seed in group.seeds):
+        return group
+    seeds = [seed if seed.id is not None else seed.model_copy(update={"id": uuid.uuid4()}) for seed in group.seeds]
+    return group.model_copy(update={"seeds": seeds})
 
 
 def _seed_from_record(

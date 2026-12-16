@@ -5,15 +5,18 @@
 
 import random
 from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.models import (
+    AttackSeedGroup,
     BoundedDatasetSize,
     DatasetExampleReference,
     DatasetExampleSelectionError,
@@ -67,8 +70,17 @@ def _objective(value: str, *, dataset_name: str | None = None) -> SeedGroup:
     return SeedGroup(seeds=[SeedObjective(value=value, dataset_name=dataset_name)])
 
 
-def _conversation(value: str) -> SeedGroup:
-    return SeedGroup(seeds=[SeedObjective(value=value), SeedPrompt(value=f"{value} turn", role="user", sequence=0)])
+def _conversation(value: str, *, dataset_name: str | None = None) -> SeedGroup:
+    return SeedGroup(
+        seeds=[
+            SeedObjective(value=value, dataset_name=dataset_name),
+            SeedPrompt(value=f"{value} turn", role="user", sequence=0, dataset_name=dataset_name),
+        ]
+    )
+
+
+def _without_ids(group: SeedGroup) -> SeedGroup:
+    return SeedGroup(seeds=[seed.model_copy(update={"id": None}) for seed in group.seeds])
 
 
 async def _stored_example(
@@ -140,8 +152,9 @@ def test_seed_group_without_an_objective_is_unsupported() -> None:
     assert "SECRET_TURN_TEXT" not in str(caught.value)
 
 
-def test_seed_group_passed_twice_is_duplicate() -> None:
-    group = _objective("goal")
+@pytest.mark.parametrize("with_ids", [True, False], ids=["seed ids", "no seed ids"])
+def test_seed_group_passed_twice_is_duplicate(with_ids: bool) -> None:
+    group = _objective("goal") if with_ids else _without_ids(_objective("goal"))
 
     with pytest.raises(DatasetExampleSelectionError, match="Seed groups 0 and 2") as caught:
         ExactExampleDatasetConfiguration(seed_groups=[group, _objective("other"), group])
@@ -175,8 +188,8 @@ async def test_technique_check_reports_every_conflict(sqlite_instance: MemoryInt
     stored = {"selection_key": NAMED, "example_id": reference.example_id}
     assert caught.value.issues == (
         DatasetExampleSelectionIssue(technique="objective_only", reason=OBJECTIVE_ONLY_REASON, **stored),
-        DatasetExampleSelectionIssue(technique="objective_only", reason=OBJECTIVE_ONLY_REASON, seed_group_index=0),
         DatasetExampleSelectionIssue(technique="adapting", reason=ADAPTATION_REASON, **stored),
+        DatasetExampleSelectionIssue(technique="objective_only", reason=OBJECTIVE_ONLY_REASON, seed_group_index=0),
         DatasetExampleSelectionIssue(technique="adapting", reason=ADAPTATION_REASON, seed_group_index=0),
     )
     assert caught.value.code == "unsupported"
@@ -205,6 +218,22 @@ async def test_single_stored_conflict_keeps_the_message_of_a_stored_example(sqli
             example_id=reference.example_id,
         ),
     )
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"seed_group_index": 0}, "technique"),
+        ({"technique": "", "seed_group_index": 0}, "technique"),
+        ({"technique": "direct", "selection_key": NAMED, "seed_group_index": 0}, "not both"),
+        ({"technique": "direct", "example_id": uuid4(), "seed_group_index": 0}, "not both"),
+        ({"technique": "direct", "example_id": uuid4()}, "needs its selection_key"),
+    ],
+    ids=["no technique", "empty technique", "two identities", "example id and index", "example id alone"],
+)
+def test_issue_names_its_technique_and_at_most_one_seed_group(fields: dict[str, object], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        DatasetExampleSelectionIssue(reason=OBJECTIVE_ONLY_REASON, **fields)
 
 
 class _Technique(ScenarioTechnique):
@@ -254,7 +283,13 @@ async def _initialize(
     resume_id: str | None = None,
     scenario_class: type[_MatrixScenario] = _MatrixScenario,
 ) -> _MatrixScenario:
-    scenario = scenario_class(scenario_result_id=resume_id)
+    scenario = _configure(scenario_class(scenario_result_id=resume_id), dataset_config=dataset_config)
+    with _technique(factory):
+        await scenario.initialize_async()
+    return scenario
+
+
+def _configure(scenario: _MatrixScenario, *, dataset_config: ExactExampleDatasetConfiguration) -> _MatrixScenario:
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
@@ -263,10 +298,13 @@ async def _initialize(
             "incompatible_technique_policy": IncompatibleTechniquePolicy.SKIP,
         }
     )
-    registry = AttackTechniqueRegistry.get_registry_singleton()
-    with patch.object(registry, "get_factories_or_raise", return_value={"direct": factory}):
-        await scenario.initialize_async()
     return scenario
+
+
+def _technique(factory: AttackTechniqueFactory) -> AbstractContextManager[object]:
+    """Select ``factory`` as the scenario's one technique, ``direct``."""
+    registry = AttackTechniqueRegistry.get_registry_singleton()
+    return patch.object(registry, "get_factories_or_raise", return_value={"direct": factory})
 
 
 def _planned(scenario: _MatrixScenario) -> list[list[tuple[str, int]]]:
@@ -315,6 +353,56 @@ async def test_scenario_with_dataset_requirements_reports_a_group_no_technique_c
     )
 
 
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_checks_only_the_input_contract_of_an_exact_population() -> None:
+    """Like launch, the estimate leaves each technique conflict to the technique check and the attack build."""
+    config = ExactExampleDatasetConfiguration(seed_groups=[_conversation("conversation goal")])
+    scenario = _configure(_UserPromptsOnlyScenario(), dataset_config=config)
+
+    with _technique(_OBJECTIVE_ONLY):
+        estimate = await scenario.get_run_size_estimate_async()
+        with pytest.raises(DatasetExampleSelectionError) as caught:
+            await scenario.initialize_async()
+
+    assert estimate.dataset_size == BoundedDatasetSize(value=1)
+    assert [issue.seed_group_index for issue in caught.value.issues] == [0]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_technique_check_and_build_report_conflicts_in_selection_order() -> None:
+    """The build checks one dataset name at a time, so interleaved dataset names visit groups out of order."""
+    config = ExactExampleDatasetConfiguration(
+        seed_groups=[
+            _objective("fits", dataset_name=DATASET),
+            _conversation("second", dataset_name=OTHER),
+            _conversation("third", dataset_name=DATASET),
+        ]
+    )
+
+    with pytest.raises(DatasetExampleSelectionError) as checked:
+        config.validate_technique_factories({"direct": _OBJECTIVE_ONLY})
+    with pytest.raises(DatasetExampleSelectionError) as built:
+        await _initialize(dataset_config=config, factory=_OBJECTIVE_ONLY)
+
+    assert [issue.seed_group_index for issue in checked.value.issues] == [1, 2]
+    assert built.value.issues == checked.value.issues
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_seed_groups_without_seed_ids_are_told_apart() -> None:
+    groups = [_without_ids(_conversation("first")), _without_ids(_conversation("second"))]
+    config = ExactExampleDatasetConfiguration(seed_groups=groups)
+
+    with pytest.raises(DatasetExampleSelectionError) as checked:
+        config.validate_technique_factories({"direct": _OBJECTIVE_ONLY})
+    with pytest.raises(DatasetExampleSelectionError) as built:
+        await _initialize(dataset_config=config, factory=_OBJECTIVE_ONLY)
+
+    assert [issue.seed_group_index for issue in checked.value.issues] == [0, 1]
+    assert built.value.issues == checked.value.issues
+    assert all(seed.id is None for group in groups for seed in group.seeds)
+
+
 def test_compound_configuration_refuses_an_exact_child() -> None:
     exact = ExactExampleDatasetConfiguration(seed_groups=[_objective("goal")])
 
@@ -338,6 +426,15 @@ async def test_conflicts_are_raised_from_a_later_build_failure() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_build_failure_without_conflicts_keeps_its_own_error() -> None:
+    direct = AttackTechniqueFactory(name="direct", attack_class=PromptSendingAttack)
+    config = ExactExampleDatasetConfiguration(seed_groups=[_objective("goal")])
+
+    with pytest.raises(RuntimeError, match="build failed after the checks"):
+        await _initialize(dataset_config=config, factory=direct, scenario_class=_FailingMatrixScenario)
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_resume_runs_the_seed_groups_stored_with_the_run() -> None:
     direct = AttackTechniqueFactory(name="direct", attack_class=PromptSendingAttack)
     config = ExactExampleDatasetConfiguration(seed_groups=[_conversation("conversation goal"), _objective("goal")])
@@ -351,3 +448,39 @@ async def test_resume_runs_the_seed_groups_stored_with_the_run() -> None:
 
     assert resumed._build_run_plan() == original._build_run_plan()
     assert _planned(resumed) == [[("conversation goal", 1), ("goal", 0)]]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_resume_reports_each_single_seed_group_of_one_dataset() -> None:
+    """Stored single-seed groups of one dataset share their public identity, but each is its own conflict."""
+    direct = AttackTechniqueFactory(name="direct", attack_class=PromptSendingAttack)
+    needs_prompt = AttackTechniqueFactory(
+        name="direct",
+        attack_class=PromptSendingAttack,
+        requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(required_user_prompt=True)),
+    )
+    config = ExactExampleDatasetConfiguration(
+        seed_groups=[_objective(f"goal {index}", dataset_name=OTHER) for index in range(3)]
+    )
+    original = await _initialize(dataset_config=config, factory=direct)
+
+    with pytest.raises(DatasetExampleSelectionError, match="3 technique conflicts") as caught:
+        await _initialize(
+            dataset_config=ExactExampleDatasetConfiguration.for_resume(),
+            factory=needs_prompt,
+            resume_id=original._scenario_result_id,
+        )
+
+    assert [(issue.selection_key, issue.example_id) for issue in caught.value.issues] == [
+        (f"dataset:named:{OTHER}", None)
+    ] * 3
+
+
+async def test_seed_ids_given_to_inline_seeds_leave_the_callers_group_unchanged() -> None:
+    group = AttackSeedGroup(seeds=[SeedObjective(value="goal", id=None)])
+
+    (held,) = await ExactExampleDatasetConfiguration(seed_groups=[group]).get_attack_seed_groups_async()
+
+    assert held.objective.id is not None
+    assert group.objective.id is None
+    assert held.objective.prompt_group_id == group.objective.prompt_group_id

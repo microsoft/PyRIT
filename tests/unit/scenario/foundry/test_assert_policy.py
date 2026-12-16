@@ -46,6 +46,7 @@ from pyrit.models import (
     SeedObjective,
     ViolatesAssertPolicy,
     construct_response_from_request,
+    group_seeds_into_attack_groups,
 )
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
@@ -56,6 +57,7 @@ from pyrit.scenario import (
     BaselineAttackPolicy,
     DatasetAttackConfiguration,
     DatasetSource,
+    ExactExampleDatasetConfiguration,
     IncompatibleTechniqueError,
 )
 from pyrit.scenario.core.scenario_target_defaults import TargetRoleConfigurationError
@@ -629,6 +631,19 @@ async def test_baseline_skips_groups_without_a_user_prompt_async(harness: _Harne
     await _store_async(name="assert_a", result=_result(include_user_prompt=False))
     scenario = await harness.initialize_async(harness.scenario(), **_datasets("assert_a"))
     assert {attack.technique_name for attack in scenario._atomic_attacks} == {"assert_package"}
+
+
+async def test_exact_seed_groups_without_a_user_prompt_skip_only_the_baseline_async(harness: _Harness) -> None:
+    """The optional baseline leaves out groups it can't run; it doesn't fail the exact selection."""
+    provider = AssertProvider(dataset_name="assert_a", result=_result(include_user_prompt=False))
+    groups = group_seeds_into_attack_groups((await provider.fetch_dataset_async()).seeds)
+
+    scenario = await harness.initialize_async(
+        harness.scenario(), dataset_config=ExactExampleDatasetConfiguration(seed_groups=groups)
+    )
+
+    assert {attack.technique_name for attack in scenario._atomic_attacks} == {"assert_package"}
+    assert sum(len(attack.seed_groups) for attack in scenario._atomic_attacks) == len(groups)
 
 
 async def test_multi_turn_runs_every_turn_and_judges_once_without_feedback_async(harness: _Harness) -> None:

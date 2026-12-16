@@ -33,8 +33,15 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class _SelectedExample:
-    """How an exact selection identifies one of its seed groups: a stored example, or an inline group's position."""
+    """
+    How an exact selection identifies one of its seed groups: a stored example, or an inline group's position.
 
+    ``position`` is the group's place in the exact population. It orders the group's conflicts and tells
+    apart groups whose public identity is the same, such as resumed single-seed groups of one dataset.
+    It is None for a group that can't be traced back to the selection.
+    """
+
+    position: int | None = None
     selection_key: str | None = None
     example_id: uuid.UUID | None = None
     seed_group_index: int | None = None
@@ -65,11 +72,17 @@ class _ExactSelectionScope:
     An exact population's seed identities, and the technique conflicts found while checking it.
 
     ``examples`` identifies each selected seed by its dataset name (None when unnamed) and seed id.
+    Conflicts are reported by group position, then by the order techniques were first checked, so the
+    backend's technique check and a scenario's build, which visit groups in different orders, report
+    the same conflicts in the same order.
     """
 
     examples: Mapping[tuple[str | None, uuid.UUID], _SelectedExample]
-    # A dict keeps the order conflicts were found in and drops one a scenario checks twice.
-    issues: dict[DatasetExampleSelectionIssue, None] = field(default_factory=dict)
+    # One entry per conflicting (group, technique), so a group a scenario checks twice counts once.
+    _conflicts: dict[tuple[int, str], tuple[tuple[int, int, int], DatasetExampleSelectionIssue]] = field(
+        default_factory=dict
+    )
+    _technique_order: dict[str, int] = field(default_factory=dict)
 
     def keep_unchanged(
         self,
@@ -79,6 +92,7 @@ class _ExactSelectionScope:
         seed_technique: AttackTechniqueSeedGroup | None,
         technique_name: str,
         validate_group: Callable[[AttackSeedGroup], None] | None,
+        optional: bool = False,
     ) -> list[AttackSeedGroup]:
         """
         Keep the groups a technique runs unchanged, and record a conflict for each other one.
@@ -89,13 +103,17 @@ class _ExactSelectionScope:
             seed_technique (AttackTechniqueSeedGroup | None): Seeds supplied by the technique.
             technique_name (str): The technique's name.
             validate_group (Callable | None): Additional technique input validation on the prepared group.
+            optional (bool): Whether the caller runs without the groups it can't use, as an optional
+                comparison baseline does. Those groups are left out without a conflict.
 
         Returns:
             list[AttackSeedGroup]: The groups the technique runs unchanged.
         """
         from pyrit.scenario.core.dataset_configuration import _public_group_build_reason
 
+        technique_order = self._technique_order.setdefault(technique_name, len(self._technique_order))
         unchanged: list[AttackSeedGroup] = []
+        skipped = 0
         for seed_group in seed_groups:
             try:
                 require_unchanged_seed_group(
@@ -105,21 +123,37 @@ class _ExactSelectionScope:
                     validate_group=validate_group,
                 )
             except IncompatibleTechniqueError as exc:
+                if optional:
+                    skipped += 1
+                    continue
                 example = _selected_example(seed_group=seed_group, examples=self.examples)
+                # A group that can't be traced to the selection is told apart by the object checked,
+                # and is reported after the traced groups, in the order found.
+                group_key = example.position if example.position is not None else id(seed_group)
+                order = (0, example.position) if example.position is not None else (1, len(self._conflicts))
                 issue = example.issue(technique=technique_name, reason=_public_group_build_reason(exc))
-                self.issues.setdefault(issue, None)
+                self._conflicts.setdefault((group_key, technique_name), ((*order, technique_order), issue))
                 continue
             unchanged.append(seed_group)
+        if skipped:
+            logger.warning(
+                "Technique '%s' is optional and skips %d seed group(s) of the exact selection it can't run unchanged.",
+                technique_name,
+                skipped,
+            )
         return unchanged
 
     def conflicts(self) -> DatasetExampleSelectionError | None:
         """
-        Return the error that names every conflict recorded so far.
+        Return the error that names every conflict recorded so far, by group position, then technique.
 
         Returns:
             DatasetExampleSelectionError | None: The ``unsupported`` error, or None without conflicts.
         """
-        return DatasetExampleSelectionError.from_issues(issues=list(self.issues)) if self.issues else None
+        if not self._conflicts:
+            return None
+        ordered = sorted(self._conflicts.values(), key=lambda entry: entry[0])
+        return DatasetExampleSelectionError.from_issues(issues=[issue for _, issue in ordered])
 
 
 #: While a scenario builds attacks for an exact example selection, its seed identities and the
@@ -356,6 +390,7 @@ def filter_seed_groups(
     dataset_name: str,
     policy: IncompatibleTechniquePolicy,
     validate_group: Callable[[AttackSeedGroup], None] | None = None,
+    optional: bool = False,
 ) -> list[AttackSeedGroup]:
     """
     Retain source groups that can be prepared, with one summary per combination.
@@ -364,7 +399,8 @@ def filter_seed_groups(
     group that would be skipped or adapted is recorded as a conflict and left out, so the rest
     of the build still runs and finds every other conflict. The selection then raises one
     ``DatasetExampleSelectionError`` naming every conflict, so the selected population runs
-    unchanged or not at all.
+    unchanged or not at all. An optional technique, such as an automatic baseline, only skips
+    the groups it can't run unchanged and records no conflict.
 
     Args:
         seed_groups (Sequence[AttackSeedGroup]): Original groups from one dataset.
@@ -374,6 +410,8 @@ def filter_seed_groups(
         dataset_name (str): Dataset name for diagnostics.
         policy (IncompatibleTechniquePolicy): Skip or raise on incompatibility.
         validate_group (Callable | None): Additional technique input validation on the prepared group.
+        optional (bool): Whether the caller runs the technique only when it fits, so an exact
+            selection skips the groups it can't run unchanged instead of failing.
 
     Returns:
         list[AttackSeedGroup]: Compatible original groups, not their execution copies.
@@ -389,6 +427,7 @@ def filter_seed_groups(
             seed_technique=seed_technique,
             technique_name=technique_name,
             validate_group=validate_group,
+            optional=optional,
         )
     retained: list[AttackSeedGroup] = []
     failures: dict[str, int] = {}

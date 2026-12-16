@@ -126,20 +126,28 @@ def _describe_reference(
 
 class DatasetExampleSelectionIssue(BaseModel):
     """
-    One reason an exact selection can't run as given, such as a technique that can't run a seed group unchanged.
+    A technique that can't run one seed group of an exact selection unchanged.
 
-    A stored example is identified by ``selection_key`` and ``example_id``; a seed group passed inline,
-    by ``seed_group_index``, its position in the seed groups the caller passed.
+    A stored example is identified by ``selection_key`` and, when known, ``example_id``; a seed group
+    passed inline, by ``seed_group_index``, its position in the seed groups the caller passed. An issue
+    holds one of the two identities, or neither when the seed group can't be traced back to the selection.
     """
 
     model_config = ConfigDict(extra="ignore", frozen=True)
 
-    kind: Literal["technique"] = "technique"
-    reason: str = Field(..., description="Why the seed group can't run as given, without seed text")
-    technique: str | None = Field(None, description="The technique that can't run the seed group unchanged")
+    technique: str = Field(..., min_length=1, description="The technique that can't run the seed group unchanged")
+    reason: str = Field(..., description="Why the technique can't run it unchanged, without seed text")
     selection_key: str | None = Field(None, description="Browse key of the stored example, when it is one")
-    example_id: UUID | None = Field(None, description="Example id of the stored example, when it is one")
+    example_id: UUID | None = Field(None, description="Example id of the stored example, when it is known")
     seed_group_index: int | None = Field(None, ge=0, description="Position of the seed group passed inline")
+
+    @model_validator(mode="after")
+    def _validate_identity(self) -> Self:
+        if self.seed_group_index is not None and (self.selection_key is not None or self.example_id is not None):
+            raise ValueError("An issue identifies a stored example or an inline seed group, not both.")
+        if self.example_id is not None and self.selection_key is None:
+            raise ValueError("A stored example's example_id needs its selection_key.")
+        return self
 
     def describe(self) -> str:
         """
@@ -194,7 +202,7 @@ class DatasetExampleSelectionError(ValueError):
         issue. One stored example's issue gives the same message as an error raised for that example alone.
 
         Args:
-            issues: The conflicts, in the order they were found.
+            issues: The conflicts, in the order to report them.
 
         Returns:
             Self: The error, with ``issues`` holding every conflict.

@@ -233,7 +233,7 @@ async def test_sdk_exact_selection_refuses_a_technique_that_would_skip_or_adapt_
 async def test_scenario_names_every_conflict_of_stored_examples_and_seed_groups(
     sqlite_instance: MemoryInterface,
 ) -> None:
-    """A technique that skips a group comes first, and the build still finds the conflicts after it."""
+    """Conflicts are listed by seed group, then technique, and a skipped group doesn't stop the build."""
     group, lone = await _conversation_and_objective(sqlite_instance)
     selection = await _selection(sqlite_instance, example_ids=[group, lone])
     records = await sqlite_instance.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=[group, lone])
@@ -269,8 +269,8 @@ async def test_scenario_names_every_conflict_of_stored_examples_and_seed_groups(
     ]
     assert identities == [
         ("role_play_movie_script", NAMED, group, None),
-        ("role_play_movie_script", None, None, 0),
         ("many_shot", NAMED, group, None),
+        ("role_play_movie_script", None, None, 0),
         ("many_shot", None, None, 0),
     ]
     assert (caught.value.code, caught.value.selection_key, caught.value.example_id) == ("unsupported", NAMED, group)
