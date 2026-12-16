@@ -330,6 +330,8 @@ describe('useConversationMessages', () => {
     act(() => { result.current.requestForcedLoad() })
     rerender({ activeConversationId: 'branch' })
 
+    await waitFor(() => expect(contents(result.current.messages)).toEqual(['branch:1']))
+    expect(result.current.isLoadingMessages).toBe(false)
     expect(getMessages).toHaveBeenCalledTimes(2)
     expect(getMessages).toHaveBeenLastCalledWith('attack', 'branch')
   })

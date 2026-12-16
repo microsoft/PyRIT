@@ -182,7 +182,7 @@ class PrettyConversationPrinter(_PrettyPrinterMixin, ConversationPrinterBase):
                     if scores:
                         lines.append("\n")
                         lines.append(self._format_colored(f"{self._indent}📊 Scores:", Style.DIM, Fore.MAGENTA))
-                        lines.extend(self._score_printer._render_score(score) for score in scores)
+                        lines.extend(self._score_printer._render_score(score=score) for score in scores)
 
         lines.append("\n")
         lines.append(self._format_colored("─" * self._width, Fore.BLUE))

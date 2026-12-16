@@ -206,11 +206,11 @@ class TestClaudeChatTarget:
             )
             for i, blocks in enumerate(content)
         ]
-        from pyrit.common.path import HOME_PATH
+        from pyrit.common.path import DOCS_PATH
 
         image = MessagePiece(
             role="user",
-            original_value=str(HOME_PATH / "assets" / "pyrit_architecture.png"),
+            original_value=str(DOCS_PATH / "assets" / "pyrit_architecture.png"),
             original_value_data_type="image_path",
         )
         text = MessagePiece(
