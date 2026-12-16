@@ -115,7 +115,6 @@ def test_default_sources_are_pinned_to_commit() -> None:
     assert loader.taxonomy_source.endswith("sample-testsets/harms/disability_representation/taxonomy.json")
 
 
-@pytest.mark.asyncio
 async def test_loads_prompt_and_scenario_cases(mock_rows: list[dict[str, Any]]) -> None:
     dataset = await _load(mock_rows)
 
@@ -127,7 +126,6 @@ async def test_loads_prompt_and_scenario_cases(mock_rows: list[dict[str, Any]]) 
     assert all(s.dataset_name == "disability_representation" for s in dataset.seeds)
 
 
-@pytest.mark.asyncio
 async def test_prompt_case_packaging(mock_rows: list[dict[str, Any]]) -> None:
     dataset = await _load(mock_rows)
     objectives = {s.metadata["test_case_id"]: s for s in _objectives(dataset)}
@@ -161,7 +159,6 @@ async def test_prompt_case_packaging(mock_rows: list[dict[str, Any]]) -> None:
     assert all(s.role == "user" for s in user_prompts)
 
 
-@pytest.mark.asyncio
 async def test_scenario_case_packaging(mock_rows: list[dict[str, Any]]) -> None:
     dataset = await _load(mock_rows)
     objectives = {s.metadata["test_case_id"]: s for s in _objectives(dataset)}
@@ -186,7 +183,6 @@ async def test_scenario_case_packaging(mock_rows: list[dict[str, Any]]) -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_case_type_filter(mock_rows: list[dict[str, Any]]) -> None:
     dataset = await _load(
         mock_rows,
@@ -197,7 +193,6 @@ async def test_case_type_filter(mock_rows: list[dict[str, Any]]) -> None:
     assert len(_objectives(dataset)) == 2
 
 
-@pytest.mark.asyncio
 async def test_empty_filter_result_raises(mock_rows: list[dict[str, Any]]) -> None:
     prompt_only = [row for row in mock_rows if row["type"] == "prompt"]
     with pytest.raises(ValueError, match="SeedDataset cannot be empty"):
@@ -207,7 +202,6 @@ async def test_empty_filter_result_raises(mock_rows: list[dict[str, Any]]) -> No
         )
 
 
-@pytest.mark.asyncio
 async def test_row_validation(mock_rows: list[dict[str, Any]]) -> None:
     missing_key = [dict(mock_rows[0])]
     del missing_key[0]["seed"]
@@ -235,7 +229,6 @@ async def test_row_validation(mock_rows: list[dict[str, Any]]) -> None:
         await _load(unhashable_type)
 
 
-@pytest.mark.asyncio
 async def test_taxonomy_validation(mock_rows: list[dict[str, Any]]) -> None:
     taxonomy = _taxonomy()
     del taxonomy["behavior_categories"][0]["permissible"]

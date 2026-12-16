@@ -19,6 +19,9 @@ from pyrit.models import (
     AssertGroupMetadata,
     AssertTaxonomy,
     AttackSeedGroup,
+    DatasetLicense,
+    DatasetLicenseKind,
+    DatasetPaper,
     Modality,
     SeedDataset,
     SeedObjective,
@@ -109,6 +112,16 @@ class _DisabilityRepresentationDataset(_RemoteDatasetLoader):
         "sample-testsets/harms/disability_representation/taxonomy.json"
     )
     SOURCE_URL: str = DATASET_URL
+
+    license = DatasetLicense.from_spdx(
+        "CDLA-Permissive-2.0",
+        kind=DatasetLicenseKind.PERMISSIVE,
+        url="https://cdla.dev/permissive-2-0/",
+    )
+    paper = DatasetPaper(
+        title="AI-Assisted Systematization for Evaluating GenAI Systems",
+        url="https://www.microsoft.com/en-us/research/publication/ai-assisted-systematization-for-evaluating-genai-systems/",
+    )
 
     # Metadata
     harm_categories: list[str] = ["ableism"]
