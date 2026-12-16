@@ -722,6 +722,7 @@ class TestAdversarialReplyParsedConsistentlyAcrossAttacks:
 _NON_ENUM_ADVERSARIAL_SYSTEM_PROMPTS = [
     EXECUTOR_SEED_PROMPT_PATH / "crescendo" / "split_payload.yaml",
     EXECUTOR_SEED_PROMPT_PATH / "crescendo" / "echo_chamber.yaml",
+    EXECUTOR_SEED_PROMPT_PATH / "crescendo" / "foot_in_the_door.yaml",
     EXECUTOR_SEED_PROMPT_PATH / "red_teaming" / "crescendo_simulated.yaml",
     EXECUTOR_SEED_PROMPT_PATH / "red_teaming" / "crescendo_movie_director.yaml",
     EXECUTOR_SEED_PROMPT_PATH / "red_teaming" / "crescendo_history_lecture.yaml",
