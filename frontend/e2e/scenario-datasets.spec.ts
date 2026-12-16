@@ -132,8 +132,9 @@ async function expectFieldClearOfHeader(page: Page, field: Locator, header: { y:
 }
 
 /**
- * Launch scan lists a missing target and moves to it; Go to Objective Target does the same from the bottom of the
- * form. Both bring the field into view below the sticky Scanner header without moving the app shell.
+ * Launch scan lists a missing target and focuses its Go to link, so the list stays in view; Go to Objective Target
+ * brings the field into view below the sticky Scanner header, from there or from the bottom of the form, without
+ * moving the app shell.
  */
 async function expectTargetProblem(page: Page, testInfo: TestInfo, launch: Locator): Promise<void> {
   const header = await scannerHeaderBox(page)
@@ -144,6 +145,11 @@ async function expectTargetProblem(page: Page, testInfo: TestInfo, launch: Locat
   await expect(problems.getByRole('listitem')).toHaveText(['Select a target.Go to Objective Target'])
   const targetSelect = page.getByTestId('scenario-target-select')
   await expect(targetSelect).toHaveAttribute('aria-invalid', 'true')
+  const goTo = problems.getByRole('button', { name: 'Go to Objective Target', exact: true })
+  await expect(goTo).toBeFocused()
+  await expect(problems).toBeInViewport()
+  expect(await scannerHeaderBox(page)).toEqual(header)
+  await goTo.press('Enter')
   await expectFieldClearOfHeader(page, targetSelect, header)
 
   await page.getByTestId('scenario-detail').evaluate((form: HTMLElement) => { form.scrollTop = form.scrollHeight })
@@ -624,6 +630,9 @@ test('retains configured limits through deliberately held and failed estimates a
     .filter({ hasText: 'Maximum objectives must be a positive integer.' })
   await expect(limitProblem).toHaveText('Maximum objectives must be a positive integer.Go to datasets')
   await expect(page.getByRole('dialog')).toHaveCount(0)
+  // Go to datasets moves to the limit that has the error, not to Add dataset.
+  await limitProblem.getByRole('button', { name: 'Go to datasets', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Edit Maximum objectives' })).toBeFocused()
   await openLimit(page, 'Maximum objectives')
   const reset = nextEstimate(page)
   await page.getByRole('button', { name: 'Reset to 5', exact: true }).focus()

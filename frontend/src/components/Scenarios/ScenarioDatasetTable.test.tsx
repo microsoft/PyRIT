@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -7,6 +7,7 @@ import { MemoryRouter } from 'react-router'
 
 import type { DatasetInfo, ScenarioDatasetOptions, ScenarioDatasetRequest, ScenarioDatasetSettings } from '@/types'
 
+import type { DatasetSettingProblem } from './datasetPresentation'
 import ScenarioDatasetTable from './ScenarioDatasetTable'
 
 const DEFAULTS: ScenarioDatasetSettings = {
@@ -44,14 +45,19 @@ interface HarnessProps {
   onReload?: jest.Mock
   required?: boolean
   selectionError?: string | null
+  onValidation?: jest.Mock
 }
 function Harness({
   options = OPTIONS, defaults = DEFAULTS, datasets = DATASETS, initialRequest = {}, onChange = jest.fn(),
   loading = false, loadingNames = [], loadErrors = {}, onRetryLoad = jest.fn(), compatibleOnly = false,
-  metadataError = null, onReload = jest.fn(), required = false, selectionError = null,
+  metadataError = null, onReload = jest.fn(), required = false, selectionError = null, onValidation,
 }: HarnessProps) {
   const [request, setRequest] = useState<ScenarioDatasetRequest>(initialRequest)
-  const [validation, setValidation] = useState<string | null>(null)
+  const [validation, setValidation] = useState<DatasetSettingProblem[]>([])
+  const reportValidation = useCallback((problems: DatasetSettingProblem[]) => {
+    setValidation(problems)
+    onValidation?.(problems)
+  }, [onValidation])
   const effective: ScenarioDatasetSettings = {
     ...defaults,
     sources: (request.sources ?? defaults.sources).map((source) => ({
@@ -68,9 +74,9 @@ function Harness({
       datasets={datasets} disabled={false} loading={loading} metadataError={metadataError}
       loadingNames={loadingNames} loadErrors={loadErrors} onRetryLoad={onRetryLoad}
       compatibleOnly={compatibleOnly} required={required} selectionError={selectionError}
-      onReload={onReload} onValidationChange={setValidation}
+      onReload={onReload} onValidationChange={reportValidation}
       onChange={(next) => { setRequest(next); onChange(next) }} />
-    <button disabled={validation !== null}>Launch</button>
+    <button disabled={validation.length > 0}>Launch</button>
   </MemoryRouter></FluentProvider>
 }
 
@@ -291,6 +297,54 @@ describe('ScenarioDatasetTable', () => {
     expect(all).toBeChecked()
     expect(input).toHaveValue('')
     expect(screen.getByRole('button', { name: 'Launch' })).toBeEnabled()
+  })
+
+  it('unchecks Use all available as soon as the box holds text, even text that is not a limit yet', async () => {
+    const user = userEvent.setup()
+    const onChange = jest.fn()
+    render(<Harness onChange={onChange} initialRequest={{ max_total: 'all' }} />)
+    await user.click(screen.getByRole('button', { name: 'Edit Maximum objectives' }))
+    const all = screen.getByRole('checkbox', { name: 'All available for Maximum objectives' })
+    const input = screen.getByRole('textbox', { name: 'Maximum objectives' })
+
+    await user.type(input, '0')
+    expect(input).toHaveValue('0')
+    expect(all).not.toBeChecked()
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Launch' })).toBeDisabled()
+
+    // Checking it again keeps all available and clears the box.
+    await user.click(all)
+    expect(all).toBeChecked()
+    expect(input).toHaveValue('')
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual({ max_total: 'all' })
+    expect(screen.getByRole('button', { name: 'Launch' })).toBeEnabled()
+  })
+
+  it('reports every invalid setting with the limit that owns it, and only when the list changes', async () => {
+    const user = userEvent.setup()
+    const onValidation = jest.fn()
+    render(<Harness onValidation={onValidation} />)
+    await editLimit(user, 'Maximum objectives', '0')
+    await user.keyboard('{Escape}')
+    await editLimit(user, 'stored objective limit', '0')
+    await user.keyboard('{Escape}')
+
+    const problems = [
+      { message: 'Maximum objectives must be a positive integer.', limitKey: 'total' },
+      { message: 'stored objective limit must be a positive integer.', limitKey: 'source:stored' },
+    ]
+    expect(onValidation.mock.calls.at(-1)?.[0]).toEqual(problems)
+    expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual(problems.map(({ message }) => message))
+    expect(screen.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveAttribute('data-dataset-limit', 'total')
+    expect(screen.getByRole('button', { name: 'Edit stored objective limit' }))
+      .toHaveAttribute('data-dataset-limit', 'source:stored')
+
+    // Another invalid draft for the same limit leaves the list unchanged, so it isn't reported again.
+    const reports = onValidation.mock.calls.length
+    await user.click(screen.getByRole('button', { name: 'Edit stored objective limit' }))
+    await user.type(screen.getByRole('textbox', { name: 'stored objective limit' }), '0')
+    expect(onValidation).toHaveBeenCalledTimes(reports)
   })
 
   it('keeps invalid global drafts blocking when datasets reset', async () => {

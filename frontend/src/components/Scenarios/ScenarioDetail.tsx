@@ -75,8 +75,8 @@ import ScenarioLaunchProblems from './ScenarioLaunchProblems'
 import ScenarioRunPreviewDialog from './ScenarioRunPreviewDialog'
 import ScenarioTechniqueSection from './ScenarioTechniqueSection'
 import {
-  datasetCanRefresh, datasetLoadingChoice, datasetRegenerates, datasetsNeedingImport, datasetTotalLimit,
-  scenarioDatasetDefaults, scenarioDatasetOptions,
+  datasetCanRefresh, datasetLoadingChoice, datasetRegenerates, type DatasetSettingProblem, datasetsNeedingImport,
+  datasetTotalLimit, scenarioDatasetDefaults, scenarioDatasetOptions,
 } from './datasetPresentation'
 import { formatCarriedParameterPreview } from './scenarioLaunchPresentation'
 import { normalizeScenarioMarkdown } from './scenarioMarkdown'
@@ -97,7 +97,7 @@ import {
   buildRunRequest,
   CONVERSATION_PARAMETER_NAMES,
   acceptsAnyNamedDataset,
-  type LaunchProblemField,
+  type LaunchProblem,
   MAX_MAX_CONCURRENCY,
   MAX_MAX_RETRIES,
   MIN_MAX_CONCURRENCY,
@@ -500,7 +500,7 @@ function ScenarioLaunchForm({
     selectedTechniques,
     baselineChecked,
     datasetEdits,
-    datasetError,
+    datasetProblems,
     maxConcurrency,
     maxRetries,
     scenarioParamValues,
@@ -509,8 +509,8 @@ function ScenarioLaunchForm({
     (edits: ScenarioDatasetRequest) => dispatch({ type: 'setDatasetEdits', edits }),
     [dispatch],
   )
-  const setDatasetError = useCallback(
-    (error: string | null) => dispatch({ type: 'setDatasetError', error }),
+  const setDatasetProblems = useCallback(
+    (problems: DatasetSettingProblem[]) => dispatch({ type: 'setDatasetProblems', problems }),
     [dispatch],
   )
   const updateScenarioParam = (name: string, value: ParameterFormValue): void => {
@@ -579,7 +579,7 @@ function ScenarioLaunchForm({
     scenarioParamValues,
     presetScenarioParams,
     datasetEdits,
-    datasetError,
+    datasetProblems,
     linkedDatasetError,
     maxConcurrency,
     maxRetries,
@@ -590,7 +590,7 @@ function ScenarioLaunchForm({
     adversarialTargetName,
     baselineChecked,
     datasetEdits,
-    datasetError,
+    datasetProblems,
     dynamicParameters,
     isBaselineForbidden,
     labels,
@@ -766,19 +766,22 @@ function ScenarioLaunchForm({
   const firstTechniqueRef = useRef<HTMLInputElement>(null)
   const datasetSectionRef = useRef<HTMLElement>(null)
   const datasetPickerRef = useRef<HTMLInputElement>(null)
-  const launchProblemsRef = useRef<HTMLDivElement>(null)
-  // A disabled picker can't take focus, for example while a compatible-only listing has failed.
-  const enabledDatasetPicker = (): HTMLInputElement | null => {
-    const picker = datasetPickerRef.current
-    return picker && !picker.disabled ? picker : null
+  // A disabled control can't take focus, for example the picker while a compatible-only listing has failed.
+  const enabledDatasetControl = (control: LaunchProblem['datasetControl']): HTMLElement | null => {
+    if (control === undefined) return null
+    const limits = datasetSectionRef.current?.querySelectorAll<HTMLButtonElement>('[data-dataset-limit]') ?? []
+    const element = control === 'picker' ? datasetPickerRef.current
+      : [...limits].find((trigger) => trigger.dataset.datasetLimit === control) ?? null
+    return element && !element.disabled ? element : null
   }
 
-  /** Scrolls a problem's section to the top of the form and focuses its field; no field focuses the list. */
-  const goToProblemField = (field: LaunchProblemField | null): void => {
+  /** Scrolls a problem's section to the top of the form and focuses the control that owns the problem. */
+  const goToProblem = ({ field, datasetControl }: LaunchProblem): void => {
     const [section, control] = field === 'target' ? [objectiveSectionRef.current, targetSelectRef.current]
       : field === 'techniques' ? [techniqueSectionRef.current, firstTechniqueRef.current]
-        : field === 'datasets' ? [datasetSectionRef.current, enabledDatasetPicker() ?? datasetSectionRef.current]
-          : [null, launchProblemsRef.current]
+        : field === 'datasets'
+          ? [datasetSectionRef.current, enabledDatasetControl(datasetControl) ?? datasetSectionRef.current]
+          : [null, null]
     const scroller = formScrollRef.current
     if (section && scroller) {
       // Scroll only the form's own area: scrollIntoView would also scroll the app shell under the Scanner header.
@@ -796,6 +799,7 @@ function ScenarioLaunchForm({
     launchProblems,
     isSubmitting,
     launchButtonRef,
+    firstProblemRef,
     apiErrorRef,
     submitForm,
     dismissPreview,
@@ -803,7 +807,6 @@ function ScenarioLaunchForm({
     confirmLaunch,
   } = useScenarioLaunch({
     requestResult,
-    focusProblem: (problem) => goToProblemField(problem.field),
     submitBlocked: conversationBusy || Boolean(techniqueEditError),
     launchBlocked: conversationBusy || Boolean(techniqueEditError) || !runtime.ready || !defaultsReady
       || staleSelection || unavailableSelection || checkingRefreshPolicies,
@@ -1185,7 +1188,7 @@ function ScenarioLaunchForm({
                 {...(selectionNeedsImport ? {} : { onRetryLoad: retryFailedDatasetLoads })}
                 compatibleOnly={compatibleDatasetsOnly}
                 required={datasetRequired} selectionError={datasetPickerError} pickerRef={datasetPickerRef}
-                onReload={datasetMetadata.reload} onChange={setDatasetEdits} onValidationChange={setDatasetError}
+                onReload={datasetMetadata.reload} onChange={setDatasetEdits} onValidationChange={setDatasetProblems}
               />
             </section>
             )}
@@ -1247,7 +1250,7 @@ function ScenarioLaunchForm({
               scenarioParamValues={scenarioParamValues}
             />
 
-            <ScenarioLaunchProblems problems={launchProblems} onGoTo={goToProblemField} containerRef={launchProblemsRef} />
+            <ScenarioLaunchProblems problems={launchProblems} onGoTo={goToProblem} firstEntryRef={firstProblemRef} />
             <section className={styles.launchSection} aria-label="Launch scan">
               <Button
                 ref={fluentRef(launchButtonRef)}

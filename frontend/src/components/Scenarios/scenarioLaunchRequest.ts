@@ -11,6 +11,8 @@ import type {
   TechniqueOverride,
 } from '@/types'
 
+import type { DatasetLimitKey, DatasetSettingProblem } from './datasetPresentation'
+
 /**
  * Common/opaque parameters the base scenario declares via
  * `Scenario._common_scenario_parameters` (plus Execute's `local_technique_factory`),
@@ -136,7 +138,8 @@ export interface ScenarioLaunchInput {
    */
   presetScenarioParams?: Record<string, unknown>
   datasetEdits: ScenarioDatasetRequest
-  datasetError: string | null
+  /** Every dataset setting the table reports it can't use. */
+  datasetProblems: readonly DatasetSettingProblem[]
   /**
    * Launch only: why the picker has fewer datasets than the scenario's declared minimum (see
    * `minimumSelectionMessage`). The estimate leaves it to the server, which may reject another field first.
@@ -166,6 +169,11 @@ export type LaunchProblemField = 'target' | 'techniques' | 'datasets'
 export interface LaunchProblem {
   field: LaunchProblemField | null
   message: string
+  /**
+   * The datasets control that owns the problem: the picker for too few datasets, or the limit with an invalid
+   * value. Without one, Go to datasets moves to the Datasets section.
+   */
+  datasetControl?: 'picker' | DatasetLimitKey
 }
 
 export type BuildEstimateRequestResult =
@@ -184,7 +192,11 @@ function orderedProblems(problems: LaunchProblem[]): LaunchProblem[] {
     PROBLEM_FIELD_ORDER.indexOf(left.field) - PROBLEM_FIELD_ORDER.indexOf(right.field))
 }
 
-/** Why the technique selection can't launch, worded the same in the Techniques section and the launch list. */
+/**
+ * Why the technique selection can't launch, worded the same in the Techniques section and the launch list.
+ * The server reads an empty technique list as the scenario's defaults, so sending one would run techniques the
+ * operator didn't pick; an empty selection is refused instead.
+ */
 export function techniqueSelectionProblem(scenario: RegisteredScenario, techniques: readonly string[]): string | null {
   if (!supportsParameter(scenario, 'scenario_techniques')) return null
   if (techniques.length === 0) return 'Select at least one attack technique.'
@@ -203,7 +215,7 @@ export function buildEstimateRequest({
   scenarioParamValues,
   presetScenarioParams = {},
   datasetEdits,
-  datasetError,
+  datasetProblems,
   includeBaseline,
   techniqueOverride,
   techniqueEditError,
@@ -219,7 +231,11 @@ export function buildEstimateRequest({
   }
   const supportsDatasets = supportsParameter(scenario, 'dataset_config')
   addProblem('techniques', techniqueSelectionProblem(scenario, techniques))
-  if (supportsDatasets) addProblem('datasets', datasetError)
+  if (supportsDatasets) {
+    for (const { message, limitKey } of datasetProblems) {
+      problems.push(limitKey ? { field: 'datasets', message, datasetControl: limitKey } : { field: 'datasets', message })
+    }
+  }
   addProblem(null, linkedDatasetError)
   addProblem(null, techniqueEditError)
   addProblem(null, scorerError)
@@ -234,14 +250,16 @@ export function buildEstimateRequest({
     if (!supportsPrependedConversation && typeof history === 'string' && history.trim()) {
       addProblem(null, 'This technique does not support a prepended conversation. Clear the saved conversation before launch.')
     }
-    const result = buildParametersFromForm(
-      dynamicParameters.filter((parameter) =>
-        (supportsPrependedConversation || !CONVERSATION_PARAMETER_NAMES.has(parameter.name))
-        && (supportsPrompt || parameter.name !== 'prompt')),
-      scenarioParamValues,
-    )
-    if (result.ok) scenarioParams = result.parameters
-    else addProblem(null, result.error)
+    // Each parameter is built on its own, since the builder stops at its first failure and the list names them all.
+    const built: Record<string, unknown> = {}
+    for (const parameter of dynamicParameters) {
+      if (!supportsPrependedConversation && CONVERSATION_PARAMETER_NAMES.has(parameter.name)) continue
+      if (!supportsPrompt && parameter.name === 'prompt') continue
+      const result = buildParametersFromForm([parameter], scenarioParamValues)
+      if (result.ok) Object.assign(built, result.parameters)
+      else addProblem(null, result.error)
+    }
+    if (Object.keys(built).length > 0) scenarioParams = built
   }
 
   if (problems.length > 0) return { ok: false, problems: orderedProblems(problems) }
@@ -287,7 +305,9 @@ export function buildRunRequest(input: ScenarioLaunchInput): BuildRunRequestResu
   }
   const estimateResult = buildEstimateRequest(input)
   if (!estimateResult.ok) problems.push(...estimateResult.problems)
-  if (input.datasetSelectionError) problems.push({ field: 'datasets', message: input.datasetSelectionError })
+  if (input.datasetSelectionError) {
+    problems.push({ field: 'datasets', message: input.datasetSelectionError, datasetControl: 'picker' })
+  }
   if (
     supportsParameter(input.scenario, 'max_concurrency') && (
       !Number.isInteger(input.maxConcurrency)

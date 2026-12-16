@@ -1404,16 +1404,19 @@ describe('ScenarioDetail', () => {
     ])
     expect(target).toHaveAttribute('aria-invalid', 'true')
     expect(target).toHaveAccessibleDescription(expect.stringContaining('Select a target.'))
-    // Focus moves to the first problem's field. Only the form's own area scrolls, never the app shell.
-    await waitFor(() => expect(target).toHaveFocus())
-    expect(jest.mocked(Element.prototype.scrollTo).mock.contexts).toEqual([screen.getByTestId('scenario-detail')])
+    // Focus moves to the first problem's Go to link, so the list stays in view and nothing scrolls it away.
+    await waitFor(() => expect(within(problems).getByRole('button', { name: 'Go to Objective Target' })).toHaveFocus())
+    expect(Element.prototype.scrollTo).not.toHaveBeenCalled()
     expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
+    // One more press reaches the field. Only the form's own area scrolls, never the app shell.
+    await user.keyboard('{Enter}')
+    expect(target).toHaveFocus()
+    expect(jest.mocked(Element.prototype.scrollTo).mock.contexts).toEqual([screen.getByTestId('scenario-detail')])
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
     await user.click(within(problems).getByRole('button', { name: 'Go to techniques' }))
     expect(screen.getByTestId('technique-default_technique')).toHaveFocus()
-    await user.click(within(problems).getByRole('button', { name: 'Go to Objective Target' }))
-    expect(target).toHaveFocus()
 
     // Each fixed problem leaves the list, and fixing the last clears it.
     await user.selectOptions(target, 'target-a')
@@ -2117,8 +2120,12 @@ describe('ScenarioDetail', () => {
     expect(first).not.toBeChecked()
     expect(screen.getByRole('radio', { name: 'crescendo' })).not.toBeChecked()
     await user.click(screen.getByRole('button', { name: 'Launch scan' }))
-    expect(screen.getByTestId('launch-problems')).toHaveTextContent('Select at least one attack technique.')
-    await waitFor(() => expect(first).toHaveFocus())
+    const problems = screen.getByTestId('launch-problems')
+    expect(problems).toHaveTextContent('Select at least one attack technique.')
+    const goTo = within(problems).getByRole('button', { name: 'Go to techniques' })
+    await waitFor(() => expect(goTo).toHaveFocus())
+    await user.click(goTo)
+    expect(first).toHaveFocus()
     expect(mockEstimateRun).not.toHaveBeenCalled()
     expect(mockTechniques.getConfiguration).not.toHaveBeenCalled()
     await user.click(first)
@@ -2724,17 +2731,31 @@ describe('ScenarioDetail', () => {
     await screen.findByText('remote (Unknown)', { exact: true })
   })
 
-  it('rejects a non-positive-integer max dataset size', async () => {
+  it('lists each invalid dataset limit, and Go to datasets moves to the limit rather than Add dataset', async () => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await screen.findByTestId('scenario-target-select')
+    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
+    await user.click(screen.getByRole('option', { name: 'stale-dataset (Unknown)', exact: true }))
 
     await setObjectiveLimit(user, '0')
+    await user.click(screen.getByRole('button', { name: 'Edit stale-dataset objective limit' }))
+    await user.type(screen.getByRole('textbox', { name: 'stale-dataset objective limit' }), '0')
+    await user.keyboard('{Escape}')
     await user.click(screen.getByTestId('launch-scenario-btn'))
 
-    expect(await screen.findAllByRole('alert')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ textContent: expect.stringContaining('Maximum objectives must be a positive integer.') }),
-    ]))
+    const problems = screen.getByTestId('launch-problems')
+    expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Maximum objectives must be a positive integer.Go to datasets',
+      'stale-dataset objective limit must be a positive integer.Go to datasets',
+    ])
+    const [totalGoTo, sourceGoTo] = within(problems).getAllByRole('button', { name: 'Go to datasets' })
+    await waitFor(() => expect(totalGoTo).toHaveFocus())
+    await user.click(sourceGoTo!)
+    expect(screen.getByRole('button', { name: 'Edit stale-dataset objective limit' })).toHaveFocus()
+    await user.click(totalGoTo!)
+    expect(screen.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveFocus()
+    expect(screen.getByRole('combobox', { name: 'Add dataset' })).not.toHaveFocus()
     expect(mockStartRun).not.toHaveBeenCalled()
   })
 
@@ -3951,12 +3972,10 @@ describe('ScenarioDetail', () => {
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
       await user.click(screen.getByRole('button', { name: 'Launch scan' }))
 
-      await waitFor(() => expect(picker).toHaveFocus())
+      const goTo = screen.getByRole('button', { name: 'Go to datasets' })
+      await waitFor(() => expect(goTo).toHaveFocus())
       expect(picker).toHaveAttribute('aria-invalid', 'true')
       expect(picker).toHaveAccessibleDescription('Select a dataset.')
-      // Only the form's own area scrolls to the Datasets section; scrollIntoView would also scroll the app shell.
-      expect(jest.mocked(Element.prototype.scrollTo).mock.contexts).toEqual([screen.getByTestId('scenario-detail')])
-      expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
       // The picker shows the error, and the launch list alone announces it; nothing repeats it at the top.
       expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
@@ -3964,8 +3983,11 @@ describe('ScenarioDetail', () => {
       ])
       expect(mockStartRun).not.toHaveBeenCalled()
 
-      await user.click(screen.getByRole('button', { name: 'Go to datasets' }))
+      await user.click(goTo)
       expect(picker).toHaveFocus()
+      // Only the form's own area scrolls to the Datasets section; scrollIntoView would also scroll the app shell.
+      expect(jest.mocked(Element.prototype.scrollTo).mock.contexts).toEqual([screen.getByTestId('scenario-detail')])
+      expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
 
       mockEstimateRun.mockResolvedValue(makeEstimate(25))
       await user.click(picker)
@@ -3992,8 +4014,9 @@ describe('ScenarioDetail', () => {
       const problems = screen.getByTestId('launch-problems')
       expect(within(problems).getAllByRole('listitem').map((item) => item.textContent))
         .toEqual(['Select a dataset.Go to datasets'])
-      await waitFor(() => expect(datasets).toHaveFocus())
-      await user.click(within(problems).getByRole('button', { name: 'Go to datasets' }))
+      const goTo = within(problems).getByRole('button', { name: 'Go to datasets' })
+      await waitFor(() => expect(goTo).toHaveFocus())
+      await user.click(goTo)
       expect(datasets).toHaveFocus()
     })
 
@@ -4011,7 +4034,7 @@ describe('ScenarioDetail', () => {
       await user.click(screen.getByRole('button', { name: 'Launch scan' }))
 
       const picker = screen.getByRole('combobox', { name: 'Add dataset' })
-      await waitFor(() => expect(picker).toHaveFocus())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Go to datasets' })).toHaveFocus())
       expect(picker).toHaveAccessibleDescription('Select at least 2 datasets.')
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
@@ -4031,7 +4054,7 @@ describe('ScenarioDetail', () => {
       await user.click(screen.getByRole('button', { name: 'Launch scan' }))
 
       const picker = screen.getByRole('combobox', { name: 'Add dataset' })
-      await waitFor(() => expect(picker).toHaveFocus())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Go to datasets' })).toHaveFocus())
       expect(picker).toHaveAccessibleDescription('Select a dataset.')
       expect(picker).not.toHaveAccessibleDescription(expect.stringContaining('max_turns'))
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()

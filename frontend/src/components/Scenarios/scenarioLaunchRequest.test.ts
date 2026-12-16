@@ -44,7 +44,7 @@ function makeInput(overrides: Partial<ScenarioLaunchInput> = {}): ScenarioLaunch
     dynamicParameters: scenarioDynamicParameters(scenario),
     scenarioParamValues: { objective: 'steal a key', prepended_conversation_id: '' },
     datasetEdits: {},
-    datasetError: null,
+    datasetProblems: [],
     includeBaseline: false,
     operationId: 'operation',
     maxConcurrency: 4,
@@ -150,8 +150,13 @@ describe('scenario launch requests', () => {
       { field: null, message: 'Validating technique settings before launch.' }],
     ['rejected technique edits', { techniqueEditError: 'Fix the technique settings before launch.' },
       { field: null, message: 'Fix the technique settings before launch.' }],
-    ['invalid datasets', { datasetError: 'Bad dataset limit.' }, { field: 'datasets', message: 'Bad dataset limit.' }],
-    ['too few datasets', { datasetSelectionError: 'Select a dataset.' }, { field: 'datasets', message: 'Select a dataset.' }],
+    ['an invalid dataset limit', {
+      datasetProblems: [{ message: 'Maximum objectives must be a positive integer.', limitKey: 'total' }],
+    }, { field: 'datasets', message: 'Maximum objectives must be a positive integer.', datasetControl: 'total' }],
+    ['an invalid dataset filter', { datasetProblems: [{ message: 'Select at least one data type.', limitKey: null }] },
+      { field: 'datasets', message: 'Select at least one data type.' }],
+    ['too few datasets', { datasetSelectionError: 'Select a dataset.' },
+      { field: 'datasets', message: 'Select a dataset.', datasetControl: 'picker' }],
     ['linked datasets that cannot launch', { linkedDatasetError: 'Linked problem.' },
       { field: null, message: 'Linked problem.' }],
     ['an unsupported conversation', {
@@ -173,7 +178,10 @@ describe('scenario launch requests', () => {
       maxConcurrency: 0,
       linkedDatasetError: 'Linked problem.',
       datasetSelectionError: 'Select at least 2 datasets.',
-      datasetError: 'Bad dataset limit.',
+      datasetProblems: [
+        { message: 'Maximum objectives must be a positive integer.', limitKey: 'total' },
+        { message: 'ds_a objective limit must be a positive integer.', limitKey: 'source:ds_a' },
+      ],
       techniques: [],
       targetName: '',
     }))
@@ -183,8 +191,9 @@ describe('scenario launch requests', () => {
       problems: [
         { field: 'target', message: 'Select a target.' },
         { field: 'techniques', message: 'Select at least one attack technique.' },
-        { field: 'datasets', message: 'Bad dataset limit.' },
-        { field: 'datasets', message: 'Select at least 2 datasets.' },
+        { field: 'datasets', message: 'Maximum objectives must be a positive integer.', datasetControl: 'total' },
+        { field: 'datasets', message: 'ds_a objective limit must be a positive integer.', datasetControl: 'source:ds_a' },
+        { field: 'datasets', message: 'Select at least 2 datasets.', datasetControl: 'picker' },
         { field: null, message: 'Linked problem.' },
         { field: null, message: 'Max concurrency must be an integer from 1 to 100.' },
       ],
@@ -217,6 +226,31 @@ describe('scenario launch requests', () => {
     })
   })
 
+  it('lists every scenario parameter that fails to build, and sends the ones that build once all are fixed', () => {
+    const count: Parameter = { ...OBJECTIVE, name: 'required_count', type_name: 'int', required: true }
+    const mode: Parameter = { ...OBJECTIVE, name: 'required_mode', required: true }
+    const scenario = makeScenario({
+      supported_parameter_names: [...makeScenario().supported_parameter_names, 'required_count', 'required_mode'],
+      supported_parameters: [OBJECTIVE, count, mode],
+    })
+    const input = makeInput({ scenario, dynamicParameters: scenarioDynamicParameters(scenario) })
+
+    expect(buildEstimateRequest({
+      ...input, scenarioParamValues: { objective: 'steal a key', required_count: '', required_mode: '' },
+    })).toEqual({
+      ok: false,
+      problems: [
+        { field: null, message: 'required_count is required.' },
+        { field: null, message: 'required_mode is required.' },
+      ],
+    })
+    const built = buildEstimateRequest({
+      ...input, scenarioParamValues: { objective: 'steal a key', required_count: '3', required_mode: 'fast' },
+    })
+    expect(built.ok && built.request.scenario_params)
+      .toEqual({ objective: 'steal a key', required_count: 3, required_mode: 'fast' })
+  })
+
   it('estimates without a target or the dataset minimum, since only the launch needs them', () => {
     const input = makeInput({ targetName: '', datasetSelectionError: 'Select a dataset.' })
 
@@ -225,7 +259,7 @@ describe('scenario launch requests', () => {
       ok: false,
       problems: [
         { field: 'target', message: 'Select a target.' },
-        { field: 'datasets', message: 'Select a dataset.' },
+        { field: 'datasets', message: 'Select a dataset.', datasetControl: 'picker' },
       ],
     })
   })

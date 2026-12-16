@@ -281,6 +281,11 @@ test('dataset sources load automatically and are separate from Parameters', asyn
   await expect(all).toBeChecked()
   await expect(total).toBeEditable()
   await expect(total).toHaveAttribute('placeholder', 'All available')
+  // Any typed text, even an invalid limit, unchecks Use all available; clearing the box checks it again.
+  await total.fill('0')
+  await expect(all).not.toBeChecked()
+  await total.fill('')
+  await expect(all).toBeChecked()
   await total.fill('7')
   await expect(all).not.toBeChecked()
   await page.getByRole('button', { name: 'Done', exact: true }).click()

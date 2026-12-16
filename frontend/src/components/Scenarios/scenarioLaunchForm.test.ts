@@ -21,7 +21,7 @@ function state(overrides: Partial<ScenarioLaunchFormState> = {}): ScenarioLaunch
     selectedTechniques: ['a'],
     baselineChecked: false,
     datasetEdits: {},
-    datasetError: null,
+    datasetProblems: [],
     maxConcurrency: 10,
     maxRetries: 0,
     scenarioParamValues: {},
