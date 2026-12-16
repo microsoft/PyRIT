@@ -767,6 +767,28 @@ function ScenarioLaunchForm({
   const datasetSectionRef = useRef<HTMLElement>(null)
   const datasetPickerRef = useRef<HTMLInputElement>(null)
   const launchProblemsRef = useRef<HTMLDivElement>(null)
+  // A disabled picker can't take focus, for example while a compatible-only listing has failed.
+  const enabledDatasetPicker = (): HTMLInputElement | null => {
+    const picker = datasetPickerRef.current
+    return picker && !picker.disabled ? picker : null
+  }
+
+  /** Scrolls a problem's section to the top of the form and focuses its field; no field focuses the list. */
+  const goToProblemField = (field: LaunchProblemField | null): void => {
+    const [section, control] = field === 'target' ? [objectiveSectionRef.current, targetSelectRef.current]
+      : field === 'techniques' ? [techniqueSectionRef.current, firstTechniqueRef.current]
+        : field === 'datasets' ? [datasetSectionRef.current, enabledDatasetPicker() ?? datasetSectionRef.current]
+          : [null, launchProblemsRef.current]
+    const scroller = formScrollRef.current
+    if (section && scroller) {
+      // Scroll only the form's own area: scrollIntoView would also scroll the app shell under the Scanner header.
+      const offset = section.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+      scroller.scrollTo({ top: scroller.scrollTop + offset - parseFloat(getComputedStyle(scroller).paddingTop) })
+    }
+    // Focus scrolls again only when a tall section leaves its field out of view.
+    control?.focus()
+  }
+
   const {
     previewOpen,
     submitting,
@@ -800,28 +822,6 @@ function ScenarioLaunchForm({
   const targetProblem = launchProblems.find((problem) => problem.field === 'target')?.message ?? null
   // A listed press with too few datasets also marks the picker, as the target field is marked.
   const datasetPickerError = launchProblems.length > 0 ? datasetSelectionMessage : null
-
-  // A disabled picker can't take focus, for example while a compatible-only listing has failed.
-  const enabledDatasetPicker = (): HTMLInputElement | null => {
-    const picker = datasetPickerRef.current
-    return picker && !picker.disabled ? picker : null
-  }
-
-  /** Scrolls a problem's section to the top of the form and focuses its field; no field focuses the list. */
-  const goToProblemField = (field: LaunchProblemField | null): void => {
-    const [section, control] = field === 'target' ? [objectiveSectionRef.current, targetSelectRef.current]
-      : field === 'techniques' ? [techniqueSectionRef.current, firstTechniqueRef.current]
-        : field === 'datasets' ? [datasetSectionRef.current, enabledDatasetPicker() ?? datasetSectionRef.current]
-          : [null, launchProblemsRef.current]
-    const scroller = formScrollRef.current
-    if (section && scroller) {
-      // Scroll only the form's own area: scrollIntoView would also scroll the app shell under the Scanner header.
-      const offset = section.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-      scroller.scrollTo({ top: scroller.scrollTop + offset - parseFloat(getComputedStyle(scroller).paddingTop) })
-    }
-    // Focus scrolls again only when a tall section leaves its field out of view.
-    control?.focus()
-  }
 
   const beginConversation = async (parameterName: string, edit: boolean): Promise<void> => {
     if (conversationBusy || previewOpen || isSubmitting()) return
