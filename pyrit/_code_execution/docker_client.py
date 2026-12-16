@@ -167,11 +167,11 @@ class DockerExecutionClient:
     state distinguishes program termination from client failure. Cleanup removes each container
     before another invocation starts.
 
-    This is not a hardened multi-tenant sandbox. Use a host dedicated to evaluation. With the
-    daemon's default runtime, containers share the host kernel: this is process isolation for
-    development and trusted programs, not a sufficient boundary for hostile code. A profile's
-    ``runtime`` can name a stronger runtime the caller has installed; the daemon must offer it
-    before anything runs, and the identifier records it.
+    This is not a hardened multi-tenant sandbox. Use a host dedicated to evaluation. With a
+    host-kernel runtime such as Docker's usual ``runc``, containers share the host kernel:
+    process isolation for development and trusted programs, not a sufficient boundary for
+    hostile code. A profile's ``runtime`` can name a stronger runtime the caller has installed;
+    the daemon must offer it before anything runs, and the identifier records it.
     """
 
     _READ_CHUNK_BYTES = 1 << 16
