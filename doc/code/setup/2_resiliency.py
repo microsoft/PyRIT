@@ -103,7 +103,7 @@
 #
 # ### What is Scenario-Level Retry?
 #
-# Scenario-level retry is the **highest-level** retry mechanism in PyRIT. The scenario owns every failure the lower levels don't handle, including unknown exceptions. The `max_retries` parameter is the run's **budget of unplanned failures**: each objective that ends incomplete because of an unexpected exception uses one retry.
+# Scenario-level retry is the **highest-level** retry mechanism in PyRIT. The scenario owns every failure the lower levels don't handle, including unknown exceptions. The `max_retries` parameter is the run's **budget of unplanned failures**: each objective that ends incomplete because of an unexpected exception uses one retry. Each trial counts separately: with `trials_per_objective=2`, an objective that errors in both trials uses two.
 #
 # But also note, if you rerun the same scenario manually, that follows the same logic and is always an option.
 #

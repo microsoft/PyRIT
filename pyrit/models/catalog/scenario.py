@@ -123,7 +123,7 @@ class _ScenarioLaunchOptions(BaseModel):
         None,
         description=(
             "Budget of unplanned failures: objectives that may end incomplete from unexpected exceptions "
-            "before the run fails; omit to use the run default"
+            "(each trial counts separately) before the run fails; omit to use the run default"
         ),
     )
     operation_id: UUID | None = Field(None, description="Saved Operation reference, or unassigned")
@@ -567,7 +567,11 @@ class RunScenarioRequest(_DatasetRequestModel, _ScenarioLaunchOptions):
     )
     max_concurrency: _RequestMaxConcurrency | None = Field(10, description="Maximum concurrent operations")
     max_retries: _RequestMaxRetries | None = Field(
-        0, description="Budget of unplanned failures: objectives that may end incomplete before the run fails"
+        0,
+        description=(
+            "Budget of unplanned failures: objectives that may end incomplete (each trial counts "
+            "separately) before the run fails"
+        ),
     )
     include_baseline: bool | None = Field(
         None, description="Override the scenario baseline default; forbidden scenarios reject true"

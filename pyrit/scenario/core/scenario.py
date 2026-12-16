@@ -574,7 +574,8 @@ class Scenario(ABC):
                 name="max_retries",
                 description=(
                     "Budget of unplanned failures: how many objectives may end incomplete from unexpected "
-                    "exceptions before the scenario stops starting new work and fails. Retries rerun only "
+                    "exceptions (each trial counts separately) before the scenario stops starting new work and "
+                    "fails. Retries rerun only "
                     "unfinished work."
                 ),
                 param_type=int,
@@ -3034,7 +3035,8 @@ class Scenario(ABC):
         calling run_async again will skip already-completed objectives.
 
         ``max_retries`` is the run's budget of unplanned failures. Each objective that ends
-        incomplete because of an unexpected exception uses one retry, and so does a pass that
+        incomplete because of an unexpected exception uses one retry (each trial of an objective
+        counts separately), and so does a pass that
         stops because an atomic attack, or the scenario itself, raised. While the budget lasts,
         a pass keeps starting atomic attacks past incomplete objectives, and the next pass
         reruns only the unfinished work: finished objectives are skipped, and a compound attack

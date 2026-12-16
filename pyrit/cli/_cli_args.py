@@ -519,7 +519,8 @@ ARG_HELP = {
     "max_concurrency": "Maximum number of concurrent attack executions (must be >= 1)",
     "max_retries": (
         "Budget of unplanned failures: how many objectives may end incomplete from unexpected exceptions "
-        "before the run stops and fails; retries rerun only unfinished work (must be >= 0)"
+        "(each trial counts separately) before the run stops and fails; retries rerun only unfinished "
+        "work (must be >= 0)"
     ),
     "memory_labels": 'Additional labels as JSON string (e.g., \'{"experiment": "test1"}\')',
     "database": "Database type to use for memory storage",
