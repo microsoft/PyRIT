@@ -8,7 +8,7 @@ import pytest
 from pyrit.common.attack_result_scope import attack_result_id_scope, get_current_attack_result_id
 from pyrit.memory import MemoryInterface
 from pyrit.memory.memory_models import ConversationEntry
-from pyrit.models import Conversation, ConversationRetryReason, Message, MessagePiece
+from pyrit.models import Conversation, ConversationRetry, ConversationRetryReason, Message, MessagePiece
 
 ATTACK_A = str(uuid.uuid4())
 ATTACK_B = str(uuid.uuid4())
@@ -122,6 +122,38 @@ async def test_retry_record_created_during_an_execution_is_linked(sqlite_instanc
         )
 
     assert await _owner_async(sqlite_instance, "conv-retry") == ATTACK_A
+
+
+async def test_duplicate_conversation_preserves_retries(sqlite_instance: MemoryInterface) -> None:
+    await _register_async(sqlite_instance, "conv-retry-copy")
+    await _add_turn_async(sqlite_instance, "conv-retry-copy")
+    await sqlite_instance.add_conversation_retry_async(
+        conversation_id="conv-retry-copy", sequence=0, reason=ConversationRetryReason.JSON_PARSING
+    )
+
+    duplicate_id = await sqlite_instance.duplicate_conversation_async(conversation_id="conv-retry-copy")
+
+    duplicate = await sqlite_instance.get_conversation_metadata_async(conversation_id=duplicate_id)
+    assert duplicate is not None
+    assert duplicate.retries == [ConversationRetry(sequence=0, reason=ConversationRetryReason.JSON_PARSING)]
+
+
+async def test_duplicate_excluding_last_turn_keeps_only_retained_retries(sqlite_instance: MemoryInterface) -> None:
+    await _register_async(sqlite_instance, "conv-retry-trimmed")
+    await _add_turn_async(sqlite_instance, "conv-retry-trimmed")
+    await _add_turn_async(sqlite_instance, "conv-retry-trimmed")
+    for sequence in (0, 2):
+        await sqlite_instance.add_conversation_retry_async(
+            conversation_id="conv-retry-trimmed", sequence=sequence, reason=ConversationRetryReason.JSON_PARSING
+        )
+
+    duplicate_id = await sqlite_instance.duplicate_conversation_excluding_last_turn_async(
+        conversation_id="conv-retry-trimmed"
+    )
+
+    duplicate = await sqlite_instance.get_conversation_metadata_async(conversation_id=duplicate_id)
+    assert duplicate is not None
+    assert duplicate.retries == [ConversationRetry(sequence=0, reason=ConversationRetryReason.JSON_PARSING)]
 
 
 async def test_conversations_and_pieces_are_queryable_by_result_id(sqlite_instance: MemoryInterface) -> None:
