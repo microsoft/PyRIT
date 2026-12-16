@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from pyrit.backend.middleware.auth import AuthenticatedUser
 from pyrit.backend.models import ProblemDetail
 from pyrit.backend.models.common import ENTRY_CHANGED_PROBLEM_TYPE, NotSaveableProblemDetail, validate_label_filter
+from pyrit.models import WorkItemPublishRequester
 from pyrit.models.catalog import SavedEntryOwner
 from pyrit.registry import NotSaveableError, RegistryEntryInUseError, SavedEntryStorageError
 
@@ -91,6 +92,23 @@ def saved_entry_owner_from_request(request: Request) -> SavedEntryOwner | None:
     if not isinstance(user, AuthenticatedUser):
         return None
     return SavedEntryOwner(oid=user.oid, name=user.name or user.email)
+
+
+def work_item_publish_requester_from_request(request: Request) -> WorkItemPublishRequester | None:
+    """
+    Return the signed-in user that a finding publish is for.
+
+    Args:
+        request: The incoming FastAPI request.
+
+    Returns:
+        WorkItemPublishRequester | None: The user's name and email, each None when Microsoft Graph gave none, or None
+            when sign-in is off.
+    """
+    user = getattr(request.state, "user", None)
+    if not isinstance(user, AuthenticatedUser):
+        return None
+    return WorkItemPublishRequester(name=user.name or None, email=user.email or None)
 
 
 def not_saveable_response(*, error: NotSaveableError, request: Request) -> JSONResponse:

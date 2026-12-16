@@ -849,7 +849,7 @@ def test_conversation_links_match_the_dashboard_route_contract() -> None:
     cases = json.loads(ROUTE_CASES.read_text(encoding="utf-8"))
 
     links = [
-        finding_export._conversation_link(
+        finding_export.conversation_link(
             ResolvedFindingEvidence(
                 evidence=FindingEvidence(
                     id=UUID(case["findingEvidenceId"]),
