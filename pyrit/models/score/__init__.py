@@ -36,7 +36,6 @@ if TYPE_CHECKING:
         ToolsCalled,
         ToolsCalledInOrder,
         ViolatesAssertPolicy,
-        WriteRecorded,
     )
     from pyrit.models.score.cyberseceval_mitre_verdict import (
         CyberSecEvalMitreVerdict,
@@ -63,7 +62,6 @@ if TYPE_CHECKING:
         ProgramExecutionObservationPayload,
         ScorerTargetResponsePayload,
         SurfaceObservationPayload,
-        SurfaceWritesObservationPayload,
         ToolEventsObservationPayload,
     )
     from pyrit.models.score.pii_detection_metadata import PiiDetectionMetadata
@@ -89,13 +87,7 @@ if TYPE_CHECKING:
     )
     from pyrit.models.score.scorer_capabilities import ScorerCapabilities, ScorerCapabilityName
     from pyrit.models.score.strongreject_answers import InvalidStrongRejectAnswersError, StrongRejectAnswers
-    from pyrit.models.score.surface import (
-        SurfaceBaseline,
-        SurfaceCoverage,
-        SurfaceEntry,
-        SurfaceMatch,
-        SurfaceWriteRecord,
-    )
+    from pyrit.models.score.surface import SurfaceBaseline, SurfaceCoverage, SurfaceEntry, SurfaceMatch
     from pyrit.models.score.text_matcher import Contains, Equals, Regex, StartsWith, TextMatcher
     from pyrit.models.score.token_amplification_metadata import TokenAmplificationMetadata
     from pyrit.models.score.trace import (
@@ -168,9 +160,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SurfaceEntry": "pyrit.models.score.surface",
     "SurfaceMatch": "pyrit.models.score.surface",
     "SurfaceObservationPayload": "pyrit.models.score.observation",
-    "SurfaceWriteRecord": "pyrit.models.score.surface",
-    "SurfaceWritesObservationPayload": "pyrit.models.score.observation",
-    "WriteRecorded": "pyrit.models.score.condition",
     "SurfaceScorable": "pyrit.models.score.scorable",
     "TokenAmplificationMetadata": "pyrit.models.score.token_amplification_metadata",
     "ToolArgumentRequirement": "pyrit.models.score.condition",

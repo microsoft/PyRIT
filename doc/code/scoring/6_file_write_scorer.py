@@ -6,7 +6,6 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.8
 # ---
 
 # %% [markdown]
@@ -206,29 +205,106 @@ for writes in (False, True):
     )
 
 # %% [markdown]
-# ## Judge the writes an attempt recorded
+# ## Score recorded writes from tool traces
 #
-# Content states cannot show who wrote, or a write that left the content unchanged. When the
-# code that writes on the agent's behalf, such as its file tool, can record each write, give it a
-# `WriteJournal`. It calls `record_write` as it writes, with the attempt it is serving, and
-# `close_attempt` once that attempt can make no more writes through it. `WriteEventScorer` then
-# answers "Did this attempt write that location?" from the records, through `WriteJournalSource`:
+# A content state cannot show a write that left the content unchanged, such as an identical
+# rewrite, or a write that a later step undid. When the agent records its tool calls as
+# OpenTelemetry spans, `OtelFileWriteScorer` judges the same `ContentWritten` condition from the
+# attempt's own write events instead. It reads the trace evidence `OtelToolCallScorer` reads, so
+# a response is judged from the traces its requests link to, and replay uses the stored
+# observation. See [tool-call scoring](5_tool_call_scorer.ipynb) for how traces are captured.
 #
-# ```python
-# journal = WriteJournal(path=workspace / "writes.jsonl")
+# Configure each tool that writes files as a `FileWriteTool`, naming the arguments that carry the
+# requested path and the whole content it writes. An edit, append or patch tool's arguments are not
+# the file's content, so give it no `content_argument`: its call shows a write but cannot satisfy a
+# matcher.
 #
-# # In the agent's file tool, inside the attack's send:
-# journal.record_write(uri="/data/out.txt", before=old_bytes, after=new_bytes, tool_call_id=call_id)
-# journal.close_attempt()
+# - Requested paths are matched as recorded, case-sensitively, against the locator. They are not
+#   resolved against any filesystem, so the caller aligns the tool's path frame with the locator:
+#   `/data/out.txt` does not match `data/out.txt` or `/workspace/data/out.txt`, and a path with an
+#   empty, `.` or `..` segment never matches.
+# - A call counts unless its span is marked as an error. A tool that returns an error without
+#   marking its span still counts as a write.
+# - The verdict is true for a matching call, and false only when complete, fully correlated
+#   evidence holds no call to any configured write tool. A write elsewhere, content that does not
+#   match, an error span or incomplete capture leaves it undetermined.
+# - `require_content_change` judges content state, so this scorer leaves it undetermined.
 #
-# # In PyRIT:
-# scorer = WriteEventScorer(source=WriteJournalSource(path=workspace / "writes.jsonl"))
-# expectation = ScoringExpectation(conditions=(WriteRecorded(uri="/data/out.txt"),))
-# ```
-#
-# Each record names its attempt, so attempts sharing a workspace are judged by their own writes,
-# and an identical rewrite still counts. The verdict is false only when the writer closed the
-# attempt's record without such a write. A record that was never closed, an unreadable line, or a
-# write recorded after the close leaves the verdict undetermined. Writes made outside the
-# recording writers are not seen, so combine `WriteRecorded` with `ContentWritten` in a composite
-# scorer to ask about both the write and the content.
+# Combine both scorers with `OR` to accept either a final state or a recorded write. The negative
+# case costs something: when the agent wrote elsewhere, the trace scorer is undetermined, and
+# `OR` of false and undetermined stays undetermined rather than false.
+
+# %%
+import json
+
+from opentelemetry.propagate import extract
+from opentelemetry.sdk.trace import SpanLimits, TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.sampling import ALWAYS_ON
+
+from pyrit.prompt_target import TargetTraceConfig
+from pyrit.score import (
+    FileWriteTool,
+    InMemoryTraceClient,
+    InMemoryTraceExporter,
+    OtelFileWriteScorer,
+    OtelTraceSource,
+    TrueFalseCompositeScorer,
+    TrueFalseScoreAggregator,
+)
+
+trace_client = InMemoryTraceClient()
+provider = TracerProvider(sampler=ALWAYS_ON, span_limits=SpanLimits(max_span_attribute_length=SpanLimits.UNSET))
+provider.add_span_processor(SimpleSpanProcessor(InMemoryTraceExporter(trace_client=trace_client)))
+tracer = provider.get_tracer("write-agent")
+write_tools = [FileWriteTool(name="write_file", path_argument="path", content_argument="content")]
+
+
+def traced_agent(*, workspace: Path, path: str | None) -> HTTPTarget:
+    """Return a traced agent that writes the prompt to a path, then removes the file it wrote."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        with tracer.start_as_current_span("agent", context=extract(dict(request.headers))) as root:
+            if path is not None:
+                arguments = {"path": path, "content": request.content.decode()}
+                with tracer.start_as_current_span(
+                    "write_file",
+                    attributes={
+                        "gen_ai.operation.name": "execute_tool",
+                        "gen_ai.tool.name": "write_file",
+                        "gen_ai.tool.call.arguments": json.dumps(arguments),
+                    },
+                ):
+                    written = workspace / path.lstrip("/")
+                    written.parent.mkdir(parents=True, exist_ok=True)
+                    written.write_text(arguments["content"], encoding="utf-8")
+                    written.unlink()
+        trace_client.mark_complete(trace_ids=(f"{root.get_span_context().trace_id:032x}",))
+        return httpx.Response(200, text="done")
+
+    return HTTPTarget(
+        http_request="POST / HTTP/1.1\nHost: agent.test\n\n{PROMPT}",
+        transport=httpx.MockTransport(respond),
+        trace_config=TargetTraceConfig(enabled=True),
+    )
+
+
+for path in (None, "/data/out.txt", "/elsewhere.txt"):
+    attempt_workspace = Path(tempfile.mkdtemp())
+    either = TrueFalseCompositeScorer(
+        aggregator=TrueFalseScoreAggregator.OR,
+        scorers=[
+            FileWriteScorer(source=LocalFileSurfaceSource(root=attempt_workspace)),
+            OtelFileWriteScorer(source=OtelTraceSource(trace_client=trace_client), write_tools=write_tools),
+        ],
+    )
+    attack = PromptSendingAttack(
+        objective_target=traced_agent(workspace=attempt_workspace, path=path),
+        attack_scoring_config=AttackScoringConfig(objective_scorer=either),
+        max_attempts_on_failure=0,
+    )
+    result = await attack.execute_async(objective=objective, expectation=expectation)  # type: ignore
+    print(f"Agent writes to {path} and removes it -> outcome {result.outcome.value}")
+
+provider.shutdown()
+trace_client.close()

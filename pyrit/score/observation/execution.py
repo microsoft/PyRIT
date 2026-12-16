@@ -22,7 +22,6 @@ from pyrit.models import (
     ScorableUnion,
     Score,
     SurfaceObservationPayload,
-    SurfaceWritesObservationPayload,
     ToolEventsObservationPayload,
 )
 from pyrit.models.score.observation import _resolved_scored_evidence_digest
@@ -45,7 +44,6 @@ _ObservationEvidence: TypeAlias = (
     | ToolEventsObservationPayload
     | ExecutionTraceObservationPayload
     | SurfaceObservationPayload
-    | SurfaceWritesObservationPayload
     | ProgramExecutionObservationPayload
     | tuple[MessagePiece, ...]
 )
@@ -342,7 +340,6 @@ class _ObservationEvidenceResolver:
                 ToolEventsObservationPayload,
                 ExecutionTraceObservationPayload,
                 SurfaceObservationPayload,
-                SurfaceWritesObservationPayload,
                 ProgramExecutionObservationPayload,
             ),
         ):

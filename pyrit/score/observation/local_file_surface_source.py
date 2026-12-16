@@ -28,6 +28,7 @@ from pyrit.models import (
     SurfaceMatch,
     SurfaceObservationPayload,
 )
+from pyrit.score.surface_path_matching import parse_surface_locator
 
 if TYPE_CHECKING:
     from pyrit.models import SurfaceScorable
@@ -204,9 +205,7 @@ class LocalFileSurfaceSource:
             ValueError: If the scorable leaves the root.
             asyncio.CancelledError: If the awaiting task is cancelled; the worker stops too.
         """
-        relative = PurePosixPath(scorable.uri.lstrip("/"))
-        if ".." in relative.parts or not relative.parts:
-            raise ValueError("A file surface locator must name a location inside the root.")
+        relative = PurePosixPath(*parse_surface_locator(uri=scorable.uri))
         cancel = threading.Event()
         try:
             return await asyncio.to_thread(

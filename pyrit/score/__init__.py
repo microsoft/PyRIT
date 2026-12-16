@@ -85,7 +85,6 @@ if TYPE_CHECKING:
         SpanAttributeTraceResolver,
     )
     from pyrit.score.observation.trace_client import InMemoryTraceClient, TraceAcquisitionError, TraceClient
-    from pyrit.score.observation.write_journal import WriteJournal, WriteJournalSource
     from pyrit.score.response_handler import (
         CallableResponseHandler,
         CategoryConflictPolicy,
@@ -191,6 +190,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.local_refusal_classifier_scorer import LocalRefusalClassifierScorer
     from pyrit.score.true_false.manual_scorer import ManualScorer
     from pyrit.score.true_false.message_tool_call_scorer import MessageToolCallScorer
+    from pyrit.score.true_false.otel_file_write_scorer import FileWriteTool, OtelFileWriteScorer
     from pyrit.score.true_false.otel_tool_call_scorer import OtelToolCallOrderScorer, OtelToolCallScorer
     from pyrit.score.true_false.output_matches_scorer import OutputMatchesScorer
     from pyrit.score.true_false.physics_consistency_scorer import PhysicsConsistencyScorer
@@ -258,7 +258,6 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.video_true_false_scorer import VideoTrueFalseScorer
     from pyrit.score.true_false.wildguard_parser import WildGuardLabel, parse_wildguard_response
     from pyrit.score.true_false.wildguard_scorer import WildGuardScorer, render_wildguard_prompt
-    from pyrit.score.true_false.write_event_scorer import WriteEventScorer
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AssertJudgeScorer": "pyrit.score.true_false.assert_judge_scorer",
@@ -327,10 +326,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "InMemoryTraceExporter": "pyrit.score.observation.otel_span_exporter",
     "is_cyberseceval_refusal": "pyrit.score.true_false.cyberseceval_mitre_parser",
     "FileWriteScorer": "pyrit.score.true_false.file_write_scorer",
+    "FileWriteTool": "pyrit.score.true_false.otel_file_write_scorer",
+    "OtelFileWriteScorer": "pyrit.score.true_false.otel_file_write_scorer",
     "LocalFileSurfaceSource": "pyrit.score.observation.local_file_surface_source",
-    "WriteEventScorer": "pyrit.score.true_false.write_event_scorer",
-    "WriteJournal": "pyrit.score.observation.write_journal",
-    "WriteJournalSource": "pyrit.score.observation.write_journal",
     "AttemptObserver": "pyrit.score.observation.lifecycle",
     "SurfaceLifecycleSource": "pyrit.score.observation.lifecycle",
     "ObservationSource": "pyrit.score.observation.observation_source",

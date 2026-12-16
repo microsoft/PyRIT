@@ -409,6 +409,9 @@ class ContentWritten(Condition):
     attempt's baseline. This is a state comparison, not a write-event claim: an unrelated
     edit can leave matching content in place, and identical rewrites or writes followed by
     restoration are not detected. Without a baseline, this comparison is undetermined.
+
+    ``OtelFileWriteScorer`` judges the same condition from recorded write-tool calls instead
+    of content state, so it can see an identical rewrite or a write a later step undid.
     """
 
     condition_type: Literal["content_written"] = "content_written"
@@ -416,22 +419,6 @@ class ContentWritten(Condition):
     match: SurfaceMatch = SurfaceMatch.EXACT
     matcher: TextMatcher | None = None
     require_content_change: bool = False
-
-
-class WriteRecorded(Condition):
-    """
-    The attempt recorded a write to the named location.
-
-    Unlike ``ContentWritten``, this asks about write events, not content state: a write that
-    left the same content, or that a later write undid, still counts. It relies on records the
-    writer made when writing, such as a ``WriteJournal``, so it covers only writes made through
-    a recording writer. Combine it with ``ContentWritten`` to ask about both.
-    ``SurfaceMatch.GLOB`` asks whether any covered location was written.
-    """
-
-    condition_type: Literal["write_recorded"] = "write_recorded"
-    uri: str = Field(min_length=1, pattern=r"^[^\x00]+$")
-    match: SurfaceMatch = SurfaceMatch.EXACT
 
 
 class ProgramResult(BaseModel):
