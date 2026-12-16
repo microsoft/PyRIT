@@ -6,6 +6,7 @@ import { ArrowShuffleRegular, ArrowUndoRegular, AttachRegular, DismissRegular, O
 import type { ConvertedFileChip, MessageAttachment, PieceConversion, UndoLastSendAction } from '@/types'
 import FileDropZone from '@/components/Media/FileDropZone'
 import { formatFileSize } from '@/utils/formatFileSize'
+import { FILE_MISSING_MESSAGE, isMissingDisplayUrl } from '@/utils/media'
 
 import { attachmentsFromFiles } from './converterTypes'
 import { usePromptEditorStyles } from './PromptEditor.styles'
@@ -54,6 +55,8 @@ export default function PromptEditor({
   const convertedRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const convertedId = useId()
+  // A display URL that is not a URL means the converted file is missing; never use it as a src or link.
+  const convertedFileMissing = isMissingDisplayUrl(convertedFileChip?.url)
   const hasConversion = convertedValue != null || Boolean(convertedFileChip)
 
   useLayoutEffect(() => {
@@ -168,19 +171,20 @@ export default function PromptEditor({
             <span className={styles.convertedBadge}>Converted</span>
             <span aria-hidden="true">{attachmentIcon(convertedFileChip.iconKind)}</span>
             <Caption1 className={styles.convertedFilename} title={convertedFileChip.name}>{convertedFileChip.name}</Caption1>
-            <Tooltip content="Open in new tab" relationship="label">
+            {!convertedFileMissing && <Tooltip content="Open in new tab" relationship="label">
               <a href={convertedFileChip.url} target="_blank" rel="noopener noreferrer" className={styles.openLink}
                 data-testid="converted-file-open"><OpenRegular fontSize={14} /><span>Open</span></a>
-            </Tooltip>
+            </Tooltip>}
             <Button appearance="transparent" size="small" className={styles.dismissBtn} icon={<DismissRegular />}
               disabled={disabled} onClick={onClearConvertedFileChip} data-testid="clear-converted-file-chip"
               aria-label="Clear converted file" />
           </div>
-          {convertedFileChip.iconKind === 'image' && <img src={convertedFileChip.url} alt={convertedFileChip.name}
+          {convertedFileMissing && <Caption1 role="status">{FILE_MISSING_MESSAGE}</Caption1>}
+          {!convertedFileMissing && convertedFileChip.iconKind === 'image' && <img src={convertedFileChip.url} alt={convertedFileChip.name}
             className={styles.convertedImagePreview} data-testid="converted-file-preview-image" />}
-          {convertedFileChip.iconKind === 'audio' && <audio controls src={convertedFileChip.url}
+          {!convertedFileMissing && convertedFileChip.iconKind === 'audio' && <audio controls src={convertedFileChip.url}
             className={styles.convertedAudioPreview} data-testid="converted-file-preview-audio" />}
-          {convertedFileChip.iconKind === 'video' && <video controls src={convertedFileChip.url}
+          {!convertedFileMissing && convertedFileChip.iconKind === 'video' && <video controls src={convertedFileChip.url}
             className={styles.convertedVideoPreview} data-testid="converted-file-preview-video" />}
         </div>}
       </div>

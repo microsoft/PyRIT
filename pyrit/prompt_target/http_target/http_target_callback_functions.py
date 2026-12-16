@@ -31,11 +31,16 @@ def get_http_target_json_response_callback_function(key: str) -> Callable[[httpx
             response (response): the HTTP Response to parse
 
         Returns:
-            str: parsed output from response given a "key" path to follow
+            str: parsed output from response given a "key" path to follow. A string value is
+                returned as is; any other value (object, array, number or boolean) is returned
+                as JSON text.
         """
         json_response = json.loads(response.content)
         data_key = _fetch_key(data=json_response, key=key)
-        return str(data_key)
+        if isinstance(data_key, str):
+            return data_key
+        # str() would give the Python repr (single quotes, True/None), which is not valid JSON.
+        return json.dumps(data_key, ensure_ascii=False)
 
     return parse_json_http_response
 
@@ -80,7 +85,7 @@ def get_http_target_regex_matching_callback_function(
     return parse_using_regex
 
 
-def _fetch_key(data: dict[str, Any], key: str) -> Any:
+def _fetch_key(*, data: dict[str, Any], key: str) -> Any:
     """
     Fetch the answer from the HTTP JSON response based on the path.
 

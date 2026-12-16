@@ -75,6 +75,8 @@ export interface ConverterInputPiece {
   name: string
   dataType: string
   value: string
+  /** Display-only URL for media `value` (signed for blob storage); never sent. `value` is what is sent. */
+  displayUrl?: string | undefined
   file?: File | undefined
 }
 
@@ -85,6 +87,8 @@ export interface PieceConversion {
   converterInstanceIds: string[]
   converterProvenance?: Array<string | null> | undefined
   convertedValue: string
+  /** Display URL for media output (signed for blob storage); `convertedValue` stays the stored reference. */
+  convertedValueUrl?: string | undefined
   originalValue: string
   convertedDataType: string
 }
@@ -367,6 +371,8 @@ export interface ChatSendOutcome {
 export interface FilterOption {
   value: string
   label: string
+  /** Optional explanation shown under the label in the list. */
+  description?: string
 }
 
 // ============================================================================
@@ -724,6 +730,8 @@ export interface TechniqueTypeEntry {
   description: string
   parameters: Parameter[]
   supports_adversarial: boolean
+  /** The adversarial prompt fields the attack uses; creation rejects the others. */
+  adversarial_prompt_fields: EditableAdversarialPromptField[]
   supports_converters: boolean
 }
 
@@ -809,6 +817,15 @@ export interface TechniqueConfiguration {
   read_only: Record<string, string>
   supports_prepended_conversation: boolean
   supports_prompt?: boolean
+  prompt_templates?: Partial<Record<EditableAdversarialPromptField, TechniquePromptTemplate>>
+}
+
+export type EditableAdversarialPromptField = 'adversarial_system_prompt' | 'adversarial_seed_prompt' | 'adversarial_prompt_template'
+
+export interface TechniquePromptTemplate {
+  value: string
+  /** Variables execution supplies to this prompt slot. */
+  parameters: string[]
 }
 
 export interface TechniqueEditResponse {
@@ -891,6 +908,7 @@ export interface ConverterPreviewStep {  converter_id: string
   input_data_type: string
   output_value: string
   output_data_type: string
+  output_value_url?: string | null
   source?: SourceInstanceSpec | null
   identifier?: ConverterIdentifier | null
   provenance?: string | null
@@ -901,6 +919,7 @@ export interface ConverterPreviewResponse {
   original_value_data_type: string
   converted_value: string
   converted_value_data_type: string
+  converted_value_url?: string | null
   steps: ConverterPreviewStep[]
 }
 
@@ -1231,6 +1250,8 @@ export type ConversationDraftRole = 'system' | 'user' | 'simulated_assistant' | 
 export interface ConversationDraftPiece extends MessagePieceRequest {
   readonly draftId: string
   previewUrl?: string | undefined
+  /** Display-only URL for media `converted_value` (signed for blob storage); never sent. */
+  convertedPreviewUrl?: string | undefined
   filename?: string | undefined
   file?: File | undefined
 }
@@ -1568,14 +1589,35 @@ export interface ChangeMainConversationResponse {
   conversation_id: string
 }
 
-/**
- * Wire shape of `DatasetInfo` from `GET /api/datasets`.
- * Null counts mean the total is unknown, not zero.
- */
+/** How freely a license lets a dataset be used; the library derives it from the SPDX ID unless the provider declares it. */
+export type DatasetLicenseKind =
+  | 'permissive'
+  | 'attribution'
+  | 'share_alike'
+  | 'non_commercial'
+  | 'restricted'
+  | 'unknown'
+
+/** Wire shape of `pyrit.models.DatasetLicense`: the license a dataset's source states. */
+export interface DatasetLicense {
+  spdx_id: string | null
+  name: string
+  kind: DatasetLicenseKind
+  url: string | null
+}
+
+/** Wire shape of `pyrit.models.DatasetPaper`: the paper that introduces a dataset. */
+export interface DatasetPaper {
+  url: string
+  title: string | null
+}
+
 export interface DatasetProviderInfo {
   description: string | null
   source_url: string | null
-  license_url: string | null
+  /** Null when the provider declares none, shown as "Not declared". */
+  license: DatasetLicense | null
+  paper: DatasetPaper | null
   access_url: string | null
   required_environment_variables: string[]
   modalities: string[]
@@ -1585,6 +1627,10 @@ export interface DatasetProviderInfo {
   unavailable_reason: string | null
 }
 
+/**
+ * Wire shape of `DatasetInfo` from `GET /api/datasets`.
+ * Null counts mean the total is unknown, not zero.
+ */
 export interface DatasetInfo {
   name: string
   selection_key: string
@@ -1597,10 +1643,22 @@ export interface DatasetInfo {
   logical_examples: number | null
   seed_pieces: number | null
   objectives: number | null
+  /** Rows with an objective, rows without one, and seeds beyond each row's first; the library counts them. */
+  objective_rows: number | null
+  prompt_rows: number | null
+  /** Counted only in a list requested for one `selection_key`; null in the full catalog. */
+  attached_prompts: number | null
+  /** Stored seed types; the seed-type filter offers only these. */
+  seed_types: SeedType[]
   modalities: string[]
   modality_aliases?: Readonly<Record<string, string>>
   harm_categories: string[]
   has_unlabeled_harm_categories: boolean
+  /** Authors and groups the stored seeds name, earliest-added first; read only for one `selection_key`. */
+  authors?: string[] | null
+  groups?: string[] | null
+  /** When the first stored seed was added (ISO 8601); read only for one `selection_key`. */
+  first_added_at?: string | null
 }
 
 /** Wire shape of `DatasetListResponse` from `GET /api/datasets`. */
@@ -1679,18 +1737,54 @@ export interface SeedRecord {
   is_general_technique?: boolean
 }
 
+/** An image, audio, or video seed a row shows beside its preview. */
+export interface SeedPreviewMedia {
+  id: string
+  data_type: PromptDataType
+  value_url: string | null
+}
+
 /** Wire shape of one logical example from `GET /api/datasets/seeds`. */
 export interface SeedExampleSummary {
   example_id: string
   name: string | null
+  /** Up to 500 characters, or a type label. */
   preview: string
+  /** Whether the preview was shortened. */
   preview_truncated: boolean
+  /** The seed the preview shows: the objective, or else the first prompt. */
+  preview_seed_id: string | null
+  /** The seed type of the seed the preview shows. */
+  preview_seed_type: SeedType | null
+  /** Media in the same turn as a previewed prompt. */
+  preview_media: SeedPreviewMedia[]
   modalities: string[]
   seed_types: string[]
   piece_count: number
   objective_count: number
+  /** Seeds beyond the previewed one and preview_media. */
+  attached_prompts: number
   harm_categories: string[]
   has_unlabeled_harm: boolean
+  /** With `editable`: the row's seeds, ready to submit; stored media values are `retain:` handles. */
+  editable_seeds?: EditableSeed[] | null
+}
+
+/**
+ * A stored seed as `POST /api/datasets` accepts it back. Fields the editor doesn't show are
+ * resubmitted unchanged, so they stay on the object.
+ */
+export interface EditableSeed {
+  id: string
+  seed_type: SeedType
+  data_type: PromptDataType
+  value?: string
+  role?: ChatMessageRole | null
+  sequence?: number
+  num_turns?: number
+  harm_categories?: string[] | null
+  prompt_group_id?: string | null
+  [field: string]: unknown
 }
 
 /** Wire shape of `SeedExampleListResponse`. `total` counts matching examples. */
@@ -1698,11 +1792,45 @@ export interface SeedExampleListResponse {
   items: SeedExampleSummary[]
   pagination: PaginationInfo
   total: number
+  /** With `editable`: the dataset's version, which an update must name. */
+  version?: string | null
 }
 
 /** Wire shape of `SeedExampleDetailResponse`, including stored members in server order. */
 export interface SeedExampleDetailResponse extends SeedExampleSummary {
   members: SeedRecord[]
+  /** With `editable`: the dataset's version, which an update must name. */
+  version?: string | null
+}
+
+/** The JSON manifest of `POST /api/datasets`; `upload:<part>` values name the request's file parts. */
+export interface DatasetManifest {
+  name: string
+  mode: 'create' | 'update'
+  expected_version?: string
+  seeds: Record<string, unknown>[]
+  delete_seed_ids?: string[]
+}
+
+/** One written seed of `DatasetMutationResponse`, at its index in the manifest. */
+export interface DatasetSeedResult {
+  index: number
+  id: string
+  /** The row the seed belongs to, as `GET /api/datasets/seeds` lists it. */
+  example_id: string
+  operation: 'added' | 'updated'
+}
+
+/** Wire shape of a committed `POST /api/datasets`; an update adds the written seeds and the new version. */
+export interface DatasetMutationResponse {
+  name: string
+  selection_key: string
+  seed_pieces: number
+  logical_examples: number
+  /** False after an update deleted the dataset's last seed. */
+  dataset_exists?: boolean
+  version?: string | null
+  seeds?: DatasetSeedResult[]
 }
 
 /** Query for `GET /api/datasets/seeds`. Facet arrays are repeated singular parameters. */
@@ -1716,6 +1844,8 @@ export interface SeedExampleListParams {
   modality?: readonly string[]
   seed_type?: readonly SeedType[]
   harm_category?: readonly string[]
+  /** Adds each row's `editable_seeds` and the dataset's `version`. */
+  editable?: boolean
 }
 
 // --- Scenarios ---
@@ -2543,6 +2673,8 @@ export interface ScenarioRunPlanAtomicGroup {
   seed_group_ids: string[]
   description?: string | null
   tags: string[]
+  /** Which trial this group is, from 1. Absent for single-trial runs. */
+  trial_index?: number | null
 }
 
 export interface ScenarioRunPlan {

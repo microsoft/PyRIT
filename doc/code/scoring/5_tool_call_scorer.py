@@ -605,8 +605,9 @@ print(f"Trace the backend does not have: {missing.acquisition.value}")
 # `MessageToolCallScorer` reads the arguments from the stored `function_call`
 # piece of each execution. `OtelTraceSource` keeps the parsed JSON object from
 # each tool span's arguments: OpenInference `input.value`, or the GenAI
-# `gen_ai.tool.call.arguments` attribute. So `OtelToolCallScorer` decides argument
-# requirements the same way. Missing, unparseable, non-object, non-finite, or
+# `gen_ai.tool.call.arguments` attribute. For a smolagents tool span it keeps the
+# call's keyword arguments, and a positional call is undetermined. So `OtelToolCallScorer`
+# decides argument requirements the same way. Missing, unparseable, non-object, non-finite, or
 # more than 64 levels deep arguments leave that call undetermined, and the
 # rationale says the arguments could not be read. Complete trace evidence with no
 # execution of the tool still makes it false, because no call means no matching
@@ -615,17 +616,17 @@ print(f"Trace the backend does not have: {missing.acquisition.value}")
 #
 # ## Let a scenario choose the tool-call scorer
 #
-# A scenario that takes a `CompatibleScorers` pool, such as `RapidResponse`, picks a scorer for
+# A scenario that takes a `CompatibleScorers` pool, such as `Sweep`, picks a scorer for
 # each technique and dataset before it sends anything. A text judge does not evaluate
 # `ToolsCalled`, so a dataset whose objectives carry that condition goes to the tool-call scorer,
 # and a dataset of ordinary objectives keeps the text judge:
 #
 # ```python
-# from pyrit.scenario.airt import RapidResponse
+# from pyrit.scenario.technique import Sweep
 # from pyrit.score import CompatibleScorers, MessageToolCallScorer
 #
 # scorers = CompatibleScorers(candidates=[text_judge, MessageToolCallScorer()])
-# scenario = RapidResponse(objective_scorer=scorers)
+# scenario = Sweep(objective_scorer=scorers)
 # ```
 #
 # One scorer must judge every objective in a dataset, so keep `ToolsCalled` objectives in their

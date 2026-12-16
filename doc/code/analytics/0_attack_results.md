@@ -134,8 +134,21 @@ separate: an error followed by a successful retry contributes one historical err
 but no latest-unit error. Never derive the decided denominator by subtracting
 historical errors from completed units.
 
+Reports use the separate `attack_counts` and `baseline_counts` summaries when
+the saved plan explicitly marks baseline groups. Without such groups, both are
+`None` and `overall` remains the attack summary. `attack_attempts`,
+`attack_objective_scorers`, `attack_technique_count`, and `attack_objective_count`
+describe the attack side; unresolved attempts stay on that side. Identities and
+scorer bindings are always resolved against the complete original plan, even
+when attack and baseline configurations share a name. Existing `overall`,
+`attempts`, group counts, scorer statistics, and live progress still include all
+executions. A baseline-only report has no attack denominator, so its attack
+rate is `None` (displayed as N/A), not zero.
+
 ### Objective verdicts for independent trials
 
+A scenario's `trials_per_objective` run setting plans each trial as its own
+atomic group, with a `trial_index` in the run plan.
 `compute_objective_summaries` requires a complete saved plan. It groups each
 trial's latest top-level result by logical seed, technique configuration, and
 objective scorer binding, retaining planned atomic-group IDs and counting missing
@@ -725,10 +738,9 @@ smaller SQLite workload with mocked elapsed-time gates and a 120-second test
 timeout. It retains real admission limits, cancellation, cleanup, HTTP requests,
 and SQL queries, plus tests that reject wrong counts, missing continuations,
 errors, and unmet thresholds. Both tiers
-reuse the workload and isolated fixtures from the test-only `test_support`
+reuse the workload and isolated fixtures from the test-only `tests/test_support`
 package, which is not included in the PyRIT distribution. Neither suite imports
-the other's `conftest`, and pytest retains its existing repository-root-only
-Python path. There is no separate build script or benchmark CLI.
+the other's `conftest`. There is no separate build script or benchmark CLI.
 
 The workload's pytest fixtures own a new temporary directory, configuration, and file-backed
 SQLite database built from the current schema. They scope CentralMemory using the

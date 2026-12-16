@@ -9,7 +9,7 @@ This is the new, cleaner design that leverages the params_type architecture.
 
 import asyncio
 import copy
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -18,6 +18,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Generic,
+    Protocol,
     TypeVar,
 )
 
@@ -36,14 +37,20 @@ if TYPE_CHECKING:
     from pyrit.score import TrueFalseScorer
 
 AttackResultT = TypeVar("AttackResultT")
-_interrupted_observer: ContextVar[Callable[[AttackContext[Any], datetime], None] | None] = ContextVar(
-    "interrupted_attack_observer", default=None
-)
+
+
+class _InterruptedObserver(Protocol):
+    """Called when a running attack is cancelled."""
+
+    def __call__(self, context: AttackContext[Any], *, started_at: datetime) -> None: ...
+
+
+_interrupted_observer: ContextVar[_InterruptedObserver | None] = ContextVar("interrupted_attack_observer", default=None)
 
 
 @contextmanager
 def _observe_interrupted_executions(
-    observer: Callable[[AttackContext[Any], datetime], None],
+    observer: _InterruptedObserver,
 ) -> Generator[None, None, None]:
     """Collect interrupted execution provenance in the caller's SDK scope."""
     token = _interrupted_observer.set(observer)
@@ -524,7 +531,7 @@ class AttackExecutor:
                 except asyncio.CancelledError:
                     observer = _interrupted_observer.get()
                     if observer is not None and context.attack_result_id is not None:
-                        observer(context, started_at)
+                        observer(context, started_at=started_at)
                     raise
                 finally:
                     persisted_result_ids[index] = context._persisted_attack_result_id

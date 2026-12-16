@@ -108,12 +108,16 @@ export function buildPresetScenarioConfig(
   }
 }
 
-interface PresetIdentity {
-  name: string
-  scenarioName: string
+/** The preset fields edited alongside the scenario configuration. */
+interface PresetFields {
   description: string
   /** The registered objective scorer name, or `null` to use the scenario default. */
   objectiveScorer: string | null
+}
+
+interface PresetIdentity extends PresetFields {
+  name: string
+  scenarioName: string
 }
 
 interface PresetWriteContext {
@@ -179,6 +183,9 @@ function presetScenarioParams(
   return Object.keys(merged).length > 0 ? merged : null
 }
 
+/** Everything a preset stores except its name and scenario. */
+export type PresetSettings = Omit<ScenarioPreset, 'name' | 'scenario_name'>
+
 /** Keeps launch defaults this editor has no control for and drops the section when it is empty. */
 function presetLaunchDefaults(
   objectiveScorer: string | null,
@@ -203,9 +210,25 @@ export function configToPreset(
   config: ScenarioConfigFields,
   context: PresetWriteContext,
 ): ScenarioPreset {
+  return {
+    name,
+    scenario_name: scenarioName,
+    ...configToPresetSettings({ description, objectiveScorer }, config, context),
+  }
+}
+
+/**
+ * The settings `configToPreset` writes, for a new preset whose name is chosen only when it
+ * is saved. A field left at the scenario's default stays unset.
+ */
+export function configToPresetSettings(
+  { description, objectiveScorer }: PresetFields,
+  config: ScenarioConfigFields,
+  context: PresetWriteContext,
+): PresetSettings {
   const { scenario, previous } = context
   const defaults = scenarioOwnedDefaults(scenario)
-  const preset: ScenarioPreset = { name, scenario_name: scenarioName }
+  const preset: PresetSettings = {}
 
   const trimmedDescription = description.trim()
   if (trimmedDescription.length > 0) {

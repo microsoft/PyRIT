@@ -782,6 +782,11 @@ async function installTechniqueMocks(page: Page, names: string[]): Promise<void>
             parameters: [],
             supports_converters: true,
             supports_adversarial: true,
+            adversarial_prompt_fields: [
+              "adversarial_system_prompt",
+              "adversarial_seed_prompt",
+              "adversarial_prompt_template",
+            ],
           },
         ],
       }),

@@ -146,6 +146,41 @@ async def test_catalog_real_factories_and_alias_metadata_async(registry: AttackT
     assert created.attack_type == "PromptSendingAttack"
 
 
+def test_types_list_only_the_adversarial_prompts_each_attack_uses(
+    *, registry: AttackTechniqueRegistry, compatibility_headers: dict[str, str]
+) -> None:
+    response = TestClient(app, headers=compatibility_headers).get("/api/techniques/types")
+    assert response.status_code == 200, response.text
+    fields = {item["attack_type"]: item["adversarial_prompt_fields"] for item in response.json()["items"]}
+    assert fields["CrescendoAttack"] == ["adversarial_system_prompt"]
+    assert fields["RedTeamingAttack"] == [
+        "adversarial_system_prompt",
+        "adversarial_seed_prompt",
+        "adversarial_prompt_template",
+    ]
+    assert fields["PromptSendingAttack"] == []
+
+
+@pytest.mark.parametrize(
+    ("field", "prompt", "reason"),
+    [
+        ("adversarial_seed_prompt", "Start on {{ objective }}.", "This attack doesn't use this prompt."),
+        ("adversarial_system_prompt", "   ", "Prompt text cannot be blank."),
+    ],
+)
+def test_rest_create_names_the_rejected_prompt_field(
+    *, registry: AttackTechniqueRegistry, compatibility_headers: dict[str, str], field: str, prompt: str, reason: str
+) -> None:
+    response = TestClient(app, headers=compatibility_headers).post(
+        "/api/techniques", json={"name": "crescendo_prompt", "type": "CrescendoAttack", field: prompt}
+    )
+    assert response.status_code == 400, response.text
+    body = response.json()
+    assert body["detail"] == reason
+    assert body["errors"] == [{"field": f"body.{field}", "message": reason}]
+    assert registry.instances.get("crescendo_prompt") is None
+
+
 @pytest.mark.parametrize("modes", [["enabled", "disabled", "enabled"], []])
 def test_rest_enum_list_metadata_create_and_construction(
     *,

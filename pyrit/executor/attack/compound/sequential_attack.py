@@ -218,11 +218,11 @@ class SequentialChildAttack:
         memory_labels (Mapping[str, str]): Per-entry labels merged on top
             of the compound's ``context.memory_labels`` for this call.
         atomic_attack_identifier (AtomicAttackIdentifier | None): Caller-prepared source
-            identity, recorded unchanged on the child's results when it has no
-            ``technique_identifier``.
+            identity, recorded unchanged on the child's results.
         result_metadata (Mapping[str, Any]): Caller-prepared result metadata.
         technique_identifier (ComponentIdentifier | None): Optional packaged technique
-            identity used for the compound configuration and persisted child results.
+            identity used for the compound configuration and, unless
+            ``atomic_attack_identifier`` is supplied, persisted child results.
         identity_seed_group (AttackSeedGroup | None): Source seeds before technique merging.
             Defaults to ``seed_group`` when no separate source group is supplied.
     """
@@ -387,16 +387,21 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             ComponentIdentifier: The sequence configuration.
         """
         # Keep existing run identities stable unless the caller supplies packaged techniques.
+        child_hashes = [
+            child.atomic_attack_identifier.eval_hash if child.atomic_attack_identifier is not None else None
+            for child in self._child_attacks
+        ]
         if not any(child.technique_identifier is not None for child in self._child_attacks):
-            child_hashes = [
-                child.atomic_attack_identifier.eval_hash if child.atomic_attack_identifier is not None else None
-                for child in self._child_attacks
-            ]
             return self._create_identifier(
                 params={"child_technique_eval_hashes": child_hashes} if any(child_hashes) else None
             )
+        # A packaged child with a prepared identity can differ from its technique alone, such as
+        # by the chat that generates its simulated conversation.
         return self._create_identifier(
-            params={"completion_policy": self._completion_policy.value},
+            params={
+                "completion_policy": self._completion_policy.value,
+                **({"child_technique_eval_hashes": child_hashes} if any(child_hashes) else {}),
+            },
             children={
                 "child_attacks": [
                     child.technique_identifier
@@ -630,14 +635,16 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         result matches the reuse lookup after a database round-trip.
 
         Returns:
-            ComponentIdentifier: The packaged technique identity, else the caller's identifier,
-                else the child strategy's identity.
+            ComponentIdentifier: The caller's prepared identifier, unchanged, else the packaged
+                technique identity, else the child strategy's identity.
         """
+        # A caller-prepared identity is kept unchanged, even with a packaged technique: it can
+        # differ from the technique alone, such as by the chat that generates its simulated conversation.
+        if child_attack.atomic_attack_identifier is not None:
+            return child_attack.atomic_attack_identifier
         technique_identity = self._technique_identity(child_attack=child_attack)
         if technique_identity is not None:
             return technique_identity
-        if child_attack.atomic_attack_identifier is not None:
-            return child_attack.atomic_attack_identifier
         return AtomicAttackIdentifier.build(attack_identifier=child_attack.strategy.get_identifier())
 
     @staticmethod

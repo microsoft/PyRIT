@@ -3,6 +3,7 @@
 
 import codecs
 import uuid
+from typing import assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -832,6 +833,19 @@ class TestUserMessageReuse:
         assert len(result.completed_results) == 2
 
 
+class _DerivedMultiPromptParameters(MultiPromptSendingAttackParameters):
+    pass
+
+
+def _user_turn_seed_group() -> AttackSeedGroup:
+    return AttackSeedGroup(
+        seeds=[
+            SeedObjective(value="objective"),
+            SeedPrompt(value="turn one", data_type="text", role="user", sequence=0),
+        ]
+    )
+
+
 class TestFromSeedGroup:
     @pytest.mark.parametrize("operation_id", [None, uuid.UUID("11111111-1111-1111-1111-111111111111")])
     async def test_from_seed_group_preserves_operation_id_async(self, operation_id: uuid.UUID | None) -> None:
@@ -859,6 +873,20 @@ class TestFromSeedGroup:
         params = await MultiPromptSendingAttackParameters.from_seed_group_async(seed_group=seed_group)
 
         assert params.targeted_harm_categories == ["violence"]
+
+    @pytest.mark.parametrize("params_cls", [MultiPromptSendingAttackParameters, _DerivedMultiPromptParameters])
+    async def test_from_seed_group_returns_calling_class_async(
+        self, params_cls: type[MultiPromptSendingAttackParameters]
+    ) -> None:
+        params = await params_cls.from_seed_group_async(seed_group=_user_turn_seed_group())
+
+        assert type(params) is params_cls
+
+    async def test_from_seed_group_preserves_subclass_type_async(self) -> None:
+        params = await _DerivedMultiPromptParameters.from_seed_group_async(seed_group=_user_turn_seed_group())
+
+        assert_type(params, _DerivedMultiPromptParameters)
+        assert params.user_messages is not None
 
     async def test_from_seed_group_keeps_turns_before_first_user_turn_as_history_async(self) -> None:
         seed_group = AttackSeedGroup(

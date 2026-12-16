@@ -8,6 +8,7 @@ import logging
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import quote, quote_from_bytes
 
 from pyrit.common import get_file_mime_type
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
@@ -304,6 +305,10 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
     @staticmethod
     def _format_link_path(path: str) -> str:
         """Return a markdown-friendly link path for notebook renderers."""
+        if path.lower().startswith(("http://", "https://")):
+            # Escape CommonMark delimiters without changing the URL sent to storage.
+            url = quote(path, safe=":/?#[]@!$&'()*+,;=%")
+            return url.replace("&", "&amp;").replace("(", r"\(").replace(")", r"\)")
         path_obj = Path(path).resolve()
         cwd = Path.cwd().resolve()
         try:
@@ -318,7 +323,10 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
                 return path_obj.as_uri()
             except ValueError:
                 return str(path_obj).replace("\\", "/")
-        return relative_path.replace("\\", "/")
+        posix_path = Path(relative_path).as_posix()
+        if os.name == "posix":
+            return quote_from_bytes(os.fsencode(posix_path))
+        return quote(posix_path)
 
     def _maybe_blur_image_on_disk(self, *, image_path: str) -> str | None:
         """
@@ -430,7 +438,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
             scores = await self._get_piece_scores_async(piece=piece, objective_scores=objective_scores)
             if scores:
                 lines.append("\n##### Scores\n")
-                lines.extend(self._score_printer._format_score(score, indent="") for score in scores)
+                lines.extend(self._score_printer._format_score(score=score, indent="") for score in scores)
                 lines.append("")
         return lines
 

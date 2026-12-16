@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from pyrit.common.brick_contract import enforce_keyword_only_init, forward_init_parameters
     from pyrit.common.default_values import get_non_required_value, get_required_value
     from pyrit.common.deprecation import print_deprecation_message
-    from pyrit.common.mime_type import get_file_extension, get_file_mime_type, get_mime_type
+    from pyrit.common.mime_type import get_file_extension, get_file_mime_type, get_file_name, get_mime_type
     from pyrit.common.notebook_utils import is_in_ipython_session
     from pyrit.common.singleton import Singleton
     from pyrit.common.utils import (
@@ -59,6 +59,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "get_global_default_values": "pyrit.common.apply_defaults",
     "get_file_extension": "pyrit.common.mime_type",
     "get_file_mime_type": "pyrit.common.mime_type",
+    "get_file_name": "pyrit.common.mime_type",
     "get_kwarg_param": "pyrit.common.utils",
     "get_mime_type": "pyrit.common.mime_type",
     "get_non_required_value": "pyrit.common.default_values",

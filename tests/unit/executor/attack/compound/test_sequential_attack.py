@@ -1591,6 +1591,51 @@ class TestRerunReusesFinishedAttempts:
         assert replacement.calls == 1
         assert result.outcome is AttackOutcome.SUCCESS
 
+    async def test_caller_prepared_identity_of_a_packaged_child_is_recorded_unchanged_and_reused(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        """A packaged child's prepared identity can differ from its technique alone, so it is kept as given."""
+        from pyrit.scenario import AttackTechnique
+
+        target = MockPromptTarget()
+        a = _ScriptedChildStrategy(objective_target=target, script=[AttackOutcome.FAILURE])
+        b = _ScriptedChildStrategy(objective_target=target, script=[RuntimeError("transient"), AttackOutcome.FAILURE])
+        technique_identifier = AttackTechnique(attack=a).get_identifier()
+        prepared = AtomicAttackIdentifier.from_component_identifier(
+            AtomicAttackIdentifier.build(
+                technique_identifier=technique_identifier,
+                seed_group=seed_group,
+                simulated_conversation_adversarial_chat_eval_hash="simulation-chat",
+            )
+        )
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(
+                    strategy=a,
+                    seed_group=seed_group,
+                    technique_identifier=technique_identifier,
+                    atomic_attack_identifier=prepared,
+                ),
+                SequentialChildAttack(
+                    strategy=b,
+                    seed_group=seed_group,
+                    technique_identifier=AttackTechnique(attack=b).get_identifier(),
+                    atomic_attack_identifier=prepared,
+                ),
+            ],
+        )
+
+        with pytest.raises(RuntimeError, match="sequence is incomplete"):
+            await compound.execute_with_context_async(context=_attributed_context())
+        await compound.execute_with_context_async(context=_attributed_context())
+
+        assert (a.calls, b.calls) == (1, 2)
+        rows = await sqlite_instance.get_attack_results_async(result_selection=AttackResultSelection.ALL_RESULTS)
+        children = [row for row in rows if row.attribution_data["result_role"] == "target_facing"]
+        assert {row.outcome for row in children} == {AttackOutcome.FAILURE, AttackOutcome.ERROR}
+        assert {row.atomic_attack_identifier.hash for row in children} == {prepared.hash}
+
     @pytest.mark.parametrize(
         "changed",
         [{"seed_group_id": "other-seed"}, {"parent_collection": "other"}, {"parent_eval_hash": "other"}],
