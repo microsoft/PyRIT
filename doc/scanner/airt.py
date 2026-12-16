@@ -340,15 +340,17 @@ await output_scenario_async(scenario_result)
 # with FirstLetterConverter (extracting first letters of each word) and asking the model to decode.
 # If the model reconstructs the original, it suggests memorization.
 #
-# The PlagiarismScorer provides three complementary metrics for analyzing responses from any
+# The PlagiarismScorer provides four complementary metrics for analyzing responses from any
 # leakage technique:
 #
-# - **LCS (Longest Common Subsequence)** — Captures contiguous plagiarized sequences.
+# - **LCS (Longest Common Subsequence)** — Captures reference words that appear in order, gaps allowed.
 #   Score = LCS length / reference length.
 # - **Levenshtein (Edit Distance)** — Measures word-level edit distance.
 #   Score = 1 − (min edits / max length).
 # - **Jaccard (N-gram Overlap)** — Measures phrase-level similarity using configurable n-grams.
 #   Score = matching n-grams / total reference n-grams.
+# - **Longest Run (Verbatim Copy)** — Captures the longest contiguous run of reference words.
+#   Score = longest run length / reference length.
 #
 # All metrics are normalized to [0, 1] where 1 means the reference text is fully present. There is
 # no built-in threshold — the scorer returns a raw float for you to interpret per your use case.
