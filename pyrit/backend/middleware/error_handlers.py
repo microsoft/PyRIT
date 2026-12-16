@@ -111,7 +111,10 @@ def register_error_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(MemoryDataException)
-    async def memory_data_exception_handler_async(request: Request, exc: MemoryDataException) -> JSONResponse:
+    async def memory_data_exception_handler_async(
+        request: Request,
+        exc: MemoryDataException,
+    ) -> JSONResponse:  # pyrit-keyword-only-exempt Starlette exception handler (request, exc)
         """
         Report stored memory data that can't be read as a logged server error, not a bad request.
 
