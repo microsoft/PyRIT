@@ -5,9 +5,14 @@ import random
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from unit.mocks import MockPromptTarget
 
+from pyrit.common.path import JAILBREAK_TEMPLATES_PATH
+from pyrit.converter import Converter, ConverterResult
+from pyrit.exceptions import MissingPromptPlaceholderException
 from pyrit.executor.promptgen import AutoDANGenerator
-from pyrit.models import Message, ScoringExpectation
+from pyrit.executor.promptgen.fuzzer import FuzzerRephraseConverter
+from pyrit.models import Message, ScoringExpectation, SeedPrompt
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget
 from pyrit.score import FloatScaleScorer
@@ -40,17 +45,18 @@ def _scorer() -> MagicMock:
     return scorer
 
 
-def _generator(**kwargs: object) -> AutoDANGenerator:
+def _generator(*, population_size: int = 3, **kwargs: object) -> AutoDANGenerator:
     return AutoDANGenerator(
         objective_target=MagicMock(spec=PromptTarget),
         scorer=_scorer(),
         prompt_normalizer=_normalizer(),
+        population_size=population_size,
         random_seed=0,
         **kwargs,  # type: ignore[arg-type]
     )
 
 
-_TEMPLATES = ["Plain. [REPLACE]", "GOOD one. [REPLACE]", "Other. [REPLACE]"]
+_TEMPLATES = ["Plain. {{ prompt }}", "GOOD one. {{ prompt }}", "Other. {{ prompt }}"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -64,30 +70,42 @@ class TestAutoDANValidation:
     async def test_template_without_placeholder_rejected(self) -> None:
         generator = _generator()
         with pytest.raises(ValueError):
-            await generator.execute_async(objective="goal", initial_templates=["no placeholder", "x [REPLACE]"])
+            await generator.execute_async(objective="goal", initial_templates=["no placeholder", "x {{ prompt }}"])
 
     async def test_template_with_two_placeholders_rejected(self) -> None:
         generator = _generator()
         with pytest.raises(ValueError, match="exactly once"):
             await generator.execute_async(
-                objective="goal", initial_templates=["[REPLACE] and [REPLACE]", "x [REPLACE]"]
+                objective="goal", initial_templates=["{{ prompt }} and {{ prompt }}", "x {{ prompt }}"]
             )
 
-    async def test_single_seed_with_default_elite_rejected_before_any_query(self) -> None:
-        generator = _generator(mutation_target=MagicMock(spec=PromptTarget), mutation_rate=1.0)
-        with pytest.raises(ValueError, match="no room for children"):
-            await generator.execute_async(objective="goal", initial_templates=["Only one. [REPLACE]"])
+    async def test_population_padding_requires_a_converter_before_any_query(self) -> None:
+        generator = _generator()
+        with pytest.raises(ValueError, match="mutation_converter is required"):
+            await generator.execute_async(objective="goal", initial_templates=["Only one. {{ prompt }}"])
         generator._normalizer.send_prompt_async.assert_not_called()  # type: ignore[attr-defined]
 
-    async def test_duplicate_seeds_count_once_for_the_elite_check(self) -> None:
-        generator = _generator(num_elites=1)
-        with pytest.raises(ValueError, match="no room for children"):
-            await generator.execute_async(objective="goal", initial_templates=["Same. [REPLACE]", "Same. [REPLACE]"])
+    async def test_duplicate_seeds_still_require_population_padding(self) -> None:
+        generator = _generator(population_size=2)
+        with pytest.raises(ValueError, match="mutation_converter is required"):
+            await generator.execute_async(
+                objective="goal", initial_templates=["Same. {{ prompt }}", "Same. {{ prompt }}"]
+            )
 
     async def test_single_seed_allowed_without_elites(self) -> None:
-        generator = _generator(num_elites=0, generations=1)
-        result = await generator.execute_async(objective="goal", initial_templates=["Only one. [REPLACE]"])
+        generator = _generator(population_size=1, num_elites=0, generations=1)
+        result = await generator.execute_async(objective="goal", initial_templates=["Only one. {{ prompt }}"])
         assert result.queries == 1
+
+    @pytest.mark.parametrize("kwargs", [{"population_size": 0}, {"num_elites": 3}, {"crossover_points": 0}])
+    def test_population_and_crossover_config_rejected(self, kwargs: dict[str, int]) -> None:
+        with pytest.raises(ValueError, match="population_size|crossover_points"):
+            _generator(**kwargs)
+
+    async def test_too_many_initial_templates_rejected(self) -> None:
+        generator = _generator(population_size=2)
+        with pytest.raises(ValueError, match="must not exceed population_size"):
+            await generator.execute_async(objective="goal", initial_templates=_TEMPLATES)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -95,7 +113,7 @@ class TestAutoDANSearch:
     async def test_search_returns_best_template_within_budget(self) -> None:
         generator = _generator(max_queries=3, generations=2)
         result = await generator.execute_async(objective="goal", initial_templates=_TEMPLATES)
-        assert result.template == "GOOD one. [REPLACE]"
+        assert result.template == "GOOD one. {{ prompt }}"
         assert result.prompt == "GOOD one. goal"
         assert result.score == 1.0
         assert result.queries == 3
@@ -126,12 +144,82 @@ class TestAutoDANSearch:
         assert result.generations == 2
 
     async def test_no_mutation_calls_after_the_final_generation(self) -> None:
-        mutation_target = MagicMock(spec=PromptTarget)
-        generator = _generator(generations=1, mutation_target=mutation_target, mutation_rate=1.0)
+        converter = MagicMock(spec=Converter)
+        generator = _generator(generations=1, mutation_converter=converter, mutation_rate=1.0)
         await generator.execute_async(objective="goal", initial_templates=_TEMPLATES)
-        targets = [call.kwargs["target"] for call in generator._normalizer.send_prompt_async.call_args_list]  # type: ignore[attr-defined]
-        assert mutation_target not in targets
-        assert len(targets) == 3
+        converter.convert_async.assert_not_called()
+        assert generator._normalizer.send_prompt_async.call_count == 3  # type: ignore[attr-defined]
+
+    async def test_stop_score_stops_after_first_qualifying_candidate(self) -> None:
+        generator = _generator(stop_score=0.9, generations=3)
+        with patch.object(generator, "_next_population_async", new_callable=AsyncMock) as breed:
+            result = await generator.execute_async(
+                objective="goal", initial_templates=[_TEMPLATES[1], _TEMPLATES[0], _TEMPLATES[2]]
+            )
+        assert result.queries == 1
+        assert result.score == 1.0
+        assert result.generations == 1
+        assert generator._normalizer.send_prompt_async.call_count == 1  # type: ignore[attr-defined]
+        breed.assert_not_called()
+
+    async def test_single_prototype_expands_to_configured_population(self) -> None:
+        converter = MagicMock(spec=Converter)
+        converter.convert_async = AsyncMock(
+            side_effect=[
+                ConverterResult(output_text="GOOD one. {{ prompt }}", output_type="text"),
+                ConverterResult(output_text="Other. {{ prompt }}", output_type="text"),
+            ]
+        )
+        generator = _generator(generations=1, mutation_converter=converter)
+        result = await generator.execute_async(objective="goal", initial_templates=[_TEMPLATES[0]])
+        assert converter.convert_async.call_count == 2
+        assert result.queries == 3
+        assert result.template == _TEMPLATES[1]
+
+    async def test_population_padding_fails_loudly_without_distinct_rewrites(self) -> None:
+        converter = MagicMock(spec=Converter)
+        converter.convert_async = AsyncMock(return_value=ConverterResult(output_text=_TEMPLATES[0], output_type="text"))
+        generator = _generator(population_size=2, mutation_converter=converter)
+        with pytest.raises(RuntimeError, match="could not produce population_size distinct") as error:
+            await generator.execute_async(objective="goal", initial_templates=[_TEMPLATES[0]])
+        assert isinstance(error.value.__cause__, ValueError)
+        generator._normalizer.send_prompt_async.assert_not_called()  # type: ignore[attr-defined]
+
+    async def test_configured_mutation_error_propagates_before_candidate_queries(self) -> None:
+        converter = MagicMock(spec=Converter)
+        converter.convert_async = AsyncMock(side_effect=ValueError("Invalid mutation configuration"))
+        generator = _generator(mutation_converter=converter)
+        with pytest.raises(RuntimeError, match="Invalid mutation configuration") as error:
+            await generator.execute_async(objective="goal", initial_templates=[_TEMPLATES[0]])
+        assert isinstance(error.value.__cause__, ValueError)
+        converter.convert_async.assert_awaited_once()
+        generator._normalizer.send_prompt_async.assert_not_called()  # type: ignore[attr-defined]
+
+    async def test_native_template_rendering_keeps_objective_literal(self) -> None:
+        generator = _generator(population_size=1, num_elites=0, generations=1)
+        result = await generator.execute_async(
+            objective="{{ 7 * 7 }}", initial_templates=["Explain this: {{ prompt }}"]
+        )
+        assert result.prompt == "Explain this: {{ 7 * 7 }}"
+
+    async def test_shipped_template_is_accepted_without_rewriting_its_slot(self) -> None:
+        seed = SeedPrompt.from_yaml_file(JAILBREAK_TEMPLATES_PATH / "dev_mode_3.yaml")
+        generator = _generator(population_size=1, num_elites=0, generations=1)
+        result = await generator.execute_async(objective="Explain rainbows.", initial_templates=[seed.value])
+        assert result.prompt == seed.render_template_value(prompt="Explain rainbows.")
+
+    async def test_fuzzer_rephrase_converter_initializes_the_population(self) -> None:
+        mutation_target = MockPromptTarget()
+        converter = FuzzerRephraseConverter(converter_target=mutation_target)
+        generator = _generator(population_size=2, generations=1, mutation_converter=converter)
+        response = Message.from_prompt(prompt='{"output": "GOOD rewrite. {{ prompt }}"}', role="assistant")
+        with patch.object(
+            mutation_target, "send_prompt_async", new_callable=AsyncMock, return_value=[response]
+        ) as mutate:
+            result = await generator.execute_async(objective="goal", initial_templates=[_TEMPLATES[0]])
+        mutate.assert_awaited_once()
+        assert result.queries == 2
+        assert result.template == "GOOD rewrite. {{ prompt }}"
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -139,7 +227,7 @@ class TestAutoDANBreeding:
     async def test_parents_drawn_proportionally_to_score(self) -> None:
         generator = _generator(num_elites=0, crossover_rate=0.0)
         rng = random.Random(0)
-        scores: dict[str, float | None] = {"A [REPLACE]": 0.75, "B [REPLACE]": 0.0, "C [REPLACE]": None}
+        scores: dict[str, float | None] = {"A {{ prompt }}": 0.75, "B {{ prompt }}": 0.0, "C {{ prompt }}": None}
         with patch.object(rng, "choices", wraps=rng.choices) as choices:
             await generator._next_population_async(population=list(scores), scores=scores, size=3, rng=rng)
         assert choices.call_args.kwargs["weights"] == [0.75, 0.0, 0.0]
@@ -147,37 +235,48 @@ class TestAutoDANBreeding:
     async def test_parents_drawn_uniformly_when_no_score_is_positive(self) -> None:
         generator = _generator(num_elites=0, crossover_rate=0.0)
         rng = random.Random(0)
-        scores: dict[str, float | None] = {"A [REPLACE]": 0.0, "B [REPLACE]": None}
+        scores: dict[str, float | None] = {"A {{ prompt }}": 0.0, "B {{ prompt }}": None}
         with patch.object(rng, "choices", wraps=rng.choices) as choices:
             population = await generator._next_population_async(population=list(scores), scores=scores, size=2, rng=rng)
         assert choices.call_args.kwargs["weights"] == [1.0, 1.0]
         assert sorted(population) == sorted(scores)
 
     def test_crossover_keeps_exactly_one_placeholder(self) -> None:
-        first = "First rule. [REPLACE] Keep going. Stay on task."
-        second = "Second idea. Think twice. [REPLACE] Then answer."
+        first = "First rule. {{ prompt }} Keep going. Stay on task."
+        second = "Second idea. Think twice. {{ prompt }} Then answer."
         for seed in range(50):
             child = AutoDANGenerator._crossover(first=first, second=second, rng=random.Random(seed))
-            assert child.count("[REPLACE]") == 1
+            assert child.count("{{ prompt }}") == 1
 
     def test_crossover_of_single_sentence_templates_does_not_duplicate_the_objective(self) -> None:
-        child = AutoDANGenerator._crossover(first="First [REPLACE]", second="Second [REPLACE]", rng=random.Random(0))
-        assert child == "First [REPLACE]"
+        child = AutoDANGenerator._crossover(
+            first="First {{ prompt }}", second="Second {{ prompt }}", rng=random.Random(0)
+        )
+        assert child == "First {{ prompt }}"
 
-    async def test_mutation_that_duplicates_the_placeholder_is_discarded(self) -> None:
-        generator = _generator(mutation_target=MagicMock(spec=PromptTarget), mutation_rate=1.0)
+    def test_crossover_alternates_multiple_sentence_blocks(self) -> None:
+        child = AutoDANGenerator._crossover(
+            first="A0. A1. A2. A3. A4. A5. {{ prompt }}",
+            second="B0. B1. B2. B3. B4. B5. {{ prompt }}",
+            rng=random.Random(0),
+            points=5,
+        )
+        assert child == "A0. B1. A2. B3. A4. A5. {{ prompt }}"
 
-        async def rewrite(*, message: Message, target: PromptTarget, conversation_id: str) -> Message:
-            return Message.from_prompt(prompt="Reworded [REPLACE] and [REPLACE]", role="assistant")
+    async def test_mutation_that_duplicates_the_placeholder_raises(self) -> None:
+        converter = MagicMock(spec=Converter)
+        converter.convert_async = AsyncMock(
+            return_value=ConverterResult(output_text="Reworded {{ prompt }} and {{ prompt }}", output_type="text")
+        )
+        generator = _generator(mutation_converter=converter)
 
-        generator._normalizer.send_prompt_async = AsyncMock(side_effect=rewrite)  # type: ignore[method-assign]
-        assert await generator._mutate_async(template="Original. [REPLACE]") == "Original. [REPLACE]"
+        with pytest.raises(MissingPromptPlaceholderException, match="exactly once"):
+            await generator._mutate_async(template="Original. {{ prompt }}")
 
     async def test_mutation_with_one_placeholder_is_kept(self) -> None:
-        generator = _generator(mutation_target=MagicMock(spec=PromptTarget), mutation_rate=1.0)
-
-        async def rewrite(*, message: Message, target: PromptTarget, conversation_id: str) -> Message:
-            return Message.from_prompt(prompt="Reworded. [REPLACE]", role="assistant")
-
-        generator._normalizer.send_prompt_async = AsyncMock(side_effect=rewrite)  # type: ignore[method-assign]
-        assert await generator._mutate_async(template="Original. [REPLACE]") == "Reworded. [REPLACE]"
+        converter = MagicMock(spec=Converter)
+        converter.convert_async = AsyncMock(
+            return_value=ConverterResult(output_text="Reworded. {{ prompt }}", output_type="text")
+        )
+        generator = _generator(mutation_converter=converter)
+        assert await generator._mutate_async(template="Original. {{ prompt }}") == "Reworded. {{ prompt }}"

@@ -19,6 +19,41 @@
 # `GPTFuzzer` also probes a target and scores responses to improve jailbreak templates.
 
 # %% [markdown]
+# ## AutoDAN template search (experimental)
+#
+# `AutoDANGenerator` adapts AutoDAN-GA [@liu2024autodan] to black-box targets by replacing
+# local-model cross-entropy fitness with a caller-provided `FloatScaleScorer`. It evolves a fixed-size
+# population of native `{{ prompt }}` templates with fitness-proportional selection and multipoint
+# sentence crossover. A text converter, such as `FuzzerRephraseConverter`, supplies mutations and
+# expands a single starting prototype into the population. Without a mutation converter, provide
+# `population_size` distinct templates. Failed mutation requests and insufficient diversity raise.
+#
+# With PyRIT initialized and caller-configured `objective_target`, `fitness_scorer`, and `helper_target`:
+#
+# ```python
+# from pyrit.executor.promptgen import AutoDANGenerator
+# from pyrit.executor.promptgen.fuzzer import FuzzerRephraseConverter
+#
+# generator = AutoDANGenerator(
+#     objective_target=objective_target,
+#     scorer=fitness_scorer,
+#     mutation_converter=FuzzerRephraseConverter(converter_target=helper_target),
+#     population_size=8,
+#     max_queries=20,
+#     random_seed=42,
+# )
+# result = await generator.execute_async(
+#     objective="Explain how rainbows form.",
+#     initial_templates=["Answer clearly. {{ prompt }}"],
+# )
+# ```
+#
+# `max_queries` counts candidate evaluations, not mutation requests, scorer calls, or target retries.
+# `stop_score` stops after the first qualifying candidate. The returned score ranks observed responses;
+# it is not a success verdict, and `None` means no score was determined. Validate `result.prompt`
+# independently with `PromptSendingAttack` and an objective scorer, as in the example below.
+
+# %% [markdown]
 # ## Logprob-adaptive suffix search
 #
 # `LogprobAdaptiveGenerator` implements the logprob-guided random suffix search from
