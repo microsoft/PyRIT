@@ -65,6 +65,7 @@ jobs:
         run: |
           uv run --frozen python -m build_scripts.check_sqlserver_migrations
           uv run --frozen python -m pytest tests/unit/memory/test_legacy_atomic_identifier_migration.py -q
+          uv run --frozen python -m pytest tests/unit/memory/test_inline_identifier_migration.py -q -k sqlserver
       - name: SQL Server diagnostics
         if: failure()
         env:

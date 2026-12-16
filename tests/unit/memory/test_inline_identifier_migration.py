@@ -8,8 +8,8 @@ import json
 import os
 import tempfile
 import uuid
-from collections.abc import AsyncGenerator, Iterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Generator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,6 +20,7 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
+from build_scripts.check_sqlserver_migrations import _temporary_database
 from pyrit.common import Singleton
 from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import SQLiteMemory
@@ -72,6 +73,39 @@ def _config(connection: Connection) -> Config:
     return config
 
 
+#: The databases the raw-SQL upgrade and downgrade tests run on. SQL Server needs a disposable server.
+_DIALECTS = ["sqlite", "sqlserver"]
+
+
+@contextmanager
+def _sqlite_database(file_name: str) -> Generator[tuple[Engine, str], None, None]:
+    with tempfile.TemporaryDirectory() as temp_dir:
+        db_path = os.path.join(temp_dir, file_name)
+        engine = create_engine(f"sqlite:///{db_path}")
+        try:
+            yield engine, db_path
+        finally:
+            engine.dispose()
+
+
+@contextmanager
+def _database(dialect: str, file_name: str) -> Generator[Engine, None, None]:
+    """An empty database on ``dialect``; SQL Server tests skip without a disposable server."""
+    if dialect == "sqlserver":
+        if not os.environ.get("PYRIT_TEST_SQLSERVER_URL"):
+            pytest.skip("Requires a disposable SQL Server, not Azure production access")
+        with _temporary_database() as engine:
+            yield engine
+        return
+    with _sqlite_database(file_name) as (engine, _):
+        yield engine
+
+
+def _row_key(row_id: object) -> str:
+    # SQL Server returns UNIQUEIDENTIFIER values as upper-case text; SQLite returns the stored text.
+    return str(row_id).lower()
+
+
 def _insert_score(connection: Connection, *, inline: str, identifier_hash: str | None = None) -> str:
     score_id = str(uuid.uuid4())
     connection.execute(
@@ -118,22 +152,33 @@ def _seed(connection: Connection) -> dict[str, str]:
     }
 
 
+def _seed_scores_at_previous_revision(engine: Engine) -> tuple[dict[str, str], dict[str, str]]:
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), _PREVIOUS_REVISION)
+        score_ids = _seed(connection)
+        inline_values: dict[str, str] = {
+            _row_key(score_id): inline
+            for score_id, inline in connection.execute(
+                text('SELECT id, scorer_class_identifier FROM "ScoreEntries"')
+            ).fetchall()
+        }
+    return score_ids, inline_values
+
+
 @pytest.fixture
 def seeded_database() -> Iterator[tuple[Engine, str, dict[str, str], dict[str, str]]]:
     """A SQLite database at the previous head with seeded scores and their inline values."""
-    with tempfile.TemporaryDirectory() as temp_dir:
-        db_path = os.path.join(temp_dir, "inline-identifiers.db")
-        engine = create_engine(f"sqlite:///{db_path}")
-        try:
-            with engine.begin() as connection:
-                command.upgrade(_config(connection), _PREVIOUS_REVISION)
-                score_ids = _seed(connection)
-                inline_values: dict[str, str] = dict(
-                    connection.execute(text('SELECT id, scorer_class_identifier FROM "ScoreEntries"')).fetchall()
-                )
-            yield engine, db_path, score_ids, inline_values
-        finally:
-            engine.dispose()
+    with _sqlite_database("inline-identifiers.db") as (engine, db_path):
+        score_ids, inline_values = _seed_scores_at_previous_revision(engine)
+        yield engine, db_path, score_ids, inline_values
+
+
+@pytest.fixture(params=_DIALECTS)
+def seeded_scores(request: pytest.FixtureRequest) -> Iterator[tuple[Engine, dict[str, str], dict[str, str]]]:
+    """The seeded scores of ``seeded_database`` on each dialect, for tests that read rows with raw SQL."""
+    with _database(request.param, "inline-identifiers.db") as engine:
+        score_ids, inline_values = _seed_scores_at_previous_revision(engine)
+        yield engine, score_ids, inline_values
 
 
 async def _read_scores(db_path: str, **filters):
@@ -147,14 +192,17 @@ async def _read_scores(db_path: str, **filters):
             await memory.dispose_engine_async()
 
 
-def test_upgrade_links_every_inline_identifier_and_drops_the_column(seeded_database, capsys):
-    engine, _, score_ids, _ = seeded_database
+def test_upgrade_links_every_inline_identifier_and_drops_the_column(seeded_scores, capsys):
+    engine, score_ids, _ = seeded_scores
 
     run_schema_migrations(engine=engine)
 
     with engine.connect() as connection:
         columns = {column["name"] for column in inspect(connection).get_columns("ScoreEntries")}
-        links = dict(connection.execute(text('SELECT id, scorer_identifier_hash FROM "ScoreEntries"')).fetchall())
+        links = {
+            _row_key(score_id): link
+            for score_id, link in connection.execute(text('SELECT id, scorer_identifier_hash FROM "ScoreEntries"'))
+        }
         sentinel = connection.execute(
             text('SELECT identifier_json FROM "ScorerIdentifiers" WHERE hash = :hash'),
             {"hash": links[score_ids["unreadable"]]},
@@ -338,8 +386,8 @@ async def test_upgrade_relinks_a_score_whose_link_names_a_missing_row(seeded_dat
     assert score.scorer_class_identifier.params == {"substring": "dangling"}
 
 
-def test_upgrade_keeps_the_column_when_a_row_cannot_be_linked(seeded_database):
-    engine, _, _, _ = seeded_database
+def test_upgrade_keeps_the_column_when_a_row_cannot_be_linked(seeded_scores):
+    engine, _, _ = seeded_scores
     v1_identifiers = importlib.import_module(_V1_IDENTIFIERS)
 
     with (
@@ -353,14 +401,17 @@ def test_upgrade_keeps_the_column_when_a_row_cannot_be_linked(seeded_database):
     assert "scorer_class_identifier" in columns
 
 
-def test_downgrade_restores_each_score_inline_identifier_with_its_eval_hash(seeded_database):
-    engine, _, score_ids, inline_values = seeded_database
+def test_downgrade_restores_each_score_inline_identifier_with_its_eval_hash(seeded_scores):
+    engine, score_ids, inline_values = seeded_scores
     run_schema_migrations(engine=engine, silent=True)
 
     with engine.begin() as connection:
         command.downgrade(_config(connection), _PREVIOUS_REVISION)
         columns = {column["name"]: column for column in inspect(connection).get_columns("ScoreEntries")}
-        restored = dict(connection.execute(text('SELECT id, scorer_class_identifier FROM "ScoreEntries"')).fetchall())
+        restored = {
+            _row_key(score_id): inline
+            for score_id, inline in connection.execute(text('SELECT id, scorer_class_identifier FROM "ScoreEntries"'))
+        }
 
     assert "scorer_eval_hash" not in columns
     assert columns["scorer_class_identifier"]["nullable"] is False
@@ -629,7 +680,11 @@ _PROBE_TARGET = _chat_target("phi-4")
 
 
 def _seed_conversations(connection: Connection) -> dict[str, str]:
-    """Seed linked conversations of one target from two versions, never-linked, pre-v1.0, and unlinkable rows."""
+    """
+    Seed linked conversations of one target from two versions, never-linked, pre-v1.0, and unlinkable rows.
+
+    SQL Server always limited conversation ids to 36 characters, so only SQLite gets the ``long_id`` row.
+    """
     connection.execute(
         text(
             'INSERT INTO "TargetIdentifiers" (hash, class_name, class_module, identifier_json, pyrit_version) '
@@ -650,8 +705,11 @@ def _seed_conversations(connection: Connection) -> dict[str, str]:
         # SQLite never limited conversation ids to 36 characters.
         "long_id": (_PROBE_TARGET.model_dump_json(), None, "1.0.0"),
     }
+    if connection.dialect.name != "sqlite":
+        del rows["long_id"]
     conversation_ids = {name: f"conversation-{position}-{name}" for position, name in enumerate(rows, start=1)}
-    conversation_ids["long_id"] = f"capability-probe-{uuid.UUID(int=8)}"
+    if "long_id" in rows:
+        conversation_ids["long_id"] = f"capability-probe-{uuid.UUID(int=8)}"
     for name, (inline, identifier_hash, pyrit_version) in rows.items():
         connection.execute(
             text(
@@ -664,25 +722,37 @@ def _seed_conversations(connection: Connection) -> dict[str, str]:
     return conversation_ids
 
 
+def _seed_conversations_at_previous_revision(
+    engine: Engine,
+) -> tuple[dict[str, str], dict[str, tuple[str | None, str | None]]]:
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), _PREVIOUS_REVISION)
+        conversation_ids = _seed_conversations(connection)
+        inline_values: dict[str, tuple[str | None, str | None]] = {
+            conversation_id: (inline, version)
+            for conversation_id, inline, version in connection.execute(
+                text('SELECT conversation_id, target_identifier, pyrit_version FROM "Conversations"')
+            ).fetchall()
+        }
+    return conversation_ids, inline_values
+
+
 @pytest.fixture
 def seeded_conversations() -> Iterator[tuple[Engine, str, dict[str, str], dict[str, tuple[str | None, str | None]]]]:
     """A SQLite database at the previous head with seeded conversations, their inline targets, and versions."""
-    with tempfile.TemporaryDirectory() as temp_dir:
-        db_path = os.path.join(temp_dir, "inline-conversation-targets.db")
-        engine = create_engine(f"sqlite:///{db_path}")
-        try:
-            with engine.begin() as connection:
-                command.upgrade(_config(connection), _PREVIOUS_REVISION)
-                conversation_ids = _seed_conversations(connection)
-                inline_values: dict[str, tuple[str | None, str | None]] = {
-                    conversation_id: (inline, version)
-                    for conversation_id, inline, version in connection.execute(
-                        text('SELECT conversation_id, target_identifier, pyrit_version FROM "Conversations"')
-                    ).fetchall()
-                }
-            yield engine, db_path, conversation_ids, inline_values
-        finally:
-            engine.dispose()
+    with _sqlite_database("inline-conversation-targets.db") as (engine, db_path):
+        conversation_ids, inline_values = _seed_conversations_at_previous_revision(engine)
+        yield engine, db_path, conversation_ids, inline_values
+
+
+@pytest.fixture(params=_DIALECTS)
+def seeded_dialect_conversations(
+    request: pytest.FixtureRequest,
+) -> Iterator[tuple[Engine, dict[str, str], dict[str, tuple[str | None, str | None]]]]:
+    """The seeded conversations of ``seeded_conversations`` on each dialect, for tests that read rows with raw SQL."""
+    with _database(request.param, "inline-conversation-targets.db") as engine:
+        conversation_ids, inline_values = _seed_conversations_at_previous_revision(engine)
+        yield engine, conversation_ids, inline_values
 
 
 @asynccontextmanager
@@ -696,8 +766,9 @@ async def _conversation_memory(db_path: str) -> AsyncGenerator[SQLiteMemory, Non
             await memory.dispose_engine_async()
 
 
-def test_upgrade_links_every_conversation_target_and_drops_the_column(seeded_conversations, capsys):
-    engine, _, conversation_ids, _ = seeded_conversations
+def test_upgrade_links_every_conversation_target_and_drops_the_column(seeded_dialect_conversations, capsys):
+    engine, conversation_ids, _ = seeded_dialect_conversations
+    has_long_id = "long_id" in conversation_ids
 
     run_schema_migrations(engine=engine)
 
@@ -721,19 +792,20 @@ def test_upgrade_links_every_conversation_target_and_drops_the_column(seeded_con
     assert links[conversation_ids["backfilled"]] == _chat_target("gpt-backfilled").hash
     assert links[conversation_ids["never_linked"]] == _MULTI_TARGET.hash
     assert sorted(edges) == [(0, _chat_target("gpt-a").hash), (1, _chat_target("gpt-b").hash)]
-    assert links[conversation_ids["long_id"]] == _PROBE_TARGET.hash
+    if has_long_id:
+        assert links[conversation_ids["long_id"]] == _PROBE_TARGET.hash
     assert stored[links[conversation_ids["pre_v1"]]] == (_PRE_V1_TARGET, "OpenAIChatTarget")
     assert stored[links[conversation_ids["unreadable"]]][0] == {"__pyrit_legacy_unsupported_identifier__": "not-json"}
     assert links[conversation_ids["empty"]] is None
     assert links[conversation_ids["null"]] is None
     assert (
-        "Conversations.target_identifier: linked 3 row(s) by their recorded hash and 1 legacy row(s) "
-        "without one, and kept 1 unreadable value(s) in sentinel rows; 1 row(s) record no identifier."
+        f"Conversations.target_identifier: linked {3 if has_long_id else 2} row(s) by their recorded hash and 1 "
+        "legacy row(s) without one, and kept 1 unreadable value(s) in sentinel rows; 1 row(s) record no identifier."
     ) in capsys.readouterr().out
 
 
-def test_upgrade_keeps_the_writer_version_of_each_conversation(seeded_conversations):
-    engine, _, conversation_ids, _ = seeded_conversations
+def test_upgrade_keeps_the_writer_version_of_each_conversation(seeded_dialect_conversations):
+    engine, conversation_ids, _ = seeded_dialect_conversations
 
     run_schema_migrations(engine=engine, silent=True)
 
@@ -870,13 +942,16 @@ async def test_upgraded_target_filters_return_the_conversations_inline_filters_r
     assert len(inline_matches) == inline_match_count
 
 
-def test_upgrade_keeps_the_conversation_column_when_a_row_cannot_be_linked(seeded_conversations):
-    engine, _, _, _ = seeded_conversations
+def test_upgrade_keeps_the_conversation_column_when_a_row_cannot_be_linked(seeded_dialect_conversations):
+    engine, conversation_ids, _ = seeded_dialect_conversations
     v1_identifiers = importlib.import_module(_V1_IDENTIFIERS)
+    unlinked = 5 if "long_id" in conversation_ids else 4
 
     with (
         patch.object(v1_identifiers, "_update_conversation_target_links", return_value=(0, 0)),
-        pytest.raises(RuntimeError, match=r"5 Conversations\.target_identifier value\(s\) could not be linked"),
+        pytest.raises(
+            RuntimeError, match=rf"{unlinked} Conversations\.target_identifier value\(s\) could not be linked"
+        ),
     ):
         run_schema_migrations(engine=engine, silent=True)
 
@@ -885,8 +960,8 @@ def test_upgrade_keeps_the_conversation_column_when_a_row_cannot_be_linked(seede
     assert "target_identifier" in columns
 
 
-def test_downgrade_restores_each_conversation_inline_target(seeded_conversations):
-    engine, _, conversation_ids, inline_values = seeded_conversations
+def test_downgrade_restores_each_conversation_inline_target(seeded_dialect_conversations):
+    engine, conversation_ids, inline_values = seeded_dialect_conversations
     run_schema_migrations(engine=engine, silent=True)
 
     with engine.begin() as connection:
@@ -898,6 +973,8 @@ def test_downgrade_restores_each_conversation_inline_target(seeded_conversations
 
     assert columns["target_identifier"]["nullable"] is True
     for name in ("current", "backfilled", "never_linked", "pre_v1", "long_id"):
+        if name not in conversation_ids:
+            continue
         conversation_id = conversation_ids[name]
         assert json.loads(restored[conversation_id]) == json.loads(inline_values[conversation_id][0])
     # Conversations of one target share its first writer's row, so the newer one gets that value back.
