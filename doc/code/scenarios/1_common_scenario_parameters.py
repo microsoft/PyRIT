@@ -81,7 +81,9 @@ dataset_config = DatasetAttackConfiguration(seed_groups=seed_groups, max_total=2
 # `max_total`, inline `seeds` and `seed_groups` are sampled down to 5.
 #
 # To run exactly the seed groups you pass, use `ExactExampleDatasetConfiguration`.
-# Nothing is sampled, skipped, or adapted, so every selected technique runs each group as given:
+# Nothing is sampled, skipped, or adapted, so every selected technique runs each group as given.
+# The scenario below has two atomic attacks over the same three objectives: Base64 and the
+# automatic baseline (see **Baseline Execution** below):
 
 # %%
 from pyrit.scenario import ExactExampleDatasetConfiguration
@@ -124,7 +126,6 @@ conflict_scenario.set_params_from_args(  # type: ignore
         "objective_target": objective_target,
         "scenario_techniques": [RapidResponseTechnique.role_play_movie_script, RapidResponseTechnique.many_shot],
         "dataset_config": ExactExampleDatasetConfiguration(seed_groups=[seed_groups[0], conversation]),
-        "include_baseline": False,
     }
 )
 try:
