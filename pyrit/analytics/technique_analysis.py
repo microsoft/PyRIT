@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from enum import StrEnum
 from typing import TYPE_CHECKING, Literal, overload
 
 from pyrit.analytics.outcome_statistics import compute_outcome_statistics
@@ -22,10 +23,12 @@ if TYPE_CHECKING:
     from pyrit.models import AttackOutcome, AttackResult, OutcomeStatistics
 
 
-#: Which attempts of compound attacks to count. ``"first"`` keeps results that are not a later
-#: attempt of a ``SequentialAttack`` (no recorded attempt index, or attempt 1); ``"later"`` keeps
-#: attempts 2 and above.
-TechniqueAttempts = Literal["all", "first", "later"]
+class TechniqueAttempts(StrEnum):
+    """Which compound-attack attempts to include in technique statistics."""
+
+    ALL = "all"
+    FIRST = "first"
+    LATER = "later"
 
 
 def compute_technique_stats(
@@ -88,7 +91,7 @@ async def compute_technique_stats_async(
     targeted_harm_categories: Sequence[str] | None = None,
     memory: MemoryInterface | None = None,
     include_outcome_statistics: Literal[True],
-    attempts: TechniqueAttempts = "all",
+    attempts: TechniqueAttempts | str = TechniqueAttempts.ALL,
 ) -> dict[str, OutcomeStatistics]: ...
 
 
@@ -100,7 +103,7 @@ async def compute_technique_stats_async(
     targeted_harm_categories: Sequence[str] | None = None,
     memory: MemoryInterface | None = None,
     include_outcome_statistics: Literal[False] = False,
-    attempts: TechniqueAttempts = "all",
+    attempts: TechniqueAttempts | str = TechniqueAttempts.ALL,
 ) -> dict[str, AttackStats]: ...
 
 
@@ -112,7 +115,7 @@ async def compute_technique_stats_async(
     targeted_harm_categories: Sequence[str] | None = None,
     memory: MemoryInterface | None = None,
     include_outcome_statistics: bool,
-    attempts: TechniqueAttempts = "all",
+    attempts: TechniqueAttempts | str = TechniqueAttempts.ALL,
 ) -> dict[str, AttackStats] | dict[str, OutcomeStatistics]: ...
 
 
@@ -123,7 +126,7 @@ async def compute_technique_stats_async(
     targeted_harm_categories: Sequence[str] | None = None,
     memory: MemoryInterface | None = None,
     include_outcome_statistics: bool = False,
-    attempts: TechniqueAttempts = "all",
+    attempts: TechniqueAttempts | str = TechniqueAttempts.ALL,
 ) -> dict[str, AttackStats] | dict[str, OutcomeStatistics]:
     """
     Compute per-technique outcome statistics from persisted attack results.
@@ -157,7 +160,7 @@ async def compute_technique_stats_async(
             ``CentralMemory.get_memory_instance()``.
         include_outcome_statistics (bool): Return shared statistics with both success
             rates instead of the compatible six-field ``AttackStats`` shape. Defaults to False.
-        attempts (TechniqueAttempts): Which attempts of compound attacks to count:
+        attempts (TechniqueAttempts | str): Which attempts of compound attacks to count:
             ``"all"``, ``"first"`` (results without a recorded attempt index, or attempt 1)
             or ``"later"`` (attempt 2 and above). Defaults to ``"all"``.
 
@@ -168,7 +171,7 @@ async def compute_technique_stats_async(
     Raises:
         ValueError: If ``attempts`` is not ``"all"``, ``"first"`` or ``"later"``.
     """
-    if attempts not in ("all", "first", "later"):
+    if attempts not in (TechniqueAttempts.ALL, TechniqueAttempts.FIRST, TechniqueAttempts.LATER):
         raise ValueError(f"attempts must be 'all', 'first' or 'later', got {attempts!r}")
     if not technique_eval_hashes:
         return {}
@@ -181,8 +184,8 @@ async def compute_technique_stats_async(
         targeted_harm_categories=targeted_harm_categories,
     )
 
-    if attempts != "all":
-        results = [result for result in results if _is_later_attempt(result) == (attempts == "later")]
+    if attempts != TechniqueAttempts.ALL:
+        results = [result for result in results if _is_later_attempt(result) == (attempts == TechniqueAttempts.LATER)]
     statistics = _aggregate_technique_stats(results=results, technique_eval_hashes=technique_eval_hashes)
     if include_outcome_statistics:
         return statistics

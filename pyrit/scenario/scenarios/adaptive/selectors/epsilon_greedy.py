@@ -11,7 +11,7 @@ import random
 import struct
 from typing import TYPE_CHECKING
 
-from pyrit.analytics import compute_technique_stats_async
+from pyrit.analytics import TechniqueAttempts, compute_technique_stats_async
 from pyrit.scenario.scenarios.adaptive.selectors.technique_selector import SelectorScope
 
 if TYPE_CHECKING:
@@ -132,7 +132,7 @@ class EpsilonGreedyTechniqueSelector:
             technique_eval_hashes=technique_list,
             scenario_result_id=effective_run_id,
             targeted_harm_categories=self._scope.targeted_harm_categories,
-            attempts="first" if self._scope.first_attempts_only else "all",
+            attempts=TechniqueAttempts.FIRST if self._scope.first_attempts_only else TechniqueAttempts.ALL,
         )
 
         chosen: list[str] = []

@@ -426,7 +426,7 @@ results keep the six-field `AttackStats` dataclass and its existing constructor,
 the shared `OutcomeStatistics` directly, without an extra conversion or query:
 
 ```python
-from pyrit.analytics import analyze_results, compute_technique_stats_async
+from pyrit.analytics import TechniqueAttempts, analyze_results, compute_technique_stats_async
 
 analysis = analyze_results(attack_results, include_outcome_statistics=True)
 print(analysis["Overall"].success_rate_decided, analysis["Overall"].success_rate_all)
@@ -454,7 +454,7 @@ later:
 ```python
 first_attempts = await compute_technique_stats_async(
     technique_eval_hashes=technique_hashes,
-    attempts="first",
+    attempts=TechniqueAttempts.FIRST,
 )
 ```
 

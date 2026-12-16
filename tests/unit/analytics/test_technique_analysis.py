@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyrit.analytics import compute_outcome_statistics, compute_technique_stats_async
-from pyrit.analytics.technique_analysis import TechniqueAttempts, compute_technique_stats
+from pyrit.analytics import TechniqueAttempts, compute_outcome_statistics, compute_technique_stats_async
+from pyrit.analytics.technique_analysis import compute_technique_stats
 from pyrit.memory import MemoryInterface, SQLiteMemory
 from pyrit.models import (
     AttackOutcome,
@@ -255,10 +255,17 @@ def _make_attempt_result(*, outcome: AttackOutcome, attempt_index: int | None) -
 class TestComputeTechniqueStatsByAttempt:
     @pytest.mark.parametrize(
         ("attempts", "successes", "failures"),
-        [("all", 2, 3), ("first", 1, 2), ("later", 1, 1)],
+        [
+            ("all", 2, 3),
+            ("first", 1, 2),
+            ("later", 1, 1),
+            (TechniqueAttempts.ALL, 2, 3),
+            (TechniqueAttempts.FIRST, 1, 2),
+            (TechniqueAttempts.LATER, 1, 1),
+        ],
     )
     async def test_counts_only_the_requested_attempts_async(
-        self, *, _patch_memory, attempts: TechniqueAttempts, successes: int, failures: int
+        self, *, _patch_memory, attempts: TechniqueAttempts | str, successes: int, failures: int
     ) -> None:
         _patch_memory.get_attack_results_async.return_value = [
             _make_attempt_result(outcome=AttackOutcome.SUCCESS, attempt_index=None),
@@ -316,7 +323,7 @@ class TestComputeTechniqueStatsByAttempt:
 
     async def test_rejects_unknown_attempts_before_querying_async(self, *, _patch_memory) -> None:
         with pytest.raises(ValueError, match="attempts must be"):
-            await compute_technique_stats_async(technique_eval_hashes=["a"], attempts="second")  # type: ignore[arg-type]
+            await compute_technique_stats_async(technique_eval_hashes=["a"], attempts="second")
 
         _patch_memory.get_attack_results_async.assert_not_called()
 
