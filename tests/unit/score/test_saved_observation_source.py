@@ -147,16 +147,23 @@ def forbid_process_launch() -> Iterator[None]:
         yield
 
 
-def test_identifier_is_independent_of_the_file(tmp_path: Path) -> None:
-    first = SavedObservationSource(record_path=tmp_path / "first.json")
-    second = SavedObservationSource(record_path=tmp_path / "elsewhere" / "second.json")
+@pytest.mark.usefixtures("forbid_process_launch")
+async def test_score_matching_distinguishes_saved_files_async(*, sqlite_instance: SQLiteMemory, tmp_path: Path) -> None:
+    passing_path = _write(directory=tmp_path, record=_MATCHING_RECORD)
+    failing_path = _write(directory=tmp_path, record=_WRONG_OUTPUT_RECORD)
+    passing = ProgramExecutionScorer(source=SavedObservationSource(record_path=passing_path))
+    failing = ProgramExecutionScorer(source=SavedObservationSource(record_path=failing_path))
+    expectation = _expectation()
 
-    assert first.get_identifier().params == {}
-    assert first.get_identifier().hash == second.get_identifier().hash
-    assert (
-        ProgramExecutionScorer(source=first).get_identifier().hash
-        == ProgramExecutionScorer(source=second).get_identifier().hash
-    )
+    (passed,) = await passing.score_async(scorable=_EXECUTION, expectation=expectation)
+    (failed,) = await failing.score_async(scorable=_EXECUTION, expectation=expectation)
+    assert passed.get_value() is True
+    assert failed.get_value() is False
+
+    stored = await sqlite_instance.get_scores_async(score_ids=[str(passed.id), str(failed.id)])
+    for scorer, expected in ((passing, passed), (failing, failed)):
+        matches = scorer.find_matching_scores(scores=stored, scorable=_EXECUTION, expectation=expectation)
+        assert [match.id for match in matches] == [expected.id]
 
 
 async def test_acquire_returns_the_saved_evidence_about_the_callers_scorable_async(tmp_path: Path) -> None:

@@ -40,7 +40,8 @@ class SavedObservationSource:
     digest of that text, so a record cannot be scored against a program that did not produce it.
     Stored program references are not resolved. Other scorables skip both checks.
 
-    The file's location is not part of the source identifier.
+    The source identifier includes the resolved file path. Use a distinct path for each record
+    if you reuse scores, since replacing the contents of a file does not change its identifier.
     """
 
     def __init__(self, *, record_path: str | Path) -> None:
@@ -50,16 +51,16 @@ class SavedObservationSource:
         Args:
             record_path (str | Path): The JSON file holding one observation's evidence.
         """
-        self._record_path = Path(record_path)
+        self._record_path = Path(record_path).resolve()
 
     def get_identifier(self) -> ComponentIdentifier:
         """
-        Identify the source independently of the file it reads.
+        Identify the source by the resolved path of the file it reads.
 
         Returns:
             ComponentIdentifier: The nonsecret source configuration.
         """
-        return ComponentIdentifier.of(self)
+        return ComponentIdentifier.of(self, params={"record_path": str(self._record_path)})
 
     async def acquire_async(self, *, scorable: Scorable) -> Observation:
         """

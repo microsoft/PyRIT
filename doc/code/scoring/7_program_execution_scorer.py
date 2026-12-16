@@ -113,6 +113,9 @@ print(f"Replay: {replayed.get_value()} - {replayed.score_rationale}")
 # Omit top-level `id` and `source_identifier`: each import creates a new observation with the reader's identifier.
 # To replay an existing observation instead, use `score_observation_async` with the object from memory, as above.
 #
+# Score matching uses the resolved file path. If you reuse scores, save each run to a separate file
+# so a new run cannot match a score from a previous run at the same path.
+#
 # `export_json` keeps the first ID and source (including its client) as `ObservationOrigin` in metadata.
 # This is reported provenance, not proof of identity. Re-exporting keeps that first origin.
 # To export without adding provenance, use `observation.model_dump_json(exclude={"id", "source_identifier"})`.
