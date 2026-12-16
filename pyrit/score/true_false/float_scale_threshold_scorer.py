@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 from pyrit.models import (
     ComponentIdentifier,
     FloatFeedback,
+    MessageScorable,
     Observation,
     Scorable,
     ScorableUnion,
@@ -22,7 +23,11 @@ from pyrit.models import (
 )
 from pyrit.score.float_scale.float_scale_score_aggregator import FloatScaleAggregatorFunc, FloatScaleScoreAggregator
 from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer
-from pyrit.score.observation.execution import _merge_observation_ids, _ObservationEvidence
+from pyrit.score.observation.execution import (
+    NonReplayableObservationError,
+    _merge_observation_ids,
+    _ObservationEvidence,
+)
 from pyrit.score.score_utils import ORIGINAL_FLOAT_VALUE_KEY
 from pyrit.score.scorer import Scorer, SnapshotParticipation, _set_snapshot_participation
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
@@ -49,7 +54,8 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
     """
     A scorer that applies a threshold to a float scale score to make it a true/false score.
 
-    ``score_observation_async`` scores a stored observation again when the wrapped scorer can.
+    ``score_observation_async`` requires a replayable observation that covers the whole input.
+    A judgment of one piece cannot establish the threshold verdict for a multi-piece message.
     """
 
     ORIGINAL_FLOAT_VALUE_KEY: str = ORIGINAL_FLOAT_VALUE_KEY
@@ -198,7 +204,20 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
         Returns:
             list[Score]: ``[]`` when the wrapped scorer is non-applicable; otherwise, a list
                 containing one completed or undetermined true/false score.
+
+        Raises:
+            NonReplayableObservationError: If the judgment covers only one piece of a multi-piece
+                message or the wrapped scorer cannot replay the observation.
         """
+        if (
+            isinstance(observation.scorable, MessageScorable)
+            and len(observation.scorable.message_piece_ids) > 1
+            and observation.scored_message_piece_id is not None
+        ):
+            raise NonReplayableObservationError(
+                "Cannot replay a threshold verdict for a multi-piece message from a single piece's judgment."
+            )
+
         # The wrapped scorer gets the subset live scoring sends, so a judgment replay passes its
         # expectation-fingerprint check. Its own NonReplayableObservationError reaches the caller.
         scores = self._scorer._score_observation(

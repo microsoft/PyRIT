@@ -201,8 +201,10 @@ print(df.to_string(index=False))
 # `_replay_identifier()`. Both identifiers must include a behavior version and every added
 # setting that changes the judgment or parsing. Subclasses without their own declaration
 # can still capture observations, but replay raises `NonReplayableObservationError`.
-# `FloatScaleThresholdScorer` replays when the scorer it wraps does, by passing the observation
-# to that scorer and applying the threshold to the result. Other wrappers do not replay.
+# `FloatScaleThresholdScorer` applies its threshold to the wrapped scorer's replay result.
+# For a multi-piece message, a single piece's judgment cannot reproduce the full aggregate.
+# The wrapper raises `NonReplayableObservationError` rather than storing a verdict for the
+# whole message. Other wrappers do not replay.
 #
 # Deleting a score through `await memory.get_session_async()` and ORM `await session.delete()` removes its
 # observation only after the final score reference is gone. Removing an ORM observation link
