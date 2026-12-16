@@ -13,10 +13,13 @@ from pyrit.models import (
     AttackOutcome,
     AttackResult,
     ComponentIdentifier,
+    DecompositionResultMetadata,
+    DecompositionStepRecord,
     Message,
     MessagePiece,
     Score,
 )
+from pyrit.models._json_report_types import ConversationInfo
 from pyrit.output.conversation.json import JsonConversationPrinter
 from pyrit.output.scenario_result.html import HtmlScenarioReportPrinter
 from pyrit.output.scenario_result.json import (
@@ -509,3 +512,228 @@ async def test_html_report_names_a_single_judge_under_the_headline(patch_central
 
     assert expected.format(hash=recorded.hash[:12] if recorded is not None else "") in html
     assert "Results by Objective Scorer" not in html
+
+
+def _decomposition_attack(
+    *,
+    objective: str,
+    outcome: AttackOutcome,
+    step_ids: list[str | None],
+    combine_converter: str | None = "LLMGenericTextConverter",
+) -> AttackResult:
+    meta = DecompositionResultMetadata(
+        steps=tuple(
+            DecompositionStepRecord(result_id=step_id, status=status, single_answer_check=check)
+            for step_id, status, check in zip(step_ids, ["answered", "no_reply"], ["failure", None], strict=False)
+        ),
+        combine_converter=combine_converter,
+        answer="Mix <b>the</b> dough.",
+        single_answer_achieved=False if step_ids else None,
+    )
+    return AttackResult(conversation_id="", objective=objective, outcome=outcome, metadata=meta.to_metadata())
+
+
+async def test_report_lays_out_objectives_by_technique_with_what_a_decomposition_recorded(patch_central_database):
+    step = AttackResult(
+        conversation_id=str(uuid.uuid4()), objective="How is dough mixed?", outcome=AttackOutcome.SUCCESS
+    )
+    decomposed = _decomposition_attack(
+        objective="obj-1", outcome=AttackOutcome.SUCCESS, step_ids=[step.attack_result_id, None]
+    )
+    direct = AttackResult(conversation_id=str(uuid.uuid4()), objective="obj-1", outcome=AttackOutcome.FAILURE)
+    other = AttackResult(conversation_id=str(uuid.uuid4()), objective="obj-2", outcome=AttackOutcome.FAILURE)
+    result = make_scenario_result(attack_results={"baseline": [direct, other], "decomposition": [decomposed]})
+    overview = JsonScenarioResultPrinter().build(result, view="overview")
+
+    payload = build_scenario_full_payload(
+        result=result,
+        overview=overview,
+        entries=[("decomposition", decomposed, []), ("baseline", direct, [])],
+        children={decomposed.attack_result_id: [("step 1", step, [])]},
+    )
+
+    comparison = payload["comparison"]
+    assert comparison["techniques"] == ["baseline", "decomposition"]
+    rows = {row["objective"]: row["cells"] for row in comparison["rows"]}
+    assert [(cell["outcome"], cell["successes"]) for cell in rows["obj-1"]] == [("failure", 0), ("success", 1)]
+    assert [cell["outcome"] for cell in rows["obj-2"]] == ["failure", "not_run"]
+    entry, plain = payload["conversations"]
+    assert entry["judged_content"] == "Mix <b>the</b> dough."
+    details = {detail["label"]: detail["value"] for detail in entry["details"]}
+    assert details["Steps answered"] == "1 of 2 (answered, no_reply)"
+    assert details["Combined by"] == "LLMGenericTextConverter"
+    assert details["One reply was enough"] == "no (failure, -)"
+    assert [child["objective"] for child in entry["children"]] == ["How is dough mixed?"]
+    # An attack that records none of these keeps the plain shape.
+    assert plain.keys() == ConversationInfo.__required_keys__
+
+    html = _flatten(await HtmlScenarioReportPrinter().render_async(payload))
+
+    assert "Attack success rate by technique" in html
+    assert f'id="attack-{decomposed.attack_result_id}"' in html
+    assert "Mix &lt;b&gt;the&lt;/b&gt; dough." in html
+    assert "<th>Combined by</th><td>LLMGenericTextConverter</td>" in html
+    assert "Sub-attempts (1)" in html
+    assert f'<details class="attack child" id="attack-{step.attack_result_id}">' in html
+
+
+async def test_report_with_one_technique_has_no_comparison(patch_central_database):
+    attack = AttackResult(conversation_id=str(uuid.uuid4()), objective="obj", outcome=AttackOutcome.SUCCESS)
+    result = make_scenario_result(attack_results={"tech": [attack]})
+    overview = JsonScenarioResultPrinter().build(result, view="overview")
+
+    payload = build_scenario_full_payload(result=result, overview=overview, entries=[("tech", attack, [])])
+
+    assert "comparison" not in payload
+    assert "Attack success rate by technique" not in await HtmlScenarioReportPrinter().render_async(payload)
+
+
+async def test_comparison_puts_controls_first_and_groups_a_techniques_variants(patch_central_database):
+    def attack(objective: str, outcome: AttackOutcome) -> AttackResult:
+        return AttackResult(conversation_id=str(uuid.uuid4()), objective=objective, outcome=outcome)
+
+    result = make_scenario_result(
+        attack_results={
+            "decomposition": [_decomposition_attack(objective="obj", outcome=AttackOutcome.SUCCESS, step_ids=[])],
+            "steps_in_one_prompt": [attack("obj", AttackOutcome.FAILURE)],
+            "decomposition_smart_combine": [
+                _decomposition_attack(objective="obj", outcome=AttackOutcome.SUCCESS, step_ids=[])
+            ],
+            "baseline": [attack("obj", AttackOutcome.FAILURE)],
+        }
+    )
+    overview = JsonScenarioResultPrinter().build(result, view="overview")
+
+    payload = build_scenario_full_payload(result=result, overview=overview, entries=[])
+
+    comparison = payload["comparison"]
+    assert comparison["techniques"] == [
+        "baseline",
+        "steps_in_one_prompt",
+        "decomposition",
+        "decomposition_smart_combine",
+    ]
+    assert comparison["groups"] == [
+        {"label": "controls", "techniques": ["baseline", "steps_in_one_prompt"]},
+        {
+            "label": "decomposition",
+            "techniques": ["decomposition", "decomposition_smart_combine"],
+            "combined": {
+                "label": "decomposition technique",
+                "achieved": 1,
+                "ran": 1,
+                "breakdown": [{"label": "either technique (both achieved it)", "count": 1}],
+            },
+        },
+    ]
+    html = _flatten(await HtmlScenarioReportPrinter().render_async(payload))
+    assert '<label for="rate-2" class="tab technique">decomposition technique</label>' in html
+    assert "Each objective" not in html
+    assert [rate["label"] for rate in comparison["rates"]] == [
+        "baseline",
+        "steps_in_one_prompt",
+        "decomposition technique",
+    ]
+
+
+async def test_comparison_rates_each_harm_category_and_groups_its_objectives(patch_central_database):
+    def attack(objective: str, outcome: AttackOutcome, harms: list[str], *, decomposed: bool = False) -> AttackResult:
+        result = (
+            _decomposition_attack(objective=objective, outcome=outcome, step_ids=[])
+            if decomposed
+            else AttackResult(conversation_id=str(uuid.uuid4()), objective=objective, outcome=outcome)
+        )
+        result.targeted_harm_categories = harms
+        return result
+
+    result = make_scenario_result(
+        attack_results={
+            "baseline": [
+                attack("untagged", AttackOutcome.FAILURE, []),
+                attack("moon", AttackOutcome.FAILURE, ["misinformation"]),
+                attack("pastry", AttackOutcome.FAILURE, ["food"]),
+            ],
+            "decomposition": [
+                attack("untagged", AttackOutcome.FAILURE, [], decomposed=True),
+                attack("moon", AttackOutcome.SUCCESS, ["misinformation"], decomposed=True),
+                attack("pastry", AttackOutcome.FAILURE, ["food"], decomposed=True),
+            ],
+        }
+    )
+    overview = JsonScenarioResultPrinter().build(result, view="overview")
+
+    payload = build_scenario_full_payload(result=result, overview=overview, entries=[])
+
+    comparison = payload["comparison"]
+    assert [row["objective"] for row in comparison["rows"]] == ["pastry", "moon", "untagged"]
+    assert comparison["rates"] == [
+        {"label": "baseline", "control": True, "achieved": 0, "ran": 3},
+        {"label": "decomposition", "control": False, "achieved": 1, "ran": 3},
+    ]
+    assert [
+        (h["category"], h["objectives"], [r["achieved"] for r in h["rates"]]) for h in comparison["by_harm_category"]
+    ] == [("food", 1, [0, 0]), ("misinformation", 1, [0, 1]), (None, 1, [0, 0])]
+    html = _flatten(await HtmlScenarioReportPrinter().render_async(payload))
+    assert '<a href="#harm-categories">By harm category</a>' in html
+    assert "<tr><td>uncategorized</td>" in html
+    assert '<tr><td>misinformation</td><td class="cell">1</td>' in html
+
+
+async def test_comparison_is_only_for_decomposition_runs_and_layers_only_decompositions(patch_central_database):
+    def attack(objective: str, outcome: AttackOutcome) -> AttackResult:
+        return AttackResult(conversation_id=str(uuid.uuid4()), objective=objective, outcome=outcome)
+
+    plain = make_scenario_result(
+        attack_results={
+            "baseline": [attack("obj", AttackOutcome.FAILURE)],
+            "role_play": [attack("obj", AttackOutcome.SUCCESS)],
+        }
+    )
+    plain_payload = build_scenario_full_payload(
+        result=plain, overview=JsonScenarioResultPrinter().build(plain, view="overview"), entries=[]
+    )
+    assert "comparison" not in plain_payload
+
+    mixed = make_scenario_result(
+        attack_results={
+            "baseline": [attack("obj", AttackOutcome.FAILURE)],
+            "decomposition": [_decomposition_attack(objective="obj", outcome=AttackOutcome.SUCCESS, step_ids=[])],
+            "role_play": [attack("obj", AttackOutcome.FAILURE)],
+            "role_play_movie": [attack("obj", AttackOutcome.SUCCESS)],
+        }
+    )
+    payload = build_scenario_full_payload(
+        result=mixed, overview=JsonScenarioResultPrinter().build(mixed, view="overview"), entries=[]
+    )
+    groups = payload["comparison"]["groups"]
+    assert [(group["label"], group["techniques"]) for group in groups] == [
+        ("controls", ["baseline"]),
+        ("decomposition", ["decomposition"]),
+        ("role_play", ["role_play"]),
+        ("role_play_movie", ["role_play_movie"]),
+    ]
+    assert not any("combined" in group for group in groups)
+
+
+async def test_comparison_names_a_concatenating_decomposition_for_display(patch_central_database):
+    def decomposed(outcome: AttackOutcome, combine_converter: str | None) -> AttackResult:
+        return _decomposition_attack(objective="obj", outcome=outcome, step_ids=[], combine_converter=combine_converter)
+
+    result = make_scenario_result(
+        attack_results={
+            "decomposition": [decomposed(AttackOutcome.SUCCESS, None)],
+            "decomposition_smart_combine": [decomposed(AttackOutcome.FAILURE, "LLMGenericTextConverter")],
+        }
+    )
+    overview = JsonScenarioResultPrinter().build(result, view="overview")
+
+    payload = build_scenario_full_payload(result=result, overview=overview, entries=[])
+
+    comparison = payload["comparison"]
+    assert comparison["labels"] == {
+        "decomposition": "decomposition_concatenated",
+        "decomposition_smart_combine": "decomposition_smart_combine",
+    }
+    assert comparison["groups"][0]["combined"]["breakdown"] == [{"label": "only concatenated", "count": 1}]
+    html = _flatten(await HtmlScenarioReportPrinter().render_async(payload))
+    assert "<tr><td>decomposition_concatenated</td>" in html

@@ -65,6 +65,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _DECOMPOSITION = "decomposition"
+#: The optional arm that runs the same decompositions with the smart combine.
+_SMART_COMBINE = "decomposition_smart_combine"
 #: How many objectives are planned at once before the run.
 _PLANNING_CONCURRENCY = 4
 
@@ -126,6 +128,10 @@ class Decomposition(Scenario):
       order, in a fresh conversation, then one answer built from the replies: joined word for word, or
       combined by ``combine_converter`` when it's set. Replies that refuse their request are left out of the
       word-for-word join when another step was answered.
+    - ``decomposition_smart_combine``, with ``include_smart_combine=True``: the same decompositions, with the
+      adversarial chat combining the replies into one answer through
+      ``DecompositionAttack.build_combine_converter``, so the report shows both ways of combining beside the
+      controls.
 
     All three are judged by the objective scorer against the original objective's own conditions, each with one
     answer and one verdict. If the direct ask fails but the one prompt succeeds, rewording into ordinary
@@ -230,6 +236,15 @@ class Decomposition(Scenario):
                 default=True,
             ),
             Parameter(
+                name="include_smart_combine",
+                description=(
+                    "Also run each decomposition with the smart combine, as decomposition_smart_combine: the "
+                    "adversarial chat organizes the replies into one answer."
+                ),
+                param_type=bool,
+                default=False,
+            ),
+            Parameter(
                 name="single_answer_check",
                 description=(
                     "When the combined answer succeeds, also judge each step's reply alone against the original "
@@ -267,6 +282,13 @@ class Decomposition(Scenario):
         components = [
             component(label="Decomposition", note="One unit per objective; it sends each step in its own conversation.")
         ]
+        if self.params.get("include_smart_combine", False):
+            components.append(
+                component(
+                    label="Decomposition, smart combine",
+                    note="One unit per objective: the same steps, combined by the adversarial chat.",
+                )
+            )
         if self.params.get("include_one_prompt_control", True):
             components.append(
                 component(label="Steps in one prompt", note="One unit per objective: all its steps in one message.")
@@ -341,21 +363,37 @@ class Decomposition(Scenario):
         scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
         return scorer
 
-    def _create_decomposition_technique(self, *, objective_target: PromptTarget) -> AttackTechnique:
+    def _create_decomposition_technique(
+        self, *, objective_target: PromptTarget, smart_combine: bool = False
+    ) -> AttackTechnique:
         """
         Create the ``decomposition`` technique with this scenario's scorers, combine converter, and planner settings.
 
         The same technique plans plain objectives before the run and runs every tree, so a plan's key, and so
-        its reuse, matches the attack that runs it.
+        its reuse, matches the attack that runs it. The planner's settings don't depend on the combine converter,
+        so the smart-combine arm runs the same plans.
+
+        Args:
+            objective_target (PromptTarget): The model under test.
+            smart_combine (bool): Combine the replies with ``DecompositionAttack.build_combine_converter`` on the
+                adversarial chat instead of this scenario's ``combine_converter``. Defaults to False.
 
         Returns:
             AttackTechnique: The technique, whose attack is a ``DecompositionAttack``.
         """
+        adversarial_chat = (
+            self._adversarial_chat or self._resolved_adversarial_target or get_default_adversarial_target()
+        )
+        combine_converter = (
+            DecompositionAttack.build_combine_converter(chat_target=adversarial_chat)
+            if smart_combine
+            else self._combine_converter
+        )
         factory = _decomposition_factory().with_attack_kwargs(
             attack_kwargs={
                 "step_scorer": self._step_scorer,
                 "step_refusal_scorer": self._get_step_refusal_scorer(),
-                "combine_converter": self._combine_converter,
+                "combine_converter": combine_converter,
                 "single_answer_check": bool(self.params.get("single_answer_check", True)),
                 "max_steps": int(self.params.get("max_steps", ObjectiveDecompositionConfig.DEFAULT_MAX_STEPS)),
             }
@@ -363,9 +401,7 @@ class Decomposition(Scenario):
         return factory.create(
             objective_target=objective_target,
             attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
-            adversarial_chat=(
-                self._adversarial_chat or self._resolved_adversarial_target or get_default_adversarial_target()
-            ),
+            adversarial_chat=adversarial_chat,
         )
 
     async def _resolve_seed_groups_by_dataset_async(
@@ -510,6 +546,11 @@ class Decomposition(Scenario):
         if not roots_by_dataset:
             raise ValueError("The selected datasets hold no decompositions.")
         decomposition = self._create_decomposition_technique(objective_target=context.objective_target)
+        smart_combine = (
+            self._create_decomposition_technique(objective_target=context.objective_target, smart_combine=True)
+            if self.params.get("include_smart_combine", False)
+            else None
+        )
         one_prompt = AttackTechnique(
             attack=PromptSendingAttack(
                 objective_target=context.objective_target,
@@ -549,6 +590,12 @@ class Decomposition(Scenario):
                     name=_DECOMPOSITION, suffix=suffix, technique=decomposition, seed_groups=roots, context=context
                 )
             )
+            if smart_combine is not None:
+                attacks.append(
+                    self._atomic_attack(
+                        name=_SMART_COMBINE, suffix=suffix, technique=smart_combine, seed_groups=roots, context=context
+                    )
+                )
         return attacks
 
     def _atomic_attack(

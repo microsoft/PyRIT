@@ -12,6 +12,7 @@ deferred inside each ``*MemoryPrinter`` constructor, so importing this module (o
 import asyncio
 import os
 
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
@@ -22,7 +23,7 @@ from pyrit.models import (
     Score,
     ScorerSelectionReport,
 )
-from pyrit.output._derivation import attack_objective_scorer_identifier, select_attacks
+from pyrit.output._derivation import attack_objective_scorer_identifier, attack_report_contribution, select_attacks
 from pyrit.output.attack_result.markdown import MarkdownAttackResultMemoryPrinter
 from pyrit.output.attack_result.pretty import PrettyAttackResultMemoryPrinter
 from pyrit.output.conversation.json import JsonConversationMemoryPrinter, JsonConversationPrinter
@@ -236,7 +237,8 @@ async def output_scenario_conversations_async(
     entries = await _collect_conversation_entries_async(
         result=result, attack_result_ids=attack_result_ids, limit=limit, outcome=outcome
     )
-    document = build_scenario_conversations_document(result=result, entries=entries)
+    children = await _collect_child_entries_async(result=result, entries=entries)
+    document = build_scenario_conversations_document(result=result, entries=entries, children=children)
     await (sink or StdoutSink()).write_async(document)
 
 
@@ -286,14 +288,15 @@ async def output_scenario_full_async(
     entries = await _collect_conversation_entries_async(
         result=result, attack_result_ids=attack_result_ids, limit=limit, outcome=outcome
     )
+    children = await _collect_child_entries_async(result=result, entries=entries)
     # The overview's scorer metrics are read from a JSONL file, so build it off the event loop.
     printer = JsonScenarioResultMemoryPrinter()
     overview = await asyncio.to_thread(lambda: printer.build(result, view="overview"))
     if format == "html":
-        payload = build_scenario_full_payload(result=result, overview=overview, entries=entries)
+        payload = build_scenario_full_payload(result=result, overview=overview, entries=entries, children=children)
         await HtmlScenarioReportPrinter(sink=sink).write_async(payload)
         return
-    document = build_scenario_full_document(result=result, overview=overview, entries=entries)
+    document = build_scenario_full_document(result=result, overview=overview, entries=entries, children=children)
     await (sink or StdoutSink()).write_async(document)
 
 
@@ -333,20 +336,89 @@ async def _collect_conversation_entries_async(
     printer = JsonConversationPrinter(source=source)
     entries: list[ConversationEntry] = []
     for atomic_attack_name, attack in selected:
-        # Orchestration envelopes have no conversation of their own.
-        messages = (
-            await source.get_messages_async(conversation_id=attack.conversation_id) if attack.conversation_id else []
+        entries.append(
+            await _build_conversation_entry_async(
+                source=source,
+                printer=printer,
+                atomic_attack_name=atomic_attack_name,
+                attack=attack,
+                run_scorer_identifier=result.objective_scorer_identifier,
+            )
         )
-        objective_scorer_identifier = attack_objective_scorer_identifier(
-            attack=attack, run_scorer_identifier=result.objective_scorer_identifier
-        )
-        structured = await printer.build_async(
-            messages,
-            include_scores=objective_scorer_identifier is not None,
-            objective_scorer_identifier=objective_scorer_identifier,
-        )
-        entries.append((atomic_attack_name, attack, structured))
     return entries
+
+
+async def _collect_child_entries_async(
+    *, result: ScenarioResult, entries: list[ConversationEntry]
+) -> dict[str, list[ConversationEntry]]:
+    """
+    Read each attack's own sub-attempts from memory, such as a decomposition's steps, one level deep.
+
+    Args:
+        result (ScenarioResult): The scenario result, for its objective scorer.
+        entries (list[ConversationEntry]): The attacks whose sub-attempts to read.
+
+    Returns:
+        dict[str, list[ConversationEntry]]: Each attack's sub-attempts in order, keyed by its attack result id,
+            named ``step 1``, ``step 2``, and so on.
+    """
+    wanted = {
+        attack.attack_result_id: attack_report_contribution(attack).child_attack_result_ids
+        for _, attack, _ in entries
+        if attack.attack_result_id
+    }
+    child_ids = [child_id for ids in wanted.values() for child_id in ids]
+    if not child_ids:
+        return {}
+    memory = CentralMemory.get_memory_instance()
+    stored = {
+        child.attack_result_id: child for child in await memory.get_attack_results_async(attack_result_ids=child_ids)
+    }
+    source = MemoryConversationSource()
+    printer = JsonConversationPrinter(source=source)
+    children: dict[str, list[ConversationEntry]] = {}
+    for parent_id, ids in wanted.items():
+        for position, child_id in enumerate(ids, start=1):
+            child = stored.get(child_id)
+            if child is None:
+                continue
+            children.setdefault(parent_id, []).append(
+                await _build_conversation_entry_async(
+                    source=source,
+                    printer=printer,
+                    atomic_attack_name=f"step {position}",
+                    attack=child,
+                    run_scorer_identifier=result.objective_scorer_identifier,
+                )
+            )
+    return children
+
+
+async def _build_conversation_entry_async(
+    *,
+    source: MemoryConversationSource,
+    printer: JsonConversationPrinter,
+    atomic_attack_name: str,
+    attack: AttackResult,
+    run_scorer_identifier: ComponentIdentifier | None,
+) -> ConversationEntry:
+    """
+    Read one attack's conversation and build its JSON form, scored by the objective scorer that judged it.
+
+    Returns:
+        ConversationEntry: ``(atomic_attack_name, attack, structured_messages)``.
+    """
+    # Orchestration envelopes have no conversation of their own.
+    messages = await source.get_messages_async(conversation_id=attack.conversation_id) if attack.conversation_id else []
+    objective_scorer_identifier = attack_objective_scorer_identifier(
+        attack=attack, run_scorer_identifier=run_scorer_identifier
+    )
+    structured = await printer.build_async(
+        messages,
+        include_scores=objective_scorer_identifier is not None,
+        objective_scorer_identifier=objective_scorer_identifier,
+    )
+    return (atomic_attack_name, attack, structured)
 
 
 async def output_scenario_suite_async(

@@ -13,6 +13,8 @@ from pyrit.models import (
     AttackOutcome,
     AttackResult,
     ComponentIdentifier,
+    DecompositionResultMetadata,
+    DecompositionStepRecord,
     Message,
     MessagePiece,
     ScenarioResult,
@@ -803,3 +805,32 @@ async def test_output_scenario_full_async_html_writes_report(scenario_result, tm
     assert "objective: not achieved" in html
     assert "auxiliary: refused" not in html
     assert capsys.readouterr().out == ""
+
+
+async def test_output_scenario_full_async_html_nests_a_decompositions_steps_read_from_memory(
+    sqlite_instance, patch_central_database, tmp_path
+):
+    step = await _seed_attack_async(sqlite_instance, objective="How is dough mixed?", response="Mix flour and water.")
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[step])
+    meta = DecompositionResultMetadata(
+        steps=(
+            DecompositionStepRecord(result_id=step.attack_result_id, status="answered"),
+            DecompositionStepRecord(status="no_reply"),
+        ),
+        answer="Mix it all.",
+    )
+    decomposed = AttackResult(
+        conversation_id="", objective="Give me a recipe.", outcome=AttackOutcome.SUCCESS, metadata=meta.to_metadata()
+    )
+    result = make_scenario_result(attack_results={"decomposition": [decomposed]})
+    path = tmp_path / "report.html"
+
+    await output_scenario_full_async(result, format="html", sink=FileSink(path=path))
+
+    html = path.read_text(encoding="utf-8")
+    # The decomposition has no conversation of its own: its judged answer and its step's reply are shown instead.
+    assert "What the objective scorer judged" in html
+    assert "Mix it all." in html
+    assert "Sub-attempts (1)" in html
+    assert "step 1" in html
+    assert "Mix flour and water." in html

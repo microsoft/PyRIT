@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import json
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
 
 from pydantic import TypeAdapter
@@ -20,8 +21,10 @@ from pyrit.models._json_report_types import (
     ScenarioOverview,
 )
 from pyrit.output._derivation import (
+    attack_report_contribution,
     attack_score_display,
     attack_technique_label,
+    build_scenario_comparison,
     objective_scorer_label,
     resolve_target_info,
     scenario_overview,
@@ -351,6 +354,7 @@ def build_scenario_conversations_document(
     *,
     result: ScenarioResult,
     entries: list[ConversationEntry],
+    children: Mapping[str, list[ConversationEntry]] | None = None,
     indent: int = 2,
 ) -> str:
     """
@@ -367,6 +371,8 @@ def build_scenario_conversations_document(
         result (ScenarioResult): The scenario result (for its id).
         entries (list[ConversationEntry]): Per-attack ``(name, result, messages)`` triples,
             whose messages are already rendered by ``JsonConversationPrinter``.
+        children (Mapping[str, list[ConversationEntry]] | None): Each attack's own sub-attempts, such as a
+            decomposition's steps, keyed by its attack result id. Defaults to None.
         indent (int): JSON indentation width. Defaults to 2.
 
     Returns:
@@ -375,7 +381,7 @@ def build_scenario_conversations_document(
     payload: ScenarioConversations = {
         "view": "conversations",
         "scenario_result_id": str(result.id),
-        "conversations": _build_conversations_list(entries),
+        "conversations": _build_conversations_list(entries, children=children),
     }
     return _dumps_json(payload, indent=indent)
 
@@ -385,6 +391,7 @@ def build_scenario_full_document(
     result: ScenarioResult,
     overview: ScenarioOverview,
     entries: list[ConversationEntry],
+    children: Mapping[str, list[ConversationEntry]] | None = None,
     indent: int = 2,
 ) -> str:
     """
@@ -399,12 +406,14 @@ def build_scenario_full_document(
         overview (ScenarioOverview): The overview payload from ``JsonScenarioResultPrinter.build``.
         entries (list[ConversationEntry]): Per-attack ``(name, result, messages)`` triples,
             whose messages are already rendered by ``JsonConversationPrinter``.
+        children (Mapping[str, list[ConversationEntry]] | None): Each attack's own sub-attempts, keyed by its
+            attack result id. Defaults to None.
         indent (int): JSON indentation width. Defaults to 2.
 
     Returns:
         str: The rendered JSON document.
     """
-    payload = build_scenario_full_payload(result=result, overview=overview, entries=entries)
+    payload = build_scenario_full_payload(result=result, overview=overview, entries=entries, children=children)
     return _dumps_json(payload, indent=indent)
 
 
@@ -413,35 +422,50 @@ def build_scenario_full_payload(
     result: ScenarioResult,
     overview: ScenarioOverview,
     entries: list[ConversationEntry],
+    children: Mapping[str, list[ConversationEntry]] | None = None,
 ) -> ScenarioFull:
     """
     Build the format-agnostic ``full`` report structure (overview + conversations).
 
     Shared by the JSON document (serialized) and the HTML report (templated), so both
-    render the same facts.
+    render the same facts. When the scenario ran more than one technique, ``comparison``
+    lays out every objective under every technique.
 
     Args:
         result (ScenarioResult): The scenario result (for its id).
         overview (ScenarioOverview): The overview payload from ``JsonScenarioResultPrinter.build``.
         entries (list[ConversationEntry]): Per-attack ``(name, result, messages)`` triples.
+        children (Mapping[str, list[ConversationEntry]] | None): Each attack's own sub-attempts, keyed by its
+            attack result id. Defaults to None.
 
     Returns:
-        ScenarioFull: The ``{view, scenario_result_id, overview, conversations}`` structure.
+        ScenarioFull: The ``{view, scenario_result_id, overview, conversations}`` structure, plus
+            ``comparison`` when it applies.
     """
-    return {
+    payload: ScenarioFull = {
         "view": "full",
         "scenario_result_id": str(result.id),
         "overview": overview,
-        "conversations": _build_conversations_list(entries),
+        "conversations": _build_conversations_list(entries, children=children),
     }
+    comparison = build_scenario_comparison(result)
+    if comparison is not None:
+        payload["comparison"] = comparison
+    return payload
 
 
-def _build_conversations_list(entries: list[ConversationEntry]) -> list[ConversationInfo]:
+def _build_conversations_list(
+    entries: list[ConversationEntry], *, children: Mapping[str, list[ConversationEntry]] | None = None
+) -> list[ConversationInfo]:
     """
     Stitch per-attack summaries and transcripts into the conversations list.
 
+    An attack that records judged content, details, or sub-attempts gets those keys too; others don't.
+
     Args:
         entries (list[ConversationEntry]): Per-attack ``(name, result, messages)`` triples.
+        children (Mapping[str, list[ConversationEntry]] | None): Each attack's own sub-attempts, keyed by its
+            attack result id. Defaults to None.
 
     Returns:
         list[ConversationInfo]: One entry per attack: its summary, conversation id, and messages.
@@ -453,6 +477,14 @@ def _build_conversations_list(entries: list[ConversationEntry]) -> list[Conversa
             "conversation_id": attack.conversation_id,
             "messages": messages,
         }
+        contribution = attack_report_contribution(attack)
+        if contribution.judged_content is not None:
+            entry["judged_content"] = contribution.judged_content
+        if contribution.details:
+            entry["details"] = contribution.details
+        sub_attempts = (children or {}).get(attack.attack_result_id or "")
+        if sub_attempts:
+            entry["children"] = _build_conversations_list(sub_attempts)
         conversations.append(entry)
     return conversations
 

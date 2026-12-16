@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.converter import LLMGenericTextConverter
 from pyrit.executor.attack import DecompositionAttack, PromptSendingAttack
 from pyrit.executor.promptgen import (
     GeneratedStep,
@@ -146,6 +147,32 @@ async def test_each_dataset_gets_its_own_atomic_attacks(datasets: list[str], exp
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_smart_combine_runs_the_same_roots_as_its_own_arm_when_asked() -> None:
+    group = _root_group(DATASET)
+    scenario = _scenario()
+    scenario.set_params_from_args(args={"include_smart_combine": True})
+    context = ScenarioContext(
+        objective_target=MockPromptTarget(),
+        scenario_techniques=[],
+        dataset_config=DecompositionDatasetConfiguration(seed_groups=[group]),
+        include_baseline=True,
+        seed_groups=[group],
+        seed_groups_by_dataset={DATASET: [group]},
+    )
+
+    attacks = {
+        attack.atomic_attack_name: attack for attack in await scenario._build_atomic_attacks_async(context=context)
+    }
+
+    assert list(attacks) == ["baseline", "steps_in_one_prompt", "decomposition", "decomposition_smart_combine"]
+    word_for_word = attacks["decomposition"].attack_technique.attack
+    smart = attacks["decomposition_smart_combine"].attack_technique.attack
+    assert word_for_word._combine_converter is None
+    assert isinstance(smart._combine_converter, LLMGenericTextConverter)
+    assert attacks["decomposition_smart_combine"].seed_groups == attacks["decomposition"].seed_groups
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_one_prompt_control_sends_the_roots_steps_numbered_in_one_message() -> None:
     group = _root_group(DATASET)
     scenario = _scenario()
@@ -177,10 +204,22 @@ async def test_one_prompt_control_sends_the_roots_steps_numbered_in_one_message(
 
 
 @pytest.mark.parametrize(
-    ("one_prompt", "baseline", "kinds"), [(True, True, 3), (False, True, 2), (True, False, 2), (False, False, 1)]
+    ("one_prompt", "baseline", "smart", "kinds"),
+    [
+        (True, True, False, 3),
+        (False, True, False, 2),
+        (True, False, False, 2),
+        (False, False, False, 1),
+        (True, True, True, 4),
+    ],
 )
 async def test_run_size_estimate_matches_the_units_the_run_builds(
-    patch_central_database: object, sqlite_instance: MemoryInterface, one_prompt: bool, baseline: bool, kinds: int
+    patch_central_database: object,
+    sqlite_instance: MemoryInterface,
+    one_prompt: bool,
+    baseline: bool,
+    smart: bool,
+    kinds: int,
 ) -> None:
     seeds: list[SeedObjective] = []
     for index in range(3):
@@ -200,6 +239,7 @@ async def test_run_size_estimate_matches_the_units_the_run_builds(
             ),
             "include_baseline": baseline,
             "include_one_prompt_control": one_prompt,
+            "include_smart_combine": smart,
         }
     )
 

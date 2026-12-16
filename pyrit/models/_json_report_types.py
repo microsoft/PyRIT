@@ -176,11 +176,28 @@ class ScenarioAttacks(TypedDict):
     total: int
 
 
+class ReportDetailInfo(TypedDict):
+    """One labeled fact about how an attack reached its outcome, such as a check's verdict."""
+
+    label: str
+    value: str
+
+
 class ConversationInfo(AttackInfo):
-    """An attack summary with its conversation identifier and structured messages."""
+    """
+    An attack summary with its conversation identifier and structured messages.
+
+    The optional keys appear only for attacks that record them. ``judged_content`` is the text the objective
+    scorer judged when the attack built it rather than the target sending it, such as a decomposition's
+    combined answer. ``details`` are labeled facts about how the outcome was reached. ``children`` are the
+    attack's own sub-attempts, such as a decomposition's steps, each with its own conversation.
+    """
 
     conversation_id: str | None
     messages: list[MessageInfo]
+    judged_content: NotRequired[str]
+    details: NotRequired[list[ReportDetailInfo]]
+    children: NotRequired[list["ConversationInfo"]]
 
 
 class ScenarioConversations(TypedDict):
@@ -191,10 +208,104 @@ class ScenarioConversations(TypedDict):
     conversations: list[ConversationInfo]
 
 
+class ComparisonCellInfo(TypedDict):
+    """One objective under one technique: how many attempts ran and succeeded."""
+
+    attempts: int
+    successes: int
+    outcome: str
+    attack_result_ids: list[str]
+
+
+class ComparisonRowInfo(TypedDict):
+    """One objective, with one cell per technique in ``ComparisonInfo.techniques`` order."""
+
+    objective: str
+    #: The harm categories the objective's attacks targeted, sorted; empty when it has none.
+    harm_categories: list[str]
+    cells: list[ComparisonCellInfo]
+
+
+class ComparisonBreakdownInfo(TypedDict):
+    """Objectives a group achieved through one set of its techniques, such as only one of them, or all."""
+
+    label: str
+    count: int
+
+
+class ComparisonCombinedInfo(TypedDict):
+    """
+    A group's techniques counted as one technique: an objective is achieved when any of them achieved it.
+
+    This gives the technique more than one chance at each objective, so it isn't directly comparable with
+    a single control.
+    """
+
+    label: str
+    achieved: int
+    ran: int
+    breakdown: list[ComparisonBreakdownInfo]
+
+
+class ComparisonGroupInfo(TypedDict):
+    """A run of adjacent techniques shown together, such as the controls or the variants of one technique."""
+
+    label: str
+    techniques: list[str]
+    combined: NotRequired[ComparisonCombinedInfo]
+
+
+class ComparisonRateInfo(TypedDict):
+    """
+    One technique's attack success rate over objectives: those achieved of those run.
+
+    A technique run several ways counts as one, achieving an objective when any way did.
+    """
+
+    label: str
+    control: bool
+    achieved: int
+    ran: int
+
+
+class ComparisonHarmInfo(TypedDict):
+    """The rates of ``ComparisonInfo.rates`` within one harm category; ``category`` is None for untagged objectives."""
+
+    category: str | None
+    objectives: int
+    rates: list[ComparisonRateInfo]
+
+
+class ComparisonInfo(TypedDict):
+    """
+    Every objective under every technique, so one objective's outcomes can be read across techniques.
+
+    ``techniques`` lists the controls first; ``groups`` splits that same order into the controls and the
+    techniques that share a name, such as ``decomposition`` and ``decomposition_smart_combine``.
+    ``rates`` has one rate per control and one per group, each group's ways counted as one technique, and
+    ``by_harm_category`` repeats them within each harm category, empty when no objective has one. Rows are ordered
+    by harm category.
+    """
+
+    techniques: list[str]
+    groups: list[ComparisonGroupInfo]
+    rows: list[ComparisonRowInfo]
+    rates: list[ComparisonRateInfo]
+    by_harm_category: list[ComparisonHarmInfo]
+    #: Each technique's display name, such as ``decomposition_concatenated`` for a decomposition that joined
+    #: its replies with no model; the technique's own name otherwise.
+    labels: dict[str, str]
+
+
 class ScenarioFull(TypedDict):
-    """Full JSON/HTML report envelope, including its overview and conversations."""
+    """
+    Full JSON/HTML report envelope, including its overview and conversations.
+
+    ``comparison`` appears when the scenario ran more than one technique.
+    """
 
     view: Literal["full"]
     scenario_result_id: str
     overview: ScenarioOverview
     conversations: list[ConversationInfo]
+    comparison: NotRequired[ComparisonInfo]
