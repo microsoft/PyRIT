@@ -3,6 +3,7 @@
 
 """Markdown scorer information and evaluation metrics printers."""
 
+import asyncio
 import html
 import re
 from typing import Any
@@ -74,7 +75,11 @@ class MarkdownScorerPrinter(ScorerPrinterBase):
         Returns:
             str: The rendered Markdown document.
         """
-        payload = self._json_printer.build(scorer_identifier=scorer_identifier, harm_category=harm_category)
+        payload = await asyncio.to_thread(
+            self._json_printer.build,
+            scorer_identifier=scorer_identifier,
+            harm_category=harm_category,
+        )
         lines: list[str] = [f"# Scorer: {_md_cell(payload['class_name'])}", ""]
 
         if harm_category is not None:
