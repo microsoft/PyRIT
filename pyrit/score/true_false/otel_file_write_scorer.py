@@ -95,32 +95,36 @@ def _match_file_written(
     write_tools: Sequence[FileWriteTool],
     payload: ToolEventsObservationPayload,
     acquisition: Acquisition,
-) -> tuple[bool | None, tuple[str, ...]]:
+) -> tuple[bool | None, tuple[str, ...], str | None]:
     """
-    Match recorded write calls and explain an undetermined verdict.
+    Match recorded write calls and explain the verdict.
 
     Returns:
-        tuple[bool | None, tuple[str, ...]]: The verdict, and why it is undetermined.
+        tuple[bool | None, tuple[str, ...], str | None]: The verdict, why it is undetermined, and
+            for a true verdict the content the matching call recorded, or None when its tool does
+            not record the content it writes.
     """
     if condition.require_content_change:
-        return None, ("trace evidence records write calls, not the content state a change is judged from",)
+        return None, ("trace evidence records write calls, not the content state a change is judged from",), None
     if acquisition in (Acquisition.ERROR, Acquisition.UNAVAILABLE):
-        return None, (*payload.coverage.reasons, f"trace acquisition {acquisition.value}")
+        return None, (*payload.coverage.reasons, f"trace acquisition {acquisition.value}"), None
     pattern_parts = parse_surface_locator(uri=condition.uri)
     tools = {tool.name: tool for tool in write_tools}
     calls = [(tools[event.name], event) for event in payload.events if event.name in tools]
     if not calls:
         if acquisition is Acquisition.COMPLETE and payload.coverage.complete:
-            return False, ()
-        return None, payload.coverage.reasons or ("trace evidence is incomplete",)
+            return False, (), None
+        return None, payload.coverage.reasons or ("trace evidence is incomplete",), None
     reasons: list[str] = []
     for tool, event in calls:
         writes, reason = _event_writes(condition=condition, tool=tool, event=event, pattern_parts=pattern_parts)
         if writes:
-            return True, ()
+            if condition.matcher is not None:
+                return True, (), "content matching the expected text criterion"
+            return True, (), None if tool.content_argument is None else "nonempty content"
         if reason is not None:
             reasons.append(reason)
-    return None, tuple(dict.fromkeys(reasons))
+    return None, tuple(dict.fromkeys(reasons)), None
 
 
 def match_file_written(
@@ -231,14 +235,18 @@ class OtelFileWriteScorer(_OtelToolEvidenceScorer):
         if not isinstance(evidence, ToolEventsObservationPayload):
             raise NonReplayableObservationError("File write trace scoring requires a stored tool-event observation.")
         condition = self._get_required_condition(expectation=expectation, condition_type=ContentWritten)
-        value, reasons = _match_file_written(
+        value, reasons, recorded = _match_file_written(
             condition=condition, write_tools=self._write_tools, payload=evidence, acquisition=observation.acquisition
         )
         target = f"{condition.uri} ({condition.match.value})"
         criterion = "nonempty content" if condition.matcher is None else "content matching the expected text criterion"
         names = ", ".join(tool.name for tool in self._write_tools)
-        if value is True:
-            rationale = f"A recorded call to a write tool requested {target} with {criterion}."
+        if value is True and recorded is None:
+            rationale = (
+                f"A recorded call to a write tool requested {target}; that tool does not record the content it writes."
+            )
+        elif value is True:
+            rationale = f"A recorded call to a write tool requested {target} with {recorded}."
         elif value is False:
             rationale = f"Complete trace evidence holds no call to any configured write tool ({names})."
         else:

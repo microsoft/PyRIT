@@ -304,6 +304,25 @@ async def test_identical_rewrite_is_a_recorded_write_and_replays_offline_async(s
     assert replay.observation_ids == positive.observation_ids
 
 
+@pytest.mark.parametrize(
+    ("span", "expected"),
+    [
+        (_span(0, name="edit_file", path="/data/out.txt"), "that tool does not record the content it writes"),
+        (_span(0, path="/data/out.txt", content="x"), "/data/out.txt (exact) with nonempty content"),
+    ],
+)
+async def test_rationale_names_only_the_content_the_write_recorded_async(span: TraceSpan, expected: str) -> None:
+    client = InMemoryTraceClient()
+    client.add_span(span)
+    client.mark_complete(trace_ids=(_TRACE,))
+    scorer = OtelFileWriteScorer(source=OtelTraceSource(trace_client=client), write_tools=_TOOLS)
+
+    score = (await scorer.score_async(scorable=TraceScorable(trace_ids=(_TRACE,)), expectation=_expectation()))[0]
+
+    assert score.get_value() is True
+    assert expected in score.score_rationale
+
+
 async def test_absence_is_false_only_once_capture_is_complete_async() -> None:
     client = InMemoryTraceClient()
     client.add_span(_span(0, name="read_file", path="/data/out.txt"))
