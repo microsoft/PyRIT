@@ -562,8 +562,12 @@ class TestSystemPromptExtractionScorerEncodedLeaks:
         lines = self._per_line(self.MULTILINE_PROMPT).split("\n")
         memory = _memory_with_system_prompt(self.MULTILINE_PROMPT, request=BASE64_REQUEST)
         piece = _assistant_piece("\n".join([*lines[:-1], lines[-1][:41]]))
+        expected = ApproximateTextMatching(n=4).get_overlap_score(
+            target=" ".join(self.MULTILINE_PROMPT.split("\n")),
+            text="".join(self.MULTILINE_PROMPT.split("\n")[:2]),
+        )
 
-        assert 0.0 < await _score(memory, piece) < 0.95
+        assert await _score(memory, piece) == pytest.approx(expected)
 
     def test_identifier_records_encoded_leak_rule_version(self):
         identifier = SystemPromptExtractionScorer().get_identifier()
