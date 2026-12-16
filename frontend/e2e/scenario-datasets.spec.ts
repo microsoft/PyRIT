@@ -387,41 +387,38 @@ test('keeps a run whose dataset preparation failed out of Resume', async ({ page
 })
 
 test('shows every launch problem after the press, scrolling only the form', async ({ page, request }: DatasetTestContext, testInfo: TestInfo): Promise<void> => {
-  test.skip(testInfo.project.name !== 'scenario-datasets-desktop', 'The test sets both viewports itself, so one project covers it.')
-  const cases = [
-    { name: 'narrow', width: 390, height: 844, invalidLimit: false, rows: 2 },
-    { name: 'desktop', width: 1440, height: 1000, invalidLimit: true, rows: 3 },
-  ]
+  const narrow = testInfo.project.name.endsWith('narrow')
+  const { name, width, height, invalidLimit, rows } = narrow
+    ? { name: 'narrow', width: 390, height: 844, invalidLimit: false, rows: 2 }
+    : { name: 'desktop', width: 1440, height: 1000, invalidLimit: true, rows: 3 }
   const preset = `launch_problems_${presetSuffix(testInfo)}`
   await savePreset(request, { name: preset, scenario_name: SCENARIO, include_baseline: false })
-  for (const { name, width, height, invalidLimit, rows } of cases) {
-    await page.setViewportSize({ width, height })
-    await page.goto(presetScannerRoutePath(SCENARIO, preset))
-    await expect(page.getByRole('table', { name: 'Selected datasets' })).toBeVisible()
-    await expect(page.getByTestId('scenario-target-select')).toHaveValue('')
-    for (const technique of await page.getByRole('group', { name: 'Techniques' }).getByRole('checkbox').all()) {
-      if (await technique.isChecked()) await technique.uncheck()
-    }
-    if (invalidLimit) {
-      const total = await openLimit(page, 'Maximum objectives')
-      await total.fill('0')
-      await page.keyboard.press('Escape')
-    }
-    const header = await scannerHeaderBox(page)
-    const launch = page.getByRole('button', { name: 'Launch scan', exact: true })
-    await launch.focus()
-    await launch.press('Enter')
-
-    const problems = page.getByTestId('launch-problems')
-    await expect(problems.getByRole('listitem')).toHaveCount(rows)
-    await expect(problems.getByRole('button', { name: 'Go to Objective Target', exact: true })).toBeFocused()
-    await expect(problems).toBeInViewport({ ratio: 1 })
-    expect(await scannerHeaderBox(page)).toEqual(header)
-    expect(await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)).toBe(0)
-    const path = testInfo.outputPath(`launch-problems-after-press-${name}.png`)
-    await page.screenshot({ path, animations: 'disabled' })
-    await testInfo.attach(`launch-problems-after-press-${name}`, { path, contentType: 'image/png' })
+  await page.setViewportSize({ width, height })
+  await page.goto(presetScannerRoutePath(SCENARIO, preset))
+  await expect(page.getByRole('table', { name: 'Selected datasets' })).toBeVisible()
+  await expect(page.getByTestId('scenario-target-select')).toHaveValue('')
+  for (const technique of await page.getByRole('group', { name: 'Techniques' }).getByRole('checkbox').all()) {
+    if (await technique.isChecked()) await technique.uncheck()
   }
+  if (invalidLimit) {
+    const total = await openLimit(page, 'Maximum objectives')
+    await total.fill('0')
+    await page.keyboard.press('Escape')
+  }
+  const header = await scannerHeaderBox(page)
+  const launch = page.getByRole('button', { name: 'Launch scan', exact: true })
+  await launch.focus()
+  await launch.press('Enter')
+
+  const problems = page.getByTestId('launch-problems')
+  await expect(problems.getByRole('listitem')).toHaveCount(rows)
+  await expect(problems.getByRole('button', { name: 'Go to Objective Target', exact: true })).toBeFocused()
+  await expect(problems).toBeInViewport({ ratio: 1 })
+  expect(await scannerHeaderBox(page)).toEqual(header)
+  expect(await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)).toBe(0)
+  const path = testInfo.outputPath(`launch-problems-after-press-${name}.png`)
+  await page.screenshot({ path, animations: 'disabled' })
+  await testInfo.attach(`launch-problems-after-press-${name}`, { path, contentType: 'image/png' })
 })
 
 test('configures, saves, refreshes, estimates without a target, and launches the same dataset request', async ({ page, request }: DatasetTestContext, testInfo: TestInfo): Promise<void> => {
