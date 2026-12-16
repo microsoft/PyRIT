@@ -546,7 +546,9 @@ describe('ScenarioDetail', () => {
     await within(datasets).findByText("Couldn't load harmbench: Provider offline.")
 
     await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
-    expect(await within(datasets).findByRole('button', { name: 'Retry checking datasets' })).toBeInTheDocument()
+    expect(await within(datasets).findByText("Couldn't load this scenario's datasets: Listing offline."))
+      .toBeInTheDocument()
+    expect(within(datasets).getByRole('button', { name: "Retry loading this scenario's datasets" })).toBeInTheDocument()
     expect(within(datasets).getByRole('button', { name: 'Retry loading harmbench' })).toBeInTheDocument()
     expect(within(datasets).queryByText(/into PyRIT first/)).not.toBeInTheDocument()
 
@@ -555,7 +557,8 @@ describe('ScenarioDetail', () => {
     jest.mocked(scenariosApi.loadDatasets).mockReturnValueOnce(new Promise(() => {}))
     await user.click(within(datasets).getByRole('button', { name: 'Retry loading harmbench' }))
     await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(2))
-    expect(within(datasets).queryByRole('button', { name: 'Retry checking datasets' })).not.toBeInTheDocument()
+    expect(within(datasets).queryByRole('button', { name: "Retry loading this scenario's datasets" }))
+      .not.toBeInTheDocument()
   })
 
   it('does not load selected datasets that are already stored', async () => {
@@ -1186,10 +1189,11 @@ describe('ScenarioDetail', () => {
       await user.type(input, '500')
       await user.tab()
     }
-    expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
-    expect(screen.getAllByRole('alert').some((alert) => alert.textContent?.includes(
-      'Maximum objectives must be a positive integer',
-    ))).toBe(true)
+    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+    const problems = screen.getByTestId('launch-problems')
+    expect(problems).toHaveTextContent('Maximum objectives must be a positive integer.Go to datasets')
+    expect(problems).toHaveTextContent('Max concurrency must be an integer from 1 to 100.')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
     mockGetScenario.mockResolvedValue(makeScenario({
       supported_parameter_names: ['note'],
@@ -1317,7 +1321,7 @@ describe('ScenarioDetail', () => {
     expect(within(screen.getByTestId('run-estimate')).getByText('8')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Launch scan' }))
-    expect(screen.getByRole('alert')).toHaveTextContent('Select a target.')
+    expect(screen.getByTestId('launch-problems')).toHaveTextContent('Select a target.')
     await user.click(screen.getByRole('button', { name: 'Configure target to launch' }))
     expect(onNavigate).toHaveBeenCalledWith('registry')
   })
@@ -1347,8 +1351,59 @@ describe('ScenarioDetail', () => {
 
     expect(await screen.findByRole('combobox', { name: 'Objective Target' })).toHaveValue('')
     await user.click(screen.getByRole('button', { name: 'Launch scan' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Select a target.')
+    expect(await screen.findByTestId('launch-problems')).toHaveTextContent('Select a target.')
     expect(mockStartRun).not.toHaveBeenCalled()
+  })
+
+  it('lists every launch problem above Launch scan, each with a Go to its field', async () => {
+    const user = userEvent.setup()
+    renderDetail('/scanner/launch/foundry.red_team_agent', { defaultObjectiveTarget: null })
+    const target = await screen.findByRole('combobox', { name: 'Objective Target' })
+    await user.click(screen.getByTestId('technique-default_technique'))
+    const launch = screen.getByRole('button', { name: 'Launch scan' })
+    expect(launch).toBeEnabled()
+    expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
+    jest.mocked(Element.prototype.scrollIntoView).mockClear()
+    jest.mocked(Element.prototype.scrollTo).mockClear()
+
+    await user.click(launch)
+
+    const problems = screen.getByTestId('launch-problems')
+    expect(problems).toHaveAttribute('role', 'alert')
+    expect(problems).toHaveTextContent("This scan can't launch yet:")
+    expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Select a target.Go to Objective Target',
+      'Select at least one attack technique.Go to techniques',
+    ])
+    // The list sits directly above Launch scan, and nothing repeats it at the top of the form.
+    expect(problems.nextElementSibling).toBe(screen.getByRole('region', { name: 'Launch scan' }))
+    expect(screen.getByRole('form', { name: 'Scenario run configuration' }).firstElementChild)
+      .not.toHaveAttribute('role', 'alert')
+    expect(target).toHaveAttribute('aria-invalid', 'true')
+    expect(target).toHaveAccessibleDescription(expect.stringContaining('Select a target.'))
+    // Focus moves to the first problem's field. Only the form's own area scrolls, never the app shell.
+    await waitFor(() => expect(target).toHaveFocus())
+    expect(jest.mocked(Element.prototype.scrollTo).mock.contexts).toEqual([screen.getByTestId('scenario-detail')])
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    await user.click(within(problems).getByRole('button', { name: 'Go to techniques' }))
+    expect(screen.getByTestId('technique-default_technique')).toHaveFocus()
+    await user.click(within(problems).getByRole('button', { name: 'Go to Objective Target' }))
+    expect(target).toHaveFocus()
+
+    // Each fixed problem leaves the list, and fixing the last clears it.
+    await user.selectOptions(target, 'target-a')
+    expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Select at least one attack technique.Go to techniques',
+    ])
+    expect(target).not.toHaveAttribute('aria-invalid', 'true')
+    await user.click(screen.getByTestId('technique-default_technique'))
+    expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
+
+    // A later problem waits for the next Launch scan.
+    await user.click(screen.getByTestId('technique-default_technique'))
+    expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
   })
 
   it('initializes objective and eligible adversarial defaults from supplied targets', async () => {
@@ -1736,7 +1791,8 @@ describe('ScenarioDetail', () => {
     await advanceTimers(300)
 
     expect(mockEstimateRun).not.toHaveBeenCalled()
-    expect(screen.getByTestId('launch-scenario-btn')).toBeDisabled()
+    // Launch scan stays enabled so a press can say what's missing.
+    expect(screen.getByTestId('launch-scenario-btn')).toBeEnabled()
     expect(within(screen.getByTestId('run-estimate')).getByText('Unknown')).toBeInTheDocument()
   })
 
@@ -2037,7 +2093,9 @@ describe('ScenarioDetail', () => {
     const first = await screen.findByRole('radio', { name: 'default_technique' })
     expect(first).not.toBeChecked()
     expect(screen.getByRole('radio', { name: 'crescendo' })).not.toBeChecked()
-    expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+    expect(screen.getByTestId('launch-problems')).toHaveTextContent('Select at least one attack technique.')
+    await waitFor(() => expect(first).toHaveFocus())
     expect(mockEstimateRun).not.toHaveBeenCalled()
     expect(mockTechniques.getConfiguration).not.toHaveBeenCalled()
     await user.click(first)
@@ -2045,7 +2103,7 @@ describe('ScenarioDetail', () => {
     await waitFor(() => expect(mockTechniques.getConfiguration).toHaveBeenCalledWith('default_technique'))
   })
 
-  it('blocks estimates and launch for an over-limit selection until the user selects one technique', async () => {
+  it('blocks estimates and lists an over-limit selection until the user selects one technique', async () => {
     jest.useFakeTimers()
     const timedUser = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     mockGetScenario.mockResolvedValue(makeScenario({
@@ -2056,10 +2114,12 @@ describe('ScenarioDetail', () => {
     await screen.findByRole('radio', { name: 'crescendo' })
     await advanceTimers(300)
     expect(mockEstimateRun).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
     expect(screen.getAllByRole('alert').some(
       (alert) => alert.textContent === 'Select at most 1 concrete technique(s).',
     )).toBe(true)
+    await timedUser.click(screen.getByRole('button', { name: 'Launch scan' }))
+    expect(screen.getByTestId('launch-problems'))
+      .toHaveTextContent('Select at most 1 concrete technique(s).Go to techniques')
     expect(mockStartRun).not.toHaveBeenCalled()
     await timedUser.click(screen.getByRole('radio', { name: 'default_technique' }))
     await screen.findByRole('spinbutton', { name: 'Turn count' })
@@ -2220,7 +2280,7 @@ describe('ScenarioDetail', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Select at least one attack technique.')
     expect(screen.getByTestId('technique-default_technique')).not.toBeChecked()
-    expect(screen.getByTestId('launch-scenario-btn')).toBeDisabled()
+    expect(screen.getByTestId('launch-scenario-btn')).toBeEnabled()
     expect(mockStartRun).not.toHaveBeenCalled()
   })
 
@@ -3461,7 +3521,6 @@ describe('ScenarioDetail', () => {
       expect(screen.getAllByRole('alert').some(
         (alert) => alert.textContent === 'Select at most 1 concrete technique(s).',
       )).toBe(true)
-      expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
 
       await user.click(screen.getByRole('button', { name: `Remove ${CONVERTER_TOKEN}` }))
       expect(crescendo).toBeChecked()
@@ -3847,7 +3906,7 @@ describe('ScenarioDetail', () => {
       expect(screen.getByRole('combobox', { name: 'Add dataset' })).not.toBeRequired()
     })
 
-    it('should show the server message for a missing required dataset on the focused picker before any preview', async () => {
+    it('should list a missing required dataset and focus the picker before any preview', async () => {
       const user = userEvent.setup()
       // The library rejects a selection below the scenario's declared minimum with this 400.
       const missingDataset = { isAxiosError: true, response: { status: 400, data: { detail: 'Select a dataset.' } } }
@@ -3864,6 +3923,7 @@ describe('ScenarioDetail', () => {
       expect(picker).toBeRequired()
       expect(picker).not.toHaveAttribute('aria-invalid', 'true')
       jest.mocked(Element.prototype.scrollIntoView).mockClear()
+      jest.mocked(Element.prototype.scrollTo).mockClear()
 
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
       await user.click(screen.getByRole('button', { name: 'Launch scan' }))
@@ -3871,12 +3931,18 @@ describe('ScenarioDetail', () => {
       await waitFor(() => expect(picker).toHaveFocus())
       expect(picker).toHaveAttribute('aria-invalid', 'true')
       expect(picker).toHaveAccessibleDescription('Select a dataset.')
-      // Focus scrolls the form to the picker; scrollIntoView would also scroll the app shell.
+      // Only the form's own area scrolls to the Datasets section; scrollIntoView would also scroll the app shell.
+      expect(jest.mocked(Element.prototype.scrollTo).mock.contexts).toEqual([screen.getByTestId('scenario-detail')])
       expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-      // The picker carries the error, so the banner at the top of the form stays empty.
-      expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual(['Select a dataset.'])
+      // The picker and the launch list carry the error; nothing repeats it at the top of the form.
+      expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
+        'Select a dataset.', "This scan can't launch yet:Select a dataset.Go to datasets",
+      ])
       expect(mockStartRun).not.toHaveBeenCalled()
+
+      await user.click(screen.getByRole('button', { name: 'Go to datasets' }))
+      expect(picker).toHaveFocus()
 
       mockEstimateRun.mockResolvedValue(makeEstimate(25))
       await user.click(picker)
@@ -4037,7 +4103,7 @@ describe('ScenarioDetail', () => {
         expect(await screen.findByText(/Listing offline/)).toBeInTheDocument()
         expect(screen.queryByTestId('omitted-linked-datasets')).not.toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Remove other_a' })).toBeInTheDocument()
-        await user.click(screen.getByRole('button', { name: 'Retry loading compatible datasets' }))
+        await user.click(screen.getByRole('button', { name: "Retry loading this scenario's datasets" }))
 
         expect(await screen.findByTestId('omitted-linked-datasets')).toHaveTextContent(
           "The linked datasets other_a, other_b aren't stored datasets this scenario can use, so they weren't selected.",
@@ -4053,7 +4119,7 @@ describe('ScenarioDetail', () => {
 
         expect(await screen.findByText(/Listing offline/)).toBeInTheDocument()
         await user.click(screen.getByRole('button', { name: 'Remove other_a' }))
-        await user.click(screen.getByRole('button', { name: 'Retry loading compatible datasets' }))
+        await user.click(screen.getByRole('button', { name: "Retry loading this scenario's datasets" }))
 
         expect(await screen.findByTestId('omitted-linked-datasets')).toHaveTextContent(
           "The linked dataset other_b isn't a stored dataset this scenario can use, so it wasn't selected.",

@@ -35,9 +35,15 @@ export default function DatasetLimitControl({
       <div className={styles.limitEditor}>
         <Field label={label} validationState={invalid ? 'error' : 'none'}
           validationMessage={invalid ? 'Enter a positive integer.' : null}>
-          <Input aria-label={label} inputMode="numeric" disabled={disabled || limit === 'all'}
+          <Input aria-label={label} inputMode="numeric" disabled={disabled} placeholder="All available"
             value={draft ?? (limit === 'all' ? '' : String(limit))}
             onChange={(_, data) => {
+              // An empty box means all available, as its placeholder says.
+              if (data.value.trim() === '') {
+                onDraftChange(null)
+                onChange('all')
+                return
+              }
               onDraftChange(data.value)
               const parsed = parseCaseLimit(data.value)
               if (parsed !== null) onChange(parsed)

@@ -186,9 +186,8 @@ export default function ScenarioDatasetTable({
         className={loadingSelected ? styles.visuallyHidden : styles.loadingHint}>
         {loadingSelected ? 'Loading datasets...' : 'Checking dataset details...'}
       </Text>}
-      {!compatibleOnly && !allLoaded && selected.length > 0 && (requiresImport || metadataError) && <div className={styles.toolbar}>
-        {requiresImport && <Text size={200}>{`Import ${importNames.join(', ')} into PyRIT first.`}</Text>}
-        {metadataError && <Button className={styles.button} disabled={busy} onClick={onReload}>Retry checking datasets</Button>}
+      {!compatibleOnly && !allLoaded && requiresImport && <div className={styles.toolbar}>
+        <Text size={200}>{`Import ${importNames.join(', ')} into PyRIT first.`}</Text>
       </div>}
       {[...failedLoads].map(([error, names]) => <MessageBar key={`load:${error}`} intent="error">
         <MessageBarBody role="alert">{`Couldn't load ${names.join(', ')}: ${error}`}</MessageBarBody>
@@ -197,14 +196,16 @@ export default function ScenarioDatasetTable({
             aria-label={`Retry loading ${names.join(', ')}`} onClick={() => onRetryLoad(names)}>Retry</Button>
         </MessageBarActions>}
       </MessageBar>)}
-      {[metadataError, ...errors].filter((error): error is string => Boolean(error))
-        .map((error) => <MessageBar key={error} intent="error">
-          <MessageBarBody role="alert">{error}</MessageBarBody>
-          {compatibleOnly && error === metadataError && <MessageBarActions>
-            <Button size="small" disabled={disabled} aria-label="Retry loading compatible datasets"
-              onClick={onReload}>Retry</Button>
-          </MessageBarActions>}
-        </MessageBar>)}
+      {metadataError && <MessageBar intent="error">
+        <MessageBarBody role="alert">{`Couldn't load this scenario's datasets: ${metadataError}`}</MessageBarBody>
+        <MessageBarActions>
+          <Button size="small" className={styles.button} disabled={busy}
+            aria-label="Retry loading this scenario's datasets" onClick={onReload}>Retry</Button>
+        </MessageBarActions>
+      </MessageBar>}
+      {errors.map((error) => <MessageBar key={error} intent="error">
+        <MessageBarBody role="alert">{error}</MessageBarBody>
+      </MessageBar>)}
       {/* With nothing selected, a selectable scenario shows only its picker. */}
       {showEmptyText ? <Text>No compatible datasets available.</Text>
         : selected.length === 0 ? !canSelect && <Text>This scenario has no named datasets.</Text>

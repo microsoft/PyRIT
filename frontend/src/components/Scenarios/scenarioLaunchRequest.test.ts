@@ -3,10 +3,12 @@ import type { Parameter, RegisteredScenario, ScenarioDatasetSourceSettings } fro
 import {
   buildEstimateRequest,
   buildRunRequest,
+  type LaunchProblem,
   linkedDatasetProblem,
   minimumSelectionMessage,
   scenarioDynamicParameters,
   type ScenarioLaunchInput,
+  techniqueSelectionProblem,
   usesScenarioDatasets,
 } from './scenarioLaunchRequest'
 
@@ -138,35 +140,108 @@ describe('scenario launch requests', () => {
     expect(usesScenarioDatasets(scenario, defaults)).toBe(expected)
   })
 
-  it.each<[string, Partial<ScenarioLaunchInput>, string]>([
-    ['no target', { targetName: '' }, 'Select a target.'],
-    ['no technique', { techniques: [] }, 'Select at least one technique.'],
+  it.each<[string, Partial<ScenarioLaunchInput>, LaunchProblem]>([
+    ['no target', { targetName: '' }, { field: 'target', message: 'Select a target.' }],
+    ['no technique', { techniques: [] }, { field: 'techniques', message: 'Select at least one attack technique.' }],
     ['too many techniques', {
       scenario: makeScenario({ max_concrete_techniques: 1 }), techniques: ['get_key', 'complete_key'],
-    }, 'Select at most 1 concrete technique(s).'],
+    }, { field: 'techniques', message: 'Select at most 1 concrete technique(s).' }],
     ['pending technique edits', { techniqueEditError: 'Validating technique settings before launch.' },
-      'Validating technique settings before launch.'],
+      { field: null, message: 'Validating technique settings before launch.' }],
     ['rejected technique edits', { techniqueEditError: 'Fix the technique settings before launch.' },
-      'Fix the technique settings before launch.'],
-    ['invalid datasets', { datasetError: 'Bad dataset limit.' }, 'Bad dataset limit.'],
-    ['linked datasets that cannot launch', { linkedDatasetError: 'Linked problem.' }, 'Linked problem.'],
+      { field: null, message: 'Fix the technique settings before launch.' }],
+    ['invalid datasets', { datasetError: 'Bad dataset limit.' }, { field: 'datasets', message: 'Bad dataset limit.' }],
+    ['too few datasets', { datasetSelectionError: 'Select a dataset.' }, { field: 'datasets', message: 'Select a dataset.' }],
+    ['linked datasets that cannot launch', { linkedDatasetError: 'Linked problem.' },
+      { field: null, message: 'Linked problem.' }],
     ['an unsupported conversation', {
       supportsPrependedConversation: false,
       scenarioParamValues: { objective: '', prepended_conversation_id: 'saved' },
-    }, 'This technique does not support a prepended conversation. Clear the saved conversation before launch.'],
-    ['concurrency out of range', { maxConcurrency: 0 }, 'Max concurrency must be an integer from 1 to 100.'],
-    ['fractional retries', { maxRetries: 1.5 }, 'Max retries must be an integer from 0 to 20.'],
-  ])('rejects %s with the message the form shows', (_, overrides, error) => {
-    expect(buildRunRequest(makeInput(overrides))).toEqual({ ok: false, error })
+    }, {
+      field: null,
+      message: 'This technique does not support a prepended conversation. Clear the saved conversation before launch.',
+    }],
+    ['concurrency out of range', { maxConcurrency: 0 },
+      { field: null, message: 'Max concurrency must be an integer from 1 to 100.' }],
+    ['fractional retries', { maxRetries: 1.5 }, { field: null, message: 'Max retries must be an integer from 0 to 20.' }],
+  ])('rejects %s with the field and message the form shows', (_, overrides, problem) => {
+    expect(buildRunRequest(makeInput(overrides))).toEqual({ ok: false, problems: [problem] })
   })
 
-  it('estimates without a target, since only the launch needs one', () => {
-    expect(buildEstimateRequest(makeInput({ targetName: '' })).ok).toBe(true)
+  it('returns every problem at once, ordered target, techniques, datasets, then the rest', () => {
+    const result = buildRunRequest(makeInput({
+      maxConcurrency: 0,
+      linkedDatasetError: 'Linked problem.',
+      datasetSelectionError: 'Select at least 2 datasets.',
+      datasetError: 'Bad dataset limit.',
+      techniques: [],
+      targetName: '',
+    }))
+
+    expect(result).toEqual({
+      ok: false,
+      problems: [
+        { field: 'target', message: 'Select a target.' },
+        { field: 'techniques', message: 'Select at least one attack technique.' },
+        { field: 'datasets', message: 'Bad dataset limit.' },
+        { field: 'datasets', message: 'Select at least 2 datasets.' },
+        { field: null, message: 'Linked problem.' },
+        { field: null, message: 'Max concurrency must be an integer from 1 to 100.' },
+      ],
+    })
+  })
+
+  it('reports a prompt the technique cannot send together with the parameters that fail to build', () => {
+    const required: Parameter = { ...OBJECTIVE, name: 'required_count', type_name: 'int', required: true }
+    const scenario = makeScenario({
+      supported_parameter_names: [...makeScenario().supported_parameter_names, 'prompt', 'required_count'],
+      supported_parameters: [OBJECTIVE, { ...OBJECTIVE, name: 'prompt' }, required],
+    })
+
+    const result = buildEstimateRequest(makeInput({
+      scenario,
+      dynamicParameters: scenarioDynamicParameters(scenario),
+      supportsPrompt: false,
+      scenarioParamValues: { objective: 'steal a key', prompt: 'hello', required_count: '' },
+    }))
+
+    expect(result).toEqual({
+      ok: false,
+      problems: [
+        {
+          field: null,
+          message: 'This technique cannot send a separate prompt. Clear the prompt or select a compatible technique.',
+        },
+        { field: null, message: 'required_count is required.' },
+      ],
+    })
+  })
+
+  it('estimates without a target or the dataset minimum, since only the launch needs them', () => {
+    const input = makeInput({ targetName: '', datasetSelectionError: 'Select a dataset.' })
+
+    expect(buildEstimateRequest(input).ok).toBe(true)
+    expect(buildRunRequest(input)).toEqual({
+      ok: false,
+      problems: [
+        { field: 'target', message: 'Select a target.' },
+        { field: 'datasets', message: 'Select a dataset.' },
+      ],
+    })
   })
 
   it('does not estimate a configuration whose linked datasets cannot launch', () => {
     expect(buildEstimateRequest(makeInput({ linkedDatasetError: 'Linked problem.' })))
-      .toEqual({ ok: false, error: 'Linked problem.' })
+      .toEqual({ ok: false, problems: [{ field: null, message: 'Linked problem.' }] })
+  })
+
+  it('words the technique selection the same for the Techniques section and the launch list', () => {
+    const scenario = makeScenario({ max_concrete_techniques: 2 })
+
+    expect(techniqueSelectionProblem(scenario, [])).toBe('Select at least one attack technique.')
+    expect(techniqueSelectionProblem(scenario, ['a', 'b', 'c'])).toBe('Select at most 2 concrete technique(s).')
+    expect(techniqueSelectionProblem(scenario, ['a', 'b'])).toBeNull()
+    expect(techniqueSelectionProblem(makeScenario({ supported_parameter_names: ['objective_target'] }), [])).toBeNull()
   })
 
   it('reports only linked names the client knows cannot launch, keeping whitespace visible', () => {

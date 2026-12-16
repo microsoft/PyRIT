@@ -71,6 +71,7 @@ import { targetModelName } from '@/utils/targetIdentity'
 
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import ScenarioEstimateSection from './ScenarioEstimateSection'
+import ScenarioLaunchProblems from './ScenarioLaunchProblems'
 import ScenarioRunPreviewDialog from './ScenarioRunPreviewDialog'
 import ScenarioTechniqueSection from './ScenarioTechniqueSection'
 import {
@@ -96,6 +97,7 @@ import {
   buildRunRequest,
   CONVERSATION_PARAMETER_NAMES,
   acceptsAnyNamedDataset,
+  type LaunchProblemField,
   MAX_MAX_CONCURRENCY,
   MAX_MAX_RETRIES,
   MIN_MAX_CONCURRENCY,
@@ -108,6 +110,7 @@ import {
   minimumSelectionMessage,
   requiresDatasetSelection,
   supportsParameter,
+  techniqueSelectionProblem,
   usesCompatibleDatasetPicker,
   usesScenarioDatasets,
 } from './scenarioLaunchRequest'
@@ -645,7 +648,7 @@ function ScenarioLaunchForm({
     scenarioName: scenario.scenario_name,
     request: estimateRequest,
     requestKey: estimateRequestKey,
-    invalidReason: estimateResult.ok ? null : estimateResult.error,
+    invalidReason: estimateResult.ok ? null : estimateResult.problems[0]?.message ?? null,
     ready: runtime.ready,
     paused: staleSelection,
   })
@@ -659,10 +662,6 @@ function ScenarioLaunchForm({
   const datasetOptions: ScenarioDatasetOptions = datasetProjection?.dataset_options
     ?? scenarioDatasetOptions(scenario)
   const prepareDatasetsInBackground = usesScenarioDatasets(scenario, datasetDefaults)
-  const requestResult = useMemo(
-    () => buildRunRequest({ ...launchInput, prepareDatasetsInBackground }),
-    [launchInput, prepareDatasetsInBackground],
-  )
   const selectedDatasetNames = (datasetEdits.sources ?? datasetDefaults.sources).map((source) => source.name)
   // The server enforces the scenario's declared minimum. Launch scan presents it on the required picker in the
   // library's wording; the estimate's own rejection can be about another field, so it stays in the run estimate.
@@ -671,6 +670,12 @@ function ScenarioLaunchForm({
   const datasetSelectionMessage = datasetPickerShown && selectedDatasetNames.length < minimumDatasets
     ? minimumSelectionMessage(minimumDatasets)
     : null
+  const requestResult = useMemo(
+    () => buildRunRequest({
+      ...launchInput, prepareDatasetsInBackground, datasetSelectionError: datasetSelectionMessage,
+    }),
+    [launchInput, prepareDatasetsInBackground, datasetSelectionMessage],
+  )
   const datasetSelectionKey = JSON.stringify(selectedDatasetNames)
   const reloadDatasetMetadata = datasetMetadata.reload
   const previousDatasetSelection = useRef(datasetSelectionKey)
@@ -754,13 +759,18 @@ function ScenarioLaunchForm({
   const configuredConversationId = scenarioParamValues.prepended_conversation_id
   const canEditConversation = typeof configuredConversationId === 'string' && Boolean(configuredConversationId.trim())
 
+  const formScrollRef = useRef<HTMLElement>(null)
+  const objectiveSectionRef = useRef<HTMLElement>(null)
+  const targetSelectRef = useRef<HTMLSelectElement>(null)
+  const techniqueSectionRef = useRef<HTMLElement>(null)
+  const firstTechniqueRef = useRef<HTMLInputElement>(null)
+  const datasetSectionRef = useRef<HTMLElement>(null)
+  const launchProblemsRef = useRef<HTMLDivElement>(null)
   const {
     previewOpen,
     submitting,
     apiError,
-    validationError,
-    datasetSelectionError,
-    clearValidationError,
+    launchProblems,
     isSubmitting,
     launchButtonRef,
     apiErrorRef,
@@ -771,7 +781,7 @@ function ScenarioLaunchForm({
     confirmLaunch,
   } = useScenarioLaunch({
     requestResult,
-    datasetSelectionMessage,
+    focusProblem: (problem) => goToProblemField(problem.field),
     submitBlocked: conversationBusy || Boolean(techniqueEditError),
     launchBlocked: conversationBusy || Boolean(techniqueEditError) || !runtime.ready || !defaultsReady
       || staleSelection || unavailableSelection || checkingRefreshPolicies,
@@ -787,6 +797,26 @@ function ScenarioLaunchForm({
       })
     },
   })
+  const targetProblem = launchProblems.find((problem) => problem.field === 'target')?.message ?? null
+  const datasetPickerError = launchProblems.some((problem) => problem.field === 'datasets'
+    && problem.message === datasetSelectionMessage)
+    ? datasetSelectionMessage : null
+
+  /** Scrolls a problem's section to the top of the form and focuses its field; no field focuses the list. */
+  const goToProblemField = (field: LaunchProblemField | null): void => {
+    const [section, control] = field === 'target' ? [objectiveSectionRef.current, targetSelectRef.current]
+      : field === 'techniques' ? [techniqueSectionRef.current, firstTechniqueRef.current]
+        : field === 'datasets' ? [datasetSectionRef.current, datasetPickerRef.current ?? datasetSectionRef.current]
+          : [null, launchProblemsRef.current]
+    const scroller = formScrollRef.current
+    if (section && scroller) {
+      // Scroll only the form's own area: scrollIntoView would also scroll the app shell under the Scanner header.
+      const offset = section.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+      scroller.scrollTo({ top: scroller.scrollTop + offset - parseFloat(getComputedStyle(scroller).paddingTop) })
+    }
+    // Focus scrolls again only when a tall section leaves its field out of view.
+    control?.focus()
+  }
 
   const beginConversation = async (parameterName: string, edit: boolean): Promise<void> => {
     if (conversationBusy || previewOpen || isSubmitting()) return
@@ -850,7 +880,6 @@ function ScenarioLaunchForm({
       if (singleTechnique && technique.name !== selectedTechniques[0]) techniqueEditor.discard()
       dispatch({ type: 'setTechnique', name: technique.name, checked })
     }
-    clearValidationError()
   }
 
   const isTechniqueSelected = (technique: SelectableTechnique): boolean => (
@@ -872,16 +901,11 @@ function ScenarioLaunchForm({
       includesBaseline: members.some((technique) => technique.isBaseline),
       select,
     })
-    clearValidationError()
   }
 
   const techniqueSelectionOverLimit = supportsTechniques && scenario.max_concrete_techniques != null
     && selectedTechniques.length > scenario.max_concrete_techniques
-  const techniqueSelectionError = supportsTechniques && selectedTechniques.length === 0
-    ? 'Select at least one attack technique.'
-    : techniqueSelectionOverLimit
-    ? `Select at most ${scenario.max_concrete_techniques} concrete technique(s).`
-    : null
+  const techniqueSelectionError = techniqueSelectionProblem(scenario, selectedTechniques)
   const selectedTechniqueCount = (supportsTechniques ? selectedTechniques.length : 0)
     + (supportsBaseline && baselineChecked && !isBaselineForbidden ? 1 : 0)
   const previewDatasets = (datasetEdits.sources ?? datasetDefaults.sources).map((source) => source.name)
@@ -928,6 +952,7 @@ function ScenarioLaunchForm({
 
   return (
     <section
+      ref={formScrollRef}
       className={styles.root}
       data-testid="scenario-detail"
       aria-labelledby="scenario-detail-title"
@@ -980,11 +1005,6 @@ function ScenarioLaunchForm({
                 </MessageBarBody>
               </MessageBar>
             )}
-            {validationError && !requestResult.ok && (
-              <MessageBar intent="warning">
-                <MessageBarBody role="alert">{requestResult.error}</MessageBarBody>
-              </MessageBar>
-            )}
             {linkedDatasetError && (
               <MessageBar intent="error" data-testid="linked-datasets-error">
                 <MessageBarBody>
@@ -1033,6 +1053,8 @@ function ScenarioLaunchForm({
                 maxConcreteTechniques={scenario.max_concrete_techniques ?? null}
                 selectionOverLimit={techniqueSelectionOverLimit}
                 selectionError={techniqueSelectionError}
+                sectionRef={techniqueSectionRef}
+                focusRef={firstTechniqueRef}
                 disabled={submitting}
                 tokensWithoutCheckbox={techniquesWithoutCheckbox}
                 isSelected={isTechniqueSelected}
@@ -1040,21 +1062,22 @@ function ScenarioLaunchForm({
                 onTagChange={handleTagChange}
                 onRemoveToken={(token) => {
                   dispatch({ type: 'replaceTechniques', names: selectedTechniques.filter((name) => name !== token) })
-                  clearValidationError()
                 }}
               />
             )}
 
             {(supportsObjectiveTarget || objectiveParameters.length > 0 || scenario.supports_objective_scorer) && (
-              <section className={styles.section} aria-labelledby="objective-section-title">
+              <section ref={objectiveSectionRef} className={styles.section} aria-labelledby="objective-section-title">
                 <Text id="objective-section-title" as="h2" aria-label="Objective" size={400} weight="semibold">
                   <ContextualHelpLabel term="Objective" labelProps={{ weight: 'semibold' }}>
                     The behavior you want to test for. A clear goal lets the attack and scorer work toward the same result.
                   </ContextualHelpLabel>
                 </Text>
                 {supportsObjectiveTarget && <>
-                  <HelpField label="Objective Target" required help={HELP_DEFINITIONS.objectiveTarget}>
+                  <HelpField label="Objective Target" required help={HELP_DEFINITIONS.objectiveTarget}
+                    validationMessage={targetProblem ?? undefined} validationState={targetProblem ? 'error' : 'none'}>
                     <Select
+                      ref={fluentRef(targetSelectRef)}
                       className={styles.control}
                       value={targetName}
                       disabled={submitting}
@@ -1127,7 +1150,8 @@ function ScenarioLaunchForm({
             )}
 
             {(supportsDatasets || datasetDefaults.sources.length > 0) && (
-            <section className={styles.section} aria-labelledby="datasets-section-title">
+            <section ref={datasetSectionRef} className={styles.section} aria-labelledby="datasets-section-title"
+              tabIndex={-1}>
               <div className={styles.sectionHeader}>
                 <Text id="datasets-section-title" as="h2" aria-label="Datasets" size={400} weight="semibold">
                   <ContextualHelpLabel term="Datasets" labelProps={{ weight: 'semibold' }}>
@@ -1153,7 +1177,7 @@ function ScenarioLaunchForm({
                 loadingNames={datasetMetadata.loadingNames} loadErrors={datasetMetadata.loadErrors}
                 {...(selectionNeedsImport ? {} : { onRetryLoad: retryFailedDatasetLoads })}
                 compatibleOnly={compatibleDatasetsOnly}
-                required={datasetRequired} selectionError={datasetSelectionError} pickerRef={datasetPickerRef}
+                required={datasetRequired} selectionError={datasetPickerError} pickerRef={datasetPickerRef}
                 onReload={datasetMetadata.reload} onChange={setDatasetEdits} onValidationChange={setDatasetError}
               />
             </section>
@@ -1216,13 +1240,14 @@ function ScenarioLaunchForm({
               scenarioParamValues={scenarioParamValues}
             />
 
+            <ScenarioLaunchProblems problems={launchProblems} onGoTo={goToProblemField} containerRef={launchProblemsRef} />
             <section className={styles.launchSection} aria-label="Launch scan">
               <Button
                 ref={fluentRef(launchButtonRef)}
                 className={styles.launchButton}
                 appearance="primary"
                 type="submit"
-                disabled={!runtime.ready || !defaultsReady || staleSelection || unavailableSelection || submitting || conversationBusy || Boolean(techniqueEditError) || techniqueSelectionError !== null || (supportsDatasets && datasetError !== null) || linkedDatasetError !== null}
+                disabled={!runtime.ready || !defaultsReady || staleSelection || unavailableSelection || submitting || conversationBusy || Boolean(techniqueEditError) || linkedDatasetError !== null}
                 data-testid="launch-scenario-btn"
               >
                 Launch scan

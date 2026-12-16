@@ -110,11 +110,26 @@ describe('ScenarioDatasetTable', () => {
       onReload={reload} metadataError="Compatible listing unavailable" />)
     // Retry sits in the error it fixes, and the picker waits for a listing.
     const alert = screen.getByRole('alert')
-    expect(alert).toHaveTextContent('Compatible listing unavailable')
-    const retry = within(alert.parentElement as HTMLElement).getByRole('button', { name: 'Retry loading compatible datasets' })
+    expect(alert).toHaveTextContent("Couldn't load this scenario's datasets: Compatible listing unavailable")
+    const retry = within(alert.parentElement as HTMLElement)
+      .getByRole('button', { name: "Retry loading this scenario's datasets" })
     expect(retry).toHaveTextContent('Retry')
     expect(screen.getByRole('combobox', { name: 'Add dataset' })).toBeDisabled()
     await user.click(retry)
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('says a failed listing is about this scenario\'s datasets, with Retry in the bar', async () => {
+    const user = userEvent.setup()
+    const reload = jest.fn()
+    render(<Harness datasets={[]} onReload={reload} metadataError="Internal Server Error" />)
+
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent("Couldn't load this scenario's datasets: Internal Server Error")
+    // The bar's Retry is the only one; no separate button checks the datasets again.
+    expect(screen.queryByRole('button', { name: 'Retry checking datasets' })).not.toBeInTheDocument()
+    await user.click(within(alert.parentElement as HTMLElement)
+      .getByRole('button', { name: "Retry loading this scenario's datasets" }))
     expect(reload).toHaveBeenCalledTimes(1)
   })
 
@@ -253,6 +268,29 @@ describe('ScenarioDatasetTable', () => {
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual({ max_total: 'all' })
     await user.click(screen.getByRole('button', { name: 'Reset to 4' }))
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual({})
+  })
+
+  it('keeps the limit box editable while all is available, so typing sets a limit and clearing means all', async () => {
+    const user = userEvent.setup()
+    const onChange = jest.fn()
+    render(<Harness onChange={onChange} initialRequest={{ max_total: 'all' }} />)
+    await user.click(screen.getByRole('button', { name: 'Edit Maximum objectives' }))
+    const all = screen.getByRole('checkbox', { name: 'All available for Maximum objectives' })
+    const input = screen.getByRole('textbox', { name: 'Maximum objectives' })
+    expect(all).toBeChecked()
+    expect(input).toBeEnabled()
+    expect(input).toHaveValue('')
+    expect(input).toHaveAttribute('placeholder', 'All available')
+
+    await user.type(input, '7')
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual({ max_total: 7 })
+    expect(all).not.toBeChecked()
+
+    await user.clear(input)
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual({ max_total: 'all' })
+    expect(all).toBeChecked()
+    expect(input).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Launch' })).toBeEnabled()
   })
 
   it('keeps invalid global drafts blocking when datasets reset', async () => {
