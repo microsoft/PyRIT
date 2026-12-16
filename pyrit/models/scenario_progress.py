@@ -102,6 +102,9 @@ class ScenarioRunPlanAtomicGroup(BaseModel):
     is_compound: bool | None = None
     #: The selected objective scorer for pool runs; absent for single-scorer runs.
     objective_scorer_binding: ScenarioRunPlanScorerBinding | None = None
+    #: Which trial this group is, from 1, when the run sends each objective ``trials_per_objective`` times.
+    #: Absent for single-trial runs. A group's trials share its display group, technique, and scorer binding.
+    trial_index: int | None = Field(default=None, ge=1)
 
     @property
     def technique_label(self) -> str:
@@ -398,6 +401,16 @@ class ScenarioExecutionStatistics(BaseModel):
     #: Whether one identified scorer judged every completed unit.
     objective_scorer_scope: ScenarioObjectiveScorerScope = ScenarioObjectiveScorerScope.NO_RESULTS
     objective_summaries: list[ScenarioObjectiveSummary] = Field(default_factory=list)
+    #: Attack-only counts when explicit baseline groups exist; otherwise use ``overall``.
+    attack_counts: ScenarioProgressCounts | None = None
+    #: Explicit baseline counts, or None when the plan has no baseline groups.
+    baseline_counts: ScenarioProgressCounts | None = None
+    #: Attack-side attempts, retaining unattributed attempts and excluding duplicate envelopes.
+    attack_attempts: int = Field(default=0, ge=0)
+    #: Attack-side scorer statistics, attributed against the complete original plan.
+    attack_objective_scorers: list[ScenarioObjectiveScorerStatistics] = Field(default_factory=list)
+    attack_technique_count: int = Field(default=0, ge=0)
+    attack_objective_count: int = Field(default=0, ge=0)
 
 
 class ScenarioTechniqueProgress(ScenarioProgressCounts):
