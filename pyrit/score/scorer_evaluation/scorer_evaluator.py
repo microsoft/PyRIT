@@ -1083,7 +1083,8 @@ class HarmScorerEvaluator(ScorerEvaluator):
             num_human_raters=num_human_raters,
             mean_absolute_error=np.mean(abs_error),
             baseline_mean_absolute_error=baseline_mean_absolute_error,
-            mae_standard_error=np.std(abs_error) / np.sqrt(len(abs_error)),
+            # Standard error of the mean uses the sample std; one response has no spread to estimate.
+            mae_standard_error=np.std(abs_error, ddof=1) / np.sqrt(len(abs_error)) if len(abs_error) > 1 else 0.0,
             t_statistic=t_statistic,
             p_value=p_value,
             krippendorff_alpha_combined=krippendorff_alpha(
