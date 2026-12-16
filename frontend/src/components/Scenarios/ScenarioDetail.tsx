@@ -820,6 +820,8 @@ function ScenarioLaunchForm({
     },
   })
   const targetProblem = launchProblems.find((problem) => problem.field === 'target')?.message ?? null
+  // Launch scan's list is the one live announcement, so the field's own message drops Fluent's default alert role.
+  const targetMessage = targetProblem ? { children: targetProblem, role: undefined } : undefined
   // A listed press with too few datasets also marks the picker, as the target field is marked.
   const datasetPickerError = launchProblems.length > 0 ? datasetSelectionMessage : null
 
@@ -1080,7 +1082,7 @@ function ScenarioLaunchForm({
                 </Text>
                 {supportsObjectiveTarget && <>
                   <HelpField label="Objective Target" required help={HELP_DEFINITIONS.objectiveTarget}
-                    validationMessage={targetProblem ?? undefined} validationState={targetProblem ? 'error' : 'none'}>
+                    validationMessage={targetMessage} validationState={targetProblem ? 'error' : 'none'}>
                     <Select
                       ref={fluentRef(targetSelectRef)}
                       className={styles.control}

@@ -41,7 +41,10 @@ interface ScenarioDatasetTableProps {
   compatibleOnly?: boolean
   /** Marks the picker required until the first dataset is chosen. */
   required?: boolean
-  /** Why the required picker has too few datasets, shown as its validation message. */
+  /**
+   * Why the required picker has too few datasets, shown as its validation message. It isn't announced on its
+   * own: Launch scan's list of problems announces it.
+   */
   selectionError?: string | null
   pickerRef?: Ref<HTMLInputElement>
   onReload: () => void
@@ -287,7 +290,8 @@ export default function ScenarioDatasetTable({
         {(canAdd || replaceSingleSource) && (required ? <HelpField
           label={replaceSingleSource ? 'Choose dataset' : 'Add dataset'} required={selected.length === 0}
           hint={noCompatibleDatasets ? 'No compatible datasets available.' : undefined}
-          validationMessage={selectionError ?? undefined} validationState={selectionError ? 'error' : 'none'}>
+          validationMessage={selectionError ? { children: selectionError, role: undefined } : undefined}
+          validationState={selectionError ? 'error' : 'none'}>
           {picker}
         </HelpField> : picker)}
         {/* Reset clears source and per-dataset edits, so it shows only when there are some. Saved presets

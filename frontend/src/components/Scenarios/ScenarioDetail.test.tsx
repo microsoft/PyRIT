@@ -1394,12 +1394,11 @@ describe('ScenarioDetail', () => {
       'Select a target.Go to Objective Target',
       'Select at least one attack technique.Go to techniques',
     ])
-    // The list sits directly above Launch scan. Only the fields' own messages and the list announce the
-    // problems; nothing repeats them at the top of the form.
+    // The list sits directly above Launch scan and is the press's one live announcement: the target field shows
+    // its message without announcing it again, and nothing repeats it at the top of the form.
     expect(problems.nextElementSibling).toBe(screen.getByRole('region', { name: 'Launch scan' }))
     expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
       'Select at least one attack technique.',
-      'Select a target.',
       "This scan can't launch yet:Select a target.Go to Objective TargetSelect at least one attack technique."
         + 'Go to techniques',
     ])
@@ -3959,9 +3958,9 @@ describe('ScenarioDetail', () => {
       expect(jest.mocked(Element.prototype.scrollTo).mock.contexts).toEqual([screen.getByTestId('scenario-detail')])
       expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-      // The picker and the launch list carry the error; nothing repeats it at the top of the form.
+      // The picker shows the error, and the launch list alone announces it; nothing repeats it at the top.
       expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
-        'Select a dataset.', "This scan can't launch yet:Select a dataset.Go to datasets",
+        "This scan can't launch yet:Select a dataset.Go to datasets",
       ])
       expect(mockStartRun).not.toHaveBeenCalled()
 
