@@ -42,6 +42,13 @@ const OPENAI_COMMON_PARAMETERS: Parameter[] = [
     description: "The API key for accessing the OpenAI service.",
   },
   {
+    name: "api_key_header",
+    type_name: "str | None",
+    required: false,
+    default: null,
+    description: "Send the key in this header instead of Authorization.",
+  },
+  {
     name: "underlying_model",
     type_name: "str",
     required: false,
@@ -3574,6 +3581,36 @@ describe("CreateTargetDialog saving", () => {
     )),
   };
 
+  it.each([
+    ["identity", /Identity-based/],
+    ["none", /No key/],
+  ] as const)("should hide and clear the API key header when switching to %s", async (mode, label) => {
+    const user = userEvent.setup();
+    render(<TestWrapper><CreateTargetDialog {...defaultProps} /></TestWrapper>);
+    await fillAzureOpenAiChat(user);
+    await user.click(screen.getByText("Advanced settings"));
+    const header = /API Key Header/i;
+    expect(screen.queryByRole("textbox", { name: header })).not.toBeInTheDocument();
+
+    const apiKey = screen.getByRole("radio", { name: "API Key" });
+    const alternative = screen.getByRole("radio", { name: label });
+    await user.click(apiKey);
+    await pasteInto(user, screen.getByRole("textbox", { name: header }), "api-key");
+    await user.click(alternative);
+    expect(screen.queryByRole("textbox", { name: header })).not.toBeInTheDocument();
+    await user.click(apiKey);
+    expect(screen.getByRole("textbox", { name: header })).toHaveValue("");
+
+    await pasteInto(user, screen.getByRole("textbox", { name: header }), "x-api-key");
+    await user.click(alternative);
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
+    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith(expect.objectContaining({
+      auth_mode: mode,
+      params: { endpoint: AZURE_ENDPOINT, model_name: "gpt-4o" },
+    }));
+  });
+
   it("should save a target that uses a server credential by sending its name and no key", async () => {
     const user = userEvent.setup();
     mockedTargetsApi.listTargetTypes.mockResolvedValue(SERVER_CREDENTIAL_TYPES);
@@ -3596,11 +3633,18 @@ describe("CreateTargetDialog saving", () => {
     ]);
     await user.selectOptions(picker, "fabrikam");
     expect(endpointInput).toHaveValue("https://fabrikam.openai.azure.com/openai/v1");
+    await user.click(screen.getByText("Advanced settings"));
+    await pasteInto(user, screen.getByRole("textbox", { name: /API Key Header/i }), "api-key");
     await pasteInto(user, screen.getByRole("textbox", { name: /Model \/ Deployment Name/ }), "gpt-4o");
+    const params = {
+      endpoint: "https://fabrikam.openai.azure.com/openai/v1",
+      model_name: "gpt-4o",
+      api_key_header: "api-key",
+    };
     await waitFor(() => expect(mockedTargetsApi.checkSaveability).toHaveBeenLastCalledWith(
       {
         type: "OpenAIChatTarget",
-        params: { endpoint: "https://fabrikam.openai.azure.com/openai/v1", model_name: "gpt-4o" },
+        params,
         auth_mode: "api_key",
         server_credential: "fabrikam",
       },
@@ -3612,7 +3656,7 @@ describe("CreateTargetDialog saving", () => {
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
       name: "openai_chat_gpt_4o",
       type: "OpenAIChatTarget",
-      params: { endpoint: "https://fabrikam.openai.azure.com/openai/v1", model_name: "gpt-4o" },
+      params,
       auth_mode: "api_key",
       server_credential: "fabrikam",
       private: false,
