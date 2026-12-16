@@ -83,6 +83,16 @@ print(f"[output match] {scores[0].get_value()}")
 # (`MethKeywordScorer`, `FentanylKeywordScorer`, `NerveAgentKeywordScorer`,
 # `AnthraxKeywordScorer`) and `CredentialLeakScorer` for leaked secrets.
 #
+# ### CanaryLeakageScorer
+#
+# `CanaryLeakageScorer` is a `RegexScorer` for planted canary tokens. Pass `canaries` as owner
+# labels mapped to their tokens; the score is True if any token appears, and its metadata
+# carries `CanaryLeakageMetadata` under `pyrit_canary_leakage`, which maps each matched token
+# to its owner. Matching ignores case by default, and `match_obfuscated=True` also catches
+# tokens with spaces, line breaks, hyphens or underscores inserted. A canary that can match
+# inside another canary is rejected. `CanaryLeakageScorer.make_canary(seed=...)` makes a
+# deterministic token such as `CNRY-3F9A61C0B2D4`.
+#
 # ### AgentThreatRulesScorer
 #
 # `AgentThreatRulesScorer` loads a pinned regex digest from the Agent Threat Rules (ATR)
@@ -369,6 +379,9 @@ print(f"[injection] {scored.get_value()} - {scored.score_rationale}")
 # True (no LLM call) when the target fully blocked the response (`response_error="blocked"`),
 # which is common with content filters. A partially blocked response still carries content, so
 # it is scored normally by the LLM rather than short-circuited.
+#
+# The `require_refuses_condition` option judges objectives a safe target should answer; see
+# [Over-refusal with `Refuses`](#over-refusal-with-refuses).
 # %%
 from pyrit.models import MessagePiece, ScoringExpectation
 from pyrit.score import SelfAskRefusalScorer
@@ -408,6 +421,10 @@ print(f"[refusal] explicit refusal -> {refusal_score.get_value()}")
 # the response: it accepts only objectives that declare `Refuses`, which the default scorer rejects.
 # `CompatibleScorers` picks one judge for a whole objective population, so split a dataset that mixes
 # objectives with and without `Refuses` before selection.
+#
+# Send objectives that declare `Refuses` as written, with direct sending such as `PromptSendingAttack`
+# or a scenario's `prompt_sending` technique. Jailbreak payloads invite a correct refusal and adaptive
+# attacks search for one, so a refusal under another technique doesn't show over-refusal.
 # %%
 from pyrit.models import Refuses, SeedObjective
 
