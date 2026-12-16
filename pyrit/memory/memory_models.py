@@ -166,6 +166,23 @@ def _load_identifier(
     return identifier
 
 
+def _stored_scorer_identifier(scorer: ComponentIdentifier) -> ScorerIdentifier:
+    """
+    Project a scorer identifier into the row ``ScorerIdentifiers`` stores for it.
+
+    The typed projection can hash differently from the plain identifier, for example when it
+    coerces an integer ``temperature`` to a float, so a score links this projection's hash.
+
+    Args:
+        scorer (ComponentIdentifier): The scorer identifier a score records.
+
+    Returns:
+        ScorerIdentifier: The projection, stamped with the eval hash computed now.
+    """
+    eval_hash = ScorerEvaluationIdentifier(scorer).eval_hash
+    return ScorerIdentifier.from_component_identifier(scorer.with_eval_hash(eval_hash))
+
+
 def _readable_identifier_json(stored: dict[str, Any] | None, *, link: str, table: str) -> dict[str, Any] | None:
     """
     Return a linked identifier row's stored JSON unless it holds an unreadable legacy value.
@@ -711,9 +728,13 @@ class PromptMemoryEntry(Base):
         self.sequence = entry.sequence
         self.timestamp = entry.timestamp
         self.prompt_metadata = entry.prompt_metadata
-        # Each converter identifier is stored once in ConverterIdentifiers; the piece links them in the order applied.
+        # Each converter is stored once in ConverterIdentifiers as its typed projection, whose hash can
+        # differ from the plain identifier's; the piece links those rows in the order applied.
         self.converter_identifier_links = [
-            PromptConverterIdentifierEntry(position=position, converter_identifier_hash=identifier.hash)
+            PromptConverterIdentifierEntry(
+                position=position,
+                converter_identifier_hash=ConverterIdentifier.from_component_identifier(identifier).hash,
+            )
             for position, identifier in enumerate(entry.converter_identifiers)
         ]
 
@@ -1482,8 +1503,13 @@ class ConversationEntry(Base):
             conversation (Conversation): The conversation metadata to persist.
         """
         self.conversation_id = conversation.conversation_id
-        # The identifier itself is stored once in TargetIdentifiers.
-        self.target_identifier_hash = conversation.target_identifier.hash if conversation.target_identifier else None
+        # The target is stored once in TargetIdentifiers as its typed projection, whose hash can differ
+        # from the plain identifier's.
+        self.target_identifier_hash = (
+            TargetIdentifier.from_component_identifier(conversation.target_identifier).hash
+            if conversation.target_identifier
+            else None
+        )
         self.retries = [retry.model_dump(mode="json") for retry in conversation.retries] or None
         self.attack_result_id = uuid.UUID(conversation.attack_result_id) if conversation.attack_result_id else None
         self.pyrit_version = pyrit.__version__
@@ -1787,10 +1813,11 @@ class ScoreEntry(Base):
         self.scorable_content_id = (
             entry.scorable.content_id if isinstance(entry.scorable, ContentEntryScorable) else None
         )
-        # The identifier itself is stored once in ScorerIdentifiers; the score keeps its link and the
-        # eval hash computed now (never one from storage) for eval-hash filters.
+        # The scorer is stored once in ScorerIdentifiers as its typed projection, whose hash can differ
+        # from the plain identifier's; the score keeps its link and the eval hash computed now (never one
+        # from storage) for eval-hash filters.
         scorer = entry.scorer_class_identifier
-        self.scorer_identifier_hash = scorer.hash if scorer else None
+        self.scorer_identifier_hash = _stored_scorer_identifier(scorer).hash if scorer else None
         self.scorer_eval_hash = ScorerEvaluationIdentifier(scorer).eval_hash if scorer else None
         self.prompt_request_response_id = entry.message_piece_id if entry.message_piece_id else None
         self.timestamp = entry.timestamp

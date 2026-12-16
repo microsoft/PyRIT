@@ -35,6 +35,7 @@ from pyrit.models import (
     ScenarioEvaluationIdentifier,
     ScenarioIdentifier,
     ScorerEvaluationIdentifier,
+    TargetIdentifier,
     ToolEventsObservationPayload,
     TraceCoverage,
     TraceScorable,
@@ -642,6 +643,29 @@ async def test_upgraded_conversations_read_the_targets_they_stored_inline(seeded
     assert stored["pre_v1"].target_identifier.params == {"endpoint": "https://legacy.invalid", "model_name": "gpt-35"}
     for name in ("empty", "null"):
         assert stored[name].target_identifier is None
+
+
+async def test_duplicating_an_upgraded_legacy_conversation_links_the_typed_target_it_stores(seeded_conversations):
+    engine, db_path, conversation_ids, _ = seeded_conversations
+    run_schema_migrations(engine=engine, silent=True)
+
+    async with _conversation_memory(db_path) as memory:
+        source_id = conversation_ids["pre_v1"]
+        await memory.add_message_pieces_to_memory_async(
+            message_pieces=[MessagePiece(role="user", original_value="hello", conversation_id=source_id)]
+        )
+        source = await memory.get_conversation_metadata_async(conversation_id=source_id)
+        copy_id = await memory.duplicate_conversation_async(conversation_id=source_id)
+        copy = await memory.get_conversation_metadata_async(conversation_id=copy_id)
+
+    expected = TargetIdentifier.from_component_identifier(source.target_identifier)
+    with engine.connect() as connection:
+        link = connection.execute(
+            text('SELECT target_identifier_hash FROM "Conversations" WHERE conversation_id = :id'), {"id": copy_id}
+        ).scalar_one()
+    assert link == expected.hash
+    assert copy.target_identifier == expected
+    assert copy.target_identifier.params == {"endpoint": "https://legacy.invalid", "model_name": "gpt-35"}
 
 
 async def test_upgraded_conversation_with_an_unreadable_target_raises_on_read(seeded_conversations):

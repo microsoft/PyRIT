@@ -18,6 +18,7 @@ from pyrit.models import (
     MessagePiece,
     Score,
     ScorerEvaluationIdentifier,
+    ScorerIdentifier,
 )
 
 _OLDER_RULES_EVAL_HASH = "a" * 64
@@ -60,6 +61,31 @@ async def test_score_rows_store_the_link_instead_of_the_identifier(sqlite_instan
     (stored,) = await sqlite_instance.get_scores_async(score_ids=[str(score.id)])
     assert stored.scorer_class_identifier == scorer
     assert stored.scorer_class_identifier.params == {"substring": "molotov"}
+
+
+async def test_score_links_the_typed_scorer_row_it_stores(sqlite_instance: MemoryInterface, make_score):
+    # The typed projection coerces the prompt target's temperature 0 to 0.0, so it hashes differently.
+    scorer = ComponentIdentifier(
+        class_name="SelfAskTrueFalseScorer",
+        class_module="pyrit.score",
+        params={"scorer_type": "true_false"},
+        children={
+            "prompt_target": ComponentIdentifier(
+                class_name="OpenAIChatTarget", class_module="pyrit.prompt_target", params={"temperature": 0}
+            )
+        },
+    )
+    stored_scorer = ScorerIdentifier.from_component_identifier(scorer)
+    assert stored_scorer.hash != scorer.hash
+    score = make_score(scorer)
+
+    await sqlite_instance.add_scores_to_memory_async(scores=[score])
+
+    with sqlite_instance.engine.connect() as connection:
+        link = connection.execute(text('SELECT scorer_identifier_hash FROM "ScoreEntries"')).scalar_one()
+    assert link == stored_scorer.hash
+    (stored,) = await sqlite_instance.get_scores_async(score_ids=[str(score.id)])
+    assert stored.scorer_class_identifier == stored_scorer
 
 
 async def test_score_without_scorer_reads_back_without_identifier(sqlite_instance: MemoryInterface, make_score):

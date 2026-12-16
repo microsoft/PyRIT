@@ -84,6 +84,49 @@ async def test_converter_children_read_back_from_the_linked_row(sqlite_instance:
     assert stored.model_dump() == converter.model_dump()
 
 
+@pytest.mark.parametrize(
+    "converter",
+    [
+        # Legacy shape: the nested target sits at the top level, and the typed projection moves it to children.
+        ComponentIdentifier.model_validate(
+            {
+                "class_name": "TranslationConverter",
+                "class_module": "pyrit.prompt_converter",
+                "language": "fr",
+                "converter_target": {"class_name": "OpenAIChatTarget", "class_module": "pyrit.prompt_target"},
+            }
+        ),
+        # The typed projection coerces the target's temperature 0 to 0.0.
+        ComponentIdentifier(
+            class_name="TranslationConverter",
+            class_module="pyrit.prompt_converter",
+            params={"language": "fr"},
+            children={
+                "converter_target": ComponentIdentifier(
+                    class_name="OpenAIChatTarget", class_module="pyrit.prompt_target", params={"temperature": 0}
+                )
+            },
+        ),
+    ],
+    ids=["legacy-shape", "temperature-0-target"],
+)
+async def test_pieces_link_the_typed_converter_row_they_store(
+    sqlite_instance: MemoryInterface, converter: ComponentIdentifier
+):
+    stored_converter = ConverterIdentifier.from_component_identifier(converter)
+    assert stored_converter.hash != converter.hash
+
+    piece = await _add_piece(sqlite_instance, converter)
+
+    with sqlite_instance.engine.connect() as connection:
+        link = connection.execute(
+            text('SELECT converter_identifier_hash FROM "PromptConverterIdentifiers"')
+        ).scalar_one()
+    assert link == stored_converter.hash
+    (stored,) = await _read_converters(sqlite_instance, piece)
+    assert stored == stored_converter
+
+
 async def test_pieces_without_converters_read_back_an_empty_list(sqlite_instance: MemoryInterface):
     piece = await _add_piece(sqlite_instance)
 

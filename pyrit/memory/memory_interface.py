@@ -136,6 +136,7 @@ from pyrit.memory.memory_models import (
     SeedEntry,
     SeedIdentifierEntry,
     TargetIdentifierEntry,
+    _stored_scorer_identifier,
     _unreadable_identifier_message,
 )
 from pyrit.memory.memory_session import MemorySession, _begin_sqlite_write, _lock_observations
@@ -193,7 +194,6 @@ from pyrit.models import (
     ScenarioResult,
     ScenarioRunState,
     Score,
-    ScorerEvaluationIdentifier,
     ScorerIdentifier,
     ScoreStatus,
     Seed,
@@ -2736,6 +2736,12 @@ class MemoryInterface(abc.ABC):
         if not conversation.conversation_id:
             raise ValueError("Cannot register a conversation without a conversation_id.")
         entry = ConversationEntry(conversation=conversation)
+        # The entry links the hash of this typed projection, which is the row TargetIdentifiers stores.
+        target = (
+            TargetIdentifier.from_component_identifier(conversation.target_identifier)
+            if conversation.target_identifier is not None
+            else None
+        )
         # Every turn registers its conversation again, so the stored target loads only when its link differs.
         existing = session.get(
             ConversationEntry,
@@ -2743,20 +2749,14 @@ class MemoryInterface(abc.ABC):
             options=[lazyload(ConversationEntry.target_identifier_entry)],
         )
         if existing is None:
-            if conversation.target_identifier is not None:
-                self._persist_target_identifier(
-                    session=session,
-                    target_identifier=TargetIdentifier.from_component_identifier(conversation.target_identifier),
-                )
+            if target is not None:
+                self._persist_target_identifier(session=session, target_identifier=target)
             session.add(entry)
             return
-        if conversation.target_identifier is not None and existing.target_identifier_hash not in (
-            None,
-            conversation.target_identifier.hash,
-        ):
-            # A row linked under another hash can still hold an equal identifier, so compare the loaded one.
+        if target is not None and existing.target_identifier_hash not in (None, target.hash):
+            # A legacy row linked under another hash can still hold an equal target, so compare projections.
             existing_target = existing.get_target_identifier()
-            if existing_target is not None and existing_target != conversation.target_identifier:
+            if existing_target is not None and TargetIdentifier.from_component_identifier(existing_target) != target:
                 raise ValueError(
                     f"Conversation {conversation.conversation_id} is already registered with a different "
                     f"target ({existing_target.model_dump()!r}); a conversation is held with exactly one "
@@ -4290,12 +4290,7 @@ class MemoryInterface(abc.ABC):
             if score.scorer_class_identifier
         }
         for scorer in scorers.values():
-            self._persist_scorer_identifier(
-                session=session,
-                scorer_identifier=ScorerIdentifier.from_component_identifier(
-                    scorer.with_eval_hash(ScorerEvaluationIdentifier(scorer).eval_hash)
-                ),
-            )
+            self._persist_scorer_identifier(session=session, scorer_identifier=_stored_scorer_identifier(scorer))
         sources = {observation.source_identifier.hash: observation.source_identifier for observation in observations}
         for source in sources.values():
             self._persist_identifier(session=session, identifier=source, entry_type=ObservationSourceIdentifierEntry)

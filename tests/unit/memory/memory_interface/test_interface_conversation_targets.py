@@ -18,6 +18,7 @@ from pyrit.models import (
     IdentifierFilter,
     IdentifierType,
     MessagePiece,
+    TargetIdentifier,
 )
 
 
@@ -46,9 +47,7 @@ async def _register(
     return conversation_id
 
 
-async def _filtered_conversation_ids(
-    memory: MemoryInterface, *identifier_filters: IdentifierFilter
-) -> set[str | None]:
+async def _filtered_conversation_ids(memory: MemoryInterface, *identifier_filters: IdentifierFilter) -> set[str | None]:
     pieces = await memory.get_message_pieces_async(identifier_filters=list(identifier_filters))
     return {piece.conversation_id for piece in pieces}
 
@@ -73,6 +72,33 @@ async def test_conversation_rows_store_the_link_instead_of_the_identifier(sqlite
     stored = await sqlite_instance.get_conversation_metadata_async(conversation_id=conversation_id)
     assert stored.target_identifier == target
     assert stored.target_identifier.model_dump() == target.model_dump()
+
+
+async def test_conversation_links_the_typed_target_row_it_stores(sqlite_instance: MemoryInterface):
+    # The typed projection coerces temperature 0 to 0.0, so it hashes differently from this identifier.
+    target = ComponentIdentifier(
+        class_name="OpenAIChatTarget",
+        class_module="pyrit.prompt_target",
+        params={"model_name": "gpt-4o", "temperature": 0},
+    )
+    stored_target = TargetIdentifier.from_component_identifier(target)
+    assert stored_target.hash != target.hash
+
+    conversation_id = await _register(sqlite_instance, target)
+    await sqlite_instance.add_conversation_to_memory_async(
+        conversation=Conversation(conversation_id=conversation_id, target_identifier=target)
+    )
+    copy_id = await sqlite_instance.duplicate_conversation_async(conversation_id=conversation_id)
+
+    with sqlite_instance.engine.connect() as connection:
+        links = connection.execute(text('SELECT target_identifier_hash FROM "Conversations"')).scalars().all()
+        rows = connection.execute(text('SELECT hash FROM "TargetIdentifiers"')).scalars().all()
+    assert links == [stored_target.hash, stored_target.hash]
+    assert rows == [stored_target.hash]
+    for stored_id in (conversation_id, copy_id):
+        stored = await sqlite_instance.get_conversation_metadata_async(conversation_id=stored_id)
+        assert stored.target_identifier == stored_target
+        assert stored.target_identifier.params["temperature"] == 0
 
 
 async def test_conversation_without_target_reads_back_without_identifier(sqlite_instance: MemoryInterface):
