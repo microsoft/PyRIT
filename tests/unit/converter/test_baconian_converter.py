@@ -41,9 +41,26 @@ def test_baconian_leaves_non_letters_unchanged():
         # J folds to I, V folds to U (both cases); None when nothing changes.
         ("Java Value", "Iaua Ualue"),
         ("jvJV", "iuIU"),
+        # A letter with a combining mark is kept whole by the converter, so it is not folded.
+        ("jj\u0301 Vv\u0301", "ij\u0301 Uv\u0301"),
+        ("j\u0301", None),
         ("no special letters", None),
         ("", None),
     ],
 )
 def test_baconian_to_ascii_equivalent_folds_j_and_v(text, expected):
     assert BaconianConverter.to_ascii_equivalent(text=text) == expected
+
+
+@pytest.mark.parametrize(
+    "input_text,expected_output",
+    [
+        # A letter with a combining mark is one character: kept whole, never split into a/b groups.
+        ("café", "aaabaaaaaaaabab" + "é"),
+        ("áb", "á" + "aaaab"),
+        ("café", "aaabaaaaaaaababé"),
+    ],
+)
+def test_baconian_keeps_a_letter_with_a_combining_mark_whole(input_text, expected_output):
+    result = asyncio.run(BaconianConverter().convert_async(prompt=input_text))
+    assert result.output_text == expected_output
