@@ -30,6 +30,8 @@ async def test_ogham_converts(prompt, expected):
     [
         ("javascript", "jafascript"),
         ("Kevin", "Cefin"),
+        # A letter with a combining mark is kept whole by the converter, so it is not read as Ogham.
+        ("kk\u0301 vv\u0301", "ck\u0301 fv\u0301"),
         # Letters with their own Ogham letter are unchanged.
         ("hello", "hello"),
     ],
@@ -50,3 +52,10 @@ async def test_ogham_reading_encodes_like_the_original():
 async def test_ogham_rejects_unsupported_input_type():
     with pytest.raises(ValueError):
         await OghamConverter().convert_async(prompt="hello", input_type="image_path")
+
+
+@pytest.mark.parametrize("text", ["café", "café"])
+async def test_ogham_keeps_a_letter_with_a_combining_mark_whole(text):
+    # Decomposed and precomposed accents give the same Ogham letters, with the accented letter kept as written.
+    result = await OghamConverter().convert_async(prompt=text)
+    assert result.output_text == "ᚉᚐᚃ" + text[3:]
