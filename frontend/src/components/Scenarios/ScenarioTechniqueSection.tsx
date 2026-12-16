@@ -7,11 +7,11 @@ import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import { IdentityJson } from '@/components/Registry/IdentityDisclosure'
 import { useIdentityDisclosureStyles } from '@/components/Registry/IdentityDisclosure.styles'
+import { fluentRef } from '@/utils/fluentRef'
 
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import { exceedsTechniqueLimit, type SelectableTechnique } from './scenarioLaunchForm'
 import { techniqueSetName } from './scenarioTechniqueSets'
-import { fluentRef } from '@/utils/fluentRef'
 
 interface ScenarioTechniqueSectionProps {
   formId: string

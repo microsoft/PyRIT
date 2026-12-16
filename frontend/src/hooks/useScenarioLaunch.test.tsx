@@ -189,6 +189,9 @@ describe('useScenarioLaunch', () => {
 
   it('closes the confirmation and lists the problems of a request that became invalid', async () => {
     const { view, focusProblem } = renderLaunch()
+    const button = document.createElement('button')
+    document.body.append(button)
+    view.result.current.launchButtonRef.current = button
     act(() => view.result.current.submitForm(submitEvent()))
     view.rerender({ requestResult: invalid(NO_TECHNIQUE) })
 
@@ -197,7 +200,10 @@ describe('useScenarioLaunch', () => {
     expect(startRun).not.toHaveBeenCalled()
     expect(view.result.current.previewOpen).toBe(false)
     expect(view.result.current.launchProblems).toEqual([NO_TECHNIQUE])
-    await waitFor(() => expect(focusProblem).toHaveBeenCalledWith(NO_TECHNIQUE))
+    // Focus returns to Launch scan, right below the list, as closing the dialog does.
+    await waitFor(() => expect(button).toHaveFocus())
+    expect(focusProblem).not.toHaveBeenCalled()
+    button.remove()
   })
 
   it('keeps the confirmation open while a launch is in flight', async () => {

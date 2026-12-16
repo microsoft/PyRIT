@@ -28,8 +28,6 @@ export interface ScenarioLaunch {
   launchButtonRef: RefObject<HTMLButtonElement | null>
   /** The banner for a rejected launch; it takes focus so the reason scrolls into view. */
   apiErrorRef: RefObject<HTMLDivElement | null>
-  /** The dataset picker; Go to datasets focuses it. */
-  datasetPickerRef: RefObject<HTMLInputElement | null>
   submitForm: (event: SubmitEvent<HTMLFormElement>) => void
   dismissPreview: () => void
   changePreviewOpen: (open: boolean) => void
@@ -67,17 +65,10 @@ export function useScenarioLaunch({
   const isSubmittingRef = useRef(false)
   const launchButtonRef = useRef<HTMLButtonElement | null>(null)
   const apiErrorRef = useRef<HTMLDivElement | null>(null)
-  const datasetPickerRef = useRef<HTMLInputElement | null>(null)
 
   // Fixing everything clears the list, so a later problem waits for the next Launch scan.
   if (showProblems && requestResult.ok) {
     setShowProblems(false)
-  }
-
-  const showRequestProblems = (problems: LaunchProblem[]): void => {
-    setShowProblems(true)
-    const first = problems[0]
-    if (first) runSoon(() => focusProblem(first))
   }
 
   const submitForm = (event: SubmitEvent<HTMLFormElement>): void => {
@@ -85,7 +76,9 @@ export function useScenarioLaunch({
     if (submitBlocked || isSubmittingRef.current) return
     setApiError(null)
     if (!requestResult.ok) {
-      showRequestProblems(requestResult.problems)
+      setShowProblems(true)
+      const first = requestResult.problems[0]
+      if (first) runSoon(() => focusProblem(first))
       return
     }
     setPreviewOpen(true)
@@ -114,8 +107,11 @@ export function useScenarioLaunch({
 
     setApiError(null)
     if (!requestResult.ok) {
+      // Confirm is disabled while the request is invalid, so this guards a change in the same tick. Focus returns
+      // to Launch scan, right below the list, as closing the dialog does, rather than racing the dialog's own return.
       setPreviewOpen(false)
-      showRequestProblems(requestResult.problems)
+      setShowProblems(true)
+      focusSoon(launchButtonRef)
       return
     }
 
@@ -144,7 +140,6 @@ export function useScenarioLaunch({
     isSubmitting: () => isSubmittingRef.current,
     launchButtonRef,
     apiErrorRef,
-    datasetPickerRef,
     submitForm,
     dismissPreview,
     changePreviewOpen,

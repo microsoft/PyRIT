@@ -1355,6 +1355,25 @@ describe('ScenarioDetail', () => {
     expect(mockStartRun).not.toHaveBeenCalled()
   })
 
+  it('focuses the list when the first problem has no field to go to', async () => {
+    const user = userEvent.setup()
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const concurrency = await screen.findByRole('spinbutton', { name: 'Max concurrency' })
+    await user.clear(concurrency)
+    await user.type(concurrency, '500')
+    await user.tab()
+
+    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+    const problems = screen.getByTestId('launch-problems')
+    expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Max concurrency must be an integer from 1 to 100.',
+    ])
+    expect(within(problems).queryByRole('button')).not.toBeInTheDocument()
+    await waitFor(() => expect(problems).toHaveFocus())
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   it('lists every launch problem above Launch scan, each with a Go to its field', async () => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent', { defaultObjectiveTarget: null })
@@ -1375,10 +1394,15 @@ describe('ScenarioDetail', () => {
       'Select a target.Go to Objective Target',
       'Select at least one attack technique.Go to techniques',
     ])
-    // The list sits directly above Launch scan, and nothing repeats it at the top of the form.
+    // The list sits directly above Launch scan. Only the fields' own messages and the list announce the
+    // problems; nothing repeats them at the top of the form.
     expect(problems.nextElementSibling).toBe(screen.getByRole('region', { name: 'Launch scan' }))
-    expect(screen.getByRole('form', { name: 'Scenario run configuration' }).firstElementChild)
-      .not.toHaveAttribute('role', 'alert')
+    expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
+      'Select at least one attack technique.',
+      'Select a target.',
+      "This scan can't launch yet:Select a target.Go to Objective TargetSelect at least one attack technique."
+        + 'Go to techniques',
+    ])
     expect(target).toHaveAttribute('aria-invalid', 'true')
     expect(target).toHaveAccessibleDescription(expect.stringContaining('Select a target.'))
     // Focus moves to the first problem's field. Only the form's own area scrolls, never the app shell.
@@ -3949,6 +3973,29 @@ describe('ScenarioDetail', () => {
       await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
       expect(picker).not.toHaveAttribute('aria-invalid', 'true')
       expect(screen.getByRole('combobox', { name: 'Add dataset' })).not.toHaveAccessibleDescription('Select a dataset.')
+    })
+
+    it('should go to the Datasets section when the failed listing leaves the picker disabled', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(policyScenario())
+      jest.mocked(scenariosApi.listCompatibleDatasets).mockRejectedValue(new Error('Listing offline.'))
+      mockEstimateRun.mockResolvedValue(makeEstimate(25))
+      renderDetail(POLICY_PATH)
+
+      const datasets = await screen.findByRole('region', { name: 'Datasets' })
+      expect(await within(datasets).findByText("Couldn't load this scenario's datasets: Listing offline."))
+        .toBeInTheDocument()
+      expect(within(datasets).getByRole('combobox', { name: 'Add dataset' })).toBeDisabled()
+      const launch = screen.getByRole('button', { name: 'Launch scan' })
+      await waitFor(() => expect(launch).toBeEnabled())
+      await user.click(launch)
+
+      const problems = screen.getByTestId('launch-problems')
+      expect(within(problems).getAllByRole('listitem').map((item) => item.textContent))
+        .toEqual(['Select a dataset.Go to datasets'])
+      await waitFor(() => expect(datasets).toHaveFocus())
+      await user.click(within(problems).getByRole('button', { name: 'Go to datasets' }))
+      expect(datasets).toHaveFocus()
     })
 
     it('should word a shortfall as the library does while the server has not rejected the selection', async () => {
