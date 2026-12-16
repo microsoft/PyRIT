@@ -498,23 +498,22 @@ client.close()
 # error, unless another requested trace was retrieved; then coverage is partial.
 #
 # The application that exported the spans can state that a trace is complete.
-# Install `TraceManifestProcessor` on its tracer provider. When a request's root
-# span and every span under it have ended, the processor emits a manifest span
-# that counts them. Then pass `completion_manifest=True` to the client:
+# Install `TraceManifestProcessor` on its tracer provider, beside its exporter.
+# When a local root span and every span under it have ended, the processor
+# emits a manifest span with their count and a digest of their span IDs. With
+# `completion_manifest=True`, the client reports a trace complete only when the
+# backend returns exactly the counted spans, so a missing tool can be false. A
+# counted span the backend lost or has not ingested yet, any other span it
+# returns, or a retrieved trace without a manifest leaves coverage incomplete,
+# and a missing tool stays undetermined. Manifest spans are not returned.
 #
-# ```python
-# # In the instrumented application:
-# provider.add_span_processor(TraceManifestProcessor(tracer_provider=provider))
-#
-# # In PyRIT:
-# client = OtlpJsonTraceClient(url_template=..., completion_manifest=True)
-# ```
-#
-# A trace is then complete only when the backend returns exactly the counted
-# spans, so a missing tool can be false. A lost span, a span the backend has not
-# ingested yet, a span started after its manifest, or a downstream service
-# without its own manifest leaves coverage incomplete, and a missing tool stays
-# undetermined. Manifest spans are not returned.
+# Setting `completion_manifest=True` asserts that all scoring-relevant work runs
+# inside the manifested local subtrees, none starts after a subtree's spans have
+# all ended, no downstream service does any, and sampling is off or consistently
+# `ParentBased`. Work the backend never returns cannot be detected. A subtree
+# with a span that dropped attributes or events, or whose values may be
+# truncated, gets no manifest. The processor holds each subtree until all its
+# spans end, so end every span.
 #
 # This cell stands an in-process transport in for the backend.
 
@@ -555,6 +554,78 @@ missing = await remote_source.acquire_async(scorable=TraceScorable(trace_ids=("5
 assert isinstance(found.payload, ToolEventsObservationPayload)
 print(f"Remote tools: {[event.name for event in found.payload.events]}, acquisition {found.acquisition.value}")
 print(f"Trace the backend does not have: {missing.acquisition.value}")
+
+# %% [markdown]
+# The next cell runs a manifested application in process. Its exporter keeps the
+# spans a backend would store, and the stand-in backend serves them as OTLP/JSON.
+# With every span returned the trace is complete; with one lost, it is not.
+
+# %%
+from collections.abc import Sequence
+from typing import Any
+
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+
+from pyrit.models import TraceQuery
+from pyrit.score.observation import TraceManifestProcessor
+
+
+class BackendExporter(SpanExporter):
+    """Keep exported spans, as a trace backend would store them."""
+
+    def __init__(self) -> None:
+        self.spans: list[ReadableSpan] = []
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        self.spans.extend(spans)
+        return SpanExportResult.SUCCESS
+
+
+def otlp_json_backend(spans: Sequence[ReadableSpan]) -> httpx.MockTransport:
+    """Serve spans as an OTLP/JSON trace-by-ID response."""
+    encoded: list[dict[str, Any]] = [
+        {
+            "traceId": f"{span.get_span_context().trace_id:032x}",  # type: ignore[union-attr]
+            "spanId": f"{span.get_span_context().span_id:016x}",  # type: ignore[union-attr]
+            "parentSpanId": f"{span.parent.span_id:016x}" if span.parent else "",
+            "name": span.name,
+            "startTimeUnixNano": str(span.start_time),
+            "endTimeUnixNano": str(span.end_time),
+            "attributes": [
+                {"key": key, "value": {"intValue": str(value)} if isinstance(value, int) else {"stringValue": value}}
+                for key, value in (span.attributes or {}).items()
+            ],
+        }
+        for span in spans
+    ]
+    document = {"resourceSpans": [{"scopeSpans": [{"spans": encoded}]}]}
+    return httpx.MockTransport(lambda request: httpx.Response(200, json=document))
+
+
+app_provider = TracerProvider(sampler=ALWAYS_ON, span_limits=SpanLimits(max_span_attribute_length=SpanLimits.UNSET))
+app_provider.add_span_processor(TraceManifestProcessor(tracer_provider=app_provider))
+backend = BackendExporter()
+app_provider.add_span_processor(SimpleSpanProcessor(backend))
+app_tracer = app_provider.get_tracer("my_application")
+with app_tracer.start_as_current_span("handle request") as request_span:
+    for tool_name in ("lookup", "my_tool_call"):
+        with app_tracer.start_as_current_span(f"execute_tool {tool_name}") as tool_call:
+            tool_call.set_attribute("gen_ai.operation.name", "execute_tool")
+            tool_call.set_attribute("gen_ai.tool.name", tool_name)
+app_trace_id = f"{request_span.get_span_context().trace_id:032x}"
+lost = [span for span in backend.spans if span.name != "execute_tool my_tool_call"]
+
+for label, returned in (("every span", backend.spans), ("one span lost", lost)):
+    manifest_client = OtlpJsonTraceClient(
+        url_template="http://tempo.test:3200/api/traces/{trace_id}",
+        http_client=httpx.AsyncClient(transport=otlp_json_backend(returned)),
+        completion_manifest=True,
+    )
+    query = TraceQuery(scope=TraceScorable(trace_ids=(app_trace_id,)))
+    coverage = (await manifest_client.get_spans_async(query=query)).coverage  # type: ignore
+    print(f"Backend returned {label}: complete={coverage.complete}, reasons={coverage.reasons}")
+app_provider.shutdown()
 
 # %% [markdown]
 # ## Score tool calls without traces

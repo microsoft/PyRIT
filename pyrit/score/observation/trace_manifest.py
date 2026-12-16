@@ -14,7 +14,13 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import SpanProcessor
 from opentelemetry.trace import NonRecordingSpan
 
-from pyrit.score.observation.trace_client import TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE, TRACE_MANIFEST_SPAN_NAME
+from pyrit.score.observation.otel_span_exporter import attribute_length_limited
+from pyrit.score.observation.trace_client import (
+    TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE,
+    TRACE_MANIFEST_SPAN_IDS_DIGEST_ATTRIBUTE,
+    TRACE_MANIFEST_SPAN_NAME,
+    trace_manifest_span_ids_digest,
+)
 
 if TYPE_CHECKING:
     from opentelemetry.context import Context
@@ -33,24 +39,35 @@ class _LocalTree:
     open: set[int] = field(default_factory=set)
     ended: int = 0
     root_ended: bool = False
+    lost_evidence: bool = False
 
 
 class TraceManifestProcessor(SpanProcessor):
     """
-    Record, for each local root span, how many spans its subtree ended with.
+    Record, for each local root span, which spans its subtree ended with.
 
     Install this on the instrumented application's ``TracerProvider``, beside its exporter. A
     local root is a span with no parent, or whose parent is remote, such as a request that
     arrived with a ``traceparent``. Once that root and every span started under it have ended,
-    the processor emits one manifest span: a child of the root, named ``pyrit.trace_manifest``,
-    whose ``pyrit.trace_manifest.span_count`` attribute is the number of spans in the subtree.
-    The manifest goes out through the same provider, so it reaches the same backend.
+    the processor emits one manifest span: a child of the root, named ``pyrit.trace_manifest``.
+    Its ``pyrit.trace_manifest.span_count`` attribute is the number of spans in the subtree, and
+    its ``pyrit.trace_manifest.span_ids_sha256`` attribute is ``trace_manifest_span_ids_digest``
+    of their span IDs. The manifest goes out through the same provider, so it reaches the same
+    backend.
 
-    The count is an explicit statement by the application that exported the spans. A trace
+    The manifest is an explicit statement by the application that exported the spans. A trace
     client that trusts manifests, such as ``OtlpJsonTraceClient(completion_manifest=True)``,
-    reports complete coverage only when the backend returns exactly the counted spans. Spans
-    the exporter dropped, spans the backend has not ingested yet, and spans started after the
-    manifest all leave the count unmatched, so coverage stays incomplete rather than wrong.
+    reports complete coverage only when the backend returns exactly the counted spans. A counted
+    span the backend lost or has not ingested, or any other span it returns except an ancestor of
+    the root, leaves coverage incomplete. A manifest speaks only for this process's subtree, so
+    trusting it asserts that all scoring-relevant work runs inside the subtree, none starts after
+    its spans have all ended, no downstream service does any, and sampling is off or consistently
+    ``ParentBased``. Work outside the subtree that the backend does not return cannot be detected.
+
+    A subtree with a span that dropped attributes or events, or whose attribute values may be
+    truncated, gets no manifest, as ``InMemoryTraceExporter`` treats such spans as incomplete
+    evidence. Each subtree is held until every span in it ends, so end every span; ``shutdown``
+    forgets unfinished subtrees without manifests.
     """
 
     _emitting: ClassVar[threading.local] = threading.local()
@@ -90,7 +107,7 @@ class TraceManifestProcessor(SpanProcessor):
                 root = self._root_of.get((context.trace_id, parent.span_id))
                 if root is None:
                     # The parent's subtree already has its manifest, or came from elsewhere. This span
-                    # is exported uncounted, so a client never finds its trace complete.
+                    # is exported uncounted; a client sees that only if the backend returns it.
                     return
             tree = self._trees[root]
             tree.members.add(context.span_id)
@@ -117,6 +134,8 @@ class TraceManifestProcessor(SpanProcessor):
                 return
             tree.open.discard(context.span_id)
             tree.ended += 1
+            if span.dropped_attributes or span.dropped_events or attribute_length_limited(span):
+                tree.lost_evidence = True
             if key == root:
                 tree.root_ended = True
             if not tree.root_ended or tree.open:
@@ -124,23 +143,33 @@ class TraceManifestProcessor(SpanProcessor):
             del self._trees[root]
             for span_id in tree.members:
                 self._root_of.pop((root[0], span_id), None)
-        self._emit_manifest(context=tree.context, span_count=tree.ended)
+        if tree.lost_evidence:
+            logger.warning("SDK span attributes or events were dropped or may be truncated; subtree gets no manifest.")
+            return
+        self._emit_manifest(
+            context=tree.context,
+            span_count=tree.ended,
+            span_ids_digest=trace_manifest_span_ids_digest(span_ids=(f"{span_id:016x}" for span_id in tree.members)),
+        )
 
-    def _emit_manifest(self, *, context: SpanContext, span_count: int) -> None:
+    def _emit_manifest(self, *, context: SpanContext, span_count: int, span_ids_digest: str) -> None:
         self._emitting.active = True
         try:
             parent = trace.set_span_in_context(NonRecordingSpan(context))
             manifest = self._tracer.start_span(
                 TRACE_MANIFEST_SPAN_NAME,
                 context=parent,
-                attributes={TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE: span_count},
+                attributes={
+                    TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE: span_count,
+                    TRACE_MANIFEST_SPAN_IDS_DIGEST_ATTRIBUTE: span_ids_digest,
+                },
             )
             manifest.end()
         finally:
             self._emitting.active = False
 
     def shutdown(self) -> None:
-        """Forget unfinished subtrees; they get no manifest."""
+        """Forget unfinished subtrees, including any span that never ended; they get no manifest."""
         with self._lock:
             if self._trees:
                 logger.debug("Shutting down with %d unfinished trace subtrees; they get no manifest.", len(self._trees))

@@ -19,7 +19,12 @@ import httpx
 
 from pyrit.common.net_utility import get_httpx_client
 from pyrit.models import ComponentIdentifier, TraceCoverage, TraceQueryResult, TraceSpan, TraceSpanStatus
-from pyrit.score.observation.trace_client import TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE, TraceAcquisitionError
+from pyrit.score.observation.trace_client import (
+    TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE,
+    TRACE_MANIFEST_SPAN_IDS_DIGEST_ATTRIBUTE,
+    TraceAcquisitionError,
+    trace_manifest_span_ids_digest,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Mapping
@@ -56,7 +61,9 @@ class OtlpJsonTraceClient:
     A remote backend cannot say when every span of a trace has arrived, so by default coverage is
     never complete: an observed tool call stands, and an absent one stays undetermined. With
     ``completion_manifest``, the application's own statement can complete it: a trace whose spans
-    are exactly those its ``TraceManifestProcessor`` manifests counted is complete. A trace the
+    are exactly those its ``TraceManifestProcessor`` manifests counted is complete. Setting it
+    asserts that the manifested subtrees hold all scoring-relevant work, as that processor
+    describes; work the backend never returns cannot be detected. A trace the
     backend does not have is unavailable. A failed request, an error status, or a response that
     cannot be read raises ``TraceAcquisitionError`` when no trace was retrieved, and otherwise
     leaves coverage incomplete. A response is read incrementally and abandoned once it exceeds
@@ -88,8 +95,12 @@ class OtlpJsonTraceClient:
             completion_manifest (bool): Trust the manifests a ``TraceManifestProcessor`` in the
                 instrumented application emits. A retrieved trace is complete only when every span
                 in it is counted by exactly one manifest, or is an ancestor of a counted subtree,
-                and every count matches the spans returned. Manifest spans are not returned.
-                Defaults to False, which never reports complete coverage.
+                and every manifest's count and span ID digest match the spans returned. A retrieved
+                trace without a manifest is incomplete. Setting this asserts that all
+                scoring-relevant work runs inside the manifested local subtrees, none starts after
+                a subtree's spans have all ended, no downstream service does any, and sampling is
+                off or consistently ``ParentBased``. Manifest spans are not returned. Defaults to
+                False, which never reports complete coverage.
 
         Raises:
             ValueError: If the template, timeout, or response size limit is invalid.
@@ -152,13 +163,13 @@ class OtlpJsonTraceClient:
         """
         spans: dict[tuple[str, str], TraceSpan] = {}
         reasons: list[str] = []
-        retrieved = 0
+        retrieved: list[str] = []
         failed = 0
         async with self._open_client_async() as client:
             for trace_id in query.scope.trace_ids:
                 reason = await self._fetch_trace_async(client=client, trace_id=trace_id, spans=spans)
                 if reason is None:
-                    retrieved += 1
+                    retrieved.append(trace_id)
                     continue
                 reasons.append(reason)
                 if reason != "trace_not_found":
@@ -169,9 +180,10 @@ class OtlpJsonTraceClient:
             return TraceQueryResult(available=False, coverage=TraceCoverage(reasons=("trace_not_found",)))
         ordered = sorted(spans.values(), key=lambda span: (span.start_time, span.trace_id, span.span_id))
         if self._completion_manifest:
-            for trace_id in query.scope.trace_ids:
+            for trace_id in retrieved:
+                # A retrieved trace without spans has no manifest either, so it is not complete.
                 trace_spans = [span for span in ordered if span.trace_id == trace_id]
-                if trace_spans and (reason := _check_manifests(trace_spans)) is not None:
+                if (reason := _check_manifests(trace_spans)) is not None:
                     reasons.append(reason)
             ordered = [span for span in ordered if TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE not in span.attributes]
         if len(ordered) > query.limit:
@@ -233,8 +245,9 @@ def _check_manifests(spans: list[TraceSpan]) -> str | None:
     Check one retrieved trace against the manifests in it.
 
     Each manifest counts the subtree under its parent span. The trace is accounted for when every
-    count matches the finished spans returned under that parent, and every other span is an
-    ancestor of a counted subtree, such as the caller's own request span.
+    manifest's count and ``trace_manifest_span_ids_digest`` match the finished spans returned under
+    that parent, and every other span is an ancestor of a counted subtree, such as the caller's own
+    request span.
 
     Returns:
         str | None: None when the manifests account for every span, otherwise why not.
@@ -258,6 +271,10 @@ def _check_manifests(spans: list[TraceSpan]) -> str | None:
         count = manifest.attributes[TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE]
         if isinstance(count, bool) or not isinstance(count, int) or count < 1:
             return "completion_manifest_invalid"
+        digest = manifest.attributes.get(TRACE_MANIFEST_SPAN_IDS_DIGEST_ATTRIBUTE)
+        if not isinstance(digest, str):
+            # Without the digest, a lost span and an uncounted one could cancel out in the count.
+            return "completion_manifest_invalid"
         root = cast("str", manifest.parent_span_id)
         # Another process's subtree, entered through a propagated context, carries its own manifest.
         subtree = [root]
@@ -265,7 +282,11 @@ def _check_manifests(spans: list[TraceSpan]) -> str | None:
         while index < len(subtree):
             subtree += [child for child in children.get(subtree[index], ()) if child not in roots]
             index += 1
-        if len(subtree) != count or any(regular[span_id].end_time is None for span_id in subtree):
+        if (
+            len(subtree) != count
+            or trace_manifest_span_ids_digest(span_ids=subtree) != digest
+            or any(regular[span_id].end_time is None for span_id in subtree)
+        ):
             return "completion_manifest_mismatch"
         counted.update(subtree)
     ancestors: set[str] = set()

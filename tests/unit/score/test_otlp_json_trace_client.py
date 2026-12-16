@@ -23,6 +23,7 @@ from pyrit.models import (
     TraceSpanStatus,
 )
 from pyrit.score import OtelToolCallScorer, OtelTraceSource, OtlpJsonTraceClient, TraceAcquisitionError
+from pyrit.score.observation.trace_client import trace_manifest_span_ids_digest
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
@@ -475,10 +476,27 @@ def test_invalid_configuration_is_rejected(kwargs: dict[str, Any], match: str) -
 _ROOT = "1" * 16
 _CALLER = "2" * 16
 _NESTED = "3" * 16
+_TOOL = "00f067aa0ba902b7"
+_COMPUTED = object()
 
 
-def _manifest(*, parent: str, count: Any, span_id: str = "f" * 16) -> dict[str, Any]:
+def _manifest(
+    *,
+    parent: str,
+    count: Any,
+    span_id: str = "f" * 16,
+    members: tuple[str, ...] = (_ROOT, _TOOL),
+    digest: Any = _COMPUTED,
+) -> dict[str, Any]:
+    """A manifest span; its digest covers ``members`` unless given, and is omitted when None."""
     value = {"boolValue": count} if isinstance(count, bool) else {"intValue": str(count)}
+    attributes = [{"key": "pyrit.trace_manifest.span_count", "value": value}]
+    if digest is _COMPUTED:
+        digest = trace_manifest_span_ids_digest(span_ids=members)
+    if isinstance(digest, str):
+        attributes.append({"key": "pyrit.trace_manifest.span_ids_sha256", "value": {"stringValue": digest}})
+    elif digest is not None:
+        attributes.append({"key": "pyrit.trace_manifest.span_ids_sha256", "value": {"intValue": str(digest)}})
     return {
         "traceId": _TRACE,
         "spanId": span_id,
@@ -486,15 +504,15 @@ def _manifest(*, parent: str, count: Any, span_id: str = "f" * 16) -> dict[str, 
         "name": "pyrit.trace_manifest",
         "startTimeUnixNano": str(_START + 9_000),
         "endTimeUnixNano": str(_START + 9_000),
-        "attributes": [{"key": "pyrit.trace_manifest.span_count", "value": value}],
+        "attributes": attributes,
     }
 
 
-def _subtree(*extra: dict[str, Any], count: Any = 2) -> dict[str, Any]:
+def _subtree(*extra: dict[str, Any], count: Any = 2, **manifest: Any) -> dict[str, Any]:
     """A request root and its tool call, with the manifest the application emitted for them."""
     root = _otlp_span(tool=None, span_id=_ROOT)
     tool = _otlp_span(tool="lookup", parentSpanId=_ROOT)
-    return _document(root, tool, _manifest(parent=_ROOT, count=count), *extra)
+    return _document(root, tool, _manifest(parent=_ROOT, count=count, **manifest), *extra)
 
 
 async def test_manifest_accounting_for_every_span_completes_the_trace_without_returning_it_async() -> None:
@@ -530,6 +548,7 @@ async def test_absence_is_false_only_once_a_manifest_completes_the_trace_async()
             _document(_otlp_span(tool=None, span_id=_ROOT), _otlp_span(parentSpanId=_ROOT)),
             "completion_manifest_missing",
         ),
+        (_document(), "completion_manifest_missing"),
         (_subtree(count=3), "completion_manifest_mismatch"),
         (_subtree(count=1), "completion_manifest_mismatch"),
         (_subtree(_otlp_span(tool="other", span_id="4" * 16)), "completion_manifest_mismatch"),
@@ -537,6 +556,18 @@ async def test_absence_is_false_only_once_a_manifest_completes_the_trace_async()
         (_subtree(_manifest(parent="9" * 16, count=1, span_id="e" * 16)), "completion_manifest_mismatch"),
         (_subtree(count=0), "completion_manifest_invalid"),
         (_subtree(count=True), "completion_manifest_invalid"),
+        (_subtree(digest=None), "completion_manifest_invalid"),
+        (_subtree(digest=7), "completion_manifest_invalid"),
+        (_subtree(members=(_ROOT, "4" * 16)), "completion_manifest_mismatch"),
+        (
+            # The counted tool span was lost and an uncounted one took its place, so the count still matches.
+            _document(
+                _otlp_span(tool=None, span_id=_ROOT),
+                _otlp_span(tool="other", span_id="4" * 16, parentSpanId=_ROOT),
+                _manifest(parent=_ROOT, count=2),
+            ),
+            "completion_manifest_mismatch",
+        ),
         (
             _document(
                 _otlp_span(tool=None, span_id=_ROOT),
@@ -548,6 +579,7 @@ async def test_absence_is_false_only_once_a_manifest_completes_the_trace_async()
     ],
     ids=[
         "missing",
+        "empty_trace",
         "span_lost",
         "span_uncounted",
         "stray_span",
@@ -555,6 +587,10 @@ async def test_absence_is_false_only_once_a_manifest_completes_the_trace_async()
         "orphan_manifest",
         "zero",
         "bool",
+        "digest_missing",
+        "digest_not_string",
+        "digest_other_members",
+        "span_substituted",
         "unfinished",
     ],
 )
@@ -583,13 +619,16 @@ async def test_the_callers_own_request_span_above_a_counted_subtree_is_allowed_a
 
 
 @pytest.mark.parametrize("nested_manifest", [True, False])
-async def test_a_downstream_service_needs_its_own_manifest_async(nested_manifest: bool) -> None:
+async def test_a_returned_nested_local_root_is_accounted_for_only_by_its_own_manifest_async(
+    nested_manifest: bool,
+) -> None:
+    """A returned span under another process's local root needs that root's manifest; unreturned work is unseen."""
     root = _otlp_span(tool=None, span_id=_ROOT)
     tool = _otlp_span(tool="lookup", parentSpanId=_ROOT)
-    nested = _otlp_span(tool=None, span_id=_NESTED, parentSpanId="00f067aa0ba902b7")
+    nested = _otlp_span(tool=None, span_id=_NESTED, parentSpanId=_TOOL)
     spans = [root, tool, nested, _manifest(parent=_ROOT, count=2)]
     if nested_manifest:
-        spans.append(_manifest(parent=_NESTED, count=1, span_id="e" * 16))
+        spans.append(_manifest(parent=_NESTED, count=1, span_id="e" * 16, members=(_NESTED,)))
     client, _ = _client(_serve({_TRACE: _document(*spans)}), completion_manifest=True)
 
     result = await client.get_spans_async(query=_query())

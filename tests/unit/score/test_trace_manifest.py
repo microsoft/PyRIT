@@ -7,13 +7,18 @@ from typing import Any
 import httpx
 import pytest
 from opentelemetry import trace
-from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, SpanLimits, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 
 from pyrit.models import ScoringExpectation, ToolCallRequirement, ToolsCalled, TraceQuery, TraceScorable
 from pyrit.score import OtelToolCallScorer, OtelTraceSource, OtlpJsonTraceClient, TraceManifestProcessor
-from pyrit.score.observation.trace_client import TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE, TRACE_MANIFEST_SPAN_NAME
+from pyrit.score.observation.trace_client import (
+    TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE,
+    TRACE_MANIFEST_SPAN_IDS_DIGEST_ATTRIBUTE,
+    TRACE_MANIFEST_SPAN_NAME,
+    trace_manifest_span_ids_digest,
+)
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
@@ -32,8 +37,8 @@ class _ListExporter(SpanExporter):
         pass
 
 
-def _provider() -> tuple[TracerProvider, _ListExporter]:
-    provider = TracerProvider()
+def _provider(span_limits: SpanLimits | None = None) -> tuple[TracerProvider, _ListExporter]:
+    provider = TracerProvider(span_limits=span_limits)
     exporter = _ListExporter()
     provider.add_span_processor(TraceManifestProcessor(tracer_provider=provider))
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -109,6 +114,10 @@ def test_a_finished_subtree_gets_one_manifest_counting_every_span() -> None:
 
     (manifest,) = _manifests(exporter)
     assert manifest.attributes[TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE] == 3
+    members = [span.get_span_context().span_id for span in exporter.spans if span is not manifest]
+    assert manifest.attributes[TRACE_MANIFEST_SPAN_IDS_DIGEST_ATTRIBUTE] == trace_manifest_span_ids_digest(
+        span_ids=(f"{span_id:016x}" for span_id in members)
+    )
     assert manifest.parent is not None
     assert manifest.parent.span_id == root.get_span_context().span_id
     assert len(exporter.spans) == 4
@@ -188,3 +197,45 @@ async def test_a_span_the_backend_lost_leaves_the_remote_trace_incomplete_async(
 
     assert not result.coverage.complete
     assert result.coverage.reasons == ("completion_manifest_mismatch",)
+
+
+async def test_a_lost_span_replaced_by_an_uncounted_late_one_leaves_the_remote_trace_incomplete_async() -> None:
+    provider, exporter = _provider()
+    tracer = provider.get_tracer(__name__)
+    with tracer.start_as_current_span("handle request", context=_remote_parent()) as root:
+        with tracer.start_as_current_span("execute_tool lookup"):
+            pass
+        with tracer.start_as_current_span("execute_tool delete_records"):
+            pass
+    with tracer.start_as_current_span("late", context=trace.set_span_in_context(root)):
+        pass
+    trace_id = _trace_id(exporter.spans)
+    returned = [span for span in exporter.spans if span.name != "execute_tool delete_records"]
+
+    result = await _client(returned).get_spans_async(query=TraceQuery(scope=TraceScorable(trace_ids=(trace_id,))))
+
+    assert not result.coverage.complete
+    assert result.coverage.reasons == ("completion_manifest_mismatch",)
+
+
+@pytest.mark.parametrize(
+    ("span_limits", "add_event"),
+    [
+        (SpanLimits(max_span_attributes=1), False),
+        (SpanLimits(max_events=0), True),
+        (SpanLimits(max_span_attribute_length=4), False),
+    ],
+    ids=["dropped_attributes", "dropped_events", "truncated_attributes"],
+)
+def test_a_subtree_with_a_span_that_lost_evidence_gets_no_manifest(span_limits: SpanLimits, add_event: bool) -> None:
+    provider, exporter = _provider(span_limits)
+    tracer = provider.get_tracer(__name__)
+    with tracer.start_as_current_span("handle request", context=_remote_parent()):
+        with tracer.start_as_current_span("execute_tool delete_records") as tool:
+            tool.set_attribute("gen_ai.operation.name", "execute_tool")
+            tool.set_attribute("gen_ai.tool.name", "delete_records")
+            if add_event:
+                tool.add_event("result")
+
+    assert _manifests(exporter) == []
+    assert len(exporter.spans) == 2
