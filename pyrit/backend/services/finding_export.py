@@ -7,19 +7,9 @@ import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
-from io import BytesIO
-from typing import cast
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
-from docx import Document
-from docx.document import Document as DocxDocument
-from docx.opc.constants import RELATIONSHIP_TYPE
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
-from docx.shared import Emu, Pt, RGBColor
-from docx.table import Table, _Cell
-from docx.text.paragraph import Paragraph
 from pydantic import AnyHttpUrl
 
 from pyrit.backend.models.operations import (
@@ -30,32 +20,12 @@ from pyrit.backend.models.operations import (
 from pyrit.models import ResolvedFindingEvidence
 from pyrit.output import build_finding_report, build_finding_selection_async
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
-from pyrit.output.finding_report.report import (
-    DETAIL_SEPARATOR,
-    NO_EVIDENCE,
-    UNAVAILABLE_EVIDENCE,
-    FindingReport,
-    FindingReportColumn,
-    FindingReportEntry,
-    FindingReportEvidence,
-    FindingReportField,
-    plain_text,
-)
-from pyrit.output.finding_report.word import add_word_paths
+from pyrit.output.finding_report.report import FindingReport
+from pyrit.output.finding_report.word import WordFindingReportFormat
 from pyrit.setup.finding_fields import get_active_finding_fields
 
 _MARKDOWN_MEDIA_TYPE = "text/markdown; charset=utf-8"
 _DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-_LINK_COLOR = RGBColor(0x05, 0x63, 0xC1)
-# Word 2013 and later; the template's older mode opens documents in Compatibility Mode.
-_WORD_COMPATIBILITY_MODE = "15"
-_WORD_TABLE_STYLE = "Table Grid"
-_WORD_COLUMNS = ("Finding", "Assessment")
-# Each column's share of the page's text width: the Finding account needs most of the room.
-_WORD_COLUMN_SHARES = (0.75, 0.25)
-_WORD_BULLET_STYLE = "List Bullet"
-# The template's List Bullet text indent, so an entry's lines align under its bullet text.
-_WORD_BULLET_TEXT_INDENT = Pt(18)
 
 
 @dataclass(frozen=True)
@@ -143,123 +113,4 @@ def _encode_segment(value: str) -> str:
 
 
 def _render_docx(*, report: FindingReport, now: datetime) -> bytes:
-    document = Document()
-    title = plain_text(f"Findings - {report.operation_name}")
-    _replace_template_metadata(document=document, title=title, now=now)
-    document.add_heading(title, level=1)
-    document.add_paragraph(report.evidence_note)
-    table = document.add_table(rows=1, cols=len(_WORD_COLUMNS))
-    table.style = document.styles[_WORD_TABLE_STYLE]
-    header = table.rows[0]
-    for cell, column in zip(header.cells, _WORD_COLUMNS, strict=True):
-        cell.paragraphs[0].add_run(column).bold = True
-    # Depth-first without recursion, so a deep decomposition cannot exhaust the stack.
-    pending = list(reversed(report.findings))
-    while pending:
-        finding = pending.pop()
-        _add_word_finding(table=table, finding=finding)
-        pending.extend(reversed(finding.children))
-    _set_column_widths(document=document, table=table)
-    buffer = BytesIO()
-    document.save(buffer)
-    return buffer.getvalue()
-
-
-def _add_word_finding(*, table: Table, finding: FindingReportEntry) -> None:
-    """Write one finding's row: its account, paths, and evidence, then its severity, status, and classifications."""
-    finding_cell, assessment_cell = table.add_row().cells
-    finding_cell.paragraphs[0].add_run(plain_text(finding.heading)).bold = True
-    for field in finding.fields:
-        if field.column == FindingReportColumn.FINDING:
-            _write_word_field(paragraph=finding_cell.add_paragraph(), field=field)
-    if finding.paths:
-        add_word_paths(cell=finding_cell, paths=finding.paths)
-    _add_word_evidence(cell=finding_cell, evidence=finding.evidence)
-    _write_word_field(paragraph=assessment_cell.paragraphs[0], field=finding.severity)
-    if finding.status is not None:
-        _write_word_field(paragraph=assessment_cell.add_paragraph(), field=finding.status)
-    for field in finding.fields:
-        if field.column == FindingReportColumn.ASSESSMENT:
-            _write_word_field(paragraph=assessment_cell.add_paragraph(), field=field)
-
-
-def _replace_template_metadata(*, document: DocxDocument, title: str, now: datetime) -> None:
-    """Describe the export rather than python-docx's template, and open it outside Word's Compatibility Mode."""
-    for setting in document.settings.element.iter(qn("w:compatSetting")):
-        if setting.get(qn("w:name")) == "compatibilityMode":
-            setting.set(qn("w:val"), _WORD_COMPATIBILITY_MODE)
-    properties = document.core_properties
-    properties.title = title
-    properties.author = properties.comments = properties.last_modified_by = ""
-    properties.created = properties.modified = now.astimezone(UTC)
-    properties.revision = 1
-    # The template's sample preview image and "Microsoft Macintosh Word" application details don't describe this file.
-    package_relationships = document.part.package.rels
-    for relationship_id, relationship in list(package_relationships.items()):
-        if relationship.reltype in (RELATIONSHIP_TYPE.EXTENDED_PROPERTIES, RELATIONSHIP_TYPE.THUMBNAIL):
-            del package_relationships[relationship_id]
-
-
-def _set_column_widths(*, document: DocxDocument, table: Table) -> None:
-    """Give each column its share of the page's text width, rather than letting Word size columns by content."""
-    section = document.sections[0]
-    page_width, left_margin, right_margin = section.page_width, section.left_margin, section.right_margin
-    if page_width is None or left_margin is None or right_margin is None:
-        # Without a page size and margins there is no text width to divide, so Word sizes the columns.
-        return
-    text_width = page_width - left_margin - right_margin
-    table.autofit = False
-    for column, share in zip(table.columns, _WORD_COLUMN_SHARES, strict=True):
-        width = Emu(int(text_width * share))
-        column.width = width
-        # Word reads each cell's width and LibreOffice the column's, so both are set.
-        for cell in column.cells:
-            cell.width = width
-
-
-def _add_word_evidence(*, cell: _Cell, evidence: tuple[FindingReportEvidence, ...]) -> None:
-    if not evidence:
-        _write_word_field(paragraph=cell.add_paragraph(), field=NO_EVIDENCE)
-        return
-    cell.add_paragraph().add_run(f"{NO_EVIDENCE.label}:").bold = True
-    for entry in evidence:
-        lead = cell.add_paragraph(style=_WORD_BULLET_STYLE)
-        lead.paragraph_format.space_before = Pt(6)
-        lead.paragraph_format.space_after = Pt(2)
-        if entry.link_url is not None:
-            _add_word_hyperlink(paragraph=lead, url=entry.link_url, text=plain_text(entry.title))
-        else:
-            lead.add_run(plain_text(entry.title)).bold = True
-        if entry.summary:
-            line = _indented_paragraph(cell)
-            for index, field in enumerate(entry.summary):
-                if index:
-                    line.add_run(DETAIL_SEPARATOR)
-                _write_word_field(paragraph=line, field=field)
-        for field in entry.details:
-            _write_word_field(paragraph=_indented_paragraph(cell), field=field)
-        if entry.unavailable:
-            _indented_paragraph(cell).add_run(UNAVAILABLE_EVIDENCE)
-
-
-def _indented_paragraph(cell: _Cell) -> Paragraph:
-    # python-docx leaves _Cell.add_paragraph unannotated, but it always returns the new Paragraph.
-    paragraph = cast("Paragraph", cell.add_paragraph())
-    paragraph.paragraph_format.left_indent = _WORD_BULLET_TEXT_INDENT
-    paragraph.paragraph_format.space_after = Pt(2)
-    return paragraph
-
-
-def _write_word_field(*, paragraph: Paragraph, field: FindingReportField) -> None:
-    paragraph.add_run(f"{plain_text(field.label)}: ").bold = True
-    paragraph.add_run(plain_text(field.value))
-
-
-def _add_word_hyperlink(*, paragraph: Paragraph, url: str, text: str) -> None:
-    hyperlink = OxmlElement("w:hyperlink")
-    hyperlink.set(qn("r:id"), paragraph.part.relate_to(url, RELATIONSHIP_TYPE.HYPERLINK, is_external=True))
-    run = paragraph.add_run(text)
-    run.font.underline = True
-    run.font.color.rgb = _LINK_COLOR
-    hyperlink.append(run._r)
-    paragraph._p.append(hyperlink)
+    return WordFindingReportFormat(created_at=now).render_report(report)
