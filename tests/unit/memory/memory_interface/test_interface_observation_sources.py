@@ -168,6 +168,11 @@ async def test_observations_sharing_a_source_read_the_version_that_wrote_each(sq
         identifier_rows = connection.execute(text('SELECT COUNT(*) FROM "ObservationSourceIdentifiers"')).scalar_one()
     assert identifier_rows == 1
     assert [observation.source_identifier.pyrit_version for observation in stored] == ["1.0.0", pyrit.__version__]
+    # The source's children report the same version as the source.
+    assert [observation.source_identifier.children["trace_client"].pyrit_version for observation in stored] == [
+        "1.0.0",
+        pyrit.__version__,
+    ]
 
 
 async def test_observations_sharing_a_source_read_its_first_eval_hash(sqlite_instance: MemoryInterface):

@@ -129,6 +129,24 @@ async def test_eval_hash_filters_match_the_eval_hash_each_result_was_written_wit
     )
 
     assert [result.id for result in stored] == [expected.id]
+    (read,) = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[str(expected.id)])
+    assert read.scenario_identifier.objective_scorer.eval_hash == eval_hash
+
+
+async def test_results_sharing_an_identifier_row_read_back_their_own_child_stamps(sqlite_instance: MemoryInterface):
+    first = _scenario(name="Shared", pyrit_version="1.0.0")
+    second = _scenario(name="Shared", pyrit_version="1.1.0")
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[first])
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[second])
+    with sqlite_instance.engine.connect() as connection:
+        assert connection.execute(text('SELECT COUNT(*) FROM "ScenarioIdentifiers"')).scalar_one() == 1
+
+    for written, version in ((first, "1.0.0"), (second, "1.1.0")):
+        (read,) = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[str(written.id)])
+        identifier = read.scenario_identifier
+        assert identifier.pyrit_version == version
+        assert identifier.objective_scorer.pyrit_version == version
+        assert identifier.objective_target.pyrit_version == version
 
 
 async def test_pyrit_version_filters_match_the_version_that_wrote_each_result(sqlite_instance: MemoryInterface):

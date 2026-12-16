@@ -147,8 +147,9 @@ def _load_identifier(
 
     Args:
         stored (dict[str, Any] | None): The stored identifier dict, or None.
-        pyrit_version (str | None): If provided, injected as the identifier's ``pyrit_version``
-            so the reconstructed object reflects the version that created the row.
+        pyrit_version (str | None): If provided, injected as the ``pyrit_version`` of the identifier
+            and of every identifier nested in it, so the reconstructed tree reflects the version that
+            wrote the owning row rather than the first writer of a shared identifier row.
         eval_identifier_cls (type[EvaluationIdentifier] | None): If provided, the
             ``EvaluationIdentifier`` subclass used to recompute and re-stamp the
             identifier's ``eval_hash`` on reload.
@@ -160,12 +161,44 @@ def _load_identifier(
         return None
     if set(stored) == {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}:
         return None
-    if pyrit_version is not None:
-        stored = {**stored, "pyrit_version": pyrit_version}
     identifier = ComponentIdentifier.model_validate(stored)
+    if pyrit_version is not None:
+        identifier = _with_pyrit_version(identifier, pyrit_version=pyrit_version)
     if eval_identifier_cls is not None:
         identifier = identifier.with_eval_hash(eval_identifier_cls(identifier).eval_hash)
     return identifier
+
+
+def _with_pyrit_version(identifier: ComponentIdentifier, *, pyrit_version: str) -> ComponentIdentifier:
+    """
+    Stamp ``pyrit_version`` on an identifier and every identifier nested in it.
+
+    The version is not part of the content hash, so each hash stays the same.
+
+    Args:
+        identifier (ComponentIdentifier): The loaded identifier tree.
+        pyrit_version (str): The version that wrote the row that owns the tree.
+
+    Returns:
+        ComponentIdentifier: A copy of the tree with every node stamped.
+    """
+    children = {
+        name: (
+            [_with_pyrit_version(item, pyrit_version=pyrit_version) for item in child]
+            if isinstance(child, list)
+            else _with_pyrit_version(child, pyrit_version=pyrit_version)
+        )
+        for name, child in identifier.children.items()
+    }
+    return ComponentIdentifier(
+        class_name=identifier.class_name,
+        class_module=identifier.class_module,
+        params=identifier.params,
+        children=children,
+        attributes=identifier.attributes,
+        pyrit_version=pyrit_version,
+        eval_hash=identifier.eval_hash,
+    )
 
 
 def _stored_scorer_identifier(scorer: ComponentIdentifier) -> ScorerIdentifier:
@@ -2946,8 +2979,24 @@ class ScenarioResultEntry(Base):
         ) or ComponentIdentifier.model_validate(
             {"class_name": self.scenario_name, "version": self.scenario_version, "pyrit_version": stored_version}
         )
+        scenario_eval_hash = ScenarioEvaluationIdentifier(base_identifier).eval_hash
+        # Results that share one identifier row each keep the objective scorer eval hash they were written
+        # with, as scores do, so the scorer reads back the value $.eval_hash filters match.
+        objective_scorer = base_identifier.children.get("objective_scorer")
+        if self.objective_scorer_eval_hash and isinstance(objective_scorer, ComponentIdentifier):
+            base_identifier = ComponentIdentifier(
+                class_name=base_identifier.class_name,
+                class_module=base_identifier.class_module,
+                params=base_identifier.params,
+                children={
+                    **base_identifier.children,
+                    "objective_scorer": objective_scorer.with_eval_hash(self.objective_scorer_eval_hash),
+                },
+                attributes=base_identifier.attributes,
+                pyrit_version=base_identifier.pyrit_version,
+            )
         scenario_identifier = ScenarioIdentifier.from_component_identifier(
-            base_identifier.with_eval_hash(ScenarioEvaluationIdentifier(base_identifier).eval_hash)
+            base_identifier.with_eval_hash(scenario_eval_hash)
         )
 
         # Deserialize display_group_map if stored
