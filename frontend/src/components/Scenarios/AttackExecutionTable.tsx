@@ -42,7 +42,7 @@ type AttackExecution = ScenarioProgressResult | ScenarioHierarchyNode
  * How a table shows its Errors column: each row's latest error message under its count, the counts
  * alone for a view that must stay short, or no column at all.
  */
-export type ErrorsColumn = 'messages' | 'counts' | 'none'
+type ErrorsColumn = 'messages' | 'counts' | 'none'
 
 interface AttackExecutionTableProps {
   readonly scenarioResultId: string
@@ -75,6 +75,8 @@ interface RowOptions {
   readonly techniqueNames?: ReadonlyMap<string, string> | undefined
   readonly showTrialSuccess: boolean
   readonly errorsColumn: ErrorsColumn
+  /** Whether the Errors column exists at all, which errorsColumn then fills with counts or messages. */
+  readonly showErrors: boolean
   readonly showTimestamp: boolean
   readonly showConversationLink: boolean
   readonly booleanOutcome: boolean
@@ -111,7 +113,8 @@ export default function AttackExecutionTable({
   const [toggledRows, setToggledRows] = useState<ReadonlySet<string>>(new Set())
   const showErrors = errorsColumn !== 'none'
   const options: RowOptions = {
-    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, errorsColumn, showTimestamp, showConversationLink, booleanOutcome,
+    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, errorsColumn, showErrors, showTimestamp,
+    showConversationLink, booleanOutcome,
     showTrialSuccess: showTrialSuccess && objectives.length > 0,
     columnCount: 4 + Number(showTrialSuccess && objectives.length > 0) + Number(showErrors) + Number(showTimestamp)
       + Number(showConversationLink),
@@ -262,7 +265,7 @@ function ObjectiveRows({ summary, objective, loaded, initiallyExpanded, options 
         )}
         <TableCell aria-label="Duration" />
         {/* The count alone: a trial can error without a retry or a verdict of its own, and each trial names its error. */}
-        {options.errorsColumn !== 'none' && <ErrorsCell count={summary.errors} message={null} label={label} />}
+        {options.showErrors && <ErrorsCell count={summary.errors} message={null} label={label} />}
         <TableCell aria-label="Retries" className={styles.nowrap}>
           <Text className={styles.nowrap}>{formatRetries(summary.retries)}</Text>
         </TableCell>
@@ -366,7 +369,7 @@ function TrialRows({ summary, trial, trialLabel, objective: seedObjective, loade
       </TableCell>
       {options.showTrialSuccess && <TableCell />}
       <TableCell aria-label="Duration" />
-      {options.errorsColumn !== 'none' && <ErrorsCell count={errors.count} message={errors.message} label={display.label} />}
+      {options.showErrors && <ErrorsCell count={errors.count} message={errors.message} label={display.label} />}
       <TableCell aria-label="Retries" className={styles.nowrap}>
         {(latestId !== null || trial.retries > 0) && <Text className={styles.nowrap}>{formatRetries(trial.retries)}</Text>}
       </TableCell>
@@ -476,7 +479,7 @@ function ResultRows({
         </TableCell>
         {options.showTrialSuccess && <TableCell />}
         <TableCell aria-label="Duration" className={styles.nowrap}>{formatDuration(result.execution_time_ms)}</TableCell>
-        {options.errorsColumn !== 'none' && (
+        {options.showErrors && (
           <ErrorsCell
             count={errors?.count ?? Number(error !== null)}
             message={options.errorsColumn === 'messages' ? errors?.message ?? error : null}

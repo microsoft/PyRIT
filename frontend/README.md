@@ -188,8 +188,9 @@ latest execution, and **Attack history** lists every execution. When a run repea
 objectives, groups show **Objective ASR** and **Trial ASR**; other runs show
 **Attack success**. Hover over a percentage to see its fraction. A trial's row counts
 its errored executions and shows the most recent error, with **Show more** when it
-is long. Retry counts include resumed executions; error notices reflect current
-outcomes. See the
+is long; an objective's row totals its trials' errors as a count, and the objective
+dialog counts them without the messages. Retry counts include resumed executions;
+error notices reflect current outcomes. See the
 [scenario analytics guide](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
 for verdicts, denominators, and historical counts.
 

@@ -217,7 +217,7 @@ describe('AtomicAttackGroupsSection', () => {
     expect(within(row).getByRole('cell', { name: 'Errors' })).toHaveTextContent(/^1 errorChild attack error$/)
   })
 
-  it("counts every trial's errored executions on its row and leaves them off the objective's row", async () => {
+  it("counts every trial's errored executions on its row and totals them on the objective's row", async () => {
     const user = userEvent.setup()
     const longError = 'Target returned HTTP 429 Too Many Requests after 3 retries: the deployment has used its tokens-per-minute '
       + 'quota for this region. Retry after 60 seconds, or raise the quota in the model deployment settings.'

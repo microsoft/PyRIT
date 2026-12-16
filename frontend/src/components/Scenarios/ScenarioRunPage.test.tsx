@@ -737,7 +737,7 @@ describe('ScenarioRunPage', () => {
     for (const cell of attacks.getAllByRole('cell', { name: 'Errors' })) expect(cell).toBeEmptyDOMElement()
   })
 
-  it('opens an objective with each trial in plan order as its latest execution, without an Errors column', async () => {
+  it('opens an objective with each trial in plan order as its latest execution, its Errors column counts only', async () => {
     const user = userEvent.setup()
     const trialIds = Array.from({ length: 5 }, (_, index) => `trial-${index + 1}`)
     const latest = trialIds.map((id, index) => ({
