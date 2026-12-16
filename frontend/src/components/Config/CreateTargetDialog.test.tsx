@@ -3588,14 +3588,15 @@ describe("CreateTargetDialog saving", () => {
     const user = userEvent.setup();
     render(<TestWrapper><CreateTargetDialog {...defaultProps} /></TestWrapper>);
     await fillAzureOpenAiChat(user);
-    await user.click(screen.getByText("Advanced settings"));
     const header = /API Key Header/i;
     expect(screen.queryByRole("textbox", { name: header })).not.toBeInTheDocument();
 
     const apiKey = screen.getByRole("radio", { name: "API Key" });
     const alternative = screen.getByRole("radio", { name: label });
     await user.click(apiKey);
-    await pasteInto(user, screen.getByRole("textbox", { name: header }), "api-key");
+    const headerInput = screen.getByRole("textbox", { name: header });
+    expect(headerInput).toBeVisible();
+    await pasteInto(user, headerInput, "api-key");
     await user.click(alternative);
     expect(screen.queryByRole("textbox", { name: header })).not.toBeInTheDocument();
     await user.click(apiKey);
@@ -3633,8 +3634,11 @@ describe("CreateTargetDialog saving", () => {
     ]);
     await user.selectOptions(picker, "fabrikam");
     expect(endpointInput).toHaveValue("https://fabrikam.openai.azure.com/openai/v1");
+    const headerInput = screen.getByRole("textbox", { name: /API Key Header/i });
+    expect(headerInput).toBeVisible();
+    await pasteInto(user, headerInput, "api-key");
     await user.click(screen.getByText("Advanced settings"));
-    await pasteInto(user, screen.getByRole("textbox", { name: /API Key Header/i }), "api-key");
+    expect(screen.getByRole("textbox", { name: /API Key Header/i })).toHaveValue("api-key");
     await pasteInto(user, screen.getByRole("textbox", { name: /Model \/ Deployment Name/ }), "gpt-4o");
     const params = {
       endpoint: "https://fabrikam.openai.azure.com/openai/v1",

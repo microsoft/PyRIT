@@ -480,8 +480,11 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
   const githubTokenParameter = isGitHubCopilot
     ? metadataDrivenParameters.find((parameter) => parameter.name === 'github_token' && !parameter.required)
     : undefined
+  const apiKeyHeaderParameter = isOpenAi
+    ? metadataDrivenParameters.find((parameter) => parameter.name === 'api_key_header' && !parameter.required)
+    : undefined
   const optionalMetadataParameters = metadataDrivenParameters.filter(
-    (parameter) => !parameter.required && parameter !== githubTokenParameter,
+    (parameter) => !parameter.required && parameter !== githubTokenParameter && parameter !== apiKeyHeaderParameter,
   )
   const requiredMetadataParameterMissing = requiredMetadataParameters.some(
     (parameter) => !isParameterValueSet(parameterValues[parameter.name]),
@@ -1401,6 +1404,17 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                         }}
                       />
                     </Field>
+                  )}
+
+                  {apiKeyHeaderParameter && (
+                    <ParameterField
+                      parameter={apiKeyHeaderParameter}
+                      value={parameterValues.api_key_header ?? ''}
+                      disabled={submitting}
+                      label="API Key Header"
+                      testIdPrefix="target-param"
+                      onChange={handleParameterChange}
+                    />
                   )}
 
                   {visibilityField}
