@@ -13,7 +13,7 @@ This module provides:
 - **Finding reports**: ``build_finding_selection_async`` gathers an Operation's findings, and ``build_finding_report``
   lays them out for a printer
 - **Work-item publishers** (`WorkItemPublisher`), which create one item per finding in a tracker, with a shared
-  `WorkItemFieldMap`; whole documents go through sinks
+  `WorkItemFieldMap`, such as `AzureDevOpsWorkItemPublisher`; whole documents go through sinks
 
 File names indicate output format (pretty.py = ANSI-colored, markdown.py = Markdown).
 Abstract methods inside each printer determine the data source (memory, REST, fixtures).
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         output_scorer_selection_report_async,
     )
     from pyrit.output.sink import FileSink, IPythonMarkdownSink, OutputFormat, Sink, StdoutSink, get_default_sink
+    from pyrit.output.work_item_publisher.azure_devops import AzureDevOpsWorkItemPublisher
     from pyrit.output.work_item_publisher.base import WorkItemPublisher
     from pyrit.output.work_item_publisher.errors import (
         WorkItemPublishCreateError,
@@ -70,6 +71,7 @@ if TYPE_CHECKING:
     )
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
+    "AzureDevOpsWorkItemPublisher": "pyrit.output.work_item_publisher.azure_devops",
     "build_finding_report": "pyrit.output.finding_report.report",
     "build_finding_selection_async": "pyrit.output.finding_report.selection",
     "DestinationField": "pyrit.output.work_item_publisher.mapping",
