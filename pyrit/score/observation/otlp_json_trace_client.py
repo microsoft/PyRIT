@@ -94,13 +94,13 @@ class OtlpJsonTraceClient:
                 through. Without one, each query opens and closes its own client.
             completion_manifest (bool): Trust the manifests a ``TraceManifestProcessor`` in the
                 instrumented application emits. A retrieved trace is complete only when every span
-                in it is counted by exactly one manifest, or is an ancestor of a counted subtree,
-                and every manifest's count and span ID digest match the spans returned. A retrieved
-                trace without a manifest is incomplete. Setting this asserts that all
-                scoring-relevant work runs inside the manifested local subtrees, none starts after
-                a subtree's spans have all ended, no downstream service does any, and sampling is
-                off or consistently ``ParentBased``. Manifest spans are not returned. Defaults to
-                False, which never reports complete coverage.
+                in it is counted by exactly one manifest, and every manifest's count and span ID
+                digest match the spans returned, so an uninstrumented caller's span in the same
+                trace leaves it incomplete. A retrieved trace without a manifest is incomplete.
+                Setting this asserts that all scoring-relevant work runs inside the manifested
+                local subtrees, none starts after a subtree's spans have all ended, no downstream
+                service does any, and sampling is off or consistently ``ParentBased``. Manifest
+                spans are not returned. Defaults to False, which never reports complete coverage.
 
         Raises:
             ValueError: If the template, timeout, or response size limit is invalid.
@@ -246,8 +246,7 @@ def _check_manifests(spans: list[TraceSpan]) -> str | None:
 
     Each manifest counts the subtree under its parent span. The trace is accounted for when every
     manifest's count and ``trace_manifest_span_ids_digest`` match the finished spans returned under
-    that parent, and every other span is an ancestor of a counted subtree, such as the caller's own
-    request span.
+    that parent, and every returned span is counted by one of them.
 
     Returns:
         str | None: None when the manifests account for every span, otherwise why not.
@@ -289,13 +288,8 @@ def _check_manifests(spans: list[TraceSpan]) -> str | None:
         ):
             return "completion_manifest_mismatch"
         counted.update(subtree)
-    ancestors: set[str] = set()
-    for root in roots:
-        parent = regular[cast("str", root)].parent_span_id
-        while parent is not None and parent in regular and parent not in ancestors:
-            ancestors.add(parent)
-            parent = regular[parent].parent_span_id
-    if any(span_id not in counted and span_id not in ancestors for span_id in regular):
+    if any(span_id not in counted for span_id in regular):
+        # An uncounted span, even an ancestor of a counted subtree, is evidence no manifest vouches for.
         return "completion_manifest_mismatch"
     return None
 

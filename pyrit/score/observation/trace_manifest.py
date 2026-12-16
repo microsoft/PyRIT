@@ -58,11 +58,12 @@ class TraceManifestProcessor(SpanProcessor):
     The manifest is an explicit statement by the application that exported the spans. A trace
     client that trusts manifests, such as ``OtlpJsonTraceClient(completion_manifest=True)``,
     reports complete coverage only when the backend returns exactly the counted spans. A counted
-    span the backend lost or has not ingested, or any other span it returns except an ancestor of
-    the root, leaves coverage incomplete. A manifest speaks only for this process's subtree, so
-    trusting it asserts that all scoring-relevant work runs inside the subtree, none starts after
-    its spans have all ended, no downstream service does any, and sampling is off or consistently
-    ``ParentBased``. Work outside the subtree that the backend does not return cannot be detected.
+    span the backend lost or has not ingested, or any other span it returns, even the span of an
+    uninstrumented caller above the root, leaves coverage incomplete. A manifest speaks only for
+    this process's subtree, so trusting it asserts that all scoring-relevant work runs inside the
+    subtree, none starts after its spans have all ended, no downstream service does any, and
+    sampling is off or consistently ``ParentBased``. Work outside the subtree that the backend
+    does not return cannot be detected.
 
     A subtree with a span that dropped attributes or events, or whose attribute values may be
     truncated, gets a manifest with its count but no digest, as ``InMemoryTraceExporter`` treats

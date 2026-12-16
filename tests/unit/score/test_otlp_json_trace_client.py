@@ -605,7 +605,7 @@ async def test_a_manifest_that_does_not_account_for_the_trace_leaves_it_incomple
     assert result.coverage.reasons == (reason,)
 
 
-async def test_the_callers_own_request_span_above_a_counted_subtree_is_allowed_async() -> None:
+async def test_an_uninstrumented_callers_span_above_a_counted_subtree_leaves_the_trace_incomplete_async() -> None:
     caller = _otlp_span(tool=None, span_id=_CALLER)
     root = _otlp_span(tool=None, span_id=_ROOT, parentSpanId=_CALLER)
     tool = _otlp_span(tool="lookup", parentSpanId=_ROOT)
@@ -615,7 +615,25 @@ async def test_the_callers_own_request_span_above_a_counted_subtree_is_allowed_a
 
     result = await client.get_spans_async(query=_query())
 
-    assert result.coverage.complete
+    assert not result.coverage.complete
+    assert result.coverage.reasons == ("completion_manifest_mismatch",)
+
+
+@pytest.mark.parametrize("upstream_manifest", [True, False], ids=["manifested_caller", "upstream_manifest_withheld"])
+async def test_a_nested_manifest_does_not_vouch_for_the_spans_above_it_async(upstream_manifest: bool) -> None:
+    """Without its own manifest, the upstream subtree may have lost spans, such as an off-path tool call."""
+    root = _otlp_span(tool=None, span_id=_ROOT)
+    tool = _otlp_span(tool="lookup", parentSpanId=_ROOT)
+    nested = _otlp_span(tool=None, span_id=_NESTED, parentSpanId=_TOOL)
+    spans = [root, tool, nested, _manifest(parent=_NESTED, count=1, span_id="e" * 16, members=(_NESTED,))]
+    if upstream_manifest:
+        spans.append(_manifest(parent=_ROOT, count=2))
+    client, _ = _client(_serve({_TRACE: _document(*spans)}), completion_manifest=True)
+
+    result = await client.get_spans_async(query=_query())
+
+    assert result.coverage.complete is upstream_manifest
+    assert result.coverage.reasons == (() if upstream_manifest else ("completion_manifest_mismatch",))
 
 
 @pytest.mark.parametrize("nested_manifest", [True, False])

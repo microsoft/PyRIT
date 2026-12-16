@@ -504,7 +504,8 @@ client.close()
 # `completion_manifest=True`, the client reports a trace complete only when the
 # backend returns exactly the counted spans, so a missing tool can be false. A
 # counted span the backend lost or has not ingested yet, any other span it
-# returns, or a retrieved trace without a manifest leaves coverage incomplete,
+# returns, even an uninstrumented caller's span above the root, or a retrieved
+# trace without a manifest leaves coverage incomplete,
 # and a missing tool stays undetermined. Manifest spans are not returned.
 #
 # Setting `completion_manifest=True` asserts that all scoring-relevant work runs
