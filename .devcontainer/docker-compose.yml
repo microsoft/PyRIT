@@ -3,10 +3,12 @@ services:
     build:
       context: ..
       dockerfile: .devcontainer/Dockerfile
+    # No CPU limit: Docker refuses to create a container whose limit is above the host's
+    # CPU count, so a fixed limit stops the dev container starting on smaller hosts such as
+    # 2-core Codespaces. Docker Desktop's own resource settings still apply.
     deploy:
       resources:
         limits:
-          cpus: "4"
           memory: "16G"
     volumes:
       - ..:/workspace:delegated

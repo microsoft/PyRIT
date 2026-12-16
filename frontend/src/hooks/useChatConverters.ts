@@ -149,6 +149,8 @@ function completedResults(state: ConversionState): Record<string, ConverterPrevi
       original_value_data_type: input.dataType,
       converted_value: last.value,
       converted_value_data_type: last.generated.output_data_type,
+      ...(last.value === last.generated.output_value && last.generated.output_value_url
+        ? { converted_value_url: last.generated.output_value_url } : {}),
       steps: stages.map((stage: ConverterStageResult) => stage.generated),
     }
   }
