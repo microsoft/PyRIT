@@ -105,8 +105,10 @@ async function changeLabelEpoch(
   if (change === 'Reload') {
     await advanceAutoRefresh()
   } else {
-    mockRuntime.mockReturnValue({ ready: true, state: 'ready', generation: 'second-runtime' })
-    rerenderPage()
+    await act(async () => {
+      mockRuntime.mockReturnValue({ ready: true, state: 'ready', generation: 'second-runtime' })
+      rerenderPage()
+    })
   }
 }
 

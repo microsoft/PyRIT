@@ -47,10 +47,10 @@ class EmbeddingResponse(BaseModel):
             str: The full path to the file that was saved.
 
         """
-        embedding_json = self.model_dump_json()
-        embedding_hash = sha256(embedding_json.encode()).hexdigest()
+        embedding_json = self.model_dump_json().encode("utf-8")
+        embedding_hash = sha256(embedding_json).hexdigest()
         embedding_output_file_path = Path(directory_path, f"{embedding_hash}.json")
-        embedding_output_file_path.write_text(embedding_json)
+        embedding_output_file_path.write_bytes(embedding_json)
         return embedding_output_file_path.as_posix()
 
     @staticmethod

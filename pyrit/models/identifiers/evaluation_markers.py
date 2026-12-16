@@ -24,7 +24,10 @@ Semantics:
   * ``Evaluate.Include()`` — keep this param in the eval hash (the default for an
     unmarked field). ``fallback`` names another param whose value is substituted
     when this one is missing or empty.
-  * ``Evaluate.Exclude()`` — drop this param from the eval hash.
+  * ``Evaluate.Exclude()`` — drop this param from the eval hash. By default, a type
+    with an excluded param keeps only its other declared params (an allow-list, as
+    targets use). A type that sets ``eval_keeps_undeclared_params`` also keeps
+    params without a declared field and drops only the excluded ones (as scorers do).
 * On a **child (identifier) field**:
   * ``Evaluate.Include()`` — include the child, projecting its subtree with the
     child type's own markers (the default for an unmarked field). ``only_params``
