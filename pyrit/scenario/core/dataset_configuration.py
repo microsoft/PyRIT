@@ -1762,9 +1762,8 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
 
         Each group is keyed by its first seed's dataset name. Datasets appear in the order of their
         first group, stored examples before inline seed groups, and each dataset keeps its groups in
-        the order given. Scenarios that group or name attacks by dataset keep that
-        identity. A group from an unnamed dataset, such as a typed seed group, is keyed by
-        ``INLINE_DATASET_NAME``.
+        the order given. Scenarios that group or name attacks by dataset keep that identity. A group
+        from an unnamed dataset, such as a typed seed group, is keyed by ``INLINE_DATASET_NAME``.
 
         Returns:
             tuple[dict[str, list[AttackSeedGroup]], ResolvedDataset]: Selected groups and their full seed population.

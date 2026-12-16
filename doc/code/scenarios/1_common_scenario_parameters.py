@@ -80,7 +80,7 @@ dataset_config = DatasetAttackConfiguration(seed_groups=seed_groups, max_total=2
 # groups: the first from the named dataset, the second from the seed groups you pass. Without
 # `max_total`, inline `seeds` and `seed_groups` are sampled down to 5.
 #
-# To run exactly the seed groups you pass, in order, use `ExactExampleDatasetConfiguration`.
+# To run exactly the seed groups you pass, use `ExactExampleDatasetConfiguration`.
 # Nothing is sampled, skipped, or adapted, so every selected technique runs each group as given:
 
 # %%
