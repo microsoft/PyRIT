@@ -48,7 +48,7 @@ async def test_render_async_reports_suite_target_and_entries(printer):
 
     rendered = await printer.render_async(execution, results={str(result.id): result})
 
-    assert "# Scenario Suite Report: test_suite" in rendered
+    assert "# Scenario Suite Report: test\\_suite" in rendered
     assert "| Type | OpenAIChatTarget |" in rendered
     assert "| Model | test-model |" in rendered
     assert "| Endpoint | https://example.com/ |" in rendered
@@ -90,6 +90,6 @@ async def test_memory_printer_loads_missing_results_and_writes_file(tmp_path: Pa
         await printer.write_async(execution)
 
     content = out_path.read_text(encoding="utf-8")
-    assert "# Scenario Suite Report: test_suite" in content
+    assert "# Scenario Suite Report: test\\_suite" in content
     assert "| COMPLETED |" in content
     mock_mem.get_scenario_results_async.assert_awaited_once()
