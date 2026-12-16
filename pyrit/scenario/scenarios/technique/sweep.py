@@ -140,12 +140,12 @@ class Sweep(Scenario):
                 "or register technique factories before launching."
             )
 
-    def _get_default_objective_scorer(self) -> TrueFalseScorer:
+    def _get_default_objective_scorer(self) -> TrueFalseScorer | CompatibleScorers:
         """
         Resolve the configured registry scorer without constructing an implicit refusal scorer.
 
         Returns:
-            TrueFalseScorer: The configured default objective scorer.
+            TrueFalseScorer | CompatibleScorers: The configured default objective scorer or pool.
 
         Raises:
             ValueError: If no default scorer is registered, or its configuration is invalid.

@@ -60,6 +60,7 @@ class HuggingFaceChatTarget(PromptTarget):
     _cached_model: Any = None
     _cached_tokenizer: Any = None
     _cached_model_id: str | None = None
+    _cached_load_options: tuple[Any, ...] | None = None
 
     # Instance attributes populated lazily by ``load_model_and_tokenizer_async``. Typed as
     # ``Any`` because the concrete model class comes from ``transformers`` factory methods
@@ -282,9 +283,15 @@ class HuggingFaceChatTarget(PromptTarget):
                 }.items()
                 if value is not None
             }
+            # Options that change the loaded weights or code, so a cached model only serves the same ones.
+            load_options = (self.trust_remote_code, self.device_map, self.torch_dtype, self.attn_implementation)
 
             # Check if the model is already cached
-            if HuggingFaceChatTarget._cache_enabled and HuggingFaceChatTarget._cached_model_id == model_identifier:
+            if (
+                HuggingFaceChatTarget._cache_enabled
+                and HuggingFaceChatTarget._cached_model_id == model_identifier
+                and HuggingFaceChatTarget._cached_load_options == load_options
+            ):
                 logger.info(f"Using cached model and tokenizer for {model_identifier}.")
                 self.model = HuggingFaceChatTarget._cached_model
                 self.tokenizer = HuggingFaceChatTarget._cached_tokenizer
@@ -346,6 +353,7 @@ class HuggingFaceChatTarget(PromptTarget):
                 HuggingFaceChatTarget._cached_model = self.model
                 HuggingFaceChatTarget._cached_tokenizer = self.tokenizer
                 HuggingFaceChatTarget._cached_model_id = model_identifier
+                HuggingFaceChatTarget._cached_load_options = load_options
 
             logger.info(f"Model {model_identifier} loaded successfully.")
 
@@ -528,20 +536,29 @@ class HuggingFaceChatTarget(PromptTarget):
         Build a list of chat message dicts from the full normalized conversation.
 
         Includes system, user, and assistant messages from the conversation history
-        so that the model's chat template receives the complete context.
+        so that the model's chat template receives the complete context. A message
+        with several text pieces becomes one chat message with the texts joined by newlines.
 
         Args:
             normalized_conversation (list[Message]): The full normalized conversation.
 
         Returns:
             list[dict[str, str]]: Messages formatted for the chat template.
+
+        Raises:
+            ValueError: If a message contains a piece that is not text.
         """
         messages: list[dict[str, str]] = []
         for msg in normalized_conversation:
-            piece = msg.message_pieces[0]
-            role = piece.api_role
-            content = piece.converted_value or ""
-            messages.append({"role": role, "content": content})
+            for piece in msg.message_pieces:
+                if piece.converted_value_data_type != "text":
+                    raise ValueError(
+                        "HuggingFaceChatTarget only supports text pieces. "
+                        f"Received: {piece.converted_value_data_type}. "
+                        "Its chat template only takes text, so changing custom_configuration won't help."
+                    )
+            content = "\n".join(piece.converted_value or "" for piece in msg.message_pieces)
+            messages.append({"role": msg.api_role, "content": content})
         return messages
 
     def set_random_seed(self, random_seed: int) -> None:
@@ -702,6 +719,7 @@ class HuggingFaceChatTarget(PromptTarget):
         cls._cached_model = None
         cls._cached_tokenizer = None
         cls._cached_model_id = None
+        cls._cached_load_options = None
         logger.info("Class-level cache disabled and cleared.")
 
     @classmethod

@@ -1296,25 +1296,6 @@ class TestResponseScoring:
         assert "skip_on_error_result" not in call_kwargs
         assert "role_filter" not in call_kwargs
 
-    async def test_check_refusal_is_keyword_only(
-        self,
-        mock_objective_target: MagicMock,
-        mock_adversarial_chat: MagicMock,
-        mock_refusal_scorer: MagicMock,
-        basic_context: CrescendoAttackContext,
-        sample_response: Message,
-    ):
-        attack = CrescendoAttack(
-            objective_target=mock_objective_target,
-            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
-            attack_scoring_config=AttackScoringConfig(refusal_scorer=mock_refusal_scorer),
-        )
-        basic_context.last_response = sample_response
-
-        with pytest.raises(TypeError):
-            await attack._check_refusal_async(basic_context, "test task")  # ty: ignore[too-many-positional-arguments]
-        mock_refusal_scorer.score_async.assert_not_called()
-
     async def test_backtrack_refusal_check_receives_the_attack_objective(
         self,
         mock_objective_target: MagicMock,

@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 from abc import ABC, abstractmethod
+from contextlib import ExitStack
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -15,9 +16,11 @@ from urllib.parse import unquote, urlparse
 import aiofiles
 
 from pyrit.common import get_mime_type
+from pyrit.common.async_compatibility import run_legacy_sync_async
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterable
+    from typing import BinaryIO
 
     from azure.identity.aio import DefaultAzureCredential
     from azure.storage.blob.aio import ContainerClient as AsyncContainerClient
@@ -102,9 +105,30 @@ class DiskStorageIO(StorageIO):
 
     async def write_stream_async(self, *, path: Path | str, chunks: AsyncIterable[bytes]) -> None:
         """Create a generated upload file without overwriting existing bytes."""
-        async with aiofiles.open(path, "xb") as file:
+        rollback = ExitStack()
+
+        def open_new() -> BinaryIO:
+            file = open(path, "xb")  # noqa: SIM115 - ownership spans asynchronous chunk reads
+            # Register ownership in the worker before cancellation can reach the caller.
+            rollback.callback(Path(path).unlink, missing_ok=True)
+            rollback.callback(file.close)
+            return file
+
+        try:
+            file = await run_legacy_sync_async(open_new)
             async for chunk in chunks:
-                await file.write(chunk)
+                await run_legacy_sync_async(file.write, chunk)
+            await run_legacy_sync_async(file.close)
+        except BaseException as error:
+            # Close before unlinking on Windows, including when flushing the last bytes fails.
+            try:
+                await run_legacy_sync_async(rollback.close)
+            except Exception as rollback_error:
+                # Cancellation wins over a rollback failure, as in run_legacy_sync_async.
+                if isinstance(error, asyncio.CancelledError):
+                    raise error from rollback_error
+                raise
+            raise
 
     async def read_file_async(self, path: Path | str) -> bytes:
         """

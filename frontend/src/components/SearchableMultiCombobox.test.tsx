@@ -81,4 +81,39 @@ describe('SearchableMultiCombobox', () => {
     expect(defaultProps.onSelect).toHaveBeenCalledWith(['text', 'audio_path'])
     expect(combobox).toHaveValue('')
   })
+
+  it('should offer typed text as a new choice only when allowed and no label matches it', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<TestWrapper><SearchableMultiCombobox {...defaultProps} /></TestWrapper>)
+    await user.click(screen.getByTestId('input-filter'))
+    await user.keyboard('fraud')
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Add "fraud"' })).not.toBeInTheDocument()
+
+    rerender(<TestWrapper><SearchableMultiCombobox {...defaultProps} allowNew /></TestWrapper>)
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: 'Add "fraud"' }))
+    expect(defaultProps.onSelect).toHaveBeenCalledWith(['fraud'])
+    await user.keyboard('image')
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Add "image"' })).not.toBeInTheDocument()
+  })
+
+  it('should explain each described choice under its label and keep the label as its value', async () => {
+    const user = userEvent.setup()
+    const described: FilterOption[] = [
+      { value: 'objective', label: 'Objective', description: 'What an attack tries to get.' },
+      { value: 'prompt', label: 'Prompt', description: 'Text or media sent to a target.' },
+    ]
+    render(
+      <TestWrapper>
+        <SearchableMultiCombobox {...defaultProps} options={described} selectedOptions={['prompt']} />
+      </TestWrapper>,
+    )
+
+    const combobox = screen.getByTestId('input-filter')
+    expect(combobox).toHaveValue('Prompt')
+    await user.click(combobox)
+    const option = await screen.findByRole('menuitemcheckbox', { name: /Objective/ })
+    expect(option).toHaveTextContent('What an attack tries to get.')
+    await user.click(option)
+    expect(defaultProps.onSelect).toHaveBeenCalledWith(['prompt', 'objective'])
+  })
 })

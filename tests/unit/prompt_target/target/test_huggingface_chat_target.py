@@ -27,7 +27,7 @@ from pyrit.models import (
     MessagePiece,
     TokenUsage,
 )
-from pyrit.prompt_target import HuggingFaceChatTarget
+from pyrit.prompt_target import HuggingFaceChatTarget, TargetCapabilities, TargetConfiguration
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -223,6 +223,7 @@ def fresh_model_cache() -> Iterator[None]:
         patch.object(HuggingFaceChatTarget, "_cached_model", None),
         patch.object(HuggingFaceChatTarget, "_cached_tokenizer", None),
         patch.object(HuggingFaceChatTarget, "_cached_model_id", None),
+        patch.object(HuggingFaceChatTarget, "_cached_load_options", None),
     ):
         yield
 
@@ -756,6 +757,7 @@ def test_enable_disable_cache():
     assert HuggingFaceChatTarget._cached_model is None
     assert HuggingFaceChatTarget._cached_tokenizer is None
     assert HuggingFaceChatTarget._cached_model_id is None
+    assert HuggingFaceChatTarget._cached_load_options is None
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
@@ -817,6 +819,51 @@ async def test_optional_kwargs_args_passed_when_loading_model(mock_transformers)
     assert call_args.get("device_map") == "auto"
     assert call_args.get("torch_dtype") == "float16"
     assert call_args.get("attn_implementation") == "flash_attention_2"
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "fresh_model_cache")
+@pytest.mark.parametrize(
+    "load_option",
+    [
+        {"torch_dtype": "bfloat16"},
+        {"device_map": "auto"},
+        {"attn_implementation": "sdpa"},
+        {"trust_remote_code": True},
+    ],
+)
+async def test_cached_model_is_not_reused_with_different_load_options_async(
+    mock_transformers: tuple[MagicMock, MagicMock], load_option: dict[str, Any]
+) -> None:
+    _, mock_model_from_pretrained = mock_transformers
+    mock_model_from_pretrained.side_effect = lambda *args, **kwargs: MagicMock()
+    first = HuggingFaceChatTarget(model_path="./mock_local_model_path", use_cuda=False)
+    await first.load_model_and_tokenizer_async()
+
+    second = HuggingFaceChatTarget(model_path="./mock_local_model_path", use_cuda=False, **load_option)
+    await second.load_model_and_tokenizer_async()
+
+    assert mock_model_from_pretrained.call_count == 2
+    assert second.model is not first.model
+    option_name, option_value = next(iter(load_option.items()))
+    assert mock_model_from_pretrained.call_args.kwargs[option_name] == option_value
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "fresh_model_cache")
+async def test_cached_model_is_reused_with_same_load_options_async(
+    mock_transformers: tuple[MagicMock, MagicMock],
+) -> None:
+    _, mock_model_from_pretrained = mock_transformers
+    mock_model_from_pretrained.side_effect = lambda *args, **kwargs: MagicMock()
+    first = HuggingFaceChatTarget(model_path="./mock_local_model_path", use_cuda=False, torch_dtype="bfloat16")
+    await first.load_model_and_tokenizer_async()
+
+    second = HuggingFaceChatTarget(model_path="./mock_local_model_path", use_cuda=False, torch_dtype="bfloat16")
+    await second.load_model_and_tokenizer_async()
+
+    assert mock_model_from_pretrained.call_count == 1
+    assert second.model is first.model
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
@@ -1037,6 +1084,85 @@ async def test_full_conversation_sent_to_chat_template():
         assert len(call_args) == 2
         assert call_args[0] == {"role": "system", "content": "You are a helpful assistant."}
         assert call_args[1] == {"role": "user", "content": "Hello"}
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database")
+async def test_history_message_with_several_text_pieces_sends_all_text():
+    """Every text piece of a history message reaches the chat template, not just the first."""
+    target = HuggingFaceChatTarget(model_id="test_model", use_cuda=False)
+    await target.load_model_and_tokenizer_async()
+
+    history_msg = Message(
+        message_pieces=[
+            MessagePiece(role="user", original_value="Here is a document:", conversation_id="conv1", sequence=0),
+            MessagePiece(role="user", original_value="The launch is on Friday.", conversation_id="conv1", sequence=0),
+        ]
+    )
+    reply_msg = Message(
+        message_pieces=[MessagePiece(role="assistant", original_value="Got it.", conversation_id="conv1", sequence=1)]
+    )
+    user_msg = Message(
+        message_pieces=[MessagePiece(role="user", original_value="When?", conversation_id="conv1", sequence=2)]
+    )
+
+    with patch.object(target, "_apply_chat_template", wraps=target._apply_chat_template) as mock_template:
+        await target._send_prompt_to_target_async(normalized_conversation=[history_msg, reply_msg, user_msg])
+
+        assert mock_template.call_args[0][0] == [
+            {"role": "user", "content": "Here is a document:\nThe launch is on Friday."},
+            {"role": "assistant", "content": "Got it."},
+            {"role": "user", "content": "When?"},
+        ]
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database")
+async def test_non_text_history_piece_raises_when_configuration_accepts_it():
+    """A non-text history piece raises instead of being sent to the chat template as text.
+
+    The default configuration rejects non-text input before the target sees it, so only a
+    custom_configuration that declares non-text input can reach this error.
+    """
+    target = HuggingFaceChatTarget(
+        model_id="test_model",
+        use_cuda=False,
+        custom_configuration=TargetConfiguration(
+            capabilities=TargetCapabilities(
+                supports_multi_turn=True,
+                supports_editable_history=True,
+                supports_system_prompt=True,
+                supports_prefill=True,
+                input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "image_path"})}),
+            )
+        ),
+    )
+    await target.load_model_and_tokenizer_async()
+
+    history_msg = Message(
+        message_pieces=[
+            MessagePiece(role="user", original_value="Describe this:", conversation_id="conv1", sequence=0),
+            MessagePiece(
+                role="user",
+                original_value="image.png",
+                original_value_data_type="image_path",
+                conversation_id="conv1",
+                sequence=0,
+            ),
+        ]
+    )
+    user_msg = Message(
+        message_pieces=[MessagePiece(role="user", original_value="Hello", conversation_id="conv1", sequence=1)]
+    )
+
+    with (
+        patch.object(target._memory, "get_conversation_messages_async", AsyncMock(return_value=[history_msg])),
+        patch.object(target, "_apply_chat_template") as mock_template,
+        pytest.raises(ValueError, match="only supports text pieces. Received: image_path"),
+    ):
+        await target.send_prompt_async(message=user_msg)
+
+    mock_template.assert_not_called()
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")

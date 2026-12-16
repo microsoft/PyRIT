@@ -19,8 +19,8 @@ import type {
  * concurrency, retries, baseline); `technique_converters` and the configured
  * `scoring_target` have none.
  *
- * `incompatible_technique_policy` is deliberately absent: it has no purpose-built
- * control, so its dynamic field is the only way to set it.
+ * `incompatible_technique_policy` and `trials_per_objective` are deliberately absent:
+ * they have no purpose-built controls, so their dynamic fields are the only way to set them.
  */
 const COMMON_SCENARIO_PARAMETER_NAMES: ReadonlySet<string> = new Set([
   'objective_target',
