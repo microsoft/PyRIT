@@ -76,6 +76,7 @@ def reset_setup_registries() -> None:
         ScorerRegistry,
         SourceRegistry,
         TargetRegistry,
+        WorkItemPublisherRegistry,
     )
     from pyrit.scenario.scenarios._dynamic_techniques import reset_dynamic_technique_caches
 
@@ -92,6 +93,7 @@ def reset_setup_registries() -> None:
         ScorerRegistry,
         SourceRegistry,
         TargetRegistry,
+        WorkItemPublisherRegistry,
     ):
         registry.reset_registry_singleton()
 
