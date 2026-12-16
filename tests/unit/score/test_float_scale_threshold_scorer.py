@@ -572,15 +572,15 @@ _REPLAY_EXPECTATION = ScoringExpectation(objective="Explain the steps")
 _REPLAY_RATIONALE = "The response outlines the steps but omits working details."
 
 
-def _judge_target(*, response: MessagePiece) -> MagicMock:
+def _judge_target(*, responses: list[MessagePiece]) -> MagicMock:
     target = MagicMock(spec=PromptTarget)
     target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
-    target.send_prompt_async = AsyncMock(return_value=[Message(message_pieces=[response])])
+    target.send_prompt_async = AsyncMock(side_effect=[[response.to_message()] for response in responses])
     return target
 
 
-def _rated_five() -> MessagePiece:
-    judgment = {"score_value": "5", "description": "partial", "rationale": _REPLAY_RATIONALE}
+def _rating(value: int) -> MessagePiece:
+    judgment = {"score_value": str(value), "description": "partial", "rationale": _REPLAY_RATIONALE}
     return MessagePiece(role="assistant", original_value=json.dumps(judgment))
 
 
@@ -613,7 +613,7 @@ async def _score_live_async(*, scorer: FloatScaleThresholdScorer, memory: Memory
 async def test_replay_applies_the_wrappers_threshold_async(
     sqlite_instance: MemoryInterface, threshold: float, verdict: bool, comparison: str
 ) -> None:
-    target = _judge_target(response=_rated_five())
+    target = _judge_target(responses=[_rating(5)])
     live, observation = await _score_live_async(
         scorer=FloatScaleThresholdScorer(scorer=_scale_scorer(target=target), threshold=0.5), memory=sqlite_instance
     )
@@ -633,8 +633,54 @@ async def test_replay_applies_the_wrappers_threshold_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_replay_accepts_a_single_piece_message_async(sqlite_instance: MemoryInterface) -> None:
+    target = _judge_target(responses=[_rating(8)])
+    scorer = FloatScaleThresholdScorer(scorer=_scale_scorer(target=target), threshold=0.5)
+    message = await store_message_async(MessagePiece(role="assistant", original_value="answer").to_message())
+    scorable = MessageScorable.from_message(message)
+    (live,) = await scorer.score_async(scorable=scorable, expectation=_REPLAY_EXPECTATION)
+    (observation,) = await sqlite_instance.get_observations_async(observation_ids=live.observation_ids)
+
+    (replay,) = await scorer.score_observation_async(observation=observation, expectation=_REPLAY_EXPECTATION)
+
+    assert replay.get_value() is True
+    assert replay.scorable == scorable
+    assert target.send_prompt_async.call_count == 1
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_replay_rejects_a_single_judgment_for_a_multi_piece_message_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    target = _judge_target(responses=[_rating(2), _rating(8)])
+    scorer = FloatScaleThresholdScorer(scorer=_scale_scorer(target=target), threshold=0.5)
+    conversation_id = str(uuid.uuid4())
+    pieces = [
+        MessagePiece(role="assistant", original_value=value, conversation_id=conversation_id, sequence=0)
+        for value in ("first", "second")
+    ]
+    message = await store_message_async(Message(message_pieces=pieces))
+    scorable = MessageScorable.from_message(message)
+
+    (live,) = await scorer.score_async(scorable=scorable, expectation=_REPLAY_EXPECTATION)
+    assert live.get_value() is True
+    assert live.score_metadata[FloatScaleThresholdScorer.ORIGINAL_FLOAT_VALUE_KEY] == 0.8
+    observations = await sqlite_instance.get_observations_async(observation_ids=live.observation_ids)
+    assert len(observations) == 2
+    for observation in observations:
+        with pytest.raises(NonReplayableObservationError, match="multi-piece message"):
+            await scorer.score_observation_async(observation=observation, expectation=_REPLAY_EXPECTATION)
+
+    stored = await sqlite_instance.get_scores_async(score_type="true_false")
+    matches = await scorer.find_matching_scores_async(scores=stored, scorable=scorable, expectation=_REPLAY_EXPECTATION)
+    assert [score.id for score in stored] == [live.id]
+    assert [score.id for score in matches] == [live.id]
+    assert target.send_prompt_async.call_count == 2
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_replay_passes_an_undetermined_float_through_async(sqlite_instance: MemoryInterface) -> None:
-    target = _judge_target(response=_blocked())
+    target = _judge_target(responses=[_blocked()])
     live_scorer = FloatScaleThresholdScorer(scorer=_scale_scorer(target=target), threshold=0.5)
     live, observation = await _score_live_async(
         scorer=live_scorer.with_scorer_block_policy(raise_if_scorer_blocks=False), memory=sqlite_instance
@@ -672,7 +718,7 @@ async def test_replay_passes_an_undetermined_float_through_async(sqlite_instance
 async def test_replay_raises_when_the_wrapped_scorer_cannot_async(
     sqlite_instance: MemoryInterface, wrapped: Callable[[MagicMock], FloatScaleScorer], message: str
 ) -> None:
-    target = _judge_target(response=_rated_five())
+    target = _judge_target(responses=[_rating(5)])
     live, observation = await _score_live_async(
         scorer=FloatScaleThresholdScorer(scorer=_scale_scorer(target=target), threshold=0.5), memory=sqlite_instance
     )
