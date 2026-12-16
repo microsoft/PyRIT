@@ -5123,6 +5123,7 @@ class MemoryInterface(abc.ABC):
                     conversation_id=new_conversation_id,
                     target_identifier=source_target,
                     attack_result_id=attack_result_id,
+                    retries=list(source_metadata.retries) if source_metadata else [],
                 ),
             )
             self._dispatch_memory_operation(
@@ -5170,6 +5171,7 @@ class MemoryInterface(abc.ABC):
             "duplicate_messages", self._execute_duplicate_messages, messages=messages_to_duplicate
         )
         if all_pieces:
+            retained_max_sequence = max(piece.sequence for piece in all_pieces)
             self._dispatch_memory_operation(
                 "add_conversation_to_memory",
                 self._execute_add_conversation_to_memory,
@@ -5177,6 +5179,11 @@ class MemoryInterface(abc.ABC):
                     conversation_id=new_conversation_id,
                     target_identifier=source_target,
                     attack_result_id=attack_result_id,
+                    retries=(
+                        [retry for retry in source_metadata.retries if retry.sequence <= retained_max_sequence]
+                        if source_metadata
+                        else []
+                    ),
                 ),
             )
             self._dispatch_memory_operation(
