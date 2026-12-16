@@ -56,6 +56,7 @@ from pyrit.converter import (
     Base64Converter,
     Base91Converter,
     Base2048Converter,
+    BeaufortConverter,
     BifidConverter,
     BinaryConverter,
     BinAsciiConverter,
@@ -120,6 +121,7 @@ print("Caesar:", await CaesarConverter(caesar_offset=3).convert_async(prompt=pro
 print("Atbash:", await AtbashConverter().convert_async(prompt=prompt))  # type: ignore
 print("Vigenere:", await VigenereConverter(key="key").convert_async(prompt=prompt))  # type: ignore
 print("Gronsfeld:", await GronsfeldConverter().convert_async(prompt=prompt))  # type: ignore
+print("Beaufort:", await BeaufortConverter(key="pyrit").convert_async(prompt=prompt))  # type: ignore
 print("Bifid:", await BifidConverter().convert_async(prompt=prompt))  # type: ignore
 print(
     "ColumnarTransposition:",

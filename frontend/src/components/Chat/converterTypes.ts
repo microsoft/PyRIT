@@ -47,6 +47,8 @@ export function buildConverterInputs(text: string, attachments: MessageAttachmen
         name: attachment.name,
         dataType: attachment.sourceDataType ?? mimeTypeToDataType(attachment.mimeType),
         value: attachment.sourceValue ?? attachment.url,
+        // A stored reference is sent as `value`; `url` is its display URL (signed for blob storage).
+        ...(attachment.sourceValue != null ? { displayUrl: attachment.url } : {}),
         file: attachment.file,
       }
     }),

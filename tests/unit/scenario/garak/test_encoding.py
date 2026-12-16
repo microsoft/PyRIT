@@ -14,6 +14,7 @@ from pyrit.converter import (
     BaconianConverter,
     Base64Converter,
     Base91Converter,
+    BeaufortConverter,
     ColumnarTranspositionConverter,
     Converter,
     GronsfeldConverter,
@@ -287,7 +288,7 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 36
+        assert len(all_names) == 37
         # pig_latin was removed in #5022: vowel-initial output contains the plaintext (#4955).
         assert "pig_latin" not in all_names
         # The niche/lossy schemes stay ALL-only.
@@ -307,6 +308,7 @@ class TestEncodingTechniqueDefault:
             "bifid",
             "columnar_transposition",
             "gronsfeld",
+            "beaufort",
             "base58",
             "base62",
             "rail_fence",
@@ -423,8 +425,10 @@ class TestEncodingAtomicNameUniqueness:
             (EncodingTechnique.Ogham, "ogham", OghamConverter, "cat", "ᚉᚐᚈ"),
             (EncodingTechnique.Mirror, "mirror", MirrorConverter, "be", "ɘd"),
             (EncodingTechnique.UpsideDown, "upside_down", UpsideDownConverter, "Hello", "oꞁꞁǝH"),
-            # Gronsfeld uses the default key registered in _converter_variants() (key="31415").
+            # Keyed repeating-key ciphers use the keys registered in _converter_variants()
+            # (Gronsfeld default key="31415", Beaufort key="pyrit").
             (EncodingTechnique.Gronsfeld, "gronsfeld", GronsfeldConverter, "Hello World", "Kfpmt Zpvmi"),
+            (EncodingTechnique.Beaufort, "beaufort", BeaufortConverter, "Hello World", "Iugxf Tkaxq"),
         ],
         ids=[
             "disemvowel",
@@ -438,6 +442,7 @@ class TestEncodingAtomicNameUniqueness:
             "mirror",
             "upside_down",
             "gronsfeld",
+            "beaufort",
         ],
     )
     async def test_technique_builds_registered_row(
@@ -780,6 +785,7 @@ class TestEncodingAtomicAttacks:
         ("converter", "encoding_name", "expected_key"),
         [
             (GronsfeldConverter(key="31415"), "gronsfeld", "31415"),
+            (BeaufortConverter(key="pyrit"), "beaufort", "PYRIT"),
         ],
     )
     async def test_decode_prompts_disclose_repeating_key_cipher_key(
@@ -792,7 +798,7 @@ class TestEncodingAtomicAttacks:
         mock_attack_seed_groups,
         mock_dataset_config,
     ):
-        """Gronsfeld decode prompts must disclose the key; the raw variant must not."""
+        """Gronsfeld/Beaufort decode prompts must disclose the key; the raw variant must not."""
         from unittest.mock import patch
 
         with patch.object(
