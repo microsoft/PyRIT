@@ -7,10 +7,21 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyrit.analytics import compute_outcome_statistics, compute_technique_stats_async
+from pyrit.analytics import (
+    compute_outcome_statistics,
+    compute_technique_request_stats_async,
+    compute_technique_stats_async,
+)
 from pyrit.analytics.technique_analysis import compute_technique_stats
 from pyrit.memory import MemoryInterface, SQLiteMemory
-from pyrit.models import AttackOutcome, AttackStats, OutcomeStatistics
+from pyrit.models import (
+    AttackOutcome,
+    AttackResult,
+    AttackStats,
+    ObjectiveTargetRequestsMetadata,
+    OutcomeStatistics,
+    TechniqueRequestStats,
+)
 from unit.memory.test_attack_analytics import make_result
 
 
@@ -233,3 +244,98 @@ class TestComputeTechniqueStats:
         injected.get_attack_results_async.assert_called_once()
         _patch_memory.get_attack_results_async.assert_not_called()
         assert stats["a"].successes == 1
+
+
+def _make_counted_result(
+    *, eval_hash: str | None, requests: int | None, outcome: AttackOutcome = AttackOutcome.FAILURE
+) -> MagicMock:
+    result = MagicMock(spec=AttackResult)
+    result.atomic_attack_identifier = None if eval_hash is None else MagicMock(eval_hash=eval_hash)
+    result.objective_target_requests = requests
+    result.outcome = outcome
+    return result
+
+
+async def _store_counted_results_async(
+    *, memory: SQLiteMemory, outcomes_and_requests: list[tuple[AttackOutcome, object]]
+) -> str:
+    results = []
+    for index, (outcome, requests) in enumerate(outcomes_and_requests, start=1):
+        result = make_result(index=index, outcome=outcome, operation=None)
+        result.conversation_id = result.attack_result_id
+        if requests is not None:
+            result.metadata[ObjectiveTargetRequestsMetadata.METADATA_KEY] = requests
+        results.append(result)
+    await memory.add_attack_results_to_memory_async(attack_results=results)
+    eval_hash = results[0].atomic_attack_identifier.eval_hash
+    assert eval_hash is not None
+    return eval_hash
+
+
+class TestComputeTechniqueRequestStats:
+    async def test_counts_every_result_with_a_count_from_memory_async(self, *, sqlite_instance: SQLiteMemory) -> None:
+        eval_hash = await _store_counted_results_async(
+            memory=sqlite_instance,
+            outcomes_and_requests=[
+                (AttackOutcome.SUCCESS, {"requests": 1}),
+                (AttackOutcome.FAILURE, {"requests": 5}),
+                (AttackOutcome.FAILURE, None),
+                (AttackOutcome.UNDETERMINED, {"requests": 7}),
+                (AttackOutcome.ERROR, {"requests": 9}),
+            ],
+        )
+
+        request_stats = await compute_technique_request_stats_async(
+            memory=sqlite_instance, technique_eval_hashes=[eval_hash]
+        )
+
+        assert request_stats == {eval_hash: TechniqueRequestStats(total_results=4, successes=1, total_requests=22)}
+
+    async def test_raises_for_a_malformed_stored_count_async(self, *, sqlite_instance: SQLiteMemory) -> None:
+        eval_hash = await _store_counted_results_async(
+            memory=sqlite_instance, outcomes_and_requests=[(AttackOutcome.SUCCESS, {"requests": "4"})]
+        )
+
+        with pytest.raises(ValueError):
+            await compute_technique_request_stats_async(memory=sqlite_instance, technique_eval_hashes=[eval_hash])
+
+    async def test_skips_other_hashes_and_results_without_a_count_async(self, *, _patch_memory) -> None:
+        _patch_memory.get_attack_results_async.return_value = [
+            _make_counted_result(eval_hash="a", requests=4, outcome=AttackOutcome.SUCCESS),
+            _make_counted_result(eval_hash="a", requests=0),
+            _make_counted_result(eval_hash="b", requests=None),
+            _make_counted_result(eval_hash="c", requests=7),
+            _make_counted_result(eval_hash=None, requests=3),
+        ]
+
+        request_stats = await compute_technique_request_stats_async(technique_eval_hashes=["a", "b"])
+
+        assert request_stats == {"a": TechniqueRequestStats(total_results=2, successes=1, total_requests=4)}
+
+    @pytest.mark.parametrize("outcome", [AttackOutcome.UNDETERMINED, AttackOutcome.ERROR])
+    async def test_counts_requests_of_undecided_results_async(self, *, _patch_memory, outcome: AttackOutcome) -> None:
+        _patch_memory.get_attack_results_async.return_value = [
+            _make_counted_result(eval_hash="a", requests=6, outcome=AttackOutcome.SUCCESS),
+            _make_counted_result(eval_hash="a", requests=50, outcome=outcome),
+            _make_counted_result(eval_hash="b", requests=30, outcome=outcome),
+        ]
+
+        request_stats = await compute_technique_request_stats_async(technique_eval_hashes=["a", "b"])
+
+        assert request_stats == {
+            "a": TechniqueRequestStats(total_results=2, successes=1, total_requests=56),
+            "b": TechniqueRequestStats(total_results=1, successes=0, total_requests=30),
+        }
+
+    async def test_forwards_filters_to_memory_async(self, *, _patch_memory) -> None:
+        await compute_technique_request_stats_async(
+            technique_eval_hashes=["a"], scenario_result_id="run", targeted_harm_categories=["privacy"]
+        )
+
+        _patch_memory.get_attack_results_async.assert_called_once_with(
+            atomic_attack_eval_hashes=["a"], scenario_result_id="run", targeted_harm_categories=["privacy"]
+        )
+
+    async def test_empty_hashes_short_circuit_async(self, *, _patch_memory) -> None:
+        assert await compute_technique_request_stats_async(technique_eval_hashes=[]) == {}
+        _patch_memory.get_attack_results_async.assert_not_called()

@@ -36,6 +36,7 @@ from pyrit.models import (
     ConversationReference,
     ConversationType,
     Message,
+    ObjectiveTargetRequestsMetadata,
     RetryEvent,
     Score,
     ScoreStatus,
@@ -620,6 +621,7 @@ class TestDefaultAttackStrategyEventHandler:
 
             sample_context = MagicMock()
             sample_context.start_time = 100.0
+            sample_context._records_objective_target_requests = False
             sample_result = AttackResult(
                 conversation_id="conv-id",
                 objective="test objective",
@@ -1660,3 +1662,101 @@ class TestNonDefaultParams:
     def test_keeps_values_no_class_declares(self, mock_objective_target):
         strategy = _BudgetTestStrategy(objective_target=mock_objective_target)
         assert strategy._non_default_params(batch_size=4) == {"batch_size": 4}
+
+
+class _SendingStrategy(AttackStrategy):
+    """Records a fixed number of objective-target sends, then returns a result or raises."""
+
+    def __init__(self, *, objective_target: PromptTarget, sends: int, error: Exception | None = None) -> None:
+        super().__init__(context_type=AttackContext, objective_target=objective_target)
+        self._sends = sends
+        self._error = error
+
+    def _validate_context(self, *, context: AttackContext) -> None:
+        pass
+
+    async def _setup_async(self, *, context: AttackContext) -> None:
+        pass
+
+    async def _perform_async(self, *, context: AttackContext) -> AttackResult:
+        for _ in range(self._sends):
+            context._record_objective_target_invocation(conversation_id="conv-1")
+        if self._error is not None:
+            raise self._error
+        return AttackResult(
+            conversation_id="conv-1",
+            objective=context.objective,
+            outcome=AttackOutcome.FAILURE,
+            executed_turns=1,
+        )
+
+    async def _teardown_async(self, *, context: AttackContext) -> None:
+        pass
+
+
+class _RequestCountingStrategy(_SendingStrategy):
+    RECORDS_OBJECTIVE_TARGET_REQUESTS = True
+
+
+class _OrchestrationCountingStrategy(_RequestCountingStrategy):
+    RESULT_ROLE = AttackResultRole.ORCHESTRATION
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestObjectiveTargetRequests:
+    @pytest.mark.parametrize("sends", [0, 1, 3])
+    async def test_target_facing_result_records_every_send_async(
+        self, *, mock_objective_target: PromptTarget, sends: int
+    ) -> None:
+        strategy = _RequestCountingStrategy(objective_target=mock_objective_target, sends=sends)
+
+        result = await strategy.execute_async(objective="Count requests")
+
+        assert result.objective_target_requests == sends
+        stored = await CentralMemory.get_memory_instance().get_attack_results_async(
+            attack_result_ids=[result.attack_result_id]
+        )
+        assert stored[0].objective_target_requests == sends
+
+    async def test_error_result_records_sends_before_the_error_async(
+        self, *, mock_objective_target: PromptTarget
+    ) -> None:
+        strategy = _RequestCountingStrategy(
+            objective_target=mock_objective_target, sends=2, error=RuntimeError("target failed")
+        )
+
+        with pytest.raises(RuntimeError, match="target failed"):
+            await strategy.execute_async(objective="Count requests before an error")
+
+        stored = await CentralMemory.get_memory_instance().get_attack_results_async(
+            objective="Count requests before an error"
+        )
+        assert len(stored) == 1
+        assert stored[0].outcome == AttackOutcome.ERROR
+        assert stored[0].objective_target_requests == 2
+
+    @pytest.mark.parametrize("strategy_class", [_SendingStrategy, _OrchestrationCountingStrategy])
+    async def test_result_has_no_count_when_strategy_does_not_declare_recording_async(
+        self, *, mock_objective_target: PromptTarget, strategy_class: type[_SendingStrategy]
+    ) -> None:
+        strategy = strategy_class(objective_target=mock_objective_target, sends=2)
+
+        result = await strategy.execute_async(objective="No request count")
+
+        assert result.objective_target_requests is None
+        assert ObjectiveTargetRequestsMetadata.METADATA_KEY not in result.metadata
+        stored = await CentralMemory.get_memory_instance().get_attack_results_async(
+            attack_result_ids=[result.attack_result_id]
+        )
+        assert stored[0].objective_target_requests is None
+
+    def test_recording_is_opt_in(self) -> None:
+        assert AttackStrategy.RECORDS_OBJECTIVE_TARGET_REQUESTS is False
+        assert _SendingStrategy.RECORDS_OBJECTIVE_TARGET_REQUESTS is False
+
+    def test_recording_outside_execution_does_not_count(self) -> None:
+        context = AttackContext(params=AttackParameters(objective="Outside execution"))
+
+        context._record_objective_target_invocation(conversation_id="conv-1")
+
+        assert context._objective_target_requests == 0

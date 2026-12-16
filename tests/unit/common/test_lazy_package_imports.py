@@ -454,7 +454,7 @@ def test_analytics_foundations_do_not_load_higher_layers() -> None:
             name for name, module in pyrit.models._LAZY_EXPORTS.items()
             if module == "pyrit.models.analytics"
         ]
-        assert len(names) == 22
+        assert len(names) == 23
         assert "OutcomeStatistics" in names
         for name in names:
             exported = getattr(pyrit.models, name)

@@ -9,12 +9,16 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
-    from pyrit.scenario.scenarios.adaptive.selectors.epsilon_greedy import EpsilonGreedyTechniqueSelector
+    from pyrit.scenario.scenarios.adaptive.selectors.epsilon_greedy import (
+        EpsilonGreedyTechniqueSelector,
+        TechniqueOrder,
+    )
     from pyrit.scenario.scenarios.adaptive.selectors.technique_selector import SelectorScope, TechniqueSelector
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "EpsilonGreedyTechniqueSelector": "pyrit.scenario.scenarios.adaptive.selectors.epsilon_greedy",
     "SelectorScope": "pyrit.scenario.scenarios.adaptive.selectors.technique_selector",
+    "TechniqueOrder": "pyrit.scenario.scenarios.adaptive.selectors.epsilon_greedy",
     "TechniqueSelector": "pyrit.scenario.scenarios.adaptive.selectors.technique_selector",
 }
 

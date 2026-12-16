@@ -160,6 +160,8 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         system_prompt_variables=("objective", "max_turns", "conversation_context"),
     )
 
+    RECORDS_OBJECTIVE_TARGET_REQUESTS = True
+
     @apply_defaults
     def __init__(
         self,

@@ -76,6 +76,8 @@ class PromptSendingAttack(SingleTurnAttackStrategy):
     # Unlike other attacks, prompt sending also works against targets that never reply.
     TARGET_REQUIREMENTS = TargetRequirements()
 
+    RECORDS_OBJECTIVE_TARGET_REQUESTS = True
+
     @apply_defaults
     def __init__(
         self,

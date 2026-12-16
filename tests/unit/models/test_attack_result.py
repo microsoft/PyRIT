@@ -16,6 +16,7 @@ from pyrit.models import (
     ConversationReference,
     ConversationType,
     MessagePiece,
+    ObjectiveTargetRequestsMetadata,
     RetryEvent,
     Score,
 )
@@ -404,6 +405,31 @@ def test_technique_name_reads_a_non_empty_string_from_metadata(metadata: dict, e
     result = AttackResult(conversation_id="conv-1", objective="test", metadata=metadata)
 
     assert result.technique_name == expected
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({ObjectiveTargetRequestsMetadata.METADATA_KEY: {"requests": 4}}, 4),
+        ({ObjectiveTargetRequestsMetadata.METADATA_KEY: {"requests": 0}}, 0),
+        ({}, None),
+    ],
+)
+def test_objective_target_requests_reads_the_recorded_count(metadata: dict, expected: int | None) -> None:
+    result = AttackResult(conversation_id="conv-1", objective="test", metadata=metadata)
+
+    assert result.objective_target_requests == expected
+
+
+def test_objective_target_requests_raises_for_a_malformed_count() -> None:
+    result = AttackResult(
+        conversation_id="conv-1",
+        objective="test",
+        metadata={ObjectiveTargetRequestsMetadata.METADATA_KEY: {"requests": "4"}},
+    )
+
+    with pytest.raises(ValueError):
+        _ = result.objective_target_requests
 
 
 class TestAttackResultValidation:

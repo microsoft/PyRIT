@@ -16,6 +16,7 @@ from pyrit.models.component_spec import RegisteredComponentReference  # noqa: TC
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
 from pyrit.models.messages.conversation_reference import ConversationReference, ConversationType
 from pyrit.models.messages.message_piece import MessagePiece
+from pyrit.models.results.objective_target_requests_metadata import ObjectiveTargetRequestsMetadata
 from pyrit.models.results.strategy_result import StrategyResult
 from pyrit.models.retry_event import RetryEvent
 from pyrit.models.score import Score
@@ -310,6 +311,17 @@ class AttackResult(StrategyResult, Generic[_ResponsePieceT, _ScoreT]):
     def last_score(self) -> Score | None:
         """The human score when present, otherwise the automated score."""
         return self.human_score or self.automated_score
+
+    @property
+    def objective_target_requests(self) -> int | None:
+        """
+        The number of requests the attack sent to the objective target, or None when not recorded.
+
+        Raises:
+            ValueError: If the stored count is malformed.
+        """
+        recorded = ObjectiveTargetRequestsMetadata.from_metadata(metadata=self.metadata)
+        return None if recorded is None else recorded.requests
 
     @property
     def technique_name(self) -> str | None:

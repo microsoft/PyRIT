@@ -1648,6 +1648,8 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
         system_prompt_variables=("objective", "desired_prefix", "conversation_context"),
     )
 
+    RECORDS_OBJECTIVE_TARGET_REQUESTS = True
+
     @classmethod
     def validate_constructor_parameters(cls, params: dict[str, Any]) -> None:
         """Validate TAP search limits without constructing an attack."""
