@@ -37,13 +37,37 @@ from pyrit.models import (
 from pyrit.scenario.core.technique_requirements import PreparedSeedGroup, prepare_seed_group
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.attack_technique import AttackTechnique
     from pyrit.score import ScorerSelection, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
+
+
+def simulated_conversation_chat_eval_hash(
+    *, adversarial_chat: PromptTarget | None, seed_groups: Iterable[AttackSeedGroup]
+) -> str | None:
+    """
+    Compute the behavioral hash of the chat that generates simulated conversations for these groups.
+
+    The executor only uses this chat to generate simulated conversations, so it is part of an
+    attack's identity only then. The objective-target projection is the standard behavioral
+    projection for any target: operational settings such as endpoints and rate limits do not
+    change the hash.
+
+    Args:
+        adversarial_chat (PromptTarget | None): The chat forwarded to the executor.
+        seed_groups (Iterable[AttackSeedGroup]): The prepared execution groups.
+
+    Returns:
+        str | None: The chat's eval hash, or ``None`` when no group has a simulated conversation
+            or no chat is supplied.
+    """
+    if adversarial_chat is None or not any(group.has_simulated_conversation for group in seed_groups):
+        return None
+    return ObjectiveTargetEvaluationIdentifier(adversarial_chat.get_identifier()).eval_hash
 
 
 def compute_atomic_group_id(
@@ -209,15 +233,9 @@ class AtomicAttack:
             for group in seed_groups
         }
         self._adversarial_chat = adversarial_chat
-        # The executor only uses this chat to generate simulated conversations, so it is part of
-        # this attack's identity only then. The objective-target projection is the standard
-        # behavioral projection for any target: operational settings such as endpoints and rate
-        # limits do not change the hash.
-        self._simulated_conversation_adversarial_chat_eval_hash = (
-            ObjectiveTargetEvaluationIdentifier(adversarial_chat.get_identifier()).eval_hash
-            if adversarial_chat is not None
-            and any(prepared.seed_group.has_simulated_conversation for prepared in self._prepared_seed_groups.values())
-            else None
+        self._simulated_conversation_adversarial_chat_eval_hash = simulated_conversation_chat_eval_hash(
+            adversarial_chat=adversarial_chat,
+            seed_groups=(prepared.seed_group for prepared in self._prepared_seed_groups.values()),
         )
         self._objective_scorer = objective_scorer
         self._objective_scorer_selection = objective_scorer_selection

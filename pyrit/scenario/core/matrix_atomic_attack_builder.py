@@ -318,7 +318,6 @@ def build_matrix_atomic_attacks(
     technique_converters: dict[str, list[Converter]] | None = None,
     extra_factories: dict[str, AttackTechniqueFactory] | None = None,
     scorer_requirements: ScorerRequirements | None = None,
-    include_baseline: bool | None = None,
 ) -> list[AtomicAttack]:
     """
     Build a matrix-shaped scenario's atomic attacks from its resolved context in one call.
@@ -352,11 +351,10 @@ def build_matrix_atomic_attacks(
             can offer techniques without registering them globally.
         scorer_requirements (ScorerRequirements | None): What the scenario and its resolved run
             configuration require from the objective scorer. Dataset sources add their own.
-        include_baseline (bool | None): Whether to build the baseline. Defaults to None, which
-            uses ``context.include_baseline``.
 
     Returns:
-        list[AtomicAttack]: The generated atomic attacks, baseline first when one is built.
+        list[AtomicAttack]: The generated atomic attacks, baseline first when
+        ``context.include_baseline`` is set.
     """
     builder = MatrixAtomicAttackBuilder(
         objective_target=context.objective_target,
@@ -370,7 +368,7 @@ def build_matrix_atomic_attacks(
         dataset_groups=context.seed_groups_by_dataset,
         display_group_fn=display_group_fn,
         technique_converters=(context.technique_converters if technique_converters is None else technique_converters),
-        include_baseline=context.include_baseline if include_baseline is None else include_baseline,
+        include_baseline=context.include_baseline,
         dataset_scorer_requirements=context.dataset_config.get_scorer_requirements_by_dataset(),
     )
 

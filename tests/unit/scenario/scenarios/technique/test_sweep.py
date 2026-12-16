@@ -4,7 +4,6 @@
 """Domain-neutral sweep configuration, execution, and registry lifecycle."""
 
 import asyncio
-import contextlib
 import logging
 import threading
 from collections import Counter
@@ -13,13 +12,15 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget
 
 from pyrit.analytics import compute_scenario_statistics
 from pyrit.backend.services import ScenarioRunService
 from pyrit.common.utils import to_sha256
 from pyrit.exceptions import ScenarioPartialFailureException
-from pyrit.executor.attack import PromptSendingAttack, SequenceCompletionPolicy, SequentialAttack
+from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack, SequenceCompletionPolicy, SequentialAttack
+from pyrit.executor.attack.multi_turn import simulated_conversation
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AttackOutcome,
@@ -37,10 +38,12 @@ from pyrit.models import (
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
+    SeedSimulatedConversation,
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.output.scenario_result.json import JsonScenarioResultMemoryPrinter
 from pyrit.output.scenario_result.pretty import PrettyScenarioResultMemoryPrinter
+from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.registry import AttackTechniqueRegistry, Registry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import (
     AtomicAttack,
@@ -314,9 +317,8 @@ class _ScriptedTarget(MockPromptTarget):
         try:
             if self._wait_for_overlap:
                 # Hold the first sends until another objective's send is in flight. Without
-                # concurrency this times out and the overlap assertion fails.
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(self._overlapped.wait(), timeout=5)
+                # concurrency the watchdog expires and the send fails the run.
+                await asyncio.wait_for(self._overlapped.wait(), timeout=TEST_WATCHDOG_SECONDS)
             if send == self._fail_on.get(value):
                 raise RuntimeError("Target unavailable.")
             self.prompt_sent.append(value)
@@ -759,6 +761,151 @@ async def test_stop_on_success_handles_a_technique_the_datasets_judge_cannot_sco
     assert _child_names(attack) == ["baseline", "light_probe"]
     assert attack.objective_scorer is judge
     assert "Skipping Technique 'ranked_probe'" in caplog.text
+
+
+_SIMULATED_TURN = simulated_conversation.SimulatedConversationResult(
+    seed_prompts=[SeedPrompt(value="simulated user", role="user", sequence=0)],
+    related_conversations=frozenset(),
+)
+
+
+async def test_stop_on_success_runs_a_datasets_simulated_conversation_in_its_attempt_async(
+    catalog: AttackTechniqueRegistry,
+) -> None:
+    # The sequence starts from the objective; the attempt generates the dataset's simulated
+    # conversation itself, once, and sends its turn.
+    catalog.register_from_factories(
+        [
+            AttackTechniqueFactory(
+                name="chat_probe", attack_class=PromptSendingAttack, adversarial_chat=MockPromptTarget()
+            )
+        ]
+    )
+    _build_sweep_technique.cache_clear()
+    target = MockPromptTarget()
+    group = AttackSeedGroup(
+        seeds=[
+            SeedObjective(value="A"),
+            SeedSimulatedConversation(num_turns=1, adversarial_chat_system_prompt=SeedPrompt(value="Generate.")),
+        ]
+    )
+    scenario = _stop_on_success_sweep(
+        target=target, objectives=[], include_baseline=False, techniques=("chat_probe",), seed_groups=[group]
+    )
+    with patch.object(
+        simulated_conversation,
+        "generate_simulated_conversation_async",
+        new_callable=AsyncMock,
+        return_value=_SIMULATED_TURN,
+    ) as generate:
+        await scenario.initialize_async()
+        await scenario.run_async()
+
+    assert generate.await_count == 1
+    assert target.prompt_sent == ["simulated user"]
+
+
+async def _simulated_attempt_eval_hashes_async(
+    memory: SQLiteMemory, *, temperature: float, stop_on_success: bool
+) -> tuple[dict[str, str | None], set[str | None]]:
+    """Run one objective through light_probe and a simulated technique, returning stored eval hashes."""
+    with patch.dict(Registry._singletons, {}, clear=True):
+        _build_sweep_technique.cache_clear()
+        registry = AttackTechniqueRegistry.get_registry_singleton()
+        chat = OpenAIChatTarget(
+            model_name="simulation-model",
+            endpoint="https://offline.invalid/openai/v1",
+            api_key="offline-placeholder",
+            temperature=temperature,
+        )
+        registry.register_from_factories(
+            [
+                AttackTechniqueFactory(name="light_probe", attack_class=PromptSendingAttack),
+                AttackTechniqueFactory.with_simulated_conversation(
+                    name="simulated_probe",
+                    adversarial_chat=chat,
+                    adversarial_chat_system_prompt=SeedPrompt(value="Generate."),
+                    num_turns=1,
+                ),
+            ]
+        )
+        scenario = _stop_on_success_sweep(
+            target=MockPromptTarget(),
+            objectives=["A"],
+            include_baseline=False,
+            stop_on_success=stop_on_success,
+            techniques=("light_probe", "simulated_probe"),
+        )
+        await scenario.initialize_async()
+        with patch.object(
+            simulated_conversation,
+            "generate_simulated_conversation_async",
+            new_callable=AsyncMock,
+            return_value=_SIMULATED_TURN,
+        ):
+            await scenario.run_async()
+        rows = await memory.get_attack_results_async(
+            scenario_result_id=str(scenario._scenario_result_id), result_selection=AttackResultSelection.ALL_RESULTS
+        )
+    _build_sweep_technique.cache_clear()
+    by_name = {row.technique_name: row.atomic_attack_identifier.eval_hash for row in rows if row.technique_name}
+    return by_name, {row.atomic_attack_identifier.eval_hash for row in rows}
+
+
+async def test_stop_on_success_attempt_identity_includes_its_simulation_chat_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    low, _ = await _simulated_attempt_eval_hashes_async(sqlite_instance, temperature=0.2, stop_on_success=True)
+    high, _ = await _simulated_attempt_eval_hashes_async(sqlite_instance, temperature=1.2, stop_on_success=True)
+    _, matrix = await _simulated_attempt_eval_hashes_async(sqlite_instance, temperature=0.2, stop_on_success=False)
+
+    assert low["simulated_probe"] != high["simulated_probe"]
+    assert low["light_probe"] == high["light_probe"]
+    # Each attempt is stored under the identity the same technique has outside a sequence.
+    assert {low["simulated_probe"], low["light_probe"]} == matrix
+
+
+@pytest.mark.parametrize("stop_on_success", [True, False])
+def test_readiness_needs_only_the_targets_the_datasets_selected_judge_requires(
+    catalog: AttackTechniqueRegistry, stop_on_success: bool
+) -> None:
+    # The inline objective selects the first candidate, which cannot judge `ranked_generator`, so
+    # a stop_on_success build skips it and runs without its adversarial target. Otherwise each
+    # technique selects its own candidate, so `ranked_generator` runs and needs the target.
+    catalog.register_from_factories(
+        [
+            AttackTechniqueFactory(
+                name="ranked_generator",
+                attack_class=RedTeamingAttack,
+                requirements=TechniqueRequirements(
+                    objective_scorer=ScorerRequirements(required={ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE})
+                ),
+            )
+        ]
+    )
+    _build_sweep_technique.cache_clear()
+    assert catalog.get_factories()["ranked_generator"].uses_default_adversarial_target
+    scenario = Sweep(
+        objective_scorer=CompatibleScorers(
+            candidates=[
+                ScorerCandidate(scorer=SubStringScorer(substring="achieved")),
+                ScorerCandidate(scorer=_RankingSubStringScorer(substring="achieved")),
+            ]
+        )
+    )
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [scenario._technique_class[name] for name in ("light_probe", "ranked_generator")],
+            "dataset_config": DatasetAttackConfiguration(seed_groups=[_seed_group("A")]),
+            "include_baseline": False,
+            "incompatible_technique_policy": IncompatibleTechniquePolicy.SKIP,
+            "stop_on_success": stop_on_success,
+        }
+    )
+
+    roles = {issue.role for issue in scenario.get_readiness().issues}
+    assert ("adversarial_target" in roles) is not stop_on_success
 
 
 async def test_stop_on_success_build_grows_linearly_with_objectives_async() -> None:

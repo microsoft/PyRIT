@@ -21,6 +21,7 @@ from pyrit.models import (
     Identifiable,
     SeedIdentifier,
 )
+from pyrit.scenario.core.atomic_attack import simulated_conversation_chat_eval_hash
 from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
     TechniqueRequirements,
@@ -106,8 +107,9 @@ class AttackTechnique(Identifiable):
         Package one attempt of this technique against a seed group as a ``SequentialAttack`` child.
 
         The group is prepared with this technique's seeds and requirements. The child records
-        this technique's identity, any applied seed-group adaptation, and, when given, the
-        registered technique name, so its persisted result is attributed like a scenario attack.
+        this technique's identity, including the chat that generates its simulated conversation,
+        any applied seed-group adaptation, and, when given, the registered technique name, so its
+        persisted result is attributed like a scenario attack.
 
         Args:
             seed_group (AttackSeedGroup): The source seed group to attack.
@@ -123,23 +125,44 @@ class AttackTechnique(Identifiable):
             seed_group=seed_group, requirements=self._requirements.seed_group, seed_technique=self._seed_technique
         )
         technique_identifier = self.get_identifier()
+        simulation_chat_hash = simulated_conversation_chat_eval_hash(
+            adversarial_chat=adversarial_chat, seed_groups=[prepared.seed_group]
+        )
+        technique_eval_hash = AtomicAttackEvaluationIdentifier(
+            AtomicAttackIdentifier.build(
+                technique_identifier=technique_identifier,
+                simulated_conversation_adversarial_chat_eval_hash=simulation_chat_hash,
+            )
+        ).eval_hash
         metadata: dict[str, Any] = {}
         if technique_name is not None:
             metadata[AttackResult.TECHNIQUE_NAME_METADATA_KEY] = technique_name
         if prepared.adaptation is not None:
             metadata["seed_group_adaptation"] = {
                 "source_seed_group_id": seed_group.logical_id,
-                "technique_eval_hash": AtomicAttackEvaluationIdentifier(
-                    AtomicAttackIdentifier.build(technique_identifier=technique_identifier)
-                ).eval_hash,
+                "technique_eval_hash": technique_eval_hash,
                 "adaptation": prepared.adaptation,
             }
+        # The simulation chat is part of the child's behavior, so its identity is prepared like an
+        # atomic attack's; children without one keep the identity the sequence derives for them.
+        atomic_attack_identifier = (
+            AtomicAttackIdentifier.from_component_identifier(
+                AtomicAttackIdentifier.build(
+                    technique_identifier=technique_identifier,
+                    seed_group=seed_group,
+                    simulated_conversation_adversarial_chat_eval_hash=simulation_chat_hash,
+                ).with_eval_hash(technique_eval_hash)
+            )
+            if simulation_chat_hash is not None
+            else None
+        )
         return SequentialChildAttack(
             strategy=self._attack,
             seed_group=prepared.seed_group,
             adversarial_chat=adversarial_chat,
             objective_scorer=objective_scorer,
             memory_labels=dict(memory_labels or {}),
+            atomic_attack_identifier=atomic_attack_identifier,
             technique_identifier=technique_identifier,
             identity_seed_group=seed_group,
             result_metadata=metadata,

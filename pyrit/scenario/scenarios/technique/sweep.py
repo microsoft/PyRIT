@@ -24,8 +24,10 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
+    SeedGroupRequirements,
 )
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry
+from pyrit.scenario.core import INLINE_DATASET_NAME
 from pyrit.scenario.core.atomic_attack import AtomicAttack, name_objective_attacks
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
@@ -35,6 +37,7 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
     select_dataset_objective_scorer,
 )
 from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.technique_requirements import IncompatibleTechniquePolicy, TechniqueRequirements
 from pyrit.score import CompatibleScorers, ScorerRequirements
 
 if TYPE_CHECKING:
@@ -42,6 +45,7 @@ if TYPE_CHECKING:
 
     from pyrit.executor.attack import SequentialChildAttack
     from pyrit.models import AttackSeedGroup, BoundedDatasetSize
+    from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.score import ScorerCandidate, ScorerSelection, TrueFalseScorer
@@ -50,6 +54,9 @@ logger = logging.getLogger(__name__)
 
 #: Name the baseline attempt records as its technique inside a ``stop_on_success`` sequence.
 _BASELINE_TECHNIQUE_NAME = "baseline"
+
+#: A ``stop_on_success`` sequence runs from the objective; its attempts prepare the rest of the group.
+_OBJECTIVE_ONLY_SEQUENCE = TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True))
 
 
 @AttackTechniqueRegistry.cache_scenario_technique_class
@@ -160,6 +167,62 @@ class Sweep(Scenario):
                 "technique.sweep requires an explicit objective_scorer or a registered default objective scorer."
             )
         return super()._get_default_objective_scorer()
+
+    def _skips_technique(self, factory: AttackTechniqueFactory) -> bool:
+        """
+        With ``stop_on_success`` and a pool, judge each technique only by the candidates a dataset can select.
+
+        Each dataset's objectives are judged by the one candidate selected for them, so building
+        skips a technique that none of those judges can score. Before the objectives are loaded, a
+        dataset can select any candidate from the first one meeting its requirements; inline
+        objectives also bound the selection by the one they select.
+
+        Args:
+            factory (AttackTechniqueFactory): The selected attack technique.
+
+        Returns:
+            bool: True when the base check skips the technique, or under SKIP when no candidate a
+                dataset can select meets the technique's requirements.
+        """
+        if super()._skips_technique(factory):
+            return True
+        if (
+            not self.params.get("stop_on_success")
+            or self._incompatible_technique_policy is not IncompatibleTechniquePolicy.SKIP
+        ):
+            return False
+        try:
+            pool = self._objective_scorer_input
+        except ValueError:
+            return False
+        if not isinstance(pool, CompatibleScorers):
+            return False
+        config = self._dataset_config
+        inline_groups = config._inline_attack_groups()
+        dataset_requirements = config.get_scorer_requirements_by_dataset()
+        scorer_requirements = self._get_objective_scorer_requirements()
+        judges: list[TrueFalseScorer] = []
+        for dataset_name in config.dataset_names or [INLINE_DATASET_NAME]:
+            requirements = ScorerRequirements.combine(scorer_requirements, dataset_requirements.get(dataset_name))
+            try:
+                first = select_dataset_objective_scorer(
+                    pool=pool, dataset_name=dataset_name, seed_groups=[], requirements=requirements
+                )
+                last = (
+                    select_dataset_objective_scorer(
+                        pool=pool, dataset_name=dataset_name, seed_groups=inline_groups, requirements=requirements
+                    )
+                    if inline_groups is not None
+                    else None
+                )
+            except ValueError:
+                # Building reports a dataset no candidate can judge.
+                return False
+            if first is None:
+                return False
+            stop = last.candidate_index + 1 if last is not None else len(pool.candidates)
+            judges.extend(candidate.scorer for candidate in pool.candidates[first.candidate_index : stop])
+        return all(factory.check_objective_scorer(scorer=judge) for judge in judges)
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
         """
@@ -290,12 +353,15 @@ class Sweep(Scenario):
                     AtomicAttack(
                         atomic_attack_name=atomic_attack_name,
                         display_group=dataset_name,
+                        # Each attempt prepares the dataset's prompts and simulated conversation for
+                        # itself, so the sequence runs from the objective alone.
                         attack_technique=AttackTechnique(
                             attack=SequentialAttack(
                                 objective_target=context.objective_target,
                                 child_attacks=children,
                                 completion_policy=SequenceCompletionPolicy.FIRST_SUCCESS,
                             ),
+                            requirements=_OBJECTIVE_ONLY_SEQUENCE,
                             adversarial_prompts=group.adversarial_prompts,
                         ),
                         seed_groups=[group],
@@ -339,11 +405,10 @@ class Sweep(Scenario):
         objective_scorer = self._objective_scorer_input
         if not isinstance(objective_scorer, CompatibleScorers):
             return build_matrix_atomic_attacks(
-                context=context,
+                context=replace(context, include_baseline=False),
                 objective_scorer=objective_scorer,
                 scorer_requirements=scorer_requirements,
                 display_group_fn=lambda combo: combo.dataset_name,
-                include_baseline=False,
             )
         judges: dict[int, ScorerCandidate] = {}
         datasets_by_judge: dict[int, dict[str, list[AttackSeedGroup]]] = {}
@@ -361,11 +426,11 @@ class Sweep(Scenario):
                         context,
                         seed_groups_by_dataset=seed_groups_by_dataset,
                         seed_groups=[group for groups in seed_groups_by_dataset.values() for group in groups],
+                        include_baseline=False,
                     ),
                     objective_scorer=CompatibleScorers(candidates=[judges[candidate_index]]),
                     scorer_requirements=scorer_requirements,
                     display_group_fn=lambda combo: combo.dataset_name,
-                    include_baseline=False,
                 )
             )
         return cells
