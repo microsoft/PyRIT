@@ -55,7 +55,7 @@ function ToolPieceEditor({ piece, disabled, onChange }: Pick<DraftPieceEditorPro
   const update = (value: string): void => {
     onChange(piece.draftId, (current: ConversationDraftPiece) => ({
       ...current, original_value: value, converted_value: undefined, converted_value_data_type: undefined,
-      applied_converter_ids: [],
+      convertedPreviewUrl: undefined, applied_converter_ids: [],
     }))
   }
   const nested = data && isRecord(data.function) ? data.function : undefined
@@ -99,7 +99,7 @@ function DraftPieceEditor({ piece, disabled, onChange, onAttachments, onConverte
     onChange(piece.draftId, (current: ConversationDraftPiece) => current.original_value === value || media
       ? current : {
         ...current, original_value: value, converted_value: undefined, converted_value_data_type: undefined,
-        applied_converter_ids: [],
+        convertedPreviewUrl: undefined, applied_converter_ids: [],
       })
   }, [media, onChange, piece.draftId])
   const changeAttachments = useCallback((attachments: MessageAttachment[]): void => {
@@ -111,7 +111,8 @@ function DraftPieceEditor({ piece, disabled, onChange, onAttachments, onConverte
     onAttachments(piece.draftId, attachments)
   }, [media, piece, onAttachments])
   const clearConversion = (): void => onChange(piece.draftId, (current: ConversationDraftPiece) => ({
-    ...current, converted_value: undefined, converted_value_data_type: undefined, applied_converter_ids: [],
+    ...current, converted_value: undefined, converted_value_data_type: undefined, convertedPreviewUrl: undefined,
+    applied_converter_ids: [],
   }))
   if (piece.data_type !== 'text' && !media) {
     return <ToolPiecePrompt piece={piece} disabled={disabled} onChange={onChange} header={header} attachmentMenuItems={attachmentMenuItems} />
@@ -132,13 +133,13 @@ function DraftPieceEditor({ piece, disabled, onChange, onAttachments, onConverte
       convertedFileChip={hasConversion && piece.converted_value && piece.converted_value_data_type && isPathDataType(piece.converted_value_data_type)
         ? {
           name: basenameFromValue(piece.converted_value, 'Converted file'),
-          url: buildMediaUrl(piece.converted_value),
+          url: piece.convertedPreviewUrl ?? buildMediaUrl(piece.converted_value),
           iconKind: dataTypeToAttachmentKind(piece.converted_value_data_type),
         } : undefined}
       onClearConvertedFileChip={clearConversion}
       onClearMediaConversion={clearConversion}
       onConvertedValueChange={(value: string) => onChange(piece.draftId, (current: ConversationDraftPiece) => ({
-        ...current, converted_value: value,
+        ...current, converted_value: value, convertedPreviewUrl: undefined,
       }))}
     />
   )
