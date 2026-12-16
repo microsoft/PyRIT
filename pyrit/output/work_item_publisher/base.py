@@ -19,6 +19,7 @@ from pyrit.models import (
     ResolvedFindingEvidence,
     WorkItemPublishDestination,
     WorkItemPublishedItem,
+    WorkItemPublisherInfo,
     WorkItemPublishFailure,
     WorkItemPublishPreview,
     WorkItemPublishProblem,
@@ -61,7 +62,7 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
     body with the subclass's ``item_format`` and passes the finished values to ``_create_item_async``, so a subclass
     writes no markup and doesn't decide what the body leaves out.
 
-    Subclasses implement ``item_format``, ``_open_destination_async``, ``_create_item_async`` and
+    Subclasses implement ``info``, ``item_format``, ``_open_destination_async``, ``_create_item_async`` and
     ``_build_identifier``, and may override ``nest_sub_findings``, ``_check_plan`` and ``_destination_field_errors``.
     ``ContextT`` is what ``_open_destination_async`` returns for ``_create_item_async``. A publisher keeps no per-call
     state, so one instance can serve concurrent callers.
@@ -103,6 +104,11 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
     def field_map(self) -> WorkItemFieldMap:
         """Where each finding value goes."""
         return self._field_map
+
+    @property
+    @abstractmethod
+    def info(self) -> WorkItemPublisherInfo:
+        """How a surface names this publisher's tracker and asks for its destination."""
 
     @property
     @abstractmethod

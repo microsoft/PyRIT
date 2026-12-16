@@ -23,6 +23,7 @@ from pyrit.models import (
     ResolvedFindingEvidence,
     WorkItemPublishDestination,
     WorkItemPublishedItem,
+    WorkItemPublisherInfo,
     WorkItemPublishProblem,
     WorkItemPublishRequester,
     WorkItemPublishResult,
@@ -65,6 +66,9 @@ DESTINATION = WorkItemPublishDestination(
     id="12345", title="Operation Contoso", url="https://example.com/12345", location="Example / Project"
 )
 REQUESTER = WorkItemPublishRequester(name="Ada Lovelace", email="ada@example.com")
+INFO = WorkItemPublisherInfo(
+    display_name="Fake tracker", destination_label="Parent", destination_hint="Paste the parent's ID."
+)
 CLOCK = "pyrit.output.work_item_publisher.base.monotonic"
 
 
@@ -125,6 +129,10 @@ class _FakePublisher(WorkItemPublisher[str]):
         self.hanging = asyncio.Event()
         self.links: list[str | None] = []
         self._next_id = 100
+
+    @property
+    def info(self) -> WorkItemPublisherInfo:
+        return INFO
 
     @property
     def item_format(self) -> TextFindingReportFormat:
@@ -216,6 +224,25 @@ def _outcome_ids(result: WorkItemPublishResult) -> list[object]:
 
 def _summaries(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [record.getMessage() for record in caplog.records if record.getMessage().startswith("Finding publish run")]
+
+
+def test_a_publisher_without_info_cannot_be_built() -> None:
+    class _NoInfoPublisher(_FakePublisher):
+        info = WorkItemPublisher.info  # type: ignore[assignment]
+
+    with pytest.raises(TypeError, match="info"):
+        _NoInfoPublisher()
+
+
+@pytest.mark.parametrize("blank", ["display_name", "destination_label", "destination_hint"])
+def test_info_requires_text_for_each_part(blank: str) -> None:
+    with pytest.raises(ValueError, match=blank):
+        WorkItemPublisherInfo(**{**INFO.model_dump(), blank: ""})
+
+
+def test_info_is_frozen() -> None:
+    with pytest.raises(ValueError, match="frozen"):
+        INFO.display_name = "Other"  # type: ignore[misc]
 
 
 async def test_preview_returns_the_destination_plan_and_digest() -> None:
