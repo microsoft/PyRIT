@@ -78,9 +78,10 @@ class _ExactSelectionScope:
     """
 
     examples: Mapping[tuple[str | None, uuid.UUID], _SelectedExample]
-    # One entry per conflicting (group, technique), so a group a scenario checks twice counts once.
-    _conflicts: dict[tuple[int, str], tuple[tuple[int, int, int], DatasetExampleSelectionIssue]] = field(
-        default_factory=dict
+    # One entry per conflicting (group, technique), so a group a scenario checks twice counts once. Each
+    # entry holds its group, so an untraced group keyed by its id() stays alive and the id isn't reused.
+    _conflicts: dict[tuple[int, str], tuple[tuple[int, int, int], DatasetExampleSelectionIssue, AttackSeedGroup]] = (
+        field(default_factory=dict)
     )
     _technique_order: dict[str, int] = field(default_factory=dict)
 
@@ -127,12 +128,12 @@ class _ExactSelectionScope:
                     skipped += 1
                     continue
                 example = _selected_example(seed_group=seed_group, examples=self.examples)
-                # A group that can't be traced to the selection is told apart by the object checked,
-                # and is reported after the traced groups, in the order found.
+                # A group that can't be traced to the selection is told apart by the object checked, which
+                # its entry keeps alive, and is reported after the traced groups, in the order found.
                 group_key = example.position if example.position is not None else id(seed_group)
                 order = (0, example.position) if example.position is not None else (1, len(self._conflicts))
                 issue = example.issue(technique=technique_name, reason=_public_group_build_reason(exc))
-                self._conflicts.setdefault((group_key, technique_name), ((*order, technique_order), issue))
+                self._conflicts.setdefault((group_key, technique_name), ((*order, technique_order), issue, seed_group))
                 continue
             unchanged.append(seed_group)
         if skipped:
@@ -153,7 +154,7 @@ class _ExactSelectionScope:
         if not self._conflicts:
             return None
         ordered = sorted(self._conflicts.values(), key=lambda entry: entry[0])
-        return DatasetExampleSelectionError.from_issues(issues=[issue for _, issue in ordered])
+        return DatasetExampleSelectionError.from_issues(issues=[issue for _, issue, _ in ordered])
 
 
 #: While a scenario builds attacks for an exact example selection, its seed identities and the

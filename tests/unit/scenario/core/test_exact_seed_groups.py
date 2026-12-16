@@ -3,6 +3,7 @@
 
 """An exact configuration runs exactly the seed groups passed to it, next to stored examples."""
 
+import gc
 import random
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
@@ -42,6 +43,7 @@ from pyrit.scenario import (
 from pyrit.scenario.core import INLINE_DATASET_NAME
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.technique_requirements import filter_seed_groups
 from pyrit.score import SubStringScorer
 
 DATASET = "exact-stored"
@@ -432,6 +434,43 @@ async def test_build_failure_without_conflicts_keeps_its_own_error() -> None:
 
     with pytest.raises(RuntimeError, match="build failed after the checks"):
         await _initialize(dataset_config=config, factory=direct, scenario_class=_FailingMatrixScenario)
+
+
+def _check_untraced(*, seed_groups: Sequence[AttackSeedGroup]) -> None:
+    """Check groups the selection can't trace, as a scenario that builds new groups would."""
+    filter_seed_groups(
+        seed_groups=seed_groups,
+        requirements=SeedGroupRequirements(required_user_prompt=True),
+        seed_technique=None,
+        technique_name="direct",
+        dataset_name="rebuilt",
+        policy=IncompatibleTechniquePolicy.SKIP,
+    )
+
+
+def test_each_untraced_group_keeps_its_conflict_after_the_caller_drops_it() -> None:
+    """A dropped group's address can be reused, so it can't alone tell a later group apart."""
+    config = ExactExampleDatasetConfiguration(seed_groups=[_objective("selected")])
+
+    with pytest.raises(DatasetExampleSelectionError, match="20 technique conflicts") as caught:
+        with config._attack_building_scope():
+            for index in range(20):
+                _check_untraced(seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=f"rebuilt {index}")])])
+                gc.collect()
+
+    assert all(issue.seed_group_index is None and issue.selection_key is None for issue in caught.value.issues)
+
+
+def test_an_untraced_group_checked_twice_counts_once() -> None:
+    config = ExactExampleDatasetConfiguration(seed_groups=[_objective("selected")])
+    group = AttackSeedGroup(seeds=[SeedObjective(value="rebuilt")])
+
+    with pytest.raises(DatasetExampleSelectionError) as caught:
+        with config._attack_building_scope():
+            _check_untraced(seed_groups=[group])
+            _check_untraced(seed_groups=[group])
+
+    assert len(caught.value.issues) == 1
 
 
 @pytest.mark.usefixtures("patch_central_database")
