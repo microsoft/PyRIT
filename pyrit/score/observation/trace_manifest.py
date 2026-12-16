@@ -65,9 +65,12 @@ class TraceManifestProcessor(SpanProcessor):
     ``ParentBased``. Work outside the subtree that the backend does not return cannot be detected.
 
     A subtree with a span that dropped attributes or events, or whose attribute values may be
-    truncated, gets no manifest, as ``InMemoryTraceExporter`` treats such spans as incomplete
-    evidence. Each subtree is held until every span in it ends, so end every span; ``shutdown``
-    forgets unfinished subtrees without manifests.
+    truncated, gets a manifest with its count but no digest, as ``InMemoryTraceExporter`` treats
+    such spans as incomplete evidence. A client rejects that manifest, so the trace stays
+    incomplete even when another process's manifest accounts for spans under the lossy ones.
+
+    Each subtree is held until every span in it ends, so end every span; ``shutdown`` forgets
+    unfinished subtrees without manifests.
     """
 
     _emitting: ClassVar[threading.local] = threading.local()
@@ -143,30 +146,31 @@ class TraceManifestProcessor(SpanProcessor):
             del self._trees[root]
             for span_id in tree.members:
                 self._root_of.pop((root[0], span_id), None)
+        span_ids_digest = None
         if tree.lost_evidence:
-            logger.warning("SDK span attributes or events were dropped or may be truncated; subtree gets no manifest.")
-            return
-        self._emit_manifest(
-            context=tree.context,
-            span_count=tree.ended,
-            span_ids_digest=trace_manifest_span_ids_digest(span_ids=(f"{span_id:016x}" for span_id in tree.members)),
-        )
+            logger.warning(
+                "SDK span attributes or events were dropped or may be truncated; subtree manifest is invalid."
+            )
+        else:
+            span_ids_digest = trace_manifest_span_ids_digest(span_ids=(f"{span_id:016x}" for span_id in tree.members))
+        self._emit_manifest(context=tree.context, span_count=tree.ended, span_ids_digest=span_ids_digest)
 
-    def _emit_manifest(self, *, context: SpanContext, span_count: int, span_ids_digest: str) -> None:
+    def _emit_manifest(self, *, context: SpanContext, span_count: int, span_ids_digest: str | None) -> None:
+        # The count goes first, so attribute limits that drop the digest leave a manifest a client rejects.
+        attributes: dict[str, int | str] = {TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE: span_count}
+        if span_ids_digest is not None:
+            attributes[TRACE_MANIFEST_SPAN_IDS_DIGEST_ATTRIBUTE] = span_ids_digest
         self._emitting.active = True
         try:
             parent = trace.set_span_in_context(NonRecordingSpan(context))
-            manifest = self._tracer.start_span(
-                TRACE_MANIFEST_SPAN_NAME,
-                context=parent,
-                attributes={
-                    TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE: span_count,
-                    TRACE_MANIFEST_SPAN_IDS_DIGEST_ATTRIBUTE: span_ids_digest,
-                },
-            )
+            manifest = self._tracer.start_span(TRACE_MANIFEST_SPAN_NAME, context=parent, attributes=attributes)
             manifest.end()
         finally:
             self._emitting.active = False
+        if getattr(manifest, "dropped_attributes", 0):
+            logger.warning(
+                "SDK span limits dropped trace manifest attributes; clients will not find the trace complete."
+            )
 
     def shutdown(self) -> None:
         """Forget unfinished subtrees, including any span that never ended; they get no manifest."""

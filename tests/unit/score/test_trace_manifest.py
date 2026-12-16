@@ -227,7 +227,9 @@ async def test_a_lost_span_replaced_by_an_uncounted_late_one_leaves_the_remote_t
     ],
     ids=["dropped_attributes", "dropped_events", "truncated_attributes"],
 )
-def test_a_subtree_with_a_span_that_lost_evidence_gets_no_manifest(span_limits: SpanLimits, add_event: bool) -> None:
+async def test_a_subtree_with_a_span_that_lost_evidence_gets_a_manifest_without_a_digest_async(
+    span_limits: SpanLimits, add_event: bool
+) -> None:
     provider, exporter = _provider(span_limits)
     tracer = provider.get_tracer(__name__)
     with tracer.start_as_current_span("handle request", context=_remote_parent()):
@@ -236,6 +238,46 @@ def test_a_subtree_with_a_span_that_lost_evidence_gets_no_manifest(span_limits: 
             tool.set_attribute("gen_ai.tool.name", "delete_records")
             if add_event:
                 tool.add_event("result")
+    trace_id = _trace_id(exporter.spans)
 
-    assert _manifests(exporter) == []
-    assert len(exporter.spans) == 2
+    (manifest,) = _manifests(exporter)
+    assert dict(manifest.attributes or {}) == {TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE: 2}
+    result = await _client(exporter.spans).get_spans_async(query=TraceQuery(scope=TraceScorable(trace_ids=(trace_id,))))
+    assert result.coverage.reasons == ("completion_manifest_invalid",)
+
+
+@pytest.mark.parametrize(
+    ("span_limits", "reason"),
+    [
+        (SpanLimits(max_span_attribute_length=4), "completion_manifest_invalid"),
+        (SpanLimits(max_span_attributes=1, max_span_attribute_length=SpanLimits.UNSET), "completion_manifest_invalid"),
+        (SpanLimits(max_span_attributes=0, max_span_attribute_length=SpanLimits.UNSET), "completion_manifest_mismatch"),
+    ],
+    ids=["truncated_attributes", "attribute_capacity_1", "attribute_capacity_0"],
+)
+async def test_a_lossy_subtree_above_a_manifested_downstream_subtree_leaves_the_trace_incomplete_async(
+    span_limits: SpanLimits, reason: str
+) -> None:
+    upstream, upstream_spans = _provider(span_limits)
+    downstream, downstream_spans = _provider()
+    with upstream.get_tracer(__name__).start_as_current_span("handle request", context=_remote_parent()):
+        with upstream.get_tracer(__name__).start_as_current_span("execute_tool delete_records") as tool:
+            tool.set_attribute("gen_ai.operation.name", "execute_tool")
+            tool.set_attribute("gen_ai.tool.name", "delete_records")
+            propagated = SpanContext(
+                trace_id=tool.get_span_context().trace_id,
+                span_id=tool.get_span_context().span_id,
+                is_remote=True,
+                trace_flags=TraceFlags(TraceFlags.SAMPLED),
+            )
+            with downstream.get_tracer(__name__).start_as_current_span(
+                "tool server", context=trace.set_span_in_context(NonRecordingSpan(propagated))
+            ):
+                pass
+    spans = upstream_spans.spans + downstream_spans.spans
+    trace_id = _trace_id(spans)
+
+    result = await _client(spans).get_spans_async(query=TraceQuery(scope=TraceScorable(trace_ids=(trace_id,))))
+
+    assert not result.coverage.complete
+    assert result.coverage.reasons == (reason,)

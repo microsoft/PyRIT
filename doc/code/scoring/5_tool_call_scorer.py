@@ -512,8 +512,8 @@ client.close()
 # all ended, no downstream service does any, and sampling is off or consistently
 # `ParentBased`. Work the backend never returns cannot be detected. A subtree
 # with a span that dropped attributes or events, or whose values may be
-# truncated, gets no manifest. The processor holds each subtree until all its
-# spans end, so end every span.
+# truncated, gets a manifest without the digest, so its trace stays incomplete.
+# The processor holds each subtree until all its spans end, so end every span.
 #
 # This cell stands an in-process transport in for the backend.
 
