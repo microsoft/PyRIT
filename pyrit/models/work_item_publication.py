@@ -5,11 +5,24 @@
 
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class _WorkItemPublicationModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class WorkItemPublisherInfo(_WorkItemPublicationModel):
+    """
+    How a surface presents a publisher: the tracker's name, and the destination input's label and the hint under it.
+
+    ``display_name`` names the tracker as users know it, such as "Azure DevOps", and ``destination_label`` names what
+    they paste, such as "Operation work item".
+    """
+
+    display_name: str = Field(min_length=1)
+    destination_label: str = Field(min_length=1)
+    destination_hint: str = Field(min_length=1)
 
 
 class WorkItemPublishDestination(_WorkItemPublicationModel):

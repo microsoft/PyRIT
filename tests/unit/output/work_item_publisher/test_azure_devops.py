@@ -26,6 +26,7 @@ from pyrit.models import (
     FindingFields,
     ResolvedFindingEvidence,
     WorkItemPublishDestination,
+    WorkItemPublisherInfo,
     WorkItemPublishRequester,
     WorkItemPublishResult,
 )
@@ -243,6 +244,22 @@ def test_init_rejects_a_blank_fixed_field_name() -> None:
 
 def test_item_format_is_html() -> None:
     assert isinstance(_publisher().item_format, HtmlFindingReportFormat)
+
+
+@pytest.mark.parametrize(
+    ("types", "hint"),
+    [
+        (("Operation",), f"Paste the ID or link of the Operation work item to publish under, in {ORG}/Red Team."),
+        (
+            ("Epic", "Feature"),
+            f"Paste the ID or link of the Epic or Feature work item to publish under, in {ORG}/Red Team.",
+        ),
+    ],
+)
+def test_info_asks_for_the_parent_work_item_in_the_configured_project(types: tuple[str, ...], hint: str) -> None:
+    assert _publisher(destination_work_item_types=types).info == WorkItemPublisherInfo(
+        display_name="Azure DevOps", destination_label="Parent work item", destination_hint=hint
+    )
 
 
 def test_construction_and_check_fields_get_no_token() -> None:

@@ -26,6 +26,7 @@ from pyrit.models import (
     FindingFieldType,
     WorkItemPublishDestination,
     WorkItemPublishedItem,
+    WorkItemPublisherInfo,
     WorkItemPublishProblem,
     WorkItemPublishRequester,
 )
@@ -247,6 +248,19 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
             _require_text(name="A fixed field's name", value=name)
         self._nest_sub_findings = nest_sub_findings
         self._token_provider = token_provider
+
+    @property
+    def info(self) -> WorkItemPublisherInfo:
+        """Azure DevOps, asking for the existing work item that new work items go under, by its ID or link."""
+        types = " or ".join(self._destination_types)
+        return WorkItemPublisherInfo(
+            display_name="Azure DevOps",
+            destination_label="Parent work item",
+            destination_hint=(
+                f"Paste the ID or link of the {types} work item to publish under, "
+                f"in {self._organization_url}/{self._project}."
+            ),
+        )
 
     @property
     def item_format(self) -> TextFindingReportFormat:
