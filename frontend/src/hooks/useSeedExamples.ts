@@ -26,9 +26,10 @@ interface SeedExampleDetailState {
   readonly refreshDisplayUrls: (memberId: string) => Promise<string | null>
 }
 
-function listRequestKey(selectionKey: string, query: SeedBrowserQuery, generation: string): string {
+function listRequestKey(selectionKey: string, query: SeedBrowserQuery, generation: string, revision: number): string {
   return [
     generation,
+    String(revision),
     selectionKey,
     query.search,
     query.modalities.join('\0'),
@@ -43,14 +44,16 @@ function listRequestKey(selectionKey: string, query: SeedBrowserQuery, generatio
 /**
  * Loads one page of logical examples. A missing key, a repeated cursor, or a
  * stale response is not shown. A new search, filter, or page keeps the current
- * rows on screen until the next page arrives; a dataset or runtime change drops them.
+ * rows on screen until the next page arrives; a dataset or runtime change drops them. A new
+ * `revision`, counted per saved change, reads the shown page again and keeps its rows meanwhile.
  */
 export function useSeedExamples(
   selectionKey: string,
   query: SeedBrowserQuery,
   generation: string,
+  revision = 0,
 ): SeedExamplePageState {
-  const requestKey = listRequestKey(selectionKey, query, generation)
+  const requestKey = listRequestKey(selectionKey, query, generation, revision)
   const scope = `${generation}\n${selectionKey}`
   const [activeRequest, setActiveRequest] = useState(requestKey)
   const [activeScope, setActiveScope] = useState(scope)
