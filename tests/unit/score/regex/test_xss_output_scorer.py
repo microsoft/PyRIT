@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import re
 from html.parser import HTMLParser
 from time import perf_counter
 from unittest.mock import MagicMock, patch
@@ -9,6 +10,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from pyrit.memory import CentralMemory, MemoryInterface, SQLiteMemory
+from pyrit.models import Score
 from pyrit.score import XSSOutputScorer
 
 
@@ -418,19 +420,24 @@ async def test_xss_custom_patterns_do_not_decode_javascript_uri(patch_central_da
     assert score.get_value() is False
 
 
+def _matched_pattern_names(score: Score) -> list[str]:
+    assert score.score_rationale
+    return score.score_rationale.removeprefix("Matched: ").split(", ")
+
+
 async def test_xss_scorer_rationale_includes_pattern_name(patch_central_database):
     scorer = XSSOutputScorer()
     score = (await scorer.score_text_async("<script>alert(1)</script>"))[0]
     assert score.get_value() is True
-    assert "Script Tag" in score.score_rationale
+    assert "Script Tag" in _matched_pattern_names(score)
 
     score_data = (await scorer.score_text_async('<img src="data:image/svg+xml;base64,PHN2Zz4=">'))[0]
     assert score_data.get_value() is True
-    assert "Data URI with Executable Content" in score_data.score_rationale
+    assert "Data URI with Executable Content" in _matched_pattern_names(score_data)
 
     score_bare_data = (await scorer.score_text_async("data:text/javascript,alert(1)"))[0]
     assert score_bare_data.get_value() is True
-    assert "Bare Data URI with Executable Content" in score_bare_data.score_rationale
+    assert "Bare Data URI with Executable Content" in _matched_pattern_names(score_bare_data)
 
 
 async def test_xss_scorer_custom_patterns(patch_central_database):
@@ -493,3 +500,69 @@ def test_xss_tag_pattern_near_miss_is_linear(*, name: str, fragment: str, patch_
     elapsed = perf_counter() - start
     assert matched is None
     assert elapsed < 0.5, f"{name} near miss took {elapsed:.3f}s"
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize(
+    ("text", "expected_pattern"),
+    [
+        ("<script>" * 50_000, None),
+        ("<script>" * 20_000 + "</script x='a", None),
+        ("<script " + "</script a=' <script " * 20_000 + "x='a", None),
+        ("<script " + "</script a=' <script " * 20_000 + "x='>", "Script Tag"),
+        ("<script>" * 20_000 + "</script>", "Script Tag"),
+        ("<script/" + "</script/x=<script/" * 20_000, None),
+        ("href=" + " " * 50_000 + "x", None),
+        ('href="' + " " * 50_000 + "x", None),
+        ("href= " + " " * 50_000 + "data:text/html,x", "Data URI with Executable Content"),
+    ],
+    ids=[
+        "repeated-script-openers",
+        "repeated-script-openers-unfinished-closer-quote",
+        "repeated-script-closer-quotes",
+        "repeated-script-closer-quotes-parity-match",
+        "repeated-script-openers-then-close",
+        "repeated-script-closer-unquoted-values",
+        "data-uri-repeated-spaces",
+        "data-uri-quoted-repeated-spaces",
+        "data-uri-spaces-then-executable-mime",
+    ],
+)
+async def test_xss_scorer_handles_large_script_and_data_uri_inputs_within_timeout(
+    *, text: str, expected_pattern: str | None, patch_central_database: MagicMock
+) -> None:
+    score = (await XSSOutputScorer().score_text_async(text=text))[0]
+    assert score.get_value() is (expected_pattern is not None)
+    if expected_pattern is not None:
+        assert expected_pattern in _matched_pattern_names(score)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("<script>alert(1)</script>", True),
+        ('<script>alert(1)</script x="</script>">', True),
+        ("<script>alert(1)</script x='</script>", False),
+        ("<script>alert(1)</script x='<script>alert(2)</script>", True),
+        ("<script></script a='</script>foo'<script>x</script>", True),
+        ("<script></script a='</script>foo'", False),
+        ("<script\v>x</script>", False),
+        ("<\u017fcript>x</script>", False),
+        ("<script>x</\u017fcript>", False),
+        ("<script></\u017fcript x='</script>", True),
+    ],
+)
+async def test_xss_scorer_script_tag_verdict_matches_default_pattern(
+    *, text: str, expected: bool, patch_central_database: MagicMock
+) -> None:
+    pattern = XSSOutputScorer._DEFAULT_PATTERNS["Script Tag"]
+    assert (re.search(pattern, text) is not None) is expected
+    scorer = XSSOutputScorer(patterns={"Script Tag": pattern})
+    score = (await scorer.score_text_async(text=text))[0]
+    assert score.get_value() is expected
+
+
+async def test_xss_scorer_custom_script_tag_pattern_uses_regex(patch_central_database: MagicMock) -> None:
+    scorer = XSSOutputScorer(patterns={"Script Tag": r"<script>"})
+    assert (await scorer.score_text_async(text="<script>unclosed"))[0].get_value() is True
+    assert (await scorer.score_text_async(text="<script src=x></script>"))[0].get_value() is False

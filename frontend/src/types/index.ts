@@ -75,6 +75,8 @@ export interface ConverterInputPiece {
   name: string
   dataType: string
   value: string
+  /** Display-only URL for media `value` (signed for blob storage); never sent. `value` is what is sent. */
+  displayUrl?: string | undefined
   file?: File | undefined
 }
 
@@ -85,6 +87,8 @@ export interface PieceConversion {
   converterInstanceIds: string[]
   converterProvenance?: Array<string | null> | undefined
   convertedValue: string
+  /** Display URL for media output (signed for blob storage); `convertedValue` stays the stored reference. */
+  convertedValueUrl?: string | undefined
   originalValue: string
   convertedDataType: string
 }
@@ -904,6 +908,7 @@ export interface ConverterPreviewStep {  converter_id: string
   input_data_type: string
   output_value: string
   output_data_type: string
+  output_value_url?: string | null
   source?: SourceInstanceSpec | null
   identifier?: ConverterIdentifier | null
   provenance?: string | null
@@ -914,6 +919,7 @@ export interface ConverterPreviewResponse {
   original_value_data_type: string
   converted_value: string
   converted_value_data_type: string
+  converted_value_url?: string | null
   steps: ConverterPreviewStep[]
 }
 
@@ -1244,6 +1250,8 @@ export type ConversationDraftRole = 'system' | 'user' | 'simulated_assistant' | 
 export interface ConversationDraftPiece extends MessagePieceRequest {
   readonly draftId: string
   previewUrl?: string | undefined
+  /** Display-only URL for media `converted_value` (signed for blob storage); never sent. */
+  convertedPreviewUrl?: string | undefined
   filename?: string | undefined
   file?: File | undefined
 }
@@ -2665,6 +2673,8 @@ export interface ScenarioRunPlanAtomicGroup {
   seed_group_ids: string[]
   description?: string | null
   tags: string[]
+  /** Which trial this group is, from 1. Absent for single-trial runs. */
+  trial_index?: number | null
 }
 
 export interface ScenarioRunPlan {
