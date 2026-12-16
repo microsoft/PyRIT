@@ -1253,8 +1253,8 @@ test.describe("Scenario run objectives", () => {
       .toHaveAttribute("title", "1 success / 2 decided");
     const table = section.getByRole("table", { name: "Prompt sending attack results", exact: true });
     await expect(table.getByRole("cell", { name: "Objective verdict", exact: true })).toHaveText("True");
-    // The objective's verdict and retries already show that something went wrong; its trials name the errors.
-    await expect(table.getByRole("cell", { name: "Errors", exact: true })).toBeEmpty();
+    // The objective's own error total, as a count: a success verdict and one retry do not imply it.
+    await expect(table.getByRole("cell", { name: "Errors", exact: true })).toHaveText("1 error");
 
     await table.getByRole("button", { name: `Expand trials for prompt_sending: ${objective}`, exact: true }).click();
     const trial = (index: number) => table.getByRole("row", { name: `View attack details for Trial ${index}: ${objective}`, exact: true });

@@ -1,6 +1,14 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { mobileTouchTarget, mobileTouchTargetHeight, NARROW_VIEWPORT_QUERY } from '@/styles/touchTargets'
+import { mobileTouchTarget, mobileTouchTargetHeight } from '@/styles/touchTargets'
+
+/**
+ * The width the unwrapped columns need. The table wraps below it, measured on the scroller rather
+ * than the viewport: the page's sidebar and padding leave the table far less width than the window
+ * has, so a viewport query would keep the columns side by side while they already overflow.
+ */
+const TABLE_COLUMNS_WIDTH = '44rem'
+const NARROW_TABLE_QUERY = `@container (max-width: ${TABLE_COLUMNS_WIDTH})`
 
 export const useAttackExecutionTableStyles = makeStyles({
   tableScroll: {
@@ -9,12 +17,13 @@ export const useAttackExecutionTableStyles = makeStyles({
     border: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
     borderRadius: tokens.borderRadiusLarge,
     backgroundColor: tokens.colorNeutralBackground1,
+    containerType: 'inline-size',
   },
   table: {
-    minWidth: '44rem',
+    minWidth: TABLE_COLUMNS_WIDTH,
     tableLayout: 'auto',
-    // A phone wraps each row's cells under its title rather than scrolling sideways.
-    [NARROW_VIEWPORT_QUERY]: {
+    // Too narrow for the columns: each row's cells wrap under its title rather than scrolling sideways.
+    [NARROW_TABLE_QUERY]: {
       display: 'block',
       minWidth: 0,
       '& > tbody': { display: 'block' },
@@ -45,7 +54,7 @@ export const useAttackExecutionTableStyles = makeStyles({
     alignItems: 'center',
     gap: tokens.spacingHorizontalS,
     minWidth: '18rem',
-    [NARROW_VIEWPORT_QUERY]: { minWidth: 0 },
+    [NARROW_TABLE_QUERY]: { minWidth: 0 },
   },
   identity: {
     display: 'flex',

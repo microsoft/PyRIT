@@ -38,6 +38,12 @@ import { childSlots, hasChildReferences } from './scenarioHierarchy'
 
 type AttackExecution = ScenarioProgressResult | ScenarioHierarchyNode
 
+/**
+ * How a table shows its Errors column: each row's latest error message under its count, the counts
+ * alone for a view that must stay short, or no column at all.
+ */
+export type ErrorsColumn = 'messages' | 'counts' | 'none'
+
 interface AttackExecutionTableProps {
   readonly scenarioResultId: string
   readonly label: string
@@ -55,7 +61,7 @@ interface AttackExecutionTableProps {
   readonly showTrialSuccess?: boolean
   /** Opens every objective that has several trials. */
   readonly initiallyExpanded?: boolean
-  readonly showErrors?: boolean
+  readonly errorsColumn?: ErrorsColumn
   readonly showTimestamp?: boolean
   readonly showConversationLink?: boolean
   readonly booleanOutcome?: boolean
@@ -68,7 +74,7 @@ interface RowOptions {
   readonly onOpenDetails: AttackExecutionTableProps['onOpenDetails']
   readonly techniqueNames?: ReadonlyMap<string, string> | undefined
   readonly showTrialSuccess: boolean
-  readonly showErrors: boolean
+  readonly errorsColumn: ErrorsColumn
   readonly showTimestamp: boolean
   readonly showConversationLink: boolean
   readonly booleanOutcome: boolean
@@ -96,15 +102,16 @@ export default function AttackExecutionTable({
   objectives = [],
   showTrialSuccess = false,
   initiallyExpanded = false,
-  showErrors = true,
+  errorsColumn = 'messages',
   showTimestamp = true,
   showConversationLink = false,
   booleanOutcome = false,
 }: AttackExecutionTableProps) {
   const styles = useAttackExecutionTableStyles()
   const [toggledRows, setToggledRows] = useState<ReadonlySet<string>>(new Set())
+  const showErrors = errorsColumn !== 'none'
   const options: RowOptions = {
-    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, showErrors, showTimestamp, showConversationLink, booleanOutcome,
+    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, errorsColumn, showTimestamp, showConversationLink, booleanOutcome,
     showTrialSuccess: showTrialSuccess && objectives.length > 0,
     columnCount: 4 + Number(showTrialSuccess && objectives.length > 0) + Number(showErrors) + Number(showTimestamp)
       + Number(showConversationLink),
@@ -254,8 +261,8 @@ function ObjectiveRows({ summary, objective, loaded, initiallyExpanded, options 
           </TableCell>
         )}
         <TableCell aria-label="Duration" />
-        {/* The verdict and retries already show that something went wrong; each trial names its errors. */}
-        {options.showErrors && <TableCell aria-label="Errors" />}
+        {/* The count alone: a trial can error without a retry or a verdict of its own, and each trial names its error. */}
+        {options.errorsColumn !== 'none' && <ErrorsCell count={summary.errors} message={null} label={label} />}
         <TableCell aria-label="Retries" className={styles.nowrap}>
           <Text className={styles.nowrap}>{formatRetries(summary.retries)}</Text>
         </TableCell>
@@ -325,7 +332,7 @@ function TrialRows({ summary, trial, trialLabel, objective: seedObjective, loade
   const latest = latestId === null ? undefined : loaded.get(latestId)
   const input = { summary, trialId: trial.atomic_group_id, latest, seedObjective, techniqueNames: options.techniqueNames }
   const { objective, ...display } = trialLabel ? numberedTrialIdentity(trialLabel, input) : loneTrialIdentity(input)
-  const errors = { count: trial.errors, message: trial.latest_error_message }
+  const errors = { count: trial.errors, message: options.errorsColumn === 'messages' ? trial.latest_error_message : null }
 
   if (latest) {
     return (
@@ -359,7 +366,7 @@ function TrialRows({ summary, trial, trialLabel, objective: seedObjective, loade
       </TableCell>
       {options.showTrialSuccess && <TableCell />}
       <TableCell aria-label="Duration" />
-      {options.showErrors && <ErrorsCell count={errors.count} message={errors.message} label={display.label} />}
+      {options.errorsColumn !== 'none' && <ErrorsCell count={errors.count} message={errors.message} label={display.label} />}
       <TableCell aria-label="Retries" className={styles.nowrap}>
         {(latestId !== null || trial.retries > 0) && <Text className={styles.nowrap}>{formatRetries(trial.retries)}</Text>}
       </TableCell>
@@ -431,6 +438,7 @@ function ResultRows({
         onClick={(event) => {
           if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return
           if (event.target instanceof Element && event.target.closest('a, button')) return
+          if (endsSelectionInside(event.currentTarget)) return
           onOpenDetails(result, event.currentTarget)
         }}
         onKeyDown={(event) => {
@@ -468,8 +476,12 @@ function ResultRows({
         </TableCell>
         {options.showTrialSuccess && <TableCell />}
         <TableCell aria-label="Duration" className={styles.nowrap}>{formatDuration(result.execution_time_ms)}</TableCell>
-        {options.showErrors && (
-          <ErrorsCell count={errors?.count ?? Number(error !== null)} message={errors?.message ?? error} label={label} />
+        {options.errorsColumn !== 'none' && (
+          <ErrorsCell
+            count={errors?.count ?? Number(error !== null)}
+            message={options.errorsColumn === 'messages' ? errors?.message ?? error : null}
+            label={label}
+          />
         )}
         <TableCell aria-label="Retries" className={styles.nowrap}>
           <Text className={styles.nowrap}>{formatRetries(retries ?? result.total_retries)}</Text>
@@ -662,6 +674,17 @@ const INDENT_STEP = '1.5rem'
 
 function indent(depth: number): CSSProperties {
   return { paddingInlineStart: `calc(${depth} * ${INDENT_STEP})` }
+}
+
+/**
+ * Whether this click released a text selection the user made in the row, such as dragging across an
+ * error message. Opening the details would replace the page and discard the selection before it
+ * could be copied. A plain click collapses any earlier selection on mouse down, so it still opens.
+ */
+function endsSelectionInside(row: HTMLElement): boolean {
+  const selection = window.getSelection()
+  if (selection === null || selection.isCollapsed) return false
+  return selection.focusNode !== null && row.contains(selection.focusNode)
 }
 
 function resultLabel(result: ScenarioProgressResult | ScenarioHierarchyNode, objective: string, position: number | null): string {

@@ -249,8 +249,8 @@ describe('AtomicAttackGroupsSection', () => {
     render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary}
       results={[ATTEMPT, rerun, errored, step]} hierarchy={makeHierarchy('loading')} /></TestWrapper>)
     const table = within(screen.getByRole('table', { name: 'expected: REFUSE attack results' }))
-    // The objective's verdict and retries already show that something went wrong; its trials name the errors.
-    expect(table.getByRole('cell', { name: 'Errors' })).toBeEmptyDOMElement()
+    // The objective totals its trials' errors as a count; the trials name them.
+    expect(table.getByRole('cell', { name: 'Errors' })).toHaveTextContent('4 errors')
     expect(table.getByRole('cell', { name: 'Retries' })).toHaveTextContent('4 retries')
 
     await user.click(table.getByRole('button', { name: 'Expand trials for prompt_sending: Refuse objective' }))
@@ -406,6 +406,33 @@ describe('AtomicAttackGroupsSection', () => {
     expect(within(row).getByText('Latest error')).toBeInTheDocument()
     await user.click(row)
     expect(defaultProps.onOpenDetails).toHaveBeenCalledWith(ATTEMPT, expect.any(HTMLElement))
+  })
+
+  it('ignores a row click that ends a text selection in the row, so its error can be copied', async () => {
+    const user = userEvent.setup()
+    render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={singleTrialSummary()} results={[ATTEMPT]}
+      hierarchy={makeHierarchy('loading')} /></TestWrapper>)
+    const row = screen.getByRole('row', { name: 'View attack details for internal_unique_trial_4: Refuse objective' })
+    const message = within(row).getByText('Latest error')
+    // jsdom selects no text of its own, so each drag is stubbed.
+    const getSelection = jest.spyOn(window, 'getSelection')
+    const select = (focusNode: Node | null, isCollapsed = false) => {
+      getSelection.mockReturnValue({ isCollapsed, focusNode } as unknown as Selection)
+    }
+
+    select(message)
+    await user.click(message)
+    expect(defaultProps.onOpenDetails).not.toHaveBeenCalled()
+    // Keyboard activation ends no drag, so it opens the details even while the message is selected.
+    row.focus()
+    await user.keyboard('{Enter}')
+    expect(defaultProps.onOpenDetails).toHaveBeenCalledWith(ATTEMPT, row)
+    // A selection elsewhere on the page, and a plain click, which collapses one on mouse down, open them too.
+    select(document.body)
+    await user.click(row)
+    select(null, true)
+    await user.click(row)
+    expect(defaultProps.onOpenDetails).toHaveBeenCalledTimes(3)
   })
 
   it('shows pending objectives and trials without inventing failures or a zero-percent success rate', async () => {

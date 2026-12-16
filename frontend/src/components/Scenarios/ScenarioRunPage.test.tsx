@@ -782,11 +782,13 @@ describe('ScenarioRunPage', () => {
     expect(table.getByRole('button', { name: 'Collapse trials for direct: First objective' })).toBeInTheDocument()
     expect(table.getByRole('cell', { name: 'Objective verdict' })).toHaveTextContent('True')
     expect(within(table.getByRole('group', { name: 'Trial ASR' })).getByText('20%')).toHaveAttribute('title', '1 success / 5 decided')
-    // An Errors column crowds the dialog, so it leaves errors to each result's details.
+    // The dialog says which trials errored, as counts; their messages would crowd it.
     expect(table.getAllByRole('columnheader').map((header) => header.textContent))
-      .toEqual(['Objective', 'Outcome', 'Trial ASR', 'Duration', 'Retries'])
-    expect(table.queryAllByRole('cell', { name: 'Errors' })).toEqual([])
+      .toEqual(['Objective', 'Outcome', 'Trial ASR', 'Duration', 'Errors', 'Retries'])
     expect(table.queryByText('Previous scorer error')).not.toBeInTheDocument()
+    expect(table.queryAllByRole('button', { name: /^Show more/ })).toEqual([])
+    const objectiveRow = table.getByRole('button', { name: 'Collapse trials for direct: First objective' }).closest('tr')
+    expect(within(objectiveRow!).getByRole('cell', { name: 'Errors' })).toHaveTextContent(/^2 errors$/)
     const trials = table.getAllByRole('row', { name: /^View attack details for Trial \d: First objective$/ })
     expect(trials.map((row) => row.getAttribute('aria-label')))
       .toEqual(trialIds.map((_, index) => `View attack details for Trial ${index + 1}: First objective`))
@@ -795,6 +797,8 @@ describe('ScenarioRunPage', () => {
     expect(table.queryByRole('button', { name: /^Expand/ })).not.toBeInTheDocument()
     const recovered = within(trials[0])
     expect(recovered.getByRole('cell', { name: 'Retries' })).toHaveTextContent('2 retries')
+    expect(recovered.getByRole('cell', { name: 'Errors' })).toHaveTextContent(/^2 errors$/)
+    expect(within(trials[1]).getByRole('cell', { name: 'Errors' })).toBeEmptyDOMElement()
 
     await user.click(trials[0])
     // The trial's retry total stays on its row; the attack's details show that execution's own retries.
