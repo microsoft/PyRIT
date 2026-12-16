@@ -252,6 +252,26 @@ async def test_added_rows_report_the_example_id_browsing_lists(client: AsyncClie
     assert {lone["example_id"], objective["example_id"]} <= listed
 
 
+async def test_edit_changes_browsed_fingerprint_without_changing_example_id_async(client: AsyncClient) -> None:
+    assert (await _upload(client)).status_code == 201
+    browse_url = f"{URL}/seeds"
+    filters = {"selection_key": "dataset:named:upload"}
+    listed = await client.get(browse_url, params=filters)
+    assert listed.status_code == 200, listed.text
+    (before,) = listed.json()["items"]
+
+    snapshot = await _editable_async(client)
+    (seed,) = _editable_rows(snapshot)
+    edited = await _update_async(client, snapshot=snapshot, seeds=[{**seed, "value": "edited text"}])
+    assert edited.status_code == 200, edited.text
+
+    listed = await client.get(browse_url, params=filters)
+    assert listed.status_code == 200, listed.text
+    (after,) = listed.json()["items"]
+    assert after["example_id"] == before["example_id"]
+    assert after["fingerprint"] != before["fingerprint"]
+
+
 @pytest.mark.parametrize("loaded_sdk", [False, True])
 async def test_objective_embedded_group_identity_round_trips_independently_of_record_group(
     client: AsyncClient, sqlite_instance: SQLiteMemory, loaded_sdk: bool

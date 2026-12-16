@@ -312,6 +312,7 @@ export function rebaseDraft(old: RowBase, latest: RowBase, draft: RowDraft): { d
     const is = now.get(was.id)
     const mine = (textSeed(seed) && seed.value !== was.value) || seed.role !== was.role || seed.file != null
     if (!is) {
+      // A role-only edit cannot restore deleted media without a replacement file.
       if (!mine || (seed.file == null && !textSeed(seed))) continue
       // They removed it; the user's version is added back unless they choose theirs.
       const kept = { ...seed, key: newKey(), storedId: null, valueUrl: null }
