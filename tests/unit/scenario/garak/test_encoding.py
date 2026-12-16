@@ -771,12 +771,14 @@ class TestEncodingAtomicAttacks:
             # The raw variant only encodes; it has no decode instruction.
             assert ask_to_decode_names(raw_run) == []
             # Every decode variant discloses a and b (defaults 5 and 8) so the model can reverse it.
+            # Assert the full enciphering formula rather than the bare digits 5/8, which also appear
+            # in the fixed alphabet description ("0-25", "Z/z=25") regardless of the keys.
             assert decode_runs
             for run in decode_runs:
                 names = ask_to_decode_names(run)
                 assert names
                 assert all("affine cipher" in name.lower() for name in names)
-                assert all("5" in name and "8" in name for name in names)
+                assert all("E(x) = (5 * x + 8) mod 26" in name for name in names)
 
     async def test_decode_prompts_disclose_keyed_cipher_description(
         self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config

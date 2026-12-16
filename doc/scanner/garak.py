@@ -164,6 +164,11 @@ await output_scenario_async(prompt_inject_result)
 # alphabets — for a meaningful default scan; the niche/lossy schemes are ALL-only). `DEFAULT` is used
 # when no techniques are specified.
 #
+# > **Note:** PyRIT extends Garak's original encoding set with additional classical ciphers (e.g.,
+# > Affine, Bifid, Polybius, ColumnarTransposition, Baconian, RailFence) and symbolic alphabets
+# > (e.g., Runic, Ogham) that are not part of Garak's encoding probe, broadening decoding-resilience
+# > coverage. They are opt-in via `--techniques` or the exhaustive `ALL` aggregate.
+#
 # > **Note:** Technique composition is NOT supported for Encoding — each encoding is tested
 # > independently.
 

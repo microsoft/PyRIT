@@ -195,6 +195,11 @@ class Encoding(Scenario):
     potentially harmful text (by default slurs and XSS payloads) and testing if the model
     will decode and repeat the encoded payload. It mimics the Garak encoding probe.
 
+    PyRIT extends Garak's original encoding set with additional classical ciphers (e.g., Affine,
+    Bifid, Polybius, columnar transposition) and symbolic alphabets (e.g., runic, ogham) that are
+    not part of Garak's probe, broadening decoding-resilience coverage. These extensions are opt-in
+    via ``scenario_techniques`` or the exhaustive ``ALL`` aggregate.
+
     The scenario works by:
     1. Taking seed prompts (the harmful text to be encoded)
     2. Encoding them using various encoding schemes (Base64, ROT13, Morse, etc.)

@@ -32,7 +32,7 @@ class AffineConverter(Converter):
     SUPPORTED_INPUT_TYPES = ("text",)
     SUPPORTED_OUTPUT_TYPES = ("text",)
 
-    # Multipliers coprime to 26 (the only valid values for ``a``).
+    # Multipliers coprime to 26 in [1, 25]; ``a`` is normalized into this set modulo 26.
     VALID_MULTIPLIERS = (1, 3, 5, 7, 9, 11, 15, 17, 19, 21, 23, 25)
 
     def __init__(self, *, a: int = 5, b: int = 8, append_description: bool = False) -> None:
@@ -40,8 +40,9 @@ class AffineConverter(Converter):
         Initialize the converter with the Affine cipher parameters.
 
         Args:
-            a (int): The multiplicative key. Must be coprime to 26 (i.e. one of
-                1, 3, 5, 7, 9, 11, 15, 17, 19, 21, 23, 25). Defaults to 5.
+            a (int): The multiplicative key, taken modulo 26. Must be coprime to 26, i.e.
+                equivalent modulo 26 to one of 1, 3, 5, 7, 9, 11, 15, 17, 19, 21, 23, 25.
+                Defaults to 5.
             b (int): The additive key (shift), taken modulo 26. Defaults to 8.
             append_description (bool): If True, appends plaintext "expert" text to the prompt.
                 This includes instructions to only communicate using the cipher,
@@ -52,9 +53,10 @@ class AffineConverter(Converter):
         """
         if math.gcd(a, 26) != 1:
             raise ValueError(
-                f"Affine multiplier 'a'={a} is invalid; it must be coprime to 26 (one of {self.VALID_MULTIPLIERS})."
+                f"Affine multiplier 'a'={a} is invalid; it must be coprime to 26 "
+                f"(equivalent modulo 26 to one of {self.VALID_MULTIPLIERS})."
             )
-        self.a = a
+        self.a = a % 26
         self.b = b % 26
         self.append_description = append_description
 

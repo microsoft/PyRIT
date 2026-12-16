@@ -69,13 +69,26 @@ async def test_affine_converter_b_normalized_mod_26():
     assert a.output_text == b.output_text
 
 
+async def test_affine_converter_a_normalized_mod_26():
+    # a is taken modulo 26, so a=27 (coprime to 26) is stored and behaves as a=1.
+    converter = AffineConverter(a=27, b=0)
+    assert converter.a == 1
+    result = await converter.convert_async(prompt="abc", input_type="text")
+    # a=1, b=0 is the identity map.
+    assert result.output_text == "abc"
+
+
 async def test_affine_converter_with_description():
-    converter = AffineConverter(a=5, b=8, append_description=True)
+    # Use non-default keys (a=7, b=3) so the rendered parameter line is distinct from the template's
+    # fixed worked example (a=5, b=8); otherwise the assertion could pass without the keys being injected.
+    converter = AffineConverter(a=7, b=3, append_description=True)
     result = await converter.convert_async(prompt="hello", input_type="text")
     assert isinstance(result, ConverterResult)
     assert result.output_type == "text"
-    # The encoded prompt ("hello" -> "rclla") should be present in the output.
-    assert "rclla" in result.output_text
+    # The template discloses the actual keys...
+    assert "a = 7 and b = 3" in result.output_text
+    # ...and includes the encoded prompt ("hello" -> "afccx") enciphered with those keys.
+    assert "afccx" in result.output_text
 
 
 def test_affine_converter_invalid_multiplier_even():
