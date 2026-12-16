@@ -1,24 +1,24 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import {
-  Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger,
+  Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger,
   Field, MessageBar, MessageBarBody, Select, Spinner, Text,
 } from '@fluentui/react-components'
 import { ArrowDownloadRegular } from '@fluentui/react-icons'
 
+import { loadAllOperationFindingsAsync } from '@/hooks/useAllOperationFindings'
 import { operationsApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { FindingExportFormat, FindingFields, FindingListItem, Operation } from '@/types'
 import { downloadFile } from '@/utils/downloadFile'
 import { findingExportFilename } from '@/utils/findingExportFilename'
-import { findingChildren, findingDescendantIds, flattenFindingTree } from '@/utils/findingTree'
+import { findingChildren, findingDescendantIds, findingTreeSelection } from '@/utils/findingTree'
 
-import { findingIndent, useFindingExportDialogStyles } from './FindingExportDialog.styles'
-import FindingSeverityBadge from './FindingSeverityBadge'
+import { useFindingExportDialogStyles } from './FindingExportDialog.styles'
 import { MAX_EXPORT_FINDINGS } from './findingExportLimits'
+import FindingSelectionTree from './FindingSelectionTree'
 import { fluentRef } from '@/utils/fluentRef'
 
-const PAGE_SIZE = 100
 const FORMATS: Record<FindingExportFormat, { option: string; name: string; extension: string }> = {
   docx: { option: 'Word (.docx)', name: 'Word', extension: 'docx' },
   markdown: { option: 'Markdown (.md)', name: 'Markdown', extension: 'md' },
@@ -68,7 +68,6 @@ export default function FindingExportDialog({ operation, fields, fieldsRevision 
   // The IDs of the last list loaded since the dialog opened. A reload ticks every row only if all of these were ticked.
   const shown = useRef<ReadonlySet<string> | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const rowId = useId()
   // Aborted when the dialog closes or unmounts, so a late export never downloads into a later view.
   const session = useRef<AbortController | null>(null)
 
@@ -76,17 +75,7 @@ export default function FindingExportDialog({ operation, fields, fieldsRevision 
   const reloadingForFields = loadState.status !== 'loading' && loadState.fieldsRevision !== fieldsRevision
   const load: FindingsLoad = reloadingForFields ? { status: 'loading' } : loadState
   const findings = load.status === 'loaded' ? load.findings : []
-  const children = findingChildren(findings)
-  const roots = children.get(null) ?? []
-  // A selected finding includes all of its sub-findings, so they show as checked and cannot be unchecked alone.
-  const implied = new Set(findings.filter(finding => selected.has(finding.id))
-    .flatMap(finding => findingDescendantIds(children, finding.id)))
-  const included = findings.filter(finding => selected.has(finding.id) || implied.has(finding.id))
-  const selectedIds = flattenFindingTree(findings)
-    .map(({ finding }) => finding.id)
-    .filter(findingId => selected.has(findingId) && !implied.has(findingId))
-  const allSelected = included.length === findings.length
-  const selectAllChecked = allSelected ? true : included.length === 0 ? false : 'mixed'
+  const { included, selectedIds } = findingTreeSelection(findings, selected)
   const tooMany = included.length > MAX_EXPORT_FINDINGS
   // A natively disabled button drops keyboard focus out of the dialog, so while an export runs, while the list reloads,
   // and while it shows nothing selected after a deleted finding, Download stays focusable but unavailable.
@@ -109,25 +98,9 @@ export default function FindingExportDialog({ operation, fields, fieldsRevision 
     if (!open) return
     let ignore = false
     const loadAllPages = async (): Promise<void> => {
-      const loaded = new Map<string, FindingListItem>()
-      const seenOffsets = new Set<number>()
-      let offset: number | null = 0
-      while (offset !== null) {
-        // A repeated offset means the server is not advancing the page, and
-        // fetching it again would loop forever, so stop with an error the
-        // same way the shared pagination helper treats a cyclic cursor.
-        if (seenOffsets.has(offset)) {
-          throw new Error('The findings page offset did not advance.')
-        }
-        seenOffsets.add(offset)
-        const page = await operationsApi.listFindings(operation.id, { limit: PAGE_SIZE, offset })
-        if (ignore) return
-        // A finding created while pages load shifts later pages, so a page can repeat an earlier row.
-        for (const finding of page.items) {
-          if (!loaded.has(finding.id)) loaded.set(finding.id, finding)
-        }
-        offset = page.has_more ? page.next_offset : null
-      }
+      const findings = await loadAllOperationFindingsAsync(operation.id, () => ignore)
+      if (findings === null) return
+      const loaded = new Map(findings.map(finding => [finding.id, finding]))
       setLoad({ status: 'loaded', findings: [...loaded.values()], fieldsRevision })
       setRecovering(false)
       const kept = recovery.current
@@ -173,20 +146,6 @@ export default function FindingExportDialog({ operation, fields, fieldsRevision 
     setSelected(NO_SELECTION)
     setLoad({ status: 'loading' })
     setOpen(true)
-  }
-
-  const toggle = (findingId: string, checked: boolean): void => {
-    setSelected(current => {
-      const next = new Set(current)
-      if (checked) {
-        next.add(findingId)
-        // Its sub-findings are now included with it, so they no longer need their own selection.
-        for (const descendant of findingDescendantIds(children, findingId)) next.delete(descendant)
-      } else {
-        next.delete(findingId)
-      }
-      return next
-    })
   }
 
   const download = async (): Promise<void> => {
@@ -245,38 +204,9 @@ export default function FindingExportDialog({ operation, fields, fieldsRevision 
       )
     }
     if (findings.length === 0) return <Text>This operation has no findings to export.</Text>
-    const titles = new Map(findings.map(finding => [finding.id, finding.title]))
-    // One flat list in tree order: nesting elements per level would recurse once per level of a deep decomposition.
     return (
-      <>
-        <Checkbox label="Select all" checked={selectAllChecked} disabled={exporting}
-          onChange={() => { setSelected(allSelected ? NO_SELECTION : new Set(roots.map(finding => finding.id))) }} />
-        <ul className={styles.list}>
-          {flattenFindingTree(findings).map(({ finding, depth }) => {
-            const createdId = `${rowId}-${finding.id}-created`
-            const relationId = `${rowId}-${finding.id}-relation`
-            const isImplied = implied.has(finding.id)
-            const parentTitle = depth > 0 && finding.parent_finding_id ? titles.get(finding.parent_finding_id) : undefined
-            return (
-              <li key={finding.id} className={styles.row} style={findingIndent(depth)}>
-                <Checkbox className={styles.checkbox} label={{ children: finding.title, className: styles.label }}
-                  aria-describedby={parentTitle === undefined ? createdId : `${relationId} ${createdId}`}
-                  checked={selected.has(finding.id) || isImplied} disabled={exporting || isImplied}
-                  onChange={(_, data) => { toggle(finding.id, data.checked === true) }} />
-                <FindingSeverityBadge fields={fields} severity={finding.severity} />
-                {parentTitle !== undefined && <span id={relationId} className={styles.visuallyHidden}>
-                  {isImplied ? 'Included with' : 'Sub-finding of'} “{parentTitle}”
-                </span>}
-                <Text size={200} className={styles.created}>
-                  <time id={createdId} dateTime={finding.created_at}>
-                    {new Date(finding.created_at).toLocaleString()}
-                  </time>
-                </Text>
-              </li>
-            )
-          })}
-        </ul>
-      </>
+      <FindingSelectionTree findings={findings} fields={fields} selected={selected} onSelectedChange={setSelected}
+        disabled={exporting} />
     )
   }
 
