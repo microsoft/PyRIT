@@ -3091,6 +3091,8 @@ class TestTreeOfAttacksObjectiveConversationLinking:
         assert result.outcome == AttackOutcome.SUCCESS
         assert len(set(target.conversation_ids)) == 2
         assert result.get_active_conversation_ids() == set(target.conversation_ids)
+        (other,) = result.get_conversations_by_type(ConversationType.PRUNED)
+        assert other.description == "Not selected as the main conversation"
 
     async def test_linking_conversations_leaves_the_context_unchanged_async(self) -> None:
         """Test that the pruned references are added to the result without changing the context."""

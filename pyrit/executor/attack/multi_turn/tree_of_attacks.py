@@ -305,8 +305,9 @@ class TAPAttackResult(AttackResult):
     """
     Result of the Tree of Attacks with Pruning (TAP) attack strategy execution.
 
-    This result includes the standard attack result information with
-    attack-specific data stored in the metadata dictionary.
+    ``PRUNED`` references include both conversations pruned during execution
+    and those not selected as the main conversation. Only nodes pruned during
+    execution count toward ``nodes_pruned``.
     """
 
     @property
@@ -2641,7 +2642,11 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
         auxiliary_scores_summary = self._get_auxiliary_scores_summary(context.best_auxiliary_scores)
 
         related_conversations = context.related_conversations | {
-            ConversationReference(conversation_id=conversation_id, conversation_type=ConversationType.PRUNED)
+            ConversationReference(
+                conversation_id=conversation_id,
+                conversation_type=ConversationType.PRUNED,
+                description="Not selected as the main conversation",
+            )
             for conversation_id in context.objective_conversation_ids
             if conversation_id != context.best_conversation_id
         }
