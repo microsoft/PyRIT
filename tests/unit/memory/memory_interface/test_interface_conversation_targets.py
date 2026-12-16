@@ -46,7 +46,9 @@ async def _register(
     return conversation_id
 
 
-async def _filtered_conversation_ids(memory: MemoryInterface, *identifier_filters: IdentifierFilter) -> set[str]:
+async def _filtered_conversation_ids(
+    memory: MemoryInterface, *identifier_filters: IdentifierFilter
+) -> set[str | None]:
     pieces = await memory.get_message_pieces_async(identifier_filters=list(identifier_filters))
     return {piece.conversation_id for piece in pieces}
 

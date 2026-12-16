@@ -125,7 +125,7 @@ def seeded_database() -> Iterator[tuple[Engine, str, dict[str, str], dict[str, s
             with engine.begin() as connection:
                 command.upgrade(_config(connection), _PREVIOUS_REVISION)
                 score_ids = _seed(connection)
-                inline_values = dict(
+                inline_values: dict[str, str] = dict(
                     connection.execute(text('SELECT id, scorer_class_identifier FROM "ScoreEntries"')).fetchall()
                 )
             yield engine, db_path, score_ids, inline_values
@@ -358,7 +358,7 @@ def seeded_observations() -> Iterator[tuple[Engine, str, dict[str, str], dict[st
             with engine.begin() as connection:
                 command.upgrade(_config(connection), _PREVIOUS_REVISION)
                 observation_ids = _seed_observations(connection)
-                inline_values = {
+                inline_values: dict[str, tuple[str, str]] = {
                     row_id: (inline, version)
                     for row_id, inline, version in connection.execute(
                         text('SELECT id, source_identifier, pyrit_version FROM "ObservationEntries"')
@@ -373,6 +373,7 @@ async def _read_observations(db_path: str, observation_ids: list[str]) -> list[O
     with patch.dict(Singleton._instances):
         Singleton._instances.pop(SQLiteMemory, None)
         memory = SQLiteMemory(db_path=db_path)
+        assert isinstance(memory, SQLiteMemory)
         try:
             return await memory.get_observations_async(observation_ids=observation_ids)
         finally:
@@ -562,7 +563,7 @@ def seeded_conversations() -> Iterator[tuple[Engine, str, dict[str, str], dict[s
             with engine.begin() as connection:
                 command.upgrade(_config(connection), _PREVIOUS_REVISION)
                 conversation_ids = _seed_conversations(connection)
-                inline_values = {
+                inline_values: dict[str, tuple[str | None, str | None]] = {
                     conversation_id: (inline, version)
                     for conversation_id, inline, version in connection.execute(
                         text('SELECT conversation_id, target_identifier, pyrit_version FROM "Conversations"')
@@ -834,7 +835,7 @@ def seeded_pieces() -> Iterator[tuple[Engine, str, dict[str, str], dict[str, tup
             with engine.begin() as connection:
                 command.upgrade(_config(connection), _PREVIOUS_REVISION)
                 piece_ids = _seed_pieces(connection)
-                inline_values = {
+                inline_values: dict[str, tuple[str | None, str | None]] = {
                     piece_id: (inline, version)
                     for piece_id, inline, version in connection.execute(
                         text('SELECT id, converter_identifiers, pyrit_version FROM "PromptMemoryEntries"')
@@ -1254,7 +1255,7 @@ def seeded_scenario_results() -> Iterator[tuple[Engine, str, dict[str, str], dic
             with engine.begin() as connection:
                 command.upgrade(_config(connection), _PREVIOUS_REVISION)
                 result_ids = _seed_scenario_results(connection)
-                inline_values = {
+                inline_values: dict[str, dict[str, object]] = {
                     str(row.id): row._asdict()
                     for row in connection.execute(
                         text(
@@ -1542,9 +1543,11 @@ def test_downgrade_restores_each_scenario_result_inline_identifier(seeded_scenar
 
 
 def _scenario_table_sql(connection: Connection) -> str:
-    return connection.execute(
+    sql = connection.execute(
         text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ScenarioResultEntries'")
     ).scalar_one()
+    assert isinstance(sql, str)
+    return sql
 
 
 def _assert_deleting_a_run_deletes_its_planned_seed_groups(engine: Engine, *, result_id: str) -> None:
