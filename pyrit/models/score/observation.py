@@ -546,13 +546,16 @@ class ProgramExecutionObservationPayload(BaseModel):
 
 class FeatureResultsObservationPayload(_StoredRecord):
     """
-    The feature results of the program runs made to score one message.
+    Feature results for one ``MessageScorable``.
 
-    ``calls`` holds each run whose records were read, in the order the runs started. ``reasons`` says why a
-    run's records are missing, without typed values. A message with no program to run is complete with no calls.
+    ``calls`` preserves the supplied order of zero or more ``ExecuteCallEvidence`` records, not necessarily
+    chronological order. Each ``code_execution_id`` occurs once, even when a call has several feature results.
+    ``reasons`` explains missing records without typed values. A message with no program to run is complete
+    with no calls.
     Like its records, the payload refuses fields it does not define, except when memory reads a stored row.
 
-    Experimental: its records come from ``pyrit._code_execution``, which may change without a deprecation cycle.
+    Import the payload from ``pyrit.models``. Its nested records are experimental exports of
+    ``pyrit._code_execution`` and may change without a deprecation cycle.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
