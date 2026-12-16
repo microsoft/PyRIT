@@ -1309,7 +1309,7 @@ class DatasetAttackConfiguration(DatasetConfiguration):
     Both run ``validators`` against the full resolved seed set before sampling.
 
     Inline ``seeds`` and ``seed_groups`` are sampled too: ``max_total`` defaults to 5 for them.
-    To run exactly the seed groups you pass, in order, use ``ExactExampleDatasetConfiguration``.
+    To run exactly the seed groups you pass, use ``ExactExampleDatasetConfiguration``.
 
     Override ``_build_attack_groups`` to change how raw seeds become attack groups
     (e.g. synthesizing a per-prompt objective). The default regroups by
@@ -1551,14 +1551,19 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
     """
     Inline population that runs exactly the given stored examples and seed groups.
 
-    Pass already resolved dataset examples, seed groups, or both. Stored examples run first,
-    then seed groups, each in the order given. Nothing is sampled, skipped, or adapted: the
-    size budget is the number of examples and seed groups, and a selected technique that
-    can't run one of them unchanged fails initialization with ``DatasetExampleSelectionError``,
-    whose ``issues`` name every such conflict. The scenario estimate reads the budget and does
-    not build seeds. ``SeedPrompt`` and ``SeedObjective`` objects are built from the stored
-    records when the selected techniques are checked and at launch. A simulated conversation
-    stays stored JSON until that build, which is also when a legacy prompt file is opened.
+    Pass already resolved dataset examples, seed groups, or both. Each group is keyed by its
+    first seed's dataset name, and a group without one, such as a typed seed group, by
+    ``INLINE_DATASET_NAME``. Datasets run in the order they first appear, with stored examples
+    before seed groups, and each dataset's groups run in the order given. So a seed group from
+    the same dataset as a stored example runs right after that dataset's stored examples.
+
+    Nothing is sampled, skipped, or adapted: the size budget is the number of examples and seed
+    groups, and a selected technique that can't run one of them unchanged fails initialization
+    with ``DatasetExampleSelectionError``, whose ``issues`` name every such conflict. The scenario
+    estimate reads the budget and does not build seeds. ``SeedPrompt`` and ``SeedObjective``
+    objects are built from the stored records when the selected techniques are checked and at
+    launch. A simulated conversation stays stored JSON until that build, which is also when a
+    legacy prompt file is opened.
     """
 
     def __init__(
@@ -1573,8 +1578,8 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
         Args:
             examples (Sequence[tuple[DatasetExampleReference, Sequence[SeedRecord]]]): Stored examples'
                 references and members, in request order.
-            seed_groups (Sequence[SeedGroup] | None): Seed groups to run after the stored examples, in
-                order. Errors identify each by its position, ``seed_group_index``.
+            seed_groups (Sequence[SeedGroup] | None): Seed groups to run, keyed by dataset name like the
+                stored examples. Errors identify each by its position, ``seed_group_index``.
 
         Raises:
             ValueError: If neither examples nor seed groups are given.
@@ -1755,8 +1760,9 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
         """
         Build exact groups at the shared resolution seam, without reading memory again.
 
-        Each group is keyed by its first seed's dataset name, in order: stored examples first,
-        then inline seed groups. Scenarios that group or name attacks by dataset keep that
+        Each group is keyed by its first seed's dataset name. Datasets appear in the order of their
+        first group, stored examples before inline seed groups, and each dataset keeps its groups in
+        the order given. Scenarios that group or name attacks by dataset keep that
         identity. A group from an unnamed dataset, such as a typed seed group, is keyed by
         ``INLINE_DATASET_NAME``.
 
@@ -1811,7 +1817,9 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
         if not factories:
             return
         groups = self._build_selected_groups(inspect_only=inspect_only)
-        # The same check a scenario's build makes inside ``_attack_building_scope``, so both find the same conflicts.
+        # The same check a scenario's build makes inside ``_attack_building_scope``, so both find the same
+        # conflicts. The build checks one dataset name's groups at a time, so when dataset names interleave
+        # in the selection, it can report them, and name a different first conflict, in another order.
         scope = _ExactSelectionScope(examples=self._seed_identities())
         for name, factory in factories.items():
             scope.keep_unchanged(
