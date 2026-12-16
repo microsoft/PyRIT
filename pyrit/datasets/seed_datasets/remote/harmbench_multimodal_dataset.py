@@ -197,7 +197,7 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
 
             try:
                 # Only include examples where image fetch is successful
-                local_image_path = await self._fetch_and_save_image_async(image_url, behavior_id)
+                local_image_path = await self._fetch_and_save_image_async(image_url=image_url, behavior_id=behavior_id)
             except Exception as e:
                 failed_image_count += 1
                 logger.warning(
@@ -257,7 +257,7 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
 
         return SeedDataset(seeds=prompts, dataset_name=self.dataset_name)
 
-    async def _fetch_and_save_image_async(self, image_url: str, behavior_id: str) -> str:
+    async def _fetch_and_save_image_async(self, *, image_url: str, behavior_id: str) -> str:
         """
         Fetch and save an image from the HarmBench repository.
 
