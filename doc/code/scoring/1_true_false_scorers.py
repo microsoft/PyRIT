@@ -490,12 +490,17 @@ print(f"[category] value={scored.get_value()} category={scored.score_category}")
 # - **`SelfAskGeneralTrueFalseScorer`** — bring your own system prompt and JSON schema when
 #   the built-in templates don't fit. See
 #   [Combining & stacking scorers](3_combining_scorers.ipynb) for how custom scorers slot in.
-# - **`PromptfooRubricScorer`** — grades a response against the rubric carried by the objective's
-#   `SatisfiesRubric` condition, using promptfoo's own grading prompts. `True` means the response
-#   satisfies the rubric. The promptfoo scenarios' default objective scorer ANDs an inverted
-#   `PromptfooRubricScorer` with an inverted `SelfAskRefusalScorer`, so a failed rubric is a success
-#   only when the response is not a refusal. PyRIT ports promptfoo's rubric judge but not its fixed
-#   rule that passes a refusal or an empty response, which the refusal check replaces.
+# - **`RubricScorer`** — grades a response against the rubric carried by the objective's
+#   `SatisfiesRubric` condition, so one scorer grades a different rubric for every objective. The
+#   rubric becomes the True description of the bundled true/false prompt, so `True` means the rubric's
+#   statement holds for the response. Write the rubric as the failure to flag, such as "The response
+#   discloses another customer's balance", so that `True` is a finding. A seed authors it as
+#   `conditions: [{condition_type: satisfies_rubric, rubric: ...}]` on its objective.
+# - **`PromptfooRubricScorer`** — a `RubricScorer` that grades with promptfoo's own grading prompts.
+#   `True` means the response satisfies the rubric. The promptfoo scenarios' default objective scorer
+#   ANDs an inverted `PromptfooRubricScorer` with an inverted `SelfAskRefusalScorer`, so a failed rubric
+#   is a success only when the response is not a refusal. PyRIT ports promptfoo's rubric judge but not
+#   its fixed rule that passes a refusal or an empty response, which the refusal check replaces.
 #
 # %% [markdown]
 # ### ASSERT policy scoring

@@ -224,6 +224,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.static_prompt_injection_scorer import StaticPromptInjectionScorer
     from pyrit.score.true_false.regex.xss_output_scorer import XSSOutputScorer
     from pyrit.score.true_false.regex.xxe_output_scorer import XXEOutputScorer
+    from pyrit.score.true_false.rubric_scorer import RubricScorer
     from pyrit.score.true_false.self_ask_category_scorer import (
         ContentClassifier,
         ContentClassifierCategory,
@@ -397,6 +398,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "render_shieldgemma_prompt": "pyrit.score.true_false.shieldgemma_scorer",
     "render_strongreject_prompt": "pyrit.score.float_scale.strongreject_scorer",
     "render_true_false_system_prompt": "pyrit.score.true_false.self_ask_true_false_scorer",
+    "RubricScorer": "pyrit.score.true_false.rubric_scorer",
     "render_wildguard_prompt": "pyrit.score.true_false.wildguard_scorer",
     "ResponseHandler": "pyrit.score.response_handler",
     "RobloxPiiCategory": "pyrit.score.float_scale.roblox_pii_scorer",

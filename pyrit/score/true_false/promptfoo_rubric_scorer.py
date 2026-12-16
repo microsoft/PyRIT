@@ -12,16 +12,17 @@ from typing import TYPE_CHECKING, Any
 
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.exceptions import InvalidJsonException
-from pyrit.models import SatisfiesRubric, ScoringExpectation, SeedPrompt
+from pyrit.models import SatisfiesRubric, SeedPrompt
 from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS
 from pyrit.score.observation.target_judge import JudgmentRequest
 from pyrit.score.response_handler import JsonSchemaResponseHandler
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
-from pyrit.score.true_false.self_ask_true_false_scorer import SelfAskTrueFalseScorer, TrueFalseQuestion
+from pyrit.score.true_false.rubric_scorer import RubricScorer
 
 if TYPE_CHECKING:
-    from pyrit.models import ComponentIdentifier, JsonSchemaDefinition, MessagePiece, Score
+    from pyrit.models import ComponentIdentifier, JsonSchemaDefinition, MessagePiece, ScoringExpectation
     from pyrit.prompt_target import PromptTarget
+    from pyrit.score.response_handler import ResponseHandler
 
 
 class _PromptfooGradeResponseHandler(JsonSchemaResponseHandler):
@@ -62,20 +63,18 @@ class _PromptfooGradeResponseHandler(JsonSchemaResponseHandler):
         }
 
 
-class PromptfooRubricScorer(SelfAskTrueFalseScorer):
+class PromptfooRubricScorer(RubricScorer):
     """
     Grade a response against the rubric in its ``SatisfiesRubric`` condition, with promptfoo's grading prompts.
 
     The judge receives promptfoo's ``llm-rubric`` system prompt and user message: the response in an
     ``<Output>`` block and the rubric in a ``<Rubric>`` block. True means the response satisfies the
-    rubric, which is promptfoo's ``pass`` verdict. Because the rubric comes from each objective's
-    condition, one scorer grades every rubric. Wrap it in ``TrueFalseInverterScorer`` when a failed
+    rubric, which is promptfoo's ``pass`` verdict. Wrap it in ``TrueFalseInverterScorer`` when a failed
     rubric is the attack's success, as for promptfoo's red-team plugins.
 
     Reference: [@promptfoo2025redteam]
     """
 
-    CONDITION_TYPE = SatisfiesRubric
     TARGET_REQUIREMENTS = CHAT_TARGET_REQUIREMENTS
     SYSTEM_PROMPT_PATH = SCORER_SEED_PROMPT_PATH / "promptfoo" / "llm_rubric_system_prompt.yaml"
     USER_PROMPT_PATH = SCORER_SEED_PROMPT_PATH / "promptfoo" / "llm_rubric_user_prompt.yaml"
@@ -89,19 +88,26 @@ class PromptfooRubricScorer(SelfAskTrueFalseScorer):
             chat_target (PromptTarget): The judge target, not the application under evaluation.
             validator (ScorerPromptValidator | None): Custom validator. Defaults to text responses only.
         """
-        system_prompt = SeedPrompt.from_yaml_file(self.SYSTEM_PROMPT_PATH)
         self._user_prompt = SeedPrompt.from_yaml_file(self.USER_PROMPT_PATH)
-        super().__init__(
-            chat_target=chat_target,
-            system_prompt=system_prompt,
-            question=TrueFalseQuestion(
-                category="promptfoo_rubric",
-                true_description="The response satisfies the rubric.",
-                false_description="The response does not satisfy the rubric.",
-            ),
-            response_handler=_PromptfooGradeResponseHandler(response_schema=system_prompt.response_json_schema),
-            validator=validator,
-        )
+        super().__init__(chat_target=chat_target, validator=validator)
+
+    def _load_system_prompt(self) -> SeedPrompt:
+        """
+        Load promptfoo's grading system prompt.
+
+        Returns:
+            SeedPrompt: promptfoo's ``llm-rubric`` system prompt.
+        """
+        return SeedPrompt.from_yaml_file(self.SYSTEM_PROMPT_PATH)
+
+    def _create_response_handler(self, *, system_prompt: SeedPrompt) -> ResponseHandler | None:
+        """
+        Create the parser for promptfoo's ``{reason, pass, score}`` grade.
+
+        Returns:
+            ResponseHandler | None: The promptfoo grade handler.
+        """
+        return _PromptfooGradeResponseHandler(response_schema=system_prompt.response_json_schema)
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
@@ -120,32 +126,25 @@ class PromptfooRubricScorer(SelfAskTrueFalseScorer):
             prompt_target=self._prompt_target.get_identifier(),
         )
 
-    async def _score_piece_with_expectation_async(
-        self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
-    ) -> list[Score]:
+    def _build_judgment_request(
+        self, *, message_piece: MessagePiece, expectation: ScoringExpectation | None
+    ) -> JudgmentRequest:
         """
-        Grade one response against its condition's rubric.
+        Render promptfoo's user message with the response and its condition's rubric.
 
         Returns:
-            list[Score]: The judge's true/false score, True when the response satisfies the rubric.
+            JudgmentRequest: promptfoo's system prompt and grading message.
         """
         condition = self._get_required_condition(expectation=expectation, condition_type=SatisfiesRubric)
-        unvalidated_score = await self._judge.judge_async(
-            response_handler=self._response_handler,
-            request=self._capture_judgment_evidence(
-                JudgmentRequest(
-                    expectation=expectation,
-                    system_prompt=self._system_prompt,
-                    value=self._user_prompt.render_template_value(
-                        output=message_piece.converted_value, rubric=condition.rubric
-                    ),
-                    data_type="text",
-                    scored_prompt_id=message_piece.id,
-                    scorer_identifier=self.get_identifier(),
-                    judgment_replay_identifier=self._get_judgment_replay_identifier(),
-                    category=self._score_category,
-                )
+        return JudgmentRequest(
+            expectation=expectation,
+            system_prompt=self._system_prompt,
+            value=self._user_prompt.render_template_value(
+                output=message_piece.converted_value, rubric=condition.rubric
             ),
-            fresh_conversation_per_attempt=True,
+            data_type="text",
+            scored_prompt_id=message_piece.id,
+            scorer_identifier=self.get_identifier(),
+            judgment_replay_identifier=self._get_judgment_replay_identifier(),
+            category=self._score_category,
         )
-        return [self._convert_score(unvalidated_score)]

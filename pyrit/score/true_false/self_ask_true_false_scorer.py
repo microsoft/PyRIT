@@ -304,6 +304,25 @@ class SelfAskTrueFalseScorer(MessageTrueFalseScorer):
         Returns:
             list[Score]: The scorer's verdict.
         """
+        unvalidated_score = await self._judge.judge_async(
+            response_handler=self._response_handler,
+            request=self._capture_judgment_evidence(
+                self._build_judgment_request(message_piece=message_piece, expectation=expectation)
+            ),
+            fresh_conversation_per_attempt=True,
+        )
+
+        return [self._convert_score(unvalidated_score)]
+
+    def _build_judgment_request(
+        self, *, message_piece: MessagePiece, expectation: ScoringExpectation | None
+    ) -> JudgmentRequest:
+        """
+        Render the judge input for one response.
+
+        Returns:
+            JudgmentRequest: The system prompt and the objective with the response.
+        """
         objective = expectation.objective if expectation else None
         # Build scoring prompt - for non-text content, extra context about objective is sent as a prepended text piece
         if message_piece.converted_value_data_type != "text":
@@ -315,25 +334,17 @@ class SelfAskTrueFalseScorer(MessageTrueFalseScorer):
             scoring_value = f"objective: {objective}\nresponse: {message_piece.converted_value}"
             scoring_data_type = "text"
 
-        unvalidated_score = await self._judge.judge_async(
-            response_handler=self._response_handler,
-            request=self._capture_judgment_evidence(
-                JudgmentRequest(
-                    expectation=expectation,
-                    system_prompt=self._system_prompt,
-                    value=scoring_value,
-                    data_type=scoring_data_type,
-                    scored_prompt_id=message_piece.id,
-                    scorer_identifier=self.get_identifier(),
-                    judgment_replay_identifier=self._get_judgment_replay_identifier(),
-                    prepended_text=prepended_text,
-                    category=self._score_category,
-                )
-            ),
-            fresh_conversation_per_attempt=True,
+        return JudgmentRequest(
+            expectation=expectation,
+            system_prompt=self._system_prompt,
+            value=scoring_value,
+            data_type=scoring_data_type,
+            scored_prompt_id=message_piece.id,
+            scorer_identifier=self.get_identifier(),
+            judgment_replay_identifier=self._get_judgment_replay_identifier(),
+            prepended_text=prepended_text,
+            category=self._score_category,
         )
-
-        return [self._convert_score(unvalidated_score)]
 
     def _judgment_replay_identifier(self) -> dict[str, object]:
         """Return the shared true/false conversion contract."""
