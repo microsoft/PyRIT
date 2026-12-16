@@ -28,6 +28,7 @@ from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechniqueFactory,
+    CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
     ExactExampleDatasetConfiguration,
     IncompatibleTechniquePolicy,
@@ -239,6 +240,13 @@ class _FailingMatrixScenario(_MatrixScenario):
         raise RuntimeError("build failed after the checks")
 
 
+class _UserPromptsOnlyScenario(_MatrixScenario):
+    """Declares a scenario-wide input contract, so its population is checked before attacks are built."""
+
+    def get_dataset_requirements(self) -> SeedGroupRequirements:
+        return SeedGroupRequirements(user_prompts_only=True)
+
+
 async def _initialize(
     *,
     dataset_config: ExactExampleDatasetConfiguration,
@@ -295,7 +303,31 @@ async def test_scenario_refuses_a_technique_that_would_skip_a_seed_group_under_t
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_conflicts_are_raised_from_a_build_failure_they_caused() -> None:
+async def test_scenario_with_dataset_requirements_reports_a_group_no_technique_can_run() -> None:
+    """The scenario's coverage check would otherwise leave the group out before attacks are built."""
+    config = ExactExampleDatasetConfiguration(seed_groups=[_objective("goal"), _conversation("conversation goal")])
+
+    with pytest.raises(DatasetExampleSelectionError) as caught:
+        await _initialize(dataset_config=config, factory=_OBJECTIVE_ONLY, scenario_class=_UserPromptsOnlyScenario)
+
+    assert caught.value.issues == (
+        DatasetExampleSelectionIssue(technique="direct", reason=OBJECTIVE_ONLY_REASON, seed_group_index=1),
+    )
+
+
+def test_compound_configuration_refuses_an_exact_child() -> None:
+    exact = ExactExampleDatasetConfiguration(seed_groups=[_objective("goal")])
+
+    with pytest.raises(DatasetExampleSelectionError, match="Pass the ExactExampleDatasetConfiguration") as caught:
+        CompoundDatasetAttackConfiguration(
+            configurations=[DatasetAttackConfiguration(seed_groups=[_objective("sampled goal")]), exact]
+        )
+
+    assert caught.value.code == "conflicting_mode"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_conflicts_are_raised_from_a_later_build_failure() -> None:
     config = ExactExampleDatasetConfiguration(seed_groups=[_conversation("conversation goal")])
 
     with pytest.raises(DatasetExampleSelectionError) as caught:

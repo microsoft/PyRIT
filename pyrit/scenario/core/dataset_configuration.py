@@ -2086,9 +2086,19 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
 
         Raises:
             ValueError: If ``configurations`` is empty.
+            DatasetExampleSelectionError: If a child is an exact selection (``conflicting_mode``),
+                which a compound would sample and filter like any other child.
         """
         if not configurations:
             raise ValueError("CompoundDatasetAttackConfiguration requires at least one child configuration.")
+        if any(child.has_exact_population for child in configurations):
+            raise DatasetExampleSelectionError(
+                code="conflicting_mode",
+                detail=(
+                    "Exact example selection cannot be combined with other dataset configurations. "
+                    "Pass the ExactExampleDatasetConfiguration as dataset_config."
+                ),
+            )
         super().__init__(
             max_total=max_total, max_dataset_size=max_dataset_size, max_per_dataset="all", validators=validators
         )
