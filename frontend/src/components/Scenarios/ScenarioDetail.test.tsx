@@ -1374,6 +1374,34 @@ describe('ScenarioDetail', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it.each([
+    ['fits on screen', { top: 450, bottom: 560 }, 60],
+    ['is taller than the form on screen', { top: 100, bottom: 900 }, 100],
+  ])('scrolls only the form so a list that %s shows from its top or bottom edge', async (_, list, offset) => {
+    const user = userEvent.setup()
+    renderDetail('/scanner/launch/foundry.red_team_agent', { defaultObjectiveTarget: null })
+    await screen.findByRole('combobox', { name: 'Objective Target' })
+    await user.click(screen.getByTestId('technique-default_technique'))
+    const form = screen.getByTestId('scenario-detail')
+    form.scrollTop = 40
+    const box = (top: number, bottom: number) => ({ top, bottom, height: bottom - top }) as DOMRect
+    // The form shows 0-500 px on screen; the list renders where these boxes put it.
+    const rects = jest.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this === form) return box(0, 500)
+      return this.getAttribute('data-testid') === 'launch-problems' ? box(list.top, list.bottom) : box(0, 0)
+    })
+    jest.mocked(Element.prototype.scrollTo).mockClear()
+
+    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+    const problems = screen.getByTestId('launch-problems')
+    await waitFor(() => expect(within(problems).getByRole('button', { name: 'Go to Objective Target' })).toHaveFocus())
+    expect(jest.mocked(Element.prototype.scrollTo).mock.contexts).toEqual([form])
+    expect(jest.mocked(Element.prototype.scrollTo).mock.calls).toEqual([[{ top: 40 + offset }]])
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
+    rects.mockRestore()
+  })
+
   it('lists every launch problem above Launch scan, each with a Go to its field', async () => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent', { defaultObjectiveTarget: null })
@@ -1404,7 +1432,7 @@ describe('ScenarioDetail', () => {
     ])
     expect(target).toHaveAttribute('aria-invalid', 'true')
     expect(target).toHaveAccessibleDescription(expect.stringContaining('Select a target.'))
-    // Focus moves to the first problem's Go to link, so the list stays in view and nothing scrolls it away.
+    // Focus moves to the first problem's Go to link. This list is already on screen, so nothing scrolls.
     await waitFor(() => expect(within(problems).getByRole('button', { name: 'Go to Objective Target' })).toHaveFocus())
     expect(Element.prototype.scrollTo).not.toHaveBeenCalled()
     expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()

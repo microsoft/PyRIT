@@ -17,18 +17,18 @@ const GO_TO_LABELS: Readonly<Record<LaunchProblemField, string>> = {
 interface ScenarioLaunchProblemsProps {
   problems: readonly LaunchProblem[]
   onGoTo: (problem: LaunchProblem) => void
-  /** The first problem's Go to link, or the list itself when that problem has no field to go to. */
-  firstEntryRef?: Ref<HTMLElement>
+  containerRef?: Ref<HTMLDivElement>
+  /** The first problem's Go to link; it stays unset when that problem has no field to go to. */
+  firstLinkRef?: Ref<HTMLElement>
 }
 
 /** Everything that keeps the scan from launching, each with a link to its field when it has one. */
-export default function ScenarioLaunchProblems({ problems, onGoTo, firstEntryRef }: ScenarioLaunchProblemsProps) {
+export default function ScenarioLaunchProblems({ problems, onGoTo, containerRef, firstLinkRef }: ScenarioLaunchProblemsProps) {
   const styles = useScenarioDetailStyles()
   if (problems.length === 0) return null
-  // The list takes the ref only when its first problem has no link; a ref to any element can hold the div.
-  const listRef = problems[0]?.field == null ? firstEntryRef as Ref<HTMLDivElement> | undefined : undefined
   return (
-    <div ref={listRef} className={styles.launchProblems} role="alert" tabIndex={-1} data-testid="launch-problems">
+    <div ref={containerRef} className={styles.launchProblems} role="alert" tabIndex={-1}
+      data-testid="launch-problems">
       <Text weight="semibold">This scan can&apos;t launch yet:</Text>
       <ul className={styles.launchProblemList}>
         {problems.map((problem, index) => (
@@ -36,7 +36,7 @@ export default function ScenarioLaunchProblems({ problems, onGoTo, firstEntryRef
             <WarningRegular className={styles.launchProblemIcon} aria-hidden />
             <Text className={styles.errorText}>{problem.message}</Text>
             {problem.field && <Link as="button" type="button" className={styles.touchTarget}
-              ref={index === 0 ? fluentRef(firstEntryRef) : undefined} onClick={() => onGoTo(problem)}>
+              ref={index === 0 ? fluentRef(firstLinkRef) : undefined} onClick={() => onGoTo(problem)}>
               {GO_TO_LABELS[problem.field]}
             </Link>}
           </li>

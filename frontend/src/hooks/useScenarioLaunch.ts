@@ -8,6 +8,11 @@ import type { ScenarioRunSummary } from '@/types'
 interface UseScenarioLaunchInput {
   /** The run request built from the current form, or every problem that keeps it from being built. */
   requestResult: BuildRunRequestResult
+  /**
+   * Brings the list of problems into view and focuses its first entry. The form owns the list and its scroll
+   * area; Launch scan calls it once the list has rendered.
+   */
+  revealProblems: () => void
   /** True when the form can't open the confirmation, for example while a conversation is being edited. */
   submitBlocked: boolean
   /** True when a confirmed launch must not start, for example while the runtime is not ready. */
@@ -24,11 +29,6 @@ export interface ScenarioLaunch {
   /** Synchronous submit state, for guards that run before React re-renders. */
   isSubmitting: () => boolean
   launchButtonRef: RefObject<HTMLButtonElement | null>
-  /**
-   * The list's first entry: its Go to link, or the list itself when that problem has no field. A press with
-   * problems focuses it, so the list above Launch scan stays in view and one more press reaches the field.
-   */
-  firstProblemRef: RefObject<HTMLElement | null>
   /** The banner for a rejected launch; it takes focus so the reason scrolls into view. */
   apiErrorRef: RefObject<HTMLDivElement | null>
   submitForm: (event: SubmitEvent<HTMLFormElement>) => void
@@ -37,20 +37,25 @@ export interface ScenarioLaunch {
   confirmLaunch: () => Promise<void>
 }
 
-function focusSoon(ref: RefObject<HTMLElement | null>): void {
-  const focus = () => {
-    ref.current?.focus()
-  }
+/** Runs after the current render commits, so newly shown elements can be measured and take focus. */
+function runSoon(callback: () => void): void {
   if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(focus)
+    requestAnimationFrame(callback)
   } else {
-    setTimeout(focus, 0)
+    setTimeout(callback, 0)
   }
+}
+
+function focusSoon(ref: RefObject<HTMLElement | null>): void {
+  runSoon(() => {
+    ref.current?.focus()
+  })
 }
 
 /** Own the confirmation dialog and the single in-flight launch for a scenario run. */
 export function useScenarioLaunch({
   requestResult,
+  revealProblems,
   submitBlocked,
   launchBlocked,
   onLaunched,
@@ -62,7 +67,6 @@ export function useScenarioLaunch({
   // Synchronous guard against a double-submit racing ahead of the state update.
   const isSubmittingRef = useRef(false)
   const launchButtonRef = useRef<HTMLButtonElement | null>(null)
-  const firstProblemRef = useRef<HTMLElement | null>(null)
   const apiErrorRef = useRef<HTMLDivElement | null>(null)
 
   // Fixing everything clears the list, so a later problem waits for the next Launch scan.
@@ -76,7 +80,7 @@ export function useScenarioLaunch({
     setApiError(null)
     if (!requestResult.ok) {
       setShowProblems(true)
-      focusSoon(firstProblemRef)
+      runSoon(revealProblems)
       return
     }
     setPreviewOpen(true)
@@ -137,7 +141,6 @@ export function useScenarioLaunch({
     launchProblems: showProblems && !requestResult.ok ? requestResult.problems : [],
     isSubmitting: () => isSubmittingRef.current,
     launchButtonRef,
-    firstProblemRef,
     apiErrorRef,
     submitForm,
     dismissPreview,

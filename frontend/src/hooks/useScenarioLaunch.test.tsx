@@ -44,12 +44,13 @@ interface Props {
 
 function renderLaunch(initial: Props = {}) {
   const onLaunched = jest.fn()
+  const revealProblems = jest.fn()
   const view = renderHook(
     ({ requestResult = VALID, submitBlocked = false, launchBlocked = false }: Props) =>
-      useScenarioLaunch({ requestResult, submitBlocked, launchBlocked, onLaunched }),
+      useScenarioLaunch({ requestResult, revealProblems, submitBlocked, launchBlocked, onLaunched }),
     { initialProps: initial },
   )
-  return { view, onLaunched }
+  return { view, onLaunched, revealProblems }
 }
 
 function invalid(...problems: LaunchProblem[]): BuildRunRequestResult {
@@ -74,19 +75,15 @@ describe('useScenarioLaunch', () => {
     expect(view.result.current.launchProblems).toEqual([])
   })
 
-  it('lists every problem after Launch scan and focuses the first entry, without opening the confirmation', async () => {
-    const { view } = renderLaunch({ requestResult: invalid(NO_TARGET, NO_TECHNIQUE) })
-    const firstEntry = document.createElement('button')
-    document.body.append(firstEntry)
-    view.result.current.firstProblemRef.current = firstEntry
+  it('lists every problem after Launch scan and reveals the list once, without opening the confirmation', async () => {
+    const { view, revealProblems } = renderLaunch({ requestResult: invalid(NO_TARGET, NO_TECHNIQUE) })
     expect(view.result.current.launchProblems).toEqual([])
 
     act(() => view.result.current.submitForm(submitEvent()))
 
     expect(view.result.current.previewOpen).toBe(false)
     expect(view.result.current.launchProblems).toEqual([NO_TARGET, NO_TECHNIQUE])
-    await waitFor(() => expect(firstEntry).toHaveFocus())
-    firstEntry.remove()
+    await waitFor(() => expect(revealProblems).toHaveBeenCalledTimes(1))
   })
 
   it('follows the form while problems are listed, then waits for the next press once all are fixed', () => {
@@ -190,12 +187,10 @@ describe('useScenarioLaunch', () => {
   })
 
   it('closes the confirmation and lists the problems of a request that became invalid', async () => {
-    const { view } = renderLaunch()
+    const { view, revealProblems } = renderLaunch()
     const button = document.createElement('button')
-    const firstEntry = document.createElement('button')
-    document.body.append(button, firstEntry)
+    document.body.append(button)
     view.result.current.launchButtonRef.current = button
-    view.result.current.firstProblemRef.current = firstEntry
     act(() => view.result.current.submitForm(submitEvent()))
     view.rerender({ requestResult: invalid(NO_TECHNIQUE) })
 
@@ -206,9 +201,8 @@ describe('useScenarioLaunch', () => {
     expect(view.result.current.launchProblems).toEqual([NO_TECHNIQUE])
     // Focus returns to Launch scan, right below the list, as closing the dialog does.
     await waitFor(() => expect(button).toHaveFocus())
-    expect(firstEntry).not.toHaveFocus()
+    expect(revealProblems).not.toHaveBeenCalled()
     button.remove()
-    firstEntry.remove()
   })
 
   it('keeps the confirmation open while a launch is in flight', async () => {
