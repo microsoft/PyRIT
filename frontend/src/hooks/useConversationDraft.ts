@@ -164,6 +164,7 @@ export function useConversationDraft(
           changed = true
           return {
             ...piece, converted_value: result?.convertedValue,
+            convertedPreviewUrl: result?.convertedValueUrl,
             converted_value_data_type: result?.convertedDataType,
             applied_converter_ids: result?.converterInstanceIds ?? [],
             applied_converter_provenance: result?.converterProvenance,
