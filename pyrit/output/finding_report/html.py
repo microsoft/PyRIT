@@ -7,18 +7,16 @@ import html
 import re
 
 from pyrit.output.base import PrinterBase
-from pyrit.output.finding_report.format import (
-    FindingReportEvidenceView,
-    FindingReportPathView,
-    FindingReportStepView,
-    TextFindingReportFormat,
-)
+from pyrit.output.finding_report.format import TextFindingReportFormat
 from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
     PATH_STEP_SEPARATOR,
     FindingReport,
     FindingReportColumn,
+    FindingReportEvidence,
     FindingReportField,
+    FindingReportPath,
+    FindingReportStep,
     plain_text,
 )
 from pyrit.output.sink import Sink
@@ -81,29 +79,29 @@ class HtmlFindingReportFormat(TextFindingReportFormat):
         """
         self._parts.append(f"<p>{_html(value)}</p>")
 
-    def write_paths(self, paths: tuple[FindingReportPathView, ...], *, label: str) -> None:
+    def write_paths(self, paths: tuple[FindingReportPath, ...], *, label: str) -> None:
         """
         Write the paths as a numbered list, each with its steps and, below it, its description.
 
         Args:
-            paths (tuple[FindingReportPathView, ...]): The paths.
+            paths (tuple[FindingReportPath, ...]): The paths.
             label (str): The list's label.
         """
         items = []
         for path in paths:
             steps = PATH_STEP_SEPARATOR.join(_html_step(step) for step in path.steps)
             item = f"<b>{_html_inline(path.name)}</b> ({_html_inline(path.status)}): {steps}"
-            if path.description is not None:
-                item += f"<ul><li>{_html_field(path.description)}</li></ul>"
+            if path.description_field is not None:
+                item += f"<ul><li>{_html_field(path.description_field)}</li></ul>"
             items.append(f"<li>{item}</li>")
         self._parts.append(f"<p><b>{_html_inline(label)}:</b></p><ol>{''.join(items)}</ol>")
 
-    def write_evidence(self, evidence: tuple[FindingReportEvidenceView, ...], *, label: str) -> None:
+    def write_evidence(self, evidence: tuple[FindingReportEvidence, ...], *, label: str) -> None:
         """
         Write the evidence as a list of linked or bold titles, each with its fields as sub-items.
 
         Args:
-            evidence (tuple[FindingReportEvidenceView, ...]): The evidence.
+            evidence (tuple[FindingReportEvidence, ...]): The evidence.
             label (str): The list's label.
         """
         items = []
@@ -165,8 +163,8 @@ class HtmlFindingReportPrinter(PrinterBase):
         return self._format.render_report(report)
 
 
-def _html_step(step: FindingReportStepView) -> str:
-    text = _html_inline(step.text)
+def _html_step(step: FindingReportStep) -> str:
+    text = _html_inline(step.label)
     return f"{text} ({_html_inline(step.note)})" if step.note else text
 
 

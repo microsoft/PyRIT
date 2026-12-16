@@ -5,18 +5,16 @@ import re
 from urllib.parse import quote
 
 from pyrit.output.base import PrinterBase
-from pyrit.output.finding_report.format import (
-    FindingReportEvidenceView,
-    FindingReportPathView,
-    FindingReportStepView,
-    TextFindingReportFormat,
-)
+from pyrit.output.finding_report.format import TextFindingReportFormat
 from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
     PATH_STEP_SEPARATOR,
     FindingReport,
     FindingReportColumn,
+    FindingReportEvidence,
     FindingReportField,
+    FindingReportPath,
+    FindingReportStep,
     plain_text,
 )
 from pyrit.output.sink import Sink
@@ -82,12 +80,12 @@ class MarkdownFindingReportFormat(TextFindingReportFormat):
         """
         self._blocks.append(_markdown_text(value))
 
-    def write_paths(self, paths: tuple[FindingReportPathView, ...], *, label: str) -> None:
+    def write_paths(self, paths: tuple[FindingReportPath, ...], *, label: str) -> None:
         """
         Write the paths as a numbered list, each with its steps and, below it, its description.
 
         Args:
-            paths (tuple[FindingReportPathView, ...]): The paths.
+            paths (tuple[FindingReportPath, ...]): The paths.
             label (str): The list's label.
         """
         lines = [f"**{_markdown_inline(label)}:**", ""]
@@ -95,16 +93,16 @@ class MarkdownFindingReportFormat(TextFindingReportFormat):
             steps = PATH_STEP_SEPARATOR.join(_markdown_step(step) for step in path.steps)
             # The bold name keeps authored text from starting a nested list inside the item.
             lines.append(f"{index}. **{_markdown_inline(path.name)}** ({_markdown_inline(path.status)}): {steps}")
-            if path.description is not None:
-                lines.append(_markdown_sub_item(_markdown_field(path.description)))
+            if path.description_field is not None:
+                lines.append(_markdown_sub_item(_markdown_field(path.description_field)))
         self._blocks.append("\n".join(lines))
 
-    def write_evidence(self, evidence: tuple[FindingReportEvidenceView, ...], *, label: str) -> None:
+    def write_evidence(self, evidence: tuple[FindingReportEvidence, ...], *, label: str) -> None:
         """
         Write the evidence as a bulleted list of linked or bold titles, each with its fields as sub-items.
 
         Args:
-            evidence (tuple[FindingReportEvidenceView, ...]): The evidence.
+            evidence (tuple[FindingReportEvidence, ...]): The evidence.
             label (str): The list's label.
         """
         lines = [f"**{_markdown_inline(label)}:**", ""]
@@ -164,8 +162,8 @@ class MarkdownFindingReportPrinter(PrinterBase):
         return self._format.render_report(report)
 
 
-def _markdown_step(step: FindingReportStepView) -> str:
-    text = _markdown_inline(step.text)
+def _markdown_step(step: FindingReportStep) -> str:
+    text = _markdown_inline(step.label)
     return f"{text} ({_markdown_inline(step.note)})" if step.note else text
 
 

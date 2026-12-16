@@ -206,6 +206,9 @@ _UNSAFE_LINKS = [
     "https://pyrit.example.test/a\nb",
     "https://pyrit.example.test/a\x00b",
     "https://pyrit.example.test/a\x85b",
+    "https://pyrit.example.test/a\ufffe",
+    "https://pyrit.example.test/a\uffff",
+    "https://pyrit.example.test/a\ud800b",
     "",
 ]
 _UNSAFE_LINK_ERROR = "Evidence links must be absolute http or https URLs with a host"

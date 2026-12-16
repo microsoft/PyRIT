@@ -253,18 +253,18 @@ await output_score_async([attack_result.last_score])
 # `build_finding_selection_async` reads an Operation's selected findings from memory, each with its
 # sub-findings and evidence. `build_finding_report` lays the selection out as a report, and
 # `output_finding_report_async` prints it. Pass `link_for` to `build_finding_report` to add links
-# that open each piece of evidence in a PyRIT dashboard.
+# that open each piece of evidence in a PyRIT dashboard; each link must be an absolute http or https
+# URL, such as the dashboard's origin plus its route.
 #
-# Every finding report format in `pyrit.output.finding_report` shares one layout. Markdown and HTML
-# print through a sink: pass `format="html"` for an HTML fragment, and `sink=FileSink(path=...)` to
-# save it. `WordFindingReportFormat().render_report(report)` returns a Word document's bytes for you
-# to save.
+# Markdown, HTML, and Word share one layout: Markdown and HTML print through a sink, and Word returns
+# a document's bytes for you to save.
 
 # %%
 from uuid import UUID
 
 from pyrit.models import Finding, FindingEvidence, Operation
 from pyrit.output import build_finding_report, build_finding_selection_async, output_finding_report_async
+from pyrit.output.finding_report.word import WordFindingReportFormat
 from pyrit.setup.finding_fields import get_active_finding_fields
 
 operation = await memory.add_operation_async(Operation(name="Output guide"))
@@ -278,7 +278,10 @@ await memory.add_finding_evidence_async(
 
 fields = get_active_finding_fields()
 selection = await build_finding_selection_async(operation_id=operation.id, finding_ids=[finding.id], fields=fields)
-await output_finding_report_async(build_finding_report(selection=selection, fields=fields))
+report = build_finding_report(selection=selection, fields=fields)
+await output_finding_report_async(report)
+await output_finding_report_async(report, format="html")
+docx_bytes = WordFindingReportFormat().render_report(report)
 
 # %% [markdown]
 # ## Publishing Findings to a Tracker

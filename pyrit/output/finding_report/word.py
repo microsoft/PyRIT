@@ -16,16 +16,14 @@ from docx.shared import Emu, Pt, RGBColor
 from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 
-from pyrit.output.finding_report.format import (
-    FindingReportEvidenceView,
-    FindingReportFormat,
-    FindingReportPathView,
-)
+from pyrit.output.finding_report.format import FindingReportFormat
 from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
     PATH_STEP_SEPARATOR,
     FindingReportColumn,
+    FindingReportEvidence,
     FindingReportField,
+    FindingReportPath,
     plain_text,
 )
 
@@ -39,6 +37,8 @@ _WORD_COLUMN_SHARES = (0.75, 0.25)
 _WORD_BULLET_STYLE = "List Bullet"
 # The template's List Bullet text indent, so an entry's lines align under its bullet text.
 _WORD_BULLET_TEXT_INDENT = Pt(18)
+# The most characters a document property such as the title holds; the heading keeps the whole title.
+_WORD_PROPERTY_LIMIT = 255
 
 
 class WordFindingReportFormat(FindingReportFormat[bytes]):
@@ -55,9 +55,14 @@ class WordFindingReportFormat(FindingReportFormat[bytes]):
         Initialize the Word format.
 
         Args:
-            created_at (datetime | None): When each document was created, as its properties record it. Defaults to
-                None, for the time of each render.
+            created_at (datetime | None): When each document was created, as its properties record it, as an aware
+                datetime. Defaults to None, for the time of each render.
+
+        Raises:
+            ValueError: If ``created_at`` has no UTC offset.
         """
+        if created_at is not None and created_at.utcoffset() is None:
+            raise ValueError(f"created_at must be an aware datetime with a UTC offset, got {created_at!r}.")
         self._created_at = created_at
 
     def start(self) -> None:
@@ -72,7 +77,8 @@ class WordFindingReportFormat(FindingReportFormat[bytes]):
         Start the document with its title, note, and the findings table's header row.
 
         Args:
-            title (str): The report's title, which also titles the document's properties.
+            title (str): The report's title, which also titles the document's properties, up to their 255-character
+                limit.
             note (str): The note under the title.
         """
         title = plain_text(title)
@@ -110,12 +116,13 @@ class WordFindingReportFormat(FindingReportFormat[bytes]):
         for field in fields:
             _write_word_field(paragraph=self._paragraph(column), field=field)
 
-    def write_paths(self, paths: tuple[FindingReportPathView, ...], *, label: str) -> None:
+    def write_paths(self, paths: tuple[FindingReportPath, ...], *, label: str) -> None:
         """
-        Write the paths as bullets, with each step that wasn't demonstrated marked in italics.
+        Write the paths as bullets, marking each step that wasn't demonstrated in italics, with any labelled description
+        on the bullet's next line.
 
         Args:
-            paths (tuple[FindingReportPathView, ...]): The paths.
+            paths (tuple[FindingReportPath, ...]): The paths.
             label (str): The bullets' label.
         """
         self._paragraph(FindingReportColumn.FINDING).add_run(f"{plain_text(label)}:").bold = True
@@ -126,18 +133,19 @@ class WordFindingReportFormat(FindingReportFormat[bytes]):
             for index, step in enumerate(path.steps):
                 if index:
                     paragraph.add_run(PATH_STEP_SEPARATOR)
-                paragraph.add_run(plain_text(step.text))
+                paragraph.add_run(plain_text(step.label))
                 if step.note:
                     paragraph.add_run(f" ({plain_text(step.note)})").italic = True
-            if path.description is not None:
-                paragraph.add_run(f"\n{plain_text(path.description.value)}")
+            if path.description_field is not None:
+                paragraph.add_run("\n")
+                _write_word_field(paragraph=paragraph, field=path.description_field)
 
-    def write_evidence(self, evidence: tuple[FindingReportEvidenceView, ...], *, label: str) -> None:
+    def write_evidence(self, evidence: tuple[FindingReportEvidence, ...], *, label: str) -> None:
         """
         Write the evidence as bullets of linked or bold titles, each with its fields on indented lines.
 
         Args:
-            evidence (tuple[FindingReportEvidenceView, ...]): The evidence.
+            evidence (tuple[FindingReportEvidence, ...]): The evidence.
             label (str): The bullets' label.
         """
         self._paragraph(FindingReportColumn.FINDING).add_run(f"{plain_text(label)}:").bold = True
@@ -217,7 +225,7 @@ def _replace_template_metadata(*, document: DocxDocument, title: str, now: datet
         if setting.get(qn("w:name")) == "compatibilityMode":
             setting.set(qn("w:val"), _WORD_COMPATIBILITY_MODE)
     properties = document.core_properties
-    properties.title = title
+    properties.title = title[:_WORD_PROPERTY_LIMIT]
     properties.author = properties.comments = properties.last_modified_by = ""
     properties.created = properties.modified = now.astimezone(UTC)
     properties.revision = 1
