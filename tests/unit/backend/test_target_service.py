@@ -452,6 +452,14 @@ class TestListTargetTypes:
         assert "custom_configuration" not in parameters["OpenAIChatTarget"]
         assert "n_seconds" in parameters["OpenAIVideoTarget"]
 
+    async def test_types_mask_request_headers_but_not_the_custom_key_header_name_async(self) -> None:
+        result = await TargetService().list_target_types_async()
+        entry = next(item for item in result.items if item.target_type == "OpenAIResponseTarget")
+        params = {parameter.name: parameter for parameter in entry.parameters}
+        assert params["headers"].sensitive
+        assert not params["api_key_header"].sensitive
+        assert params["api_key_header"].copy_locked
+
     async def test_registry_metadata_keeps_parameters_the_api_cannot_set(self) -> None:
         metadata = TargetService()._registry.get_registered_class_metadata("OpenAIChatTarget")
         assert metadata is not None

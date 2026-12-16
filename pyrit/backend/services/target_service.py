@@ -408,14 +408,19 @@ class TargetService:
             list[Parameter]: Parameters projected for dynamic form generation.
         """
         target_cls = self._registry.get_class(target_type)
-        return [
-            parameter.model_copy(update={"default": REQUIRED_VALUE})
-            if parameter.name in target_cls.environment_backed_parameters
-            else parameter
-            for parameter in parameters
-            if parameter.name != target_cls.upload_directory_parameter
-            and parameter.is_allowed_external_input(allowed_path_params=target_cls.caller_path_parameters)
-        ]
+        projected: list[Parameter] = []
+        for parameter in parameters:
+            if parameter.name == target_cls.upload_directory_parameter or not parameter.is_allowed_external_input(
+                allowed_path_params=target_cls.caller_path_parameters
+            ):
+                continue
+            if parameter.name in target_cls.environment_backed_parameters:
+                parameter = parameter.model_copy(update={"default": REQUIRED_VALUE})
+            if parameter.name == target_cls.request_headers_parameter:
+                # Mask the form field without treating the saved recipe's empty "{}" as a credential.
+                parameter = parameter.model_copy(update={"sensitive": True})
+            projected.append(parameter)
+        return projected
 
     async def list_target_types_async(
         self, *, upload_directory: str | None = None, server_credentials: Sequence[ServerCredential] = ()
