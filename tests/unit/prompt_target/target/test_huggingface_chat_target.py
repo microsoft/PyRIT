@@ -498,6 +498,40 @@ async def test_model_placed_by_device_map_is_not_moved(use_cuda: bool) -> None:
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "fresh_model_cache")
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize(
+    ("device_map", "model_device", "use_cuda"),
+    [(None, "cpu", False), ("cpu", "cpu", True), ("auto", "cuda:1", False), ("auto", "meta", True)],
+)
+async def test_inputs_follow_model_placement_async(
+    *, device_map: str | None, model_device: str, use_cuda: bool, cached: bool
+) -> None:
+    import torch
+
+    with patch("torch.cuda.is_available", return_value=use_cuda):
+        target = HuggingFaceChatTarget(model_id="test_model", use_cuda=use_cuda, device_map=device_map)
+        await target.load_model_and_tokenizer_async()
+        target.model.device = torch.device(model_device)
+        if cached:
+            original_model = target.model
+            target = HuggingFaceChatTarget(model_id="test_model", use_cuda=use_cuda, device_map=device_map)
+            await target.load_model_and_tokenizer_async()
+            assert target.model is original_model
+
+        inputs = target.tokenizer.apply_chat_template.return_value
+        response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    assert response[0].get_piece().original_value == "Assistant's response"
+    if model_device == "meta":
+        inputs.to.assert_not_called()
+    else:
+        inputs.to.assert_called_once()
+        expected_device = torch.device(model_device) if device_map else target.device
+        assert inputs.to.call_args.args[0] == expected_device
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
 @pytest.mark.usefixtures("patch_central_database", "uncached_model")
 async def test_generation_does_not_occupy_default_executor(
     generation_submissions: tuple[list[Future[Any]], asyncio.Event],
