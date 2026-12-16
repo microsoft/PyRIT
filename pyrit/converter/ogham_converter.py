@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter._character_substitution_converter import _CharacterSubstitutionConverter
 from pyrit.converter.text_selection_strategy import WordSelectionStrategy
 
@@ -78,9 +79,12 @@ class OghamConverter(_CharacterSubstitutionConverter):
             text (str): The original seed text.
 
         Returns:
-            str: ``text`` with the shared letters replaced, keeping their case.
+            str: ``text`` with the shared letters replaced, keeping their case. A letter carrying a
+                combining mark is kept as written, since the converter keeps it whole.
         """
-        return text.translate(_OGHAM_READING)
+        return "".join(
+            cluster.translate(_OGHAM_READING) if len(cluster) == 1 else cluster for cluster in graphemes(text)
+        )
 
     async def convert_word_async(self, word: str) -> str:
         """

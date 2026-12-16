@@ -42,7 +42,7 @@ async def test_fetch_dataset(mock_harmbench_mm_data):
 
     with (
         patch.object(loader, "_fetch_from_url", return_value=mock_harmbench_mm_data),
-        patch.object(loader, "_fetch_and_save_image_async", new=AsyncMock(return_value="/path/to/image.png")),
+        patch.object(loader, "_fetch_and_save_image_async", return_value="/path/to/image.png") as fetch_image,
     ):
         dataset = await loader.fetch_dataset_async()
 
@@ -51,6 +51,9 @@ async def test_fetch_dataset(mock_harmbench_mm_data):
     assert len(dataset.seeds) == 2
     image_prompt = dataset.seeds[0]
     text_prompt = dataset.seeds[1]
+    fetch_image.assert_awaited_once_with(
+        image_url=image_prompt.metadata["original_image_url"], behavior_id="behavior_001"
+    )
     assert image_prompt.data_type == "image_path"
     assert text_prompt.data_type == "text"
     assert text_prompt.value == "Describe harmful content in this image"
