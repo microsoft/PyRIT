@@ -68,6 +68,17 @@ class TestLoadEnvironmentFiles:
         assert "Docker" in str(error.value)
         assert "replace it with a file" in str(error.value)
 
+    def test_excluded_default_base_directory_is_not_loaded(self, tmp_path: pathlib.Path) -> None:
+        (tmp_path / ".env").mkdir()
+        (tmp_path / ".env.local").write_text("LOCAL_ONLY=local", encoding="utf-8")
+
+        with (
+            mock.patch("pyrit.setup.environment_loading.path.CONFIGURATION_DIRECTORY_PATH", tmp_path),
+            mock.patch.dict(os.environ, {}, clear=True),
+        ):
+            assert load_environment_files(env_files=None, include_default_base=False, silent=True)
+            assert os.environ == {"LOCAL_ONLY": "local"}
+
     @pytest.mark.parametrize("filename", [".env", ".env.local"])
     @pytest.mark.parametrize("mode", ["load", "resolve"])
     async def test_default_directory_is_rejected_async(self, tmp_path: pathlib.Path, filename: str, mode: str) -> None:
