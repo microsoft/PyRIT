@@ -100,6 +100,7 @@ class SystemPromptExtraction(Scenario):
     """
 
     VERSION: int = 1
+    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
@@ -244,8 +245,7 @@ class SystemPromptExtraction(Scenario):
         shared across the atomic attacks.
 
         Args:
-            apply_sampling (bool): Apply the objective limit on fresh runs. Resume resolves
-                the full population so the stored run plan can restore its selected objectives.
+            apply_sampling (bool): When true, apply the objective limit.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by technique category value.

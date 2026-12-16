@@ -22,7 +22,7 @@ const scorers: ScorerInstance[] = [
 describe('ScorerRegistry', () => {
   beforeEach(() => { window.localStorage.clear() })
 
-  it('browses existing scorers and saves a personal default without a create action', async () => {
+  it('browses existing scorers, saves a personal default, and offers scorer creation', async () => {
     const user = userEvent.setup()
     const onRefresh = jest.fn()
     const rendered = render(<FluentProvider theme={webLightTheme}><UserPreferencesProvider accountKey="alice">
@@ -33,7 +33,7 @@ describe('ScorerRegistry', () => {
     expect(within(binary).getByText('judge')).toBeVisible()
     expect(within(binary).queryByText('scale')).not.toBeInTheDocument()
     expect(within(scale).getByText('scale')).toBeVisible()
-    expect(screen.queryByRole('button', { name: /add|new|create/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New Scorer' })).toBeEnabled()
     expect(screen.queryByRole('option', { name: /scale/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /criteria/ })).not.toBeInTheDocument()
     expect(screen.getByText('ScaleScorer')).toBeVisible()
@@ -60,6 +60,27 @@ describe('ScorerRegistry', () => {
     expect(readUserPreferences('alice').chatScorer).toBeNull()
     await user.selectOptions(selector, 'last-used')
     expect(readUserPreferences('alice').chatScorer).toBeUndefined()
+  })
+
+  it('says in each identity where the scorer comes from', async () => {
+    const user = userEvent.setup()
+    const labeled: ScorerInstance[] = [
+      { ...scorers[0], scorer_registry_name: 'saved_judge', origin: 'saved' },
+      { ...scorers[0], scorer_registry_name: 'startup_judge', origin: 'configuration' },
+      { ...scorers[0], scorer_registry_name: 'launch_judge', origin: 'temporary' },
+    ]
+    render(<FluentProvider theme={webLightTheme}><UserPreferencesProvider accountKey="alice">
+      <ScorerRegistry scorers={labeled} loading={false} error={null} onRefresh={jest.fn()} />
+    </UserPreferencesProvider></FluentProvider>)
+
+    expect(screen.queryByText(/^(Saved|From configuration|Temporary)$/)).not.toBeInTheDocument()
+    const identityOf = async (name: string): Promise<string> => {
+      await user.click(screen.getByRole('button', { name: `Identity for ${name}` }))
+      return screen.getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
+    }
+    expect(await identityOf('saved_judge')).toMatch(/^saved_scorer\n\{/)
+    expect(await identityOf('startup_judge')).toMatch(/^from_configuration\n\{/)
+    expect(await identityOf('launch_judge')).toMatch(/^temporary_scorer\n\{/)
   })
 
   it('shows nested types, canonical identity JSON, primary metrics, and average time', async () => {
@@ -96,7 +117,7 @@ describe('ScorerRegistry', () => {
     await user.hover(within(cells[3]).getByText('95.7%'))
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Recorded value: 0.95678')
     expect(screen.queryByText('More metrics')).not.toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Num responses' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Responses scored' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Identity for wrapped-judge' }))
     const details = screen.getByRole('region', { name: 'Identity for wrapped-judge' })
     expect(JSON.parse(details.textContent ?? '')).toEqual(evaluated.identifier)

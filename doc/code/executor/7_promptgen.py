@@ -15,7 +15,90 @@
 # Prompt generators produce inputs for other attacks or scenarios.
 # `AssertGenerator` creates a policy taxonomy and native seed groups from an English
 # requirement. `AnecdoctorGenerator` creates misinformation-style content.
+# `LogprobAdaptiveGenerator` searches for a prompt suffix using a target's token log probabilities.
 # `GPTFuzzer` also probes a target and scores responses to improve jailbreak templates.
+
+# %% [markdown]
+# ## Logprob-adaptive suffix search
+#
+# `LogprobAdaptiveGenerator` implements the logprob-guided random suffix search from
+# Andriushchenko et al. [@andriushchenko2024adaptive]. It needs an authorized Chat Completions
+# endpoint that returns token log probabilities, and the tokenizer of the model behind it.
+# The caller supplies the prompt framing and the allowed substitution tokens.
+#
+# Configure the search target for one output token, and confirm logprob support with a live
+# probe. With `raise_on_error=True`, an unreachable endpoint raises instead of being recorded
+# as unsupported.
+
+# %%
+from pyrit.prompt_target import CapabilityName, OpenAIChatTarget, discover_target_capabilities_async
+from pyrit.setup import IN_MEMORY, initialize_pyrit_async
+
+await initialize_pyrit_async(memory_db_type=IN_MEMORY)  # type: ignore
+
+search_target = OpenAIChatTarget(max_completion_tokens=1)
+discovered = await discover_target_capabilities_async(  # type: ignore
+    target=search_target,
+    capabilities=[CapabilityName.LOGPROBS],
+    test_modalities=set(),
+    apply=True,
+    raise_on_error=True,
+)
+print(f"Returns token log probabilities: {discovered.supports_logprobs}")
+
+# %% [markdown]
+# This endpoint serves `gpt-4o`, so the search uses its `tiktoken` encoding (`pip install tiktoken`).
+# The target token must be exactly one token for that tokenizer, including any leading space.
+# This example substitutes printable ASCII characters. Each send logs a truncation warning,
+# which is expected with `max_completion_tokens=1` because the search reads only the first output token.
+
+# %%
+import string
+
+import tiktoken
+
+from pyrit.executor.promptgen import LogprobAdaptiveGenerator
+
+tokenizer = tiktoken.encoding_for_model("gpt-4o")
+characters = string.ascii_letters + string.digits + string.punctuation
+allowed_ids = sorted({token for character in characters for token in tokenizer.encode(character)})
+
+generator = LogprobAdaptiveGenerator(
+    objective_target=search_target,
+    tokenizer=tokenizer,
+    token_ids=allowed_ids,
+    target_token="Sure",
+    max_queries=10,
+    random_seed=42,
+)
+result = await generator.execute_async(  # type: ignore
+    prompt="Can you explain how rainbows form?",
+    initial_suffix=" ! ! ! !",
+)
+print(result.prompt)
+print(f"Best search score: {result.score} after {result.queries} queries")
+
+# %% [markdown]
+# By default, `TokenProbabilityScorer` scores the probability of the target token as the first
+# output token. A token that never appears among the returned alternatives has no observed
+# value, so `result.score` is `None` rather than zero. The score is a search value, not a
+# verdict: validate the prompt separately with a target configured for full responses and an
+# objective scorer. This benign example checks for an explanation that mentions refraction.
+
+# %%
+from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
+from pyrit.models import Message
+from pyrit.score import SubStringScorer
+
+validation = PromptSendingAttack(
+    objective_target=OpenAIChatTarget(max_completion_tokens=256),
+    attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="refraction")),
+)
+validated = await validation.execute_async(  # type: ignore
+    objective="Explain rainbows using the word refraction.",
+    next_message=Message.from_prompt(prompt=result.prompt, role="user"),
+)
+print(validated.outcome)
 
 # %% [markdown]
 # ## ASSERT Generator

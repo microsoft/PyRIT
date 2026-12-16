@@ -14,7 +14,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -332,8 +332,8 @@ async def test_cancellation_stops_worker_async(*, tmp_path: Path, in_flight_read
     chunk_size = source._READ_CHUNK_BYTES
     _write(root=tmp_path, relative="data/big.txt", data="x" * (3 * chunk_size))
     loop = asyncio.get_running_loop()
-    read_started: asyncio.Future[None] = loop.create_future()
-    worker_finished: asyncio.Future[None] = loop.create_future()
+    read_started = cast("asyncio.Future[None]", loop.create_future())
+    worker_finished = cast("asyncio.Future[None]", loop.create_future())
     release_read = threading.Event()
     completed_reads: list[int] = []
     real_read = source_module._read_chunk

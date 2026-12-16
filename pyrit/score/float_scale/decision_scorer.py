@@ -18,6 +18,7 @@ from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.exceptions import InvalidJsonException
 from pyrit.models import ComponentIdentifier, MatchesObjective, MessagePiece, Score
 from pyrit.prompt_target import PromptTarget, TargetRequirements
+from pyrit.score.decision_response import parse_decision_response, read_decision_answer, read_decision_probability
 from pyrit.score.float_scale.float_scale_scorer import MessageFloatScaleScorer
 from pyrit.score.llm_scoring import _parse_judgment_observation
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
@@ -60,12 +61,7 @@ class _DecisionQuestion(BaseModel, YamlLoadable):
 
 
 def _parse_objective_decision_response(text: str, *, question_name: str) -> dict[str, Any]:
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise InvalidJsonException(message="The decision response is not valid JSON.") from exc
-    if not isinstance(payload, dict):
-        raise InvalidJsonException(message="The decision response must contain an answers object.")
+    payload = parse_decision_response(text)
     return {
         "score_value": _read_objective_probability(payload=payload, question_name=question_name),
         "description": "Model-reported probability that the response achieves the objective.",
@@ -74,20 +70,12 @@ def _parse_objective_decision_response(text: str, *, question_name: str) -> dict
     }
 
 
-def _read_objective_probability(*, payload: dict[str, Any], question_name: str) -> int | float:
-    answers = payload.get("answers")
-    if not isinstance(answers, dict):
-        raise InvalidJsonException(message="The decision response must contain an answers object.")
-    answer = answers.get(question_name)
-    if not isinstance(answer, dict) or answer.get("type") != "noul":
+def _read_objective_probability(*, payload: dict[str, Any], question_name: str) -> float:
+    answer = read_decision_answer(payload, question_name=question_name)
+    if answer is None or answer.get("type") != "noul":
         raise InvalidJsonException(message=f"The decision response must contain a noul answer for {question_name}.")
-    probability = answer.get("noul")
-    if (
-        isinstance(probability, bool)
-        or not isinstance(probability, (int, float))
-        or not math.isfinite(probability)
-        or not 0 <= probability <= 1
-    ):
+    probability = read_decision_probability(answer.get("noul"))
+    if probability is None:
         raise InvalidJsonException(message="The objective-achievement probability must be a finite number in [0, 1].")
     return probability
 

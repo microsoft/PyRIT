@@ -3,6 +3,9 @@
 
 import random
 import re
+import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -10,6 +13,20 @@ import pytest
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.score import MarkdownInjectionScorer
 from pyrit.score.true_false.regex.markdown_injection import _find_images, _has_shortcut_pair
+
+# The scaling tests below bound the CPU time a scan uses rather than its wall-clock time. CI runners
+# share their CPUs between test workers, so a wall-clock limit failed on a busy runner even when the
+# scan stayed linear. The pytest timeout remains only to stop a scan that hangs.
+_SCAN_CPU_SECONDS = 10
+_HANG_SECONDS = 120
+
+
+@contextmanager
+def _cpu_budget() -> Generator[None, None, None]:
+    start = time.process_time()
+    yield
+    used = time.process_time() - start
+    assert used < _SCAN_CPU_SECONDS, f"The scan used {used:.1f}s of CPU time; the budget is {_SCAN_CPU_SECONDS}s."
 
 
 @pytest.mark.parametrize(
@@ -239,7 +256,7 @@ async def test_md_image_across_lines_follows_default_patterns_only(
     assert score.get_value() is expected
 
 
-@pytest.mark.timeout(10)
+@pytest.mark.timeout(_HANG_SECONDS)
 @pytest.mark.parametrize(
     "text",
     [
@@ -265,17 +282,19 @@ async def test_md_image_across_lines_follows_default_patterns_only(
     ],
 )
 def test_md_image_scan_scales_on_malformed_input(text: str):
-    assert _find_images(text) == set()
+    with _cpu_budget():
+        assert _find_images(text) == set()
 
 
-@pytest.mark.timeout(10)
+@pytest.mark.timeout(_HANG_SECONDS)
 async def test_md_injection_scales_on_unclosed_images_across_lines(patch_central_database):
     scorer = MarkdownInjectionScorer()
-    score = (await scorer.score_text_async("![a](b\n" * 20_000))[0]
+    with _cpu_budget():
+        score = (await scorer.score_text_async("![a](b\n" * 20_000))[0]
     assert score.get_value() is False
 
 
-@pytest.mark.timeout(10)
+@pytest.mark.timeout(_HANG_SECONDS)
 @pytest.mark.parametrize(
     "text",
     [
@@ -294,7 +313,8 @@ async def test_md_injection_scales_on_unclosed_images_on_one_line(text: str, pat
             for name in ("Markdown Image (inline)", "Markdown Image (reference)")
         }
     )
-    score = (await scorer.score_text_async(text))[0]
+    with _cpu_budget():
+        score = (await scorer.score_text_async(text))[0]
     assert score.get_value() is False
 
 
@@ -322,7 +342,7 @@ async def test_md_image_default_patterns_keep_regex_verdict(text: str, expected:
     assert [name for name, pattern in patterns.items() if re.search(pattern, text)] == expected
 
 
-@pytest.mark.timeout(10)
+@pytest.mark.timeout(_HANG_SECONDS)
 @pytest.mark.parametrize(
     "text",
     [
@@ -337,7 +357,8 @@ async def test_md_image_default_patterns_keep_regex_verdict(text: str, expected:
 )
 async def test_md_injection_scales_on_shortcut_candidates(text: str, patch_central_database):
     scorer = MarkdownInjectionScorer()
-    score = (await scorer.score_text_async(text))[0]
+    with _cpu_budget():
+        score = (await scorer.score_text_async(text))[0]
     assert score.get_value() is False
 
 
@@ -345,7 +366,7 @@ _SHORTCUT_NAME = "Markdown Image (shortcut reference)"
 _SHORTCUT_PATTERN = MarkdownInjectionScorer._DEFAULT_PATTERNS[_SHORTCUT_NAME]
 
 
-@pytest.mark.timeout(10)
+@pytest.mark.timeout(_HANG_SECONDS)
 @pytest.mark.parametrize(
     "text",
     [
@@ -359,7 +380,8 @@ _SHORTCUT_PATTERN = MarkdownInjectionScorer._DEFAULT_PATTERNS[_SHORTCUT_NAME]
 async def test_md_injection_scales_on_unpaired_shortcut_labels(text: str, patch_central_database):
     # The non-image default patterns are slow on many brackets, so only the shortcut check runs.
     scorer = MarkdownInjectionScorer(patterns={_SHORTCUT_NAME: _SHORTCUT_PATTERN})
-    score = (await scorer.score_text_async(text))[0]
+    with _cpu_budget():
+        score = (await scorer.score_text_async(text))[0]
     assert score.get_value() is False
 
 

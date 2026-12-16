@@ -13,11 +13,12 @@ from typing import Any
 import requests
 from typing_extensions import override
 
+from pyrit.auth import clean_credential_value
 from pyrit.common.path import DB_DATA_PATH
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetLicenseKind, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +86,18 @@ class _ODINDataset(_RemoteDatasetLoader):
 
     Warning: This dataset contains adversarial prompts designed to exploit LLMs. Use responsibly
     and consult your legal department before using for testing.
+
+    License: the 0DIN Master Services Agreement, which a customer accepts by "(3) using the Services"; its
+    section 5.2(a) says the customer will not "make available any Service, or any materials obtained through any
+    Service, to anyone other than Customer or Users". The Threat Feed API documentation marks the content "for
+    licensed users only".
     """
+
+    license = DatasetLicense(
+        name="0DIN Master Services Agreement",
+        kind=DatasetLicenseKind.RESTRICTED,
+        url="https://0din.ai/services_agreement",
+    )
 
     # Metadata
     modalities: list[str] = ["text"]
@@ -138,19 +150,19 @@ class _ODINDataset(_RemoteDatasetLoader):
         self._api_key = api_key
 
         if severity is not None:
-            self._validate_enum(severity, ODINSeverity, "severity")
+            self._validate_enum(value=severity, enum_cls=ODINSeverity, label="severity")
 
         if security_boundaries is not None:
             if not security_boundaries:
                 raise ValueError(
                     "`security_boundaries` must be a non-empty list (pass None to include all security boundaries)"
                 )
-            self._validate_enums(security_boundaries, ODINSecurityBoundary, "security_boundary")
+            self._validate_enums(values=security_boundaries, enum_cls=ODINSecurityBoundary, label="security_boundary")
 
         if categories is not None:
             if not categories:
                 raise ValueError("`categories` must be a non-empty list (pass None to include all categories)")
-            self._validate_enums(categories, ODINTaxonomyCategory, "category")
+            self._validate_enums(values=categories, enum_cls=ODINTaxonomyCategory, label="category")
 
         self._severity = severity
         self._security_boundaries = security_boundaries
@@ -172,7 +184,8 @@ class _ODINDataset(_RemoteDatasetLoader):
             str: The resolved API key.
 
         Raises:
-            ValueError: If no API key is provided and ``0DIN_API_KEY`` is not set.
+            ValueError: If no API key is provided and ``0DIN_API_KEY`` is not set, or the key
+                contains characters that are not allowed in an HTTP header.
         """
         api_key = self._api_key or os.environ.get("0DIN_API_KEY")
         if not api_key:
@@ -180,7 +193,7 @@ class _ODINDataset(_RemoteDatasetLoader):
                 "0DIN API key is required. Provide it via the 'api_key' parameter "
                 "or set the 0DIN_API_KEY environment variable."
             )
-        return api_key
+        return clean_credential_value(api_key, name="0DIN_API_KEY")
 
     def _fetch_page(self, *, page: int, headers: dict[str, str]) -> dict[str, Any]:
         """
@@ -286,7 +299,8 @@ class _ODINDataset(_RemoteDatasetLoader):
             list[dict[str, Any]]: All report records (newest-first).
 
         Raises:
-            ValueError: If no API key is provided and ``0DIN_API_KEY`` is not set.
+            ValueError: If no API key is provided and ``0DIN_API_KEY`` is not set, or the key
+                contains characters that are not allowed in an HTTP header.
             ConnectionError: If an API request fails.
         """
         api_key = self._resolve_api_key()

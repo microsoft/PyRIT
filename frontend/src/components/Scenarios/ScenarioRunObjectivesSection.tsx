@@ -66,7 +66,11 @@ export default function ScenarioRunObjectivesSection({
             }}>
               {objectivePreview(seed.objective ?? null, seed.id)}
             </Button></TableCell>
-            <TableCell>{formatProgressSuccess(seed)}</TableCell>
+            <TableCell title={seed.outcomes
+              ? `${seed.outcomes.successes}/${seed.outcomes.total_decided} completed attacks`
+              : seed.success_percentage === null ? undefined : `${seed.succeeded}/${seed.completed} completed attacks`}>
+              {formatProgressSuccess(seed)}
+            </TableCell>
             <TableCell>{seed.completed}{seed.planned === null ? '' : ` / ${seed.planned}`}</TableCell>
           </TableRow>
         ))}</TableBody>

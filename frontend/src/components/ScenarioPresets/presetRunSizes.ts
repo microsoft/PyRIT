@@ -48,7 +48,7 @@ export async function estimatePresetRunSizes(
     if (estimate && estimate.status === 'fulfilled') {
       return { name: item.preset.name, runSize: estimate.value, failure: null }
     }
-    const reason = estimate && estimate.status === 'rejected' ? estimate.reason : new Error('Missing estimate')
+    const reason: unknown = estimate && estimate.status === 'rejected' ? estimate.reason : new Error('Missing estimate')
     return {
       name: item.preset.name,
       runSize: null,

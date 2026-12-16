@@ -24,6 +24,7 @@ from pyrit.models import (
     AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
+    ComponentIdentifier,
     ConversationReference,
     ConversationType,
     Message,
@@ -155,6 +156,17 @@ class PromptSendingAttack(SingleTurnAttackStrategy):
         super().validate_constructor_parameters(params)
         if "max_attempts_on_failure" in params and params["max_attempts_on_failure"] < 0:
             raise ValueError("max_attempts_on_failure must be a non-negative integer")
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the prompt sending identifier with its retry limit.
+
+        Returns:
+            ComponentIdentifier: The prompt sending identifier.
+        """
+        return self._create_identifier(
+            params=self._non_default_params(max_attempts_on_failure=self._max_attempts_on_failure)
+        )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
         """

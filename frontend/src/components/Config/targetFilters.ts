@@ -24,7 +24,7 @@ export const MODALITY_LABELS: Readonly<Record<string, string>> = {
   function_call: 'Function call',
   function_call_output: 'Function call output',
   tool_call: 'Tool call',
-  binary_path: 'Binary',
+  binary_path: 'File',
   url: 'URL',
 }
 

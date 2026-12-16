@@ -9,7 +9,7 @@ repos:
   - repo: local
     hooks:
       - id: sanitize-notebook-paths
-        name: Sanitize Notebook Paths
+        name: Sanitize Notebook Private Data
         entry: python -m build_scripts.sanitize_notebook_paths
         language: python
         files: ^doc.*\.(ipynb)$

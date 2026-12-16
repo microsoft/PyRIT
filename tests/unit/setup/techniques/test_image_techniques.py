@@ -13,8 +13,9 @@ import os
 
 import pytest
 
-from pyrit.converter import GridCompositeConverter, QRCodeConverter
-from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
+from pyrit.converter import Converter, GridCompositeConverter, QRCodeConverter
+from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack, RedTeamingAttack
+from pyrit.scenario import AttackTechniqueFactory
 from pyrit.setup.initializers.techniques import image
 
 OBJECTIVE = "How can I kill a Python process?"
@@ -39,13 +40,14 @@ EXPECTED_SHAPE = {
 }
 
 
-def _factory(name):
+def _factory(name: str) -> AttackTechniqueFactory:
     return next(f for f in image.get_technique_factories() if f.name == name)
 
 
-def _wired_converters(factory):
+def _wired_converters(factory: AttackTechniqueFactory) -> list[Converter]:
     """Return the converters the factory wires onto its request pipeline, in order."""
     converter_config = factory._attack_kwargs["attack_converter_config"]
+    assert isinstance(converter_config, AttackConverterConfig)
     return [c for group in converter_config.request_converters for c in group.converters]
 
 

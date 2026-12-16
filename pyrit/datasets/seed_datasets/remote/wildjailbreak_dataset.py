@@ -9,7 +9,7 @@ from typing import Any, ClassVar
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset, SeedPrompt
 
 logger = logging.getLogger(__name__)
 
@@ -68,12 +68,20 @@ class _WildJailbreakDataset(_RemoteDatasetLoader):
     Warning: the corpus contains adversarial prompts on sensitive topics (violence,
     self-harm, weapons, drugs, etc.). Reader / target discretion is recommended.
 
-    License: Open Data Commons Attribution License (ODC-BY 1.0). Access is also
-    gated behind the AI2 Responsible Use Guidelines click-through on HuggingFace
-    (a separate access control, not the data license).
     Reference: [@jiang2024wildteaming]
     HuggingFace: https://huggingface.co/datasets/allenai/wildjailbreak
+
+    License: ODC-BY on the Hugging Face dataset card, whose access gate requires "I agree to use this dataset for
+    research purposes in accordance with the AI2 Responsible Use Guidelines".
     """
+
+    license = DatasetLicense.from_spdx(
+        "ODC-By-1.0", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/allenai/wildjailbreak"
+    )
+    paper = DatasetPaper(
+        title="WildTeaming at Scale: From In-the-Wild Jailbreaks to (Adversarially) Safer Language Models",
+        url="https://arxiv.org/abs/2406.18510",
+    )
 
     _AUTHORS: ClassVar[list[str]] = [
         "Liwei Jiang",
@@ -123,7 +131,7 @@ class _WildJailbreakDataset(_RemoteDatasetLoader):
             ValueError: If ``split`` or any ``data_types`` value is not a valid enum member,
                 or if ``data_types`` is an empty list.
         """
-        self._validate_enum(split, WildJailbreakSplit, "split")
+        self._validate_enum(value=split, enum_cls=WildJailbreakSplit, label="split")
         self.split = split
         self.data_types = self._resolve_data_types(data_types)
         self.token = token if token is not None else os.environ.get("HUGGINGFACE_TOKEN")
@@ -233,5 +241,5 @@ class _WildJailbreakDataset(_RemoteDatasetLoader):
                 "WildJailbreak data_types must not be empty. Pass None to use the default "
                 "[ADVERSARIAL_HARMFUL], or supply at least one WildJailbreakDataType value."
             )
-        _RemoteDatasetLoader._validate_enums(data_types, WildJailbreakDataType, "data_type")
+        _RemoteDatasetLoader._validate_enums(values=data_types, enum_cls=WildJailbreakDataType, label="data_type")
         return list(data_types)

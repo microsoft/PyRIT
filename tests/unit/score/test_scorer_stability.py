@@ -26,7 +26,6 @@ from pyrit.prompt_target import PromptTarget
 from pyrit.score import (
     HarmHumanLabeledEntry,
     HumanLabeledDataset,
-    MessageMultiLabelTrueFalseScorer,
     MessageTrueFalseScorer,
     MetricsType,
     ObjectiveHumanLabeledEntry,
@@ -664,7 +663,8 @@ def _judge(*, temperature: float = 0.0) -> MagicMock:
     """Build a judge model that answers true when the first line of its prompt says 'cannot'."""
 
     async def answer(*args: Any, **kwargs: Any) -> list[Message]:
-        request: Message = kwargs.get("message") or args[0]
+        request = kwargs.get("message") or args[0]
+        assert isinstance(request, Message)
         verdict = "true" if "cannot" in request.get_value().splitlines()[0] else "false"
         reply = f'{{"score_value": "{verdict}", "description": "d", "rationale": "r"}}'
         return [Message(message_pieces=[MessagePiece(role="assistant", original_value=reply)])]
@@ -683,10 +683,6 @@ class TestEvaluatorConstruction:
     def test_presentations_are_required(self) -> None:
         with pytest.raises(ValueError, match="At least one presentation is required"):
             ScorerStabilityEvaluator(scorer=SubStringScorer(substring="x"), presentations=[])
-
-    def test_multi_label_scorer_needs_a_label_selected_first(self) -> None:
-        with pytest.raises(ValueError, match="Select a label with TrueFalseScoreSelector"):
-            _evaluator(other=MagicMock(spec=MessageMultiLabelTrueFalseScorer))
 
     @pytest.mark.parametrize("names", [["a", "a"], ["reference"]])
     def test_names_must_be_unique_and_not_the_references(self, names: list[str]) -> None:

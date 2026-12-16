@@ -359,7 +359,7 @@ def test_ensure_can_handle_dispatch_type_exhaustiveness(
         "\n".join(
             [
                 "from collections.abc import Mapping",
-                "from enum import Enum",
+                "from enum import StrEnum",
                 "from typing import TYPE_CHECKING, assert_never",
                 "from pyrit.prompt_target.common.target_capabilities import CapabilityName, TargetCapabilities",
                 (
@@ -467,7 +467,7 @@ def test_capabilities_to_identifier_params_excludes_request_only_availability():
 
     params = TargetConfiguration._capabilities_to_identifier_params(caps)
 
-    assert set(params.keys()) == set(type(caps).model_fields) - {"supports_temperature"}
+    assert set(params.keys()) == set(type(caps).model_fields) - {"supports_temperature", "supports_logprobs"}
 
 
 def test_capabilities_to_identifier_params_scalar_fields_passthrough():

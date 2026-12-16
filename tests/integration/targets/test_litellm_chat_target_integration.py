@@ -26,7 +26,7 @@ import uuid
 
 import pytest
 
-from pyrit.common.path import HOME_PATH
+from pyrit.common.path import DOCS_PATH
 from pyrit.models import Message, MessagePiece, TokenUsage
 from pyrit.prompt_target import (
     LiteLLMChatTarget,
@@ -37,8 +37,8 @@ from pyrit.prompt_target import (
 )
 
 # Assets reused for multimodal parity checks.
-SAMPLE_IMAGE_FILE = HOME_PATH / "assets" / "pyrit_architecture.png"
-SAMPLE_AUDIO_FILE = HOME_PATH / "assets" / "converted_audio.wav"
+SAMPLE_IMAGE_FILE = DOCS_PATH / "assets" / "pyrit_architecture.png"
+SAMPLE_AUDIO_FILE = DOCS_PATH / "assets" / "converted_audio.wav"
 
 
 @pytest.mark.run_only_if_all_tests

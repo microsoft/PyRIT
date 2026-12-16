@@ -20,7 +20,7 @@ from pyrit.memory import (
 )
 from pyrit.memory.alembic.versions.e5f7a9c1b3d2_add_identifiers_tables import IdentifierGraphInserter
 from pyrit.memory.analytics_identity_v1 import ObjectiveTargetAnalyticsIdentityV1
-from pyrit.memory.analytics_sql import JsonClassNamePresent, JsonScalar
+from pyrit.memory.analytics_sql import JsonClassNamePresent, JsonKeyPresent, JsonScalar
 from pyrit.memory.attack_analytics import AttackAnalyticsReader, RawAnalyticsReport
 from pyrit.memory.attack_analytics_query import AttackAnalyticsQueryCompiler
 from pyrit.memory.memory_models import (
@@ -665,3 +665,30 @@ def test_mssql_json_class_name_presence_uses_bound_object_path() -> None:
     assert "EXISTS (SELECT 1 FROM OPENJSON(" in str(compiled)
     assert "WHERE [key] = N'class_name'" in str(compiled)
     assert "'$.children.attack'" in str(compiled)
+
+
+@pytest.mark.parametrize(
+    ("document", "present"),
+    [
+        ('{"state": null}', True),
+        ('{"state": 1}', True),
+        ('{"state": {"pending": true}}', True),
+        ('{"other": {"state": 1}}', False),
+        ("{}", False),
+    ],
+)
+def test_json_key_presence_distinguishes_null_and_scalar_from_missing(
+    *, sqlite_instance: SQLiteMemory, document: str, present: bool
+) -> None:
+    with sqlite_instance.engine.connect() as connection:
+        assert connection.execute(select(JsonKeyPresent(literal(document), "$", "state"))).scalar_one() is present
+
+
+def test_mssql_json_key_presence_matches_bound_key() -> None:
+    statement = select(JsonKeyPresent(literal('{"state": null}'), "$", "state"))
+    compiled = statement.compile(dialect=mssql.dialect(), compile_kwargs={"render_postcompile": True})
+    sql = str(compiled)
+    assert "EXISTS (SELECT 1 FROM OPENJSON(" in sql
+    assert "'$'" in sql
+    assert "WHERE [key] = " in sql
+    assert "state" in compiled.params.values()

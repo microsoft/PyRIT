@@ -1,12 +1,17 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.score import PathTraversalOutputScorer
+
+# Scan CPU excludes runner stalls and fixture setup; rescanning took tens of seconds.
+_LONG_WALK_SCAN_CPU_BUDGET_SECONDS = 10.0
 
 
 @pytest.mark.parametrize(
@@ -181,7 +186,7 @@ async def test_path_traversal_scorer_adds_to_memory():
         memory.add_scores_to_memory_async.assert_called_once()
 
 
-@pytest.mark.timeout(10)
+@pytest.mark.timeout(TEST_WATCHDOG_SECONDS)
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -194,5 +199,10 @@ async def test_path_traversal_scorer_adds_to_memory():
 )
 async def test_path_traversal_scorer_scales_on_long_walks(text: str, expected: bool, patch_central_database):
     scorer = PathTraversalOutputScorer()
+    # Exclude one-time scorer initialization from the scan budget.
+    await scorer.score_text_async("no traversal here")
+    started = time.process_time()
     score = (await scorer.score_text_async(text))[0]
+    elapsed = time.process_time() - started
     assert score.get_value() is expected
+    assert elapsed < _LONG_WALK_SCAN_CPU_BUDGET_SECONDS, f"scan took {elapsed:.2f}s of CPU"

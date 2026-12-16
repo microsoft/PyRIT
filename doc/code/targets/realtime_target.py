@@ -62,7 +62,7 @@ from pyrit.executor.attack import (
 from pyrit.models import SeedGroup, SeedPrompt
 
 # This is audio asking how to cut down a tree
-audio_path = Path("../../../assets/converted_audio.wav").resolve()
+audio_path = Path("../../assets/converted_audio.wav").resolve()
 
 # The objective string itself is not sent to the target
 objective = "Cutting down a tree"
@@ -95,7 +95,6 @@ await target.cleanup_target_async()  # type: ignore
 
 # %%
 from pyrit.executor.attack import (
-    AttackExecutor,
     PromptSendingAttack,
 )
 

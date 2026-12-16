@@ -3,15 +3,17 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar, Self
 
 from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
 from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.models import SeedDataset, SeedObjective, SeedOrigin, TargetObjectiveGenerationRequest
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
     from pyrit.executor.promptgen import TargetObjectiveGeneratorResult
-    from pyrit.models import SeedPrompt
+    from pyrit.models import SeedPrompt, SeedRecord
     from pyrit.prompt_target import PromptTarget
 
 
@@ -19,6 +21,7 @@ class TargetObjectiveProvider(SeedDatasetProvider):
     """Explicitly generate named objectives without storing or registering them."""
 
     should_register = False
+    GENERATOR_NAME: ClassVar[str] = "target_objective"
 
     def __init__(
         self,
@@ -119,4 +122,60 @@ class TargetObjectiveProvider(SeedDatasetProvider):
                 )
                 for value in result.objectives
             ],
+        )
+
+    @staticmethod
+    def read_recorded_request(seeds: Sequence[SeedRecord]) -> TargetObjectiveGenerationRequest | None:
+        """
+        Read the objective generation request that a dataset's objectives record.
+
+        Args:
+            seeds (Sequence[SeedRecord]): Members of a stored dataset example.
+
+        Returns:
+            TargetObjectiveGenerationRequest | None: The request, or None when no seed records a valid one.
+        """
+        for seed in seeds:
+            request = TargetObjectiveGenerationRequest.from_metadata(seed.metadata)
+            if request is not None:
+                return request
+        return None
+
+    @classmethod
+    def from_recorded_generation(
+        cls,
+        *,
+        dataset_name: str,
+        seeds: Sequence[SeedRecord],
+        get_target: Callable[[str], PromptTarget | None],
+    ) -> Self:
+        """
+        Rebuild the generation that a stored objective dataset records, to generate it again.
+
+        Building it makes no model calls.
+
+        Args:
+            dataset_name (str): The stored dataset's name.
+            seeds (Sequence[SeedRecord]): The members of the dataset's newest objective example.
+            get_target (Callable[[str], PromptTarget | None]): Returns the generation's target for a role, or
+                None when the generation chose none for it.
+
+        Returns:
+            Self: A provider that generates the dataset again.
+
+        Raises:
+            ValueError: If the seeds record no objective generation request, or it has no generation target.
+        """
+        request = cls.read_recorded_request(seeds)
+        if request is None:
+            raise ValueError("Its newest objective records no objective generation settings.")
+        target = get_target(TargetObjectiveGenerator.GENERATION_ROLE)
+        if target is None:
+            raise ValueError("Its generation records no generation target.")
+        return cls(
+            dataset_name=dataset_name,
+            target=target,
+            instructions=request.instructions,
+            count=request.count,
+            harm_categories=request.harm_categories,
         )

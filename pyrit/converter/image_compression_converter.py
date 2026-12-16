@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from PIL import Image
 
 from pyrit.converter._image_url_downloader import _download_image_from_url_async
+from pyrit.converter.base_image_to_image_converter import _convert_float_image_to_i16
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType
@@ -29,7 +30,8 @@ class ImageCompressionConverter(Converter):
     When converting images with transparency (alpha channel) to JPEG format, the converter
     automatically composites the transparent areas onto a solid background color.
     CMYK images converted to PNG use RGB pixels without the incompatible source ICC profile.
-    Integer-mode images saved as PNG are clipped to the format's 16-bit range.
+    Integer-mode and float-mode images saved as PNG are clipped to the format's 16-bit range
+    (float pixels are truncated toward zero, and NaN becomes 0).
 
     Supported input types:
     File paths to any image that PIL can open (or URLs pointing to such images):
@@ -200,6 +202,8 @@ class ImageCompressionConverter(Converter):
             image.info.pop("icc_profile", None)
         elif output_format == "PNG" and image.mode == "I":
             image = image.convert("I;16")
+        elif output_format == "PNG" and image.mode == "F":
+            image = _convert_float_image_to_i16(image)
 
         save_kwargs: dict[str, Any] = {}
 

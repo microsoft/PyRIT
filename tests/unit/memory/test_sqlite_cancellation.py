@@ -263,7 +263,9 @@ async def test_failed_session_rollback_discards_connection_async(
         async with await sqlite_memory_async.get_session_async() as session:
             await session.execute(text("INSERT INTO CancellationProbe VALUES (1)"))
             connection = await session.connection()
-            driver = (await connection.get_raw_connection()).driver_connection
+            driver_connection = (await connection.get_raw_connection()).driver_connection
+            assert isinstance(driver_connection, Connection)
+            driver = driver_connection
             inserted.set()
             if cancel_in_body:
                 try:

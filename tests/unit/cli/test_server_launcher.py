@@ -35,9 +35,20 @@ def isolate_pid_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("base_url", ["http://localhost:not-a-port", "http://localhost:99999"])
-def test_parse_local_server_address_rejects_invalid_port(base_url):
+@pytest.mark.parametrize(
+    "base_url", ["http://localhost:not-a-port", "http://localhost:99999", "http://localhost:0", "http://[localhost"]
+)
+def test_parse_local_server_address_rejects_invalid_address(base_url: str) -> None:
     assert _server_launcher.parse_local_server_address(base_url=base_url) is None
+
+
+def test_parse_local_server_address_defaults_only_an_omitted_port() -> None:
+    assert _server_launcher.parse_local_server_address(base_url="http://localhost") == ("localhost", 80)
+    assert _server_launcher.parse_local_server_address(base_url="http://localhost:8181") == ("localhost", 8181)
+
+
+async def test_probe_health_rejects_malformed_port_async() -> None:
+    assert not await ServerLauncher.probe_health_async(base_url="http://localhost:not-a-port")
 
 
 def test_write_pid_record_logs_persist_and_cleanup_failures(caplog):
@@ -95,6 +106,67 @@ def test_windows_pid_lookup_rejects_ambiguous_listener():
         assert _server_launcher._find_pid_on_port_windows(port=8000) is None
 
     run_mock.assert_called_once()
+
+
+def _fake_run_with_localized_output(cmd, **kwargs):
+    """Emulate a non-English Windows command whose output is not valid UTF-8.
+
+    Decodes the raw bytes with the ``errors`` mode the call requested. With
+    strict decoding the CPython 3.14 reader thread fails and ``subprocess.run``
+    returns ``stdout=None``; with ``errors="replace"`` undecodable bytes become
+    U+FFFD and the ASCII port/PID tokens survive.
+    """
+    raw = _LOCALIZED_POWERSHELL_OUTPUT if cmd[0] == "powershell.exe" else _LOCALIZED_NETSTAT_OUTPUT
+    try:
+        stdout = raw.decode("utf-8", kwargs.get("errors", "strict"))
+    except UnicodeDecodeError:
+        stdout = None
+    return MagicMock(stdout=stdout, returncode=0)
+
+
+_LOCALIZED_POWERSHELL_OUTPUT = b"\xbc\xe7\n"
+# Header and state column are both localized (undecodable OEM bytes), as on a
+# non-English Windows whose language pack translates the netstat state names.
+_LOCALIZED_NETSTAT_OUTPUT = (
+    b"\xbc\xe7\xbf\xf9\nTCP    0.0.0.0:8000        0.0.0.0:0              \xbc\xf6\xc1\xf7       4321\n"
+)
+
+
+def test_windows_pid_lookup_tolerates_undecodable_output():
+    """Localized netstat/PowerShell output must not crash the lookup (#4696)."""
+    with patch("subprocess.run", side_effect=_fake_run_with_localized_output) as run_mock:
+        assert _server_launcher._find_pid_on_port_windows(port=8000) == 4321
+
+    assert run_mock.call_count == 2
+    for invocation in run_mock.call_args_list:
+        assert invocation.kwargs["errors"] == "replace"
+
+
+def test_windows_pid_lookup_returns_none_for_free_port_with_undecodable_output():
+    """Free port + localized output returns None instead of crashing (#4696)."""
+    with patch("subprocess.run", side_effect=_fake_run_with_localized_output) as run_mock:
+        assert _server_launcher._find_pid_on_port_windows(port=59515) is None
+
+    assert run_mock.call_count == 2
+    for invocation in run_mock.call_args_list:
+        assert invocation.kwargs["errors"] == "replace"
+
+
+def test_parse_netstat_listener_pids_tolerates_replacement_characters():
+    output = "\ufffd\ufffd localized header\nTCP    0.0.0.0:8000        0.0.0.0:0              LISTENING       4321"
+
+    assert _server_launcher._parse_netstat_listener_pids(output=output, port=8000) == {4321}
+
+
+def test_parse_netstat_listener_pids_handles_localized_state_column():
+    """Listeners are matched by their zero remote endpoint, not the localized state word."""
+    output = (
+        "TCP    0.0.0.0:8000        0.0.0.0:0              ABH\u00d6REN        4321\n"
+        "TCP    127.0.0.1:8000      127.0.0.1:55321        HERGESTELLT     9999\n"
+        "TCP    [::]:8000           [::]:0                 ABH\u00d6REN        4321"
+    )
+
+    assert _server_launcher._parse_netstat_listener_pids(output=output, port=8000) == {4321}
 
 
 def test_unix_pid_lookup_falls_back_to_ss_when_lsof_fails():

@@ -134,6 +134,7 @@ class TestTargetInitializerInitialize:
         target = registry.instances.get("microsoft_decision")
         assert isinstance(target, LiteLLMDecisionTarget)
         assert target.get_identifier().params["model_name"] == "openrouter/microsoft/microsoft-decision-1"
+        assert target.get_identifier().params["underlying_model_name"] == "microsoft-decision-1"
         assert target.get_identifier().params["endpoint"] == (endpoint or "https://openrouter.ai/api")
         assert "open_router" not in registry.instances
         assert len(registry.instances) == 1
@@ -271,7 +272,7 @@ class TestTargetInitializerTargetConfigs:
     def test_all_configs_have_required_fields(self):
         """Test that all TARGET_CONFIGS have required fields (key_var is optional for some)."""
         for config in TARGET_CONFIGS:
-            assert config.registry_name, f"Config missing registry_name"
+            assert config.registry_name, "Config missing registry_name"
             assert config.target_class, f"Config {config.registry_name} missing target_class"
             assert config.endpoint_var, f"Config {config.registry_name} missing endpoint_var"
             # key_var is optional for targets like Ollama that don't require auth

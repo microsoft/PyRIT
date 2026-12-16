@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import asyncio
+import os
 import sys
 import threading
 from abc import ABC, abstractmethod
@@ -100,8 +101,12 @@ class FileSink(Sink):
         Args:
             data (str): The text to write.
         """
-        with open(self._path, self._mode, encoding="utf-8") as f:
-            f.write(data)
+        # Complete text-mode newline translation and encoding before opening in overwrite mode.
+        if os.linesep != "\n":
+            data = data.replace("\n", os.linesep)
+        payload = data.encode("utf-8")
+        with open(self._path, self._mode + "b") as f:
+            f.write(payload)
 
 
 class IPythonMarkdownSink(Sink):

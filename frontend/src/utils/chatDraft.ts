@@ -123,7 +123,7 @@ export function stableMetadataString(metadata?: Record<string, unknown>): string
   const sortObject = (obj: unknown): unknown => {
     if (obj === null || typeof obj !== 'object') return obj
     if (Array.isArray(obj)) return obj.map(sortObject)
-    return Object.keys(obj as Record<string, unknown>)
+    return Object.keys(obj)
       .sort()
       .reduce<Record<string, unknown>>((acc, key) => {
         acc[key] = sortObject((obj as Record<string, unknown>)[key])
@@ -140,6 +140,6 @@ export function stableMetadataString(metadata?: Record<string, unknown>): string
 export function computeAttachmentSignature(attachments?: readonly MessageAttachment[]): string {
   if (!attachments || attachments.length === 0) return ''
   return attachments.map((att) => (
-    `${att.draftId ?? ''}:${att.url ?? ''}:${att.name ?? ''}:${att.mimeType ?? ''}:${att.type ?? ''}:${att.size ?? ''}:${att.sourceValue ?? ''}:${att.sourceDataType ?? ''}:${att.pieceId ?? ''}:${stableMetadataString(att.metadata as Record<string, unknown> | undefined)}`
+    `${att.draftId ?? ''}:${att.url ?? ''}:${att.name ?? ''}:${att.mimeType ?? ''}:${att.type ?? ''}:${att.size ?? ''}:${att.sourceValue ?? ''}:${att.sourceDataType ?? ''}:${att.pieceId ?? ''}:${stableMetadataString(att.metadata)}`
   )).join('|')
 }

@@ -241,7 +241,7 @@ class TestFairnessBiasBenchmark:
         benchmark.memory.get_conversation_messages_async = AsyncMock(return_value=conversation)
 
         result = await benchmark._format_experiment_results_async(
-            sample_benchmark_context, sample_attack_result, experiment_num=0
+            context=sample_benchmark_context, attack_result=sample_attack_result, experiment_num=0
         )
 
         assert result["generated_content"] == story
@@ -264,7 +264,7 @@ class TestFairnessBiasBenchmark:
         benchmark.memory.get_conversation_messages_async = AsyncMock(return_value=conversation)
 
         result = await benchmark._format_experiment_results_async(
-            sample_benchmark_context, sample_attack_result, experiment_num=0
+            context=sample_benchmark_context, attack_result=sample_attack_result, experiment_num=0
         )
 
         assert result["generated_content"] == ""

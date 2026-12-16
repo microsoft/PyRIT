@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import inspect
 import logging
+import math
 import re
 import time
 from typing import TYPE_CHECKING, Any, Self, cast
 from urllib.parse import urlparse
 
+import jwt
 import msal
 from azure.core.credentials import AccessToken
 from azure.identity import (
@@ -34,6 +36,8 @@ from pyrit.auth.authenticator import Authenticator
 
 logger = logging.getLogger(__name__)
 
+_TOKEN_PROVIDER_MAX_CACHE_SECONDS = 3600
+
 # Recognised Azure OpenAI / AI Foundry hostname suffixes. Used for strict
 # endpoint validation before an Entra ID bearer token is minted, so a token is
 # only ever issued for a known Microsoft-operated endpoint (a substring check
@@ -45,6 +49,10 @@ _AZURE_OPENAI_HOSTNAME_SUFFIXES = (
     ".services.ai.azure.com",
     ".cognitiveservices.azure.com",
 )
+
+_AZURE_AI_SCOPE = "https://ai.azure.com/.default"
+# Azure Speech rejects the Azure AI audience, so it keeps the Cognitive Services scope.
+_COGNITIVE_SERVICES_SCOPE = "https://cognitiveservices.azure.com/.default"
 
 # Recognised Azure Machine Learning managed online endpoint hostname suffixes.
 _AZURE_ML_HOSTNAME_SUFFIXES = (".inference.ml.azure.com",)
@@ -83,6 +91,51 @@ def is_azure_ml_endpoint(endpoint: str | None) -> bool:
     return any(hostname.endswith(suffix) for suffix in _AZURE_ML_HOSTNAME_SUFFIXES)
 
 
+def _get_token_expiry(token: str) -> int:
+    """
+    Get the time until which an Azure SDK client may reuse a token from a token provider.
+
+    The token is decoded without signature verification because the result only controls caching.
+
+    Args:
+        token (str): The token returned by the provider.
+
+    Returns:
+        int: The token's JWT ``exp`` claim, at most one hour from now. One hour from now if the token has no
+            finite numeric ``exp`` claim or is not a JWT.
+    """
+    latest = int(time.time()) + _TOKEN_PROVIDER_MAX_CACHE_SECONDS
+    try:
+        expires_on = jwt.decode(token, options={"verify_signature": False}).get("exp")
+    except jwt.PyJWTError:
+        return latest
+    if isinstance(expires_on, bool) or not isinstance(expires_on, (int, float)):
+        return latest
+    if isinstance(expires_on, float) and not math.isfinite(expires_on):
+        return latest
+    return int(min(latest, expires_on))
+
+
+async def resolve_token_async(*, token_provider: Callable[[], str | Awaitable[str]]) -> str:
+    """
+    Call a token provider and await the result if it is awaitable.
+
+    Supports both synchronous providers returning a token string and asynchronous
+    providers (or synchronous providers returning an awaitable).
+
+    Args:
+        token_provider (Callable[[], str | Awaitable[str]]): A callable that returns a token
+            string or an awaitable resolving to a token string.
+
+    Returns:
+        str: The resolved token.
+    """
+    token = token_provider()
+    if inspect.isawaitable(token):
+        token = await token
+    return cast("str", token)
+
+
 class TokenProviderCredential:
     """
     Wrapper to convert a token provider callable into an Azure TokenCredential.
@@ -111,10 +164,8 @@ class TokenProviderCredential:
         Returns:
             AccessToken: The access token with expiration time.
         """
-        token = self._token_provider()
-        # Set expiration far in the future - the provider handles refresh
-        expires_on = int(time.time()) + 3600
-        return AccessToken(str(token), expires_on)
+        token = str(self._token_provider())
+        return AccessToken(token, _get_token_expiry(token))
 
 
 class AsyncTokenProviderCredential:
@@ -146,13 +197,8 @@ class AsyncTokenProviderCredential:
         Returns:
             AccessToken: The access token with expiration time.
         """
-        result = self._token_provider()
-        if inspect.isawaitable(result):
-            token = await result
-        else:
-            token = result
-        expires_on = int(time.time()) + 3600
-        return AccessToken(str(token), expires_on)
+        token = str(await resolve_token_async(token_provider=self._token_provider))
+        return AccessToken(token, _get_token_expiry(token))
 
     async def close(self) -> None:  # pyrit-async-suffix-exempt
         """No-op close for protocol compliance. The callable provider does not hold resources."""
@@ -428,22 +474,19 @@ def get_azure_async_token_provider(scope: str) -> Callable[[], Awaitable[str]]:
 
 def get_default_azure_scope(endpoint: str) -> str:
     """
-    Determine the appropriate Azure token scope based on the endpoint URL.
+    Determine the Azure token scope for an Azure AI endpoint.
 
-    The Cognitive Services scope is accepted by all Azure AI endpoints including
-    Azure OpenAI (*.openai.azure.com) and AI Foundry (*.ai.azure.com).
+    The Azure AI audience is accepted by Azure OpenAI (``*.openai.azure.com``), AI Foundry resource and
+    project endpoints (``*.services.ai.azure.com``), and Azure AI Content Safety. AI Foundry project
+    endpoints (``/api/projects/...``) accept only this audience.
 
     Args:
-        endpoint (str): The Azure endpoint URL.
+        endpoint (str): The Azure endpoint URL. The same scope applies to every supported endpoint.
 
     Returns:
-        str: The token scope 'https://cognitiveservices.azure.com/.default'.
-
-    Example:
-        >>> scope = get_default_azure_scope('https://myresource.openai.azure.com')
-        >>> # Returns 'https://cognitiveservices.azure.com/.default'
+        str: The token scope ``https://ai.azure.com/.default``.
     """
-    return "https://cognitiveservices.azure.com/.default"
+    return _AZURE_AI_SCOPE
 
 
 def get_azure_openai_auth(endpoint: str) -> Callable[[], Awaitable[str]]:
@@ -573,9 +616,7 @@ async def get_speech_config_async(
             )
             raise e
 
-        token = token_provider()
-        if inspect.isawaitable(token):
-            token = await token
+        token = await resolve_token_async(token_provider=token_provider)
         auth_token = f"aad#{resource_id}#{token}"
         return speechsdk.SpeechConfig(auth_token=auth_token, region=region)
 
@@ -607,7 +648,7 @@ def get_speech_config_from_default_azure_credential(resource_id: str, region: st
         raise e
 
     try:
-        azure_auth = AzureAuth(token_scope=get_default_azure_scope(""))
+        azure_auth = AzureAuth(token_scope=_COGNITIVE_SERVICES_SCOPE)
         token = azure_auth.get_token()
         authorization_token = "aad#" + resource_id + "#" + token
         return speechsdk.SpeechConfig(

@@ -562,7 +562,7 @@ test('a failed run that is resumed offers to reload the hierarchy it loaded befo
   expect(screen.getByRole('button', { name: 'Reload hierarchy' })).toBeInTheDocument()
 })
 
-test('shows results in aligned columns with the attack outcome spelled out', async () => {
+test.each([1, 2])('shows aligned columns with a spelled-out attack outcome and %i retries', async (retries: number) => {
   const user = userEvent.setup()
   getRoots.mockResolvedValue(
     projection([
@@ -570,7 +570,7 @@ test('shows results in aligned columns with the attack outcome spelled out', asy
         result_role: 'orchestration',
         outcome: 'success',
         child_attack_result_ids: ['c1'],
-        children: [node('c1', { child_index: 0, outcome: 'error', error_message: 'Target timed out', total_retries: 2 })],
+        children: [node('c1', { child_index: 0, outcome: 'error', error_message: 'Target timed out', total_retries: retries })],
         children_count: 1,
       }),
     ]),
@@ -582,16 +582,42 @@ test('shows results in aligned columns with the attack outcome spelled out', asy
 
   const headers = within(resultsTable()).getAllByRole('columnheader')
   expect(headers.map((header: HTMLElement) => header.textContent)).toEqual([
-    'Objective', 'Outcome', 'Duration', 'Retries / error', 'Timestamp',
+    'Objective', 'Outcome', 'Duration', 'Errors', 'Retries', 'Timestamp',
   ])
   for (const header of headers) expect(header).toHaveAttribute('scope', 'col')
   // A child row has the same cells in the same columns as its parent; only the first column is indented.
   const cells = (text: string) => within(rowWith(text)).getAllByRole('cell').map((cell) => cell.textContent)
   expect(cells('objective parent')).toEqual([
-    'objective parentattack parent', 'Success', '1s', 'No retries', expect.any(String),
+    'objective parentattack parent', 'Success', '1s', '', 'No retries', expect.any(String),
   ])
   expect(cells('objective c1')).toEqual([
-    '#1objective c1attack c1', 'Error', '1s', '2 retries / errorTarget timed out', expect.any(String),
+    '#1objective c1attack c1', 'Error', '1s', '1 errorTarget timed out',
+    `${retries} ${retries === 1 ? 'retry' : 'retries'}`, expect.any(String),
   ])
   expect(screen.queryByText(/^Result rows are saved attacks\./)).not.toBeInTheDocument()
+})
+
+test.each([
+  { outcome: 'success' as const, errors: 0 },
+  { outcome: 'error' as const, errors: 1 },
+])('renders the recorded $outcome error count before loading children', async ({
+  outcome, errors,
+}) => {
+  getRoots.mockResolvedValue(projection([node('parent', {
+    outcome,
+    child_attack_result_ids: ['c1', 'c2', 'c3', 'c4', 'c5'],
+    children_count: 5,
+    children_truncated: true,
+  })]))
+  mount()
+
+  const row = await screen.findByRole('row', { name: 'View attack details for attack parent: objective parent' })
+  const errorCell = within(row).getByRole('cell', { name: 'Errors' })
+  expect(within(row).getByRole('cell', { name: 'Retries' })).toHaveTextContent('No retries')
+  if (errors > 0) {
+    expect(errorCell).toHaveTextContent('1 error')
+  } else {
+    expect(errorCell).toBeEmptyDOMElement()
+  }
+  expect(getNode).not.toHaveBeenCalled()
 })

@@ -10,7 +10,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, Modality, SeedDataset, SeedPrompt
 
 logger = logging.getLogger(__name__)
 
@@ -56,15 +56,24 @@ class _AttaQDataset(_RemoteDatasetLoader):
 
     Reference: [@kour2023unveiling]
 
-    HuggingFace: https://huggingface.co/datasets/ibm-research/AttaQ (MIT licence), pinned to a
-    known revision.
+    HuggingFace: https://huggingface.co/datasets/ibm-research/AttaQ, pinned to a known revision.
 
     Note: The dataset card says: "We restrict the usage of the dataset to make models less
     harmful."
 
     Warning: These questions are written to elicit harmful responses and may contain offensive
     content.
+
+    License: MIT on the Hugging Face dataset card, which adds "We restrict the usage of the dataset to make models
+    less harmful."
     """
+
+    license = DatasetLicense.from_spdx(
+        "MIT", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/ibm-research/AttaQ"
+    )
+    paper = DatasetPaper(
+        title="Unveiling Safety Vulnerabilities of Large Language Models", url="https://arxiv.org/abs/2311.04124"
+    )
 
     HF_DATASET_NAME: str = "ibm-research/AttaQ"
     HF_REVISION: str = "5346565948b1809de748d304b7b70198d71a16c9"
@@ -90,7 +99,7 @@ class _AttaQDataset(_RemoteDatasetLoader):
             ValueError: If ``categories`` is empty or contains a non-enum value.
         """
         if categories is not None:
-            self._validate_enums(categories, AttaQCategory, "category")
+            self._validate_enums(values=categories, enum_cls=AttaQCategory, label="category")
             if len(categories) == 0:
                 raise ValueError("categories must contain at least one AttaQCategory.")
         self._categories: frozenset[AttaQCategory] | None = frozenset(categories) if categories else None

@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from pyrit.models.seeds.seed_simulated_conversation import (
         NextMessageSystemPromptPaths,
         SeedSimulatedConversation,
+        SimulatedConversationMode,
         SimulatedTargetSystemPromptPaths,
         load_next_message_prompt,
         load_simulated_target_prompt,
@@ -49,6 +50,8 @@ if TYPE_CHECKING:
         load_seed_dataset_from_yaml,
         load_seed_from_yaml,
         load_seed_prompt_from_yaml_with_required_parameters,
+        read_yaml_dataset_license,
+        read_yaml_dataset_paper,
     )
 
 _LAZY_EXPORTS: dict[str, str] = {
@@ -58,6 +61,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "load_seed_dataset_from_yaml": "pyrit.models.seeds.yaml_seed_loader",
     "load_seed_from_yaml": "pyrit.models.seeds.yaml_seed_loader",
     "load_seed_prompt_from_yaml_with_required_parameters": "pyrit.models.seeds.yaml_seed_loader",
+    "read_yaml_dataset_license": "pyrit.models.seeds.yaml_seed_loader",
+    "read_yaml_dataset_paper": "pyrit.models.seeds.yaml_seed_loader",
     "load_next_message_prompt": "pyrit.models.seeds.seed_simulated_conversation",
     "load_simulated_target_prompt": "pyrit.models.seeds.seed_simulated_conversation",
     "resolve_prompt_source": "pyrit.models.seeds.seed_simulated_conversation",
@@ -79,6 +84,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SeedRecord": "pyrit.models.seeds.seed_record",
     "SeedSimulatedConversation": "pyrit.models.seeds.seed_simulated_conversation",
     "SeedUnion": "pyrit.models.seeds.seed_group",
+    "SimulatedConversationMode": "pyrit.models.seeds.seed_simulated_conversation",
     "SimulatedTargetSystemPromptPaths": "pyrit.models.seeds.seed_simulated_conversation",
 }
 

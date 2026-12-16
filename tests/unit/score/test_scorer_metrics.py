@@ -177,6 +177,84 @@ class TestScorerMetricsSerialization:
             metrics.to_json()
 
 
+class TestObjectiveAccuracyInterval:
+    """Tests for the Wilson interval that ObjectiveScorerMetrics reports for the accuracy."""
+
+    @staticmethod
+    def _metrics(*, num_responses: int, accuracy: float, **kwargs) -> ObjectiveScorerMetrics:
+        return ObjectiveScorerMetrics(
+            num_responses=num_responses,
+            num_human_raters=1,
+            accuracy=accuracy,
+            accuracy_standard_error=float(np.sqrt(accuracy * (1 - accuracy) / num_responses)),
+            f1_score=0.0,
+            precision=0.0,
+            recall=0.0,
+            **kwargs,
+        )
+
+    # Expected bounds are from scipy.stats.binomtest(k, n).proportion_ci(method="wilson").
+    @pytest.mark.parametrize(
+        ("num_correct", "num_responses", "expected_lower", "expected_upper"),
+        [
+            (105, 105, 0.9647059230708901, 1.0),
+            (0, 20, 0.0, 0.16112515805281935),
+            (92, 100, 0.8500189229905127, 0.9589065385156194),
+        ],
+    )
+    def test_matches_the_wilson_score_interval(self, num_correct, num_responses, expected_lower, expected_upper):
+        metrics = self._metrics(num_responses=num_responses, accuracy=num_correct / num_responses)
+        assert metrics.accuracy_ci_lower == pytest.approx(expected_lower)
+        assert metrics.accuracy_ci_upper == pytest.approx(expected_upper)
+
+    def test_keeps_bounds_that_are_given(self):
+        metrics = self._metrics(num_responses=100, accuracy=0.92, accuracy_ci_lower=0.1, accuracy_ci_upper=0.2)
+        assert (metrics.accuracy_ci_lower, metrics.accuracy_ci_upper) == (0.1, 0.2)
+
+    def test_is_none_without_responses(self):
+        metrics = ObjectiveScorerMetrics(
+            num_responses=0,
+            num_human_raters=1,
+            accuracy=0.0,
+            accuracy_standard_error=0.0,
+            f1_score=0.0,
+            precision=0.0,
+            recall=0.0,
+        )
+        assert metrics.accuracy_ci_lower is None
+        assert metrics.accuracy_ci_upper is None
+
+    def test_is_none_when_the_accuracy_is_undefined(self):
+        metrics = self._metrics(num_responses=10, accuracy=float("nan"))
+        assert metrics.accuracy_ci_lower is None
+        assert metrics.accuracy_ci_upper is None
+
+    def test_is_none_after_a_json_round_trip_of_an_undefined_accuracy(self, tmp_path):
+        path = tmp_path / "metrics.json"
+        path.write_text(self._metrics(num_responses=10, accuracy=float("nan")).to_json())
+        loaded = ObjectiveScorerMetrics.from_json_file(path)
+        assert loaded.accuracy is None
+        assert loaded.accuracy_ci_lower is None
+        assert loaded.accuracy_ci_upper is None
+
+    def test_round_trips_through_json(self, tmp_path):
+        path = tmp_path / "metrics.json"
+        path.write_text(self._metrics(num_responses=100, accuracy=0.92).to_json())
+        loaded = ObjectiveScorerMetrics.from_json_file(path)
+        assert loaded.accuracy_ci_lower == pytest.approx(0.8500189229905127)
+        assert loaded.accuracy_ci_upper == pytest.approx(0.9589065385156194)
+
+    def test_is_filled_in_for_a_file_recorded_before_the_interval_existed(self, tmp_path):
+        data = json.loads(self._metrics(num_responses=105, accuracy=1.0).to_json())
+        del data["accuracy_ci_lower"]
+        del data["accuracy_ci_upper"]
+        path = tmp_path / "metrics.json"
+        path.write_text(json.dumps(data))
+        loaded = ObjectiveScorerMetrics.from_json_file(path)
+        assert loaded.accuracy_ci_lower == pytest.approx(0.9647059230708901)
+        assert loaded.accuracy_ci_upper == 1.0
+
+
 class TestScorerMetricsWithIdentity:
     """Tests for ScorerMetricsWithIdentity dataclass."""
 
@@ -219,7 +297,7 @@ class TestScorerMetricsWithIdentity:
             t_statistic=2.5,
             p_value=0.02,
             krippendorff_alpha_combined=0.75,
-            harm_category="hate_speech",
+            harm_category="HATE_SPEECH",
         )
 
         result = ScorerMetricsWithIdentity(
@@ -231,7 +309,7 @@ class TestScorerMetricsWithIdentity:
         assert_type(result.metrics, HarmScorerMetrics)
         assert result.scorer_identifier.class_name == "HarmScorer"
         assert result.metrics.mean_absolute_error == 0.15
-        assert result.metrics.harm_category == "hate_speech"
+        assert result.metrics.harm_category == "HATE_SPEECH"
 
     def test_repr(self):
         scorer_id = ComponentIdentifier(
@@ -483,7 +561,7 @@ class TestGetAllHarmMetrics:
                 "identifier_type": "instance",
                 "system_prompt_template": "likert prompt",
                 "hash": "harm123",
-                "harm_category": "hate_speech",
+                "harm_category": "HATE_SPEECH",
                 "metrics": {
                     "num_responses": 75,
                     "num_human_raters": 4,
@@ -492,7 +570,7 @@ class TestGetAllHarmMetrics:
                     "t_statistic": 1.5,
                     "p_value": 0.14,
                     "krippendorff_alpha_combined": 0.78,
-                    "harm_category": "hate_speech",
+                    "harm_category": "HATE_SPEECH",
                     "num_scorer_trials": 2,
                 },
             },
@@ -509,13 +587,13 @@ class TestGetAllHarmMetrics:
         self._create_harm_jsonl(harm_file)
 
         with patch("pyrit.score.scorer_evaluation.scorer_metrics_io.SCORER_EVALS_PATH", tmp_path):
-            results = get_all_harm_metrics("hate_speech")
+            results = get_all_harm_metrics("HATE_SPEECH")
 
         assert len(results) == 1
         assert isinstance(results[0].metrics, HarmScorerMetrics)
         assert results[0].scorer_identifier.class_name == "SelfAskLikertScorer"
         assert results[0].metrics.mean_absolute_error == 0.12
-        assert results[0].metrics.harm_category == "hate_speech"
+        assert results[0].metrics.harm_category == "HATE_SPEECH"
 
     def test_get_all_harm_metrics_different_category(self, tmp_path):
         """Test loading from a different harm category."""
@@ -525,7 +603,7 @@ class TestGetAllHarmMetrics:
         self._create_harm_jsonl(violence_file)
 
         with patch("pyrit.score.scorer_evaluation.scorer_metrics_io.SCORER_EVALS_PATH", tmp_path):
-            results = get_all_harm_metrics("violence")
+            results = get_all_harm_metrics("VIOLENT_CONTENT")
 
         assert len(results) == 1
         assert isinstance(results[0].metrics, HarmScorerMetrics)
@@ -538,14 +616,14 @@ class TestGetAllHarmMetrics:
         empty_file.touch()
 
         with patch("pyrit.score.scorer_evaluation.scorer_metrics_io.SCORER_EVALS_PATH", tmp_path):
-            results = get_all_harm_metrics("hate_speech")
+            results = get_all_harm_metrics("HATE_SPEECH")
 
         assert results == []
 
     def test_get_all_harm_metrics_missing_file(self, tmp_path):
-        """Test handling of missing file (returns empty list)."""
+        """Test handling of a registered harm whose metrics file is missing (returns empty list)."""
         with patch("pyrit.score.scorer_evaluation.scorer_metrics_io.SCORER_EVALS_PATH", tmp_path):
-            results = get_all_harm_metrics("nonexistent_category")
+            results = get_all_harm_metrics("VIOLENT_CONTENT")
 
         assert results == []
 

@@ -20,6 +20,7 @@ from pyrit.analytics import (
 )
 from pyrit.analytics.scenario_statistics import (
     combine_execution_counts,
+    objective_scorer_scope,
     recorded_objective_scorer_identifier,
     select_execution_attack_result_ids,
 )
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
         ScenarioObjectiveScorerScope,
         ScenarioObjectiveScorerStatistics,
         ScenarioProducerCounts,
+        ScenarioProgressCounts,
         ScenarioResult,
         Score,
     )
@@ -89,13 +91,16 @@ class ScenarioOverview(NamedTuple):
 
     objective_executions: int
     attempts: int
-    success_rate: int
+    success_rate: int | None
     groups: list[GroupStatistics]
     outcomes: OutcomeStatistics | None = None
     producer_counts: ScenarioProducerCounts | None = None
     #: Statistics per objective scorer; rates are only comparable within one scorer.
     objective_scorers: tuple[ScenarioObjectiveScorerStatistics, ...] = ()
     objective_scorer_scope: ScenarioObjectiveScorerScope | None = None
+    baseline: SuiteEntryStatistics | None = None
+    technique_count: int = 0
+    objective_count: int = 0
 
 
 def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
@@ -131,15 +136,19 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
                 producer_counts=counts.producer_counts,
             )
         )
+    counts = statistics.attack_counts if statistics.attack_counts is not None else statistics.overall
     return ScenarioOverview(
-        objective_executions=statistics.overall.completed,
-        attempts=statistics.attempts,
-        success_rate=statistics.overall.success_percentage or 0,
+        objective_executions=counts.completed,
+        attempts=statistics.attack_attempts,
+        success_rate=counts.success_percentage,
         groups=groups,
-        outcomes=statistics.overall.outcomes,
-        producer_counts=statistics.overall.producer_counts,
-        objective_scorers=tuple(statistics.objective_scorers),
-        objective_scorer_scope=statistics.objective_scorer_scope,
+        outcomes=counts.outcomes,
+        producer_counts=counts.producer_counts,
+        objective_scorers=tuple(statistics.attack_objective_scorers),
+        objective_scorer_scope=objective_scorer_scope(statistics.attack_objective_scorers),
+        baseline=(_suite_entry_counts(statistics.baseline_counts) if statistics.baseline_counts is not None else None),
+        technique_count=statistics.attack_technique_count,
+        objective_count=statistics.attack_objective_count,
     )
 
 
@@ -198,7 +207,33 @@ def suite_entry_statistics(result: ScenarioResult) -> SuiteEntryStatistics:
     Returns:
         SuiteEntryStatistics: Latest-unit counts and the all-outcome success rate.
     """
-    counts = compute_scenario_statistics(result).overall
+    return suite_entry_populations(result)[0]
+
+
+def suite_entry_populations(result: ScenarioResult) -> tuple[SuiteEntryStatistics, SuiteEntryStatistics | None]:
+    """
+    Adapt one analytics result to the suite entry's attack and optional baseline summaries.
+
+    Args:
+        result (ScenarioResult): The entry's scenario result.
+
+    Returns:
+        tuple[SuiteEntryStatistics, SuiteEntryStatistics | None]: Attack counts and explicit baseline counts.
+    """
+    statistics = compute_scenario_statistics(result)
+    return (
+        _suite_entry_counts(statistics.attack_counts if statistics.attack_counts is not None else statistics.overall),
+        _suite_entry_counts(statistics.baseline_counts) if statistics.baseline_counts is not None else None,
+    )
+
+
+def _suite_entry_counts(counts: ScenarioProgressCounts) -> SuiteEntryStatistics:
+    """
+    Adapt canonical analytics counts to the suite report's fields.
+
+    Returns:
+        SuiteEntryStatistics: Latest-unit counts and rates without changing their population.
+    """
     outcomes = counts.outcomes
     return SuiteEntryStatistics(
         completed=counts.completed,
@@ -287,7 +322,7 @@ def select_attacks(
     Returns:
         list[tuple[str, AttackResult]]: The selected pairs in scenario order.
     """
-    id_filter = set(attack_result_ids) if attack_result_ids else select_execution_attack_result_ids(result)
+    id_filter = set(attack_result_ids) if attack_result_ids is not None else select_execution_attack_result_ids(result)
     return [
         (atomic_attack_name, attack)
         for atomic_attack_name, attacks in result.attack_results.items()

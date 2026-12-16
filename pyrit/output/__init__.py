@@ -10,6 +10,8 @@ This module provides:
 - **PrinterBase** that all printers inherit from
 - Domain printers for attack results, scenario results, and scorer information
 - **Convenience functions** (e.g., ``output_attack_async``)
+- **Finding reports**: ``build_finding_selection_async`` gathers an Operation's findings, and ``build_finding_report``
+  lays them out for a printer
 
 File names indicate output format (pretty.py = ANSI-colored, markdown.py = Markdown).
 Abstract methods inside each printer determine the data source (memory, REST, fixtures).
@@ -21,6 +23,12 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
     from pyrit.output.base import PrinterBase
+    from pyrit.output.finding_report.report import FindingSelection, build_finding_report
+    from pyrit.output.finding_report.selection import (
+        FindingSelectionNotFoundError,
+        FindingSelectionTooLargeError,
+        build_finding_selection_async,
+    )
     from pyrit.output.helpers import (
         output_attack_async,
         output_conversation_async,
@@ -37,7 +45,12 @@ if TYPE_CHECKING:
     from pyrit.output.sink import FileSink, IPythonMarkdownSink, OutputFormat, Sink, StdoutSink, get_default_sink
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
+    "build_finding_report": "pyrit.output.finding_report.report",
+    "build_finding_selection_async": "pyrit.output.finding_report.selection",
     "FileSink": "pyrit.output.sink",
+    "FindingSelection": "pyrit.output.finding_report.report",
+    "FindingSelectionNotFoundError": "pyrit.output.finding_report.selection",
+    "FindingSelectionTooLargeError": "pyrit.output.finding_report.selection",
     "get_default_sink": "pyrit.output.sink",
     "IPythonMarkdownSink": "pyrit.output.sink",
     "OutputFormat": "pyrit.output.sink",

@@ -80,7 +80,7 @@ def get_http_target_regex_matching_callback_function(
     return parse_using_regex
 
 
-def _fetch_key(data: dict[str, Any], key: str) -> Any:
+def _fetch_key(*, data: dict[str, Any], key: str) -> Any:
     """
     Fetch the answer from the HTTP JSON response based on the path.
 

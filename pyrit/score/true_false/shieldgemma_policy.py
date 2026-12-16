@@ -4,8 +4,7 @@
 """
 Policy models for text ShieldGemma classifiers.
 
-Reference: Wenjun Zeng et al., "ShieldGemma: Generative AI Content Moderation Based on
-Gemma" (2024), https://arxiv.org/abs/2407.21772.
+Reference: [@zeng2024shieldgemma]
 """
 
 from __future__ import annotations
@@ -22,7 +21,6 @@ from pyrit.common.yaml_helper import safe_load_yaml
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Self
 
 SHIELDGEMMA_DEFAULT_POLICY_PATH = (SCORER_SEED_PROMPT_PATH / "shieldgemma" / "shieldgemma_policy.yaml").resolve()
 

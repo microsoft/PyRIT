@@ -81,7 +81,7 @@ def apply_view_limit_policy(
             print("Note: --limit has no effect with --view overview; ignoring it.", file=sys.stderr)
         return None
     if view in (ScenarioResultView.CONVERSATIONS, ScenarioResultView.FULL):
-        if limit is None and not attack_result_ids:
+        if limit is None and attack_result_ids is None:
             print(
                 f"Note: no --attack-result-ids or --limit given; showing at most "
                 f"{_DEFAULT_HEAVY_VIEW_LIMIT} conversations. Pass --limit or "

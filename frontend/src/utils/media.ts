@@ -110,6 +110,15 @@ function isFetchableMediaUrl(value: string): boolean {
     || value.startsWith('blob:')
 }
 
+/** Shown wherever a media preview's file is missing. */
+export const FILE_MISSING_MESSAGE = 'File is missing.'
+
+/** A backend display URL that is not a fetchable URL means the stored file is missing. */
+export function isMissingDisplayUrl(valueUrl: string | null | undefined): boolean {
+  const explicit = valueUrl?.trim() ?? ''
+  return explicit !== '' && !isFetchableMediaUrl(explicit)
+}
+
 function referencePath(url: string): string {
   if (url.startsWith('/api/media')) {
     const queryIndex = url.indexOf('?')
@@ -205,14 +214,22 @@ export function mapMediaUrl({ dataType, value, valueUrl }: MapMediaUrlInput): Ma
 
   const explicit = valueUrl?.trim() ?? ''
   const stored = value.trim()
-  if (explicit && !isFetchableMediaUrl(explicit)) return { status: 'missing' }
+  if (isMissingDisplayUrl(explicit)) return { status: 'missing' }
 
   const url = explicit || (isFetchableMediaUrl(stored) ? stored : '')
   if (!url) return { status: 'missing' }
   if (isBinary) return { status: 'unsupported', url: supportedDownloadUrl(url) }
 
   const classified = dataUriKind(url) ?? kindForExtension(extensionOf(url))
-  if (classified === 'unsupported' || !previewKind) return { status: 'unsupported', url: supportedDownloadUrl(url) }
+  // The media route only renders allowlisted extensions inline, so an
+  // extensionless /api/media URL is served as an attachment and must not
+  // preview. Remote and blob URLs keep the unknown-kind preview: their
+  // server supplies the content type.
+  if (
+    classified === 'unsupported'
+    || !previewKind
+    || (classified === 'unknown' && url.startsWith('/api/media'))
+  ) return { status: 'unsupported', url: supportedDownloadUrl(url) }
   if (classified !== 'unknown' && classified !== previewKind) {
     return { status: 'unsupported', url: supportedDownloadUrl(url) }
   }

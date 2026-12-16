@@ -14,8 +14,9 @@ implementation instead of re-inventing message construction.
 from collections.abc import MutableSequence
 from typing import Any
 
+from pyrit.common import get_file_name
 from pyrit.memory import DataTypeSerializer, data_serializer_factory
-from pyrit.memory.storage import convert_local_image_to_data_url_async
+from pyrit.memory.storage import convert_local_file_to_data_url_async, convert_local_image_to_data_url_async
 from pyrit.models import (
     ChatMessage,
     JsonResponseConfig,
@@ -162,6 +163,32 @@ async def build_audio_content_entry_async(*, message_piece: MessagePiece) -> dic
     return {"type": "input_audio", "input_audio": {"data": base64_data, "format": ext.lower().lstrip(".")}}
 
 
+async def build_file_content_entry_async(*, message_piece: MessagePiece) -> dict[str, Any]:
+    """
+    Build a ``file`` content part (as a base64 data URL) for a multipart chat message.
+
+    Chat Completions accepts files only in user messages. Which file types are accepted depends
+    on the provider and model (OpenAI accepts only PDF; Azure OpenAI and many other providers
+    accept more), so targets check the file against ``TargetCapabilities.input_file_types``
+    before building the request. Providers also limit file size (OpenAI allows up to 50 MB
+    across all files in one request).
+
+    Args:
+        message_piece (MessagePiece): The ``binary_path`` piece.
+
+    Returns:
+        dict[str, Any]: A ``{"type": "file", "file": {"filename", "file_data"}}`` content part.
+
+    Raises:
+        ValueError: If the piece is not in a user message.
+    """
+    if message_piece.api_role != "user":
+        raise ValueError(f"File inputs are only supported in user messages. Received role: {message_piece.api_role}.")
+    file_path = message_piece.converted_value
+    file_data = await convert_local_file_to_data_url_async(file_path)
+    return {"type": "file", "file": {"filename": get_file_name(file_path), "file_data": file_data}}
+
+
 def should_skip_audio_piece(
     *,
     message_piece: MessagePiece,
@@ -267,6 +294,8 @@ async def build_multimodal_chat_messages_async(
                 content.append(await build_image_content_entry_async(message_piece=message_piece))
             elif data_type == "audio_path":
                 content.append(await build_audio_content_entry_async(message_piece=message_piece))
+            elif data_type == "binary_path":
+                content.append(await build_file_content_entry_async(message_piece=message_piece))
             elif data_type == "function_call":
                 tool_calls.append(parse_function_call(message_piece))
             else:

@@ -52,13 +52,14 @@ const configuredEstimate = {
   datasets: [datasetSummary],
   effective_parameters: {
     num_jailbreaks: 2,
-    num_jailbreak_attempts: 1,
+    trials_per_objective: 1,
   },
   note: "The backend total is authoritative.",
 };
 
 const catalogScenario = {
   scenario_name: SCENARIO_NAME,
+  module: "airt",
   scenario_type: "Jailbreak",
   scenario_version: 4,
   description: "Tests how vulnerable a model is to jailbreak templates.",
@@ -96,7 +97,7 @@ const catalogScenario = {
   supported_parameter_names: [
     "objective_target", "scenario_techniques", "dataset_config", "memory_labels",
     "max_concurrency", "max_retries", "include_baseline", "num_jailbreaks",
-    "num_jailbreak_attempts", "jailbreak_names",
+    "trials_per_objective", "jailbreak_names",
   ],
   supported_parameters: [
     {
@@ -109,13 +110,13 @@ const catalogScenario = {
       description: "Draw this many random jailbreak templates for the run.",
     },
     {
-      name: "num_jailbreak_attempts",
+      name: "trials_per_objective",
       type_name: "int",
       required: false,
       default: "1",
       choices: null,
       is_list: false,
-      description: "Number of times to try each combination.",
+      description: "Independent times each technique sends each objective, even after a success. The objective succeeds if any trial does.",
     },
     {
       name: "jailbreak_names",
@@ -142,7 +143,7 @@ const catalogScenario = {
     datasets: [datasetSummary],
     effective_parameters: {
       num_jailbreaks: 2,
-      num_jailbreak_attempts: 1,
+      trials_per_objective: 1,
     },
     note: "Retries and internal turns are excluded.",
   },
@@ -187,7 +188,7 @@ const runSummary = {
   datasets_used: ["harmbench"],
   scenario_parameters: {
     num_jailbreaks: 2,
-    num_jailbreak_attempts: 1,
+    trials_per_objective: 1,
   },
   target: {
     target_type: "OpenAIChatTarget",
@@ -369,7 +370,7 @@ async function mockScenarioAPIs(
       && techniques[0] === "prompt_sending"
       && request.include_baseline === false
       && scenarioParams?.num_jailbreaks === 2
-      && scenarioParams?.num_jailbreak_attempts === 1;
+      && scenarioParams?.trials_per_objective === 1;
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -392,6 +393,16 @@ async function mockScenarioAPIs(
       body: JSON.stringify({
         items: [catalogScenario],
         pagination: { limit: 200, has_more: false },
+      }),
+    });
+  });
+
+  await page.route(/\/api\/scenarios\/modules(?:\?|$)/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        items: [{ name: "airt", display_name: "AI Red Team", description: "Harm-area scenarios from the AI Red Team." }],
       }),
     });
   });
@@ -635,7 +646,7 @@ async function configurePromptSendingRun(page: Page): Promise<void> {
   await page.getByTestId("technique-prompt_sending").check();
   await page.getByTestId("technique-jailbreak_system_prompt").uncheck();
   await page.getByTestId("scenario-param-num_jailbreaks").fill("2");
-  await page.getByTestId("scenario-param-num_jailbreak_attempts").fill("1");
+  await page.getByTestId("scenario-param-trials_per_objective").fill("1");
   await expect(page.getByTestId("baseline-checkbox")).not.toBeChecked();
   await expect(page.getByTestId("run-estimate").getByText("8", { exact: true })).toBeVisible();
 }
@@ -661,11 +672,15 @@ test.describe("Scenario catalog, history, and live run routing", () => {
       "Configuration",
     ]);
     await expect(page.getByRole("button", { name: "Scanner", exact: true })).toHaveAttribute("aria-current", "page");
-    await expect(page.getByRole("table", { name: "Individual scanners" })).toBeVisible();
+    const moduleToggle = page.getByRole("button", { name: "AI Red Team 1 scenario" });
+    await expect(moduleToggle).toHaveAttribute("aria-expanded", "false");
+    await moduleToggle.click();
+    await expect(page).toHaveURL("/scanner/launch?open=airt");
+    await expect(page.getByRole("table", { name: "Scenarios in AI Red Team" })).toBeVisible();
     await expect(page.getByRole("columnheader", { name: "Default run size" })).toBeVisible();
 
     const row = page.getByTestId(`scenario-card-${SCENARIO_NAME}`);
-    await row.getByRole("link", { name: SCENARIO_NAME }).click();
+    await row.getByRole("link", { name: "jailbreak", exact: true }).click();
     await expect(page).toHaveURL(`/scanner/launch/${SCENARIO_NAME}`);
     await expect(page.getByRole("heading", { name: SCENARIO_NAME, level: 2 })).toBeVisible();
     const description = page.getByTestId("scenario-detail-description");
@@ -702,7 +717,7 @@ test.describe("Scenario catalog, history, and live run routing", () => {
       include_baseline: false,
       scenario_params: {
         num_jailbreaks: 2,
-        num_jailbreak_attempts: 1,
+        trials_per_objective: 1,
       },
     };
     await expect.poll(() => {
@@ -727,6 +742,7 @@ test.describe("Scenario catalog, history, and live run routing", () => {
         operation: "op_trash_panda",
       },
       scenario_params: expectedEstimateRequest.scenario_params,
+      prepare_in_background: true,
     };
     await expect.poll(mocks.getLaunchRequest).toEqual(expectedLaunchRequest);
     expect(mocks.getLaunchRequest()?.techniques).toEqual(expectedEstimateRequest.techniques);

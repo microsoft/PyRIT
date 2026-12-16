@@ -560,7 +560,7 @@ class ScorerStabilityEvaluator:
 
         Raises:
             ValueError: If there is no presentation, a name is repeated or is the reference's, a
-                scorer is not a single-verdict true/false scorer, two scorers share a configuration,
+                scorer is not a true/false scorer, two scorers share a configuration,
                 or a presentation's judge model settings differ from the reference's.
         """
         if not presentations:
@@ -569,7 +569,6 @@ class ScorerStabilityEvaluator:
         if _REFERENCE_PRESENTATION in names or len(set(names)) != len(names):
             raise ValueError(f"Presentation names must be unique and must not be '{_REFERENCE_PRESENTATION}'.")
         all_presentations = [ScorerPresentation(name=_REFERENCE_PRESENTATION, scorer=scorer), *presentations]
-        # The evaluator rejects a multi-label scorer that has no label selected.
         self._evaluators = {
             presentation.name: ObjectiveScorerEvaluator(presentation.scorer) for presentation in all_presentations
         }
@@ -611,9 +610,13 @@ class ScorerStabilityEvaluator:
         responses, human_scores, objectives = await reference._validate_and_extract_data_async(labeled_dataset)
         # Built before scoring, so ragged human scores fail before any scoring call is paid for.
         all_human_scores = np.array(human_scores).T
+        # Each presentation's rows declare the conditions its own scorer judges, as its evaluator's would.
         trials = await self._score_rounds_async(
             responses=responses,
-            expectations=[ScoringExpectation(objective=objective) for objective in objectives or []],
+            expectations={
+                name: evaluator._dataset_expectations(objectives=objectives or [])
+                for name, evaluator in self._evaluators.items()
+            },
             num_repeats=num_repeats,
             max_concurrency=max_concurrency,
         )
@@ -677,7 +680,7 @@ class ScorerStabilityEvaluator:
             raise ValueError(f"{len(expectations)} expectations were given for {len(conversations)} conversations.")
         trials = await self._score_rounds_async(
             responses=await self._stored_responses_async(conversations=conversations),
-            expectations=expectations,
+            expectations=dict.fromkeys(self._evaluators, expectations),
             num_repeats=num_repeats,
             max_concurrency=max_concurrency,
         )
@@ -726,7 +729,7 @@ class ScorerStabilityEvaluator:
         self,
         *,
         responses: list[Message],
-        expectations: Sequence[ScoringExpectation],
+        expectations: Mapping[str, Sequence[ScoringExpectation]],
         num_repeats: int,
         max_concurrency: int,
     ) -> dict[str, ScoringTrials]:
@@ -735,7 +738,8 @@ class ScorerStabilityEvaluator:
 
         Args:
             responses (list[Message]): The responses.
-            expectations (Sequence[ScoringExpectation]): What each response is scored against.
+            expectations (Mapping[str, Sequence[ScoringExpectation]]): For each presentation, what
+                each response is scored against.
             num_repeats (int): The number of rounds.
             max_concurrency (int): Maximum concurrent scoring requests.
 
@@ -748,7 +752,7 @@ class ScorerStabilityEvaluator:
                 rounds[name].append(
                     await evaluator._run_scoring_trials_async(
                         responses=responses,
-                        expectations=expectations,
+                        expectations=expectations[name],
                         harm_category=None,
                         num_scorer_trials=1,
                         max_concurrency=max_concurrency,

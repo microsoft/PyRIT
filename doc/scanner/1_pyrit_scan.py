@@ -142,7 +142,8 @@
 # ```
 #
 # Scanner and shell share `--datasets name[:N|:all]`, `--max-per-dataset`, `--max-total`,
-# and `--dataset-fetch never|if_missing|always`. Source limits apply before the combined total.
+# and `--dataset-fetch if_missing|always` (`never` is deprecated). Source limits apply before the
+# combined total.
 # Omitted, empty, or `default` keeps the scenario setting; `all` removes only its own cap.
 # `list-scenarios` displays allowed sources and defaults. Ingredient/compound scenarios
 # restrict controls to preserve their shaping. `--dataset-filters` works with either form.
@@ -158,10 +159,11 @@
 # the filtered or sampled objectives. Before any dataset write, fetched and retained sources
 # pass the configuration's filters, grouping, and validators without sampling. A fetch,
 # grouping, or validation failure keeps every selected dataset unchanged.
-# Replacement can remove manual edits and prevent older runs from resuming. A memory-only
-# dataset cannot refresh without a provider. Storage commits are per dataset: a later write
-# failure does not undo an earlier successful write. Explicit "Load datasets" in the GUI
-# remains missing-only and is disabled while a missing source is set to refresh on launch.
+# Replacement can remove manual edits; started runs keep their planned seeds. A dataset made on
+# the GUI's Generate datasets page is generated again with its recorded settings, which makes
+# model calls; another stored dataset without a provider keeps its stored copy. Storage commits
+# are per dataset: a later write failure does not undo an earlier successful write. The GUI loads
+# missing datasets automatically and never refreshes them before launch.
 #
 # Custom initialization scripts are loaded by the backend at startup: list them in the
 # `initialization_scripts` section of the config the server loads (paths are relative to your
@@ -305,7 +307,7 @@ MyCustomScenario()
 #
 # Each per-attack view lists the attempts counted in the overview, and adaptive attempts are labeled with the technique they used (for example, `crescendo`).
 #
-# `--view` picks *how much* detail per attack; `--attack-result-ids` picks *which* attacks (ids come from the `attacks` view); the two combine. Use `--limit` to cap how many attacks are shown; the `conversations` and `full` views default to 5 when you scope neither. (`--limit` is not applicable to `--format html` report.)
+# `--view` picks *how much* detail per attack; `--attack-result-ids` picks *which* attacks (ids come from the `attacks` view); the two combine. Use `--limit` to cap how many attacks are shown; non-HTML `conversations` and `full` views default to 5 when you scope neither, while explicit `--limit` still applies to `--format html`.
 #
 # ```shell
 # pyrit_scan scenario-results <id> --view conversations --attack-result-ids <attack_id> <attack_id>

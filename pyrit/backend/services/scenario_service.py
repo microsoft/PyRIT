@@ -13,7 +13,12 @@ from functools import lru_cache
 from time import monotonic
 from typing import cast
 
-from pyrit.backend.models import DatasetListResponse, ListRegisteredScenariosResponse, PaginationInfo
+from pyrit.backend.models import (
+    DatasetListResponse,
+    ListRegisteredScenariosResponse,
+    ListScenarioModulesResponse,
+    PaginationInfo,
+)
 from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse
 from pyrit.backend.services.dataset_service import get_dataset_service
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
@@ -83,6 +88,7 @@ def _metadata_to_registered_scenario(
     estimate = default_run_size or ScenarioRunSizeEstimate.unavailable()
     return RegisteredScenario(
         scenario_name=metadata.registry_name,
+        module=metadata.module,
         scenario_type=metadata.class_name,
         scenario_version=metadata.scenario_version,
         supports_objective_scorer=metadata.supports_objective_scorer,
@@ -197,6 +203,15 @@ class ScenarioService:
             ),
         )
 
+    def list_modules(self) -> ListScenarioModulesResponse:
+        """
+        List the built-in scenario packages for grouping the catalog.
+
+        Returns:
+            ListScenarioModulesResponse: Packages with at least one registered scenario.
+        """
+        return ListScenarioModulesResponse(items=self._registry.list_modules())
+
     async def get_scenario_async(self, *, scenario_name: str) -> RegisteredScenario | None:
         """
         Get one scenario and its cached default estimate.
@@ -293,16 +308,17 @@ class ScenarioService:
         adversarial_target = resolver.resolve_adversarial_target(target_name=request.adversarial_target_name)
         objective_target = resolver.resolve_target(target_name=request.target_name) if request.target_name else None
         with override_default_adversarial_target(adversarial_target):
-            kwargs = await asyncio.to_thread(
-                resolver.resolve_configuration,
+            kwargs = await resolver.resolve_configuration_async(
                 scenario_name=scenario_name,
                 scenario_class=scenario_class,
                 techniques=request.techniques,
                 technique_override=request.technique_override,
                 datasets=request.dataset_request,
+                example_selection=request.example_selection,
                 objective_target=objective_target,
                 scoring_target_name=request.scoring_target_name,
                 include_baseline=request.include_baseline,
+                reject_exact_selection=True,
             )
             constructor_kwargs = resolver.resolve_constructor_kwargs(
                 scenario_class=scenario_class, objective_scorer=request.objective_scorer
@@ -611,8 +627,7 @@ class ScenarioService:
         objective_target = resolver.resolve_target(target_name=request.target_name) if request.target_name else None
         adversarial_target = resolver.resolve_adversarial_target(target_name=request.adversarial_target_name)
         with override_default_adversarial_target(adversarial_target):
-            estimate_kwargs = await asyncio.to_thread(
-                resolver.resolve_configuration,
+            estimate_kwargs = await resolver.resolve_configuration_async(
                 scenario_name=scenario_name,
                 scenario_class=scenario_class,
                 objective_target=objective_target,
@@ -620,7 +635,10 @@ class ScenarioService:
                 techniques=request.techniques,
                 technique_override=request.technique_override,
                 datasets=request.dataset_request,
+                example_selection=request.example_selection,
                 include_baseline=request.include_baseline,
+                scenario_params=request.scenario_params,
+                inspect_exact_selection=True,
             )
             return await self._registry.create_and_estimate_async(
                 name=scenario_name,

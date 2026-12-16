@@ -381,6 +381,16 @@ class FileDocumentStorage:
             DocumentStorageUnavailableError: If the folder or container can't be listed.
         """
         listing = self._list_documents_with_issues()
+        self._log_unusable_documents(listing)
+        return dict(listing.documents)
+
+    def _log_unusable_documents(self, listing: DocumentListing) -> None:
+        """
+        Log each document a listing found but can't use, so a skipped file is not silent.
+
+        Args:
+            listing (DocumentListing): The listing whose ignored and unreadable documents are logged.
+        """
         for ignored in listing.ignored:
             logger.warning(
                 f"Ignoring stored document '{ignored.file_name}' in {self.display_source}: {ignored.message}"
@@ -389,7 +399,6 @@ class FileDocumentStorage:
             logger.warning(
                 f"Skipping unreadable document '{unreadable.file_name}' in {self.display_source}: {unreadable.message}"
             )
-        return dict(listing.documents)
 
     def _list_documents_with_issues(self) -> DocumentListing:
         """

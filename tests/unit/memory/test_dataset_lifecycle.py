@@ -5,31 +5,84 @@
 
 import asyncio
 import hashlib
+import os
+import signal
 import sys
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import event, insert, select, update
+from sqlalchemy import create_engine, event, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session
 
 from pyrit.backend.models.datasets import DatasetUploadManifest
 from pyrit.backend.services.dataset_upload_service import _validated_seeds
 from pyrit.common import Singleton
-from pyrit.memory import CentralMemory, PromptMemoryEntry, SeedEntry, SQLiteMemory
-from pyrit.memory.dataset_lifecycle import DatasetNameConflictError, entry_references_dataset_assets
-from pyrit.memory.dataset_mutation import DatasetVersionConflictError, dataset_version, editable_seed
-from pyrit.memory.memory_models import DatasetLifecycleEntry
-from pyrit.models import MessagePiece, SeedPrompt, SeedRecord, SeedUnion
+from pyrit.memory import AzureBlobStorageIO, CentralMemory, PromptMemoryEntry, SeedEntry, SQLiteMemory
+from pyrit.memory.dataset_lifecycle import (
+    DatasetCleanupResult,
+    DatasetNameConflictError,
+    _media_keys,
+    entry_references_dataset_assets,
+    media_key,
+)
+from pyrit.memory.dataset_mutation import (
+    DatasetMutationResult,
+    DatasetSeedMutationResult,
+    DatasetVersionConflictError,
+    dataset_version,
+    editable_seed,
+)
+from pyrit.memory.dataset_upload_lease import _try_file_lease
+from pyrit.memory.memory_models import DatasetLifecycleEntry, ScenarioPlanSeedGroupEntry
+from pyrit.models import (
+    AttackSeedGroup,
+    MessagePiece,
+    ScenarioRunState,
+    SeedObjective,
+    SeedPrompt,
+    SeedRecord,
+    SeedUnion,
+)
 from pyrit.setup import SQLITE, initialize_pyrit_async
 from pyrit.setup.pyrit_initializer import PyRITInitializer
 from unit.async_utils import TEST_WATCHDOG_SECONDS
+from unit.mocks import get_mock_target_identifier, make_scenario_result
 
 if TYPE_CHECKING:
     from sqlalchemy.sql.dml import Insert, Update
+
+
+def test_media_keys_deduplicates_path_aliases(tmp_path: Path) -> None:
+    asset = str(tmp_path / "image.png")
+    alias = str(tmp_path / "subdirectory" / ".." / "image.png")
+    with Session(bind=create_engine("sqlite://")) as session:
+        assert _media_keys(session, values=[asset, alias]) == {media_key(asset)}
+        assert _media_keys(session, values=[]) == set()
+
+
+@pytest.mark.parametrize(
+    ("url", "name"),
+    [
+        (
+            "https://account.blob.core.windows.net/container/figures/r%C3%A9sum%C3%A9%201%23.png?sv=signed",
+            "figures/résumé 1#.png",
+        ),
+        (
+            "https://account.blob.core.windows.net/container/figures/literal%2520plus%2B.png",
+            "figures/literal%20plus+.png",
+        ),
+        ("https://account.blob.core.windows.net/container/figures\\image.png", "figures/image.png"),
+    ],
+)
+def test_media_key_without_storage_matches_blob_storage_identity(url: str, name: str) -> None:
+    storage = AzureBlobStorageIO(container_url="https://account.blob.core.windows.net/container")
+    assert media_key(url) == media_key(name, storage=storage)
 
 
 async def _open_memory_async(path: Path) -> SQLiteMemory:
@@ -74,7 +127,7 @@ async def _create_media_dataset_async(memory: SQLiteMemory) -> Path:
 
 async def _mutate_async(
     memory: SQLiteMemory, *, version: str, raw: list[dict[str, Any]], deletes: list[UUID] | None = None
-) -> dict[str, Any]:
+) -> DatasetMutationResult:
     operation_id = await memory.reserve_dataset_mutation_async(dataset_name="owned", paths=[])
     manifest = DatasetUploadManifest(
         name="owned",
@@ -201,7 +254,11 @@ async def test_mutation_restart_recovers_only_new_staging_and_preserves_old_owne
         snapshot = await recovered.get_dataset_editing_snapshot_async("owned")
         assert len(snapshot.records) == 1 and snapshot.records[0].value == str(original)
         status = await recovered.cleanup_dataset_media_async(operation_id=operation_id)
+        assert_type(status, DatasetCleanupResult)
+        assert_type(status["error"], str | None)
+        assert status.keys() == DatasetCleanupResult.__required_keys__
         assert status["status"] == "completed"
+        assert status["error"] is None
     finally:
         await recovered.dispose_engine_async()
 
@@ -280,7 +337,14 @@ async def test_restart_completes_committed_mutation_cleanup_without_removing_new
         await memory.release_dataset_upload_async(operation_id)
         with patch.object(memory.results_storage_io, "delete_file_async", side_effect=OSError("offline")):
             status = await memory.cleanup_dataset_media_async(operation_id=operation_id)
-        assert status["status"] == "pending" and result["added"] == result["deleted"] == 1
+        assert status.keys() == DatasetCleanupResult.__required_keys__
+        assert status["status"] == "pending" and status["error"] is not None
+        assert_type(result, DatasetMutationResult)
+        assert_type(result["version"], str | None)
+        assert result.keys() == DatasetMutationResult.__required_keys__
+        assert result["seeds"][0].keys() == DatasetSeedMutationResult.__required_keys__
+        assert result["seeds"] == [{"index": 0, "id": seed.id, "operation": "added"}]
+        assert result["added"] == result["deleted"] == 1
         assert old_path.exists() and new_path.exists()
     finally:
         await memory.dispose_engine_async()
@@ -608,20 +672,46 @@ async def test_recovery_does_not_consume_another_runtime_live_reservation(
         assert (await session.scalars(select(SeedEntry.dataset_name))).all() == ["live"]
 
 
+async def _wait_for_abandoned_lease_async(*, database: Path, upload_id: UUID) -> None:
+    """Wait until a dead holder's native lease is released; Windows may unlock it after the process exits."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + TEST_WATCHDOG_SECONDS
+    while (
+        lease := await asyncio.to_thread(_try_file_lease, database=str(database), upload_id=upload_id, loop=loop)
+    ) is None:
+        if loop.time() >= deadline:
+            pytest.fail("The dead reservation holder's native lease was never released.")
+        await asyncio.sleep(0.01)
+
+    def _release_probe() -> None:
+        assert lease.file is not None
+        try:
+            # Unlock explicitly: closing an outstanding lock may release it asynchronously.
+            if os.name == "nt":
+                import msvcrt
+
+                lease.file.seek(0)
+                msvcrt.locking(lease.file.fileno(), msvcrt.LK_UNLCK, 1)
+        finally:
+            lease.file.close()
+
+    await asyncio.to_thread(_release_probe)
+
+
 async def test_recovery_proves_process_abandonment_before_reclaiming(
     memories: tuple[SQLiteMemory, SQLiteMemory], tmp_path: Path
 ) -> None:
     first, second = memories
     path = tmp_path / "process-partial.bin"
     script = """
-import asyncio, sys
+import asyncio, os, sys
 from pathlib import Path
 from pyrit.memory import SQLiteMemory
 async def main_async():
     memory = SQLiteMemory(db_path=sys.argv[1], silent=True)
     operation = await memory.reserve_dataset_upload_async(dataset_name="process-owned", paths=[sys.argv[2]])
     await asyncio.to_thread(Path(sys.argv[2]).write_bytes, b"partial")
-    print("LEASE:" + str(operation), flush=True)
+    print(f"LEASE:{operation}:{os.getpid()}", flush=True)
     await asyncio.Event().wait()
 asyncio.run(main_async())
 """
@@ -634,13 +724,15 @@ asyncio.run(main_async())
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
+    holder_pid: int | None = None
     try:
         assert process.stdout is not None
         while True:
             line = await asyncio.wait_for(process.stdout.readline(), TEST_WATCHDOG_SECONDS)
             assert line, "Reservation process exited before announcing its lease."
             if line.startswith(b"LEASE:"):
-                operation_id = UUID(line.decode().strip().removeprefix("LEASE:"))
+                operation, pid = line.decode().strip().removeprefix("LEASE:").rsplit(":", 1)
+                operation_id, holder_pid = UUID(operation), int(pid)
                 break
         await second.recover_dataset_cleanup_async()
         async with await second.get_session_async() as session:
@@ -648,8 +740,14 @@ asyncio.run(main_async())
         assert path.read_bytes() == b"partial"
     finally:
         if process.returncode is None:
-            process.terminate()
+            if holder_pid is None:
+                process.terminate()
+            else:
+                # A Windows venv python.exe is a launcher that exits only after the lock holder it waits on.
+                with suppress(ProcessLookupError, PermissionError):
+                    os.kill(holder_pid, signal.SIGTERM)
         await asyncio.wait_for(process.communicate(), TEST_WATCHDOG_SECONDS)
+    await _wait_for_abandoned_lease_async(database=first.db_path, upload_id=operation_id)
     await second.recover_dataset_cleanup_async()
     assert not path.exists()
     async with await second.get_session_async() as session:
@@ -704,3 +802,187 @@ async def test_text_message_writes_skip_the_lifecycle_lock_but_seeds_take_it(
         await session.flush()
         assert session.info.get("dataset_lifecycle_locked")
         await session.commit()
+
+
+async def _plan_media_run_async(memory: SQLiteMemory, *, path: Path, state: ScenarioRunState) -> str:
+    group = AttackSeedGroup(
+        seeds=[SeedObjective(value="objective"), SeedPrompt(value=str(path), data_type="binary_path")]
+    )
+    result = make_scenario_result(
+        objective_target_identifier=get_mock_target_identifier(), attack_results={}, scenario_run_state=state
+    )
+    await memory.add_planned_scenario_result_async(scenario_result=result, seed_groups_by_dataset={"owned": [group]})
+    return str(result.id)
+
+
+@pytest.mark.parametrize(("state", "kept"), [(ScenarioRunState.FAILED, True), (ScenarioRunState.COMPLETED, False)])
+async def test_dataset_delete_keeps_media_an_incomplete_run_planned(
+    memories: tuple[SQLiteMemory, SQLiteMemory], state: ScenarioRunState, kept: bool
+) -> None:
+    memory = memories[0]
+    path = await _create_media_dataset_async(memory)
+    await _plan_media_run_async(memory, path=path, state=state)
+
+    deletion_id = await memory.delete_dataset_async(dataset_name="owned")
+    result = await memory.cleanup_dataset_media_async(operation_id=deletion_id)
+
+    assert result["status"] == "completed"
+    assert path.exists() is kept
+
+
+async def test_run_cannot_plan_media_queued_for_deletion(memories: tuple[SQLiteMemory, SQLiteMemory]) -> None:
+    memory = memories[0]
+    path = await _create_media_dataset_async(memory)
+    await memory.delete_dataset_async(dataset_name="owned")
+
+    with pytest.raises(ValueError, match="reserved for dataset cleanup"):
+        await _plan_media_run_async(memory, path=path, state=ScenarioRunState.CREATED)
+
+
+async def test_reopened_run_with_deleted_planned_media_does_not_block_unrelated_bulk_writes(
+    memories: tuple[SQLiteMemory, SQLiteMemory],
+) -> None:
+    memory = memories[0]
+    path = await _create_media_dataset_async(memory)
+    run_id = await _plan_media_run_async(memory, path=path, state=ScenarioRunState.COMPLETED)
+    deletion_id = await memory.delete_dataset_async(dataset_name="owned")
+    await memory.cleanup_dataset_media_async(operation_id=deletion_id)
+    assert not path.exists()
+    await memory.update_scenario_run_state_async(scenario_result_id=run_id, scenario_run_state=ScenarioRunState.FAILED)
+    other = SeedPrompt(value="original", dataset_name="other", added_by="test")
+    await memory.add_seeds_to_memory_async(seeds=[other], added_by="test")
+
+    async with await memory.get_session_async() as session:
+        await session.execute(update(SeedEntry.__table__).where(SeedEntry.id == other.id).values(value="bulk"))
+        await session.commit()
+
+    async with await memory.get_session_async() as session:
+        assert await session.scalar(select(SeedEntry.value).where(SeedEntry.id == other.id)) == "bulk"
+
+
+async def test_bulk_planned_group_insert_cannot_reference_media_queued_for_deletion(
+    memories: tuple[SQLiteMemory, SQLiteMemory],
+) -> None:
+    memory = memories[0]
+    path = await _create_media_dataset_async(memory)
+    result = make_scenario_result(objective_target_identifier=get_mock_target_identifier(), attack_results={})
+    await memory.add_planned_scenario_result_async(scenario_result=result, seed_groups_by_dataset={})
+    await memory.delete_dataset_async(dataset_name="owned")
+    entry = ScenarioPlanSeedGroupEntry(
+        scenario_result_id=result.id,
+        dataset_name="owned",
+        position=0,
+        seed_group=AttackSeedGroup(
+            seeds=[SeedObjective(value="objective"), SeedPrompt(value=str(path), data_type="binary_path")]
+        ),
+    )
+    table = ScenarioPlanSeedGroupEntry.__table__
+
+    async with await memory.get_session_async() as session:
+        with pytest.raises(ValueError, match="reserved for dataset cleanup"):
+            await session.execute(
+                insert(table).values(**{column.name: getattr(entry, column.name) for column in table.columns})
+            )
+
+
+@pytest.mark.parametrize("planned_media", [True, False])
+async def test_planning_media_takes_the_lifecycle_lock_before_inserting_the_run(
+    memories: tuple[SQLiteMemory, SQLiteMemory], planned_media: bool
+) -> None:
+    # Cleanup takes this lock before reading runs, so writers must take it before inserting one.
+    memory = memories[0]
+    path = await _create_media_dataset_async(memory)
+    seeds = [SeedObjective(value="objective")]
+    if planned_media:
+        seeds.append(SeedPrompt(value=str(path), data_type="binary_path"))
+    result = make_scenario_result(objective_target_identifier=get_mock_target_identifier(), attack_results={})
+    async with await memory.get_session_async() as session:
+        engine = session.bind.sync_engine
+    statements: list[str] = []
+
+    def record(_connection: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        await memory.add_planned_scenario_result_async(
+            scenario_result=result, seed_groups_by_dataset={"owned": [AttackSeedGroup(seeds=seeds)]}
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    run_insert = next(i for i, sql in enumerate(statements) if sql.startswith('INSERT INTO "ScenarioResultEntries"'))
+    locks = [i for i, sql in enumerate(statements) if '"DatasetLifecycleLock"' in sql]
+    assert (locks[0] < run_insert) if planned_media else not locks
+
+
+@pytest.mark.parametrize("planned_media", [True, False])
+async def test_completing_a_pending_run_with_media_takes_the_lifecycle_lock_before_reading_the_run(
+    memories: tuple[SQLiteMemory, SQLiteMemory], planned_media: bool
+) -> None:
+    # Cleanup takes this lock before reading runs, so writers must take it before changing one.
+    memory = memories[0]
+    path = await _create_media_dataset_async(memory)
+    seeds = [SeedObjective(value="objective")]
+    if planned_media:
+        seeds.append(SeedPrompt(value=str(path), data_type="binary_path"))
+    result = make_scenario_result(objective_target_identifier=get_mock_target_identifier(), attack_results={})
+    await memory.add_scenario_results_to_memory_async(scenario_results=[result])
+    async with await memory.get_session_async() as session:
+        engine = session.bind.sync_engine
+    statements: list[str] = []
+
+    def record(_connection: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        await memory.complete_pending_scenario_result_async(
+            scenario_result=result, seed_groups_by_dataset={"owned": [AttackSeedGroup(seeds=seeds)]}
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    run_access = next(i for i, sql in enumerate(statements) if '"ScenarioResultEntries"' in sql)
+    locks = [i for i, sql in enumerate(statements) if '"DatasetLifecycleLock"' in sql]
+    assert (locks[0] < run_access) if planned_media else not locks
+    stored = await memory.get_planned_seed_groups_async(scenario_result_id=str(result.id))
+    assert stored == {"owned": [AttackSeedGroup(seeds=seeds)]}
+
+
+@pytest.mark.parametrize("references_stale_media", [False, True])
+async def test_stale_planned_media_does_not_block_unrelated_bulk_plan_inserts(
+    memories: tuple[SQLiteMemory, SQLiteMemory], references_stale_media: bool
+) -> None:
+    memory = memories[0]
+    path = await _create_media_dataset_async(memory)
+    run_id = await _plan_media_run_async(memory, path=path, state=ScenarioRunState.COMPLETED)
+    deletion_id = await memory.delete_dataset_async(dataset_name="owned")
+    await memory.cleanup_dataset_media_async(operation_id=deletion_id)
+    await memory.update_scenario_run_state_async(scenario_result_id=run_id, scenario_run_state=ScenarioRunState.FAILED)
+    result = make_scenario_result(objective_target_identifier=get_mock_target_identifier(), attack_results={})
+    await memory.add_planned_scenario_result_async(scenario_result=result, seed_groups_by_dataset={})
+    seeds = [SeedObjective(value="objective")]
+    if references_stale_media:
+        seeds.append(SeedPrompt(value=str(path), data_type="binary_path"))
+    entry = ScenarioPlanSeedGroupEntry(
+        scenario_result_id=result.id,
+        dataset_name="text",
+        position=0,
+        seed_group=AttackSeedGroup(seeds=seeds),
+    )
+    table = ScenarioPlanSeedGroupEntry.__table__
+    statement = insert(table).values(**{column.name: getattr(entry, column.name) for column in table.columns})
+
+    async with await memory.get_session_async() as session:
+        if references_stale_media:
+            # The reopened run already names this media, so only a count check catches the new reference.
+            with pytest.raises(ValueError, match="reserved for dataset cleanup"):
+                await session.execute(statement)
+            return
+        await session.execute(statement)
+        await session.commit()
+
+    assert await memory.get_planned_seed_groups_async(scenario_result_id=str(result.id)) == {
+        "text": [entry.get_seed_group()]
+    }

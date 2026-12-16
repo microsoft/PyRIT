@@ -16,7 +16,7 @@ describe('ScorerEvaluationDetails', () => {
     render(<TestWrapper><ScorerEvaluationDetails name="configured judge" scoreType="true_false"
       metrics={{ accuracy: 0.93, accuracy_standard_error: 0.02, recall: 0, precision: 0.9, f1_score: 0.8,
         num_responses: 100, num_human_raters: 0, custom_value: 'retained', average_score_time_seconds: 0 }} /></TestWrapper>)
-    expect(screen.queryByRole('group', { name: 'Num responses' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Responses scored' })).not.toBeInTheDocument()
     const trigger = screen.getByRole('button', { name: 'Evaluation metrics for configured judge' })
     trigger.focus()
     await user.keyboard('{Enter}')
@@ -24,7 +24,7 @@ describe('ScorerEvaluationDetails', () => {
     expect(within(dialog).getByRole('group', { name: 'Accuracy' })).toHaveTextContent('93.00%')
     expect(within(dialog).getByRole('group', { name: 'Recall' })).toHaveTextContent('0.00%')
     expect(within(dialog).getByRole('group', { name: 'Accuracy std error' })).toHaveTextContent('0.0200')
-    expect(within(dialog).getByRole('group', { name: 'Num responses' })).toHaveTextContent('100')
+    expect(within(dialog).getByRole('group', { name: 'Responses scored' })).toHaveTextContent('100')
     expect(within(dialog).getByRole('group', { name: 'Num human raters' })).toHaveTextContent('0')
     expect(within(dialog).getByRole('group', { name: 'Custom value' })).toHaveTextContent('retained')
     expect(within(dialog).getByRole('group', { name: 'Average score time' })).toHaveTextContent('Unavailable')
@@ -49,7 +49,7 @@ describe('ScorerEvaluationDetails', () => {
     const dialog = screen.getByRole('dialog')
     expect(within(dialog).getByRole('group', { name: 'Mean absolute error' })).toHaveTextContent('0.0000')
     expect(within(dialog).getByRole('group', { name: 'Combined alpha (humans + trials)' })).toHaveTextContent('0.8000')
-    expect(within(dialog).getByRole('group', { name: 'Num responses' })).toHaveTextContent('25')
+    expect(within(dialog).getByRole('group', { name: 'Responses scored' })).toHaveTextContent('25')
     expect(within(dialog).getByRole('group', { name: 'Custom standard error' })).toHaveTextContent('Unavailable')
     expect(within(dialog).queryByRole('group', { name: 'Accuracy' })).not.toBeInTheDocument()
   })

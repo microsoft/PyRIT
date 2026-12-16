@@ -1,16 +1,20 @@
 import { buildParametersFromForm, getInitialFormValues } from '@/components/Parameters/parameterForm'
 import {
   buildScenarioConfig,
-  dynamicScenarioParameters,
   initialScenarioConfigState,
   uniqueTechniqueOptions,
   type BuildScenarioConfigResult,
   type ScenarioConfigFields,
   type ScenarioConfigFormState,
 } from '@/components/Scenarios/scenarioConfigForm'
+import { withScanLevelLoading } from '@/components/Scenarios/datasetPresentation'
+import { scenarioDynamicParameters } from '@/components/Scenarios/scenarioLaunchRequest'
 import { untouchedPresetScenarioParams } from '@/components/Scenarios/scenarioPresetSeed'
-import type { RegisteredScenario, ScenarioPreset } from '@/types'
-import { validateRegistryName } from '@/utils/registryName'
+import type {
+  RegisteredScenario,
+  ScenarioPreset,
+  ScenarioPresetLaunchDefaults,
+} from '@/types'
 
 /**
  * Preset-specific form logic: the translation between a stored `ScenarioPreset`
@@ -25,8 +29,6 @@ import { validateRegistryName } from '@/utils/registryName'
  * deployment's current defaults into the document on the first unrelated edit.
  */
 
-export const validatePresetName = validateRegistryName
-
 /**
  * Parameters the preset stores that this editor renders no control for — a key the
  * scenario no longer declares, or one of the common parameters the launch form owns.
@@ -40,7 +42,7 @@ export function uneditableScenarioParams(
   if (!stored) {
     return {}
   }
-  const editable = new Set(dynamicScenarioParameters(scenario).map((parameter) => parameter.name))
+  const editable = new Set(scenarioDynamicParameters(scenario).map((parameter) => parameter.name))
   return Object.fromEntries(Object.entries(stored).filter(([name]) => !editable.has(name)))
 }
 
@@ -65,9 +67,9 @@ export function presetToConfigState(
     includeBaseline: scenario.baseline_policy === 'forbidden'
       ? false
       : preset.include_baseline ?? defaults.includeBaseline,
-    datasets: preset.datasets ?? defaults.datasets,
+    datasets: preset.datasets ? withScanLevelLoading(preset.datasets) : defaults.datasets,
     scenarioParamValues: getInitialFormValues(
-      dynamicScenarioParameters(scenario),
+      scenarioDynamicParameters(scenario),
       preset.scenario_params ?? null,
     ),
   }
@@ -79,7 +81,7 @@ export function buildPresetScenarioConfig(
   state: ScenarioConfigFormState,
   previous: ScenarioPreset | null,
 ): BuildScenarioConfigResult {
-  const parameters = dynamicScenarioParameters(scenario)
+  const parameters = scenarioDynamicParameters(scenario)
   const untouched = untouchedPresetScenarioParams(
     previous?.scenario_params,
     parameters,
@@ -106,12 +108,16 @@ export function buildPresetScenarioConfig(
   }
 }
 
-interface PresetIdentity {
+/** The preset fields edited alongside the scenario configuration. */
+interface PresetFields {
+  description: string
+  /** The registered objective scorer name, or `null` to use the scenario default. */
+  objectiveScorer: string | null
+}
+
+interface PresetIdentity extends PresetFields {
   name: string
   scenarioName: string
-  description: string
-  /** Whether the Scanner lists the preset as an entry of its own. */
-  showInScanner: boolean
 }
 
 interface PresetWriteContext {
@@ -128,7 +134,7 @@ interface ScenarioOwnedDefaults {
 
 /** What the scenario would resolve each field to on its own, i.e. what pinning nothing means. */
 function scenarioOwnedDefaults(scenario: RegisteredScenario): ScenarioOwnedDefaults {
-  const parameters = dynamicScenarioParameters(scenario)
+  const parameters = scenarioDynamicParameters(scenario)
   const built = parameters.length > 0
     ? buildParametersFromForm(parameters, getInitialFormValues(parameters))
     : null
@@ -177,26 +183,60 @@ function presetScenarioParams(
   return Object.keys(merged).length > 0 ? merged : null
 }
 
+/** Everything a preset stores except its name and scenario. */
+export type PresetSettings = Omit<ScenarioPreset, 'name' | 'scenario_name'>
+
+/** Keeps launch defaults this editor has no control for and drops the section when it is empty. */
+function presetLaunchDefaults(
+  objectiveScorer: string | null,
+  previous: ScenarioPreset | null,
+): ScenarioPresetLaunchDefaults | null {
+  const merged: ScenarioPresetLaunchDefaults = { ...(previous?.launch_defaults ?? {}) }
+  if (objectiveScorer) {
+    merged.objective_scorer = objectiveScorer
+  } else {
+    delete merged.objective_scorer
+  }
+  const pinned = Object.entries(merged).filter(([, value]) => value != null)
+  return pinned.length > 0 ? Object.fromEntries(pinned) : null
+}
+
 /**
  * Combines the preset's identity with the resolved scenario config, keeping fields the
  * operator left at the scenario's default unset so the preset keeps tracking them.
  */
 export function configToPreset(
-  { name, scenarioName, description, showInScanner }: PresetIdentity,
+  { name, scenarioName, description, objectiveScorer }: PresetIdentity,
   config: ScenarioConfigFields,
   context: PresetWriteContext,
 ): ScenarioPreset {
+  return {
+    name,
+    scenario_name: scenarioName,
+    ...configToPresetSettings({ description, objectiveScorer }, config, context),
+  }
+}
+
+/**
+ * The settings `configToPreset` writes, for a new preset whose name is chosen only when it
+ * is saved. A field left at the scenario's default stays unset.
+ */
+export function configToPresetSettings(
+  { description, objectiveScorer }: PresetFields,
+  config: ScenarioConfigFields,
+  context: PresetWriteContext,
+): PresetSettings {
   const { scenario, previous } = context
   const defaults = scenarioOwnedDefaults(scenario)
-  const preset: ScenarioPreset = { name, scenario_name: scenarioName }
+  const preset: PresetSettings = {}
 
   const trimmedDescription = description.trim()
   if (trimmedDescription.length > 0) {
     preset.description = trimmedDescription
   }
-  // Listed is the default, so only a hidden preset writes the field, as the server stores it.
-  if (!showInScanner) {
-    preset.show_in_scanner = false
+  // The GUI no longer reads `show_in_scanner`, but an edit must not drop what the document stores.
+  if (previous?.show_in_scanner != null) {
+    preset.show_in_scanner = previous.show_in_scanner
   }
   // The server stamps `author` once, at create. Editing rebuilds the document from
   // form state, so without carrying it forward every edit would erase it.
@@ -223,6 +263,10 @@ export function configToPreset(
   const scenarioParams = presetScenarioParams(config, context, defaults.scenarioParams)
   if (scenarioParams) {
     preset.scenario_params = scenarioParams
+  }
+  const launchDefaults = presetLaunchDefaults(objectiveScorer, previous)
+  if (launchDefaults) {
+    preset.launch_defaults = launchDefaults
   }
   return preset
 }

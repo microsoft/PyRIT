@@ -4,12 +4,15 @@
 import asyncio
 import base64
 import gc
+import logging
 import wave
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import numpy as np
 import pytest
+from scipy.io import wavfile
 
 from pyrit.exceptions.exception_classes import ServerErrorException
 from pyrit.models import Message, MessagePiece
@@ -1498,7 +1501,7 @@ async def test_route_event_committed_event_fires_user_audio_callback_async() -> 
     """input_audio_buffer.committed must fire the registered on_user_audio_committed callback."""
     connection = AsyncMock()
     received: list[CommittedEvent] = []
-    delivered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    delivered = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
 
     async def on_committed_async(event: CommittedEvent) -> None:
         received.append(event)
@@ -1557,7 +1560,7 @@ async def test_route_event_speech_started_audio_start_propagates_to_commit_async
     receive the value reliably.
     """
     received: list[CommittedEvent] = []
-    delivered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    delivered = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
 
     async def on_committed_async(event: CommittedEvent) -> None:
         received.append(event)
@@ -1588,7 +1591,7 @@ async def test_route_event_pending_speech_start_resets_after_commit_async() -> N
     """After commit fires, the dispatcher clears its captured speech_start so a later
     commit (e.g. for a turn whose speech_started never fired) doesn't see stale data."""
     received: list[CommittedEvent] = []
-    delivered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    delivered = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
 
     async def on_committed_async(event: CommittedEvent) -> None:
         received.append(event)
@@ -1668,7 +1671,7 @@ async def test_send_audio_async_reads_wav_off_event_loop(target, tmp_path):
         output_path, _ = await target.send_audio_async(filename=wav_path, conversation_id="conv")
 
     assert output_path == "output.wav"
-    assert to_thread_mock.await_args.args[1] == wav_path
+    assert to_thread_mock.await_args.kwargs["filename"] == wav_path
     connection.conversation.item.create.assert_awaited_once_with(
         item={
             "type": "message",
@@ -1676,7 +1679,69 @@ async def test_send_audio_async_reads_wav_off_event_loop(target, tmp_path):
             "content": [{"type": "input_audio", "audio": base64.b64encode(pcm).decode("utf-8")}],
         }
     )
-    target.save_audio_async.assert_awaited_once_with(b"response", 1, 2, 24000)
+    target.save_audio_async.assert_awaited_once_with(audio_bytes=b"response", sample_rate=24000)
+
+
+def _setup_send_audio(target: RealtimeTarget, *, response_pcm: bytes) -> AsyncMock:
+    connection = AsyncMock()
+    target._existing_conversation["conv"] = connection
+    target.receive_events_async = AsyncMock(
+        return_value=RealtimeTargetResult(audio_bytes=response_pcm, transcripts=["transcript"])
+    )
+    target.send_response_create_async = AsyncMock()
+    return connection
+
+
+def _sent_pcm(connection: AsyncMock) -> bytes:
+    item = connection.conversation.item.create.await_args.kwargs["item"]
+    return base64.b64decode(item["content"][0]["audio"])
+
+
+async def test_send_audio_async_saves_reply_at_session_format_for_16khz_stereo_input(target, tmp_path):
+    response_pcm = b"\x01\x00" * RealtimeTarget.SAMPLE_RATE_HZ
+    _setup_send_audio(target, response_pcm=response_pcm)
+    wav_path = _write_wav(tmp_path / "input.wav", rate=16000, channels=2, pcm=b"\x00\x00\x00\x00" * 1600)
+
+    output_path, _ = await target.send_audio_async(filename=wav_path, conversation_id="conv")
+
+    with wave.open(output_path, "rb") as reply:
+        assert reply.getframerate() == RealtimeTarget.SAMPLE_RATE_HZ
+        assert reply.getnchannels() == 1
+        assert reply.getsampwidth() == 2
+        assert reply.readframes(reply.getnframes()) == response_pcm
+
+
+async def test_send_audio_async_resamples_16khz_input_to_session_rate(target, tmp_path):
+    connection = _setup_send_audio(target, response_pcm=b"\x01\x00" * 100)
+    input_frames = 16000
+    wav_path = _write_wav(tmp_path / "input.wav", rate=16000, pcm=b"\x10\x00" * input_frames)
+
+    await target.send_audio_async(filename=wav_path, conversation_id="conv")
+
+    sent_samples = len(_sent_pcm(connection)) // 2
+    expected_samples = input_frames * RealtimeTarget.SAMPLE_RATE_HZ // 16000
+    assert abs(sent_samples - expected_samples) <= 64
+
+
+async def test_send_audio_async_downmixes_stereo_input_to_mono(target, tmp_path):
+    connection = _setup_send_audio(target, response_pcm=b"\x01\x00" * 100)
+    input_frames = 2400
+    wav_path = _write_wav(tmp_path / "input.wav", channels=2, pcm=b"\x10\x00\x10\x00" * input_frames)
+
+    await target.send_audio_async(filename=wav_path, conversation_id="conv")
+
+    sent_samples = len(_sent_pcm(connection)) // 2
+    assert abs(sent_samples - input_frames) <= 64
+
+
+async def test_send_audio_async_converts_float_wav_input(target, tmp_path):
+    connection = _setup_send_audio(target, response_pcm=b"\x01\x00" * 100)
+    wav_path = str(tmp_path / "input.wav")
+    wavfile.write(wav_path, RealtimeTarget.SAMPLE_RATE_HZ, np.full(2400, 0.5, dtype=np.float32))
+
+    await target.send_audio_async(filename=wav_path, conversation_id="conv")
+
+    assert _sent_pcm(connection) == (16384).to_bytes(2, "little", signed=True) * 2400
 
 
 async def test_send_prompt_audio_path_calls_send_audio_async(target, tmp_path):
@@ -1792,3 +1857,36 @@ async def test_cleanup_target_async_swallows_connection_and_client_errors(target
     mock_client.close.assert_awaited_once()
     assert target._existing_conversation == {}
     assert target._realtime_client is None
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected_websocket_url"),
+    [
+        ("https://res.openai.azure.com/openai/v1", "wss://res.openai.azure.com/openai/v1"),
+        ("HTTPS://res.openai.azure.com/openai/v1", "wss://res.openai.azure.com/openai/v1"),
+        ("Https://api.openai.com/v1", "wss://api.openai.com/v1"),
+        ("WSS://res.openai.azure.com/openai/v1", "wss://res.openai.azure.com/openai/v1"),
+    ],
+)
+@patch.dict("os.environ", _CLEAN_UNDERLYING_MODEL_ENV)
+def test_https_endpoint_scheme_is_converted_to_wss_in_any_case(
+    sqlite_instance, caplog: pytest.LogCaptureFixture, *, endpoint: str, expected_websocket_url: str
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="pyrit.prompt_target.openai.openai_realtime_target"):
+        target = RealtimeTarget(api_key="test_key", endpoint=endpoint, model_name="test")
+
+    assert str(target._get_openai_client().websocket_base_url) == expected_websocket_url
+    assert not [r for r in caplog.records if "scheme" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["HTTPS://res.openai.azure.com/openai/v1", "WSS://api.openai.com/v1"],
+)
+def test_irregular_endpoint_warning_ignores_scheme_case(
+    target, caplog: pytest.LogCaptureFixture, *, endpoint: str
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="pyrit.prompt_target.openai.openai_realtime_target"):
+        target._warn_if_irregular_realtime_endpoint(endpoint)
+
+    assert not caplog.records

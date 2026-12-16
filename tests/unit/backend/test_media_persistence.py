@@ -424,6 +424,26 @@ async def test_data_uri_uses_explicit_mime_before_uri_mime() -> None:
     serializer.save_b64_image_async.assert_awaited_once_with(data="UklGRg==")
 
 
+@pytest.mark.parametrize(
+    ("mime_type", "extension"),
+    [
+        ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".docx"),
+        ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx"),
+        ("text/markdown", ".md"),
+    ],
+)
+async def test_uploaded_file_keeps_a_type_the_platform_may_not_know(mime_type: str, extension: str) -> None:
+    serializer = _serializer(value=f"/saved/media{extension}")
+    factory = MagicMock(return_value=serializer)
+
+    result = await persist_media_value_async(
+        value="UklGRg==", data_type="binary_path", mime_type=mime_type, serializer_factory=factory
+    )
+
+    assert result.extension == extension
+    factory.assert_called_once_with(category="prompt-memory-entries", data_type="binary_path", extension=extension)
+
+
 async def test_data_uri_mime_policy_can_preserve_data_type_extension() -> None:
     serializer = _serializer(value="/saved/media.wav")
     factory = MagicMock(return_value=serializer)

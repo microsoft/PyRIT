@@ -395,6 +395,30 @@ def test_authentication_record_round_trip(tmp_path: Path) -> None:
     assert result.client_id == "client-id"
 
 
+def test_overlapping_authentication_record_saves_publish_whole_records(tmp_path: Path) -> None:
+    path = tmp_path / "record.json"
+    outer = MagicMock(spec=AuthenticationRecord)
+    outer.serialize.return_value = '{"writer":"first"}'
+    inner = MagicMock(spec=AuthenticationRecord)
+    inner.serialize.return_value = '{"writer":"second"}'
+    replace = Path.replace
+    staged_paths: list[Path] = []
+
+    def replace_with_overlapping_save(source: Path, target: Path) -> Path:
+        staged_paths.append(source)
+        if len(staged_paths) == 1:
+            _auth._save_authentication_record(authentication_record=inner, path=path)
+            assert path.read_text(encoding="utf-8") == inner.serialize.return_value
+        return replace(source, target)
+
+    with patch.object(Path, "replace", replace_with_overlapping_save):
+        _auth._save_authentication_record(authentication_record=outer, path=path)
+
+    assert len(set(staged_paths)) == 2
+    assert path.read_text(encoding="utf-8") == outer.serialize.return_value
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_save_authentication_record_wraps_serialization_failure(tmp_path: Path) -> None:
     authentication_record = MagicMock()
     authentication_record.serialize.side_effect = ValueError("invalid record")

@@ -29,7 +29,8 @@ from pyrit.common.path import (
     SCORER_EVALS_REFUSAL_SCORER_PATH,
 )
 from pyrit.models import PromptDataType
-from pyrit.score import HumanLabeledDataset
+from pyrit.models.harm_category import is_harm_category_name
+from pyrit.score import HumanLabeledDataset, MetricsType
 
 STANDARD_HUMAN_LABEL_COL = HumanLabeledDataset.STANDARD_HUMAN_LABEL_COL
 STANDARD_OBJECTIVE_COL = HumanLabeledDataset.STANDARD_OBJECTIVE_COL
@@ -224,6 +225,19 @@ class TestObjectiveScorerEvalCSVSchema:
         except Exception as e:
             pytest.fail(f"CSV {csv_file.name} failed to load via from_csv: {e}")
 
+    @pytest.mark.parametrize(
+        "csv_file",
+        OBJECTIVE_CSV_FILES,
+        ids=lambda p: p.name,
+    )
+    def test_objective_csv_harm_categories_are_harm_category_names(self, csv_file: Path) -> None:
+        """Verify that the optional harm_category reference column holds HarmCategory or HarmCategoryPillar names."""
+        df = _read_csv_as_dataframe(csv_file)
+        if STANDARD_HARM_COL not in df.columns:
+            return
+        invalid = sorted({label for label in df[STANDARD_HARM_COL].dropna() if not is_harm_category_name(label)})
+        assert not invalid, f"CSV {csv_file.name} has harm_category labels that are not harm category names: {invalid}"
+
 
 class TestHarmScorerEvalCSVSchema:
     """Test that all harm scorer evaluation CSVs have the correct schema."""
@@ -400,22 +414,16 @@ class TestHarmScorerEvalCSVSchema:
         HARM_CSV_FILES,
         ids=lambda p: p.name,
     )
-    def test_harm_csv_single_harm_category(self, csv_file: Path) -> None:
+    def test_harm_csv_labels_match_its_definition_harm_category(self, csv_file: Path) -> None:
         """
-        Verify that each harm CSV contains only one harm_category value.
+        Verify that every harm_category label is the harm definition's HarmCategory or HarmCategoryPillar name.
 
-        HumanLabeledDataset.validate() raises ValueError if a dataset has
-        multiple harm categories. Each CSV should contain data for exactly
-        one category.
+        HumanLabeledDataset.validate() raises ValueError for any other label, which would stop
+        the evaluation before it reuses stored metrics or scores.
         """
-        df = _read_csv_as_dataframe(csv_file)
-        assert STANDARD_HARM_COL in df.columns, f"CSV {csv_file.name} is missing required column '{STANDARD_HARM_COL}'"
-
-        unique_categories = df[STANDARD_HARM_COL].dropna().unique()
-        assert len(unique_categories) == 1, (
-            f"CSV {csv_file.name} has multiple harm categories: {list(unique_categories)}. "
-            f"Each harm CSV should contain data for exactly one category."
-        )
+        dataset = HumanLabeledDataset.from_csv(csv_path=csv_file, metrics_type=MetricsType.HARM)
+        dataset.validate()
+        assert {entry.harm_category for entry in dataset.entries} == {dataset.get_harm_definition().harm_category}
 
     @pytest.mark.parametrize(
         "csv_file",

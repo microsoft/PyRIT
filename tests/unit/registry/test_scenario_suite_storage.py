@@ -4,6 +4,7 @@
 """Tests for scenario suite storage."""
 
 import json
+import logging
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -137,6 +138,25 @@ def test_list_and_delete_suites(tmp_path: Path) -> None:
     assert sorted(storage.list_suites()) == ["nightly_suite", "weekly"]
     assert storage.delete_suite("weekly") is True
     assert storage.delete_suite("weekly") is False
+
+
+def test_listing_with_issues_names_the_suites_that_cannot_be_read(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test that one read returns the usable suites and names the unusable ones, which plain listing skips."""
+    storage = ScenarioSuiteStorage(source=str(tmp_path))
+    saved = storage.save_suite(suite=_suite(name="weekly"), expected_version=None)
+    (tmp_path / "truncated.json").write_text('{"entries": [', encoding="utf-8")
+    (tmp_path / "folder.json").mkdir()
+
+    with caplog.at_level(logging.WARNING):
+        listing = storage.list_suites_with_issues()
+
+    assert dict(listing.suites) == {"weekly": saved}
+    assert listing.unreadable == ("folder", "truncated")
+    assert "folder.json" in caplog.text
+    assert "truncated" in caplog.text
+    assert sorted(storage.list_suites()) == ["weekly"]
 
 
 def test_delete_with_a_stale_version_is_a_conflict_and_keeps_the_suite(tmp_path: Path) -> None:

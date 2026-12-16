@@ -17,12 +17,15 @@ import { LIVE_ATTACK_POLL_INTERVAL_MS } from "./hooks/useLiveAttackMetadata";
 import type { AttackMetadata } from "./types";
 import { DEFAULT_USER_PREFERENCES, readUserPreferences, writeUserPreferences } from "./utils/userPreferences";
 import { DEFAULT_ANALYTICS_VIEW, analyticsViewToHash } from "./utils/attackAnalytics";
+import { PREFETCH_ORDER, screenLoaders } from "./screenLoaders";
+import { scheduleIdlePrefetch } from "./utils/idlePrefetch";
 
 const mockGetActiveAccount = jest.fn();
 let mockCreatedAttackRender: Promise<void> | null = null;
 let mockAnalyticsPending: Promise<void> | null = null;
 let mockAnalyticsFailure: Error | null = null;
 let mockFeedbackPending: Promise<void> | null = null;
+let mockScenarioPresetRegistryPending: Promise<void> | null = null;
 
 jest.mock("./hooks/useTargetRegistry", () => ({
   useTargetRegistry: () => {
@@ -75,6 +78,12 @@ jest.mock("./hooks/useTour", () => ({
       locale: { back: "Back", close: "Close", last: "Let's go!", next: "Next", skip: "Skip tour" },
     },
   }),
+}));
+
+// Background prefetch is covered by utils/idlePrefetch.test.ts; here App only has to schedule it.
+const mockCancelPrefetch = jest.fn();
+jest.mock("./utils/idlePrefetch", () => ({
+  scheduleIdlePrefetch: jest.fn(() => mockCancelPrefetch),
 }));
 
 // Mock MSAL — App uses useMsal() to wire the instance into the API client
@@ -607,19 +616,7 @@ jest.mock("./components/Datasets/DatasetSelection", () => {
 });
 
 jest.mock("./components/Scenarios/ScenarioCatalog", () => {
-  const MockScenarioCatalog = ({
-    operationId,
-    defaultsReady,
-  }: {
-    operationId: string | null;
-    defaultsReady: boolean;
-  }) => (
-    <div
-      data-testid="scenario-catalog"
-      data-operation-id={operationId ?? ""}
-      data-defaults-ready={String(defaultsReady)}
-    />
-  );
+  const MockScenarioCatalog = () => <div data-testid="scenario-catalog" />;
   MockScenarioCatalog.displayName = "MockScenarioCatalog";
   return {
     __esModule: true,
@@ -627,8 +624,37 @@ jest.mock("./components/Scenarios/ScenarioCatalog", () => {
   };
 });
 
+jest.mock("./components/Scenarios/ScannerPresetsPage", () => {
+  const MockScannerPresetsPage = ({
+    operationId,
+    defaultsReady,
+    operationBlockedReason,
+  }: {
+    operationId: string | null;
+    defaultsReady: boolean;
+    operationBlockedReason?: string | null;
+  }) => (
+    <div
+      data-testid="scanner-presets"
+      data-operation-id={operationId ?? ""}
+      data-defaults-ready={String(defaultsReady)}
+      data-blocked-reason={operationBlockedReason ?? ""}
+    />
+  );
+  MockScannerPresetsPage.displayName = "MockScannerPresetsPage";
+  return {
+    __esModule: true,
+    default: MockScannerPresetsPage,
+  };
+});
+
 jest.mock("./components/Registry/ScenarioPresetRegistry", () => {
-  const MockScenarioPresetRegistry = () => <div data-testid="scenario-preset-registry" />;
+  const { useLocation } = jest.requireActual("react-router");
+  const MockScenarioPresetRegistry = () => {
+    const pathname = useLocation().pathname;
+    if (mockScenarioPresetRegistryPending) throw mockScenarioPresetRegistryPending;
+    return <div data-testid="scenario-preset-registry" data-path={pathname} />;
+  };
   MockScenarioPresetRegistry.displayName = "MockScenarioPresetRegistry";
   return {
     __esModule: true,
@@ -638,10 +664,10 @@ jest.mock("./components/Registry/ScenarioPresetRegistry", () => {
 
 jest.mock("./components/ScenarioPresets/ScenarioPresetEditor", () => {
   const { useParams } = jest.requireActual("react-router");
-  const MockScenarioPresetEditor = ({ mode }: { mode: string }) => {
+  const MockScenarioPresetEditor = () => {
     const { presetName } = useParams();
     return (
-      <div data-testid="scenario-preset-editor" data-mode={mode}>
+      <div data-testid="scenario-preset-editor">
         {presetName ?? ""}
       </div>
     );
@@ -666,22 +692,6 @@ jest.mock("./components/ScenarioSuites/ScenarioSuiteExecutionPage", () => {
   };
 });
 
-jest.mock("./components/ScenarioSuites/ScenarioSuiteEditor", () => {
-  const { useParams } = jest.requireActual("react-router");
-  const MockScenarioSuiteEditor = ({ mode }: { mode: string }) => {
-    const { suiteName } = useParams();
-    return (
-      <div data-testid="scenario-suite-editor" data-mode={mode}>
-        {suiteName ?? ""}
-      </div>
-    );
-  };
-  MockScenarioSuiteEditor.displayName = "MockScenarioSuiteEditor";
-  return {
-    __esModule: true,
-    default: MockScenarioSuiteEditor,
-  };
-});
 
 jest.mock("./components/Scenarios/ScenarioDetail", () => {
   const MockScenarioDetail = ({
@@ -768,6 +778,7 @@ describe("App", () => {
     mockAnalyticsPending = null;
     mockAnalyticsFailure = null;
     mockFeedbackPending = null;
+    mockScenarioPresetRegistryPending = null;
     mockGetActiveAccount.mockReturnValue(null);
     mockedVersionApi.getVersion.mockResolvedValue({ version: "1.0.0" });
     mockListTargets.mockResolvedValue({
@@ -891,10 +902,10 @@ describe("App", () => {
     expect(screen.getByLabelText("Analytics URL")).toHaveTextContent(originalPath);
   });
 
-  it("renders with FluentProvider and MainLayout", () => {
+  it("renders with FluentProvider and MainLayout", async () => {
     renderApp();
     expect(screen.getByTestId("main-layout")).toBeInTheDocument();
-    expect(screen.getByTestId("home-view")).toBeInTheDocument();
+    expect(await screen.findByTestId("home-view")).toBeInTheDocument();
   });
 
   it("keeps run labels account-scoped and derives the operator without saving it", async () => {
@@ -908,12 +919,16 @@ describe("App", () => {
     expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"operator":"alice"');
     expect(screen.getByTestId("operator-read-only")).toHaveTextContent("true");
 
-    mockGetActiveAccount.mockReturnValue(bob);
-    rerender(<MemoryRouter><App /></MemoryRouter>);
+    await act(async () => {
+      mockGetActiveAccount.mockReturnValue(bob);
+      rerender(<MemoryRouter><App /></MemoryRouter>);
+    });
     expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"operator":"bob"');
     expect(screen.getByTestId("home-labels-json")).not.toHaveTextContent("op_edited");
-    mockGetActiveAccount.mockReturnValue(alice);
-    rerender(<MemoryRouter><App /></MemoryRouter>);
+    await act(async () => {
+      mockGetActiveAccount.mockReturnValue(alice);
+      rerender(<MemoryRouter><App /></MemoryRouter>);
+    });
     expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"campaign":"op_edited"');
     expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"team":"red"');
   });
@@ -959,14 +974,103 @@ describe("App", () => {
     expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"operator":"alice"');
   });
 
-  it("starts in home view", () => {
+  it("schedules the idle prefetch of likely next screens once the runtime is ready", async () => {
+    const schedule = jest.mocked(scheduleIdlePrefetch);
+    const { unmount } = renderApp();
+    expect(await screen.findByTestId("home-view")).toBeInTheDocument();
+
+    await waitFor(() => expect(schedule).toHaveBeenCalledTimes(1));
+    const [loaders] = schedule.mock.calls[0];
+    // The same loader functions React.lazy uses, so prefetching runs exactly what navigation runs.
+    expect(loaders).toHaveLength(PREFETCH_ORDER.length);
+    PREFETCH_ORDER.forEach((name, index) => expect(loaders[index]).toBe(screenLoaders[name]));
+    // Scheduling only queues idle work: no screen is mounted by it.
+    expect(screen.getByTestId("main-layout")).toHaveAttribute("data-current-view", "home");
+
+    unmount();
+    expect(mockCancelPrefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a deep-linked screen that is still loading before scheduling the idle prefetch", async () => {
+    const { runtimeApi } = jest.requireMock("./services/api");
+    const readiness = deferred<{ ready: boolean; state: string; generation: string }>();
+    runtimeApi.getReadiness.mockReturnValueOnce(readiness.promise);
+    const load = deferred<void>();
+    mockAnalyticsPending = load.promise;
+    renderApp("/analytics");
+
+    // The runtime becomes ready while the deep-linked screen is still downloading.
+    await waitFor(() => expect(runtimeApi.getReadiness).toHaveBeenCalled());
+    await act(async () => { readiness.resolve({ ready: true, state: "ready", generation: "" }); });
+    expect(screen.getByText("Loading...")).toBeInTheDocument();
+    expect(scheduleIdlePrefetch).not.toHaveBeenCalled();
+
+    mockAnalyticsPending = null;
+    await act(async () => { load.resolve(); });
+    expect(await screen.findByRole("region", { name: "Analytics explorer" })).toBeInTheDocument();
+    await waitFor(() => expect(scheduleIdlePrefetch).toHaveBeenCalledTimes(1));
+  });
+
+  it.each([
+    ["a Registry tab", "/registry/scenario-presets"],
+    ["a redirect to a Registry tab", "/registry/scenario-suites/legacy"],
+  ])("waits for %s that is still loading before scheduling the idle prefetch", async (_, path) => {
+    const { runtimeApi } = jest.requireMock("./services/api");
+    const readiness = deferred<{ ready: boolean; state: string; generation: string }>();
+    runtimeApi.getReadiness.mockReturnValueOnce(readiness.promise);
+    const load = deferred<void>();
+    mockScenarioPresetRegistryPending = load.promise;
+    renderApp(path);
+
+    // The Registry layout has rendered around the tab, which is still downloading, when the
+    // runtime becomes ready.
+    expect(await screen.findByRole("tab", { name: "Scenario presets" })).toHaveAttribute("aria-selected", "true");
+    await act(async () => { readiness.resolve({ ready: true, state: "ready", generation: "" }); });
+    expect(screen.getByText("Loading...")).toBeInTheDocument();
+    expect(scheduleIdlePrefetch).not.toHaveBeenCalled();
+
+    mockScenarioPresetRegistryPending = null;
+    await act(async () => { load.resolve(); });
+    expect(await screen.findByTestId("scenario-preset-registry")).toHaveAttribute("data-path", "/registry/scenario-presets");
+    await waitFor(() => expect(scheduleIdlePrefetch).toHaveBeenCalledTimes(1));
+  });
+
+  it("keeps the idle prefetch going when a screen opened later is still loading", async () => {
+    const user = userEvent.setup();
+    renderApp();
+    expect(await screen.findByTestId("home-view")).toBeInTheDocument();
+    await waitFor(() => expect(scheduleIdlePrefetch).toHaveBeenCalledTimes(1));
+
+    const load = deferred<void>();
+    mockAnalyticsPending = load.promise;
+    await user.click(screen.getByRole("button", { name: "Analytics" }));
+    expect(screen.getByText("Loading...")).toBeInTheDocument();
+
+    mockAnalyticsPending = null;
+    await act(async () => { load.resolve(); });
+    expect(await screen.findByRole("region", { name: "Analytics explorer" })).toBeInTheDocument();
+    expect(scheduleIdlePrefetch).toHaveBeenCalledTimes(1);
+    expect(mockCancelPrefetch).not.toHaveBeenCalled();
+  });
+
+  it("does not schedule the idle prefetch while the runtime is not ready", async () => {
+    const { runtimeApi } = jest.requireMock("./services/api");
+    runtimeApi.getReadiness.mockResolvedValueOnce({
+      ready: false, state: "failed", generation: "first", restore_failures: 1,
+    });
+    renderApp();
+    expect(await screen.findByText(/Some saved entries couldn't be restored/)).toBeInTheDocument();
+    expect(scheduleIdlePrefetch).not.toHaveBeenCalled();
+  });
+
+  it("starts in home view", async () => {
     renderApp();
 
     expect(screen.getByTestId("main-layout")).toHaveAttribute(
       "data-current-view",
       "home"
     );
-    expect(screen.getByTestId("home-view")).toBeInTheDocument();
+    expect(await screen.findByTestId("home-view")).toBeInTheDocument();
   });
 
   it("says inside the app's layout and theme that saved entries couldn't be restored", async () => {
@@ -1023,19 +1127,29 @@ describe("App", () => {
     expect(screen.getByLabelText("Current URL")).toHaveTextContent(/^\/attack\/chat$/);
   });
 
-  it("renders presets and suites together as a registry section", async () => {
+  it("renders scenario presets as a registry section", async () => {
     renderApp("/registry/scenario-presets");
 
     expect(screen.getByTestId("main-layout")).toHaveAttribute(
       "data-current-view",
       "registry"
     );
-    expect(await screen.findByTestId("scenario-preset-registry")).toBeInTheDocument();
+    expect(await screen.findByTestId("scenario-preset-registry")).toHaveAttribute("data-path", "/registry/scenario-presets");
   });
 
-  it("redirects a bookmarked suite library URL to the combined registry section", async () => {
+  it("opens the New preset dialog on the registry page from its /new route", async () => {
+    renderApp("/registry/scenario-presets/new");
+
+    expect(await screen.findByTestId("scenario-preset-registry")).toHaveAttribute("data-path", "/registry/scenario-presets/new");
+  });
+
+  it.each([
+    "/registry/scenario-suites",
+    "/registry/scenario-suites/new",
+    "/registry/scenario-suites/nightly_suite/edit",
+  ])("redirects the retired suite route %s to the scenario presets page", async (path) => {
     render(
-      <MemoryRouter initialEntries={["/registry/scenario-suites"]}>
+      <MemoryRouter initialEntries={[path]}>
         <App />
         <RouterProbe />
       </MemoryRouter>
@@ -1045,14 +1159,6 @@ describe("App", () => {
     expect(screen.getByLabelText("Current URL")).toHaveTextContent(
       /^\/registry\/scenario-presets$/
     );
-  });
-
-  it("renders the suite editor as a nested registry route", async () => {
-    renderApp("/registry/scenario-suites/nightly_suite/edit");
-
-    const editor = await screen.findByTestId("scenario-suite-editor");
-    expect(editor).toHaveAttribute("data-mode", "edit");
-    expect(editor).toHaveTextContent("nightly_suite");
   });
 
   it("renders transient suite execution progress under the scanner", async () => {
@@ -1065,7 +1171,7 @@ describe("App", () => {
     expect(await screen.findByTestId("scenario-suite-execution-page")).toHaveTextContent("execution-1");
   });
 
-  it("passes the globally resolved Operation to the scanner, which launches suites", async () => {
+  it("passes the globally resolved Operation to the Presets tab, which launches presets", async () => {
     const operationId = "11111111-1111-4111-8111-111111111111";
     writeUserPreferences("local", {
       ...DEFAULT_USER_PREFERENCES,
@@ -1077,27 +1183,64 @@ describe("App", () => {
       created_at: "2026-10-20T18:00:00Z",
     });
 
-    renderApp("/scanner/launch");
+    renderApp("/scanner/presets");
 
-    const catalog = await screen.findByTestId("scenario-catalog");
+    const presets = await screen.findByTestId("scanner-presets");
     await waitFor(() => {
-      expect(catalog).toHaveAttribute("data-operation-id", operationId);
-      expect(catalog).toHaveAttribute("data-defaults-ready", "true");
+      expect(presets).toHaveAttribute("data-operation-id", operationId);
+      expect(presets).toHaveAttribute("data-defaults-ready", "true");
     });
   });
 
-  it("redirects a bookmarked /scanner/presets to the registry section", async () => {
+  it("tells the Presets tab why launches are blocked by an unregistered Operation", async () => {
+    writeUserPreferences("local", {
+      ...DEFAULT_USER_PREFERENCES,
+      operation: { name: "Ad hoc review" },
+    });
+
+    renderApp("/scanner/presets");
+
+    const presets = await screen.findByTestId("scanner-presets");
+    await waitFor(() => {
+      expect(presets).toHaveAttribute("data-defaults-ready", "false");
+      expect(presets).toHaveAttribute(
+        "data-blocked-reason",
+        "Choose a saved Operation, register, or clear this one to start new attacks and scans."
+      );
+    });
+  });
+
+  it("renders the Presets tab of the Scanner at /scanner/presets", async () => {
+    renderApp("/scanner/presets");
+
+    expect(screen.getByTestId("main-layout")).toHaveAttribute("data-current-view", "scenarios");
+    expect(screen.getByRole("tab", { name: "Presets" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByTestId("scanner-presets")).toBeInTheDocument();
+  });
+
+  it("redirects /scanner to the Launch tab", async () => {
     render(
-      <MemoryRouter initialEntries={["/scanner/presets"]}>
+      <MemoryRouter initialEntries={["/scanner"]}>
+        <App />
+        <RouterProbe />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByTestId("scenario-catalog")).toBeInTheDocument();
+    expect(screen.getByLabelText("Current URL")).toHaveTextContent(/^\/scanner\/launch$/);
+    expect(screen.getByRole("tab", { name: "Launch" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("redirects a bookmarked /scanner/presets/new to the New preset dialog", async () => {
+    render(
+      <MemoryRouter initialEntries={["/scanner/presets/new"]}>
         <App />
         <RouterProbe />
       </MemoryRouter>
     );
 
     expect(await screen.findByTestId("scenario-preset-registry")).toBeInTheDocument();
-    expect(screen.getByLabelText("Current URL")).toHaveTextContent(
-      /^\/registry\/scenario-presets$/
-    );
+    expect(screen.getByLabelText("Current URL")).toHaveTextContent(/^\/registry\/scenario-presets\/new$/);
   });
 
   it("redirects a bookmarked preset editor URL, keeping the preset it named", async () => {
@@ -1109,7 +1252,6 @@ describe("App", () => {
     );
 
     const editor = await screen.findByTestId("scenario-preset-editor");
-    expect(editor).toHaveAttribute("data-mode", "edit");
     expect(editor).toHaveTextContent("nightly_probe");
     expect(screen.getByLabelText("Current URL")).toHaveTextContent(
       /^\/registry\/scenario-presets\/nightly_probe\/edit$/
@@ -1250,10 +1392,12 @@ describe("App", () => {
     expect(await screen.findByTestId("scenario-catalog")).toBeInTheDocument();
   });
 
-  it("keeps scanner launch and history in the same feature and restores its filters", async () => {
+  it("keeps scanner launch, presets, and history in the same feature and restores its filters", async () => {
     renderApp("/scanner/history?operator=alice");
     fireEvent.click(await screen.findByRole("tab", { name: "Launch" }));
     expect(await screen.findByTestId("scenario-catalog")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Presets" }));
+    expect(await screen.findByTestId("scanner-presets")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "History" }));
     expect(await screen.findByTestId("scenario-history")).toHaveAttribute("data-location", "/scanner/history?operator=alice");
   });
@@ -1360,12 +1504,13 @@ describe("App", () => {
   });
 
   it("sets conversationId from chat window", async () => {
+    const user = userEvent.setup();
     renderApp();
 
-    fireEvent.click(screen.getByTestId("nav-chat"));
+    await user.click(screen.getByTestId("nav-chat"));
     expect(await screen.findByTestId("conversation-id")).toHaveTextContent("none");
 
-    fireEvent.click(screen.getByTestId("set-conversation"));
+    await user.click(screen.getByTestId("set-conversation"));
     expect(screen.getByTestId("conversation-id")).toHaveTextContent("conv-123");
   });
 
@@ -1415,13 +1560,14 @@ describe("App", () => {
   });
 
   it("clears conversationId on new attack", async () => {
+    const user = userEvent.setup();
     renderApp();
 
-    fireEvent.click(screen.getByTestId("nav-chat"));
-    fireEvent.click(await screen.findByTestId("set-conversation"));
+    await user.click(screen.getByTestId("nav-chat"));
+    await user.click(await screen.findByTestId("set-conversation"));
     expect(screen.getByTestId("conversation-id")).toHaveTextContent("conv-123");
 
-    fireEvent.click(screen.getByRole("button", { name: "New attack", exact: true }));
+    await user.click(screen.getByRole("button", { name: "New attack", exact: true }));
     expect(screen.getByTestId("conversation-id")).toHaveTextContent("none");
   });
 
@@ -1987,17 +2133,18 @@ describe("App", () => {
   });
 
   it("sets active conversation when onSelectConversation is called", async () => {
+    const user = userEvent.setup();
     renderApp();
 
-    fireEvent.click(screen.getByTestId("nav-chat"));
+    await user.click(screen.getByTestId("nav-chat"));
 
     // First create a conversation to have an attack
-    fireEvent.click(await screen.findByTestId("set-conversation"));
+    await user.click(await screen.findByTestId("set-conversation"));
     expect(screen.getByTestId("conversation-id")).toHaveTextContent("conv-123");
 
     // Now select a different conversation
-    fireEvent.click(screen.getByTestId("select-conversation"));
-    // The component re-renders with the new conversation ID
+    await user.click(screen.getByTestId("select-conversation"));
+    expect(screen.getByTestId("active-conversation-id")).toHaveTextContent("conv-456");
   });
 
   it("hydrates attack state when deep-linked to /attack/chat/:attackId", async () => {
@@ -2202,13 +2349,14 @@ describe("App", () => {
   });
 
   it("writes filter changes into the URL", async () => {
+    const user = userEvent.setup();
     renderApp("/attack/history");
 
     expect(
       JSON.parse((await screen.findByTestId("history-filters")).textContent ?? "{}").outcome
     ).toBe("");
 
-    fireEvent.click(screen.getByTestId("set-outcome-filter"));
+    await user.click(screen.getByTestId("set-outcome-filter"));
 
     // The change flows out to the URL and back into the derived filters prop.
     expect(

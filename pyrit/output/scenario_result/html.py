@@ -1,9 +1,12 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from typing import Any
+from typing import TYPE_CHECKING
 
 from pyrit.output.base import PrinterBase
+
+if TYPE_CHECKING:
+    from pyrit.models._json_report_types import ScenarioFull
 
 # Text-only report template (media pieces render as a placeholder + reference, not inline).
 # Autoescaping is enabled at render time, so transcript values (untrusted) are HTML-escaped.
@@ -51,7 +54,8 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
       ({{ report.overview.objective_scorers | selectattr("num_objective_executions") | list | length }}
       objective scorers, descriptive)
       {%- else %}Success rate{% endif %}</div>
-      <div class="value">{{ report.overview.stats.overall_success_rate }}%</div>
+      {% set rate = report.overview.stats.overall_success_rate %}
+      <div class="value">{% if rate is not none %}{{ rate }}%{% else %}N/A{% endif %}</div>
       {%- if report.overview.stats.objective_scorer_scope in ("single_scorer", "unknown_scorer") %}
       {%- set objective_scorer = report.overview.objective_scorers | selectattr("num_objective_executions") | first %}
       <div class="muted">Objective Scorer: {{ objective_scorer.label }} ({{ objective_scorer.attribution }})</div>
@@ -75,6 +79,11 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
     {% endif %}
     {% endif %}
   </div>
+
+  {% if report.overview.baseline_statistics %}
+  <p class="muted">Baseline/control groups are excluded from the attack totals above
+    and remain visible in the group breakdown.</p>
+  {% endif %}
 
   <h2>Target</h2>
   <table>
@@ -186,12 +195,12 @@ class HtmlScenarioReportPrinter(PrinterBase):
     not inline media.
     """
 
-    async def render_async(self, payload: dict[str, Any]) -> str:
+    async def render_async(self, payload: "ScenarioFull") -> str:
         """
         Render a ``full`` report payload as an HTML document.
 
         Args:
-            payload (dict[str, Any]): The structure from ``build_scenario_full_payload``.
+            payload (ScenarioFull): The structure from ``build_scenario_full_payload``.
 
         Returns:
             str: The rendered HTML document.

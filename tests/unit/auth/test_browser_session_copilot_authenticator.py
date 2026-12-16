@@ -11,7 +11,7 @@ import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import jwt
@@ -902,7 +902,7 @@ async def test_handle_websocket_url_resolves_token_future(hub: str) -> None:
     token_future = asyncio.get_running_loop().create_future()
     websocket_url = f"wss://substrate.svc.cloud.microsoft/m365Copilot/{hub}/user@tenant?access_token=MiXeD-Token"
 
-    result = authenticator._handle_websocket_url(
+    authenticator._handle_websocket_url(
         websocket_url=websocket_url,
         token_future=token_future,
     )
@@ -914,7 +914,7 @@ async def test_wait_for_token_async_raises_clear_timeout() -> None:
     authenticator = BrowserSessionCopilotAuthenticator(
         token_capture_timeout_seconds=1,
     )
-    token_future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    token_future = cast("asyncio.Future[str]", asyncio.get_running_loop().create_future())
 
     with pytest.raises(
         TimeoutError,
@@ -1015,17 +1015,20 @@ async def test_capture_access_token_async_closes_context_on_navigation_error(
     playwright_manager.__aenter__.return_value = playwright
     playwright_manager.__aexit__.return_value = None
 
-    with (
-        patch.object(
-            authenticator,
-            "_create_playwright_context_manager",
-            return_value=playwright_manager,
-        ),
-        pytest.raises(RuntimeError, match="navigation failed"),
-    ):
-        await authenticator._capture_access_token_async()
+    try:
+        with (
+            patch.object(
+                authenticator,
+                "_create_playwright_context_manager",
+                return_value=playwright_manager,
+            ),
+            pytest.raises(RuntimeError, match="navigation failed"),
+        ):
+            await authenticator._capture_access_token_async()
 
-    browser_context.close.assert_awaited_once()
+        browser_context.close.assert_awaited_once()
+    finally:
+        await authenticator.close_async()
 
 
 def test_auth_package_exports_browser_session_authenticator() -> None:
@@ -1043,19 +1046,22 @@ async def test_capture_access_token_async_reuses_existing_page() -> None:
 
     authenticator._page = page
 
-    with (
-        patch.object(
-            authenticator,
-            "_wait_for_token_async",
-            new=AsyncMock(return_value="refreshed_token"),
-        ),
-        patch.object(
-            authenticator,
-            "_minimize_browser_window_async",
-            new=AsyncMock(),
-        ) as minimize,
-    ):
-        result = await authenticator._capture_access_token_async()
+    try:
+        with (
+            patch.object(
+                authenticator,
+                "_wait_for_token_async",
+                new=AsyncMock(return_value="refreshed_token"),
+            ),
+            patch.object(
+                authenticator,
+                "_minimize_browser_window_async",
+                new=AsyncMock(),
+            ) as minimize,
+        ):
+            result = await authenticator._capture_access_token_async()
+    finally:
+        await authenticator.close_async()
 
     assert result == "refreshed_token"
     page.goto.assert_awaited_once_with("https://m365.cloud.microsoft/chat")
@@ -1185,7 +1191,7 @@ async def test_run_on_browser_thread_async_reuses_thread_and_loop() -> None:
 @pytest.mark.parametrize("outcome", ["result", "cancelled", "error"])
 @pytest.mark.parametrize("request_cancellation", [False, True])
 async def test_await_completion_async_drains_repeated_cancellation(*, outcome: str, request_cancellation: bool) -> None:
-    completion: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    completion = cast("asyncio.Future[str]", asyncio.get_running_loop().create_future())
     cancel = MagicMock()
     cleanup_error = RuntimeError("cleanup failed")
     caller = asyncio.create_task(

@@ -44,6 +44,10 @@ interface AttackExecutionTableProps {
   readonly onOpenDetails: (result: AttackExecution, trigger: HTMLElement) => void
   /** Technique shorthand per atomic group, shown under each objective instead of the attack class. */
   readonly techniqueNames?: ReadonlyMap<string, string>
+  /** Stable trial labels from the objective summary's planned atomic groups, not loaded row positions. */
+  readonly trialLabels?: ReadonlyMap<string, string>
+  /** Run-wide trial counts, independent of how much execution history is loaded. */
+  readonly trialRetries?: ReadonlyMap<string, number>
   readonly showTimestamp?: boolean
   readonly showConversationLink?: boolean
   readonly booleanOutcome?: boolean
@@ -55,6 +59,8 @@ interface RowOptions {
   readonly hierarchy: UseScenarioResultHierarchyResult
   readonly onOpenDetails: AttackExecutionTableProps['onOpenDetails']
   readonly techniqueNames?: ReadonlyMap<string, string> | undefined
+  readonly trialLabels?: ReadonlyMap<string, string> | undefined
+  readonly trialRetries?: ReadonlyMap<string, number> | undefined
   readonly showTimestamp: boolean
   readonly showConversationLink: boolean
   readonly booleanOutcome: boolean
@@ -72,14 +78,16 @@ export default function AttackExecutionTable({
   seedObjectives,
   onOpenDetails,
   techniqueNames,
+  trialLabels,
+  trialRetries,
   showTimestamp = true,
   showConversationLink = false,
   booleanOutcome = false,
 }: AttackExecutionTableProps) {
   const styles = useAttackExecutionTableStyles()
   const options: RowOptions = {
-    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, showTimestamp, showConversationLink, booleanOutcome,
-    columnCount: 4 + Number(showTimestamp) + Number(showConversationLink),
+    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, trialLabels, trialRetries, showTimestamp, showConversationLink, booleanOutcome,
+    columnCount: 5 + Number(showTimestamp) + Number(showConversationLink),
   }
   const savedRelationships = hierarchy.roots.status === 'ready'
   const results: readonly AttackExecution[] = savedRelationships ? roots : attempts
@@ -104,10 +112,11 @@ export default function AttackExecutionTable({
       <Table size="small" className={styles.table} aria-label={label}>
         <TableHeader className={styles.semanticHeader}>
           <TableRow>
-            <TableHeaderCell scope="col">Objective</TableHeaderCell>
+            <TableHeaderCell scope="col">{trialLabels ? 'Trial' : 'Objective'}</TableHeaderCell>
             <TableHeaderCell scope="col">Outcome</TableHeaderCell>
             <TableHeaderCell scope="col">Duration</TableHeaderCell>
-            <TableHeaderCell scope="col">Retries / error</TableHeaderCell>
+            <TableHeaderCell scope="col">Errors</TableHeaderCell>
+            <TableHeaderCell scope="col">Retries</TableHeaderCell>
             {showTimestamp && <TableHeaderCell scope="col">Timestamp</TableHeaderCell>}
             {showConversationLink && <TableHeaderCell scope="col">Conversation</TableHeaderCell>}
           </TableRow>
@@ -154,11 +163,16 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
   const isExpanded = hierarchy.expanded.has(nodeKey)
   const expandable = node !== null && hasChildReferences(node)
   const preview = objectivePreview(objective || null, result.seed_group_id)
-  const label = resultLabel(result, preview, position)
+  const trialLabel = position === null ? options.trialLabels?.get(result.atomic_group_id) : undefined
+  const label = trialLabel ? `${trialLabel}: ${preview}` : resultLabel(result, preview, position)
   const conversationPath = result.conversation_id
     ? attackConversationRoutePath(result.attack_result_id, result.conversation_id, options.scenarioResultId)
     : null
   const error = result.outcome === 'error' ? result.error_message ?? result.error_type ?? 'Error' : null
+  const errorCount = Number(result.outcome === 'error')
+  const retryCount = position === null
+    ? options.trialRetries?.get(result.atomic_group_id) ?? result.total_retries
+    : result.total_retries
 
   return (
     <>
@@ -196,7 +210,7 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
             )}
             {position !== null && <Text className={styles.position}>#{position + 1}</Text>}
             <div className={styles.identity}>
-              <Text weight="semibold" title={objective}>{preview}</Text>
+              <Text weight="semibold" title={trialLabel ? result.atomic_attack_name : objective}>{trialLabel ?? preview}</Text>
               <Text size={200} className={styles.hint}>
                 {options.techniqueNames?.get(result.atomic_group_id) ?? result.atomic_attack_name}
               </Text>
@@ -205,6 +219,7 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
         </TableCell>
         <TableCell aria-label="Attack outcome">
           <OutcomeBadge
+            className={styles.nowrap}
             appearance="tint"
             outcome={result.outcome}
             labelStyle={options.booleanOutcome ? 'success' : 'outcome'}
@@ -214,16 +229,19 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
           />
         </TableCell>
         <TableCell aria-label="Duration" className={styles.nowrap}>{formatDuration(result.execution_time_ms)}</TableCell>
-        <TableCell aria-label="Retries / error">
-          <Text>{formatRetries(result.total_retries)}{error ? ' / error' : ''}</Text>
+        <TableCell aria-label="Errors">
+          {errorCount > 0 && <Text>{errorCount} {errorCount === 1 ? 'error' : 'errors'}</Text>}
           {error && <Text as="p" size={200} className={styles.hint}>{error}</Text>}
+        </TableCell>
+        <TableCell aria-label="Retries" className={styles.nowrap}>
+          <Text className={styles.nowrap}>{formatRetries(retryCount)}</Text>
         </TableCell>
         {options.showTimestamp && (
           <TableCell aria-label="Timestamp" className={styles.nowrap}>{formatTimestamp(result.timestamp)}</TableCell>
         )}
         {options.showConversationLink && (
           <TableCell className={styles.actions}>
-            {conversationPath && <Link to={conversationPath} state={location.state}>Conversation</Link>}
+            {conversationPath && <Link to={conversationPath} state={location.state as unknown}>Conversation</Link>}
           </TableCell>
         )}
       </TableRow>

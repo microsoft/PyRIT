@@ -27,6 +27,7 @@ from pyrit.models import (
     AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
+    ComponentIdentifier,
     ContentScorable,
     Message,
     Score,
@@ -196,6 +197,17 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
                 )
         except (ValueError, KeyError) as e:
             raise ValueError(f"Invalid request_template: {e}") from e
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the chunked request identifier with the chunk size and total length that set its request count.
+
+        Returns:
+            ComponentIdentifier: The chunked request identifier.
+        """
+        return self._create_identifier(
+            params=self._non_default_params(chunk_size=self._chunk_size, total_length=self._total_length)
+        )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
         """

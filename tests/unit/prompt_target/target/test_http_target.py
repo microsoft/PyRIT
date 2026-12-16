@@ -3,7 +3,7 @@
 
 import uuid
 from collections.abc import Callable
-from typing import Any
+from typing import Any, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -430,6 +430,17 @@ def test_parse_raw_http_respects_url_path(patch_central_database):
 
     # The host header should still be example.com
     assert headers == {"host": "example.com", "content-type": "application/json"}
+
+
+@pytest.mark.parametrize("scheme", ["http://", "https://", "HTTP://", "HTTPS://", "Https://"])
+def test_parse_raw_http_absolute_form_scheme_is_case_insensitive(patch_central_database, scheme: str) -> None:
+    # URL schemes are case-insensitive (RFC 3986 §3.1). A case-sensitive
+    # check appended the absolute URL to the Host header as a path.
+    url = f"{scheme}example.com/api/chat"
+    request = f"POST {url} HTTP/1.1\nHost: proxy.example.com\n\n"
+    target = HTTPTarget(http_request=request)
+    _, _, parsed_url, _, _ = target.parse_raw_http_request(request)
+    assert parsed_url == url
 
 
 async def test_send_prompt_async_client_kwargs(patch_central_database):
@@ -962,3 +973,27 @@ async def test_identifier_tracks_configured_client_encoding_async(patch_central_
         assert identity.get_identifier().hash != gzip.get_identifier().hash
         assert _target_eval_hash(identity) != _target_eval_hash(gzip)
         assert identity.get_identifier().hash == identity_kwargs.get_identifier().hash
+
+
+class _DerivedHTTPTarget(HTTPTarget):
+    pass
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_cls", [HTTPTarget, _DerivedHTTPTarget])
+def test_with_client_returns_calling_class(target_cls: type[HTTPTarget]) -> None:
+    client = MagicMock(spec=httpx.AsyncClient)
+
+    target = target_cls.with_client(client=client, http_request="POST / HTTP/1.1\nHost: example.com\n\n{PROMPT}")
+
+    assert type(target) is target_cls
+    assert target._client is client
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_with_client_preserves_subclass_type() -> None:
+    target = _DerivedHTTPTarget.with_client(
+        client=MagicMock(spec=httpx.AsyncClient), http_request="POST / HTTP/1.1\nHost: example.com\n\n{PROMPT}"
+    )
+
+    assert_type(target, _DerivedHTTPTarget)

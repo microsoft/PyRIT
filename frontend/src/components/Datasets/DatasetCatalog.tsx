@@ -101,7 +101,7 @@ export default function DatasetCatalog() {
   const filtersActive = !catalogQueryIsDefault({ ...query, view: 'memory' })
 
   const updateQuery = (next: DatasetCatalogQuery): void => {
-    setSearchParams(catalogQueryToSearchParams(next), { replace: true, state: location.state })
+    setSearchParams(catalogQueryToSearchParams(next), { replace: true, state: location.state as unknown })
   }
 
   const resultLabel = filtered.length === 1 ? '1 dataset' : `${filtered.length} datasets`
@@ -257,7 +257,7 @@ export default function DatasetCatalog() {
             <ul className={styles.grid} aria-label="Datasets">
               {filtered.map((dataset) => (
                 <li key={dataset.selection_key}>
-                  <DatasetCard dataset={dataset} linked />
+                  <DatasetCard dataset={dataset} />
                 </li>
               ))}
             </ul>

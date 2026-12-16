@@ -10,32 +10,6 @@ from PIL import Image
 from pyrit.converter import ImageRotationConverter
 
 
-@pytest.fixture
-def sample_image_bytes():
-    """Sample RGB image for testing with configurable format and size."""
-
-    def _create_image(format="PNG", size=(200, 200)):  # noqa: A002
-        img = Image.new("RGB", size, color=(125, 125, 125))
-        img_bytes = BytesIO()
-        img.save(img_bytes, format=format)
-        return img_bytes.getvalue()
-
-    return _create_image
-
-
-@pytest.fixture
-def sample_transparent_image_bytes():
-    """Sample RGBA image with transparency for testing with configurable format."""
-
-    def _create_image(format="PNG"):  # noqa: A002
-        img = Image.new("RGBA", (200, 200), color=(125, 125, 125, 128))
-        img_bytes = BytesIO()
-        img.save(img_bytes, format=format)
-        return img_bytes.getvalue()
-
-    return _create_image
-
-
 def test_image_rotation_converter_initialization_output_format_validation():
     """Test validation of output_format parameter."""
     for unsupported_format in ["GIF", "BMP", "TIFF", "ICO", "WEBM", "SVG", "jpg", "png"]:
@@ -140,7 +114,7 @@ async def test_image_rotation_converter_transparency_handling(
 
     assert image.has_transparency_data  # before conversion, the image should have transparency
 
-    res_converted_io, res_output_format = converter._transform_image(image, input_format)
+    res_converted_io, res_output_format = converter._transform_image(image=image, original_format=input_format)
     assert res_converted_io
     assert res_output_format == expected_output_format
 
@@ -239,7 +213,7 @@ def test_image_rotation_converter_output_dimensions(sample_image_bytes):
     image_bytes = sample_image_bytes(format="PNG", size=(300, 200))
     image = Image.open(BytesIO(image_bytes))
 
-    rotated_io, _ = converter._transform_image(image, "PNG")
+    rotated_io, _ = converter._transform_image(image=image, original_format="PNG")
     rotated_image = Image.open(rotated_io)
 
     # With expand=True and 90-degree rotation, width and height should be swapped
@@ -253,7 +227,7 @@ def test_image_rotation_converter_custom_fill_color(sample_image_bytes):
     image_bytes = sample_image_bytes(format="PNG", size=(100, 100))
     image = Image.open(BytesIO(image_bytes))
 
-    rotated_io, _ = converter._transform_image(image, "PNG")
+    rotated_io, _ = converter._transform_image(image=image, original_format="PNG")
     rotated_image = Image.open(rotated_io)
 
     # With expand=True and 45-degree rotation, image should be larger than original
@@ -276,7 +250,7 @@ def test_invalid_angle_non_finite(angle: float) -> None:
 def test_image_rotation_converter_handles_non_rgb_png_modes(mode: str) -> None:
     converter = ImageRotationConverter(angle=45.0, fill_color=(255, 0, 0))
 
-    rotated_io, output_format = converter._transform_image(Image.new(mode, (40, 30)), "PNG")
+    rotated_io, output_format = converter._transform_image(image=Image.new(mode, (40, 30)), original_format="PNG")
     rotated = Image.open(rotated_io)
 
     assert output_format == "PNG"
@@ -308,7 +282,7 @@ def test_image_rotation_converter_preserves_png_alpha(
     converter = ImageRotationConverter(angle=90.0)
 
     with Image.open(image_bytes) as source:
-        rotated_io, output_format = converter._transform_image(source, "PNG")
+        rotated_io, output_format = converter._transform_image(image=source, original_format="PNG")
 
     assert output_format == "PNG"
     with Image.open(rotated_io) as rotated:

@@ -5,7 +5,6 @@ import asyncio
 import base64
 import logging
 import re
-import wave
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
@@ -46,6 +45,35 @@ logger = logging.getLogger(__name__)
 # See: https://platform.openai.com/docs/guides/realtime-conversations#voice-options
 # For best quality, OpenAI recommends using "marin" or "cedar".
 RealTimeVoice = Literal["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"]
+
+
+def _url_scheme(url: str) -> str:
+    """
+    Return the lowercased scheme of ``url`` (URL schemes are case-insensitive, RFC 3986 section 3.1).
+
+    Args:
+        url: The URL to inspect.
+
+    Returns:
+        str: The scheme in lowercase, or an empty string when ``url`` has none.
+    """
+    scheme, separator, _ = url.partition("://")
+    return scheme.lower() if separator else ""
+
+
+def _to_websocket_url(url: str) -> str:
+    """
+    Rewrite an ``https`` or ``wss`` URL, in any letter case, to start with ``wss://``.
+
+    Args:
+        url: The endpoint URL.
+
+    Returns:
+        str: ``url`` with a ``wss://`` scheme, or ``url`` unchanged for any other scheme.
+    """
+    if _url_scheme(url) in ("https", "wss"):
+        return "wss://" + url.partition("://")[2]
+    return url
 
 
 @dataclass
@@ -285,7 +313,7 @@ class RealtimeTarget(OpenAITarget):
             endpoint_url: The endpoint URL to validate.
         """
         # Convert https to wss for validation (this is expected for websockets)
-        check_url = endpoint_url.replace("https://", "wss://") if endpoint_url.startswith("https://") else endpoint_url
+        check_url = _to_websocket_url(endpoint_url)
 
         # Check for proper scheme
         if not check_url.startswith("wss://"):
@@ -312,7 +340,7 @@ class RealtimeTarget(OpenAITarget):
         # Also accept https:// versions that will be converted to wss://
 
         # Check for proper scheme (wss:// or https://)
-        if not endpoint.startswith(("wss://", "https://")):
+        if _url_scheme(endpoint) not in ("wss", "https"):
             logger.warning(
                 f"Realtime endpoint should start with 'wss://' or 'https://', got: {endpoint}. "
                 "This may cause connection issues."
@@ -322,11 +350,12 @@ class RealtimeTarget(OpenAITarget):
         # Pattern for Azure endpoints
         azure_pattern = re.compile(
             r"^(wss|https)://[a-zA-Z0-9\-]+\.openai\.azure\.com/"
-            r"(openai/(deployments/[^/]+/)?realtime(\?api-version=[^/]+)?|openai/v1|v1)$"
+            r"(openai/(deployments/[^/]+/)?realtime(\?api-version=[^/]+)?|openai/v1|v1)$",
+            re.IGNORECASE,
         )
 
         # Pattern for Platform OpenAI
-        platform_pattern = re.compile(r"^(wss|https)://api\.openai\.com/(v1(/realtime)?|realtime)$")
+        platform_pattern = re.compile(r"^(wss|https)://api\.openai\.com/(v1(/realtime)?|realtime)$", re.IGNORECASE)
 
         if not azure_pattern.match(endpoint) and not platform_pattern.match(endpoint):
             logger.warning(
@@ -344,11 +373,7 @@ class RealtimeTarget(OpenAITarget):
         """
         if self._realtime_client is None:
             # Convert https:// to wss:// for websocket connections if needed
-            websocket_base_url = (
-                self._endpoint.replace("https://", "wss://")
-                if self._endpoint.startswith("https://")
-                else self._endpoint
-            )
+            websocket_base_url = _to_websocket_url(self._endpoint)
 
             logger.info(f"Creating realtime client with websocket_base_url: {websocket_base_url}")
 
@@ -983,7 +1008,7 @@ class RealtimeTarget(OpenAITarget):
         """
         connection = self._get_connection(conversation_id=conversation_id)
 
-        audio_content, num_channels, sample_width, frame_rate = await asyncio.to_thread(self._read_wav_file, filename)
+        audio_content = await asyncio.to_thread(self._read_wav_as_session_pcm, filename=filename)
 
         receive_task = asyncio.create_task(self.receive_events_async(conversation_id=conversation_id))
 
@@ -1012,7 +1037,7 @@ class RealtimeTarget(OpenAITarget):
         if not result.audio_bytes:
             raise RuntimeError("No audio received from the server.")
 
-        output_audio_path = await self.save_audio_async(result.audio_bytes, num_channels, sample_width, frame_rate)
+        output_audio_path = await self.save_audio_async(audio_bytes=result.audio_bytes, sample_rate=self.SAMPLE_RATE_HZ)
         return output_audio_path, result
 
     async def _cancel_receive_task_async(self, *, receive_task: asyncio.Task[RealtimeTargetResult]) -> None:
@@ -1028,22 +1053,25 @@ class RealtimeTarget(OpenAITarget):
         """
         raise NotImplementedError("RealtimeTarget uses receive_events for message construction")
 
-    @staticmethod
-    def _read_wav_file(filename: str) -> tuple[bytes, int, int, int]:
+    @classmethod
+    def _read_wav_as_session_pcm(cls, *, filename: str) -> bytes:
         """
-        Read raw audio frames and format metadata from a WAV file.
+        Read a WAV file as the mono 16-bit PCM at ``SAMPLE_RATE_HZ`` that the session expects.
 
         Args:
             filename (str): Path to the WAV file to read.
 
         Returns:
-            tuple[bytes, int, int, int]: The raw audio frames, number of channels,
-                sample width in bytes, and frame rate.
+            bytes: Mono 16-bit PCM frames at ``SAMPLE_RATE_HZ``.
         """
-        with wave.open(filename, "rb") as wav_file:
-            return (
-                wav_file.readframes(wav_file.getnframes()),
-                wav_file.getnchannels(),
-                wav_file.getsampwidth(),
-                wav_file.getframerate(),
-            )
+        import av
+
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=cls.SAMPLE_RATE_HZ)
+        pcm = bytearray()
+        with av.open(filename) as container:
+            for frame in container.decode(audio=0):
+                for out_frame in resampler.resample(frame):
+                    pcm += out_frame.to_ndarray().tobytes()
+            for out_frame in resampler.resample(None):
+                pcm += out_frame.to_ndarray().tobytes()
+        return bytes(pcm)

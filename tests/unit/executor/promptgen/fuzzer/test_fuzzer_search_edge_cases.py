@@ -18,7 +18,7 @@ def _explorer() -> _MCTSExplorer:
 
 
 def _node(*, visited_num: int, rewards: float) -> _PromptNode:
-    node = _PromptNode("template {{ prompt }}")
+    node = _PromptNode(template="template {{ prompt }}")
     node.visited_num = visited_num
     node.rewards = rewards
     return node

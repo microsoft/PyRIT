@@ -28,6 +28,7 @@ from pyrit.output.attack_result.pretty import PrettyAttackResultMemoryPrinter
 from pyrit.output.conversation.json import JsonConversationMemoryPrinter, JsonConversationPrinter
 from pyrit.output.conversation.pretty import PrettyConversationMemoryPrinter
 from pyrit.output.conversation.source import MemoryConversationSource
+from pyrit.output.finding_report.html import HtmlFindingReportPrinter
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import FindingReport
 from pyrit.output.scenario_result.html import HtmlScenarioReportPrinter
@@ -286,7 +287,8 @@ async def output_scenario_full_async(
         result=result, attack_result_ids=attack_result_ids, limit=limit, outcome=outcome
     )
     # The overview's scorer metrics are read from a JSONL file, so build it off the event loop.
-    overview = await asyncio.to_thread(JsonScenarioResultMemoryPrinter().build, result, view="overview")
+    printer = JsonScenarioResultMemoryPrinter()
+    overview = await asyncio.to_thread(lambda: printer.build(result, view="overview"))
     if format == "html":
         payload = build_scenario_full_payload(result=result, overview=overview, entries=entries)
         await HtmlScenarioReportPrinter(sink=sink).write_async(payload)
@@ -392,7 +394,8 @@ async def output_scorer_async(
 
     Args:
         scorer_identifier (ComponentIdentifier): The scorer identifier.
-        harm_category (str | None): The harm category. None for objective scorers.
+        harm_category (str | None): The harm's HarmCategory or HarmCategoryPillar name, e.g.
+            "VIOLENT_CONTENT". None for objective scorers.
         format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
 
@@ -532,14 +535,19 @@ async def output_finding_report_async(
 
     Args:
         report (FindingReport): The findings to print.
-        format (OutputFormat): Output format. Only "markdown" is supported, so it is the default.
-        sink (Sink | None): Output sink. Defaults to IPythonMarkdownSink in notebooks, StdoutSink otherwise.
+        format (OutputFormat): Output format — "markdown", or "html" for an HTML fragment to place in a page or a
+            rich-text field. Defaults to "markdown".
+        sink (Sink | None): Output sink. Defaults to IPythonMarkdownSink in notebooks, StdoutSink otherwise, for
+            "markdown", and to StdoutSink for "html".
 
     Raises:
-        ValueError: If ``format`` is not "markdown".
+        ValueError: If ``format`` is not "markdown" or "html".
     """
-    if format != "markdown":
-        raise ValueError(f"Unsupported format for finding reports: {format!r}. Only 'markdown' is available.")
-
-    printer = MarkdownFindingReportPrinter(sink=sink or get_default_sink())
-    await printer.write_async(report)
+    if format not in ("markdown", "html"):
+        raise ValueError(
+            f"Unsupported format for finding reports: {format!r}. Only 'markdown' and 'html' are available."
+        )
+    if format == "html":
+        await HtmlFindingReportPrinter(sink=sink or get_default_sink(StdoutSink)).write_async(report)
+        return
+    await MarkdownFindingReportPrinter(sink=sink or get_default_sink()).write_async(report)

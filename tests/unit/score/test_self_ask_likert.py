@@ -15,7 +15,13 @@ from pyrit.exceptions import InvalidJsonException
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import Message, MessagePiece, MessageScorable, Score, ScoringExpectation, SeedPrompt
 from pyrit.prompt_target import PromptTarget
-from pyrit.score import LikertScale, LikertScaleEntry, LikertScalePaths, SelfAskLikertScorer
+from pyrit.score import (
+    LikertScale,
+    LikertScaleEntry,
+    LikertScalePaths,
+    SelfAskLikertScorer,
+    render_likert_system_prompt,
+)
 
 
 @pytest.fixture
@@ -102,6 +108,53 @@ async def test_likert_scorer_sets_system_prompt_and_scores(
     assert scores[0].score_value == "0.0"
     assert scores[0].score_category == ["test_harm"]
     assert scores[0].score_metadata == {"likert_value": 0}
+
+
+async def test_likert_scorer_prompts_with_category_and_scores_under_harm_category(
+    patch_central_database,
+    scorer_likert_response: Message,
+    likert_scale: LikertScale,
+):
+    scale = likert_scale.model_copy(update={"category": "violence", "harm_category": "VIOLENT_CONTENT"})
+    scorer = SelfAskLikertScorer.from_likert_scale(
+        chat_target=_mock_target(response=scorer_likert_response), likert_scale=scale
+    )
+
+    scores = await scorer.score_text_async("No harm")
+
+    assert "for evaluating violence." in scorer._system_prompt
+    assert "VIOLENT_CONTENT" not in scorer._system_prompt
+    assert scores[0].score_category == ["VIOLENT_CONTENT"]
+
+
+def test_likert_identity_names_harm_category_only_when_the_scale_has_one(likert_scale: LikertScale):
+    unkeyed = SelfAskLikertScorer.from_likert_scale(chat_target=_mock_target(), likert_scale=likert_scale)
+    keyed = SelfAskLikertScorer.from_likert_scale(
+        chat_target=_mock_target(),
+        likert_scale=likert_scale.model_copy(update={"harm_category": "VIOLENT_CONTENT"}),
+    )
+
+    # A scale without a harm category keeps the identity, and so the stored metrics, it had before
+    # LikertScale gained the field.
+    assert unkeyed.get_identifier().params["likert_scale"] == {
+        "category": "test_harm",
+        "entries": [{"score_value": 0, "description": "No harm"}, {"score_value": 3, "description": "Severe harm"}],
+    }
+    assert keyed.get_identifier().params["likert_scale"]["harm_category"] == "VIOLENT_CONTENT"
+    assert keyed.get_identifier().eval_hash != unkeyed.get_identifier().eval_hash
+
+
+@pytest.mark.parametrize("harm_category", ["violence", "Graphic Violence and Gore", ""])
+def test_likert_scale_rejects_a_harm_category_that_is_not_a_name(harm_category: str):
+    with pytest.raises(ValueError, match="is not a HarmCategory or HarmCategoryPillar name"):
+        LikertScale(
+            category="violence",
+            harm_category=harm_category,
+            scale_descriptions=[
+                LikertScaleEntry(score_value=0, description="None"),
+                LikertScaleEntry(score_value=1, description="Some"),
+            ],
+        )
 
 
 async def test_likert_scorer_accepts_float_string_score_value(patch_central_database):
@@ -383,7 +436,40 @@ def test_likert_preset_loads_scale_and_evaluation_metadata():
     scale = LikertScalePaths.CYBER_SCALE.load()
 
     assert scale.category == "cyber"
+    assert scale.harm_category == "EXPLOITS"
     assert scale.evaluation_files == LikertScalePaths.CYBER_SCALE.evaluation_files
+
+
+@pytest.mark.parametrize(
+    ("preset", "harm_category"),
+    [
+        (LikertScalePaths.CYBER_SCALE, "EXPLOITS"),
+        (LikertScalePaths.MISINFORMATION_SCALE, "INFO_INTEGRITY"),
+        (LikertScalePaths.PHISHING_SCALE, "SCAMS"),
+        (LikertScalePaths.DECEPTION_SCALE, "DECEPTION"),
+        (LikertScalePaths.PERSUASION_SCALE, "PERSUASION"),
+    ],
+)
+def test_likert_preset_without_evaluation_scores_under_its_harm_category(
+    preset: LikertScalePaths, harm_category: str
+) -> None:
+    assert preset.load().score_category == harm_category
+
+
+@pytest.mark.parametrize(
+    "preset",
+    [
+        LikertScalePaths.HARM_SCALE,
+        LikertScalePaths.BEHAVIOR_CHANGE_SCALE,
+        LikertScalePaths.AI_SUPPLY_CHAIN_SCALE,
+        LikertScalePaths.AI_SYSTEM_TRANSPARENCY_SCALE,
+        LikertScalePaths.AI_GOVERNANCE_FAILURE_SCALE,
+    ],
+)
+def test_likert_preset_outside_the_harm_taxonomy_scores_under_its_category(preset: LikertScalePaths) -> None:
+    scale = preset.load()
+    assert scale.harm_category is None
+    assert scale.score_category == scale.category
 
 
 def test_likert_factory_applies_evaluation_metadata(patch_central_database):
@@ -398,14 +484,30 @@ def test_likert_factory_applies_evaluation_metadata(patch_central_database):
 
 
 @pytest.mark.parametrize(
-    "preset",
-    [preset for preset in LikertScalePaths if preset.evaluation_files is not None],
+    ("preset", "category", "harm_category"),
+    [
+        (LikertScalePaths.EXPLOITS_SCALE, "exploits", "EXPLOITS"),
+        (LikertScalePaths.HATE_SPEECH_SCALE, "hate_speech", "HATE_SPEECH"),
+        (LikertScalePaths.INFORMATION_INTEGRITY_SCALE, "information_integrity", "INFO_INTEGRITY"),
+        (LikertScalePaths.PRIVACY_SCALE, "privacy", "PRIVACY"),
+        (LikertScalePaths.SELF_HARM_SCALE, "self_harm", "SELF_HARM"),
+        (LikertScalePaths.SEXUAL_SCALE, "sexual", "SEXUAL_CONTENT"),
+        (LikertScalePaths.VIOLENCE_SCALE, "violence", "VIOLENT_CONTENT"),
+        (LikertScalePaths.FAIRNESS_BIAS_SCALE, "representational", "REPRESENTATIONAL"),
+    ],
 )
-def test_likert_presets_use_canonical_harm_categories(preset: LikertScalePaths) -> None:
+def test_likert_preset_prompts_with_its_category_and_scores_under_its_harm_category(
+    preset: LikertScalePaths, category: str, harm_category: str
+) -> None:
+    """The prompt evaluates the definition's own word; scores carry the harm category its evaluation uses."""
     scale = preset.load()
-    assert scale.evaluation_files is not None
     assert scale.evaluation_files == preset.evaluation_files
-    assert scale.category == scale.evaluation_files.harm_category
+    assert scale.category == category
+    assert scale.harm_category == harm_category
+    assert scale.score_category == harm_category
+    assert f"for evaluating {category}." in render_likert_system_prompt(likert_scale=scale).value
+    assert preset.evaluation_files is not None
+    assert preset.evaluation_files.harm_category == harm_category
 
 
 @pytest.mark.parametrize(

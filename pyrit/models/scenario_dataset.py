@@ -3,13 +3,18 @@
 
 """Shared scenario dataset inputs and selection capabilities."""
 
-from enum import Enum
+from enum import StrEnum
 from typing import Annotated, Literal, Self
+from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from pyrit.models.dataset_limit import normalize_dataset_limit
 from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_ITEMS
+
+# Matches the browse ``selection_key`` query limit (``MAX_CURSOR_LENGTH``).
+MAX_SELECTION_KEY_LENGTH = 1_024
+_FINGERPRINT_PATTERN = r"^[0-9a-f]{64}$"
 
 # Dataset seed filters exposed to clients. Each key is a list-valued ``MemoryInterface.get_seeds``
 # keyword argument. Comma-list semantics differ per key because ``get_seeds`` treats each field
@@ -24,8 +29,14 @@ DatasetLimitInputValue = Annotated[
 ]
 
 
-class DatasetFetchPolicy(str, Enum):
-    """When scenario preparation may load a dataset."""
+class DatasetFetchPolicy(StrEnum):
+    """
+    When scenario preparation may load a dataset.
+
+    ``IF_MISSING`` loads datasets that aren't stored yet. ``ALWAYS`` refreshes every dataset with a
+    configured or registered provider and keeps the stored copy of one without. ``NEVER`` is deprecated
+    and will be removed in 1.4.0; use ``IF_MISSING``.
+    """
 
     NEVER = "never"
     IF_MISSING = "if_missing"
@@ -38,7 +49,7 @@ def _normalize_fetch(value: object) -> object:
     return None if value in (None, "", "default") else value
 
 
-class DatasetSelectionMode(str, Enum):
+class DatasetSelectionMode(StrEnum):
     """The permitted named-dataset selection."""
 
     ANY = "any"
@@ -78,7 +89,10 @@ class DatasetSourceInput(BaseModel):
 
     name: str = Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH, strict=True)
     max_size: DatasetLimitInputValue = "default"
-    fetch: Annotated[DatasetFetchPolicy | None, BeforeValidator(_normalize_fetch)] = None
+    fetch: Annotated[DatasetFetchPolicy | None, BeforeValidator(_normalize_fetch)] = Field(
+        None,
+        description="Deprecated and accepted until 1.4.0: set fetch on the request instead.",
+    )
 
     @field_validator("name")
     @classmethod
@@ -86,6 +100,61 @@ class DatasetSourceInput(BaseModel):
         if not value.strip():
             raise ValueError("Dataset names must be non-empty.")
         return value
+
+
+DatasetExampleSelectionErrorCode = Literal[
+    "invalid_key", "duplicate", "missing", "stale", "conflicting_mode", "unsupported"
+]
+"""Stable codes an exact example selection error reports."""
+
+
+class DatasetExampleSelectionError(ValueError):
+    """An exact example selection cannot be resolved."""
+
+    def __init__(
+        self,
+        *,
+        code: DatasetExampleSelectionErrorCode,
+        detail: str,
+        selection_key: str | None = None,
+        example_id: UUID | None = None,
+    ) -> None:
+        """
+        Record a stable selection error.
+
+        Args:
+            code: Stable error code such as ``stale`` or ``missing``.
+            detail: Explanation that does not include seed text.
+            selection_key: Browse key of the offending reference, when there is one.
+            example_id: Example id of the offending reference, when there is one.
+        """
+        self.code = code
+        self.selection_key = selection_key
+        self.example_id = example_id
+        reference = ""
+        if selection_key is not None:
+            reference = f" selection_key={selection_key!r}"
+            if example_id is not None:
+                reference += f" example_id={example_id}"
+        super().__init__(f"{code}:{reference} {detail}")
+
+
+class DatasetExampleReference(BaseModel):
+    """One stored logical example, pinned to the membership and content the client was shown."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    selection_key: str = Field(min_length=1, max_length=MAX_SELECTION_KEY_LENGTH)
+    example_id: UUID
+    fingerprint: str = Field(pattern=_FINGERPRINT_PATTERN)
+
+
+class DatasetExampleSelection(BaseModel):
+    """Exact examples to estimate and launch. Empty and oversized lists are rejected."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    examples: list[DatasetExampleReference] = Field(min_length=1, max_length=MAX_ITEMS)
 
 
 class ScenarioDatasetRequest(BaseModel):
@@ -96,7 +165,13 @@ class ScenarioDatasetRequest(BaseModel):
     sources: list[DatasetSourceInput] | None = Field(None, min_length=1, max_length=MAX_ITEMS)
     max_per_dataset: DatasetLimitInputValue = "default"
     max_total: DatasetLimitInputValue = "default"
-    fetch: Annotated[DatasetFetchPolicy | None, BeforeValidator(_normalize_fetch)] = None
+    fetch: Annotated[DatasetFetchPolicy | None, BeforeValidator(_normalize_fetch)] = Field(
+        None,
+        description=(
+            "Dataset loading for the scan: 'if_missing' (cached) or 'always' (regenerate). "
+            "'never' is deprecated and still accepted until 1.4.0."
+        ),
+    )
     filters: dict[str, list[str]] | None = Field(None, max_length=MAX_ITEMS)
 
     @field_validator("sources")

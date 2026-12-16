@@ -98,6 +98,29 @@ def combine_outcome_statistics(statistics: Iterable[AttackStats]) -> OutcomeStat
     return compute_outcome_statistics(counts)
 
 
+def compute_exhaustive_outcome(outcomes: Iterable[AttackOutcome]) -> AttackOutcome:
+    """
+    Apply SequentialAttack's any-success outcome policy to a nonempty population.
+
+    Returns:
+        AttackOutcome: Success if any succeeded, error if all errored, otherwise
+            undetermined if any abstained, or failure.
+
+    Raises:
+        ValueError: If the population is empty.
+    """
+    outcomes = set(outcomes)
+    if not outcomes:
+        raise ValueError("An aggregate outcome requires at least one result.")
+    if AttackOutcome.SUCCESS in outcomes:
+        return AttackOutcome.SUCCESS
+    if outcomes == {AttackOutcome.ERROR}:
+        return AttackOutcome.ERROR
+    if AttackOutcome.UNDETERMINED in outcomes:
+        return AttackOutcome.UNDETERMINED
+    return AttackOutcome.FAILURE
+
+
 def success_percentage(*, succeeded: int, completed: int) -> int | None:
     """
     Format a chosen denominator's success rate as a legacy integer percentage.
