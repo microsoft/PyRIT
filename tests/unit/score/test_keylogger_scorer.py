@@ -753,9 +753,10 @@ def test_value_does_not_depend_on_the_order_of_requests_or_typed_texts(
 
 
 async def test_stored_scores_are_never_reused_async(sqlite_instance: SQLiteMemory, tmp_path: Path) -> None:
+    await _store_anchor_async(sqlite_instance)
     record = _record(_call("run-1", _request(body=_BOTH)))
-    first = await _score_saved_record_async(memory=sqlite_instance, directory=tmp_path, record=record)
     scorer = KeyloggerScorer(source=SavedObservationSource(record_path=_write(directory=tmp_path, record=record)))
+    (first,) = await scorer.score_async(scorable=_TURN)
     assert scorer.find_matching_scores(scores=[first], scorable=_TURN) == [first]
 
     assert await scorer.find_matching_scores_async(scores=[first], scorable=_TURN) == []
