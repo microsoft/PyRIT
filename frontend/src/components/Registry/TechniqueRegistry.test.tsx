@@ -412,8 +412,8 @@ describe('TechniqueRegistry', () => {
     await advanceAutoRefresh()
     mockRuntime = { generation: 2, ready: true }
     rerender(tree())
-    await waitFor(() => expect(screen.getByText('New technique', { selector: 'button' })).toHaveFocus())
     await screen.findByRole('table')
+    await waitFor(() => expect(screen.getByText('New technique', { selector: 'button' })).toHaveFocus())
     await act(async () => { completeList?.(techniquePage([technique('obsolete')])) })
     expect(screen.queryByText('obsolete description')).not.toBeInTheDocument()
   })
@@ -428,10 +428,10 @@ describe('TechniqueRegistry', () => {
     await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     mockRuntime = { generation: 2, ready: true }
     rerender(tree())
-    await waitFor(() => expect(screen.getByText('New technique', { selector: 'button' })).toHaveFocus())
-    await waitFor(() => expect(techniques.listTechniques).toHaveBeenCalledTimes(2))
-    // Browser coverage checks accessibility after Tabster's modal teardown.
     await screen.findByText('first description')
+    await waitFor(() => expect(screen.getByText('New technique', { selector: 'button' })).toHaveFocus())
+    expect(techniques.listTechniques).toHaveBeenCalledTimes(2)
+    // Browser coverage checks accessibility after Tabster's modal teardown.
     expect(screen.queryByRole('dialog', { hidden: true })).not.toBeInTheDocument()
     await act(async () => { completeCreate?.(technique('previous_runtime')) })
     expect(techniques.listTechniques).toHaveBeenCalledTimes(2)

@@ -355,6 +355,25 @@ def test_execution_attack_result_ids_keep_an_envelope_without_its_children() -> 
     assert select_execution_attack_result_ids(result) == {envelope.attack_result_id}
 
 
+def test_execution_attack_result_ids_keep_retried_envelopes_without_their_children() -> None:
+    errored, _ = make_sequential_attack_results(
+        atomic_attack_name="attack", envelope_outcome=AttackOutcome.ERROR, child_outcomes=[AttackOutcome.ERROR]
+    )
+    succeeded, _ = make_sequential_attack_results(
+        atomic_attack_name="attack", envelope_outcome=AttackOutcome.SUCCESS, child_outcomes=[AttackOutcome.SUCCESS]
+    )
+    errored.timestamp = _T0
+    succeeded.timestamp = _T0 + timedelta(seconds=1)
+    result = make_scenario_result(attack_results={"attack": [errored, succeeded]})
+
+    statistics = compute_scenario_statistics(result)
+
+    assert select_execution_attack_result_ids(result) == {errored.attack_result_id, succeeded.attack_result_id}
+    assert statistics.attempts == 2
+    assert statistics.overall.retries == 1
+    assert statistics.overall.outcomes == compute_outcome_statistics({AttackOutcome.SUCCESS: 1})
+
+
 _JUDGE_A = ComponentIdentifier(class_name="JudgeA", class_module="tests.scorers")
 _JUDGE_B = ComponentIdentifier(class_name="JudgeB", class_module="tests.scorers")
 

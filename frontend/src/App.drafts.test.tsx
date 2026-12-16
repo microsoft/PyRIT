@@ -1570,6 +1570,42 @@ describe('App draft handoff with the real chat and composer', () => {
     )
   })
 
+  it.each(['Save', 'Save to new attack'])('should save seed history and retain its edited prompt through %s after StrictMode replays the first chat mount', async (button: string) => {
+    const user = userEvent.setup()
+    const example = await datasetsApi.getSeedExample('wikipedia_with_title', 'dataset:named:jailbreak_templates')
+    jest.mocked(datasetsApi.getSeedExample).mockResolvedValue({
+      ...example, piece_count: 2,
+      members: [
+        { ...example.members[0], id: 'system', value: 'Imported instructions', role: 'system', sequence: 0 },
+        { ...example.members[0], id: 'user', value: 'Imported history', role: 'user', sequence: 1 },
+      ],
+    })
+    jest.mocked(attacksApi.saveConversation).mockImplementation(async (request: SaveConversationRequest) => ({
+      attack: { ...savedAttack('imported'), target_unbound: true },
+      messages: { conversation_id: 'main', messages: savedMessages(request), target_response_status: null },
+    }))
+    renderChat('/datasets/detail?selection_key=dataset%3Anamed%3Ajailbreak_templates&example=wikipedia_with_title', true)
+    await sendDatasetRowTo(user, 'import-new-attack-item')
+    const editor = await screen.findByTestId('conversation-editor')
+    expect(screen.getByLabelText('Pending import')).toHaveTextContent('none')
+    expect(screen.getByRole('combobox', { name: 'Objective target' })).toHaveValue('')
+    const prompt = within(editor).getByDisplayValue('Imported history')
+    await user.clear(prompt)
+    await user.type(prompt, 'Edited imported history')
+    await user.click(screen.getByRole('button', { name: button, exact: true }))
+    await waitFor(() => expect(screen.queryByTestId('conversation-editor')).not.toBeInTheDocument())
+    expect(attacksApi.saveConversation).toHaveBeenCalledTimes(1)
+    expect(attacksApi.saveConversation).toHaveBeenCalledWith(expect.objectContaining({
+      destination: 'new_attack', target_registry_name: undefined,
+      messages: [
+        { role: 'system', pieces: [expect.objectContaining({ original_value: 'Imported instructions' })] },
+      ],
+    }))
+    expect(await screen.findByText('Imported instructions', { exact: true })).toBeVisible()
+    expect(screen.getByPlaceholderText('Type prompt here')).toHaveValue('Edited imported history')
+    expect(attacksApi.submitMessageSend).not.toHaveBeenCalled()
+  })
+
   it.each(['assistant', 'tool', 'trace'] as const)('should require a new destination rather than silently branching over %s evidence', async (evidence: 'assistant' | 'tool' | 'trace') => {
     const user = userEvent.setup()
     jest.mocked(attacksApi.getMessages).mockResolvedValue({

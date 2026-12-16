@@ -650,6 +650,15 @@ those specs reload the app often, and each production-bundle load is much
 faster. Mock specs need the dev server because some import `/src` modules in
 the browser.
 
+Node 24.0.0 through 26.13.x can abort the Vite dev server under sustained E2E
+traffic with `Lazy deopt after a fast API call with return value is unsupported`
+([nodejs/node#66870](https://github.com/nodejs/node/issues/66870)); every later
+test then fails with a refused connection. On those versions `playwright.config.ts`
+starts its dev server with `node --no-turbo-fast-api-calls`. Node 22 (used in CI)
+and Node 26.14.0 or later need no workaround. `dev.py` starts Vite through
+`npm run dev` without the flag, so on an affected version run the suite on Node 22
+or 26.14+, or set `E2E_FRONTEND_PORT` so Playwright starts its own dev server.
+
 > **Note**: `test:e2e:ui` and `test:e2e:headed` require a graphical display and won't work in headless environments like devcontainers. Use `npm run test:e2e` for CI/headless testing.
 
 ## Configuration
