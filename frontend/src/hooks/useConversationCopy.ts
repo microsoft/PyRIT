@@ -187,7 +187,7 @@ export function useConversationCopy(options: UseConversationCopyOptions): Conver
         } : draftMessageToComposer(restoration.pipelineChanged ? {
           ...promptMessage,
           pieces: promptMessage.pieces.map((piece: ConversationDraftPiece) => ({
-            ...piece, converted_value: undefined, converted_value_data_type: undefined,
+            ...piece, converted_value: undefined, converted_value_data_type: undefined, convertedPreviewUrl: undefined,
             applied_converter_ids: undefined, applied_converter_provenance: undefined,
           })),
         } : promptMessage, promptSnapshot)

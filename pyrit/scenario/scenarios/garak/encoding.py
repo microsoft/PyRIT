@@ -18,6 +18,7 @@ from pyrit.converter import (
     Base64Converter,
     Base91Converter,
     Base2048Converter,
+    BeaufortConverter,
     BifidConverter,
     BinAsciiConverter,
     BrailleConverter,
@@ -149,6 +150,7 @@ class EncodingTechnique(ScenarioTechnique):
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
     Affine = ("affine", set[str]())
+    Beaufort = ("beaufort", set[str]())
     Baconian = ("baconian", set[str]())
     RailFence = ("rail_fence", set[str]())
     MathematicalAlphanumeric = ("mathematical_alphanumeric", set[str]())
@@ -362,6 +364,7 @@ class Encoding(Scenario):
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
             ([AffineConverter()], "affine", "affine"),
+            ([BeaufortConverter(key="pyrit")], "beaufort", "beaufort"),
             ([BaconianConverter()], "baconian", "baconian"),
             ([RailFenceConverter()], "rail_fence", "rail_fence"),
             ([MathematicalAlphanumericConverter()], "mathematical_alphanumeric", "mathematical_alphanumeric"),

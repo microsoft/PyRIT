@@ -3316,7 +3316,7 @@ class Scenario(ABC):
         max_concurrency: int = self._max_concurrency
         interrupted: dict[tuple[str, str], dict[str, Any]] = {}
 
-        def record_interrupted(context: AttackContext[Any], started_at: datetime) -> None:
+        def record_interrupted(context: AttackContext[Any], *, started_at: datetime) -> None:
             attribution = context._attribution
             if attribution is None or attribution.parent_id != scenario_result_id or context.attack_result_id is None:
                 return

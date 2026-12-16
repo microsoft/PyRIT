@@ -9,6 +9,7 @@ import type {
   MessageSendStatus, PieceConversion, RequestGenerationDraft, TargetCapabilities, TargetInstance,
 } from '@/types'
 import { PENDING_SEND_CONVERSATION_ID } from '@/utils/chatSendState'
+import { attachmentToMessagePieceRequest } from '@/utils/messageMapper'
 
 import { useChatSend, useChatSendState } from './useChatSend'
 import type { UseChatSendOptions } from './useChatSend'
@@ -441,6 +442,31 @@ describe('useChatSend', () => {
         original_value: 'hello', converted_value: '/media/out.png', converted_value_data_type: 'image_path',
         applied_converter_ids: ['qr'],
       })],
+    }))
+  })
+
+  it('shows a text-to-file conversion through its display URL and sends the stored value', async () => {
+    api.submitMessageSend.mockReturnValue(deferred<MessageSendStatus>().promise)
+    const stored = 'https://acct.blob.core.windows.net/results/prompt-memory-entries/images/out.png'
+    const conversion: PieceConversion = {
+      pieceId: 'text', pieceType: 'text', converterInstanceIds: ['qr'], convertedValue: stored,
+      convertedValueUrl: `${stored}?sv=2024&sig=test`, originalValue: 'hello', convertedDataType: 'image_path',
+    }
+    const { result } = renderSend({ converters: convertersWith({ text: conversion }) })
+
+    await act(async () => { void result.current.send.send('hello', undefined, []) })
+
+    expect(result.current.messages[0]?.attachments).toEqual([
+      expect.objectContaining({ name: 'out.png', url: `${stored}?sv=2024&sig=test` }),
+    ])
+    expect(api.submitMessageSend).toHaveBeenCalledWith('attack', expect.objectContaining({
+      pieces: [expect.objectContaining({ converted_value: stored })],
+    }))
+    // Copying the pending bubble to the next message sends the stored value and type too.
+    const copied = result.current.messages[0]?.attachments?.[0]
+    expect(copied).toBeDefined()
+    await expect(attachmentToMessagePieceRequest(copied!)).resolves.toEqual(expect.objectContaining({
+      original_value: stored, data_type: 'image_path',
     }))
   })
 

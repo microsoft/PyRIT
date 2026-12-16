@@ -3,6 +3,7 @@
 
 import functools
 from collections.abc import Callable, Iterable
+from typing import Protocol
 
 from pyrit.models import FloatFeedback, Score, UndeterminedScoreError
 from pyrit.score.score_aggregator_result import ScoreAggregatorResult
@@ -11,8 +12,20 @@ from pyrit.score.score_utils import (
     format_score_for_rationale,
 )
 
-BinaryBoolOp = Callable[[bool | None, bool | None], bool | None]
 TrueFalseAggregatorFunc = Callable[[Iterable[Score]], ScoreAggregatorResult]
+
+
+class BinaryBoolOp(Protocol):
+    """A binary operator over three-valued verdicts."""
+
+    def __call__(self, *, left: bool | None, right: bool | None) -> bool | None:
+        """
+        Combine two verdicts.
+
+        Returns:
+            bool | None: The combined verdict, or None if undetermined.
+        """
+        ...
 
 
 def _verdict(score: Score) -> bool | None:
@@ -28,7 +41,7 @@ def _verdict(score: Score) -> bool | None:
         return None
 
 
-def _and(left: bool | None, right: bool | None) -> bool | None:
+def _and(*, left: bool | None, right: bool | None) -> bool | None:
     """
     Combine two verdicts under AND, where None means undetermined.
 
@@ -44,7 +57,7 @@ def _and(left: bool | None, right: bool | None) -> bool | None:
     return True
 
 
-def _or(left: bool | None, right: bool | None) -> bool | None:
+def _or(*, left: bool | None, right: bool | None) -> bool | None:
     """
     Combine two verdicts under OR, where None means undetermined.
 
@@ -186,9 +199,13 @@ def _create_binary_aggregator(
     Returns:
         TrueFalseAggregatorFunc: Aggregator function that reduces scores using the binary operator.
     """
+
+    def combine(values: list[bool | None]) -> bool | None:
+        return functools.reduce(lambda left, right: op(left=left, right=right), values)
+
     return _create_aggregator(
         name,
-        result_func=lambda bs, _op=op: functools.reduce(_op, bs),
+        result_func=combine,
         true_msg=true_msg,
         false_msg=false_msg,
         raise_on_empty=raise_on_empty,
