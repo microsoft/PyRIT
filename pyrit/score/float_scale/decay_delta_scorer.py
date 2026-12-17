@@ -7,12 +7,15 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from pyrit.memory import MemoryInterface
     from pyrit.prompt_target import PromptTarget
 
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     ComponentIdentifier,
     Message,
+    MessagePiece,
+    MessageScorable,
     Scorable,
     ScorableUnion,
     Score,
@@ -21,8 +24,8 @@ from pyrit.models import (
 )
 from pyrit.score.float_scale.float_scale_score_aggregator import FloatScaleAggregatorFunc, FloatScaleScoreAggregator
 from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer
+from pyrit.score.observation.execution import _merge_observation_ids
 from pyrit.score.scorer import Scorer, SnapshotParticipation, _set_snapshot_participation
-from pyrit.score.true_false.multi_label_true_false_scorer import MultiLabelTrueFalseScorer
 
 DELTA_RAW_SCORE_KEY: str = "delta_raw_score"
 DELTA_PREVIOUS_SCORE_KEY: str = "delta_previous_score"
@@ -53,12 +56,12 @@ def _build_decay_delta_rationale(
     Returns:
         str: Composed explanation of delta calculation.
     """
-    if prev_val is None:
-        lines = [
-            f"DecayDelta based on {scorer_type}: first turn baseline score={current_val:.4f}, delta={delta:.4f}."
-        ]
+    if current_val is None:
+        lines = [f"DecayDelta based on {scorer_type}: current score is undetermined."]
+    elif prev_val is None:
+        lines = [f"DecayDelta based on {scorer_type}: first turn baseline score={current_val:.4f}, delta={delta:.4f}."]
     else:
-        unweighted = current_val - prev_val if current_val is not None else 0.0
+        unweighted = current_val - prev_val
         lines = [
             (
                 f"DecayDelta based on {scorer_type}: current={current_val:.4f}, previous={prev_val:.4f}, "
@@ -115,8 +118,6 @@ class DecayDeltaScorer(FloatScaleScorer):
         Raises:
             ValueError: If scorer is invalid or decay_half_life is not positive.
         """
-        if isinstance(scorer, MultiLabelTrueFalseScorer):
-            raise ValueError("Multi-label true/false scorers cannot be wrapped by DecayDeltaScorer.")
         if not isinstance(scorer, FloatScaleScorer):
             raise ValueError("DecayDeltaScorer requires an underlying FloatScaleScorer.")
         if decay_half_life is not None and (not math.isfinite(decay_half_life) or decay_half_life <= 0):
@@ -137,6 +138,10 @@ class DecayDeltaScorer(FloatScaleScorer):
         """Return the wrapped scorer's chat target, if any."""
         return self._scorer.get_chat_target()
 
+    def _aggregator_name(self) -> str:
+        """Return a stable string name for the configured float scale aggregator."""
+        return str(getattr(self._float_scale_aggregator, "__name__", str(self._float_scale_aggregator)))
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build component identifier embedding the wrapped child scorer.
@@ -144,7 +149,9 @@ class DecayDeltaScorer(FloatScaleScorer):
         Returns:
             ComponentIdentifier: Component identifier for DecayDeltaScorer.
         """
-        params: dict[str, str] = {}
+        params: dict[str, str] = {
+            "float_scale_aggregator": self._aggregator_name(),
+        }
         if self._decay_half_life is not None:
             params["decay_half_life"] = str(self._decay_half_life)
         return self._create_identifier(
@@ -196,19 +203,22 @@ class DecayDeltaScorer(FloatScaleScorer):
         Returns:
             list[Score]: Computed delta scores.
         """
+        wrapped_expectation = self._scorer._select_expectation(expectation=expectation)
         scores = await self._scorer._score_nested_async(
             scorable=scorable,
-            expectation=self._scorer._select_expectation(expectation=expectation),
+            expectation=wrapped_expectation,
         )
         if not scores:
             return []
 
-        previous_score_val = await self._retrieve_previous_turn_score_async(scorable=scorable)
+        previous_score_val = await self._retrieve_previous_turn_score_async(
+            scorable=scorable,
+            expectation=wrapped_expectation,
+        )
 
         delta_scores = self._compute_delta_scores(
             scores=scores,
             previous_score_val=previous_score_val,
-            expectation=expectation,
             scorable=scores[0].scorable,
             message_piece_id=scores[0].message_piece_id,
         )
@@ -216,56 +226,107 @@ class DecayDeltaScorer(FloatScaleScorer):
             _set_snapshot_participation(score=result, child_scores={0: scores[0]})
         return delta_scores
 
-    async def _retrieve_previous_turn_score_async(self, *, scorable: Scorable) -> float | None:
+    async def _resolve_scorable_location_async(
+        self,
+        *,
+        scorable: Scorable,
+        memory: "MemoryInterface",
+    ) -> tuple[str | None, set[str]]:
         """
-        Look up the previous turn's score for the same conversation from memory.
+        Resolve conversation_id and current message_piece_id set from a Scorable.
+
+        Handles MessageScorable (via memory lookup), Message, MessagePiece, and fallback scorables.
+
+        Returns:
+            tuple[str | None, set[str]]: Resolved conversation ID and piece ID strings.
+        """
+        if isinstance(scorable, MessageScorable):
+            piece_ids = [str(pid) for pid in scorable.message_piece_ids]
+            conversation_id = getattr(scorable, "conversation_id", None)
+            if not conversation_id and piece_ids:
+                pieces = await memory.get_message_pieces_async(prompt_ids=piece_ids)
+                if pieces:
+                    conversation_id = pieces[0].conversation_id
+            return conversation_id, set(piece_ids)
+        if isinstance(scorable, Message):
+            return scorable.conversation_id, {str(p.id) for p in scorable.message_pieces}
+        if isinstance(scorable, MessagePiece):
+            return scorable.conversation_id, {str(scorable.id)}
+
+        conversation_id = getattr(scorable, "conversation_id", None)
+        piece_id = getattr(scorable, "id", None) or self._piece_id_from_scorable(scorable)
+        return conversation_id, ({str(piece_id)} if piece_id is not None else set())
+
+    async def _retrieve_previous_turn_score_async(
+        self,
+        *,
+        scorable: Scorable,
+        expectation: ScoringExpectation | None,
+    ) -> float | None:
+        """
+        Look up the previous scored turn's aggregated value for the same conversation from memory.
+
+        Walks backward from the current message, skipping messages with a different role
+        or without matching completed scores from the wrapped scorer, and aggregates the
+        latest matching scores per piece using the configured float scale aggregator.
 
         Args:
             scorable: Current scorable object.
+            expectation: Effective scoring expectation passed to the wrapped scorer.
 
         Returns:
             float | None: Previous turn's float scale score in [0, 1], or None if first turn.
         """
-        conversation_id = getattr(scorable, "conversation_id", None)
-        if not conversation_id:
+        memory = CentralMemory.get_memory_instance()
+        conversation_id, current_piece_ids = await self._resolve_scorable_location_async(
+            scorable=scorable,
+            memory=memory,
+        )
+        if not conversation_id or not current_piece_ids:
             return None
 
-        memory = CentralMemory.get_memory_instance()
         messages: Sequence[Message] = await memory.get_conversation_messages_async(conversation_id=conversation_id)
         if not messages or len(messages) <= 1:
             return None
 
-        current_piece_id = getattr(scorable, "id", None)
-        if current_piece_id is None:
-            current_piece_id = self._piece_id_from_scorable(scorable)
-        prev_piece_ids: list[str] = []
+        wrapped_identifier = self._scorer.get_identifier()
         found_current = False
+        current_role: str | None = None
 
         for msg in reversed(messages):
-            msg_piece_ids = {str(piece.id) for piece in msg.message_pieces}
+            msg_piece_ids = [str(piece.id) for piece in msg.message_pieces]
             if not found_current:
-                if current_piece_id is not None and str(current_piece_id) in msg_piece_ids:
+                if any(pid in current_piece_ids for pid in msg_piece_ids):
                     found_current = True
+                    current_role = msg.api_role
                 continue
-            prev_piece_ids.extend(msg_piece_ids)
-            break
 
-        if not prev_piece_ids:
-            return None
+            if current_role is not None and msg.api_role != current_role:
+                continue
 
-        prev_scores = await memory.get_scores_async(
-            score_type="float_scale",
-        )
-        for s in reversed(prev_scores):
-            if (
-                s.message_piece_id
-                and str(s.message_piece_id) in prev_piece_ids
-                and s.status == ScoreStatus.COMPLETE
-            ):
-                try:
-                    return s.get_value()
-                except Exception:
+            candidate_scores = await memory.get_prompt_scores_async(
+                prompt_ids=msg_piece_ids,
+                include_intermediate=True,
+            )
+            matching_by_piece: dict[str, Score] = {}
+            for s in sorted(candidate_scores, key=lambda item: item.timestamp, reverse=True):
+                if s.score_type != "float_scale" or s.status != ScoreStatus.COMPLETE or s.message_piece_id is None:
                     continue
+                if s.scorer_class_identifier is not None and s.scorer_class_identifier != wrapped_identifier:
+                    continue
+                if expectation is not None and s.scored_expectation is not None and s.scored_expectation != expectation:
+                    continue
+                pid_key = str(s.message_piece_id)
+                if pid_key not in matching_by_piece:
+                    matching_by_piece[pid_key] = s
+
+            if not matching_by_piece:
+                continue
+
+            agg_results = self._float_scale_aggregator(list(matching_by_piece.values()))
+            if len(agg_results) == 1 and agg_results[0].value is not None:
+                return agg_results[0].value
+            return None
         return None
 
     def _compute_delta_scores(
@@ -273,7 +334,6 @@ class DecayDeltaScorer(FloatScaleScorer):
         *,
         scores: list[Score],
         previous_score_val: float | None,
-        expectation: ScoringExpectation | None,
         scorable: ScorableUnion | None,
         message_piece_id: uuid.UUID | str | None,
     ) -> list[Score]:
@@ -289,12 +349,13 @@ class DecayDeltaScorer(FloatScaleScorer):
         aggregate_results = self._float_scale_aggregator(scores)
         if len(aggregate_results) != 1:
             raise ValueError(
-                f"{self._float_scale_aggregator.__name__} returned {len(aggregate_results)} results. "
+                f"{self._aggregator_name()} returned {len(aggregate_results)} results. "
                 "DecayDeltaScorer requires an aggregator that combines scores into exactly one result."
             )
         aggregate_score = aggregate_results[0]
         current_val = aggregate_score.value
         scorer_type = self._scorer.get_identifier().class_name
+        merged_observation_ids = _merge_observation_ids(scores=scores)
 
         if current_val is None:
             return [
@@ -316,6 +377,7 @@ class DecayDeltaScorer(FloatScaleScorer):
                     scorable=scorable,
                     message_piece_id=message_piece_id,
                     scorer_class_identifier=self.get_identifier(),
+                    observation_ids=merged_observation_ids,
                 )
             ]
 
@@ -331,7 +393,7 @@ class DecayDeltaScorer(FloatScaleScorer):
                 weighted_change = raw_change * decay_factor
             normalized_delta = max(0.0, min(1.0, (weighted_change + 1.0) / 2.0))
 
-        metadata: dict[str, str] = {
+        metadata: dict[str, str | int | float] = {
             self.DELTA_RAW_SCORE_KEY: str(current_val),
             self.DELTA_UNWEIGHTED_KEY: str(raw_change),
         }
@@ -363,5 +425,6 @@ class DecayDeltaScorer(FloatScaleScorer):
                 scorable=scorable,
                 message_piece_id=message_piece_id,
                 scorer_class_identifier=self.get_identifier(),
+                observation_ids=merged_observation_ids,
             )
         ]
