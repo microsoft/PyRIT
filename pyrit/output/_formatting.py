@@ -1,9 +1,17 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import re
+
 from colorama import Fore, Style
 
 from pyrit.common.text_helper import escape_control_characters
+
+
+def _format_markdown_code_block(*, content: str, language: str = "") -> list[str]:
+    longest_run = max((len(run) for run in re.findall(r"`+", content)), default=0)
+    fence = "`" * max(3, longest_run + 1)
+    return [f"{fence}{language}", content, fence]
 
 
 class _PrettyPrinterMixin:

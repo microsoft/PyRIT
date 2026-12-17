@@ -6,6 +6,7 @@ import os
 import uuid
 
 import pytest
+from markdown_it import MarkdownIt
 
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
@@ -20,6 +21,9 @@ from pyrit.models import (
     Score,
 )
 from pyrit.output.attack_result.markdown import MarkdownAttackResultMemoryPrinter
+
+FENCED_REPLY = 'Plan:\n```json\n{"prompt": "hi"}\n```\nDone.'
+LONG_FENCED_REPLY = "Plan:\n`````\ninner\n`````\nDone."
 
 
 def _scorer_id(name: str = "MockScorer") -> ComponentIdentifier:
@@ -47,6 +51,13 @@ def _make_score(*, piece_id: str, value: str = "true", score_type: str = "true_f
         message_piece_id=piece_id,
         scorer_class_identifier=_scorer_id(),
     )
+
+
+def _parse_markdown(markdown: str) -> tuple[list[tuple[str, str]], list[str]]:
+    tokens = MarkdownIt("commonmark").parse(markdown)
+    code_blocks = [(token.info, token.content) for token in tokens if token.type == "fence"]
+    headings = [tokens[index + 1].content for index, token in enumerate(tokens) if token.type == "heading_open"]
+    return code_blocks, headings
 
 
 @pytest.fixture
@@ -612,3 +623,41 @@ async def test_write_async_adversarial_best_id_with_no_matching_ref(patch_centra
     assert "## Adversarial Conversation" in out
     assert "best-scoring branch" not in out
     assert "unmatched adv content" not in out
+
+
+@pytest.mark.parametrize("reply", [FENCED_REPLY, LONG_FENCED_REPLY], ids=["json_fence", "five_backtick_fence"])
+async def test_write_async_keeps_fenced_replies_in_one_code_block(
+    printer, attack_result, sqlite_instance, capsys, reply
+):
+    for conversation_id, conversation_type in (
+        ("pruned-conv", ConversationType.PRUNED),
+        ("adv-conv", ConversationType.ADVERSARIAL),
+    ):
+        piece = MessagePiece(role="assistant", original_value=reply)
+        await _seed_messages_async(sqlite_instance, conversation_id, [piece])
+        attack_result.related_conversations.add(
+            ConversationReference(conversation_id=conversation_id, conversation_type=conversation_type)
+        )
+
+    await printer.write_async(attack_result, include_pruned_conversations=True, include_adversarial_conversation=True)
+    code_blocks, headings = _parse_markdown(capsys.readouterr().out)
+
+    assert code_blocks == [("", f"{reply}\n"), ("", f"{reply}\n")]
+    assert "Adversarial Conversation (Red Team LLM)" in headings
+
+
+async def test_write_async_keeps_fenced_error_in_one_code_block(printer, attack_result, sqlite_instance, capsys):
+    error = MessagePiece(
+        role="assistant",
+        original_value=FENCED_REPLY,
+        converted_value_data_type="error",
+        response_error="processing",
+    )
+    follow_up = MessagePiece(role="user", original_value="follow up")
+    await _seed_messages_async(sqlite_instance, "conv-main", [error, follow_up])
+
+    await printer.write_async(attack_result)
+    code_blocks, headings = _parse_markdown(capsys.readouterr().out)
+
+    assert code_blocks == [("json", f"{FENCED_REPLY}\n")]
+    assert "User" in headings
