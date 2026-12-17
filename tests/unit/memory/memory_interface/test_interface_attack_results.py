@@ -1361,18 +1361,18 @@ def test_normalize_attack_result_label_update_only_writes_named_attribution_colu
     assert other not in normalized
 
 
+@pytest.mark.parametrize("path", _ATTACK_RESULT_UPDATE_PATHS)
 @pytest.mark.parametrize(
     "derived_field", ["atomic_attack_identifier_hash", "atomic_attack_eval_hash", "objective_target_eval_hash_v1"]
 )
 async def test_update_attack_result_rejects_direct_derived_identifier_fields(
-    sqlite_instance: MemoryInterface, derived_field: str
+    *, sqlite_instance: MemoryInterface, path: str, derived_field: str
 ) -> None:
-    result = AttackResult(conversation_id="derived-field", objective="Do not overwrite derived keys")
+    result = AttackResult(conversation_id=f"derived-field-{path}", objective="Do not overwrite derived keys")
     await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
     with pytest.raises(ValueError, match="cannot be updated directly"):
-        await sqlite_instance.update_attack_result_by_id_async(
-            attack_result_id=result.attack_result_id,
-            update_fields={derived_field: "0" * 64},
+        await _update_attack_result_via_async(
+            memory=sqlite_instance, result=result, path=path, update_fields={derived_field: "0" * 64}
         )
     async with await sqlite_instance.get_session_async() as session:
         entry = await session.get(AttackResultEntry, uuid.UUID(result.attack_result_id))

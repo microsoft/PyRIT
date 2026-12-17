@@ -3592,17 +3592,7 @@ class MemoryInterface(abc.ABC):
                     if entry_in_session is None:
                         entry_in_session = session.merge(entry)
                     if isinstance(entry_in_session, AttackResultEntry):
-                        derived_fields = {
-                            "atomic_attack_identifier_hash",
-                            "atomic_attack_eval_hash",
-                            "objective_target_eval_hash_v1",
-                        } & update_fields.keys()
-                        if derived_fields:
-                            names = ", ".join(sorted(derived_fields))
-                            raise ValueError(
-                                f"Derived attack result field(s) {names} cannot be updated directly; "
-                                "update atomic_attack_identifier instead."
-                            )
+                        self._reject_derived_attack_result_fields(update_fields=update_fields)
                     for field, value in update_fields.items():
                         if isinstance(entry_in_session, AttackResultEntry) and field == "atomic_attack_identifier":
                             self._update_attack_result_identifier(
@@ -8045,6 +8035,26 @@ class MemoryInterface(abc.ABC):
             if getattr(entry, field_name) != expected:
                 raise AttackStateConflictError(f"The attack's {field_name} changed. Reload before saving.")
 
+    @staticmethod
+    def _reject_derived_attack_result_fields(*, update_fields: Mapping[str, Any]) -> None:
+        """
+        Reject direct writes to keys that updates derive from the atomic attack identifier.
+
+        Raises:
+            ValueError: If ``update_fields`` names a derived key.
+        """
+        derived_fields = {
+            "atomic_attack_identifier_hash",
+            "atomic_attack_eval_hash",
+            "objective_target_eval_hash_v1",
+        } & update_fields.keys()
+        if derived_fields:
+            names = ", ".join(sorted(derived_fields))
+            raise ValueError(
+                f"Derived attack result field(s) {names} cannot be updated directly; "
+                "update atomic_attack_identifier instead."
+            )
+
     def _apply_attack_fields_in_session(
         self, *, session: Session, entry: AttackResultEntry, update_fields: Mapping[str, Any]
     ) -> None:
@@ -8052,10 +8062,11 @@ class MemoryInterface(abc.ABC):
         Persist prepared fields and their identifier references in the caller's transaction.
 
         Raises:
-            ValueError: If an update changes the Operation ID or the name of ID-attributed activity, or a
-                legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the
-                dedicated value.
+            ValueError: If an update changes the Operation ID or the name of ID-attributed activity, names a
+                key derived from the atomic attack identifier, or a legacy ``labels.operator`` /
+                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
         """
+        self._reject_derived_attack_result_fields(update_fields=update_fields)
         update_fields = self._normalize_attack_result_label_update(entry=entry, update_fields=dict(update_fields))
         # Check attribution against the unchanged row before any field (such as labels) is written.
         if "operation_id" in update_fields and update_fields["operation_id"] != entry.operation_id:
@@ -12987,8 +12998,9 @@ class MemoryInterface(abc.ABC):
             bool: True for an insert; False for an identical retry or a missing destination.
 
         Raises:
-            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
-                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, an update names a
+                key derived from the atomic attack identifier, or a legacy ``labels.operator`` /
+                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
             AttackStateConflictError: An expected field or creation identity changed.
             SQLAlchemyError: If persistence fails; the complete preparation is rolled back.
         """
@@ -13022,8 +13034,8 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             AttackStateConflictError: The attack changed or a conversation uses another target.
-            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts
-                with the dedicated value.
+            ValueError: If an update names a key derived from the atomic attack identifier, or a legacy
+                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result_conditionally,
