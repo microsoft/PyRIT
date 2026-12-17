@@ -1259,6 +1259,9 @@ uses them:
   only those URLs for display.
 - The configuration routes (`/api/config`), which read, change, and apply the server
   configuration and environment files, require an administrator.
+- Only an administrator can preview a `url` input (`POST /api/converters/preview`), because the
+  image converters download it from this server. Message sends still run converters on `url`
+  pieces for any caller, as described in the exceptions below.
 - Through the API, only an administrator can create `HuggingFaceChatTarget` with
   `trust_remote_code` enabled, which runs model repository code on the server, or
   `AzureBlobStorageTarget` in identity mode or without a `sas_token`, which writes with this
@@ -1284,7 +1287,10 @@ or `ENTRA_ADMIN_GROUP_ID` groups, and members of `ENTRA_ADMIN_GROUP_ID` are admi
 local mode (`PYRIT_AUTH_MODE=local`), meant for loopback-only development, requests are not
 authenticated: anyone who can reach the server is an API caller, and callers are administrators
 only when the server sets `PYRIT_ALLOW_UNAUTHENTICATED_ADMIN=true`. Other API callers receive
-**403** for administrator-only operations.
+**403** for administrator-only operations. Local mode also stops a request whose `Host` is not
+`localhost`, `127.0.0.1`, `[::1]`, or the host of an origin in `PYRIT_CORS_ORIGINS` before it
+reaches any route (the authentication layer answers **400**), so a web page cannot reach the
+server by pointing its own host name at the loopback address.
 
 API callers are trusted operators, so these are intentional exceptions:
 
