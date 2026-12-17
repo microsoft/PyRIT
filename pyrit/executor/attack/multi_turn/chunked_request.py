@@ -330,16 +330,16 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
                     send_context=context.prepended_history_send_context,
                 )
 
-            # Store the response
-            if response:
+            # Store the response; a blocked or failed chunk carries an error payload, not chunk content
+            if response.is_error():
+                context.chunk_responses.append("")
+                logger.warning(f"Empty or filtered response for chunk {idx + 1}")
+            else:
                 response_text = response.get_value()
                 context.chunk_responses.append(response_text)
                 logger.info(f"Received chunk {idx + 1}: {response_text[:50]}...")
-                context.last_response = response
-                context.executed_turns += 1
-            else:
-                context.chunk_responses.append("")
-                logger.warning(f"Empty or filtered response for chunk {idx + 1}")
+            context.last_response = response
+            context.executed_turns += 1
 
         # Combine all chunk responses
         combined_value = "\n".join(context.chunk_responses)
