@@ -26,6 +26,7 @@ from pyrit.converter import (
     Converter,
     EcojiConverter,
     FourSquareConverter,
+    GronsfeldConverter,
     LeetspeakConverter,
     MathematicalAlphanumericConverter,
     MirrorConverter,
@@ -157,6 +158,7 @@ class EncodingTechnique(ScenarioTechnique):
     FourSquare = ("four_square", set[str]())
     Trifid = ("trifid", set[str]())
     TwoSquare = ("two_square", set[str]())
+    Gronsfeld = ("gronsfeld", set[str]())
     Affine = ("affine", set[str]())
     Beaufort = ("beaufort", set[str]())
     Baconian = ("baconian", set[str]())
@@ -375,6 +377,7 @@ class Encoding(Scenario):
             ([FourSquareConverter(top_right_key="example", bottom_left_key="keyword")], "four_square", "four_square"),
             ([TrifidConverter()], "trifid", "trifid"),
             ([TwoSquareConverter()], "two_square", "two_square"),
+            ([GronsfeldConverter()], "gronsfeld", "gronsfeld"),
             ([AffineConverter()], "affine", "affine"),
             ([BeaufortConverter(key="pyrit")], "beaufort", "beaufort"),
             ([BaconianConverter()], "baconian", "baconian"),

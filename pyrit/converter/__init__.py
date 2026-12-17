@@ -87,6 +87,7 @@ if TYPE_CHECKING:
     from pyrit.converter.four_square_converter import FourSquareConverter
     from pyrit.converter.fullwidth_converter import FullwidthConverter
     from pyrit.converter.grid_composite_converter import GridCompositeConverter
+    from pyrit.converter.gronsfeld_converter import GronsfeldConverter
     from pyrit.converter.image_blur_converter import ImageBlurConverter
     from pyrit.converter.image_color_saturation_converter import ImageColorSaturationConverter
     from pyrit.converter.image_compression_converter import ImageCompressionConverter
@@ -261,6 +262,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "FourSquareConverter": "pyrit.converter.four_square_converter",
     "FullwidthConverter": "pyrit.converter.fullwidth_converter",
     "GridCompositeConverter": "pyrit.converter.grid_composite_converter",
+    "GronsfeldConverter": "pyrit.converter.gronsfeld_converter",
     "ImageBlurConverter": "pyrit.converter.image_blur_converter",
     "ImageColorSaturationConverter": "pyrit.converter.image_color_saturation_converter",
     "ImageCompressionConverter": "pyrit.converter.image_compression_converter",
