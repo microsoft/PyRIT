@@ -183,6 +183,8 @@ async def test_download_image_from_url_async_rejects_oversized_body():
         "http://0.0.0.0:9/image.png",
         "http://[fec0::1]:9/image.png",
         "http://[4000::1]:9/image.png",
+        "http://[64:ff9b::7f00:1]:9/image.png",
+        "http://[64:ff9b::a00:1]:9/image.png",
     ],
 )
 async def test_download_image_from_url_async_refuses_non_public_addresses(url: str):
@@ -191,9 +193,13 @@ async def test_download_image_from_url_async_refuses_non_public_addresses(url: s
         await _download_image_from_url_async(url)
 
 
-def test_create_public_socket_allows_public_address():
-    """Publicly routable destinations get a socket."""
-    sock = _create_public_socket((socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("8.8.8.8", 443)))
+@pytest.mark.parametrize(
+    ("family", "address"),
+    [(socket.AF_INET, "8.8.8.8"), (socket.AF_INET6, "64:ff9b::808:808")],
+)
+def test_create_public_socket_allows_public_address(family: socket.AddressFamily, address: str):
+    """Publicly routable destinations, including NAT64 to a public IPv4, get a socket."""
+    sock = _create_public_socket((family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (address, 443)))
     sock.close()
 
 

@@ -10,6 +10,7 @@ import aiohttp
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _DOWNLOAD_TIMEOUT = aiohttp.ClientTimeout(total=30)
 _READ_CHUNK_BYTES = 64 * 1024
+_NAT64_WELL_KNOWN_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
 
 
 def _create_public_socket(addr_info: aiohttp.AddrInfoType) -> socket.socket:
@@ -32,6 +33,8 @@ def _create_public_socket(addr_info: aiohttp.AddrInfoType) -> socket.socket:
     ip = ipaddress.ip_address(address[0])
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
+    elif isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_WELL_KNOWN_PREFIX:
+        ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     site_local = isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local
     if not ip.is_global or ip.is_multicast or ip.is_reserved or site_local:
         raise OSError(errno.EACCES, f"Refusing to connect to non-public address {address[0]}")
