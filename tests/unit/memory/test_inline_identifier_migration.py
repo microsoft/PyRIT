@@ -44,7 +44,7 @@ from pyrit.models import (
     TraceScorable,
 )
 
-_PREVIOUS_REVISION = "9eb25f4dd8ef"
+_PREVIOUS_REVISION = "4a7c2e9f1b36"
 _REVISION = "b8e2d4f6a0c3"
 _V1_IDENTIFIERS = "pyrit.memory.alembic.versions.e5f7a9c1b3d2_add_identifiers_tables"
 _CURRENT_EVAL_HASH = "c" * 64

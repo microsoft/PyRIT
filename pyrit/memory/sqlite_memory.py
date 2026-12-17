@@ -31,6 +31,8 @@ from pyrit.common.path import DB_DATA_PATH
 from pyrit.memory.analytics_sql import UnicodeCaseFold, UnicodeLower, text_match, validate_text_search
 from pyrit.memory.memory_interface import MemoryInterface
 from pyrit.memory.memory_models import (
+    AtomicAttackIdentifierEntry,
+    AtomicAttackSeedIdentifierEntry,
     AttackResultEntry,
     Base,
     PromptMemoryEntry,
@@ -226,8 +228,8 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
     # Concurrent scenario writers can wait several seconds for SQLite's single write lock,
     # which outlasts sqlite3's 5 second default.
     _FILE_BUSY_TIMEOUT_SECONDS: ClassVar[float] = 30.0
-    # Memory migrations drop columns natively and analytics materializes reused projections. SQLite added both
-    # in 3.35, and 3.35.5 fixed defects in the new DROP COLUMN that could corrupt the database file.
+    # Memory migrations drop columns natively and analytics materializes reused projections;
+    # SQLite added both in 3.35, and 3.35.5 fixed defects in the new DROP COLUMN.
     _MINIMUM_SQLITE_VERSION: ClassVar[tuple[int, int, int]] = (3, 35, 5)
 
     def __init__(
@@ -759,33 +761,31 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
 
     def _execute_get_unique_attack_class_names(self) -> list[str]:
         """
-        SQLite implementation: extract unique class_name values from
-        the atomic_attack_identifier JSON column.
+        SQLite implementation: extract unique class_name values from the
+        atomic attack identifiers stored results link to.
 
         Returns:
             Sorted list of unique attack class name strings.
         """
-        with closing(self._get_session()) as session:
-            # Exactly one of the two identifier layouts is present per row, so
-            # the coalesced expression surfaces legacy class names too.
-            class_name_expr = func.coalesce(
-                func.json_extract(
-                    AttackResultEntry.atomic_attack_identifier,
-                    "$.children.attack_technique.children.attack.class_name",
-                ),
-                func.json_extract(
-                    AttackResultEntry.atomic_attack_identifier,
-                    "$.children.attack.class_name",
-                ),
+        class_name = func.json_extract(
+            AtomicAttackIdentifierEntry.identifier_json, "$.children.attack_technique.children.attack.class_name"
+        )
+        statement = (
+            select(class_name)
+            .where(
+                AtomicAttackIdentifierEntry.hash.in_(select(AttackResultEntry.atomic_attack_identifier_hash)),
+                class_name.is_not(None),
             )
-            rows = session.query(class_name_expr).filter(class_name_expr.isnot(None)).distinct().all()
+            .distinct()
+        )
+        with closing(self._get_session()) as session:
+            rows = session.execute(statement).all()
         return sorted(row[0] for row in rows)
 
     def _execute_get_unique_converter_class_names(self) -> list[str]:
         """
-        SQLite implementation: extract unique converter class_name values
-        from the request_converters array of either identifier layout
-        in the atomic_attack_identifier JSON column.
+        SQLite implementation: extract unique converter class_name values from the
+        request_converters array of the atomic attack identifiers stored results link to.
 
         Returns:
             Sorted list of unique converter class name strings.
@@ -794,20 +794,15 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
             rows = session.execute(
                 text(
                     """SELECT DISTINCT json_extract(j.value, '$.class_name') AS cls
-                    FROM "AttackResultEntries",
+                    FROM "AtomicAttackIdentifiers",
                     json_each(
-                        json_extract("AttackResultEntries".atomic_attack_identifier,
+                        json_extract("AtomicAttackIdentifiers".identifier_json,
                             '$.children.attack_technique.children.attack.children.request_converters')
                     ) AS j
-                    WHERE cls IS NOT NULL
-                    UNION
-                    SELECT DISTINCT json_extract(j.value, '$.class_name') AS cls
-                    FROM "AttackResultEntries",
-                    json_each(
-                        json_extract("AttackResultEntries".atomic_attack_identifier,
-                            '$.children.attack.children.request_converters')
-                    ) AS j
-                    WHERE cls IS NOT NULL"""
+                    WHERE "AtomicAttackIdentifiers".hash IN (
+                        SELECT atomic_attack_identifier_hash FROM "AttackResultEntries"
+                    )
+                    AND cls IS NOT NULL"""
                 )
             ).fetchall()
         return sorted(row[0] for row in rows)
@@ -983,13 +978,16 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
             func.json_extract(AttackResultEntry.attribution_data, '$."seed_group_id"'),
             "",
         )
-        seeds = func.json_each(
-            AttackResultEntry.atomic_attack_identifier,
-            "$.children.seed_identifiers",
-        ).table_valued("value", joins_implicitly=True)
-        identifier_seed_key = (
-            select(func.group_concat(func.json_extract(seeds.c.value, "$.hash"), ","))
-            .select_from(seeds)
-            .scalar_subquery()
+        seeds = AtomicAttackSeedIdentifierEntry
+        # group_concat takes no ORDER BY before SQLite 3.44, so concatenate from a subquery ordered by
+        # position, as the SQL Server key orders WITHIN GROUP; SQLite never flattens an ordered
+        # subquery into an aggregate, so the aggregate reads the seeds in that order.
+        ordered_seeds = (
+            select(seeds.seed_identifier_hash)
+            .where(seeds.atomic_attack_identifier_hash == AttackResultEntry.atomic_attack_identifier_hash)
+            .order_by(seeds.position)
+            .correlate(AttackResultEntry)
+            .subquery()
         )
+        identifier_seed_key = select(func.group_concat(ordered_seeds.c.seed_identifier_hash, ",")).scalar_subquery()
         return atomic_name, technique_hash, attributed_seed_group_id, identifier_seed_key

@@ -2453,6 +2453,7 @@ def _try_instantiate_converter(converter_name: str):
         "PromptTemplateConverter": {"template": "Test {{ prompt }}"},
         "ImagePromptStyleConverter": {"filter_name": "gritty_documentary"},
         "JsonFieldConverter": {"json_pointer": "/state"},
+        "BeaufortConverter": {"key": "testvalue"},
         "VigenereConverter": {"key": "testvalue"},
         "ColumnarTranspositionConverter": {"key": "testvalue"},
         "GridCompositeConverter": {"innocuous_images": ["a.png", "b.png", "c.png"]},

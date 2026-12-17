@@ -34,7 +34,7 @@ inline columns. Upgrade a deployment's database before deploying code from this 
   the scenario's own eval hash and no filter reads it, so it is not kept per result.
 
 Revision ID: b8e2d4f6a0c3
-Revises: 9eb25f4dd8ef
+Revises: 4a7c2e9f1b36
 Create Date: 2026-12-11 12:00:00.000000
 """
 
@@ -51,7 +51,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "b8e2d4f6a0c3"
-down_revision: str | None = "9eb25f4dd8ef"
+down_revision: str | None = "4a7c2e9f1b36"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
