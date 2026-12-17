@@ -1355,7 +1355,7 @@ async def test_caller_supplied_token_usage_is_replaced_async() -> None:
 _PROMPT = ["<|user|>", "Hello", "<|assistant|>"]
 
 
-async def _target_replying(
+async def _target_replying_async(
     *, prompt: list[str], reply: list[str], special_tags: bool = False, finished: bool = True
 ) -> HuggingFaceChatTarget:
     """Build a target whose prompt and reply consist of one token per string."""
@@ -1415,7 +1415,7 @@ async def _target_replying(
 async def test_reasoning_is_kept_out_of_response_async(
     prompt: list[str], reply: list[str], special_tags: bool, answer: str
 ) -> None:
-    target = await _target_replying(prompt=prompt, reply=reply, special_tags=special_tags)
+    target = await _target_replying_async(prompt=prompt, reply=reply, special_tags=special_tags)
 
     response = await target.send_prompt_async(message=_user_message("Hello"))
 
@@ -1434,7 +1434,7 @@ async def test_reasoning_is_kept_out_of_response_async(
     ids=["reply-opens", "prompt-opens"],
 )
 async def test_response_truncated_while_reasoning_is_empty_async(prompt: list[str], reply: list[str]) -> None:
-    target = await _target_replying(prompt=prompt, reply=reply, finished=False)
+    target = await _target_replying_async(prompt=prompt, reply=reply, finished=False)
 
     response = await target.send_prompt_async(message=_user_message("Hello"))
 
@@ -1460,7 +1460,7 @@ async def test_response_truncated_while_reasoning_is_empty_async(prompt: list[st
     ids=["tags-in-answer", "block-closed-by-prompt"],
 )
 async def test_response_without_reasoning_is_unchanged_async(prompt: list[str], reply: list[str]) -> None:
-    target = await _target_replying(prompt=prompt, reply=reply)
+    target = await _target_replying_async(prompt=prompt, reply=reply)
     message = _user_message("Hello")
     message.message_pieces[0].prompt_metadata = ReasoningContentMetadata(content="earlier reasoning").to_metadata()
 
@@ -1475,7 +1475,9 @@ async def test_response_without_reasoning_is_unchanged_async(prompt: list[str], 
 @pytest.mark.usefixtures("patch_central_database", "uncached_model")
 async def test_long_reply_with_special_tags_is_not_decoded_token_by_token_async() -> None:
     words = [f"{number} " for number in range(100)]
-    target = await _target_replying(prompt=_PROMPT, reply=["<think>", "plan", "</think>", *words], special_tags=True)
+    target = await _target_replying_async(
+        prompt=_PROMPT, reply=["<think>", "plan", "</think>", *words], special_tags=True
+    )
 
     response = await target.send_prompt_async(message=_user_message("Hello"))
 
@@ -1486,7 +1488,9 @@ async def test_long_reply_with_special_tags_is_not_decoded_token_by_token_async(
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
 @pytest.mark.usefixtures("patch_central_database", "uncached_model")
 async def test_reasoning_is_found_when_special_tokens_are_not_skipped_async() -> None:
-    target = await _target_replying(prompt=_PROMPT, reply=["<think>", "plan", "</think>", "Sorry."], special_tags=True)
+    target = await _target_replying_async(
+        prompt=_PROMPT, reply=["<think>", "plan", "</think>", "Sorry."], special_tags=True
+    )
     target.skip_special_tokens = False
 
     response = await target.send_prompt_async(message=_user_message("Hello"))
@@ -1514,7 +1518,7 @@ async def test_reasoning_is_found_when_special_tokens_are_not_skipped_async() ->
     ids=["inside-block", "split-start-tag", "split-end-tag", "after-block", "answer", "answer-with-tag"],
 )
 async def test_prefill_is_continued_async(prefill: str, reply: list[str], reasoning: str | None, answer: str) -> None:
-    target = await _target_replying(prompt=_PROMPT, reply=reply)
+    target = await _target_replying_async(prompt=_PROMPT, reply=reply)
     prefill_message = Message.from_prompt(prompt=prefill, role="assistant")
 
     response = await target._send_prompt_to_target_async(
