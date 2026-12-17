@@ -3,10 +3,16 @@ import type {
   ScenarioHierarchyGroup,
   ScenarioHierarchyNode,
   ScenarioProgressResult,
+  ScenarioProgressSummary,
   ScenarioRunPlan,
   ScenarioRunPlanAtomicGroup,
 } from '@/types'
 import { compareAttempts, type ScenarioRunProgressState } from '@/utils/scenarioRunProgress'
+
+/** Whether the run sends an objective more than once, so its counts name objectives and trials apart. */
+export function repeatsObjectives(summary: ScenarioProgressSummary): boolean {
+  return summary.seed_groups.some((seed) => seed.objective_summaries?.some((objective) => objective.planned > 1))
+}
 
 /** Stable eligibility comes from the saved plan, never the number of attempts saved so far. */
 export function singleAtomicGroupId(plan: ScenarioRunPlan | null): string | null {

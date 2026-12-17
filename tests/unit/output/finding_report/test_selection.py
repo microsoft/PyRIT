@@ -199,7 +199,7 @@ async def test_finding_report_links_only_available_evidence_with_a_conversation(
 
     def link_for(resolved: ResolvedFindingEvidence, conversation_id: str) -> str:
         targets.append((resolved, conversation_id))
-        return f"link-{len(targets)}"
+        return f"https://pyrit.example.test/link-{len(targets)}"
 
     (entry,) = build_finding_report(selection=selected, fields=get_active_finding_fields(), link_for=link_for).findings
 
@@ -210,7 +210,7 @@ async def test_finding_report_links_only_available_evidence_with_a_conversation(
             title="main",
             summary=(FindingReportField(label="Outcome", value="Success"), NOT_SCORED),
             details=(),
-            link_url="link-1",
+            link_url="https://pyrit.example.test/link-1",
             available=True,
         ),
         FindingReportEvidence(
