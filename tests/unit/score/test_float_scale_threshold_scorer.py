@@ -640,23 +640,36 @@ async def test_replay_applies_the_wrappers_threshold_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_replay_accepts_a_single_piece_message_async(sqlite_instance: MemoryInterface) -> None:
+@pytest.mark.parametrize("include_reasoning", [False, True], ids=["text", "text_and_reasoning"])
+async def test_replay_accepts_one_supported_piece_async(
+    *, sqlite_instance: MemoryInterface, include_reasoning: bool
+) -> None:
     target = _judge_target(responses=[_rating(8)])
-    scorer = FloatScaleThresholdScorer(scorer=_scale_scorer(target=target), threshold=0.5)
-    message = await store_message_async(MessagePiece(role="assistant", original_value="answer").to_message())
+    leaf = _scale_scorer(target=target)
+    scorer = FloatScaleThresholdScorer(scorer=leaf, threshold=0.5)
+    answer = MessagePiece(role="assistant", original_value="answer")
+    pieces = [answer]
+    if include_reasoning:
+        reasoning = MessagePiece(role="assistant", original_value="thinking", original_value_data_type="reasoning")
+        pieces.insert(0, reasoning)
+    message = await store_message_async(Message(message_pieces=pieces))
     scorable = MessageScorable.from_message(message)
     (live,) = await scorer.score_async(scorable=scorable, expectation=_REPLAY_EXPECTATION)
     (observation,) = await sqlite_instance.get_observations_async(observation_ids=live.observation_ids)
+    assert observation.scored_message_piece_id == answer.id
 
-    (replay,) = await scorer.score_observation_async(observation=observation, expectation=_REPLAY_EXPECTATION)
+    stricter = FloatScaleThresholdScorer(scorer=leaf, threshold=0.9)
+    (replay,) = await stricter.score_observation_async(observation=observation, expectation=_REPLAY_EXPECTATION)
 
-    assert replay.get_value() is True
+    assert live.get_value() is True
+    assert replay.get_value() is False
     assert replay.scorable == scorable
-    assert target.send_prompt_async.call_count == 1
+    assert replay.observation_ids == [observation.id]
+    target.send_prompt_async.assert_awaited_once()
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_replay_rejects_a_single_judgment_for_a_multi_piece_message_async(
+async def test_replay_rejects_a_single_judgment_for_two_supported_pieces_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
     target = _judge_target(responses=[_rating(2), _rating(8)])

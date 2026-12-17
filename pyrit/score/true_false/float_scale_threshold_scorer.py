@@ -23,6 +23,7 @@ from pyrit.models import (
 )
 from pyrit.score.float_scale.float_scale_score_aggregator import FloatScaleAggregatorFunc, FloatScaleScoreAggregator
 from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer
+from pyrit.score.message_scorer import MessageScorer
 from pyrit.score.observation.execution import (
     NonReplayableObservationError,
     _merge_observation_ids,
@@ -54,8 +55,8 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
     """
     A scorer that applies a threshold to a float scale score to make it a true/false score.
 
-    ``score_observation_async`` raises ``NonReplayableObservationError`` when replaying
-    an individual piece of a multi-piece message.
+    For a multi-piece message, ``score_observation_async`` requires a judgment
+    of the sole piece supported by the wrapped scorer.
     """
 
     ORIGINAL_FLOAT_VALUE_KEY: str = ORIGINAL_FLOAT_VALUE_KEY
@@ -198,6 +199,37 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
         )
         return self._threshold_child_scores(scores=scores, expectation=expectation, scorable=scorable)
 
+    async def _resolve_observation_evidence_async(self, *, observation: Observation) -> _ObservationEvidence:
+        """
+        Check that a single judgment covers every input to the threshold.
+
+        Returns:
+            _ObservationEvidence: The evidence for the wrapped scorer to replay.
+
+        Raises:
+            NonReplayableObservationError: If the judgment cannot reproduce the full aggregate.
+        """
+        evidence = await super()._resolve_observation_evidence_async(observation=observation)
+        scorable = observation.scorable
+        if (
+            not isinstance(scorable, MessageScorable)
+            or len(scorable.message_piece_ids) == 1
+            or observation.scored_message_piece_id is None
+        ):
+            return evidence
+
+        # The resolved evidence is the judge's response, not the message it judged.
+        if isinstance(self._scorer, MessageScorer):
+            try:
+                supported_ids = await self._scorer._get_supported_piece_ids_async(scorable=scorable)
+            except ValueError as error:
+                raise NonReplayableObservationError(str(error)) from error
+            if supported_ids == [observation.scored_message_piece_id]:
+                return evidence
+        raise NonReplayableObservationError(
+            "A single judgment must cover the only supported piece of a multi-piece message."
+        )
+
     def _score_observation(
         self, *, observation: Observation, evidence: _ObservationEvidence, expectation: ScoringExpectation | None
     ) -> list[Score]:
@@ -209,18 +241,8 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
                 containing one completed or undetermined true/false score.
 
         Raises:
-            NonReplayableObservationError: If the judgment covers only one piece of a multi-piece
-                message or the wrapped scorer cannot replay the observation.
+            NonReplayableObservationError: If the wrapped scorer cannot replay the observation.
         """
-        if (
-            isinstance(observation.scorable, MessageScorable)
-            and len(observation.scorable.message_piece_ids) > 1
-            and observation.scored_message_piece_id is not None
-        ):
-            raise NonReplayableObservationError(
-                "Cannot replay a threshold verdict for a multi-piece message from a single piece's judgment."
-            )
-
         # The wrapped scorer gets the subset live scoring sends, so a judgment replay passes its
         # expectation-fingerprint check. Its own NonReplayableObservationError reaches the caller.
         scores = self._scorer._score_observation(

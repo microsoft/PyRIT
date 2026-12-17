@@ -1108,7 +1108,7 @@ class Scorer(Identifiable, abc.ABC):
             raise NonReplayableObservationError(
                 f"Observation {observation.id} does not match its canonical stored evidence."
             )
-        evidence = await _ObservationEvidenceResolver(memory=self._memory).resolve_async(observation=observation)
+        evidence = await self._resolve_observation_evidence_async(observation=observation)
         scores = self._score_observation(
             observation=observation,
             evidence=evidence,
@@ -1274,6 +1274,15 @@ class Scorer(Identifiable, abc.ABC):
             and scorable.names_same_evidence(score.scorable)
         ]
         return sorted(matches, key=lambda score: (score.timestamp, str(score.id)), reverse=True)
+
+    async def _resolve_observation_evidence_async(self, *, observation: Observation) -> _ObservationEvidence:
+        """
+        Resolve the stored evidence required to replay a canonical observation.
+
+        Returns:
+            _ObservationEvidence: Validated evidence for the scorer's pure replay step.
+        """
+        return await _ObservationEvidenceResolver(memory=self._memory).resolve_async(observation=observation)
 
     def _score_observation(
         self,

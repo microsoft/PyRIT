@@ -1619,6 +1619,19 @@ class MessageScorer(Scorer):
             return True
         return any(self._validator.is_role_supported(message_piece=piece) for piece in message.message_pieces)
 
+    async def _get_supported_piece_ids_async(self, *, scorable: MessageScorable) -> list[uuid.UUID]:
+        """
+        Apply the live message filters without calling the judge.
+
+        Returns:
+            list[uuid.UUID]: IDs of the readable pieces supported by this scorer.
+        """
+        message = await self._message_resolver.resolve_async(scorable=scorable, memory=self._memory)
+        scoring_message = self._build_scoring_message(message=message)
+        if scoring_message is None:
+            return []
+        return [piece.id for piece in self._get_supported_pieces(scoring_message)]
+
     def _get_supported_pieces(self, message: Message) -> list[MessagePiece]:
         """
         Get a list of supported message pieces for this scorer.
