@@ -223,12 +223,19 @@ to `POST /api/scenarios/catalog/{scenario_name}/estimate` or `POST /api/scenario
 ```
 
 Selections are dataset-scoped and limited to 100 examples. They replace the
-scenario's default population without caps or resampling; named sources, filters,
-limits, and fetch overrides cannot be combined with them. Estimates inspect stored
-records without loading legacy prompt templates. Launch preserves objective
-conditions and decomposition relationships, prompt fields, and technique flags.
+scenario's default population and pass to the scenario as inline seed groups,
+each keyed by its dataset's name. All of them run, in request order, without caps
+or resampling; named sources, filters, limits, and fetch overrides cannot be
+combined with them. A selected technique that can't run an example skips it, or
+runs it with only its objective where the technique allows, under the run's
+incompatible-technique policy and with a warning in the server log, as it does
+for dataset groups. A conflict doesn't fail the request. Estimates build the
+groups from stored records without loading legacy prompt templates, and count
+every selected example, so the estimate is approximate when a technique skips
+some. Launch preserves objective conditions and decomposition relationships,
+prompt fields, and technique flags.
 Invalid keys, duplicate or missing examples, conflicting dataset settings, and
-unsupported scenarios, group shapes, or techniques return 400. The explicit
+unsupported scenarios or group shapes return 400. The explicit
 `POST /api/scenarios/catalog/{scenario_name}/datasets/load` route also rejects
 `example_selection` with 400 `conflicting_mode`. Changed content or membership
 returns 409 from estimate and launch; oversized lists return 422.

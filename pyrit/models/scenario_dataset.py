@@ -3,7 +3,6 @@
 
 """Shared scenario dataset inputs and selection capabilities."""
 
-from collections.abc import Sequence
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -109,62 +108,8 @@ DatasetExampleSelectionErrorCode = Literal[
 """Stable codes an exact example selection error reports."""
 
 
-def _describe_reference(
-    *, selection_key: str | None, example_id: UUID | None, seed_group_index: int | None = None
-) -> str:
-    """
-    Name a selected seed group the way selection errors do.
-
-    Returns:
-        str: ``selection_key=... example_id=...`` for a stored example, ``seed_group_index=...`` for a
-            seed group passed inline, or an empty string when neither is known.
-    """
-    if selection_key is not None:
-        return f"selection_key={selection_key!r}" + (f" example_id={example_id}" if example_id is not None else "")
-    return f"seed_group_index={seed_group_index}" if seed_group_index is not None else ""
-
-
-class DatasetExampleSelectionIssue(BaseModel):
-    """
-    A technique that can't run one seed group of an exact selection unchanged.
-
-    A stored example is identified by ``selection_key`` and, when known, ``example_id``; a seed group
-    passed inline, by ``seed_group_index``, its position in the seed groups the caller passed. An issue
-    holds one of the two identities, or neither when the seed group can't be traced back to the selection.
-    """
-
-    model_config = ConfigDict(extra="ignore", frozen=True)
-
-    technique: str = Field(..., min_length=1, description="The technique that can't run the seed group unchanged")
-    reason: str = Field(..., description="Why the technique can't run it unchanged, without seed text")
-    selection_key: str | None = Field(None, description="Browse key of the stored example, when it is one")
-    example_id: UUID | None = Field(None, description="Example id of the stored example, when it is known")
-    seed_group_index: int | None = Field(None, ge=0, description="Position of the seed group passed inline")
-
-    @model_validator(mode="after")
-    def _validate_identity(self) -> Self:
-        if self.seed_group_index is not None and (self.selection_key is not None or self.example_id is not None):
-            raise ValueError("An issue identifies a stored example or an inline seed group, not both.")
-        if self.example_id is not None and self.selection_key is None:
-            raise ValueError("A stored example's example_id needs its selection_key.")
-        return self
-
-    def describe(self) -> str:
-        """
-        Describe this issue without seed text.
-
-        Returns:
-            str: Which seed group it is, the technique, and the reason.
-        """
-        reference = _describe_reference(
-            selection_key=self.selection_key, example_id=self.example_id, seed_group_index=self.seed_group_index
-        )
-        problem = f"Technique '{self.technique}' cannot run this example unchanged: {self.reason}"
-        return f"{reference} {problem}" if reference else problem
-
-
 class DatasetExampleSelectionError(ValueError):
-    """An exact example selection cannot be resolved, or cannot run as given."""
+    """An exact example selection cannot be resolved."""
 
     def __init__(
         self,
@@ -173,58 +118,25 @@ class DatasetExampleSelectionError(ValueError):
         detail: str,
         selection_key: str | None = None,
         example_id: UUID | None = None,
-        issues: Sequence[DatasetExampleSelectionIssue] = (),
     ) -> None:
         """
         Record a stable selection error.
 
         Args:
             code: Stable error code such as ``stale`` or ``missing``.
-            detail: Explanation that does not include seed text. With ``issues``, it names each one.
-            selection_key: Browse key of the offending reference, or of the first issue's, when there is one.
-            example_id: Example id of the offending reference, or of the first issue's, when there is one.
-            issues: Every problem found, such as each technique that can't run a selected seed group unchanged.
+            detail: Explanation that does not include seed text.
+            selection_key: Browse key of the offending reference, when there is one.
+            example_id: Example id of the offending reference, when there is one.
         """
         self.code = code
         self.selection_key = selection_key
         self.example_id = example_id
-        self.issues = tuple(issues)
-        # With issues, the detail names each issue's seed group, so the first one's isn't repeated.
-        reference = "" if self.issues else _describe_reference(selection_key=selection_key, example_id=example_id)
-        super().__init__(f"{code}: {reference} {detail}" if reference else f"{code}: {detail}")
-
-    @classmethod
-    def from_issues(cls, *, issues: Sequence[DatasetExampleSelectionIssue]) -> Self:
-        """
-        Report every technique conflict of an exact selection as one ``unsupported`` error.
-
-        The error's ``selection_key`` and ``example_id`` are the first issue's, and its message names every
-        issue. One stored example's issue gives the same message as an error raised for that example alone.
-
-        Args:
-            issues: The conflicts, in the order to report them.
-
-        Returns:
-            Self: The error, with ``issues`` holding every conflict.
-
-        Raises:
-            ValueError: If ``issues`` is empty.
-        """
-        if not issues:
-            raise ValueError("A selection error needs at least one issue.")
-        lines = [issue.describe() for issue in issues]
-        detail = (
-            lines[0]
-            if len(lines) == 1
-            else f"{len(lines)} technique conflicts:\n" + "\n".join(f"- {line}" for line in lines)
-        )
-        return cls(
-            code="unsupported",
-            detail=detail,
-            selection_key=issues[0].selection_key,
-            example_id=issues[0].example_id,
-            issues=issues,
-        )
+        reference = ""
+        if selection_key is not None:
+            reference = f" selection_key={selection_key!r}"
+            if example_id is not None:
+                reference += f" example_id={example_id}"
+        super().__init__(f"{code}:{reference} {detail}")
 
 
 class DatasetExampleReference(BaseModel):

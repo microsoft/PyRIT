@@ -250,7 +250,7 @@ def test_deprecated_total_preserves_default_source_cap() -> None:
     assert legacy.get_size_budget() == canonical.get_size_budget() == BoundedDatasetSize(value=5)
 
 
-@pytest.mark.parametrize(("total", "expected"), [(None, 5), ("", 5), ("default", 5), ("all", 8), (3, 3), (9, 8)])
+@pytest.mark.parametrize(("total", "expected"), [(None, 8), ("", 8), ("default", 8), ("all", 8), (3, 3), (9, 8)])
 async def test_inline_total_alias_parity_async(*, total: DatasetLimit, expected: int) -> None:
     seeds = [SeedObjective(value=str(index)) for index in range(8)]
     with pytest.warns(DeprecationWarning):
@@ -332,7 +332,7 @@ async def test_default_limits_match_omission_async(*, memory: MagicMock, default
         groups = await config.get_attack_groups_by_dataset_async()
     assert {name: len(population) for name, population in groups.items()} == {"a": 5, "b": 5}
     inline = DatasetAttackConfiguration(seeds=dataset("inline").seeds, max_total=default)
-    assert len(await inline.get_attack_seed_groups_async()) == 5
+    assert len(await inline.get_attack_seed_groups_async()) == 12
 
 
 @pytest.mark.parametrize("default", [None, "", "default"])
@@ -355,13 +355,13 @@ async def test_default_overrides_preserve_existing_caps_async(*, memory: MagicMo
 def test_limit_setters_use_constructor_defaults(default: DatasetLimit) -> None:
     config = DatasetAttackConfiguration(seeds=dataset("inline").seeds, max_total=2)
     config.max_total = default
-    assert config.max_total == 5
-    with pytest.warns(DeprecationWarning):
-        config.max_dataset_size = "all"
     assert config.max_total == "all"
     with pytest.warns(DeprecationWarning):
+        config.max_dataset_size = 3
+    assert config.max_total == 3
+    with pytest.warns(DeprecationWarning):
         config.max_dataset_size = default
-    assert config.max_total == 5
+    assert config.max_total == "all"
     named = DatasetAttackConfiguration(sources=[DatasetSource(name="a")], max_per_dataset="all")
     named.max_per_dataset = default
     assert named.max_per_dataset == 5

@@ -96,7 +96,7 @@ def make_objectives(*values: str) -> list[SeedObjective]:
 
 @pytest.mark.parametrize(
     ("kwargs", "expected"),
-    [({}, 5), ({"max_total": None}, 5), ({"max_total": "all"}, 8), ({"max_total": 2}, 2)],
+    [({}, 8), ({"max_total": None}, 8), ({"max_total": "all"}, 8), ({"max_total": 2}, 2)],
 )
 async def test_default_limit_and_explicit_overrides(*, kwargs: dict[str, int | str | None], expected: int) -> None:
     config = DatasetAttackConfiguration(seeds=make_objectives(*(str(index) for index in range(8))), **kwargs)

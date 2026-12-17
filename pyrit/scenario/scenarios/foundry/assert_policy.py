@@ -764,7 +764,6 @@ class AssertPolicy(Scenario):
                 technique_name="baseline",
                 dataset_name="selected datasets",
                 policy=IncompatibleTechniquePolicy.SKIP,
-                optional=True,
             ),
             key=self._get_generation_order,
         )

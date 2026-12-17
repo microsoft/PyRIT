@@ -929,9 +929,7 @@ class Scenario(ABC):
         ``set_params_from_args`` should be called first for a request-specific
         estimate. Omitted values use the same declared defaults, aggregate
         expansion, dataset limits, and baseline policy as ``initialize_async``.
-        Named-dataset contents are not read. An exact example selection reports its
-        already resolved count and does not build seeds. The initialized run plan
-        supplies exact counts for every other population.
+        Named-dataset contents are not read. The initialized run plan supplies exact counts.
 
         Args:
             target_is_configured: Whether a concrete objective target has been resolved.
@@ -946,10 +944,9 @@ class Scenario(ABC):
         self._resolve_runtime_configuration(require_objective_target=False)
         if target_is_configured and self._objective_target is None:
             raise ValueError("target_is_configured requires a resolved objective_target")
-        exact_population = self._dataset_config.has_exact_population
-        budget = self._dataset_config.get_size_budget() if exact_population else self._get_run_size_budget()
+        budget = self._get_run_size_budget()
         cap = self._dataset_config.max_total
-        if not exact_population and cap != "all" and isinstance(budget, BoundedDatasetSize):
+        if cap != "all" and isinstance(budget, BoundedDatasetSize):
             budget = BoundedDatasetSize(value=min(cap, budget.value))
         dataset_limit = self._get_dataset_limit_input()
         if isinstance(budget, IndeterminateDatasetSize):
@@ -970,12 +967,6 @@ class Scenario(ABC):
         values["dataset_size"] = budget
         values["dataset_limit"] = dataset_limit
         if estimate.status is ScenarioRunSizeEstimateStatus.Unavailable:
-            return ScenarioRunSizeEstimate.model_validate(values)
-        if exact_population:
-            values["note"] = (
-                "Count is the resolved example count times the scenario's current technique and baseline policy. "
-                + (estimate.note or "")
-            )
             return ScenarioRunSizeEstimate.model_validate(values)
         if estimate.status is ScenarioRunSizeEstimateStatus.Exact:
             values["status"] = ScenarioRunSizeEstimateStatus.Approximate
@@ -1398,7 +1389,7 @@ class Scenario(ABC):
             return
         population = await config.get_attack_groups_by_dataset_async(apply_sampling=False)
         try:
-            await asyncio.to_thread(self._check_selected_population, population)
+            await asyncio.to_thread(self._check_dataset_population, population)
         except TechniqueResolutionError:
             return
 
@@ -1475,33 +1466,18 @@ class Scenario(ABC):
             allowed.update(self._required_data.dataset_names)
         return allowed
 
-    def _check_selected_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        """
-        Check a selected population before sampling. Launch, estimates and refresh validation all use this.
-
-        An exact population keeps every group, and its attack build reports each group a selected technique
-        can't run unchanged, so only the scenario's input contract is checked. Any other population is also
-        assessed, so it fails when no selected technique or baseline can use it.
-        """
-        if self._dataset_config.has_exact_population:
-            self._validate_population_contract(population)
-        else:
-            self._check_dataset_population(population)
-
     def _check_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> PopulationCoverage:
         """
         Validate a selected population, then find the groups each technique and the baseline can use.
 
+        Launch, estimates and refresh validation all use this one sequence.
+
         Returns:
             PopulationCoverage: The usable and eligible groups.
         """
-        self._validate_population_contract(population)
-        return self._assess_dataset_population(population)
-
-    def _validate_population_contract(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        """Check a selected population against the scenario's input contract, without assessing techniques."""
         self._validate_dataset_population(population)
         self._validate_dataset_assessment_population(population)
+        return self._assess_dataset_population(population)
 
     def _assess_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> PopulationCoverage:
         """
@@ -1692,7 +1668,7 @@ class Scenario(ABC):
 
     async def _validate_prepared_population_async(self) -> None:
         population = await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=False)
-        await asyncio.to_thread(self._check_selected_population, population)
+        await asyncio.to_thread(self._check_dataset_population, population)
 
     def _validate_runtime_configuration(self) -> None:
         """
@@ -1786,27 +1762,6 @@ class Scenario(ABC):
         if local_factory is not None:
             factories[local_factory.name] = local_factory
         return factories
-
-    def _get_selected_technique_factories(self) -> dict[str, "AttackTechniqueFactory"]:
-        """
-        Return the factory this scenario runs for each selected concrete technique.
-
-        Resolves the selection from ``params`` with ``_resolve_scenario_techniques`` and
-        looks each technique up in ``_get_readiness_factories``, the same view readiness
-        and execution use. A scenario's own precedence therefore applies, for example
-        registered factories over catalog defaults in ``AdaptiveScenario``, scenario-local
-        factories, and a run-local edit. Techniques without a factory are omitted.
-
-        Returns:
-            dict[str, AttackTechniqueFactory]: Factories keyed by technique name, in selection order.
-        """
-        factories = self._get_readiness_factories()
-        selected = self._resolve_scenario_techniques(scenario_techniques=self.params.get("scenario_techniques"))
-        return {
-            technique.value: factory
-            for technique in selected
-            if (factory := factories.get(technique.value)) is not None
-        }
 
     @staticmethod
     def _get_target_requirements(factory: "AttackTechniqueFactory") -> "TechniqueRequirements":
@@ -2291,14 +2246,7 @@ class Scenario(ABC):
             stored_run_plan=stored_plan,
             is_resume=is_resume,
         )
-        with (
-            override_default_adversarial_target(self._resolved_adversarial_target),
-            self._dataset_config._attack_building_scope(
-                planned_groups=[group for groups in seed_groups_by_dataset.values() for group in groups]
-                if stored_result is not None
-                else None
-            ),
-        ):
+        with override_default_adversarial_target(self._resolved_adversarial_target):
             atomic_attacks = await self._build_atomic_attacks_async(context=context)
         # Every atomic attack runs once per trial. Each trial is its own atomic group, so trials resume
         # independently, and analytics group them back into one objective by technique and scorer.
@@ -2958,9 +2906,8 @@ class Scenario(ABC):
         selection = await self._dataset_config._resolve_attack_groups_async()
         population = selection.select(apply_sampling=False)
         # The checks run every technique's rules on every group; keep that work off the event loop.
-        # An exact population is never sampled.
-        if not apply_sampling or self._dataset_config.has_exact_population:
-            await asyncio.to_thread(self._check_selected_population, population)
+        if not apply_sampling:
+            await asyncio.to_thread(self._check_dataset_population, population)
             return population
         return await asyncio.to_thread(self._sample_dataset_population, population=population, selection=selection)
 

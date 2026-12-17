@@ -331,8 +331,9 @@ class TestJailbreakInitialization:
         estimate = await scenario.get_run_size_estimate_async()
         assert estimate.estimated_attack_count is None
         assert estimate.minimum_attack_count is None
-        assert estimate.maximum_attack_count == 10
-        assert [component.count for component in estimate.components] == [5, 5]
+        # The one inline group is counted as given; the larger cap doesn't raise the budget.
+        assert estimate.maximum_attack_count == 2
+        assert [component.count for component in estimate.components] == [1, 1]
 
         mock_objective_target.configuration.includes.return_value = supports_system
         scenario.set_params_from_args(args={**args, "objective_target": mock_objective_target})
