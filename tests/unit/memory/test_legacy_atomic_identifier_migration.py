@@ -10,6 +10,7 @@ import importlib
 import json
 import logging
 import logging.handlers
+import math
 import os
 import sys
 import time
@@ -745,6 +746,36 @@ def test_inline_drop_downgrade_restores_inline_identifiers(legacy_engine) -> Non
     assert json.loads(restored["invalid_object"]) == {_SENTINEL_KEY: _INVALID_OBJECT}
     assert restored["sql_null"] is None
     assert resolved["pre_v1"] == _expected_links(names=["pre_v1"])["pre_v1"]
+    assert again == upgraded
+
+
+def test_inline_drop_downgrade_keeps_values_the_database_json_functions_reject(legacy_engine) -> None:
+    # SQLite's json_set rejects NaN before 3.42 and writes it as null from 3.42 on; SQL Server's
+    # JSON_MODIFY rejects it. The downgrade stamps the evaluation hash in Python, as the upgrade reads it.
+    attack = AttackIdentifier(
+        class_name="NaNAttack",
+        class_module="tests",
+        objective_target=TargetIdentifier(class_name="Target", class_module="tests", temperature=float("nan")),
+    )
+    identifier = AtomicAttackIdentifier.build(attack_identifier=attack).with_eval_hash("4" * 64).model_dump()
+    columns = ("atomic_attack_identifier_hash", "atomic_attack_eval_hash")
+    with legacy_engine.begin() as connection:
+        config = _make_config(connection=connection)
+        command.upgrade(config, _INLINE.down_revision)
+        ids = {"nan": _insert_inline_result(connection, raw=json.dumps(identifier), link=None)}
+        command.upgrade(config, "head")
+        upgraded = {column: _result_values(connection=connection, ids=ids, column=column) for column in columns}
+        command.downgrade(config, _INLINE.down_revision)
+        restored = json.loads(_result_values(connection=connection, ids=ids, column="atomic_attack_identifier")["nan"])
+        command.upgrade(config, "head")
+        again = {column: _result_values(connection=connection, ids=ids, column=column) for column in columns}
+    target = restored["children"]["attack_technique"]["children"]["attack"]["children"]["objective_target"]
+    assert math.isnan(target["temperature"])
+    assert (restored["hash"], restored["eval_hash"]) == (identifier["hash"], "4" * 64)
+    assert upgraded == {
+        "atomic_attack_identifier_hash": {"nan": identifier["hash"]},
+        "atomic_attack_eval_hash": {"nan": "4" * 64},
+    }
     assert again == upgraded
 
 

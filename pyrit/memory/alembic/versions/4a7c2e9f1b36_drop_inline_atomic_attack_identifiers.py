@@ -362,32 +362,52 @@ def _restore_inline_identifiers(*, bind: sa.Connection) -> None:
     """
     Copy each linked identifier back inline, stamped with the result's own evaluation hash.
 
-    Results linked to a sentinel have no evaluation hash, so their sentinel comes back unchanged.
+    The hash is stamped on the parsed identifier, as the upgrade reads it, because the database
+    JSON functions cannot rewrite every stored identifier: SQLite's json_set rejects NaN before
+    3.42 and writes it as null from 3.42 on, and SQL Server's JSON_MODIFY rejects it. Results
+    linked to a sentinel have no evaluation hash, so their sentinel comes back unchanged.
     """
-    if bind.dialect.name == "mssql":
-        statement = f"""
-            UPDATE result
-            SET [{_INLINE_COLUMN}] = JSON_MODIFY(
-                identifier.identifier_json, '$.eval_hash', result.[{_EVAL_HASH_COLUMN}]
-            )
-            FROM [{_TABLE}] AS result
-            JOIN [AtomicAttackIdentifiers] AS identifier
-                ON identifier.hash = result.atomic_attack_identifier_hash
-        """
-    else:
-        statement = f"""
-            UPDATE "{_TABLE}"
-            SET {_INLINE_COLUMN} = (
-                SELECT CASE
-                    WHEN "{_TABLE}".{_EVAL_HASH_COLUMN} IS NULL THEN json_remove(identifier_json, '$.eval_hash')
-                    ELSE json_set(identifier_json, '$.eval_hash', "{_TABLE}".{_EVAL_HASH_COLUMN})
-                END
-                FROM "AtomicAttackIdentifiers"
-                WHERE "AtomicAttackIdentifiers".hash = "{_TABLE}".atomic_attack_identifier_hash
-            )
-            WHERE atomic_attack_identifier_hash IS NOT NULL
-        """
-    bind.execute(sa.text(statement))
+    results = sa.Table(
+        _TABLE,
+        sa.MetaData(),
+        sa.Column(_INLINE_COLUMN, sa.UnicodeText()),
+        autoload_with=bind,
+        include_columns=["id", _INLINE_COLUMN, "atomic_attack_identifier_hash", _EVAL_HASH_COLUMN],
+        resolve_fks=False,
+    )
+    identifiers = sa.table("AtomicAttackIdentifiers", sa.column("hash"), sa.column("identifier_json"))
+    page = (
+        sa.select(
+            results.c.id,
+            sa.cast(identifiers.c.identifier_json, sa.UnicodeText()),
+            results.c[_EVAL_HASH_COLUMN],
+        )
+        .select_from(results.join(identifiers, identifiers.c.hash == results.c.atomic_attack_identifier_hash))
+        .where(identifiers.c.identifier_json.is_not(None))
+        .order_by(results.c.id)
+        .limit(_BATCH_SIZE)
+    )
+    update = (
+        sa.update(results)
+        .where(results.c.id == sa.bindparam("result_id"))
+        .values({_INLINE_COLUMN: sa.bindparam("document")})
+    )
+    last_id = None
+    while True:
+        # Finish reading each batch before writing, including with pyodbc without MARS.
+        rows = bind.execute(page.where(results.c.id > last_id) if last_id is not None else page).all()
+        if not rows:
+            break
+        updates = []
+        for result_id, raw, eval_hash in rows:
+            document = json.loads(raw)
+            if eval_hash is None:
+                document.pop("eval_hash", None)
+            else:
+                document["eval_hash"] = eval_hash
+            updates.append({"result_id": result_id, "document": json.dumps(document)})
+        bind.execute(update, updates)
+        last_id = rows[-1].id
 
 
 def _create_analytics_facts_index(*, dialect: str, hash_column: str) -> None:
