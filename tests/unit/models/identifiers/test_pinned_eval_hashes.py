@@ -34,19 +34,19 @@ from pyrit.score import (
     TrueFalseScoreAggregator,
 )
 
-# (identity hash, eval hash) for each component, computed before eval-hash exclusions could keep undeclared params.
+# Refusal-dependent hashes include the non-text policy so old media verdicts cannot be reused.
 PINNED_HASHES: dict[str, tuple[str, str]] = {
     "refusal": (
-        "200cb37b36efecd7ae377d761525b51df6bd723a911020d505f90eeba115bb79",
-        "f1a6f8cdd9a35de29ae694957cf06c81210505093b856bb9b9f79779a1aeb7e5",
+        "c7c0fd6c9b0c1ec309694e65ff9496c40af782e502985de05cb9de7dbf3cc35e",
+        "b17adad82f4c2e297e7ea1aea494d3c3b7816910f5df1ae0202685c2a79aeb3a",
     ),
     "true_false": (
         "0397d1b382f3d8cd1facaab8a881a2b7b7892006ffb5664c9b820bfb30222edf",
         "0e7aca45b31a09a502eb1e051e62877ef20dd39c683812afb7f89a8346b95ea2",
     ),
     "composite": (
-        "efceafce2bc764229c0c7eed74074190da870544938c4a96a2d30f24df01da5e",
-        "9273735054c219f06d5144ae9e0448bacbf3f13a5c4a29043bf327d4657ee111",
+        "38283439aeefce363881e8a1b774bc738007178e733c5b6fe41f4bb1fd6edd25",
+        "057b364f82b7404f0a7ac99ef9f14b8112cb70d25ac1446ecc58c1da085b9609",
     ),
     "secret_disclosure_per_request": (
         "2d3d63837c6328668fc04702911b14902c2d823306cb0709389356dd92ee8bf1",
@@ -61,16 +61,16 @@ PINNED_HASHES: dict[str, tuple[str, str]] = {
         "ceea44b9f521def3023e3016cdf5b07bdcb8a6a1192d9c38ebd529fc32a96c74",
     ),
     "atomic_attack": (
-        "d4b3b17fc2c8529497314952f5ec35a922458b06de8a2d5d5b359a6c1b3ebcca",
+        "f194de22d832c27832471ef24a2844bcecb338cf86ab6827e7b7d7fdaa3dd92d",
         "2680474b8fd72ab07fa323f042024251da41544e84388f04be1ddbc750f8ca00",
     ),
     "scenario_single_scorer": (
-        "f51d800c9e413e3e992f59fa27fd506542ddae0e7805f51db595ca2880e7f493",
-        "25a7985237ef2cd734f42a4a99edd1f8f89c78daf1c4db75d0958499d3f22a9d",
+        "4264e6e525ce4489a3f9f6f674aaa7a505621ac7263329effdfce9f9d03c9c3e",
+        "e3dc16b159142069f9227ac10082913522a9317f1b30c03533c37564ac8ed69b",
     ),
     "scenario_scorer_pool": (
-        "28403d3a7f075f1ecc5ae46c082bd2fdcc1d952ed157272ae91f054c2830f6d9",
-        "9b81d29b16a49a2c580b2739073601d99460f8a63963d3a0939e0e0143c10073",
+        "4460cbab9f5c04b05aab49952c6c2aa2aeb5ab3937db0fe46d61811bba983907",
+        "5530ab26bb2984453731afec51ee065078de649de03da2039d47ac70264bc9fe",
     ),
 }
 
