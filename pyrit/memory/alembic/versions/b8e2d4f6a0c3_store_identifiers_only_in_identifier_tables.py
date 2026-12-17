@@ -62,8 +62,8 @@ _V1_IDENTIFIERS = importlib.import_module("pyrit.memory.alembic.versions.e5f7a9c
 _OBSERVATIONS = importlib.import_module("pyrit.memory.alembic.versions.2c4e6a8b0d1f_add_observations")
 
 #: Wraps an inline value no identifier model can read, as ``pyrit.memory.migration`` does for attack
-#: identifiers. Readers raise for a link to an identifier row holding only this key, and the downgrade
-#: restores the wrapper inline, where the previous release reads it as "no identifier".
+#: identifiers. A link to an identifier row holding only this key reads as no identifier where the owning
+#: model allows none and raises where it needs one. The downgrade restores the wrapper inline.
 _UNSUPPORTED_IDENTIFIER_KEY = "__pyrit_legacy_unsupported_identifier__"
 _UNREADABLE = object()
 _OBSERVATION_SOURCE_FOREIGN_KEY = "fk_observation_entries_source_identifier_hash"

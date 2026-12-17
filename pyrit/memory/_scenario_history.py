@@ -201,8 +201,8 @@ class _ScenarioHistoryQueries:
                 )
             ),
         )
-        # Each run's identifiers live in their identifier tables; a run that links none reads as empty, and a link
-        # to a missing or unreadable row raises as the scenario result readers do.
+        # Each run's identifiers live in their identifier tables; a run that links none reads as empty, and other
+        # links follow the rule every identifier reader shares (_linked_identifier_json).
         statement = (
             statement.select_from(ScenarioResultEntry)
             .outerjoin(
@@ -233,14 +233,16 @@ class _ScenarioHistoryQueries:
                 scenario_name=row.scenario_name,
                 scenario_version=row.scenario_version,
                 pyrit_version=row.pyrit_version,
-                scenario_identifier=_history_identifier_json(row=row, link="scenario", table="ScenarioIdentifiers")
+                scenario_identifier=_history_identifier_json(
+                    row=row, link="scenario", table="ScenarioIdentifiers", optional=False
+                )
                 or {},
                 objective_target_identifier=_history_identifier_json(
-                    row=row, link="objective_target", table="TargetIdentifiers"
+                    row=row, link="objective_target", table="TargetIdentifiers", optional=True
                 )
                 or {},
                 objective_scorer_identifier=_history_identifier_json(
-                    row=row, link="objective_scorer", table="ScorerIdentifiers"
+                    row=row, link="objective_scorer", table="ScorerIdentifiers", optional=True
                 ),
                 status=row.scenario_run_state,
                 labels=row.labels or {},
@@ -334,7 +336,7 @@ class _ScenarioHistoryQueries:
         )
 
 
-def _history_identifier_json(*, row: Any, link: str, table: str) -> Any:
+def _history_identifier_json(*, row: Any, link: str, table: str, optional: bool) -> Any:
     """
     Return one history row's joined identifier JSON, refusing a link memory cannot read.
 
@@ -343,13 +345,15 @@ def _history_identifier_json(*, row: Any, link: str, table: str) -> Any:
             ``<link>_identifier`` columns.
         link (str): The link's column prefix, such as ``scenario`` or ``objective_target``.
         table (str): The identifier table the link names.
+        optional (bool): Whether a scenario result allows no identifier for this link.
 
     Returns:
-        Any: The identifier JSON, or None when the run links no identifier.
+        Any: The identifier JSON, or None when the run links no identifier or, where the identifier is
+            optional, links an unreadable legacy identifier.
 
     Raises:
-        MemoryDataException: If the run links an identifier whose row is missing, has no identifier JSON, or
-            holds an unreadable legacy identifier.
+        MemoryDataException: If the run links an identifier whose row is missing or has no identifier JSON, or,
+            where the identifier is required, holds an unreadable legacy identifier.
     """
     identifier_hash = getattr(row, f"{link}_identifier_hash")
     return _linked_identifier_json(
@@ -358,6 +362,7 @@ def _history_identifier_json(*, row: Any, link: str, table: str) -> Any:
         identifier_json=getattr(row, f"{link}_identifier"),
         link=f"Scenario result {row.id} links {link.replace('_', ' ')} identifier {identifier_hash}",
         table=table,
+        optional=optional,
     )
 
 

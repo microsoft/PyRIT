@@ -259,14 +259,15 @@ def _is_preserved_legacy_identifier(*, identifier_hash: str, identifier_json: ob
 
 
 def _linked_identifier_json(
-    *, identifier_hash: str | None, row_found: bool, identifier_json: object, link: str, table: str
+    *, identifier_hash: str | None, row_found: bool, identifier_json: object, link: str, table: str, optional: bool
 ) -> dict[str, Any] | None:
     """
     Return the identifier JSON of the row an owning row links, refusing a link memory cannot read.
 
     Every read of a linked identifier uses this one rule. An owning row that links no hash records no
-    identifier. A link to a missing row, to a row without identifier JSON, or to a row holding an
-    unreadable legacy value is damaged stored data, never "no identifier".
+    identifier. A link to a missing row or to a row without identifier JSON is damaged stored data, never
+    "no identifier". A link to a row holding an unreadable legacy value reads as no identifier where the
+    owning model allows none, as attack results have since v1.2.0, and raises where the model needs one.
 
     Args:
         identifier_hash (str | None): The hash the owning row links, or None when it links none.
@@ -274,13 +275,15 @@ def _linked_identifier_json(
         identifier_json (object): The linked row's stored identifier JSON.
         link (str): The owning row and the hash it links, for the error message.
         table (str): The identifier table holding the row.
+        optional (bool): Whether the owning model allows no identifier here.
 
     Returns:
-        dict[str, Any] | None: The stored JSON, or None when the owning row links no identifier.
+        dict[str, Any] | None: The stored JSON, or None when the owning row links no identifier or, where the
+            identifier is optional, links an unreadable legacy identifier.
 
     Raises:
-        MemoryDataException: If the linked row is missing, has no identifier JSON, or holds an unreadable
-            legacy identifier.
+        MemoryDataException: If the linked row is missing or has no identifier JSON, or, where the identifier
+            is required, holds an unreadable legacy identifier.
     """
     if identifier_hash is None:
         return None
@@ -289,6 +292,8 @@ def _linked_identifier_json(
     if not isinstance(identifier_json, dict) or not identifier_json:
         raise MemoryDataException(message=f"{link}, but that {table} row has no identifier JSON.")
     if _is_unreadable_legacy_identifier(identifier_json):
+        if optional:
+            return None
         raise MemoryDataException(message=f"{link}, but that {table} row holds an unreadable legacy identifier.")
     return identifier_json
 
@@ -873,6 +878,7 @@ class PromptMemoryEntry(Base):
                     f"position {link.position}"
                 ),
                 table="ConverterIdentifiers",
+                optional=False,
             )
             converter = _load_identifier(stored, pyrit_version=stored_version)
             if converter is not None:
@@ -1610,11 +1616,11 @@ class ConversationEntry(Base):
         Load the linked target identifier with the PyRIT version that wrote this conversation.
 
         Returns:
-            ComponentIdentifier | None: The target, or None when the conversation links no target.
+            ComponentIdentifier | None: The target, or None when the conversation links no target or links an
+                unreadable legacy target.
 
         Raises:
-            MemoryDataException: If the linked TargetIdentifiers row is missing, has no identifier JSON, or
-                holds an unreadable legacy identifier.
+            MemoryDataException: If the linked TargetIdentifiers row is missing or has no identifier JSON.
         """
         row = self.target_identifier_entry if self.target_identifier_hash is not None else None
         stored = _linked_identifier_json(
@@ -1623,6 +1629,7 @@ class ConversationEntry(Base):
             identifier_json=row.identifier_json if row is not None else None,
             link=f"Conversation {self.conversation_id} links target identifier {self.target_identifier_hash}",
             table="TargetIdentifiers",
+            optional=True,
         )
         return _load_identifier(stored, pyrit_version=self.pyrit_version or LEGACY_PYRIT_VERSION)
 
@@ -1765,6 +1772,7 @@ class ObservationEntry(Base):
             identifier_json=row.identifier_json if row is not None else None,
             link=f"Observation {self.id} links source identifier {self.source_identifier_hash}",
             table="ObservationSourceIdentifiers",
+            optional=False,
         )
         source_identifier = _load_identifier(stored, pyrit_version=self.pyrit_version or LEGACY_PYRIT_VERSION)
         if source_identifier is None:
@@ -1947,11 +1955,11 @@ class ScoreEntry(Base):
         Return the linked scorer identifier's stored JSON.
 
         Returns:
-            dict[str, Any] | None: The identifier JSON, or None when the score names no scorer.
+            dict[str, Any] | None: The identifier JSON, or None when the score names no scorer or links an
+                unreadable legacy scorer.
 
         Raises:
-            MemoryDataException: If the linked ScorerIdentifiers row is missing, has no identifier JSON, or
-                holds an unreadable legacy identifier.
+            MemoryDataException: If the linked ScorerIdentifiers row is missing or has no identifier JSON.
         """
         row = self.scorer_identifier_entry if self.scorer_identifier_hash is not None else None
         return _linked_identifier_json(
@@ -1960,6 +1968,7 @@ class ScoreEntry(Base):
             identifier_json=row.identifier_json if row is not None else None,
             link=f"Score {self.id} links scorer identifier {self.scorer_identifier_hash}",
             table="ScorerIdentifiers",
+            optional=True,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -3037,6 +3046,7 @@ class ScenarioResultEntry(Base):
             identifier_json=row.identifier_json if row is not None else None,
             link=f"Scenario result {self.id} links scenario identifier {self.scenario_identifier_hash}",
             table="ScenarioIdentifiers",
+            optional=False,
         )
 
     def __str__(self) -> str:

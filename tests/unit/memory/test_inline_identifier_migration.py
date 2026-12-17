@@ -237,12 +237,13 @@ async def test_upgraded_scores_read_the_identifiers_they_stored_inline(seeded_da
     assert scores[score_ids["empty"]].scorer_class_identifier is None
 
 
-async def test_upgraded_score_with_an_unreadable_identifier_raises_on_read(seeded_database):
+async def test_upgraded_score_with_an_unreadable_identifier_reads_without_a_scorer(seeded_database):
     engine, db_path, score_ids, _ = seeded_database
     run_schema_migrations(engine=engine, silent=True)
 
-    with pytest.raises(MemoryDataException, match="that ScorerIdentifiers row holds an unreadable legacy identifier"):
-        await _read_scores(db_path, score_ids=[score_ids["unreadable"]])
+    (score,) = await _read_scores(db_path, score_ids=[score_ids["unreadable"]])
+
+    assert score.scorer_class_identifier is None
 
 
 async def test_upgrade_of_rows_linked_by_a_plain_hash_keeps_the_identifier_listings_readable():
@@ -868,15 +869,15 @@ async def test_duplicating_an_upgraded_legacy_conversation_links_the_typed_targe
     assert copy.target_identifier.params == {"endpoint": "https://legacy.invalid", "model_name": "gpt-35"}
 
 
-async def test_upgraded_conversation_with_an_unreadable_target_raises_on_read(seeded_conversations):
+async def test_upgraded_conversation_with_an_unreadable_target_reads_without_a_target(seeded_conversations):
     engine, db_path, conversation_ids, _ = seeded_conversations
     run_schema_migrations(engine=engine, silent=True)
 
     async with _conversation_memory(db_path) as memory:
-        with pytest.raises(
-            MemoryDataException, match="that TargetIdentifiers row holds an unreadable legacy identifier"
-        ):
-            await memory.get_conversation_metadata_async(conversation_id=conversation_ids["unreadable"])
+        conversation = await memory.get_conversation_metadata_async(conversation_id=conversation_ids["unreadable"])
+
+    assert conversation is not None
+    assert conversation.target_identifier is None
 
 
 async def test_upgrade_relinks_a_conversation_whose_link_names_a_missing_row(seeded_conversations):

@@ -183,7 +183,7 @@ async def _add_scored_delta_async(
     return str(scenario.id)
 
 
-async def test_scenario_progress_delta_rejects_an_unreadable_legacy_scorer_row(
+async def test_scenario_progress_delta_reads_an_unreadable_legacy_scorer_row_as_unknown(
     sqlite_instance: MemoryInterface,
 ) -> None:
     scorer = ComponentIdentifier(class_name="TestScorer", class_module="tests")
@@ -200,10 +200,12 @@ async def test_scenario_progress_delta_rejects_an_unreadable_legacy_scorer_row(
             {"document": '{"__pyrit_legacy_unsupported_identifier__": "not-json"}', "hash": scorer.hash},
         )
 
-    with pytest.raises(
-        MemoryDataException, match=f"links scorer identifier {scorer.hash}, but that ScorerIdentifiers row holds"
-    ):
-        await sqlite_instance.get_scenario_attack_result_deltas_async(scenario_result_id=scenario_result_id, limit=1)
+    (delta,), _ = await sqlite_instance.get_scenario_attack_result_deltas_async(
+        scenario_result_id=scenario_result_id, limit=1
+    )
+
+    assert delta.score is not None
+    assert delta.score.scorer_name == "Unknown"
 
 
 async def test_scenario_progress_delta_rejects_a_missing_scorer_identifier_row(

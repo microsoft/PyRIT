@@ -9779,6 +9779,7 @@ class MemoryInterface(abc.ABC):
                 identifier_json=row["scorer_identifier_json"],
                 link=f"Score {row['score_id']} links scorer identifier {row['scorer_identifier_hash']}",
                 table="ScorerIdentifiers",
+                optional=True,
             )
             score = ScenarioProgressScore(
                 scorer_name=row["scorer_class_name"] or "Unknown",
@@ -9848,7 +9849,8 @@ class MemoryInterface(abc.ABC):
             ScoreEntry.score_category,
             ScoreEntry.scorer_identifier_hash,
             ScorerIdentifierEntry.hash.label("scorer_identifier_row_hash"),
-            # Read with the same rule as every linked identifier: a missing, empty, or unreadable row raises.
+            # Read with the same rule as every linked identifier: a missing or empty row raises, and an
+            # unreadable legacy row reads as no scorer.
             ScorerIdentifierEntry.identifier_json.label("scorer_identifier_json"),
             ScorerIdentifierEntry.class_name.label("scorer_class_name"),
         ).outerjoin(
