@@ -479,22 +479,41 @@ async def test_model_device_safeguard_runs_before_generation_off_loop() -> None:
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
 @pytest.mark.usefixtures("patch_central_database", "uncached_model")
 @pytest.mark.parametrize("use_cuda", [False, True])
-async def test_model_placed_by_device_map_is_not_moved(use_cuda: bool) -> None:
+async def test_model_placed_by_device_map_is_not_moved_async(
+    *, use_cuda: bool, mock_transformers: tuple[MagicMock, MagicMock]
+) -> None:
     """A device_map has already placed the model, possibly across GPUs or partly offloaded to
     CPU or disk. Moving it to a single device undoes that, and transformers raises for a model
     with offloaded modules, so neither loading nor generation may move it."""
+    loaded_model = mock_transformers[1].return_value
+    loaded_model.to.side_effect = RuntimeError("You can't move a model that has some modules offloaded to cpu or disk.")
+
     with patch("torch.cuda.is_available", return_value=use_cuda):
         target = HuggingFaceChatTarget(model_id="test_model", use_cuda=use_cuda, device_map="auto")
         await target.load_model_and_tokenizer_async()
-        target.model.to.side_effect = RuntimeError(
-            "You can't move a model that has some modules offloaded to cpu or disk."
-        )
-
+        assert target.model is loaded_model
         response = await target.send_prompt_async(message=_user_message("Hello"))
 
     assert response[0].get_piece().original_value == "Assistant's response"
-    target.model.to.assert_not_called()
-    target.model.generate.assert_called_once()
+    loaded_model.to.assert_not_called()
+    loaded_model.generate.assert_called_once()
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize("use_cuda", [False, True])
+async def test_model_without_device_map_is_moved_on_load_async(
+    *, use_cuda: bool, mock_transformers: tuple[MagicMock, MagicMock]
+) -> None:
+    loaded_model = mock_transformers[1].return_value
+
+    with patch("torch.cuda.is_available", return_value=use_cuda):
+        target = HuggingFaceChatTarget(model_id="test_model", use_cuda=use_cuda, device_map=None)
+        await target.load_model_and_tokenizer_async()
+
+    loaded_model.to.assert_called_once()
+    assert loaded_model.to.call_args.args[0] == target.device
+    assert target.model is loaded_model.to.return_value
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
