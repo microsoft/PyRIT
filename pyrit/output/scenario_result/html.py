@@ -101,13 +101,7 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
       objective scorers, descriptive)
       {%- else %}Success rate{% endif %}
     {%- endset %}
-    {%- set total_rate %}
-      {%- set rate = report.overview.stats.overall_success_rate %}
-      <div class="value">{% if rate is not none %}{{ rate }}%{% else %}N/A{% endif %}</div>
-      {%- if report.comparison %}
-      <div class="muted">of all {{ report.overview.stats.total_objective_executions }} attack runs in this
-        scenario</div>
-      {%- endif %}
+    {%- set scorer_note %}
       {%- if report.overview.stats.objective_scorer_scope in ("single_scorer", "unknown_scorer") %}
       {%- set objective_scorer = report.overview.objective_scorers | selectattr("num_objective_executions") | first %}
       <div class="muted">Objective Scorer: {{ objective_scorer.label }} ({{ objective_scorer.attribution }})</div>
@@ -117,14 +111,12 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
     {% set rates = report.comparison.rates %}
     <div class="card rate-card"><div class="label">{{ rate_label }}</div>
       <style>
-        {%- for key in ["summary", "total"] + range(rates | length) | list %}
+        {%- for key in ["summary"] + range(rates | length) | list %}
         #rate-{{ key }}:checked ~ .rate-{{ key }} { display: block; }
         {%- endfor %}
       </style>
       <input type="radio" name="rate-view" id="rate-summary" checked>
       <label for="rate-summary" class="tab">Summary</label>
-      <input type="radio" name="rate-view" id="rate-total">
-      <label for="rate-total" class="tab">Total</label>
       {% for r in rates %}
       <input type="radio" name="rate-view" id="rate-{{ loop.index0 }}">
       <label for="rate-{{ loop.index0 }}" class="tab{% if not r.control %} technique{% endif %}">{{ r.label }}</label>
@@ -139,7 +131,6 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
           {% endfor %}
         </table>
       </div>
-      <div class="rate-panel rate-total">{{ total_rate }}</div>
       {% for r in rates %}
       {% set i = loop.index0 %}
       {% set combined = (report.comparison.groups | selectattr("combined") | map(attribute="combined")
@@ -165,9 +156,13 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
         {% endif %}
       </div>
       {% endfor %}
+      {{ scorer_note }}
     </div>
     {% else %}
-    <div class="card"><div class="label">{{ rate_label }}</div>{{ total_rate }}</div>
+    {% set rate = report.overview.stats.overall_success_rate %}
+    <div class="card"><div class="label">{{ rate_label }}</div>
+      <div class="value">{% if rate is not none %}{{ rate }}%{% else %}N/A{% endif %}</div>
+      {{- scorer_note }}</div>
     {% endif %}
     <div class="card"><div class="label">Techniques</div>
       <div class="value">{{ report.overview.stats.total_techniques }}</div></div>
