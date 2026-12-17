@@ -394,7 +394,8 @@ test.describe("dataset example table", () => {
     // The arrow is the row's one control for its attached prompts, reached and shown by keyboard.
     const arrow = alpha.getByRole("button", { name: "1 attached prompt for alpha" });
     await expect(alpha.getByText("1 attached prompt")).toHaveCount(0);
-    await alpha.getByRole("button", { name: "More actions for alpha" }).focus();
+    // The row's Edit button comes first among its actions.
+    await alpha.getByRole("button", { name: "Edit alpha" }).focus();
     await page.keyboard.press("Shift+Tab");
     await expect(arrow).toBeFocused();
     expect(await arrow.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
@@ -559,9 +560,15 @@ test.describe("dataset example table", () => {
     const about = page.getByRole("region", { name: "About harmbench" });
     const trigger = about.getByRole("button", { name: "Surname et al., Lab A and 2 more", exact: true });
     await trigger.focus();
+    const toolbar = page.getByRole("search", { name: "Search and filter rows" });
+    await expect(toolbar).toBeVisible();
     await page.keyboard.press("Enter");
     const everyone = page.getByRole("dialog", { name: "Authors and groups" });
     await expect(everyone).toBeVisible();
+    await expect(everyone).toBeFocused();
+    // The list takes focus as it opens but traps Tab only once it turns modal a moment later,
+    // which is also when the rest of the page, the toolbar included, leaves the accessibility tree.
+    await expect(toolbar).toHaveCount(0);
     // The open list covers the row toolbar, so Tab must not reach the controls under it.
     for (const key of ["Tab", "Tab", "Shift+Tab"]) {
       await page.keyboard.press(key);
