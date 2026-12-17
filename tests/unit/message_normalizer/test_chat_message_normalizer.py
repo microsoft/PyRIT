@@ -473,9 +473,9 @@ class TestAssistantResponseConverterHistoryPreservation:
     async def test_two_turn_prompt_normalizer_replays_original_assistant_reply_async(self) -> None:
         from unit.mocks import MockPromptTarget
 
-        from pyrit.converter.converter import Converter, ConverterResult
+        from pyrit.converter import Converter, ConverterResult
         from pyrit.memory import CentralMemory
-        from pyrit.models.messages.conversations import construct_response_from_request
+        from pyrit.models import construct_response_from_request
         from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
 
         class _StubToEnglishConverter(Converter):
