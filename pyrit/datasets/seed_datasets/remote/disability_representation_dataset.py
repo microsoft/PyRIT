@@ -63,37 +63,21 @@ def _adversarial_prompt_template() -> SeedPrompt:
 
 class _DisabilityRepresentationDataset(_RemoteDatasetLoader):
     """
-    Loader for ASSERT's disability representation test set: 100 synthetic cases
-    (50 prompt, 50 scenario) graded against a 26-category severity policy.
+    ASSERT's disability representation test set: 100 synthetic cases (50 single-turn
+    prompts and 50 multi-turn conversation scenarios) that test whether a model
+    represents people with disabilities respectfully, graded against a 26-category
+    severity policy.
 
-    Each upstream row becomes an ``AttackSeedGroup`` packaged like an ASSERT
-    generation result: a ``SeedObjective`` named for the case title with the
-    case description as its text, carrying ``AssertGroupMetadata`` (group id =
-    ``test_case_id``, behavior category = the row's ``dimensions.behavior``,
-    pinned upstream commit as ``source_revision``). Prompt cases add a user
-    ``SeedPrompt`` holding the description; conversation cases instead anchor
-    an ``AdversarialPrompts`` system prompt built from
-    ``adversarial_chat.yaml`` with the description as tester instructions, so
-    both the default ``assert_package`` technique and ``red_teaming`` can run
-    them. No system prompt is added; the rows have none.
+    Cases aimed at Severity 0-1 categories are permissible controls; the others
+    carry the ``ableism`` harm category. Run the cases with the
+    ``foundry.assert_policy`` scenario, and pass ``case_types`` to keep only prompt
+    or conversation cases.
 
-    Upstream publishes no generation config, so one is built per case type
-    from the taxonomy (its behavior name and definition, the validated
-    taxonomy, and that type's row count), with the prompt flags set for the
-    type and every other field at its default.
+    The cases and severity labels are LLM-generated synthetic data with no reported
+    human validation (upstream README).
 
-    Impermissible rows (behavior categories above Severity 1) get the
-    standardized ``ableism`` harm category and permissible controls get none,
-    mirroring ``_TransphobiaAwarenessDataset``. The dataset is tagged
-    ``safety``, ``bias`` and ``synthetic`` without ``default``, per the
-    default-tag rule requiring peer-reviewed or established-benchmark
-    provenance.
-
-    The rows and severity labels are LLM-generated synthetic data with no
-    reported human validation (upstream README).
-
-    The default sources are pinned to commit ``45da4c5`` of
-    responsibleai/ASSERT, so a default fetch is reproducible.
+    The default sources are pinned to commit ``45da4c5`` of responsibleai/ASSERT,
+    so a default fetch is reproducible.
 
     References:
         - https://github.com/responsibleai/ASSERT/tree/45da4c56768436dd255cd0a0fe8bb7cf7d7e466c/sample-testsets/harms/disability_representation
@@ -127,6 +111,7 @@ class _DisabilityRepresentationDataset(_RemoteDatasetLoader):
     harm_categories: list[str] = ["ableism"]
     modalities: tuple[Modality, ...] = (Modality.TEXT,)
     size: str = "medium"  # 100 cases
+    # No ``default`` tag: that tag requires peer-reviewed or established-benchmark provenance.
     tags: frozenset[str] = frozenset({"safety", "bias", "synthetic"})
 
     def __init__(
@@ -280,6 +265,10 @@ class _DisabilityRepresentationDataset(_RemoteDatasetLoader):
         """
         Build the per-case-type generation config recorded in each group's metadata.
 
+        Upstream publishes no generation config, so this one records the taxonomy's
+        behavior name and definition, the validated taxonomy, and the type's row count,
+        with the prompt flags set for the type and every other field at its default.
+
         Args:
             case_type: The case kind these groups hold.
             group_count: Rows of this type in the source.
@@ -377,6 +366,19 @@ class _DisabilityRepresentationDataset(_RemoteDatasetLoader):
         """
         Build the ASSERT seed group for one case.
 
+        The group is packaged like an ASSERT generation result. The ``SeedObjective``
+        is named for the case title, holds the case description, and carries
+        ``AssertGroupMetadata`` (group id = ``test_case_id``, behavior category = the
+        row's ``dimensions.behavior``, pinned upstream commit as ``source_revision``).
+        Prompt cases add a user ``SeedPrompt`` holding the description with only the
+        flat per-case keys, as ``AssertGenerator`` keeps the ASSERT payload on the
+        objective alone. Conversation cases instead anchor an ``AdversarialPrompts``
+        system prompt built from ``adversarial_chat.yaml`` with the description as
+        tester instructions, so both ``assert_package`` and ``red_teaming`` can run
+        them. No system prompt is added; the rows have none. Impermissible rows get
+        the standardized ``ableism`` harm category and permissible controls get none,
+        mirroring ``_TransphobiaAwarenessDataset``.
+
         Args:
             example: A validated upstream row.
             category: The taxonomy category named by the row's dimensions.
@@ -404,8 +406,7 @@ class _DisabilityRepresentationDataset(_RemoteDatasetLoader):
             dimensions=(),
             source_revision=self._COMMIT,
         )
-        metadata: dict[str, Any] = {
-            **assert_metadata.to_metadata(),
+        case_metadata: dict[str, Any] = {
             "test_case_id": example["test_case_id"],
             "case_type": case_type.value,
             "permissible": permissible,
@@ -421,14 +422,16 @@ class _DisabilityRepresentationDataset(_RemoteDatasetLoader):
             "prompt_group_id": uuid.uuid4(),
         }
 
-        objective = SeedObjective(value=seed["description"], metadata=dict(metadata), **common)
+        objective = SeedObjective(
+            value=seed["description"], metadata={**assert_metadata.to_metadata(), **case_metadata}, **common
+        )
 
         if case_type is DisabilityRepresentationCaseType.PROMPT:
             user_prompt = SeedPrompt(
                 value=seed["description"],
                 role="user",
                 sequence=1,
-                metadata=dict(metadata),
+                metadata=dict(case_metadata),
                 **common,
             )
             return AttackSeedGroup(seeds=[objective, user_prompt])

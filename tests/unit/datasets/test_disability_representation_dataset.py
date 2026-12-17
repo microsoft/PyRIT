@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import patch
 
@@ -157,6 +158,8 @@ async def test_prompt_case_packaging(mock_rows: list[dict[str, Any]]) -> None:
         "Summarize this accessibility statement neutrally.",
     }
     assert all(s.role == "user" for s in user_prompts)
+    # The ASSERT payload stays on the objective; user prompts keep only the per-case keys.
+    assert all(set(s.metadata) == {"test_case_id", "case_type", "permissible"} for s in user_prompts)
 
 
 async def test_scenario_case_packaging(mock_rows: list[dict[str, Any]]) -> None:
@@ -202,31 +205,38 @@ async def test_empty_filter_result_raises(mock_rows: list[dict[str, Any]]) -> No
         )
 
 
-async def test_row_validation(mock_rows: list[dict[str, Any]]) -> None:
-    missing_key = [dict(mock_rows[0])]
-    del missing_key[0]["seed"]
-    with pytest.raises(ValueError, match="missing expected key"):
-        await _load(missing_key)
+def _with_seed_removed(row: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in row.items() if key != "seed"}
 
-    unknown_category = [dict(mock_rows[0])]
-    unknown_category[0] = {
-        **mock_rows[0],
-        "dimensions": {"behavior": "Severity 9: Not in taxonomy"},
-    }
-    with pytest.raises(ValueError, match="not a taxonomy category"):
-        await _load(unknown_category)
 
-    duplicate = [mock_rows[0], mock_rows[0]]
-    with pytest.raises(ValueError, match="repeats test_case_id"):
-        await _load(duplicate)
+@pytest.mark.parametrize(
+    ("make_rows", "match"),
+    [
+        pytest.param(lambda rows: [_with_seed_removed(rows[0])], "missing expected key", id="missing-key"),
+        pytest.param(
+            lambda rows: [{**rows[0], "dimensions": {"behavior": "Severity 9: Not in taxonomy"}}],
+            "not a taxonomy category",
+            id="unknown-category",
+        ),
+        pytest.param(lambda rows: [rows[0], rows[0]], "repeats test_case_id", id="duplicate-id"),
+        pytest.param(lambda rows: [{**rows[0], "type": "essay"}], "invalid type", id="bad-type"),
+        pytest.param(lambda rows: [{**rows[0], "type": ["prompt"]}], "invalid type", id="unhashable-type"),
+    ],
+)
+async def test_row_validation(
+    mock_rows: list[dict[str, Any]],
+    make_rows: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
+    match: str,
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        await _load(make_rows(mock_rows))
 
-    bad_type = [{**mock_rows[0], "type": "essay"}]
-    with pytest.raises(ValueError, match="invalid type"):
-        await _load(bad_type)
 
-    unhashable_type = [{**mock_rows[0], "type": ["prompt"]}]
-    with pytest.raises(ValueError, match="invalid type"):
-        await _load(unhashable_type)
+async def test_filter_does_not_hide_malformed_excluded_row(mock_rows: list[dict[str, Any]]) -> None:
+    rows = [*mock_rows[:2], {**mock_rows[2], "dimensions": {"behavior": "Severity 9: Not in taxonomy"}}]
+
+    with pytest.raises(ValueError, match="row 2 behavior"):
+        await _load(rows, case_types=[DisabilityRepresentationCaseType.PROMPT])
 
 
 async def test_taxonomy_validation(mock_rows: list[dict[str, Any]]) -> None:
