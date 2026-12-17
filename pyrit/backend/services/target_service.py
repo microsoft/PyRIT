@@ -686,9 +686,6 @@ class TargetService:
                 auth_mode=request.auth_mode,
                 listed_credential_parameter=listed[0] if listed is not None else None,
             )
-        # The key reaches only the target being built; a saved recipe names the credential instead.
-        build_params = {**params, listed[0]: listed[1]} if listed is not None else params
-
         target_registry_name = request.name
         if request.register_instance:
             assert target_registry_name is not None  # the request requires a name to register a target
@@ -712,11 +709,8 @@ class TargetService:
             target_obj = (
                 await self.build_from_source_async(request.source)
                 if request.source
-                else await self._registry.create_instance_async(
-                    name=request.type,
-                    params=build_params,
-                    external_input=True,
-                    allowed_path_params=self._allowed_path_params(target_cls=target_cls),
+                else await self._construct_async(
+                    target_type=request.type, target_cls=target_cls, params=params, listed=listed
                 )
             )
         if not request.register_instance:
@@ -802,8 +796,33 @@ class TargetService:
         listed = self._listed_credential(
             request=request, target_cls=target_cls, params=params, server_credentials=server_credentials
         )
+        return await self._construct_async(
+            target_type=request.type, target_cls=target_cls, params=params, listed=listed
+        )
+
+    async def _construct_async(
+        self,
+        *,
+        target_type: str,
+        target_cls: type[PromptTarget],
+        params: dict[str, Any],
+        listed: tuple[str, str] | None,
+    ) -> PromptTarget:
+        """
+        Build a target from checked parameters without registering it.
+
+        Creating, saving, and restoring a target, and an edit's check of the saved targets that name the entry it
+        changes, all build here, so they build alike. A listed server credential's key reaches only the target being
+        built; a saved recipe names the credential instead.
+
+        Returns:
+            PromptTarget: The target, which the caller owns.
+
+        Raises:
+            ValueError: If the registry or the target rejects the parameters.
+        """
         return await self._registry.create_instance_async(
-            name=request.type,
+            name=target_type,
             params={**params, listed[0]: listed[1]} if listed is not None else params,
             external_input=True,
             allowed_path_params=self._allowed_path_params(target_cls=target_cls),

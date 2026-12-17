@@ -24,7 +24,7 @@ from pyrit.backend.services.saved_entry_edit import (
     get_saved_entry_async,
     update_saved_entry_async,
 )
-from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
+from pyrit.backend.services.saved_entry_restore import build_saved_entry_async, build_unregistered_entry_async
 from pyrit.backend.services.scorer_service import ScorerService, get_scorer_service
 from pyrit.backend.services.technique_service import TechniqueService, get_technique_service
 from pyrit.converter import SearchReplaceConverter, ToneConverter
@@ -36,7 +36,9 @@ from pyrit.models.catalog import (
     RegistryRestoreReport,
     RestoreFailureReason,
     SavedEntryOwner,
+    SavedEntryRef,
     ServerCredential,
+    StoredRecipe,
 )
 from pyrit.models.component_spec import SourceInstanceSpec
 from pyrit.prompt_target import OpenAIChatTarget
@@ -832,6 +834,107 @@ async def test_an_edit_that_a_saved_entry_using_it_couldnt_be_built_with_is_refu
     assert (instances.get("chat_east"), instances.get("chat_pool")) == (east, pool)
     TargetRegistry.reset_registry_singleton()
     assert (await _restore(tmp_path)).failures == []
+
+
+@pytest.mark.parametrize("left_empty", [None, ""])
+async def test_an_edit_builds_a_saved_copy_whose_optional_file_is_left_empty_as_restore_does(
+    tmp_path: Path, left_empty: str | None
+) -> None:
+    await ConverterService().create_converter_async(
+        request=CreateConverterRequest(
+            name="swap", type="ColloquialWordswapConverter", params={"deterministic": False}, persist=True
+        ),
+        owner=ADA,
+        recipes_source=str(tmp_path),
+    )
+    swap = ConverterRegistry.get_registry_singleton().instances.get("swap")
+    assert swap is not None
+    await ConverterService().create_converter_async(
+        request=CreateConverterRequest(
+            name="swap_copy",
+            type="ColloquialWordswapConverter",
+            persist=True,
+            source=SourceInstanceSpec(
+                source_name="swap",
+                source_hash=swap.get_identifier().hash,
+                params={"deterministic": True, "wordswap_path": None},
+            ),
+        ),
+        owner=ADA,
+        recipes_source=str(tmp_path),
+    )
+    # The copy is saved without its source's file as None; a hand-written one may say '' as the file picker does.
+    copy = json.loads(_file(tmp_path, CONVERTERS, "swap_copy").read_text())
+    _write(tmp_path, CONVERTERS, "swap_copy", {**copy, "params": {**copy["params"], "wordswap_path": left_empty}})
+    copied = _file(tmp_path, CONVERTERS, "swap_copy").read_bytes()
+    ConverterRegistry.reset_registry_singleton()
+    assert (await _restore(tmp_path)).failures == []
+    details = await _read(tmp_path, CONVERTERS, "swap", running_only=True)
+
+    await _edit(
+        tmp_path,
+        CONVERTERS,
+        "swap",
+        version=details.version,
+        recipe={**details.recipe, "params": {"deterministic": True}},
+    )
+
+    assert json.loads(_file(tmp_path, CONVERTERS, "swap").read_text())["params"] == {"deterministic": True}
+    assert _file(tmp_path, CONVERTERS, "swap_copy").read_bytes() == copied
+
+
+@pytest.mark.parametrize("left_empty", [None, ""])
+async def test_an_edit_builds_a_saved_converter_whose_optional_file_is_left_empty_as_restore_does(
+    tmp_path: Path, left_empty: str | None
+) -> None:
+    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
+    _write(
+        tmp_path,
+        CONVERTERS,
+        "styled",
+        {
+            "class_module": "pyrit.converter.image_prompt_style_converter",
+            "class_name": "ImagePromptStyleConverter",
+            "params": {
+                "converter_target": "saved_chat",
+                "filter_name": "gritty_documentary",
+                "filter_path": left_empty,
+            },
+            "owner": {"oid": ADA.oid, "name": "Ada"},
+        },
+    )
+    assert (await _restore(tmp_path)).failures == []
+    details = await _read(tmp_path, TARGETS, "saved_chat")
+    styled = _file(tmp_path, CONVERTERS, "styled").read_bytes()
+
+    await _edit(
+        tmp_path,
+        TARGETS,
+        "saved_chat",
+        version=details.version,
+        recipe={**details.recipe, "params": {**details.recipe["params"], "temperature": 0.9}},
+    )
+
+    assert json.loads(_file(tmp_path, TARGETS, "saved_chat").read_text())["params"]["temperature"] == 0.9
+    assert _file(tmp_path, CONVERTERS, "styled").read_bytes() == styled
+
+
+@pytest.mark.parametrize("upload", ["/etc/hosts", "data:text/yaml;base64,Y2F0OiBbZG9nXQ=="])
+async def test_an_edit_checks_a_saved_converter_that_names_a_file_without_building_it(upload: str) -> None:
+    stored = StoredRecipe(
+        ref=SavedEntryRef(kind=CONVERTERS, name="swap"),
+        recipe=ComponentRecipe(
+            class_module="pyrit.converter.colloquial_wordswap_converter",
+            class_name="ColloquialWordswapConverter",
+            params={"wordswap_path": upload},
+        ),
+        version="v1",
+    )
+
+    # Restore refuses a saved file before building, so the edit's check of the entries that use it never opens one.
+    with pytest.raises(ValueError, match=r"^Saved converters can't keep uploaded files yet \('wordswap_path'\)\.$"):
+        async with build_unregistered_entry_async(stored, upload_directory=None):
+            pass
 
 
 async def test_an_edit_that_fixes_an_entry_that_failed_to_restore_only_saves_it(tmp_path: Path) -> None:

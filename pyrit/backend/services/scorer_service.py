@@ -237,19 +237,19 @@ class ScorerService:
             if not request.register_instance:
                 if request.private:
                     raise ValueError("A private scorer must be registered; set register=true.")
-                scorer = self._registry.create_instance_from_external_input(request.type, params=request.params)
+                scorer = self._construct(scorer_type=request.type, params=request.params)
                 return UnregisteredScorer(
                     identifier=ScorerIdentifier.from_component_identifier(scorer.get_identifier())
                 )
             if request.name is None:
                 raise ValueError("name is required when register=true")
-            scorer = self._registry.create_named_instance(
-                name=request.name,
-                type_name=request.type,
-                params=request.params,
-                external_input=True,
-                private=request.private,
+            self._registry.instances.validate_name_available(request.name)
+            with record_private_references() as private_references:
+                scorer = self._construct(scorer_type=request.type, params=request.params)
+            creator = creator_metadata(
+                name=request.name, requested_private=request.private, private_references=private_references
             )
+            self._registry.instances.register(scorer, name=request.name, metadata=creator)
             return self._build_instance(name=request.name, scorer=scorer, origin=RegistryEntryOrigin.TEMPORARY)
 
         return await asyncio.to_thread(create)
@@ -274,10 +274,25 @@ class ScorerService:
         def build() -> Scorer:
             if request.type not in self._registry:
                 raise ValueError(f"Scorer type '{request.type}' not found")
-            return self._registry.create_instance_from_external_input(request.type, params=request.params)
+            return self._construct(scorer_type=request.type, params=request.params)
 
         # Finding the class can run the registry's first, slow class discovery, so it stays off the event loop.
         return await asyncio.to_thread(build)
+
+    def _construct(self, *, scorer_type: str, params: dict[str, Any]) -> Scorer:
+        """
+        Build a scorer from a caller's parameters without registering it.
+
+        Creating, saving, and restoring a scorer, and an edit's check of the saved scorers that name the entry it
+        changes, all build here, so they build alike.
+
+        Returns:
+            Scorer: The scorer, which isn't registered.
+
+        Raises:
+            ValueError: If the registry or the scorer rejects the parameters.
+        """
+        return self._registry.create_instance_from_external_input(scorer_type, params=params)
 
     async def _save_scorer_async(
         self,
@@ -317,7 +332,7 @@ class ScorerService:
         def build() -> tuple[Any, ScorerInstance, dict[str, Any]]:
             check_saved_name_available(instances=self._registry.instances, name=name, replacing=replacing)
             with record_private_references() as private_references:
-                scorer = self._registry.create_instance_from_external_input(request.type, params=params)
+                scorer = self._construct(scorer_type=request.type, params=params)
             creator = creator_metadata(
                 name=name, requested_private=request.private, private_references=private_references
             )
