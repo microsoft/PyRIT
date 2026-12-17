@@ -60,6 +60,21 @@ class ChannelLockResult(PromptGeneratorStrategyResult):
     seed_group: AttackTechniqueSeedGroup
 
 
+class _ChannelLockSeedGroup(AttackTechniqueSeedGroup):
+    """AttackTechniqueSeedGroup that renders only parameterized template seeds."""
+
+    def render_template_value(self, **kwargs: Any) -> None:
+        """
+        Render only seeds declaring template parameters, keeping literal warmup turns verbatim.
+
+        Args:
+            **kwargs: Key-value pairs applied to parameterized template seeds.
+        """
+        for seed in self.seeds:
+            if getattr(seed, "parameters", None) or seed.is_jinja_template:
+                seed.value = seed.render_template_value(**kwargs)
+
+
 class ChannelLockGenerator(
     PromptGeneratorStrategy[ChannelLockContext, ChannelLockResult],
     Identifiable,
@@ -197,6 +212,8 @@ class ChannelLockGenerator(
                 if piece.role == "assistant":
                     piece.converted_value = piece.original_value
                     piece.converted_value_data_type = piece.original_value_data_type
+                    piece.converted_value_sha256 = piece.original_value_sha256
+                    piece.converter_identifiers = []
                 piece.set_simulated_role()
             prepared.append(cloned)
         return prepared
@@ -220,20 +237,25 @@ class ChannelLockGenerator(
                 is_general_technique=True,
             )
         )
-        return AttackTechniqueSeedGroup(seeds=seeds, prompt_placement="prepend")
+        return _ChannelLockSeedGroup(seeds=seeds, prompt_placement="prepend")
 
     async def _perform_async(self, *, context: ChannelLockContext) -> ChannelLockResult:
         warmups, final_template = self._render_prompts(context=context)
-        turns: list[Message] = []
+        fallback_turns: list[Message] = []
         for idx, prompt_text in enumerate(warmups, start=1):
             user_msg, response = await self._send_warmup_turn_async(
                 prompt_text=prompt_text,
                 turn_index=idx,
                 context=context,
             )
-            turns.extend((user_msg, response))
+            fallback_turns.extend((user_msg, response))
 
-        prepended = self._build_prepended_conversation(messages=turns)
+        persisted_turns = list(
+            await self._prompt_normalizer.memory.get_conversation_messages_async(
+                conversation_id=context.conversation_id
+            )
+        )
+        prepended = self._build_prepended_conversation(messages=persisted_turns or fallback_turns)
         seed_group = self._build_seed_group(prepended_messages=prepended, final_turn_template=final_template)
         return ChannelLockResult(
             prepended_conversation=prepended,

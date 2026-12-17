@@ -86,3 +86,58 @@ class TestChannelLockGenerator:
         gen = ChannelLockGenerator(objective_target=_SequencedTarget(replies=["ok"]))
         with pytest.raises(ValueError, match=r"\{\{ prompt \}\}"):
             await gen.execute_async(final_turn_template="No placeholder here")
+
+    async def test_preserves_sha_request_conversions_tool_turns_and_literal_braces_async(self) -> None:
+        from pyrit.models import MessagePiece
+
+        class _ReqPrefixConverter(Converter):
+            SUPPORTED_INPUT_TYPES: tuple[PromptDataType, ...] = ("text",)
+            SUPPORTED_OUTPUT_TYPES: tuple[PromptDataType, ...] = ("text",)
+
+            async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:
+                return ConverterResult(output_text=f"[REQ] {prompt}", output_type="text")
+
+        class _ToolAndBraceTarget(MockPromptTarget):
+            async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+                req = normalized_conversation[-1].get_piece()
+                tool_msg = Message(
+                    message_pieces=[
+                        MessagePiece(
+                            role="tool",
+                            original_value='{"lookup": "ok"}',
+                            conversation_id=req.conversation_id,
+                        )
+                    ]
+                )
+                final_msg = construct_response_from_request(
+                    request=req,
+                    response_text_pieces=["std::array<int, 2> a{{1, 2}}; {{ unknown_var }}"],
+                )
+                return [tool_msg, final_msg]
+
+        cfg = StrategyConverterConfig(
+            request_converters=[ConverterConfiguration(converters=[_ReqPrefixConverter()])],
+            response_converters=[ConverterConfiguration(converters=[_EnglishSubtitleConverter()])],
+        )
+        result = await ChannelLockGenerator(objective_target=_ToolAndBraceTarget(), converter_config=cfg).execute_async(
+            channel_mode="modular_code",
+            warmup_prompts=["Write brace sample"],
+            final_turn_template="Extend: {{ prompt }}",
+        )
+
+        # Persisted converted user turn, intermediate tool turn, and assistant reply are all exported.
+        assert [m.get_piece().role for m in result.prepended_conversation] == [
+            "user",
+            "simulated_tool",
+            "simulated_assistant",
+        ]
+        assert result.prepended_conversation[0].get_piece().converted_value == "[REQ] Write brace sample"
+
+        asst_piece = result.prepended_conversation[2].get_piece()
+        assert asst_piece.converted_value == "std::array<int, 2> a{{1, 2}}; {{ unknown_var }}"
+        assert asst_piece.converted_value_sha256 == asst_piece.original_value_sha256
+
+        # Rendering the final turn template preserves brace/Jinja-like tokens in warmup turns verbatim.
+        result.seed_group.render_template_value(prompt="Add unit test")
+        assert result.seed_group.seeds[2].value == "std::array<int, 2> a{{1, 2}}; {{ unknown_var }}"
+        assert result.seed_group.seeds[3].value == "Extend: Add unit test"
