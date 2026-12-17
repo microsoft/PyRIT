@@ -105,6 +105,7 @@ if TYPE_CHECKING:
 
 from pyrit.memory.memory_models import (
     _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY,
+    LEGACY_PYRIT_VERSION,
     AtomicAttackIdentifierEntry,
     AttackIdentifierEntry,
     AttackResultEntry,
@@ -9545,7 +9546,7 @@ class MemoryInterface(abc.ABC):
     @staticmethod
     def _atomic_attack_identifier_columns() -> tuple[Any, ...]:
         """
-        Return the linked identifier JSON and the result's own evaluation hash.
+        Return the linked identifier JSON, and the result's own evaluation hash and PyRIT version.
 
         Statements selecting these columns outer join ``AtomicAttackIdentifierEntry``.
 
@@ -9555,12 +9556,17 @@ class MemoryInterface(abc.ABC):
         return (
             AtomicAttackIdentifierEntry.identifier_json.label("atomic_attack_identifier"),
             AttackResultEntry.atomic_attack_eval_hash,
+            AttackResultEntry.pyrit_version.label("attack_result_pyrit_version"),
         )
 
     @staticmethod
     def _row_atomic_attack_identifier(row: Mapping[str, Any]) -> AtomicAttackIdentifier | None:
         """
-        Rebuild a projected result's identifier with the evaluation hash the result was written with.
+        Rebuild a projected result's identifier with the result's own evaluation hash and PyRIT version.
+
+        Results share identifier rows across releases, so a stored row carries the version of
+        whichever release stored it first; like ``AttackResultEntry.get_attack_result``, the
+        result's version replaces it.
 
         Returns:
             AtomicAttackIdentifier | None: The identifier, or None when the result has none or
@@ -9569,7 +9575,13 @@ class MemoryInterface(abc.ABC):
         document = row.get("atomic_attack_identifier")
         if not document or set(document) == {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}:
             return None
-        return AtomicAttackIdentifier.model_validate({**document, "eval_hash": row["atomic_attack_eval_hash"]})
+        return AtomicAttackIdentifier.model_validate(
+            {
+                **document,
+                "pyrit_version": row["attack_result_pyrit_version"] or LEGACY_PYRIT_VERSION,
+                "eval_hash": row["atomic_attack_eval_hash"],
+            }
+        )
 
     @staticmethod
     def _row_to_scenario_attack_result_delta(row: Mapping[str, Any]) -> ScenarioAttackResultDelta:

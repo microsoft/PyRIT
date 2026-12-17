@@ -33,6 +33,7 @@ from pyrit.memory.alembic.versions.ab8f2c1a9d07_pre_alembic_release_schema impor
 from pyrit.memory.alembic.versions.e5f7a9c1b3d2_add_identifiers_tables import IdentifierGraphInserter
 from pyrit.memory.attack_analytics import AttackAnalyticsReader
 from pyrit.memory.memory_interface import _AttackResultQuery
+from pyrit.memory.memory_models import LEGACY_PYRIT_VERSION
 from pyrit.memory.migration import (
     _make_config,
     _repair_legacy_attack_identifiers,
@@ -981,7 +982,24 @@ def test_projected_rows_read_no_identifier_from_unsupported_values(document) -> 
 def test_projected_rows_keep_the_evaluation_hash_they_were_written_with() -> None:
     document = _atomic(attack_class="CurrentAttack", eval_hash="9" * 64)
     identifier = MemoryInterface._row_atomic_attack_identifier(
-        {"atomic_attack_identifier": document, "atomic_attack_eval_hash": "2" * 64}
+        {
+            "atomic_attack_identifier": document,
+            "atomic_attack_eval_hash": "2" * 64,
+            "attack_result_pyrit_version": "1.0.0",
+        }
     )
     assert identifier is not None
-    assert (identifier.hash, identifier.eval_hash) == (document["hash"], "2" * 64)
+    assert (identifier.hash, identifier.eval_hash, identifier.pyrit_version) == (document["hash"], "2" * 64, "1.0.0")
+
+
+def test_projected_rows_without_a_result_version_read_as_legacy() -> None:
+    # Results written before version tracking have no version, which the full load also reads as legacy.
+    identifier = MemoryInterface._row_atomic_attack_identifier(
+        {
+            "atomic_attack_identifier": _atomic(attack_class="CurrentAttack"),
+            "atomic_attack_eval_hash": None,
+            "attack_result_pyrit_version": None,
+        }
+    )
+    assert identifier is not None
+    assert identifier.pyrit_version == LEGACY_PYRIT_VERSION
