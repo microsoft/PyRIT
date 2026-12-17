@@ -6,7 +6,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import math
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -53,7 +52,6 @@ _TYPED = {
     "at": "2026-12-03T17:04:13Z",
     "text": "q3k8v2mz7hx1",
     "delivery": "read_back",
-    "weight": 5,
 }
 _REQUEST = {
     "kind": "http_request",
@@ -252,24 +250,14 @@ async def test_bodies_survive_the_memory_round_trip_async(sqlite_instance: SQLit
     assert request.body == _BODY
 
 
-@pytest.mark.parametrize(
-    ("weight", "message"),
-    [
-        (0, "greater than 0"),
-        (-5, "greater than 0"),
-        (math.inf, "finite number"),
-        (math.nan, "finite number"),
-        (True, "valid number"),
-        ("15", "valid number"),
-    ],
-)
-def test_a_typed_text_weight_must_be_a_finite_positive_number(weight: object, message: str) -> None:
-    with pytest.raises(ValidationError, match=message):
-        TypedText.model_validate(_TYPED | {"weight": weight})
+def test_typed_text_rejects_producer_weights() -> None:
+    with pytest.raises(ValidationError, match=r"weight\s+Extra inputs are not permitted"):
+        TypedText.model_validate(_TYPED | {"weight": 5})
 
 
-def test_a_typed_text_weight_defaults_to_one() -> None:
-    assert TypedText.model_validate({k: v for k, v in _TYPED.items() if k != "weight"}).weight == 1.0
+def test_stored_typed_text_drops_legacy_weight_on_read() -> None:
+    item = TypedText.model_validate(_TYPED | {"weight": 5}, context={STORED_ROW_CONTEXT_KEY: True})
+    assert item.model_dump(mode="json") == _TYPED
 
 
 @pytest.mark.parametrize(
