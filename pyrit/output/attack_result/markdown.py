@@ -204,7 +204,7 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
 
         if result.last_score:
             markdown_lines.append("\n### Final Score\n")
-            markdown_lines.append(self._score_printer._format_score(result.last_score))
+            markdown_lines.append(self._score_printer._format_score(score=result.last_score))
 
         return markdown_lines
 
@@ -283,7 +283,7 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
                 scores = await self._get_scores_async(prompt_ids=[str(piece.id)])
                 if scores:
                     markdown_lines.append("\n**Score:**\n")
-                    markdown_lines.extend(self._score_printer._format_score(score, indent="") for score in scores)
+                    markdown_lines.extend(self._score_printer._format_score(score=score, indent="") for score in scores)
 
         return markdown_lines
 

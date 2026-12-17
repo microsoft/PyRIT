@@ -118,6 +118,27 @@ and never saved. An OpenAI target's empty `headers` is set to `"{}"` first, so a
 `save_then_register_async`, so Python code saves a target the same way; the API adds the signed-in user, the
 configured source, and the responses below.
 
+For an OpenAI-compatible gateway, set `params.api_key_header` to send the raw key in
+[a custom header](../../doc/code/targets/0_prompt_targets.md#openai-api-key-headers) instead of `Authorization`.
+For example, `POST /api/targets` with a listed credential:
+
+```json
+{
+  "name": "gateway_chat",
+  "type": "OpenAIResponseTarget",
+  "server_credential": "gateway",
+  "persist": true,
+  "params": {
+    "endpoint": "https://gateway.example.com/v1",
+    "model_name": "my-deployment",
+    "api_key_header": "Ocp-Apim-Subscription-Key"
+  }
+}
+```
+
+Only the header name and credential reference are saved for authentication. A key supplied
+in `params.api_key` still requires a Temporary target. `identity` and `none` reject `api_key_header`.
+
 | A request with `persist` that... | Gets |
 |---|---|
 | names the target with anything but up to 64 lowercase letters, digits, and underscores, starting with a letter | **422** |
@@ -189,8 +210,10 @@ PUT /api/targets/my-claude/credentials
   its case and wherever the target was configured with it (`headers`,
   `OPENAI_ADDITIONAL_REQUEST_HEADERS`, or `httpx_client_kwargs`), so a target behind any auth
   scheme can be kept fresh: `Authorization`, `x-api-key`, a team's own header, or `Cookie` (the
-  whole cookie string). If the target has an explicit `Authorization` header, update that
-  header instead of sending just `api_key` (400). Send `"private"` with the visibility you expect;
+  whole cookie string). With `api_key_header`, rotate the key using `api_key`; neither the
+  selected header nor `Authorization` can be set through `headers`. If the target has an explicit
+  `Authorization` header, update that header instead of sending just `api_key` (400).
+  Send `"private"` with the visibility you expect;
   when the target isn't private or shared as expected, nothing changes and the request returns 409.
 - The update changes the registered target in place: its identity, configuration, detected
   capabilities, and authentication mode stay the same, and everything using it, such as a round
@@ -603,7 +626,8 @@ counter: an equivalent-state ABA is accepted. Fetch another editable snapshot
 after a conflict; never blindly retry an addition with a changed version.
 
 The response includes `added`, `updated`, `deleted`, indexed `seeds` results
-(`index`, record `id`, `operation`), exact `delete_seed_ids`, final population
+(`index`, record `id`, `example_id` naming the row `GET /api/datasets/seeds` lists it
+under, `operation`), exact `delete_seed_ids`, final population
 counts, `dataset_exists`, `version`, and `cleanup`/`cleanup_location`. An unchanged
 submitted edit still counts as updated. Deleting the final record returns
 `dataset_exists:false`, zero population, and `version:null`; no empty-dataset
@@ -869,11 +893,11 @@ counts independently of the selected result page. Completion and success count
 logical execution units; producer counts track raw attempts. Missing or duplicate
 child references occupy saved positions, not additional results.
 
-For complete saved plans, each seed's `objective_summaries` contains verdicts and
-trial membership. Display-group `objective_outcomes` aggregates those verdicts;
+For complete saved plans, each seed's `objective_summaries` holds each objective's
+verdict and trials, and display-group `objectives` counts those verdicts;
 latest-unit `outcomes` describes trial results. See the
 [scenario analytics policy](../../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
-for counting and verdict rules.
+for the fields and the counting and verdict rules.
 
 Hierarchy requests do not load transcript bodies. Use the bounded conversation
 reads above for saved evidence. The [frontend guide](../../frontend/README.md#scan-results-and-live-scan-attacks)
