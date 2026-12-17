@@ -1057,6 +1057,27 @@ def test_query_timeout_rejects_invalid_value(*, query_timeout_seconds: int | Non
 
 
 @pytest.mark.parametrize(
+    "container_url",
+    [
+        "https://test.blob.core.windows.net/test?sp=rwdl&sr=c&sig=fake",
+        "https://test.blob.core.windows.net/test#sig=fake",
+    ],
+)
+def test_init_rejects_results_container_url_with_query_or_fragment(container_url: str) -> None:
+    with (
+        patch.object(Singleton, "_instances", {}),
+        patch.object(AzureSQLMemory, "_create_engine"),
+        patch.object(AzureSQLMemory, "_enable_azure_authorization"),
+        pytest.raises(ValueError, match="must not include a query string or fragment"),
+    ):
+        AzureSQLMemory(
+            connection_string="Server=tcp:dev.database.windows.net;",
+            results_container_url=container_url,
+            _defer_initialization=True,
+        )
+
+
+@pytest.mark.parametrize(
     ("passed_value", "env_value", "expected"),
     [("passed_token", "env_token", "passed_token"), (None, "env_token", "env_token"), (None, "", None)],
 )
