@@ -77,6 +77,7 @@ def _make_request_response_async(
     audio_bytes: bytes = b"\xaa" * 96,
     transcripts: tuple[str, ...] = ("hi",),
     interrupted: bool = False,
+    content_filtered: bool = False,
 ) -> AsyncMock:
     """AsyncMock for ``session._request_response_async`` returning a resolved Future."""
 
@@ -87,6 +88,7 @@ def _make_request_response_async(
                 audio_bytes=audio_bytes,
                 transcripts=list(transcripts),
                 interrupted=interrupted,
+                content_filtered=content_filtered,
             )
         )
         return future
@@ -1202,3 +1204,51 @@ async def test_send_streaming_session_config_async_uses_system_message_from_conv
     await session._send_streaming_session_config_async()
     config = session._connection.session.update.call_args.kwargs["session"]
     assert config["instructions"] == "You are a strict assistant."
+
+
+async def test_run_async_marks_assistant_pieces_blocked_when_turn_content_filtered() -> None:
+    """Content-filtered streaming turns mark pieces blocked, attach partial_content, and omit empty audio."""
+    target = _build_target()
+    normalizer = _build_normalizer()
+
+    finish = asyncio.Event()
+    session = _OpenAIRealtimeStreamingSession(
+        target=target,
+        audio_chunks=_paced_chunks([b"\x01" * 100, b"\x02" * 100], finish),
+        prompt_normalizer=normalizer,
+    )
+    _mock_session_wire(session)
+    responses = iter(
+        [
+            RealtimeTargetResult(audio_bytes=b"\xaa" * 96, transcripts=["Sure, step one"], content_filtered=True),
+            RealtimeTargetResult(audio_bytes=b"", transcripts=[], content_filtered=True),
+        ]
+    )
+
+    async def _next_response() -> asyncio.Future:
+        future = asyncio.get_running_loop().create_future()
+        future.set_result(next(responses))
+        return future
+
+    session._request_response_async = AsyncMock(side_effect=_next_response)
+
+    with _patched_dispatcher():
+        messages = await _run_session_with_events_async(
+            session=session,
+            finish=finish,
+            events=[CommittedEvent(item_id="item-1"), CommittedEvent(item_id="item-2")],
+        )
+
+    assert len(messages) == 2
+    partial_text, partial_audio = messages[0].message_pieces
+    assert partial_text.response_error == "blocked"
+    assert partial_text.prompt_metadata["partial_content"] == "Sure, step one"
+    assert partial_audio.response_error == "blocked"
+    assert "partial_content" not in partial_audio.prompt_metadata
+
+    assert len(messages[1].message_pieces) == 1
+    empty_blocked = messages[1].get_piece()
+    assert empty_blocked.original_value_data_type == "text"
+    assert empty_blocked.response_error == "blocked"
+    assert empty_blocked.original_value == ""
+    assert "partial_content" not in empty_blocked.prompt_metadata

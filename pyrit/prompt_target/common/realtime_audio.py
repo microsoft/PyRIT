@@ -44,11 +44,12 @@ class ServerVadConfig:
 
 @dataclass
 class RealtimeTargetResult:
-    """Result of a Realtime API turn: delivered audio, transcripts, and interruption status."""
+    """Result of a Realtime API turn: delivered audio, transcripts, interruption, and content-filter status."""
 
     audio_bytes: bytes = b""
     transcripts: list[str] = field(default_factory=list)
     interrupted: bool = False
+    content_filtered: bool = False
 
     def flatten_transcripts(self) -> str:
         """Return all transcript deltas concatenated into a single string."""

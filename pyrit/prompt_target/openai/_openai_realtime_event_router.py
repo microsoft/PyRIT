@@ -100,6 +100,22 @@ class _OpenAIRealtimeEventRouter:
         return nested_response_id if isinstance(nested_response_id, str) else None
 
     @staticmethod
+    def is_content_filtered_response(*, response: Any) -> bool:
+        """
+        Return whether a Realtime ``response.done`` payload reports a content-filter cutoff.
+
+        Args:
+            response (Any): The ``response`` object carried by a ``response.done`` event.
+
+        Returns:
+            bool: True when ``status == "incomplete"`` with ``status_details.reason == "content_filter"``.
+        """
+        if getattr(response, "status", None) != "incomplete":
+            return False
+        status_details = getattr(response, "status_details", None)
+        return bool(getattr(status_details, "reason", None) == "content_filter")
+
+    @staticmethod
     def collect_response_delta(
         *,
         event: Any,

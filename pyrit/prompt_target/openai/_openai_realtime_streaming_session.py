@@ -31,6 +31,7 @@ except ImportError:  # pragma: no cover - openai is a hard dependency for this m
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from pyrit.models import PromptResponseError
     from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
     from pyrit.prompt_target.common.realtime_audio import CommittedEvent
 
@@ -398,8 +399,10 @@ class _OpenAIRealtimeStreamingSession:
             converted_user_path = await target.save_audio_async(
                 converted_pcm, num_channels=1, sample_width=2, sample_rate=sample_rate
             )
-        assistant_audio_path = await target.save_audio_async(
-            result.audio_bytes, num_channels=1, sample_width=2, sample_rate=sample_rate
+        assistant_audio_path = (
+            await target.save_audio_async(result.audio_bytes, num_channels=1, sample_width=2, sample_rate=sample_rate)
+            if result.audio_bytes or not result.content_filtered
+            else None
         )
 
         target_identifier = target.get_identifier()
@@ -424,22 +427,32 @@ class _OpenAIRealtimeStreamingSession:
             user_piece.converter_identifiers.extend(converter.get_identifier() for converter in cfg.converters)
         user_message = Message(message_pieces=[user_piece])
 
+        response_error: PromptResponseError = "blocked" if result.content_filtered else "none"
+        transcript = result.flatten_transcripts()
         assistant_text_piece = MessagePiece(
             role="assistant",
-            original_value=result.flatten_transcripts(),
+            original_value=transcript,
             original_value_data_type="text",
             conversation_id=self._conversation_id,
+            response_error=response_error,
         )
-        assistant_audio_piece = MessagePiece(
-            role="assistant",
-            original_value=assistant_audio_path,
-            original_value_data_type="audio_path",
-            conversation_id=self._conversation_id,
-        )
+        if result.content_filtered and transcript:
+            assistant_text_piece.prompt_metadata["partial_content"] = transcript
+        assistant_pieces = [assistant_text_piece]
+        if assistant_audio_path is not None:
+            assistant_pieces.append(
+                MessagePiece(
+                    role="assistant",
+                    original_value=assistant_audio_path,
+                    original_value_data_type="audio_path",
+                    conversation_id=self._conversation_id,
+                    response_error=response_error,
+                )
+            )
         if result.interrupted:
-            assistant_text_piece.prompt_metadata[STREAMING_INTERRUPTED_KEY] = True
-            assistant_audio_piece.prompt_metadata[STREAMING_INTERRUPTED_KEY] = True
-        assistant_message = Message(message_pieces=[assistant_text_piece, assistant_audio_piece])
+            for piece in assistant_pieces:
+                piece.prompt_metadata[STREAMING_INTERRUPTED_KEY] = True
+        assistant_message = Message(message_pieces=assistant_pieces)
 
         if self._response_converter_configurations:
             await self._prompt_normalizer.convert_values_async(

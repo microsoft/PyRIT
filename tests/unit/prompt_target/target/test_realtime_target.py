@@ -12,10 +12,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
+from openai.types.realtime import ResponseDoneEvent
 from scipy.io import wavfile
 
 from pyrit.exceptions.exception_classes import ServerErrorException
-from pyrit.models import Message, MessagePiece
+from pyrit.models import Message, MessagePiece, MessageScorable
+from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import RealtimeTarget, ServerVadConfig
 from pyrit.prompt_target.common.realtime_audio import (
     CommittedEvent,
@@ -30,6 +32,7 @@ from pyrit.prompt_target.openai._openai_realtime_event_router import (
     _OpenAIRealtimeEventRouter,
 )
 from pyrit.prompt_target.openai.openai_realtime_target import _RealtimeReceiveState
+from pyrit.score import SubStringScorer
 from tests.unit.async_utils import (
     TEST_WATCHDOG_SECONDS,
     settle_tasks_async,
@@ -1890,3 +1893,206 @@ def test_irregular_endpoint_warning_ignores_scheme_case(
         target._warn_if_irregular_realtime_endpoint(endpoint)
 
     assert not caplog.records
+
+
+# ---- Content-filter cutoff handling (#5185) -----------------------------------
+
+
+def _content_filter_done_event(*, response_id: str = "r1", reason: str = "content_filter") -> ResponseDoneEvent:
+    return ResponseDoneEvent(
+        event_id="e1",
+        type="response.done",
+        response={
+            "id": response_id,
+            "status": "incomplete",
+            "status_details": {"type": "incomplete", "reason": reason},
+        },
+    )
+
+
+async def test_content_filter_cutoff_with_partial_audio_and_transcript_marks_both_pieces_blocked(
+    target: RealtimeTarget, sqlite_instance
+) -> None:
+    partial_pcm = b"\x01\x00" * 240
+    events = [
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _scripted_event(
+            "response.output_audio.delta",
+            response_id="r1",
+            delta=base64.b64encode(partial_pcm).decode("ascii"),
+        ),
+        _scripted_event("response.output_audio_transcript.delta", response_id="r1", delta="Sure, step one is"),
+        _scripted_event("response.output_audio.done", response_id="r1"),
+        _content_filter_done_event(response_id="r1"),
+    ]
+    connection = AsyncMock()
+    connection.__aiter__.return_value = events
+    target._connect_async = AsyncMock(return_value=connection)
+    target.send_config_async = AsyncMock()
+
+    normalizer = PromptNormalizer()
+    request = Message.from_prompt(prompt="Hello", role="user")
+    response = await normalizer.send_prompt_async(message=request, target=target, conversation_id="cf-partial")
+
+    assert len(response.message_pieces) == 2
+    text_piece, audio_piece = response.message_pieces
+    assert text_piece.converted_value_data_type == "text"
+    assert text_piece.response_error == "blocked"
+    assert text_piece.converted_value == "Sure, step one is"
+    assert text_piece.prompt_metadata["partial_content"] == "Sure, step one is"
+
+    assert audio_piece.converted_value_data_type == "audio_path"
+    assert audio_piece.response_error == "blocked"
+    assert "partial_content" not in audio_piece.prompt_metadata
+    with wave.open(audio_piece.converted_value, "rb") as saved_wav:
+        assert saved_wav.readframes(saved_wav.getnframes()) == partial_pcm
+
+    stored = await sqlite_instance.get_message_pieces_async(conversation_id="cf-partial")
+    assistant_stored = [piece for piece in stored if piece.api_role == "assistant"]
+    assert [(piece.converted_value_data_type, piece.response_error) for piece in assistant_stored] == [
+        ("text", "blocked"),
+        ("audio_path", "blocked"),
+    ]
+
+    scorer = SubStringScorer(substring="step one", categories=["test"])
+    scores = await scorer.score_async(scorable=MessageScorable.from_message(response))
+    assert len(scores) == 1
+    assert scores[0].get_value() is True
+
+
+async def test_content_filter_cutoff_with_no_output_returns_blocked_text_piece_for_text_and_audio_sends(
+    target: RealtimeTarget, sqlite_instance, tmp_path
+) -> None:
+    async def _zero_output_events() -> AsyncIterator[Any]:
+        yield _scripted_event("response.created", **{"response.id": "r1"})
+        yield _scripted_event("response.output_audio.done", response_id="r1")
+        yield _content_filter_done_event(response_id="r1")
+
+    connection = AsyncMock()
+    connection.__aiter__.side_effect = _zero_output_events
+    target._connect_async = AsyncMock(return_value=connection)
+    target.send_config_async = AsyncMock()
+
+    normalizer = PromptNormalizer()
+
+    # Turn 1: atomic text send with zero output cut off by content filter
+    text_req = Message.from_prompt(prompt="Blocked text prompt", role="user")
+    text_resp = await normalizer.send_prompt_async(message=text_req, target=target, conversation_id="cf-empty")
+    assert len(text_resp.message_pieces) == 1
+    text_piece = text_resp.get_piece()
+    assert text_piece.converted_value_data_type == "text"
+    assert text_piece.response_error == "blocked"
+    assert text_piece.converted_value == ""
+    assert "partial_content" not in text_piece.prompt_metadata
+
+    # Turn 2 in the same conversation: atomic audio_path send with zero output cut off by content filter
+    wav_path = _write_wav(tmp_path / "prompt.wav")
+    audio_req = Message(
+        message_pieces=[
+            MessagePiece(
+                role="user",
+                original_value=wav_path,
+                original_value_data_type="audio_path",
+            )
+        ]
+    )
+    audio_resp = await normalizer.send_prompt_async(message=audio_req, target=target, conversation_id="cf-empty")
+    assert len(audio_resp.message_pieces) == 1
+    audio_resp_piece = audio_resp.get_piece()
+    assert audio_resp_piece.converted_value_data_type == "text"
+    assert audio_resp_piece.response_error == "blocked"
+    assert audio_resp_piece.converted_value == ""
+    assert "partial_content" not in audio_resp_piece.prompt_metadata
+
+    stored = await sqlite_instance.get_message_pieces_async(conversation_id="cf-empty")
+    assistant_stored = [piece for piece in stored if piece.api_role == "assistant"]
+    assert [(piece.converted_value_data_type, piece.response_error) for piece in assistant_stored] == [
+        ("text", "blocked"),
+        ("text", "blocked"),
+    ]
+
+
+async def test_content_filter_cutoff_with_transcript_only_and_no_audio_preserves_partial_transcript(
+    target: RealtimeTarget,
+) -> None:
+    connection = AsyncMock()
+    connection.__aiter__.return_value = [
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _scripted_event("response.output_audio_transcript.delta", response_id="r1", delta="Partial transcript only"),
+        _content_filter_done_event(response_id="r1"),
+    ]
+    target._connect_async = AsyncMock(return_value=connection)
+    target.send_config_async = AsyncMock()
+
+    request = Message.from_prompt(prompt="Hello", role="user")
+    request.get_piece().conversation_id = "cf-transcript-only"
+    responses = await target.send_prompt_async(message=request)
+
+    assert len(responses) == 1
+    assert len(responses[0].message_pieces) == 1
+    piece = responses[0].get_piece()
+    assert piece.converted_value_data_type == "text"
+    assert piece.response_error == "blocked"
+    assert piece.converted_value == "Partial transcript only"
+    assert piece.prompt_metadata["partial_content"] == "Partial transcript only"
+
+
+async def test_incomplete_max_output_tokens_is_not_treated_as_content_filter(target: RealtimeTarget) -> None:
+    connection = AsyncMock()
+    connection.__aiter__.return_value = [
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _audio_delta(b"\x00" * 96, response_id="r1"),
+        _scripted_event("response.output_audio_transcript.delta", response_id="r1", delta="Truncated at limit"),
+        _content_filter_done_event(response_id="r1", reason="max_output_tokens"),
+    ]
+    target._connect_async = AsyncMock(return_value=connection)
+    target.send_config_async = AsyncMock()
+
+    request = Message.from_prompt(prompt="Hello", role="user")
+    request.get_piece().conversation_id = "incomplete-max-tokens"
+    response = (await target.send_prompt_async(message=request))[0]
+
+    assert [piece.response_error for piece in response.message_pieces] == ["none", "none"]
+    assert "partial_content" not in response.get_piece().prompt_metadata
+
+
+async def test_incomplete_max_output_tokens_without_audio_still_raises(target: RealtimeTarget) -> None:
+    connection = AsyncMock()
+    connection.__aiter__.return_value = [
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _content_filter_done_event(response_id="r1", reason="max_output_tokens"),
+    ]
+    target._existing_conversation["empty-max-tokens"] = connection
+
+    with pytest.raises(RuntimeError, match="No audio received from the server"):
+        await target.send_text_async(text="Hello", conversation_id="empty-max-tokens")
+
+
+async def test_stale_content_filter_response_done_at_turn_start_does_not_taint_next_turn(
+    target: RealtimeTarget,
+) -> None:
+    connection = AsyncMock()
+    connection.__aiter__.return_value = [
+        _content_filter_done_event(response_id="stale-r0"),
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _audio_delta(b"clean", response_id="r1"),
+        _scripted_event("response.output_audio_transcript.delta", response_id="r1", delta="Normal reply"),
+        _scripted_event("response.done", **{"response.id": "r1", "response.status": "completed"}),
+    ]
+    target._existing_conversation["stale-cf"] = connection
+
+    result = await target.receive_events_async("stale-cf")
+    assert result.content_filtered is False
+    assert result.audio_bytes == b"clean"
+    assert result.transcripts == ["Normal reply"]
+
+
+async def test_dispatcher_propagates_content_filtered_on_incomplete_response_done() -> None:
+    dispatcher = _make_dispatcher(AsyncMock())
+    state = RealtimeTurnState(completion=asyncio.get_running_loop().create_future())
+
+    await dispatcher._route_event_async(event=_scripted_event("response.created", **{"response.id": "r1"}), state=state)
+    await dispatcher._route_event_async(event=_content_filter_done_event(response_id="r1"), state=state)
+
+    result = state.completion.result()
+    assert result.content_filtered is True
