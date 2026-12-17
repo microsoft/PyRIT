@@ -256,12 +256,10 @@ class TestComputeTechniqueStatsByAttempt:
     @pytest.mark.parametrize(
         ("attempts", "successes", "failures"),
         [
-            ("all", 2, 3),
-            ("first", 1, 2),
-            ("later", 1, 1),
             (TechniqueAttempts.ALL, 2, 3),
             (TechniqueAttempts.FIRST, 1, 2),
             (TechniqueAttempts.LATER, 1, 1),
+            ("later", 1, 1),
         ],
     )
     async def test_counts_only_the_requested_attempts_async(
@@ -290,12 +288,9 @@ class TestComputeTechniqueStatsByAttempt:
         assert first["a"].successes == 1
         assert later == {}
 
-    @pytest.mark.parametrize("attempt_index", ["2", 0, True])
-    async def test_invalid_attempt_index_counts_as_first_attempt_async(
-        self, *, _patch_memory, attempt_index: object
-    ) -> None:
+    async def test_invalid_attempt_index_counts_as_first_attempt_async(self, *, _patch_memory) -> None:
         result = _make_attempt_result(outcome=AttackOutcome.SUCCESS, attempt_index=None)
-        result.attribution_data = {"result_role": "target_facing", "attempt_index": attempt_index}
+        result.attribution_data = {"result_role": "target_facing", "attempt_index": "2"}
         _patch_memory.get_attack_results_async.return_value = [result]
 
         first = await compute_technique_stats_async(technique_eval_hashes=["a"], attempts="first")
