@@ -1957,6 +1957,14 @@ def test_realtime_event_router_derives_total_tokens_when_not_reported():
     assert usage == TokenUsage(input_tokens=5, output_tokens=7, total_tokens=12)
 
 
+def test_realtime_event_router_keeps_a_lone_output_count():
+    usage = _OpenAIRealtimeEventRouter.get_token_usage(
+        event=_response_done(usage=RealtimeResponseUsage(output_tokens=7))
+    )
+
+    assert usage == TokenUsage(output_tokens=7)
+
+
 @pytest.mark.parametrize(
     "event",
     [
@@ -2042,6 +2050,24 @@ async def test_receive_events_ignores_token_usage_of_stale_response_done_without
     assert result.token_usage is None
 
 
+async def test_receive_events_soft_finish_after_stale_response_done_returns_no_token_usage(target):
+    """A skipped leftover response.done must not supply the usage of a turn that then soft-finishes."""
+    conversation_id = "usage_stale_then_soft_finish"
+    connection = AsyncMock()
+    target._existing_conversation[conversation_id] = connection
+    connection.__aiter__.return_value = [
+        _response_done(response_id=None, usage=_reported_usage(output_tokens=999)),
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _audio_delta(b"audio", response_id="r1"),
+        _scripted_event("response.output_audio.done", response_id="r1"),
+    ]
+
+    result = await target.receive_events_async(conversation_id)
+
+    assert result.audio_bytes == b"audio"
+    assert result.token_usage is None
+
+
 async def test_send_prompt_async_records_token_usage_on_first_piece(target):
     target._connect_async = AsyncMock(return_value=AsyncMock())
     target.send_config_async = AsyncMock()
@@ -2086,3 +2112,15 @@ async def test_route_event_response_done_resolves_with_token_usage():
     result = state.completion.result()
     assert result.token_usage is not None
     assert result.token_usage.output_tokens == 310
+
+
+async def test_route_event_response_done_before_response_created_reports_no_token_usage():
+    """Until response.created binds the turn, a response.done can only be left over from an earlier response."""
+    dispatcher = _make_dispatcher(AsyncMock())
+    state = RealtimeTurnState(completion=asyncio.get_event_loop().create_future())
+
+    await dispatcher._route_event_async(
+        event=_response_done(response_id="r0", usage=_reported_usage(output_tokens=999)), state=state
+    )
+
+    assert state.completion.result().token_usage is None
