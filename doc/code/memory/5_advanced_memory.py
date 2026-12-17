@@ -131,7 +131,7 @@ for result in results:
 #
 # | Field | Description |
 # |---|---|
-# | `identifier_type` | Which identifier column to search — `TARGET`, `CONVERTER`, `ATTACK`, or `SCORER`. |
+# | `identifier_type` | Which kind of identifier to search — `TARGET`, `CONVERTER`, `ATTACK`, or `SCORER`. |
 # | `property_path` | A JSON path such as `$.class_name`, `$.endpoint`, `$.model_name`, etc. |
 # | `value` | The value to match. |
 # | `value_pattern` | A full case-insensitive LIKE pattern instead of `value`. |
