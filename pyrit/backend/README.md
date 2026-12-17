@@ -1174,6 +1174,9 @@ uses them:
   only those URLs for display.
 - The configuration routes (`/api/config`), which read, change, and apply the server
   configuration and environment files, require an administrator.
+- Only an administrator can preview a `url` input (`POST /api/converters/preview`), because the
+  image converters download it from this server. Message sends still run converters on `url`
+  pieces for any caller, as described in the exceptions below.
 - Through the API, only an administrator can create `HuggingFaceChatTarget` with
   `trust_remote_code` enabled, which runs model repository code on the server, or
   `AzureBlobStorageTarget` in identity mode or without a `sas_token`, which writes with this

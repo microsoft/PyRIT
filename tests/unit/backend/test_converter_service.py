@@ -2322,7 +2322,7 @@ class TestPreviewConversion:
             patch.object(converter_routes, "get_converter_service", return_value=upload_service),
             pytest.raises(HTTPException) as exc_info,
         ):
-            await converter_routes.preview_conversion(request)
+            await converter_routes.preview_conversion(body=request, request=MagicMock(spec=Request))
 
         assert exc_info.value.status_code == 400
         assert "outside the allowed results directory" in exc_info.value.detail
@@ -2350,7 +2350,7 @@ class TestPreviewConversion:
             patch.object(converter_routes, "get_converter_service", return_value=upload_service),
             pytest.raises(HTTPException) as exc_info,
         ):
-            await converter_routes.preview_conversion(request)
+            await converter_routes.preview_conversion(body=request, request=MagicMock(spec=Request))
 
         assert exc_info.value.status_code == 500
         convert.assert_not_awaited()

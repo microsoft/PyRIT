@@ -2310,6 +2310,42 @@ class TestConverterRoutes:
 
             assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
 
+    @pytest.mark.parametrize("is_admin", [False, True])
+    def test_preview_conversion_url_input_requires_admin(self, client: TestClient, is_admin: bool) -> None:
+        with (
+            patch("pyrit.backend.routes.converters.has_admin_access", return_value=is_admin),
+            patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service,
+        ):
+            mock_service = MagicMock()
+            mock_service.preview_conversion_async = AsyncMock(
+                return_value=ConverterPreviewResponse(
+                    original_value="http://127.0.0.1/image.png",
+                    original_value_data_type="url",
+                    converted_value="converted.png",
+                    converted_value_data_type="image_path",
+                    steps=[],
+                )
+            )
+            mock_get_service.return_value = mock_service
+
+            response = client.post(
+                "/api/converters/preview",
+                json={
+                    "original_value": "http://127.0.0.1/image.png",
+                    "original_value_data_type": "url",
+                    "converter_ids": ["conv-1"],
+                },
+            )
+
+            if is_admin:
+                assert response.status_code == status.HTTP_200_OK
+                mock_service.preview_conversion_async.assert_awaited_once()
+            else:
+                assert response.status_code == status.HTTP_403_FORBIDDEN
+                assert response.json()["title"] == "Forbidden"
+                assert "administrator" in response.json()["detail"]
+                mock_service.preview_conversion_async.assert_not_awaited()
+
 
 # ============================================================================
 # Version Routes Tests

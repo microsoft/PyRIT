@@ -11,6 +11,7 @@ Converter types are set at app startup - you cannot add new types at runtime.
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
+from pyrit.backend.middleware.auth import has_admin_access
 from pyrit.backend.models import (
     ConverterInstance,
     ConverterInstanceListResponse,
@@ -211,9 +212,15 @@ async def delete_converter(converter_id: IdentifierStr) -> None:  # pyrit-async-
     response_model=ConverterPreviewResponse,
     responses={
         400: {"model": ProblemDetail, "description": "Invalid converter configuration"},
+        403: {
+            "model": ProblemDetail,
+            "description": "Administrator access is required to preview a `url` input, which the server fetches",
+        },
     },
 )
-async def preview_conversion(request: ConverterPreviewRequest) -> ConverterPreviewResponse:  # pyrit-async-suffix-exempt
+async def preview_conversion(  # pyrit-async-suffix-exempt
+    *, body: ConverterPreviewRequest, request: Request
+) -> ConverterPreviewResponse:
     """
     Preview conversion through a converter pipeline.
 
@@ -222,11 +229,20 @@ async def preview_conversion(request: ConverterPreviewRequest) -> ConverterPrevi
 
     Returns:
         ConverterPreviewResponse: Original, converted values, and conversion steps.
+
+    Raises:
+        PermissionError: When a non-administrator previews a ``url`` input, which converters
+            download from the server.
+        HTTPException: 400 for an invalid pipeline, or 500 when conversion fails.
     """
+    if body.original_value_data_type == "url" and not has_admin_access(request):
+        raise PermissionError(
+            "Previewing a 'url' input makes this server fetch the URL and requires administrator access."
+        )
     service = get_converter_service()
 
     try:
-        return await service.preview_conversion_async(request=request)
+        return await service.preview_conversion_async(request=body)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
