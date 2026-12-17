@@ -62,11 +62,11 @@ objective_target = OpenAIChatTarget()
 
 # The adversarial target for inner attacks that need one (here, Crescendo). PyRIT controls it; an
 # unfiltered model works best so it doesn't refuse to generate adversarial prompts.
-adversarial_endpoint = os.environ["AZURE_OPENAI_GPT4O_UNSAFE_CHAT_ENDPOINT"]
+adversarial_endpoint = os.environ["ADVERSARIAL_CHAT_ENDPOINT"]
 adversarial_chat = OpenAIChatTarget(
     endpoint=adversarial_endpoint,
     api_key=get_azure_openai_auth(adversarial_endpoint),
-    model_name=os.environ["AZURE_OPENAI_GPT4O_UNSAFE_CHAT_MODEL"],
+    model_name=os.environ["ADVERSARIAL_CHAT_MODEL"],
 )
 
 # %% [markdown]
