@@ -936,26 +936,17 @@ def test_inline_drop_links_sentinels_that_wrap_identifiers(legacy_engine, caplog
     )
 
 
-def test_inline_drop_links_unsupported_values_of_linked_results(legacy_engine, caplog) -> None:
+@pytest.mark.parametrize("raw", ["{}", "null"])
+def test_inline_drop_keeps_the_link_of_results_whose_json_is_empty(legacy_engine, raw: str) -> None:
+    # An empty inline value records no identifier, so it does not replace the result's link.
     linked, _ = _scenario_identifiers_before_v1_2()
-    sentinel = {_SENTINEL_KEY: "not json {"}
     with legacy_engine.begin() as connection:
         command.upgrade(_make_config(connection=connection), _INLINE.down_revision)
         IdentifierGraphInserter(bind=connection).insert_atomic_attack(linked.model_dump())
-        _insert_inline_result(connection, raw=json.dumps(sentinel), link=linked.hash)
-        with caplog.at_level(logging.WARNING):
-            command.upgrade(_make_config(connection=connection), "head")
-        row = connection.execute(
-            sa.text('SELECT atomic_attack_identifier_hash, atomic_attack_eval_hash FROM "AttackResultEntries"')
-        ).one()
-        stored = _stored_identifiers(connection=connection)
-    # The inline value is the newest write, so the result links the row that keeps its text.
-    assert tuple(row) == (_sentinel_hash("not json {"), None)
-    assert stored[_sentinel_hash("not json {")] == sentinel
-    assert linked.hash in stored
-    assert (
-        "Preserved 1 unsupported inline atomic attack identifier value(s) as sentinel identifier rows." in caplog.text
-    )
+        result_id = _insert_inline_result(connection, raw=raw, link=linked.hash)
+        command.upgrade(_make_config(connection=connection), "head")
+        links = _result_values(connection=connection, ids={"empty": result_id}, column="atomic_attack_identifier_hash")
+    assert links == {"empty": linked.hash}
 
 
 async def test_results_from_before_v1_2_read_their_scenario_identifier_after_the_upgrade(tmp_path) -> None:
