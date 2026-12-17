@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from pyrit.prompt_target.common.target_configuration import TargetConfiguration
     from pyrit.prompt_target.common.target_requirements import CHAT_TARGET_REQUIREMENTS, TargetRequirements
     from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig
+    from pyrit.prompt_target.common.tool_copy import copy_target_with_tools, get_tool_copy_refusal
     from pyrit.prompt_target.common.tool_provider import (
         FunctionTool,
         Tool,
@@ -138,7 +139,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "WebsocketTarget": "pyrit.prompt_target.websocket_target",
     "discover_target_capabilities_async": "pyrit.prompt_target.common.discover_target_capabilities",
     "collect_tools_async": "pyrit.prompt_target.common.tool_provider",
+    "copy_target_with_tools": "pyrit.prompt_target.common.tool_copy",
     "get_known_capabilities": "pyrit.prompt_target.common.target_capabilities",
+    "get_tool_copy_refusal": "pyrit.prompt_target.common.tool_copy",
     "tool": "pyrit.prompt_target.common.tool_provider",
     "WebSocketCopilotTarget": "pyrit.prompt_target.websocket_copilot_target",
 }

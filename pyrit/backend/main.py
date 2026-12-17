@@ -31,6 +31,7 @@ from pyrit.backend.middleware.request_size import RequestSizeLimitMiddleware
 from pyrit.backend.middleware.runtime import RuntimeAdmissionMiddleware
 from pyrit.backend.rest_tools import RestToolset
 from pyrit.backend.routes import (
+    agent,
     analytics,
     attacks,
     auth,
@@ -148,6 +149,7 @@ app.add_middleware(SecurityHeadersMiddleware, dev_mode=DEV_MODE)
 
 
 # Include API routes
+app.include_router(agent.router, prefix="/api", tags=["agent"])
 app.include_router(analytics.router, prefix="/api", tags=["analytics"])
 app.include_router(attacks.router, prefix="/api", tags=["attacks"])
 app.include_router(message_sends.router, prefix="/api", tags=["attacks"])

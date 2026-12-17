@@ -38,11 +38,13 @@ from pyrit.prompt_target import (
     OpenAIChatTarget,
     OpenAIResponseTarget,
     PromptTarget,
+    RoundRobinTarget,
     TargetCapabilities,
     TargetConfiguration,
     discover_target_capabilities_async,
     tool,
 )
+from pyrit.prompt_target.common.target_send_context import ProvidedHistorySendContext
 
 
 def fake_construct_response_from_request(request, response_text_pieces):
@@ -134,6 +136,41 @@ def test_init_with_removed_max_tokens_raises(patch_central_database):
             api_key="mock-api-key",
             max_tokens=100,
         )
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "round-robin"])
+@pytest.mark.usefixtures("patch_central_database")
+async def test_replay_omits_history_reasoning_without_changing_saved_pieces_async(
+    wrapped: bool,
+) -> None:
+    def assistant_piece(value: str) -> MessagePiece:
+        return MessagePiece(
+            role="assistant", conversation_id="history", original_value=value, original_value_data_type="reasoning"
+        )
+
+    answer = Message(
+        message_pieces=[
+            assistant_piece("reasoning"),
+            MessagePiece(role="assistant", conversation_id="history", original_value="Answer"),
+        ]
+    )
+    history = [answer, assistant_piece("reasoning only").to_message()]
+    context = ProvidedHistorySendContext(conversation_id="history", history=history)
+    request = MessagePiece(role="user", conversation_id="history", original_value="Continue").to_message()
+    target = _make_chat_target()
+    sender = RoundRobinTarget(targets=[target, _make_chat_target()]) if wrapped else target
+    sender.validate_history(history)
+    with patch.object(type(target._async_client.chat.completions), "create", new_callable=AsyncMock) as create:
+        create.return_value = create_mock_completion()
+        await sender.send_prompt_async(message=request, send_context=context)
+
+    assert create.await_args.kwargs["messages"] == [
+        {"role": "assistant", "content": "Answer"},
+        {"role": "user", "content": "Continue"},
+    ]
+    assert answer.get_values() == ["reasoning", "Answer"]
+    with pytest.raises(ValueError, match="reasoning"):
+        await sender.send_prompt_async(message=assistant_piece("current").to_message())
 
 
 async def test_build_chat_messages_for_multi_modal(target: OpenAIChatTarget):
@@ -2448,6 +2485,26 @@ class TestOpenAIChatToolLoop:
         assert executions == ["SF"]
         plain = _tool_target(model_name="my-gpt4o-deployment").capabilities
         assert target.capabilities == plain.model_copy(update={"supports_function_tools": True})
+
+    async def test_tool_rounds_reach_the_send_context_before_a_failed_completion_raises_async(
+        self, weather_tool: tuple[FunctionTool, list[str]]
+    ) -> None:
+        configured, executions = weather_tool
+        target = _tool_target(tools=[configured])
+        target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[_weather_completion("SF"), _weather_completion("NY"), RuntimeError("down")]
+        )
+        message = MessagePiece(role="user", original_value="Weather?", conversation_id="loop").to_message()
+        context = ProvidedHistorySendContext(conversation_id="loop", history=[])
+
+        with pytest.raises(RuntimeError, match="down"):
+            await target.send_prompt_async(message=message, send_context=context)
+
+        assert executions == ["SF", "NY"]
+        recorded = context.tool_round_messages
+        assert [m.api_role for m in recorded] == ["assistant", "tool", "assistant", "tool"]
+        assert [json.loads(m.get_value())["call_id"] for m in recorded[1::2]] == ["call-SF", "call-NY"]
+        target.validate_tool_history(recorded)
 
     async def test_retried_completion_does_not_rerun_tools_async(
         self, weather_tool: tuple[FunctionTool, list[str]]

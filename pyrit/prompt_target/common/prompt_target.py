@@ -41,7 +41,11 @@ from pyrit.prompt_target.common.target_capabilities import (
 )
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.target_history import filter_non_replayable_messages
-from pyrit.prompt_target.common.target_send_context import TargetSendContext
+from pyrit.prompt_target.common.target_send_context import (
+    _TOOL_ROUND_SEND_CONTEXT,
+    TargetSendContext,
+    _clear_request_send_metadata,
+)
 from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig, target_trace_context
 
 logger = logging.getLogger(__name__)
@@ -407,6 +411,7 @@ class PromptTarget(Identifiable):
         Raises:
             ValueError: An effective data type or file type is unsupported or tool history is invalid.
         """
+        messages = self._history_for_replay(messages)
         supported = set(self.capabilities.supported_input_modalities)
         unsupported = {
             piece.converted_value_data_type for message in messages for piece in message.message_pieces
@@ -567,11 +572,13 @@ class PromptTarget(Identifiable):
             ):
                 if send_context:
                     send_context.mark_target_invoked()
+                tool_round_token = _TOOL_ROUND_SEND_CONTEXT.set(send_context)
                 try:
                     response = await self._send_and_track_credentials_async(
                         normalized_conversation=normalized_conversation
                     )
                 finally:
+                    _TOOL_ROUND_SEND_CONTEXT.reset(tool_round_token)
                     provider_reference = ProviderTraceReference.from_metadata(
                         normalized_request.get_piece().prompt_metadata
                     )
@@ -588,17 +595,10 @@ class PromptTarget(Identifiable):
                         for piece in message.message_pieces:
                             piece.prompt_metadata.update(generation_info.to_metadata())
             self._validate_request_generation_info(config=generation_config, info=generation_info)
-            for response_message in response:
-                for piece in response_message.message_pieces:
-                    piece.prompt_metadata = {
-                        key: value
-                        for key, value in piece.prompt_metadata.items()
-                        if key not in (RequestTraceContext.METADATA_KEY, RequestTraceContext.REQUEST_METADATA_KEY)
-                    }
-                    ProviderTraceReference.clear_metadata(piece.prompt_metadata)
-                    RequestGenerationConfig.clear_metadata(piece.prompt_metadata)
-                    RequestGenerationInfo.clear_metadata(piece.prompt_metadata)
-                    if generation_info is not None:
+            _clear_request_send_metadata(response)
+            if generation_info is not None:
+                for response_message in response:
+                    for piece in response_message.message_pieces:
                         piece.prompt_metadata.update(generation_info.to_metadata())
             send_succeeded = True
             return response
@@ -870,6 +870,10 @@ class PromptTarget(Identifiable):
         """
         return frozenset()
 
+    def _history_for_replay(self, messages: Sequence[Message]) -> Sequence[Message]:
+        """Return the history this adapter can replay, without changing saved messages."""
+        return messages
+
     def _get_history_piece_data_type(
         self, *, message_piece: MessagePiece, has_text_piece: bool
     ) -> PromptDataType | None:
@@ -934,7 +938,7 @@ class PromptTarget(Identifiable):
         )
         persisted_messages = filter_non_replayable_messages(messages=persisted_messages)
         history = send_context.select_history(messages=persisted_messages) if send_context else persisted_messages
-        conversation = [*history, message]
+        conversation = [*self._history_for_replay(history), message]
         normalized = await self.configuration.normalize_async(
             messages=conversation,
             normalizer_overrides=normalizer_overrides,

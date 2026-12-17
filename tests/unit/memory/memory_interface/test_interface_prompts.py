@@ -25,6 +25,8 @@ from pyrit.models import (
     ComponentIdentifier,
     Conversation,
     ConverterIdentifier,
+    EmbeddingData,
+    EmbeddingSupport,
     IdentifierFilter,
     IdentifierType,
     Message,
@@ -72,6 +74,44 @@ async def test_add_message_pieces_to_memory(
 
     (await sqlite_instance.add_message_to_memory_async(request=message))
     assert len(await sqlite_instance.get_message_pieces_async()) == num_conversations
+
+
+async def test_append_messages_preserves_message_boundaries_and_skips_ephemeral_messages_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    conversation_id = str(uuid4())
+    await sqlite_instance.add_message_to_memory_async(
+        request=MessagePiece(role="user", original_value="question", conversation_id=conversation_id).to_message()
+    )
+    call = Message(
+        message_pieces=[
+            MessagePiece(role="assistant", original_value=value, conversation_id=conversation_id)
+            for value in ("first", "second")
+        ]
+    )
+    skipped = MessagePiece(role="tool", original_value="temporary", conversation_id=conversation_id, not_in_memory=True)
+    result = MessagePiece(role="tool", original_value="result", conversation_id=conversation_id)
+
+    await sqlite_instance.add_messages_to_memory_async(messages=[call, skipped.to_message(), result.to_message()])
+
+    saved = await sqlite_instance.get_conversation_messages_async(conversation_id=conversation_id)
+    assert [(message.sequence, message.get_values()) for message in saved] == [
+        (0, ["question"]),
+        (1, ["first", "second"]),
+        (2, ["result"]),
+    ]
+
+
+async def test_append_messages_rejects_mixed_conversations_before_writing_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    messages = [
+        MessagePiece(role="user", original_value="question", conversation_id=str(uuid4())).to_message()
+        for _ in range(2)
+    ]
+    with pytest.raises(ValueError, match="conversation"):
+        await sqlite_instance.add_messages_to_memory_async(messages=messages)
+    assert await sqlite_instance.get_message_pieces_async() == []
 
 
 async def test_add_message_pieces_preserves_same_sequence_order(sqlite_instance: MemoryInterface):
@@ -1089,42 +1129,27 @@ async def test_add_message_pieces_to_memory_updates_sequence_with_prev_conversat
         assert kwargs["message_pieces"][2].sequence == 1
 
 
-async def test_insert_prompt_memories_inserts_embedding(
-    sqlite_instance: MemoryInterface, sample_conversations: Sequence[MessagePiece]
-):
-    request = Message(message_pieces=[sample_conversations[0]])
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_message_persists_with_an_embedding_only_when_enabled_async(
+    sqlite_instance: MemoryInterface, sample_conversations: Sequence[MessagePiece], enabled: bool
+) -> None:
+    piece = sample_conversations[0]
+    provider = MagicMock(spec=EmbeddingSupport)
+    provider.generate_text_embedding.return_value.data = [EmbeddingData(embedding=[0.5], index=0, object="embedding")]
+    sqlite_instance.enable_embedding(embedding_model=provider)
+    if not enabled:
+        sqlite_instance.disable_embedding()
 
-    embedding_mock = MagicMock()
-    embedding_mock.generate_text_embedding.returns = [0, 1, 2]
-    sqlite_instance.enable_embedding(embedding_model=embedding_mock)
+    await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
 
-    with (
-        patch.object(sqlite_instance, "_execute_add_message_pieces_to_memory"),
-        patch("pyrit.memory.sqlite_memory.SQLiteMemory._add_embeddings_to_memory") as mock_embedding,
-    ):
-        (await sqlite_instance.add_message_to_memory_async(request=request))
-
-        assert mock_embedding.called
-        assert embedding_mock.generate_text_embedding.called
-
-
-async def test_insert_prompt_memories_not_inserts_embedding(
-    sqlite_instance: MemoryInterface, sample_conversations: Sequence[MessagePiece]
-):
-    request = Message(message_pieces=[sample_conversations[0]])
-
-    embedding_mock = MagicMock()
-    embedding_mock.generate_text_embedding.returns = [0, 1, 2]
-    sqlite_instance.enable_embedding(embedding_model=embedding_mock)
-    sqlite_instance.disable_embedding()
-
-    with (
-        patch.object(sqlite_instance, "_execute_add_message_pieces_to_memory"),
-        patch("pyrit.memory.sqlite_memory.SQLiteMemory._add_embeddings_to_memory") as mock_embedding,
-    ):
-        (await sqlite_instance.add_message_to_memory_async(request=request))
-
-        mock_embedding.assert_not_called()
+    assert [row.id for row in await sqlite_instance.get_message_pieces_async()] == [piece.id]
+    entries = await sqlite_instance.get_all_embeddings_async()
+    if enabled:
+        provider.generate_text_embedding.assert_called_once_with(text=piece.converted_value)
+        assert [(entry.id, entry.embedding) for entry in entries] == [(piece.id, [0.5])]
+    else:
+        provider.generate_text_embedding.assert_not_called()
+        assert entries == []
 
 
 async def test_get_message_pieces_metadata(sqlite_instance: MemoryInterface):

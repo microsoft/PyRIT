@@ -106,6 +106,7 @@ if TYPE_CHECKING:
 from pyrit.memory.memory_models import (
     _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY,
     LEGACY_PYRIT_VERSION,
+    AgentConversationEntry,
     AtomicAttackIdentifierEntry,
     AttackIdentifierEntry,
     AttackResultEntry,
@@ -164,6 +165,7 @@ from pyrit.models import (
     ConversationStats,
     ConversationType,
     ConverterIdentifier,
+    CoPyRITAgentConversation,
     DecompositionPath,
     Finding,
     FindingCreate,
@@ -204,7 +206,9 @@ from pyrit.models import (
     SeedType,
     SeedUnion,
     TargetIdentifier,
+    flatten_to_message_pieces,
     group_conversation_message_pieces_by_sequence,
+    group_message_pieces_into_conversations,
     sort_message_pieces,
 )
 from pyrit.models.operation import operation_name_key
@@ -863,6 +867,9 @@ class MemoryInterface(abc.ABC):
         """
         self.memory_embedding = embedding_model
         self._operation_session: ContextVar[Session | None] = ContextVar("memory_operation_session", default=None)
+        self._pending_embeddings: ContextVar[Mapping[uuid.UUID, EmbeddingDataEntry]] = ContextVar(
+            "memory_pending_embeddings", default=MappingProxyType({})
+        )
         self._async_engines: dict[asyncio.AbstractEventLoop, AsyncEngine] = {}
         self._dataset_upload_leases: dict[uuid.UUID, DatasetUploadLease] = {}
         self._initialized = False
@@ -2120,6 +2127,139 @@ class MemoryInterface(abc.ABC):
         # A decomposition is usually written step by step, so a parent's sub-findings read oldest first.
         return FindingEntry.created_at.asc(), FindingEntry.id.asc()
 
+    async def add_copyrit_agent_conversation_async(
+        self, *, conversation: CoPyRITAgentConversation, first_message: Message
+    ) -> None:
+        """
+        Save the header, conversation registration, first question, and any embeddings in one transaction.
+
+        Args:
+            conversation (CoPyRITAgentConversation): The new conversation's header.
+            first_message (Message): The operator's first message, saved at sequence zero.
+
+        Raises:
+            ValueError: If the question cannot be stored in this conversation.
+        """
+        first_message.validate()
+        if first_message.api_role != "user" or first_message.conversation_id != str(conversation.id):
+            raise ValueError("The first message must be a user message for this agent conversation.")
+        pieces = first_message.message_pieces
+        if all(piece.not_in_memory for piece in pieces):
+            raise ValueError("The first message must have a piece to save.")
+        for piece in pieces:
+            piece.sequence = 0
+        embeddings = await self._generate_message_embeddings_async(pieces)
+        async with await self.get_session_async() as session, session.begin():
+            session.add(AgentConversationEntry(conversation))
+            session.add(ConversationEntry(conversation=Conversation(conversation_id=str(conversation.id))))
+            await session.run_sync(
+                lambda sync_session: self._add_message_pieces_to_session(
+                    session=sync_session, message_pieces=pieces, embeddings=embeddings
+                )
+            )
+
+    async def mark_copyrit_agent_conversation_updated_async(self, *, conversation_id: uuid.UUID) -> None:
+        """
+        Mark a saved Co-PyRIT agent conversation updated now, as messages are added to it.
+
+        Raises:
+            LookupError: If the conversation does not exist.
+        """
+        async with await self.get_session_async() as session, session.begin():
+            header = await session.get(AgentConversationEntry, conversation_id)
+            if header is None:
+                raise LookupError(f"Agent conversation {conversation_id} not found")
+            header.updated_at = datetime.now(UTC)
+
+    async def get_copyrit_agent_conversation_async(
+        self, *, conversation_id: uuid.UUID | str
+    ) -> CoPyRITAgentConversation | None:
+        """
+        Read a Co-PyRIT agent conversation's header. A non-UUID library ID cannot name an agent conversation.
+
+        Returns:
+            CoPyRITAgentConversation | None: The header, or None when the conversation does not exist.
+        """
+        if isinstance(conversation_id, str):
+            try:
+                conversation_id = uuid.UUID(conversation_id.strip())
+            except ValueError:
+                return None
+        async with await self.get_session_async() as session:
+            entry = await session.get(AgentConversationEntry, conversation_id)
+            return None if entry is None else entry.get_copyrit_agent_conversation()
+
+    async def get_copyrit_agent_conversations_async(
+        self, *, operators: Sequence[str] | None = None, after: DecodedKeysetCursor | None = None, limit: int
+    ) -> list[tuple[CoPyRITAgentConversation, Message | None]]:
+        """
+        Read a page of Co-PyRIT agent conversation headers, most recently updated first, each with its last message.
+
+        Args:
+            operators (Sequence[str] | None): Only conversations labeled with one of these operators. None or an
+                empty sequence lists every conversation.
+            after (DecodedKeysetCursor | None): Only conversations ordered after this ``updated_at`` and ID.
+            limit (int): The most conversations to return.
+
+        Returns:
+            list[tuple[CoPyRITAgentConversation, Message | None]]: Each header with the pieces at its highest
+                sequence in ``PromptMemoryEntries``.
+        """
+        header = AgentConversationEntry
+        statement = select(header)
+        if operators:
+            statement = statement.where(header.operator.in_(operators))
+        if after is not None:
+            anchor_id = uuid.UUID(after.identifier)
+            statement = statement.where(
+                or_(
+                    header.updated_at < after.timestamp,
+                    and_(header.updated_at == after.timestamp, header.id < anchor_id),
+                )
+            )
+        statement = statement.order_by(header.updated_at.desc(), header.id.desc()).limit(limit)
+        async with await self.get_session_async() as session:
+            conversations = [
+                entry.get_copyrit_agent_conversation() for entry in (await session.scalars(statement)).all()
+            ]
+            last_messages: dict[str, Message] = {}
+            if conversations:
+                last = (
+                    select(PromptMemoryEntry.conversation_id, func.max(PromptMemoryEntry.sequence).label("sequence"))
+                    .where(
+                        PromptMemoryEntry.conversation_id.in_([str(conversation.id) for conversation in conversations])
+                    )
+                    .group_by(PromptMemoryEntry.conversation_id)
+                    .subquery()
+                )
+                last_pieces = select(PromptMemoryEntry).join(
+                    last,
+                    and_(
+                        PromptMemoryEntry.conversation_id == last.c.conversation_id,
+                        PromptMemoryEntry.sequence == last.c.sequence,
+                    ),
+                )
+                pieces = sort_message_pieces(
+                    message_pieces=[entry.get_message_piece() for entry in (await session.scalars(last_pieces)).all()]
+                )
+                last_messages = {
+                    messages[-1].conversation_id: messages[-1]
+                    for messages in group_message_pieces_into_conversations(pieces)
+                }
+        return [(conversation, last_messages.get(str(conversation.id))) for conversation in conversations]
+
+    async def get_copyrit_agent_conversation_operators_async(self) -> list[str]:
+        """
+        Read the operator labels of saved Co-PyRIT agent conversations.
+
+        Returns:
+            list[str]: Each operator once, sorted.
+        """
+        header = AgentConversationEntry
+        statement = select(header.operator).where(header.operator.is_not(None)).distinct().order_by(header.operator)
+        async with await self.get_session_async() as session:
+            return [operator for operator in (await session.scalars(statement)).all() if operator is not None]
+
     def _uses_legacy_memory_override(self) -> bool:
         return any(
             not name.startswith("_")
@@ -2561,17 +2701,24 @@ class MemoryInterface(abc.ABC):
         Raises:
             SQLAlchemyError: If the message pieces or converter identifiers cannot be persisted.
         """
+        pending = self._pending_embeddings.get()
         with closing(self._get_session()) as session:
             try:
-                self._add_message_pieces_to_session(session=session, message_pieces=message_pieces)
+                self._add_message_pieces_to_session(
+                    session=session,
+                    message_pieces=message_pieces,
+                    embeddings=[pending[piece.id] for piece in message_pieces if piece.id in pending],
+                )
                 session.commit()
             except SQLAlchemyError as e:
                 session.rollback()
                 logger.exception(f"Error inserting prompt memory entries: {e}")
                 raise
 
-    def _add_message_pieces_to_session(self, *, session: Session, message_pieces: Sequence[MessagePiece]) -> None:
-        """Insert pieces and their identifiers in the caller's transaction, without committing."""
+    def _add_message_pieces_to_session(
+        self, *, session: Session, message_pieces: Sequence[MessagePiece], embeddings: Sequence[EmbeddingDataEntry] = ()
+    ) -> None:
+        """Insert pieces, identifiers, and embeddings in the caller's transaction, without committing."""
         pieces = [piece for piece in message_pieces if not piece.not_in_memory]
         self._validate_persistable_conversation_ids(message_pieces=pieces)
         entries = [PromptMemoryEntry(entry=piece) for piece in pieces]
@@ -2594,6 +2741,10 @@ class MemoryInterface(abc.ABC):
                     )
                 )
         session.add_all(entries)
+        if embeddings:
+            # Embeddings reference the message pieces by foreign key.
+            session.flush()
+            session.add_all(embeddings)
 
     @staticmethod
     def _validate_persistable_conversation_ids(*, message_pieces: Sequence[MessagePiece]) -> None:
@@ -3202,12 +3353,6 @@ class MemoryInterface(abc.ABC):
                 "attack_technique_identifier_hash": attack_technique_identifier_hash,
             },
         )
-
-    def _add_embeddings_to_memory(self, *, embedding_data: Sequence[EmbeddingDataEntry]) -> None:
-        """
-        Insert embedding data into memory storage.
-        """
-        self._insert_entries(entries=embedding_data)
 
     def _query_entries(
         self,
@@ -5014,52 +5159,55 @@ class MemoryInterface(abc.ABC):
         Args:
             request (Message): The message to add to the memory.
         """
-        if not self._persist_message(request):
+        stored = self._messages_to_store([request])
+        if not stored:
             return
-        if self.memory_embedding:
-            embedding_entries = [
-                self.memory_embedding.generate_embedding_memory_data(message_piece=piece)
-                for piece in request.message_pieces
-                if not piece.not_in_memory and piece.converted_value_data_type == "text"
-            ]
-            self._add_embeddings_to_memory(embedding_data=embedding_entries)
+        self._persist_messages(messages=stored, embeddings=self._generate_message_embeddings(request.message_pieces))
 
-    def _persist_message(self, request: Message) -> bool:
+    def _messages_to_store(self, messages: Sequence[Message]) -> list[Message]:
         """
-        Persist a validated message before generating optional embeddings.
+        Validate the batch before calling an embedding provider.
 
         Returns:
-            bool: Whether any message pieces were persisted.
+            list[Message]: Messages with at least one piece to persist.
+
+        Raises:
+            ValueError: If the messages are invalid or belong to different conversations.
         """
-        request.validate()
-        if not any(not piece.not_in_memory for piece in request.message_pieces):
-            return False
-        self._update_sequence(message_pieces=request.message_pieces)
-        self._dispatch_memory_operation(
-            "add_message_pieces_to_memory",
-            self._execute_add_message_pieces_to_memory,
-            message_pieces=request.message_pieces,
+        stored: list[Message] = []
+        for message in messages:
+            message.validate()
+            if any(not piece.not_in_memory for piece in message.message_pieces):
+                stored.append(message)
+        if any(message.conversation_id != stored[0].conversation_id for message in stored[1:]):
+            raise ValueError("Messages must belong to the same conversation.")
+        if stored:
+            self._validate_persistable_conversation_ids(message_pieces=stored[0].message_pieces)
+        return stored
+
+    def _persist_messages(self, *, messages: Sequence[Message], embeddings: Sequence[EmbeddingDataEntry]) -> None:
+        """Assign sequences after embedding generation and commit the batch in one transaction."""
+        self._update_sequence(messages=messages)
+        # Legacy write overrides accept only message_pieces. Keep embeddings local to this dispatch.
+        token = self._pending_embeddings.set({entry.id: entry for entry in embeddings})
+        try:
+            self._dispatch_memory_operation(
+                "add_message_pieces_to_memory",
+                self._execute_add_message_pieces_to_memory,
+                message_pieces=flatten_to_message_pieces(messages),
+            )
+        finally:
+            self._pending_embeddings.reset(token)
+
+    def _update_sequence(self, *, messages: Sequence[Message]) -> None:
+        """Assign consecutive sequence numbers, keeping each message's pieces together."""
+        previous = self._dispatch_memory_operation(
+            "get_message_pieces", self._execute_get_message_pieces, conversation_id=messages[0].conversation_id
         )
-        return True
-
-    def _update_sequence(self, *, message_pieces: Sequence[MessagePiece]) -> None:
-        """
-        Update the sequence number of the message pieces in the conversation.
-
-        Args:
-            message_pieces (Sequence[MessagePiece]): The list of message pieces to update.
-        """
-        prev_conversations = self._dispatch_memory_operation(
-            "get_message_pieces", self._execute_get_message_pieces, conversation_id=message_pieces[0].conversation_id
-        )
-
-        sequence = 0
-
-        if len(prev_conversations) > 0:
-            sequence = max(prev_conversations, key=lambda item: item.sequence).sequence + 1
-
-        for piece in message_pieces:
-            piece.sequence = sequence
+        next_sequence = max((piece.sequence for piece in previous), default=-1) + 1
+        for sequence, message in enumerate(messages, start=next_sequence):
+            for piece in message.message_pieces:
+                piece.sequence = sequence
 
     def _execute_update_prompt_entries_by_conversation_id(
         self, *, conversation_id: str, update_fields: dict[str, Any]
@@ -7821,7 +7969,8 @@ class MemoryInterface(abc.ABC):
         conversation and message insertion invariants. A supplied source must still be an
         active objective conversation when the transaction acquires the attack's write lock.
         Supply ``new_attack`` to create the attack in the same transaction. An optional
-        request fingerprint makes retries with the same conversation IDs idempotent.
+        request fingerprint makes retries with the same conversation IDs idempotent. A prepared
+        conversation that isn't a replacement must not be registered outside an attack.
 
         Returns:
             bool: True for an insert; False for an identical retry or a missing destination.
@@ -7829,7 +7978,8 @@ class MemoryInterface(abc.ABC):
         Raises:
             ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
                 ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
-            AttackStateConflictError: An expected field or creation identity changed.
+            AttackStateConflictError: An expected field or creation identity changed, or a prepared
+                conversation ID is already in use.
             IntegrityError: If persistence fails; the complete preparation is rolled back.
         """
         conversation_ids = [conversation.conversation_id for conversation in conversations]
@@ -7900,11 +8050,13 @@ class MemoryInterface(abc.ABC):
                         conversation=source_conversation.model_copy(update={"attack_result_id": attack_result_id}),
                     )
                 for conversation in conversations:
-                    if (
-                        request_fingerprint
-                        and conversation.conversation_id not in replacements
-                        and session.get(ConversationEntry, conversation.conversation_id) is not None
-                    ):
+                    registered = (
+                        None
+                        if conversation.conversation_id in replacements
+                        else session.get(ConversationEntry, conversation.conversation_id)
+                    )
+                    # An unowned conversation, such as an agent conversation, is never claimed by a branch.
+                    if registered is not None and (request_fingerprint or registered.attack_result_id is None):
                         raise AttackStateConflictError("The creation identity is already in use")
                     self._insert_conversation_in_session(
                         session=session,
@@ -11872,15 +12024,52 @@ class MemoryInterface(abc.ABC):
         Args:
             request (Message): The message to add to the memory.
         """
-        if not await self._run_database_operation_async(self._persist_message, request):
+        await self.add_messages_to_memory_async(messages=[request])
+
+    async def add_messages_to_memory_async(self, *, messages: Sequence[Message]) -> None:
+        """
+        Append messages to one conversation in order, with optional text embeddings.
+
+        Generate embeddings before the write. The pieces and their embeddings commit together.
+
+        Args:
+            messages (Sequence[Message]): Messages to append, each assigned the next sequence number.
+
+        Raises:
+            ValueError: If the messages are invalid or belong to different conversations.
+        """
+        stored = self._messages_to_store(messages)
+        if not stored:
             return
-        if self.memory_embedding:
-            entries = [
-                await asyncio.to_thread(self.memory_embedding.generate_embedding_memory_data, message_piece=piece)
-                for piece in request.message_pieces
-                if not piece.not_in_memory and piece.converted_value_data_type == "text"
-            ]
-            await self._run_database_operation_async(self._add_embeddings_to_memory, embedding_data=entries)
+        embeddings = await self._generate_message_embeddings_async(flatten_to_message_pieces(stored))
+        await self._run_database_operation_async(self._persist_messages, messages=stored, embeddings=embeddings)
+
+    async def _generate_message_embeddings_async(self, pieces: Sequence[MessagePiece]) -> list[EmbeddingDataEntry]:
+        """
+        Generate optional embeddings without holding a database transaction open.
+
+        Returns:
+            list[EmbeddingDataEntry]: Embeddings for the text pieces selected for storage.
+        """
+        if self.memory_embedding is None:
+            return []
+        return await asyncio.to_thread(self._generate_message_embeddings, pieces)
+
+    def _generate_message_embeddings(self, pieces: Sequence[MessagePiece]) -> list[EmbeddingDataEntry]:
+        """
+        Generate embeddings only for persisted text.
+
+        Returns:
+            list[EmbeddingDataEntry]: Each embedding keyed by its message piece ID.
+        """
+        embedding = self.memory_embedding
+        if embedding is None:
+            return []
+        return [
+            embedding.generate_embedding_memory_data(message_piece=piece)
+            for piece in pieces
+            if not piece.not_in_memory and piece.converted_value_data_type == "text"
+        ]
 
     def update_prompt_entries_by_conversation_id(self, *, conversation_id: str, update_fields: dict[str, Any]) -> bool:
         """
@@ -12992,7 +13181,8 @@ class MemoryInterface(abc.ABC):
         conversation and message insertion invariants. A supplied source must still be an
         active objective conversation when the transaction acquires the attack's write lock.
         Supply ``new_attack`` to create the attack in the same transaction. An optional
-        request fingerprint makes retries with the same conversation IDs idempotent.
+        request fingerprint makes retries with the same conversation IDs idempotent. A prepared
+        conversation that isn't a replacement must not be registered outside an attack.
 
         Returns:
             bool: True for an insert; False for an identical retry or a missing destination.
@@ -13001,7 +13191,8 @@ class MemoryInterface(abc.ABC):
             ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, an update names a
                 key derived from the atomic attack identifier, or a legacy ``labels.operator`` /
                 ``labels.operation`` alias is invalid or conflicts with the dedicated value.
-            AttackStateConflictError: An expected field or creation identity changed.
+            AttackStateConflictError: An expected field or creation identity changed, or a prepared
+                conversation ID is already in use.
             SQLAlchemyError: If persistence fails; the complete preparation is rolled back.
         """
         return await self._run_database_operation_async(
