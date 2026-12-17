@@ -2721,8 +2721,16 @@ export interface ScenarioDisplayGroupProgress extends ScenarioProgressCounts {
   display_group: string
   atomic_attack_names: string[]
   atomic_group_ids: string[]
-  /** Library-computed objective verdict counts, unavailable without a complete saved plan. */
-  objective_outcomes?: OutcomeStatistics | null
+  /** Library-computed objective verdicts, unavailable without a complete saved plan. */
+  objectives?: ScenarioObjectiveCounts | null
+}
+
+export interface ScenarioObjectiveCounts {
+  /** Objectives in the group. */
+  planned: number
+  /** Objectives with a verdict. */
+  completed: number
+  outcomes: OutcomeStatistics
 }
 
 export interface ScenarioSeedGroupProgress extends ScenarioProgressCounts {
@@ -2735,13 +2743,30 @@ export interface ScenarioObjectiveSummary {
   seed_group_id: string
   technique_name: string
   technique_eval_hash: string
-  atomic_group_ids: string[]
+  /** Planned trials in trial order. */
+  trials: ScenarioObjectiveTrial[]
+  /** The display group of every trial; null when the trials span display groups. */
+  display_group: string | null
   outcome: AttackOutcome | null
   planned: number
   pending: number
   outcomes: OutcomeStatistics
-  /** Library-computed retry pressure per trial, including scenario re-executions. */
-  trial_retries?: Record<string, number>
+  /** The trials' retries combined. */
+  retries: number
+  /** The trials' errors combined. */
+  errors: number
+}
+
+export interface ScenarioObjectiveTrial {
+  atomic_group_id: string
+  /** Library-selected latest top-level result; null while the trial is pending. */
+  latest_result_id: string | null
+  /** Library-computed retry pressure, including scenario re-executions. */
+  retries: number
+  /** Library-computed errored executions, counted like the group's errors. */
+  errors: number
+  /** The most recent errored execution's message, or its error type. */
+  latest_error_message: string | null
 }
 
 export interface ScenarioAtomicGroupProgress extends ScenarioProgressCounts {

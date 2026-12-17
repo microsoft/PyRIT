@@ -7,7 +7,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -17,8 +17,8 @@ from typing import Any, Literal
 
 from pyrit.analytics import (
     compute_objective_summaries,
-    compute_outcome_statistics,
     compute_scenario_statistics,
+    count_display_group_objectives,
     count_execution_units,
 )
 from pyrit.analytics.scenario_statistics import (
@@ -597,12 +597,9 @@ class ScenarioProgressReadModel:
         for group in plan.atomic_groups:
             groups_by_technique.setdefault(group.technique_label, []).append(group)
             groups_by_display.setdefault(group.display_group, []).append(group)
+        objectives_by_display = count_display_group_objectives(objective_summaries)
         display_groups: list[ScenarioDisplayGroupProgress] = []
         for display_group, groups in groups_by_display.items():
-            group_ids = {group.id for group in groups}
-            group_objectives = [
-                summary for summary in objective_summaries if set(summary.atomic_group_ids).issubset(group_ids)
-            ]
             units = [unit for group in groups for unit in group_units[group.id]]
             counts = aggregate(
                 units=units,
@@ -615,13 +612,7 @@ class ScenarioProgressReadModel:
                     display_group=display_group,
                     atomic_attack_names=list(dict.fromkeys(group.atomic_attack_name for group in groups)),
                     atomic_group_ids=[group.id for group in groups],
-                    objective_outcomes=(
-                        compute_outcome_statistics(
-                            Counter(summary.outcome for summary in group_objectives if summary.outcome is not None)
-                        )
-                        if group_objectives
-                        else None
-                    ),
+                    objectives=objectives_by_display.get(display_group),
                     **counts.model_dump(),
                 )
             )

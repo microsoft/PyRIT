@@ -1,7 +1,7 @@
 import type { OutcomeStatistics, ScenarioProgressCounts } from '@/types'
 
 import {
-  formatAttemptTiming, formatProgressSuccess, formatRetries, formatTimestamp, objectivePreview,
+  formatAttemptTiming, formatProgressSuccess, formatRetries, formatTimestamp, objectivePreview, progressSuccessCounts,
 } from './attackAttemptFormatting'
 
 const LONE_SURROGATE_REGEX = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
@@ -59,6 +59,28 @@ describe('formatProgressSuccess', () => {
 
   it('preserves ordinary and older result formatting without independent trials', () => {
     expect(formatProgressSuccess(counts)).toBe('60%')
+  })
+})
+
+describe('progressSuccessCounts', () => {
+  const counts: ScenarioProgressCounts = {
+    completed: 5, planned: 5, succeeded: 1, success_percentage: 20, errors: 2, retries: 0,
+  }
+
+  it('names the decided denominator the rate divides by', () => {
+    expect(progressSuccessCounts({
+      ...counts,
+      outcomes: {
+        successes: 1, failures: 2, errors: 2, undetermined: 0, total_results: 5, total_decided: 3, decided_share: 0.6,
+        success_rate: 1 / 3, success_rate_decided: 1 / 3, success_rate_all: 0.2,
+        outcome_shares: { success: 0.2, failure: 0.4, error: 0.4, undetermined: 0 },
+      },
+    })).toBe('1 success / 3 decided')
+  })
+
+  it('names every result as the denominator of counts saved without an outcome breakdown', () => {
+    expect(progressSuccessCounts(counts)).toBe('1 success / 5 all results')
+    expect(progressSuccessCounts({ ...counts, completed: 0, succeeded: 0, success_percentage: null })).toBeUndefined()
   })
 })
 
