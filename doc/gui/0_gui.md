@@ -79,6 +79,9 @@ Use **New attack** to start a blank draft. The **History** tab
 are read-only; **Continue manually** creates a separate manual attack. Export
 a conversation when you need a transcript.
 
+Long message text shows an eight-line preview with a **Show more** or **Show less**
+control. This only changes the display, not the saved conversation, copying, or exports.
+
 Drop files onto the chat or an editable conversation prompt to attach them.
 Converter file fields also accept drops, including **New converter** in the
 chat pane. File drops use the existing attachment or **Upload** handling;
