@@ -8788,49 +8788,23 @@ class MemoryInterface(abc.ABC):
         """
         Build generic attack identifier conditions.
 
+        Results that share an atomic attack identifier row match the evaluation hash and PyRIT version
+        each was written with, as they read them back.
+
         Returns:
             list[Any]: SQLAlchemy conditions for generic identifier filters.
         """
-        if not query.identifier_filters:
-            return []
-        conditions: list[Any] = []
-        identifier_filters: list[IdentifierFilter] = []
-        for identifier_filter in query.identifier_filters:
-            if (
-                identifier_filter.identifier_type is IdentifierType.ATTACK
-                and identifier_filter.property_path == "$.eval_hash"
-                and identifier_filter.array_element_path is None
-            ):
-                conditions.append(self._attack_eval_hash_condition(identifier_filter=identifier_filter))
-            else:
-                identifier_filters.append(identifier_filter)
-        if identifier_filters:
-            identifier_conditions = self._build_identifier_filter_conditions(
-                identifier_filters=identifier_filters,
-                identifier_column_map={IdentifierType.ATTACK: AtomicAttackIdentifierEntry.identifier_json},
-                caller="get_attack_results",
-            )
-            conditions.append(self._attack_identifier_matches(*identifier_conditions))
-        return conditions
-
-    @staticmethod
-    def _attack_eval_hash_condition(*, identifier_filter: IdentifierFilter) -> Any:
-        """
-        Match the evaluation hash each result was written with, like its former inline ``$.eval_hash``.
-
-        Identifier rows are shared by results that older PyRIT versions wrote under different
-        evaluation rules, so the hash lives on the result row instead of the identifier JSON.
-
-        Returns:
-            Any: A condition on ``AttackResultEntry.atomic_attack_eval_hash``.
-        """
-        column = AttackResultEntry.atomic_attack_eval_hash
-        value = identifier_filter.value
-        if value is None or identifier_filter.partial_match:
-            return text_match(column=column, value=value, pattern=identifier_filter.value_pattern)
-        if identifier_filter.case_sensitive:
-            return column == value
-        return UnicodeLower(column) == value.lower()
+        return self._build_linked_identifier_conditions(
+            identifier_filters=query.identifier_filters or [],
+            identifier_type=IdentifierType.ATTACK,
+            hash_column=AttackResultEntry.atomic_attack_identifier_hash,
+            identifier_entry=AtomicAttackIdentifierEntry,
+            per_row_columns={
+                f"$.{ComponentIdentifier.KEY_EVAL_HASH}": AttackResultEntry.atomic_attack_eval_hash,
+                f"$.{ComponentIdentifier.KEY_PYRIT_VERSION}": AttackResultEntry.pyrit_version,
+            },
+            caller="get_attack_results",
+        )
 
     @staticmethod
     def _validate_attack_result_query_pagination(*, query: _AttackResultQuery, paginating: bool) -> None:

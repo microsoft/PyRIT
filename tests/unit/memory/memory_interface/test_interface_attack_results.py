@@ -2634,6 +2634,39 @@ async def test_attack_identifier_eval_hash_filter_reads_the_hash_each_result_was
     assert {result.conversation_id for result in results} == expected
 
 
+async def test_attack_identifier_pyrit_version_filter_matches_the_version_each_result_reads_back(
+    sqlite_instance: MemoryInterface,
+):
+    """Results sharing an identifier row match the version that wrote each, as scores and conversations do."""
+    older = _make_attack_result_with_identifier("conv_older", "CrescendoAttack")
+    newer = _make_attack_result_with_identifier("conv_newer", "CrescendoAttack")
+    (await sqlite_instance.add_attack_results_to_memory_async(attack_results=[older, newer]))
+    async with sqlite_instance._get_async_engine().begin() as connection:
+        for result, pyrit_version in ((older, "0.9.0"), (newer, "1.2.0")):
+            await connection.execute(
+                AttackResultEntry.__table__.update()
+                .where(AttackResultEntry.id == uuid.UUID(result.attack_result_id))
+                .values(pyrit_version=pyrit_version)
+            )
+    shared_row_version = older.atomic_attack_identifier.pyrit_version
+
+    matches = {}
+    for pyrit_version in ("0.9.0", "1.2.0", shared_row_version):
+        version_filter = IdentifierFilter(
+            identifier_type=IdentifierType.ATTACK, property_path="$.pyrit_version", value=pyrit_version
+        )
+        results = await sqlite_instance.get_attack_results_async(identifier_filters=[version_filter])
+        matches[pyrit_version] = {
+            result.conversation_id: result.atomic_attack_identifier.pyrit_version for result in results
+        }
+
+    assert matches == {
+        "0.9.0": {"conv_older": "0.9.0"},
+        "1.2.0": {"conv_newer": "1.2.0"},
+        shared_row_version: {},
+    }
+
+
 async def test_get_attack_results_pagination_returns_recency_ordered_page(sqlite_instance: MemoryInterface):
     """Keyset pagination returns the recency-ordered slice (newest updated_at first)."""
     attack_results = [
