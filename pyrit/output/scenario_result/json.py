@@ -9,6 +9,7 @@ from pydantic import TypeAdapter
 from pyrit.models import AttackOutcome, AttackResult, OutcomeStatistics, ScenarioProducerCounts, ScenarioResult
 from pyrit.models._json_report_types import (
     AttackInfo,
+    BaselineStatistics,
     ConversationInfo,
     GroupInfo,
     MessageInfo,
@@ -235,17 +236,31 @@ class JsonScenarioResultPrinter(ScenarioResultPrinterBase):
             },
             "scorer": scorer,
             "stats": {
-                "total_techniques": len(result.get_techniques_used()),
+                "total_techniques": overview.technique_count,
                 "total_objective_executions": overview.objective_executions,
                 "total_attempts": overview.attempts,
                 "overall_success_rate": overview.success_rate,
                 "outcomes": self._OUTCOME_ADAPTER.dump_python(overview.outcomes, mode="json"),
                 "producer_counts": self._PRODUCER_ADAPTER.dump_python(overview.producer_counts, mode="json"),
-                "unique_objectives": len(result.get_objectives()),
+                "unique_objectives": overview.objective_count,
                 "objective_scorer_scope": overview.objective_scorer_scope.value
                 if overview.objective_scorer_scope is not None
                 else None,
             },
+            "baseline_statistics": (
+                BaselineStatistics(
+                    completed=overview.baseline.completed,
+                    planned=overview.baseline.planned,
+                    successes=overview.baseline.successes,
+                    failures=overview.baseline.failures,
+                    errors=overview.baseline.errors,
+                    undetermined=overview.baseline.undetermined,
+                    success_rate_all=overview.baseline.success_rate_all,
+                    success_percentage=overview.baseline.success_percentage,
+                )
+                if overview.baseline is not None
+                else None
+            ),
             "objective_scorers": objective_scorers,
             "groups": groups,
         }
