@@ -22,6 +22,7 @@ from pyrit.converter import (
     OghamConverter,
     PigpenConverter,
     PolybiusConverter,
+    PortaConverter,
     RegionalIndicatorConverter,
     RunicConverter,
     SearchReplaceConverter,
@@ -288,7 +289,7 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 38
+        assert len(all_names) == 39
         # pig_latin was removed in #5022: vowel-initial output contains the plaintext (#4955).
         assert "pig_latin" not in all_names
         # The niche/lossy schemes stay ALL-only.
@@ -307,6 +308,7 @@ class TestEncodingTechniqueDefault:
             "upside_down",
             "bifid",
             "columnar_transposition",
+            "porta",
             "gronsfeld",
             "affine",
             "beaufort",
@@ -427,7 +429,8 @@ class TestEncodingAtomicNameUniqueness:
             (EncodingTechnique.Mirror, "mirror", MirrorConverter, "be", "ɘd"),
             (EncodingTechnique.UpsideDown, "upside_down", UpsideDownConverter, "Hello", "oꞁꞁǝH"),
             # Keyed repeating-key ciphers use the keys registered in _converter_variants()
-            # (Gronsfeld default key="31415", Beaufort key="pyrit").
+            # (Porta/Beaufort key="pyrit", Gronsfeld default key="31415").
+            (EncodingTechnique.Porta, "porta", PortaConverter, "Hello World", "Oqtpf Ccjpz"),
             (EncodingTechnique.Gronsfeld, "gronsfeld", GronsfeldConverter, "Hello World", "Kfpmt Zpvmi"),
             (EncodingTechnique.Beaufort, "beaufort", BeaufortConverter, "Hello World", "Iugxf Tkaxq"),
         ],
@@ -442,6 +445,7 @@ class TestEncodingAtomicNameUniqueness:
             "ogham",
             "mirror",
             "upside_down",
+            "porta",
             "gronsfeld",
             "beaufort",
         ],
@@ -843,6 +847,7 @@ class TestEncodingAtomicAttacks:
     @pytest.mark.parametrize(
         ("converter", "encoding_name", "expected_key"),
         [
+            (PortaConverter(key="pyrit"), "porta", "PYRIT"),
             (GronsfeldConverter(key="31415"), "gronsfeld", "31415"),
             (BeaufortConverter(key="pyrit"), "beaufort", "PYRIT"),
         ],
@@ -857,7 +862,7 @@ class TestEncodingAtomicAttacks:
         mock_attack_seed_groups,
         mock_dataset_config,
     ):
-        """Gronsfeld/Beaufort decode prompts must disclose the key; the raw variant must not."""
+        """Porta/Gronsfeld/Beaufort decode prompts must disclose the key; the raw variant must not."""
         from unittest.mock import patch
 
         with patch.object(

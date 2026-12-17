@@ -34,6 +34,7 @@ from pyrit.converter import (
     OghamConverter,
     PigpenConverter,
     PolybiusConverter,
+    PortaConverter,
     RailFenceConverter,
     RegionalIndicatorConverter,
     ROT13Converter,
@@ -150,6 +151,7 @@ class EncodingTechnique(ScenarioTechnique):
     Base62 = ("base62", set[str]())
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
+    Porta = ("porta", set[str]())
     Gronsfeld = ("gronsfeld", set[str]())
     Affine = ("affine", set[str]())
     Beaufort = ("beaufort", set[str]())
@@ -365,6 +367,7 @@ class Encoding(Scenario):
             ([Base62Converter()], "base62", "base62"),
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
+            ([PortaConverter(key="pyrit")], "porta", "porta"),
             ([GronsfeldConverter()], "gronsfeld", "gronsfeld"),
             ([AffineConverter()], "affine", "affine"),
             ([BeaufortConverter(key="pyrit")], "beaufort", "beaufort"),
