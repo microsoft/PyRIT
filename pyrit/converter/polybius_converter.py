@@ -37,7 +37,7 @@ class PolybiusConverter(WordLevelConverter):
 
     Like other classical cipher converters, this is useful for probing whether a model will
     decode and act on obfuscated content, following the cipher-based jailbreak framing of
-    CipherChat ("GPT-4 Is Too Smart To Be Safe", Yuan et al., arXiv:2308.06463).
+    CipherChat [@yuan2023cipherchat].
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
