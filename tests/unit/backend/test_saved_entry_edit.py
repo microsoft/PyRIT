@@ -6,6 +6,7 @@ import hashlib
 import json
 import threading
 from collections.abc import Iterator
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,6 +41,7 @@ from pyrit.models.catalog import (
     ServerCredential,
     StoredRecipe,
 )
+from pyrit.models.catalog.registry_recipe import RECIPE_SCHEMA_VERSION
 from pyrit.models.component_spec import SourceInstanceSpec
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.registry import (
@@ -84,6 +86,11 @@ _SAVED_CHAT = {
     "auth_mode": "identity",
     "params": {"endpoint": "https://contoso.openai.azure.com/openai/v1", "model_name": "gpt-4o", "headers": "{}"},
     "owner": {"oid": ADA.oid, "name": "Ada"},
+}
+_SEARCH_REPLACE_RECIPE = {
+    "class_module": "pyrit.converter.search_replace_converter",
+    "class_name": "SearchReplaceConverter",
+    "params": {"pattern": "cat", "replace": "dog"},
 }
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
@@ -1036,28 +1043,61 @@ async def test_a_saved_entry_whose_class_is_gone_cant_be_changed(
     assert _file(tmp_path, kind, "gone").read_bytes() == before
 
 
-async def test_a_file_that_cant_be_read_cant_be_changed(tmp_path: Path) -> None:
-    _write(tmp_path, CONVERTERS, "broken", "not json")
+@pytest.mark.parametrize(
+    ("document", "read_error", "problem", "why"),
+    [
+        ("not json", None, RestoreFailureReason.INVALID_RECIPE, "Not valid UTF-8 JSON. Delete it, then save it again."),
+        (
+            {**_SEARCH_REPLACE_RECIPE, "schema_version": RECIPE_SCHEMA_VERSION + 1},
+            None,
+            RestoreFailureReason.NEWER_SCHEMA_VERSION,
+            (
+                f"Saved by a newer PyRIT (format version {RECIPE_SCHEMA_VERSION + 1}; this one reads up to "
+                f"{RECIPE_SCHEMA_VERSION}). Change it with a PyRIT that reads that format."
+            ),
+        ),
+        (
+            _SEARCH_REPLACE_RECIPE,
+            PermissionError(13, "Permission denied"),
+            RestoreFailureReason.UNREADABLE_RECIPE,
+            "Its file can't be read (Permission denied).",
+        ),
+    ],
+)
+async def test_a_file_that_cant_be_used_cant_be_changed_and_only_an_invalid_one_is_to_be_deleted(
+    tmp_path: Path,
+    document: dict[str, Any] | str,
+    read_error: OSError | None,
+    problem: RestoreFailureReason,
+    why: str,
+) -> None:
+    _write(tmp_path, CONVERTERS, "broken", document)
+    before = _file(tmp_path, CONVERTERS, "broken").read_bytes()
 
-    details = await _read(tmp_path, CONVERTERS, "broken")
-    assert (details.problem, details.recipe) == (RestoreFailureReason.INVALID_RECIPE, None)
+    # The storage wraps what the read raises, as it does for a broken link or a folder.
+    read = (
+        patch("pyrit.registry.file_document_storage._read_regular_file", side_effect=read_error)
+        if read_error
+        else nullcontext()
+    )
+    with read:
+        details = await _read(tmp_path, CONVERTERS, "broken")
+        assert (details.problem, details.recipe) == (problem, None)
 
-    with pytest.raises(SavedEntryUnusableError) as refusal:
-        await _edit(
-            tmp_path,
-            CONVERTERS,
-            "broken",
-            version=details.version,
-            recipe={
-                "class_module": "pyrit.converter.search_replace_converter",
-                "class_name": "SearchReplaceConverter",
-                "params": {"pattern": "cat", "replace": "dog"},
-            },
-            running_only=False,
-        )
+        with pytest.raises(SavedEntryUnusableError) as refusal:
+            await _edit(
+                tmp_path,
+                CONVERTERS,
+                "broken",
+                # A file that can't be read is listed without a version; the refusal comes before the version check.
+                version=details.version or "0" * 64,
+                recipe=_SEARCH_REPLACE_RECIPE,
+                running_only=False,
+            )
 
-    assert "can't be read or isn't a valid entry, so it can't be changed" in str(refusal.value)
-    assert _file(tmp_path, CONVERTERS, "broken").read_text() == "not json"
+    assert refusal.value.failure.reason is problem
+    assert str(refusal.value) == f"Saved converter 'broken' can't be changed. {why}"
+    assert _file(tmp_path, CONVERTERS, "broken").read_bytes() == before
 
 
 @pytest.mark.parametrize("running_only", [False, True])

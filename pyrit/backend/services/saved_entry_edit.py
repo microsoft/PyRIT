@@ -111,7 +111,7 @@ async def update_saved_entry_async(
         SavedEntryNotFoundError: If no saved entry of the kind has the name, or with ``running_only``, none that the
             caller can see is running.
         RegistryEntryChangedError: If the file changed since it was read, including while the edit replaced it.
-        SavedEntryUnusableError: If the file can't be read or isn't a valid entry.
+        SavedEntryUnusableError: If the file can't be read, isn't a valid entry, or was saved by a newer PyRIT.
         SavedEntryEditError: If the recipe isn't one of the kind, or changes the class or attack type, the converter a
             copy copies, or who saved the entry.
         NotSaveableError: If the new settings can't be saved, as for a new entry.

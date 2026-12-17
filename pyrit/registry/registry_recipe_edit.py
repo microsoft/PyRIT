@@ -14,7 +14,13 @@ import asyncio
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from pyrit.models.catalog import RegistryEntryOrigin, RegistryRecipeKind, RestoreFailure, StoredRecipe
+from pyrit.models.catalog import (
+    RegistryEntryOrigin,
+    RegistryRecipeKind,
+    RestoreFailure,
+    RestoreFailureReason,
+    StoredRecipe,
+)
 from pyrit.registry.instance_registry import registry_entry_origin
 from pyrit.registry.registry_recipe_delete import _read_async
 from pyrit.registry.registry_recipe_restore import RecipeRejectedError, RegistryRecipeRestorer
@@ -36,7 +42,28 @@ if TYPE_CHECKING:
 
 
 class SavedEntryUnusableError(Exception):
-    """A saved recipe can't be read or isn't a valid entry, so it can't be changed."""
+    """A saved recipe can't be read, isn't a valid entry, or was saved by a newer PyRIT, so it can't be changed."""
+
+    def __init__(self, *, name: str, failure: RestoreFailure) -> None:
+        """
+        Say why a saved recipe can't be changed, and what to do about it.
+
+        Only a file that isn't a valid entry is fixed by deleting it and saving it again: a newer PyRIT reads a file
+        it saved, and a file that can't be read may only need its storage fixed.
+
+        Args:
+            name (str): The entry's name.
+            failure (RestoreFailure): Why the recipe can't be used, as reading it reported.
+        """
+        self.failure = failure
+        why = failure.message if failure.message.endswith(".") else f"{failure.message}."
+        if failure.reason is RestoreFailureReason.UNREADABLE_RECIPE:
+            why = f"Its file can't be read ({failure.message.removesuffix('.')})."
+        elif failure.reason is RestoreFailureReason.INVALID_RECIPE:
+            why = f"{why} Delete it, then save it again."
+        elif failure.reason is RestoreFailureReason.NEWER_SCHEMA_VERSION:
+            why = f"{why} Change it with a PyRIT that reads that format."
+        super().__init__(f"Saved {failure.kind.value.removesuffix('s')} '{name}' can't be changed. {why}")
 
 
 @dataclass(frozen=True)
@@ -134,7 +161,7 @@ async def edit_saved_entry_async(
 
     Raises:
         RegistryEntryChangedError: If the recipe isn't the version the caller read, or changed before it was replaced.
-        SavedEntryUnusableError: If the recipe can't be read or isn't a valid entry.
+        SavedEntryUnusableError: If the recipe can't be read, isn't a valid entry, or was saved by a newer PyRIT.
         SavedEntryConflictError: With ``running_only``, if the entry with the name isn't a saved one.
         SavedEntryStorageError: If saved entries can't be read.
         RuntimeError: If ``rebuild_async`` returns without saving the changed entry.
@@ -156,11 +183,8 @@ async def edit_saved_entry_async(
         stored = await _read_async(storage=storage, kind=kind, name=name)
         if stored is None:
             return None
-        if not isinstance(stored, StoredRecipe):
-            raise SavedEntryUnusableError(
-                f"Saved {singular} '{name}' can't be read or isn't a valid entry, so it can't be changed. "
-                "Delete it, then save it again."
-            )
+        if isinstance(stored, RestoreFailure):
+            raise SavedEntryUnusableError(name=name, failure=stored)
         if stored.version != expected_version:
             raise RegistryEntryChangedError(
                 f"Saved {singular} '{name}' changed since it was read. Look at it again before changing it."

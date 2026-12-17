@@ -425,7 +425,19 @@ def test_put_needs_a_version_and_a_whole_recipe(client: TestClient, body: dict[s
             409,
             "/errors/entry-changed",
         ),
-        (SavedEntryUnusableError("Saved converter 'cat_replace' can't be read or isn't a valid entry."), 409, None),
+        (
+            SavedEntryUnusableError(
+                name="cat_replace",
+                failure=RestoreFailure(
+                    kind=RegistryRecipeKind.CONVERTERS,
+                    name="cat_replace",
+                    reason=RestoreFailureReason.INVALID_RECIPE,
+                    message="Not a JSON object.",
+                ),
+            ),
+            409,
+            None,
+        ),
         (SavedEntryEditError("A saved converter's class can't change."), 422, None),
         (SavedEntryConflictError("Converter 'x' was deleted while this was being saved."), 409, None),
         (SavedEntryStorageError("Saved converters can't be written right now."), 503, None),
