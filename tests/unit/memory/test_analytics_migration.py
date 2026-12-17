@@ -33,6 +33,10 @@ if TYPE_CHECKING:
 MAIN_REVISION = "34a18645c7e9"
 ANALYTICS_REVISION = "901e6c7bf9d4"
 TARGET_IDENTITY_REVISION = "3f6a9d2c8b1e"
+# The last revision that keeps inline identifier JSON and its computed lookup.
+LAST_INLINE_REVISION = importlib.import_module(
+    "pyrit.memory.alembic.versions.4a7c2e9f1b36_drop_inline_atomic_attack_identifiers"
+).down_revision
 
 
 def test_analytics_migration_is_single_successor_of_main() -> None:
@@ -81,11 +85,7 @@ def test_analytics_migration_upgrades_from_main_revisions(*, tmp_path: Path, sta
             config = configuration(connection)
             command.upgrade(config, starting_revision)
             result_id = insert_result(connection, identifier={"hash": "a" * 64})
-            command.upgrade(config, "head")
-            head_revision = connection.execute(
-                text("SELECT version_num FROM pyrit_memory_alembic_version")
-            ).scalar_one()
-            assert head_revision == ScriptDirectory.from_config(config).get_current_head()
+            command.upgrade(config, LAST_INLINE_REVISION)
             assert (
                 connection.execute(
                     text('SELECT resolved_atomic_attack_identifier_hash FROM "AttackResultEntries" WHERE id = :id'),
@@ -93,6 +93,11 @@ def test_analytics_migration_upgrades_from_main_revisions(*, tmp_path: Path, sta
                 ).scalar_one()
                 == "a" * 64
             )
+            command.upgrade(config, "head")
+            head_revision = connection.execute(
+                text("SELECT version_num FROM pyrit_memory_alembic_version")
+            ).scalar_one()
+            assert head_revision == ScriptDirectory.from_config(config).get_current_head()
             assert "conditions" in {column["name"] for column in inspect(connection).get_columns("SeedPromptEntries")}
             assert "adversarial_prompt_template" in {
                 column["name"] for column in inspect(connection).get_columns("AttackIdentifiers")
@@ -246,8 +251,7 @@ def test_analytics_migration_roundtrip_preserves_result_ids_and_generated_lookup
             command.upgrade(config, MAIN_REVISION)
             first = insert_result(connection, identifier={"hash": "a" * 64})
             second = insert_result(connection, identifier={"hash": "b" * 64}, outcome="failure")
-            command.upgrade(config, "head")
-            command.check(config)
+            command.upgrade(config, LAST_INLINE_REVISION)
             rows = connection.execute(
                 text(
                     "SELECT id, outcome, conversation_id, atomic_attack_identifier_hash, "
@@ -273,6 +277,8 @@ def test_analytics_migration_roundtrip_preserves_result_ids_and_generated_lookup
                 ).scalar_one()
                 == "c" * 64
             )
+            command.upgrade(config, "head")
+            command.check(config)
             command.downgrade(config, MAIN_REVISION)
             columns = {column["name"] for column in inspect(connection).get_columns("AttackResultEntries")}
             assert "resolved_atomic_attack_identifier_hash" not in columns
@@ -317,7 +323,7 @@ def test_analytics_migration_preserves_outcome_at_the_index_key_limit(tmp_path: 
             result_id = insert_result(connection, identifier=None, outcome="x" * 16)
             command.upgrade(config, "head")
             row = connection.execute(
-                text('SELECT id, outcome, resolved_atomic_attack_identifier_hash FROM "AttackResultEntries"')
+                text('SELECT id, outcome, atomic_attack_identifier_hash FROM "AttackResultEntries"')
             ).one()
             assert tuple(row) == (result_id, "x" * 16, None)
             command.check(config)
@@ -377,10 +383,9 @@ def test_seed_value_search_folds_both_sides_in_the_real_statement() -> None:
 
 
 @pytest.mark.parametrize("dialect", [sqlite.dialect(), mssql.dialect()])
-def test_generated_lookup_and_index_ddl_are_dialect_specific(dialect: Dialect) -> None:
+def test_analytics_index_ddl_is_dialect_specific(dialect: Dialect) -> None:
     sql = str(CreateTable(AttackResultEntry.__table__).compile(dialect=dialect))
-    assert ("json_extract" if dialect.name == "sqlite" else "JSON_VALUE") in sql
-    assert "resolved_atomic_attack_identifier_hash" in sql
+    assert "resolved_atomic_attack_identifier_hash" not in sql
     for index in AttackResultEntry.__table__.indexes:
         if index.info.get("dialect") != dialect.name:
             continue

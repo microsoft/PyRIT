@@ -1,11 +1,15 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import uuid
 from unittest.mock import MagicMock, patch
 
 import pytest
+from unit.memory.test_attack_analytics import make_result
 
 from pyrit.analytics import AttackStats
+from pyrit.memory import CentralMemory
+from pyrit.models import AttackOutcome, AttackResult, AttackResultMetadata, AttackResultRole
 from pyrit.scenario.scenarios.adaptive import (
     EpsilonGreedyTechniqueSelector,
     SelectorScope,
@@ -177,6 +181,57 @@ class TestEpsilonGreedySelectorScope:
 
         kwargs = mock_compute.call_args.kwargs
         assert kwargs["targeted_harm_categories"] == ["misinformation"]
+
+    @pytest.mark.parametrize(("first_attempts_only", "attempts"), [(False, "all"), (True, "first")])
+    @patch(_COMPUTE_PATH, side_effect=_empty_rates)
+    async def test_first_attempts_only_is_forwarded(self, mock_compute, first_attempts_only, attempts):
+        scope = SelectorScope(first_attempts_only=first_attempts_only)
+        selector = EpsilonGreedyTechniqueSelector(epsilon=0.0, random_seed=0, scope=scope)
+        await selector.select_async(technique_identifiers=TECHNIQUES, objective="obj")
+
+        assert mock_compute.call_args.kwargs["attempts"] == attempts
+
+
+def _saved_attempts(*, attack_class_name: str, first: tuple[int, int], later: tuple[int, int]) -> list[AttackResult]:
+    results = []
+    for attempt_index, (successes, total) in ((1, first), (2, later)):
+        for number in range(total):
+            result = make_result(
+                index=len(results) + 1,
+                outcome=AttackOutcome.SUCCESS if number < successes else AttackOutcome.FAILURE,
+                operation=None,
+                attack_class_name=attack_class_name,
+            )
+            result.attack_result_id = str(uuid.uuid4())
+            result.conversation_id = result.attack_result_id
+            result.attribution_data = AttackResultMetadata(
+                result_role=AttackResultRole.TARGET_FACING, attempt_index=attempt_index
+            ).to_metadata()
+            results.append(result)
+    return results
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestEpsilonGreedyFirstAttempts:
+    @pytest.mark.parametrize(("first_attempts_only", "expected_first"), [(False, "a"), (True, "b")])
+    async def test_later_attempts_no_longer_rank_a_technique_down_async(
+        self, *, first_attempts_only: bool, expected_first: str
+    ) -> None:
+        # a: 6 of 20 first attempts succeed. b: 2 of 5 first attempts succeed, but it mostly ran
+        # second, after a failed, where 3 of 20 attempts succeed.
+        a = _saved_attempts(attack_class_name="TechniqueA", first=(6, 20), later=(0, 0))
+        b = _saved_attempts(attack_class_name="TechniqueB", first=(2, 5), later=(3, 20))
+        await CentralMemory.get_memory_instance().add_attack_results_to_memory_async(attack_results=a + b)
+        hashes = {"a": a[0].atomic_attack_identifier.eval_hash, "b": b[0].atomic_attack_identifier.eval_hash}
+        selector = EpsilonGreedyTechniqueSelector(
+            epsilon=0.0, random_seed=0, scope=SelectorScope(first_attempts_only=first_attempts_only)
+        )
+
+        chosen = await selector.select_async(
+            technique_identifiers=list(hashes.values()), objective="obj", num_top_techniques=2
+        )
+
+        assert chosen[0] == hashes[expected_first]
 
 
 class TestEpsilonGreedyEstimate:

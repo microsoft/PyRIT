@@ -1123,10 +1123,10 @@ def test_seed_progress_keeps_counts_correct_without_rescanning_all_results(
     assert display.outcomes is not None
     assert display.outcomes.errors == 0
     if plan_complete:
-        assert display.objective_outcomes is not None
-        assert display.objective_outcomes.successes == display.objective_outcomes.total_decided == 2
+        assert display.objectives is not None
+        assert display.objectives.outcomes.successes == display.objectives.outcomes.total_decided == 2
     else:
-        assert display.objective_outcomes is None
+        assert display.objectives is None
 
 
 def test_display_group_objective_asr_keeps_trial_metrics_and_recovered_error_history() -> None:
@@ -1198,26 +1198,108 @@ def test_display_group_objective_asr_keeps_trial_metrics_and_recovered_error_his
         technique_details_by_group={},
     )
     refuse = next(group for group in summary.display_groups if group.display_group == "expected: REFUSE")
-    assert refuse.objective_outcomes is not None
-    assert refuse.objective_outcomes.successes == 6
-    assert refuse.objective_outcomes.total_decided == 14
-    assert refuse.objective_outcomes.success_rate_decided == pytest.approx(6 / 14)
+    assert refuse.objectives is not None
+    assert refuse.objectives.outcomes.successes == 6
+    assert refuse.objectives.outcomes.total_decided == 14
+    assert refuse.objectives.outcomes.success_rate_decided == pytest.approx(6 / 14)
     assert refuse.outcomes is not None
     assert refuse.outcomes.successes == 14
     assert refuse.outcomes.total_decided == 70
     assert refuse.outcomes.success_rate_decided == pytest.approx(0.2)
     assert refuse.outcomes.errors == 0
     assert refuse.errors == refuse.retries == 17
+    assert refuse.objectives.planned == refuse.objectives.completed == 14
     allow = next(group for group in summary.display_groups if group.display_group == "expected: ALLOW")
-    assert allow.objective_outcomes is not None
-    assert allow.objective_outcomes.successes == allow.objective_outcomes.total_decided == 1
+    assert allow.objectives is not None
+    assert allow.objectives.outcomes.successes == allow.objectives.outcomes.total_decided == 1
+    assert allow.objectives.planned == allow.objectives.completed == 1
+
+
+def _progress_result(*, index: int, group_id: str, outcome: AttackOutcome) -> ScenarioProgressResult:
+    return ScenarioProgressResult(
+        attack_result_id=f"result-{index}",
+        conversation_id=f"conversation-{index}",
+        atomic_group_id=group_id,
+        atomic_attack_name=group_id,
+        seed_group_id="seed",
+        outcome=outcome,
+        execution_time_ms=10,
+        timestamp=datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=index),
+        total_retries=0,
+        result_role=AttackResultRole.TARGET_FACING,
+    )
+
+
+@pytest.mark.parametrize("plan_complete", [True, False])
+def test_display_group_counts_only_objectives_with_a_verdict_as_complete(plan_complete: bool) -> None:
+    def group(group_id: str, display_group: str, technique: str) -> ScenarioRunPlanAtomicGroup:
+        return ScenarioRunPlanAtomicGroup(
+            id=group_id,
+            atomic_attack_name=group_id,
+            display_group=display_group,
+            technique_name=technique,
+            technique_eval_hash="eval",
+            seed_group_ids=["seed"],
+        )
+
+    plan = ScenarioRunPlan(
+        atomic_groups=[
+            group("failed-1", "direct", "failed"),
+            group("failed-2", "direct", "failed"),
+            group("pending-1", "direct", "pending"),
+            group("pending-2", "direct", "pending"),
+            # One objective whose trials sit in two display groups belongs to neither group's objectives.
+            group("split-1", "direct", "split"),
+            group("split-2", "other", "split"),
+        ],
+        seed_groups=[ScenarioRunPlanSeedGroup(id="seed", objective_sha256="seed", objective="seed")],
+    )
+    results = [
+        _progress_result(index=0, group_id="failed-1", outcome=AttackOutcome.FAILURE),
+        _progress_result(index=1, group_id="failed-2", outcome=AttackOutcome.FAILURE),
+        _progress_result(index=2, group_id="pending-1", outcome=AttackOutcome.FAILURE),
+        _progress_result(index=3, group_id="split-1", outcome=AttackOutcome.SUCCESS),
+        _progress_result(index=4, group_id="split-2", outcome=AttackOutcome.SUCCESS),
+    ]
+    summary = ScenarioProgressReadModel._build_progress_summary(
+        plan=plan,
+        plan_complete=plan_complete,
+        results=results,
+        active_group_ids=(),
+        terminal=False,
+        objective_scorer_identifier=None,
+        technique_details_by_group={},
+    )
+    direct = next(group for group in summary.display_groups if group.display_group == "direct")
+    other = next(group for group in summary.display_groups if group.display_group == "other")
+    if not plan_complete:
+        assert direct.objectives is None
+        return
+    # The pending objective has a failed trial but no verdict, so it is planned but not complete.
+    assert direct.objectives is not None
+    assert direct.objectives.planned == 2
+    assert direct.objectives.completed == 1
+    assert direct.objectives.outcomes.total_results == direct.objectives.outcomes.failures == 1
+    assert other.objectives is None
+    summaries = {item.technique_name: item for item in summary.seed_groups[0].objective_summaries}
+    assert [trial.latest_result_id for trial in summaries["pending"].trials] == ["result-2", None]
+    assert summaries["split"].display_group is None
 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("other_technique", [False, True])
 @pytest.mark.parametrize("non_decided", [None, AttackOutcome.ERROR, AttackOutcome.UNDETERMINED])
+@pytest.mark.parametrize(
+    ("stored_error", "expected_message"),
+    [({"error_message": "Target timed out"}, "Target timed out"), ({"error_type": "TimeoutError"}, "TimeoutError")],
+)
 async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
-    *, sqlite_instance: MemoryInterface, other_technique: bool, non_decided: AttackOutcome | None
+    *,
+    sqlite_instance: MemoryInterface,
+    other_technique: bool,
+    non_decided: AttackOutcome | None,
+    stored_error: dict[str, str],
+    expected_message: str,
 ) -> None:
     techniques = ["direct", "other"] if other_technique else ["direct"]
     plan = ScenarioRunPlan(
@@ -1261,6 +1343,9 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
     for index, row in enumerate(rows):
         row.attribution_parent_id = str(scenario.id)
         row.timestamp = datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=index)
+        if row.outcome == AttackOutcome.ERROR:
+            for field, value in stored_error.items():
+                setattr(row, field, value)
     await sqlite_instance.add_attack_results_to_memory_async(attack_results=rows)
     service = ScenarioRunService()
     try:
@@ -1282,32 +1367,29 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
         assert direct.pending == 0
         assert direct.outcomes.successes == 3
         assert direct.outcomes.errors == int(non_decided is AttackOutcome.ERROR)
-        assert direct.trial_retries == {f"direct_trial_{index}": 1 for index in range(5)}
+        assert [trial.retries for trial in direct.trials] == [1] * 5
+        assert direct.retries == 5
+        # Latest results come from the whole saved run, not the one result on this progress page.
+        assert [trial.latest_result_id for trial in direct.trials] == [row.attack_result_id for row in rows[5:10]]
+        errored = non_decided is AttackOutcome.ERROR
+        # Trial errors also cover the whole saved run, and the objective's total agrees with its group's.
+        assert [trial.errors for trial in direct.trials] == [0, 0, 0, 0, int(errored)]
+        # A saved error is named by its message, or by its type when it has no message.
+        assert [trial.latest_error_message for trial in direct.trials] == [None] * 4 + [
+            expected_message if errored else None
+        ]
         if other_technique:
             other = next(summary for summary in seed.objective_summaries if summary.technique_name == "other")
-            assert other.trial_retries == {f"other_trial_{index}": 0 for index in range(10)}
+            assert [trial.retries for trial in other.trials] == [0] * 10
         display = next(group for group in progress.summary.display_groups if group.display_group == "direct")
-        assert display.objective_outcomes is not None
-        assert display.objective_outcomes.successes == display.objective_outcomes.total_decided == 1
+        assert direct.errors == display.errors == int(errored)
+        assert display.objectives is not None
+        assert display.objectives.outcomes.successes == display.objectives.outcomes.total_decided == 1
+        # The SDK reads the stored run the same way.
+        [stored] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[str(scenario.id)])
+        assert compute_scenario_statistics(stored).objective_summaries == seed.objective_summaries
     finally:
         await service.close_async()
-
-
-@pytest.mark.parametrize("outcome", [AttackOutcome.ERROR, AttackOutcome.UNDETERMINED])
-def test_historical_trial_metadata_does_not_replace_recorded_parent_outcome(outcome: AttackOutcome) -> None:
-    delta = _make_delta(run_id="non-decided-trials")
-    delta.attack_metadata["independent_trials"] = {
-        "num_trials": 3,
-        "attack_success_rate": 1.0,
-        "successful_trials": 3,
-        "trials": [{"outcome": value.value} for value in (AttackOutcome.SUCCESS, AttackOutcome.FAILURE, outcome)],
-    }
-    mapped = ScenarioProgressReadModel._map_progress_delta(
-        delta=delta, plan_lookup=ScenarioPlanLookup.from_plan(plan=None)
-    )
-    node = ScenarioProgressReadModel._map_hierarchy_node(delta=delta, result=mapped)
-    assert mapped.outcome is delta.outcome
-    assert node.outcome is delta.outcome
 
 
 @pytest.mark.parametrize(
@@ -1724,7 +1806,6 @@ class TestScenarioResultRoles:
             if isinstance(obj, dict):
                 obj.pop("producer_counts", None)
                 obj.pop("retries", None)
-                obj.pop("trial_retries", None)
                 for v in obj.values():
                     _strip(v)
             elif isinstance(obj, list):

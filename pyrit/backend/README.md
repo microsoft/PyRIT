@@ -521,7 +521,8 @@ counter: an equivalent-state ABA is accepted. Fetch another editable snapshot
 after a conflict; never blindly retry an addition with a changed version.
 
 The response includes `added`, `updated`, `deleted`, indexed `seeds` results
-(`index`, record `id`, `operation`), exact `delete_seed_ids`, final population
+(`index`, record `id`, `example_id` naming the row `GET /api/datasets/seeds` lists it
+under, `operation`), exact `delete_seed_ids`, final population
 counts, `dataset_exists`, `version`, and `cleanup`/`cleanup_location`. An unchanged
 submitted edit still counts as updated. Deleting the final record returns
 `dataset_exists:false`, zero population, and `version:null`; no empty-dataset
@@ -787,11 +788,11 @@ counts independently of the selected result page. Completion and success count
 logical execution units; producer counts track raw attempts. Missing or duplicate
 child references occupy saved positions, not additional results.
 
-For complete saved plans, each seed's `objective_summaries` contains verdicts and
-trial membership. Display-group `objective_outcomes` aggregates those verdicts;
+For complete saved plans, each seed's `objective_summaries` holds each objective's
+verdict and trials, and display-group `objectives` counts those verdicts;
 latest-unit `outcomes` describes trial results. See the
 [scenario analytics policy](../../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
-for counting and verdict rules.
+for the fields and the counting and verdict rules.
 
 Hierarchy requests do not load transcript bodies. Use the bounded conversation
 reads above for saved evidence. The [frontend guide](../../frontend/README.md#scan-results-and-live-scan-attacks)

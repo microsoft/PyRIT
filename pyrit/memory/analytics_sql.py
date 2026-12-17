@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from sqlalchemy import Boolean, String, Unicode, UnicodeText, literal
+from sqlalchemy import Boolean, Unicode, UnicodeText, literal
 from sqlalchemy.exc import CompileError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.elements import BindParameter
@@ -250,46 +250,6 @@ class JsonKeyPresent(FunctionElement[bool]):
 
     type = Boolean()
     inherit_cache = True
-
-
-class ResolvedAttackIdentifierHash(FunctionElement[str]):
-    """
-    The indexed identifier reference, falling back to the hash saved inside legacy JSON.
-
-    This reads the canonical ``hash`` property; it does not hash a JSON serialization.
-    Keeping SQL Server's result at 64 characters makes the computed column indexable.
-    """
-
-    type = String(64)
-    inherit_cache = True
-
-
-@compiles(ResolvedAttackIdentifierHash, "sqlite")
-def _sqlite_resolved_hash(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
-    element: ResolvedAttackIdentifierHash, compiler: Any, **kwargs: Any
-) -> str:
-    """
-    Prefer the normalized foreign key without losing legacy JSON-only references.
-
-    Returns:
-        str: A COALESCE expression over the reference and the stored JSON hash.
-    """
-    reference, document = _arguments(element, compiler=compiler, **kwargs)
-    return f"coalesce({reference}, json_extract({document}, '$.hash'))"
-
-
-@compiles(ResolvedAttackIdentifierHash, "mssql")
-def _mssql_resolved_hash(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
-    element: ResolvedAttackIdentifierHash, compiler: Any, **kwargs: Any
-) -> str:
-    """
-    Bound the resolved hash's SQL type so it can be used as an index key.
-
-    Returns:
-        str: A varchar(64) expression, rather than JSON_VALUE's wider inferred type.
-    """
-    reference, document = _arguments(element, compiler=compiler, **kwargs)
-    return f"CONVERT(varchar(64), coalesce({reference}, JSON_VALUE({document}, '$.hash')))"
 
 
 class JsonContainer(FunctionElement[str]):
