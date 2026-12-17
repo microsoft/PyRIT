@@ -5,7 +5,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.18.1
+#       jupytext_version: 1.19.6
 # ---
 
 # %% [markdown]
@@ -120,13 +120,16 @@ scenario_techniques = [
 # - **Measuring default defenses** — how does the target respond to unmodified harmful prompts?
 # - **Establishing comparison points** — compare baseline refusal rates against attack-enhanced runs
 # - **Calculating attack lift** — how much does each technique improve over the baseline?
+#
+# This live example reuses the single Base64 technique selected above to keep the run small.
+# Set `scenario_techniques` to `None` to use all default techniques instead.
 
 # %%
 baseline_scenario = RedTeamAgent()
 baseline_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "scenario_techniques": None,  # Uses default techniques; baseline is prepended automatically
+        "scenario_techniques": single_technique,  # Baseline is prepended automatically
         "dataset_config": dataset_config,
     }
 )
@@ -135,11 +138,26 @@ baseline_result = await baseline_scenario.run_async()  # type: ignore
 await output_scenario_async(baseline_result)  # type: ignore [top-level-await]
 
 # %% [markdown]
+# ### Reading Attack and Baseline Summaries
+#
+# The overall attack rate excludes groups explicitly marked as baselines in the saved run plan.
+# Baseline results retain their own counts and rate, and all groups remain in the breakdown.
+# For a baseline-only result, the attack rate is undefined: `N/A` in text/HTML and `null` in JSON,
+# not 0% failed attacks.
+#
+# The live run above prints separate attack and baseline statistics for the same objectives.
+# Render that same `baseline_result` as JSON to inspect `stats` (attacks only) and
+# `baseline_statistics` side by side. These are measured outcomes, so rates can vary between runs.
+
+# %%
+await output_scenario_async(baseline_result, format="json")
+
+# %% [markdown]
 # ### Sorting the Per-Group Breakdown by Success Rate
 #
 # By default, the **Per-Group Breakdown** lists groups in the order they were executed. The baseline
-# run above produces a row for every default technique, which makes it hard to spot the most
-# successful ones at a glance. Pass `sort_groups_by_success_rate=True` to `output_scenario_async` to
+# run above includes both the baseline and Base64 rows. Larger runs can make it hard to spot the most
+# successful techniques at a glance. Pass `sort_groups_by_success_rate=True` to `output_scenario_async` to
 # re-render the same result with the highest success rates at the top (groups with equal rates keep
 # their original relative order). Groups that different objective scorers judged (see **Judging Each
 # Dataset With Its Own Scorer** below) stay unsorted, because their success rates are not comparable:
@@ -239,14 +257,14 @@ await output_scenario_async(custom_result)
 # ## Judging Each Dataset With Its Own Scorer
 #
 # Some runs need a different judge per dataset, such as a hate-speech scorer for one harm category
-# and a violence scorer for another. `RapidResponse`, `Cyber`, and `Leakage` accept a
+# and a violence scorer for another. `Sweep`, `Cyber`, and `Leakage` accept a
 # `CompatibleScorers` pool in place of one scorer. Bind each candidate to an evaluation key, then
 # name the key a dataset needs on its `DatasetSource`:
 
 # %%
 from azure.ai.contentsafety.models import TextCategory
 
-from pyrit.scenario.airt import RapidResponse
+from pyrit.scenario.technique import Sweep
 from pyrit.score import (
     AzureContentFilterScorer,
     CompatibleScorers,
@@ -274,7 +292,7 @@ harm_dataset_config = DatasetAttackConfiguration(
     ]
 )
 
-pool_scenario = RapidResponse(objective_scorer=scorers)
+pool_scenario = Sweep(objective_scorer=scorers)
 pool_scenario.set_params_from_args(args={"objective_target": objective_target, "dataset_config": harm_dataset_config})
 
 # %% [markdown]

@@ -25,6 +25,8 @@ import {
   ChevronDownRegular,
   ChevronRightRegular,
   CopyRegular,
+  DeleteRegular,
+  EditRegular,
   MoreHorizontalRegular,
   TextBulletListSquareRegular,
 } from '@fluentui/react-icons'
@@ -69,6 +71,14 @@ export interface SeedTableProps {
   readonly onRefreshPreviewMedia: (exampleId: string, mediaId: string) => Promise<string | undefined>
   /** Keeps each row's "…" button so focus can return to it. */
   readonly registerMenuButton?: (exampleId: string, node: HTMLButtonElement | null) => void
+  /** Offers Edit on each row, named for the row; left out where the dataset can't be changed. */
+  readonly onEdit?: (exampleId: string, label: string) => void
+  /** Offers Delete in each row's menu, named for the row. */
+  readonly onDelete?: (exampleId: string, label: string) => void
+  /** A row just added, marked until the page changes. */
+  readonly highlightedExampleId?: string | null
+  /** A count per saved row, so its loaded details are read again. */
+  readonly rowRevisions?: Readonly<Record<string, number>>
 }
 
 function rowKeys(items: readonly SeedExampleSummary[]): string[] {
@@ -147,9 +157,12 @@ interface RowMenuProps {
   readonly onUse: SeedTableProps['onUse']
   readonly onDetails: SeedTableProps['onDetails']
   readonly registerMenuButton?: SeedTableProps['registerMenuButton']
+  readonly onDelete?: SeedTableProps['onDelete']
 }
 
-function RowMenu({ item, label, detail, hasActiveAttack, hasActiveConversation, onOpen, onUse, onDetails, registerMenuButton }: RowMenuProps) {
+function RowMenu({
+  item, label, detail, hasActiveAttack, hasActiveConversation, onOpen, onUse, onDetails, registerMenuButton, onDelete,
+}: RowMenuProps) {
   const styles = useSeedTableStyles()
   const toast = useAppToast()
   const members = detail.detail?.members ?? null
@@ -202,6 +215,9 @@ function RowMenu({ item, label, detail, hasActiveAttack, hasActiveConversation, 
           <MenuDivider />
           <MenuItem icon={<CopyRegular />} disabled={copyable == null} onClick={copy}>Copy text</MenuItem>
           <MenuItem icon={<TextBulletListSquareRegular />} onClick={() => { onDetails(item.example_id) }}>Details</MenuItem>
+          {onDelete ? (
+            <MenuItem icon={<DeleteRegular />} onClick={() => { onDelete(item.example_id, label) }}>Delete…</MenuItem>
+          ) : null}
         </MenuList>
       </MenuPopover>
     </Menu>
@@ -279,10 +295,12 @@ function AttachedMember({ label, member, search, onRefreshUrl }: {
   )
 }
 
-interface SeedRowProps extends Omit<SeedTableProps, 'items' | 'selectedExampleId' | 'busy'> {
+interface SeedRowProps extends Omit<SeedTableProps, 'items' | 'selectedExampleId' | 'busy' | 'highlightedExampleId' | 'rowRevisions'> {
   readonly item: SeedExampleSummary
   readonly rowLabel: string
   readonly selected: boolean
+  readonly highlighted: boolean
+  readonly revision: number
   readonly compact: boolean
   readonly showExpander: boolean
   readonly columns: number
@@ -292,6 +310,8 @@ function SeedRow({
   item,
   rowLabel,
   selected,
+  highlighted,
+  revision,
   compact,
   showExpander,
   columns,
@@ -304,6 +324,8 @@ function SeedRow({
   onDetails,
   onRefreshPreviewMedia,
   registerMenuButton,
+  onEdit,
+  onDelete,
 }: SeedRowProps) {
   const styles = useSeedTableStyles()
   const panelId = useId()
@@ -311,7 +333,9 @@ function SeedRow({
   const [expanded, setExpanded] = useState(false)
   const [attachedOpen, setAttachedOpen] = useState(false)
   const [wantDetail, setWantDetail] = useState(false)
-  const detail = useSeedExampleDetail(selectionKey, wantDetail ? item.example_id : null, false, generation)
+  // A saved row reads its details again.
+  const detailGeneration = revision > 0 ? `${generation}#${revision}` : generation
+  const detail = useSeedExampleDetail(selectionKey, wantDetail ? item.example_id : null, false, detailGeneration)
   const textRef = useRef<HTMLParagraphElement>(null)
   const clampRefs = useMemo(() => [textRef], [])
   // A clamped preview that hides no lines gets no expand button.
@@ -336,7 +360,11 @@ function SeedRow({
 
   return (
     <>
-      <TableRow aria-selected={selected} className={selected ? styles.selectedRow : undefined}>
+      <TableRow
+        aria-selected={selected}
+        className={mergeClasses(selected && styles.selectedRow, highlighted && styles.addedRow)}
+        data-added={highlighted ? 'true' : undefined}
+      >
         {showExpander ? (
           <TableCell className={styles.cell}>
             {item.attached_prompts > 0 ? (
@@ -422,17 +450,29 @@ function SeedRow({
           </TableCell>
         )}
         <TableCell className={styles.cell}>
-          <RowMenu
-            item={item}
-            label={rowLabel}
-            detail={detail}
-            hasActiveAttack={hasActiveAttack}
-            hasActiveConversation={hasActiveConversation}
-            onOpen={() => { setWantDetail(true) }}
-            onUse={onUse}
-            onDetails={onDetails}
-            {...(registerMenuButton ? { registerMenuButton } : {})}
-          />
+          <div className={styles.actions}>
+            {onEdit ? (
+              <Button
+                className={styles.touchTarget}
+                appearance="subtle"
+                icon={<EditRegular />}
+                aria-label={`Edit ${rowLabel}`}
+                onClick={() => { onEdit(item.example_id, rowLabel) }}
+              />
+            ) : null}
+            <RowMenu
+              item={item}
+              label={rowLabel}
+              detail={detail}
+              hasActiveAttack={hasActiveAttack}
+              hasActiveConversation={hasActiveConversation}
+              onOpen={() => { setWantDetail(true) }}
+              onUse={onUse}
+              onDetails={onDetails}
+              {...(onDelete ? { onDelete } : {})}
+              {...(registerMenuButton ? { registerMenuButton } : {})}
+            />
+          </div>
         </TableCell>
       </TableRow>
       {attachedOpen ? (
@@ -448,11 +488,12 @@ function SeedRow({
 
 /**
  * A dataset's seed groups, one per row: its objective, or else its first prompt, tagged with
- * its seed type, with its harm categories and a menu to use, copy, or inspect it. Full text
- * and attached prompts load on request through the row's stored details.
+ * its seed type, with its harm categories and a menu to use, copy, or inspect it, and Edit and
+ * Delete where the dataset can change. Full text and attached prompts load on request through
+ * the row's stored details.
  */
 export default function SeedTable(props: SeedTableProps) {
-  const { items, selectedExampleId, busy, ...rowProps } = props
+  const { items, selectedExampleId, busy, highlightedExampleId = null, rowRevisions, ...rowProps } = props
   const styles = useSeedTableStyles()
   const rootRef = useRef<HTMLDivElement>(null)
   const [compact, setCompact] = useState(false)
@@ -497,7 +538,7 @@ export default function SeedTable(props: SeedTableProps) {
             {compact ? null : (
               <TableHeaderCell className={mergeClasses(styles.harmColumn, styles.headerLabel)}>Harm categories</TableHeaderCell>
             )}
-            <TableHeaderCell className={styles.actionsColumn} aria-label="Actions" />
+            <TableHeaderCell className={props.onEdit ? styles.editableActionsColumn : styles.actionsColumn} aria-label="Actions" />
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -508,6 +549,8 @@ export default function SeedTable(props: SeedTableProps) {
               item={item}
               rowLabel={labels[index] ?? item.example_id}
               selected={item.example_id === selectedExampleId}
+              highlighted={item.example_id === highlightedExampleId}
+              revision={rowRevisions?.[item.example_id] ?? 0}
               compact={compact}
               showExpander={showExpander}
               columns={columns}
