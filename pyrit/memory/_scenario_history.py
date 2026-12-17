@@ -202,7 +202,7 @@ class _ScenarioHistoryQueries:
             ),
         )
         # Each run's identifiers live in their identifier tables; a run that links none reads as empty, and other
-        # links follow the rule every identifier reader shares (_linked_identifier_json).
+        # links follow _linked_identifier_json's rule.
         statement = (
             statement.select_from(ScenarioResultEntry)
             .outerjoin(

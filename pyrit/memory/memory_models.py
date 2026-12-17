@@ -264,10 +264,12 @@ def _linked_identifier_json(
     """
     Return the identifier JSON of the row an owning row links, refusing a link memory cannot read.
 
-    Every read of a linked identifier uses this one rule. An owning row that links no hash records no
-    identifier. A link to a missing row or to a row without identifier JSON is damaged stored data, never
-    "no identifier". A link to a row holding an unreadable legacy value reads as no identifier where the
-    owning model allows none, as attack results have since v1.2.0, and raises where the model needs one.
+    Scores, conversations, message pieces, observations, and scenario results read their links with this
+    rule. An owning row that links no hash records no identifier. A link to a missing row or to a row without
+    identifier JSON is damaged stored data, never "no identifier". A link to a row holding an unreadable
+    legacy value reads as no identifier where the owning model allows none and raises where the model needs
+    one. An attack result's atomic attack identifier keeps #5147's reading through ``_load_identifier``
+    alone, where each of these links reads as no identifier.
 
     Args:
         identifier_hash (str | None): The hash the owning row links, or None when it links none.

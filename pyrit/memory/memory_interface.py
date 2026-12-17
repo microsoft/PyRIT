@@ -9849,8 +9849,9 @@ class MemoryInterface(abc.ABC):
             ScoreEntry.score_category,
             ScoreEntry.scorer_identifier_hash,
             ScorerIdentifierEntry.hash.label("scorer_identifier_row_hash"),
-            # Read with the same rule as every linked identifier: a missing or empty row raises, and an
-            # unreadable legacy row reads as no scorer.
+            # The score's scorer link is read with _linked_identifier_json's rule: a missing or empty row raises,
+            # and an unreadable legacy row reads as no scorer. The atomic attack identifier columns above keep
+            # #5147's reading (_row_atomic_attack_identifier), where any such link reads as no identifier.
             ScorerIdentifierEntry.identifier_json.label("scorer_identifier_json"),
             ScorerIdentifierEntry.class_name.label("scorer_class_name"),
         ).outerjoin(
