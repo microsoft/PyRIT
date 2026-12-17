@@ -979,9 +979,15 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
             "",
         )
         seeds = AtomicAttackSeedIdentifierEntry
-        identifier_seed_key = (
-            select(func.group_concat(seeds.seed_identifier_hash, ","))
+        # group_concat takes no ORDER BY before SQLite 3.44, so concatenate from a subquery ordered by
+        # position, as the SQL Server key orders WITHIN GROUP; SQLite never flattens an ordered
+        # subquery into an aggregate, so the aggregate reads the seeds in that order.
+        ordered_seeds = (
+            select(seeds.seed_identifier_hash)
             .where(seeds.atomic_attack_identifier_hash == AttackResultEntry.atomic_attack_identifier_hash)
-            .scalar_subquery()
+            .order_by(seeds.position)
+            .correlate(AttackResultEntry)
+            .subquery()
         )
+        identifier_seed_key = select(func.group_concat(ordered_seeds.c.seed_identifier_hash, ",")).scalar_subquery()
         return atomic_name, technique_hash, attributed_seed_group_id, identifier_seed_key
