@@ -247,7 +247,7 @@ async def test_a_technique_conflict_runs_instead_of_returning_400(
         requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
     )
     registry = AttackTechniqueRegistry.get_registry_singleton()
-    with patch.object(registry, "get_factories_or_raise", return_value={"direct": objective_only}):
+    with patch.object(registry, "get_factories", return_value={"direct": objective_only}):
         estimate = await client.post(f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate", json=body)
         launch = await client.post(
             "/api/scenarios/runs",
