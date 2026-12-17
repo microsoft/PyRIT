@@ -103,14 +103,15 @@ export function useAttackAnalytics(query: AttackAnalyticsQuery | null) {
     const timer = setTimeout(() => {
       analyticsApi.query(payload, controller.signal)
         .then(async (response: AttackAnalyticsReport) => {
-          if (controller.signal.aborted) return
+          const isAborted = (): boolean => controller.signal.aborted
+          if (isAborted()) return
           if (request.quiet && !captureResults()?.loading) {
             const previous = captureResults()
             const refreshedResults = previous && previous.page > 0
               ? await analyticsApi.results(
                 { filters: response.filters, cursor: previous.displayedCursor, limit: ANALYTICS_PAGE_SIZE }, controller.signal,
               ) : response.results
-            if (controller.signal.aborted) return
+            if (isAborted()) return
             if (captureResults() === previous) {
               setResultState({
                 request, results: refreshedResults, page: previous?.page ?? 0,
@@ -165,13 +166,14 @@ export function useAttackAnalytics(query: AttackAnalyticsQuery | null) {
     }
     setResultState(requestState)
     try {
+      const isAborted = (): boolean => controller.signal.aborted
       await waitForRetry(resultsRetryAt.current - Date.now(), controller.signal)
-      if (controller.signal.aborted) return
+      if (isAborted()) return
       const response = await analyticsApi.results(
         { filters: report.filters, cursor, limit: ANALYTICS_PAGE_SIZE },
         controller.signal,
       )
-      if (controller.signal.aborted) return
+      if (isAborted()) return
       setResultState({ ...requestState, results: response, page: requestedPage, displayedCursor: cursor, loading: false })
     } catch (reason: unknown) {
       if (controller.signal.aborted) return

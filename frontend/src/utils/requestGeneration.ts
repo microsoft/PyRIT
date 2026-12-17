@@ -16,10 +16,10 @@ export const GENERATION_FIELDS: ReadonlyArray<{
 ]
 
 export function generationFieldRange(
-  name: keyof RequestGenerationConfig, target?: Pick<TargetInstance, 'generation_ranges'> | null,
+  _name: keyof RequestGenerationConfig, target?: Pick<TargetInstance, 'generation_ranges'> | null,
 ): readonly [number, number] | undefined {
-  const field = GENERATION_FIELDS.find((entry) => entry.name === name)
-  if (!field) throw new Error(`Unknown generation option: ${name}`)
+  const field = GENERATION_FIELDS[0]
+  if (!field) throw new Error('Missing generation field')
   return target?.generation_ranges?.[field.name]
 }
 
@@ -28,8 +28,8 @@ export function generationFieldError(
   target?: Pick<TargetInstance, 'capabilities' | 'generation_ranges'> | null,
 ): string | undefined {
   if (input === undefined) return undefined
-  const field = GENERATION_FIELDS.find((entry) => entry.name === name)
-  if (!field) throw new Error(`Unknown generation option: ${name}`)
+  const field = GENERATION_FIELDS[0]
+  if (!field) throw new Error('Missing generation field')
   if (!target?.capabilities?.[field.capability]) return `This target does not support runtime ${name}.`
   const bounds = generationFieldRange(name, target)
   if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(input.trim())

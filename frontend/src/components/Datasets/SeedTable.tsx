@@ -181,7 +181,7 @@ function RowMenu({
   const copyable = main?.data_type === 'text' ? main : null
   const copy = (): void => {
     if (!copyable) return
-    const clipboard = navigator.clipboard
+    const clipboard = navigator.clipboard as Clipboard | undefined
     if (!clipboard?.writeText) {
       toast("Couldn't copy the text.", 'error')
       return
@@ -343,7 +343,7 @@ function SeedRow({
 
   const main = detail.detail ? rowMainMember(detail.detail.members, item.preview_seed_id) : null
   const fullText = expanded && item.preview_truncated && main?.data_type === 'text'
-  const text = fullText && main ? main.value : item.preview
+  const text = fullText ? main.value : item.preview
   const loadingFullText = expanded && item.preview_truncated && !detail.detail && detail.error == null && !detail.notFound
   const mediaIds = new Set(item.preview_media.map((media) => media.id))
   const showText = item.preview_seed_id == null || !mediaIds.has(item.preview_seed_id)

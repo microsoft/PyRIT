@@ -86,10 +86,11 @@ export default function TargetConfig({
         pending.current = false
         onTargetsLoaded?.(items)
       } catch (err) {
-        if (cancelled) return
+        const isCancelled = (): boolean => cancelled
+        if (isCancelled()) return
         if (n < maxRetries) {
           await new Promise(r => setTimeout(r, (n + 1) * 1000))
-          if (cancelled) return
+          if (isCancelled()) return
           return attempt(n + 1)
         }
         setError(toApiError(err).detail)

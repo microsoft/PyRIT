@@ -198,18 +198,19 @@ export default function FindingExportDialog({ operation, fields, fieldsRevision 
     setExporting(true)
     setExportError('')
     setRemovedTitles([])
+    const isAborted = (): boolean => controller.signal.aborted
     try {
       const file = await operationsApi.exportFindings(operation.id, {
         finding_ids: selectedIds,
         format,
         dashboard_origin: window.location.origin,
       }, controller.signal)
-      if (controller.signal.aborted) return
+      if (isAborted()) return
       // The user's local time; a cross-origin deployment may not expose the server's attachment name.
       downloadFile(file, findingExportFilename(operation, FORMATS[format].extension, new Date()))
       setOpen(false)
     } catch (cause: unknown) {
-      if (controller.signal.aborted) return
+      if (isAborted()) return
       const error = toApiError(cause)
       if (error.status === NOT_FOUND) {
         // A selected finding (or the Operation) was deleted; reload, then keep whatever is still there.
@@ -224,7 +225,7 @@ export default function FindingExportDialog({ operation, fields, fieldsRevision 
         setExportError(error.detail)
       }
     } finally {
-      if (!controller.signal.aborted) {
+      if (!isAborted()) {
         submitting.current = false
         setExporting(false)
       }

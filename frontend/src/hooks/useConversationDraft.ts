@@ -105,17 +105,17 @@ export function useConversationDraft(
     pieceId: string, update: (piece: ConversationDraftPiece) => ConversationDraftPiece,
   ): void => {
     changeMessages((messages: ConversationDraftMessage[]) => {
-      let changed = false
+      const state = { changed: false }
       const next = messages.map((message: ConversationDraftMessage) => ({
         ...message,
         pieces: message.pieces.map((piece: ConversationDraftPiece) => {
           if (piece.draftId !== pieceId) return piece
           const updated = update(piece)
-          changed ||= updated !== piece
+          state.changed ||= updated !== piece
           return updated
         }),
       }))
-      return changed ? next : messages
+      return state.changed ? next : messages
     })
   }, [changeMessages])
   const changeAttachments = useCallback((pieceId: string, attachments: MessageAttachment[]): void => {
@@ -156,12 +156,12 @@ export function useConversationDraft(
   }
   const applyConversions = (applied: PieceConversionUpdates): void => {
     changeMessages((messages: ConversationDraftMessage[]) => {
-      let changed = false
+      const state = { changed: false }
       const next = messages.map((message: ConversationDraftMessage) => ({
         ...message, pieces: message.pieces.map((piece: ConversationDraftPiece) => {
           if (!Object.prototype.hasOwnProperty.call(applied, piece.draftId)) return piece
           const result = applied[piece.draftId]
-          changed = true
+          state.changed = true
           return {
             ...piece, converted_value: result?.convertedValue,
             convertedPreviewUrl: result?.convertedValueUrl,
@@ -171,7 +171,7 @@ export function useConversationDraft(
           }
         }),
       }))
-      return changed ? next : messages
+      return state.changed ? next : messages
     })
   }
   const save = async (
@@ -179,7 +179,8 @@ export function useConversationDraft(
     messages: ConversationDraftMessage[] = draft?.messages ?? [],
     reuseUnsentConversation = false,
   ): Promise<boolean> => {
-    if (!mounted.current || !draft || activeId.current !== draft.id || workflow.saving || savePending.current) return false
+    const isMounted = (): boolean => mounted.current
+    if (!isMounted() || !draft || activeId.current !== draft.id || workflow.saving || savePending.current) return false
     savePending.current = true
     setPreparing(true)
     const id = draft.id
@@ -192,16 +193,16 @@ export function useConversationDraft(
       const response = await workflow.save(
         { ...draft, messages }, destination, reuseUnsentConversation, newAttackContext,
       )
-      if (!mounted.current || activeId.current !== id) return false
+      if (!isMounted() || activeId.current !== id) return false
       saved.current = true
       onSaved(response)
       return true
     } catch (cause) {
-      if (mounted.current && activeId.current === id) setError(toApiError(cause).detail)
+      if (isMounted() && activeId.current === id) setError(toApiError(cause).detail)
       return false
     } finally {
       savePending.current = false
-      if (mounted.current) setPreparing(false)
+      if (isMounted()) setPreparing(false)
     }
   }
 

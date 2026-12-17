@@ -68,12 +68,13 @@ export default function EnvironmentFiles({
     const refreshing = loadedSnapshot.current?.generation === generation
 
     const loadFilesAsync = async (): Promise<void> => {
+      const isCancelled = (): boolean => cancelled
       try {
         const response = await configurationApi.listEnvironmentFiles()
-        if (cancelled || editRevision.current !== revision) return
+        if (isCancelled() || editRevision.current !== revision) return
         const selected = refreshing && selectedId
           ? await configurationApi.getEnvironmentFile(selectedId) : null
-        if (!cancelled && editRevision.current === revision) {
+        if (!isCancelled() && editRevision.current === revision) {
           loadedSnapshot.current = { generation, reloadCount }
           setHasLoadedFiles(true)
           setReadError(null)

@@ -65,13 +65,15 @@ export function useScenarioRunProgress(scenarioResultId: string): UseScenarioRun
       }
       const controller = new AbortController()
       abortControllerRef.current = controller
+      const isActive = (): boolean => active
+      const isPollingStopped = (): boolean => pollingStoppedRef.current
       try {
         const page = await scenariosApi.getRunProgress(
           scenarioResultId,
           { ...(since ? { since } : {}), limit: PROGRESS_PAGE_LIMIT },
           controller.signal,
         )
-        if (!active || pollingStoppedRef.current) {
+        if (!isActive() || isPollingStopped()) {
           return
         }
 
@@ -107,7 +109,7 @@ export function useScenarioRunProgress(scenarioResultId: string): UseScenarioRun
         }
         schedulePoll()
       } catch (error: unknown) {
-        if (!active || controller.signal.aborted) {
+        if (!isActive() || controller.signal.aborted) {
           return
         }
         const apiError = toApiError(error)

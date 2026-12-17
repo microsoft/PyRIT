@@ -132,18 +132,19 @@ function ScenarioPresetEditorContent({
       // The preset's scenario is fetched in full for the configured dataset caps the
       // form shows. A preset may legitimately name a scenario this deployment lacks;
       // that is an unavailable scenario, not a missing preset, so it is not a 404 here.
+      const isCancelled = (): boolean => cancelled
       try {
         const full = await scenariosApi.getScenario(response.preset.scenario_name)
-        if (cancelled) return
+        if (isCancelled()) return
         const hydrated = presetToConfigState(full, response.preset)
         setScenario(full)
         setConfig(hydrated)
         setSavedDraft((previous) => (previous ? { ...previous, config: hydrated } : previous))
       } catch (scenarioErr) {
-        if (cancelled) return
+        if (isCancelled()) return
         setScenarioUnavailable(toApiError(scenarioErr).detail)
       } finally {
-        if (!cancelled) setScenarioLoading(false)
+        if (!isCancelled()) setScenarioLoading(false)
       }
     }
 

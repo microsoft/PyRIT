@@ -70,7 +70,7 @@ async function resolvePersistedTarget(target: TargetInfo): Promise<TargetHashRes
     try {
       const namedTarget = await targetsApi.getTarget(target.target_registry_name)
       if (
-        typeof namedTarget?.identifier?.hash === 'string'
+        typeof namedTarget.identifier.hash === 'string'
         && targetIdentifierHash(namedTarget) === target.identifier_hash
       ) {
         return isGuiTarget(namedTarget)

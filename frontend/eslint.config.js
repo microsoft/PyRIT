@@ -102,6 +102,9 @@ export default [
       "@typescript-eslint/no-unsafe-return": "error",
       // Strict type-checked no-deprecated rule (Issue #3729 Stage 8).
       "@typescript-eslint/no-deprecated": "error",
+      // Strict type-checked no-unnecessary-condition and restrict-template-expressions (Issue #3729).
+      "@typescript-eslint/no-unnecessary-condition": "error",
+      "@typescript-eslint/restrict-template-expressions": ["error", { allowNumber: true }],
     },
   },
   // Accessibility checks for production components. Exceptions are disabled

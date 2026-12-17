@@ -57,16 +57,17 @@ export function useTargetCapabilityDetection({
         setState((previous) => ({
           ...previous, results: { ...previous.results, [name]: { state: 'Checking...' } },
         }))
+        const isValid = (): boolean => lifetime.valid
         try {
           const updated = await targetsApi.detectCapabilities(target)
-          if (!lifetime.valid) break
+          if (!isValid()) break
           callback.current?.(updated, target)
           setState((previous) => ({
             ...previous, results: { ...previous.results, [name]: { state: 'Saved', target: updated } },
             detectedTargets: { ...previous.detectedTargets, [name]: updated },
           }))
         } catch (error: unknown) {
-          if (!lifetime.valid) break
+          if (!isValid()) break
           setState((previous) => ({
             ...previous, results: { ...previous.results, [name]: { state: 'Failed', error: toApiError(error).detail } },
           }))

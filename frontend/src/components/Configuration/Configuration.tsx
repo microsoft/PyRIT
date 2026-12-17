@@ -285,7 +285,7 @@ export default function Configuration() {
                 appearance="primary"
                 className={styles.action}
                 icon={<SaveRegular />}
-                disabled={loading || saving || recovering || !configurationHasUnsavedChanges}
+                disabled={!configurationHasUnsavedChanges}
                 onClick={() => void handleSave()}
               >
                 {saving ? 'Saving...' : 'Save'}

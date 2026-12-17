@@ -38,7 +38,7 @@ function generationConversationId(metadata: Record<string, unknown> | null): str
 }
 
 function formatStoredJson(value: unknown): string {
-  return JSON.stringify(value, null, 2) ?? MISSING_LABEL
+  return JSON.stringify(value, null, 2)
 }
 
 interface FieldProps {
@@ -223,7 +223,7 @@ export default function SeedExampleDetail({
 
   // Stable across renders so the memoized members are not invalidated by a new callback.
   const copyText = useCallback((key: string, value: string): void => {
-    const clipboard = navigator.clipboard
+    const clipboard = navigator.clipboard as Clipboard | undefined
     if (!clipboard?.writeText) {
       setCopiedKey(null)
       setFailedKey(key)

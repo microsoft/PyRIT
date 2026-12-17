@@ -113,8 +113,9 @@ export function UserPreferencesProvider({
     }
     // Serialize cross-tab read/modify/write on HTTPS and localhost. Older or
     // insecure browsers still merge with the latest stored values on each edit.
-    if (accountKey !== null && navigator.locks) {
-      void navigator.locks.request(userPreferencesStorageKey(accountKey), persist).catch(reportSaveFailure)
+    const locks = navigator.locks as LockManager | undefined
+    if (accountKey !== null && locks) {
+      void locks.request(userPreferencesStorageKey(accountKey), persist).catch(reportSaveFailure)
     } else {
       persist()
     }
@@ -148,7 +149,7 @@ export function UserPreferencesProvider({
   ): MessageSendObservation => observeMessageSend(
     attackId, acceptance,
     (_progress: MessageSendStatus, attack: AttackSummary): void => {
-      const scorerUsed = !attack.chat_scorer_inherited && (attack.objective?.trim() || scorerExplicit)
+      const scorerUsed = !attack.chat_scorer_inherited && (attack.objective.trim() || scorerExplicit)
         ? attack.chat_scorer
           ? resolveChatScorerReference(attack.chat_scorer, scorers)
           : scorerChoice === null ? null : undefined

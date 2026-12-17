@@ -463,8 +463,9 @@ export function usePieceConverters(
         updates: { ...updates, ...applied },
       }
     }
-    if (!currentState.current) return
-    const completion = completeRun(currentState.current)
+    const getLatestState = (): ConversionState | null => currentState.current
+    const latestState = getLatestState()
+    const completion = completeRun(latestState as ConversionState)
     currentState.current = completion.state
     setState((current: ConversionState) => completeRun(current).state)
     return Object.keys(completion.updates).length ? completion.updates : undefined

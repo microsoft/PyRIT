@@ -154,7 +154,7 @@ export function useConversationMessages({
   )
   const isEvidenceUnavailable = Boolean(
     findingEvidenceId && conversationLoadIssue?.conversationId === viewedConversationId
-    && conversationLoadIssue?.unavailable,
+    && conversationLoadIssue.unavailable,
   )
 
   const markConversationLoaded = useCallback((loadedId: string | null): void => {
@@ -314,7 +314,7 @@ export function useConversationMessages({
       if (isLatestConversationRead(convId, requestId)) {
         latestReadIdsRef.current.delete(convId)
       }
-      if (activeLoadRef.current?.requestId === requestId) {
+      if (activeLoadRef.current.requestId === requestId) {
         activeLoadRef.current = null
         if (viewedConvRef.current !== null) {
           setIsLoadingMessages(false)
@@ -435,9 +435,9 @@ export function useConversationMessages({
       })
     } finally {
       if (isLatestConversationRead(convId, requestId)) latestReadIdsRef.current.delete(convId)
-      if (activeLoadRef.current?.requestId === requestId) {
+      if (activeLoadRef.current.requestId === requestId) {
         activeLoadRef.current = null
-        if (viewedConvRef.current !== null) setIsLoadingMoreMessages(false)
+        if (viewedConvRef.current as string | null !== null) setIsLoadingMoreMessages(false)
       }
     }
   }, [claimConversationRead, isLatestConversationRead, messagePageSize, saveTranscriptPage, messageContinuationIssue, findingEvidenceId])

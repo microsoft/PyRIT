@@ -191,6 +191,7 @@ export default function TechniqueEditor({
       if (ignore) return
       setLoading(true)
       setError(null)
+      const isIgnored = (): boolean => ignore
       try {
         const [metadata, targets, converters] = await Promise.all([
           original ? Promise.resolve({ items: [{
@@ -202,15 +203,15 @@ export default function TechniqueEditor({
           listRegisteredTargets(),
           convertersApi.listConverters(),
         ])
-        if (ignore) return
+        if (isIgnored()) return
         setTypes(original ? metadata.items : metadata.items.filter((entry) =>
           getAttackParameters(entry).every((parameter) => !parameter.required || canConfigure(parameter))))
         setTargetOptions(targets.map((entry) => ({ name: entry.target_registry_name, type: entry.identifier.class_name })))
         setConverters(converters.items)
       } catch (err) {
-        if (!ignore) setError(toApiError(err).detail)
+        if (!isIgnored()) setError(toApiError(err).detail)
       } finally {
-        if (!ignore) setLoading(false)
+        if (!isIgnored()) setLoading(false)
       }
     })
     return () => { ignore = true }

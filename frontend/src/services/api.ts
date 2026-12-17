@@ -355,7 +355,7 @@ apiClient.interceptors.response.use(
     const apiError = toApiError(error)
     const method = err?.config?.method?.toUpperCase() ?? '?'
     const url = err?.config?.url ?? '?'
-    const rawRequestId: unknown = err?.config?.headers?.['X-Request-ID']
+    const rawRequestId: unknown = err?.config?.headers['X-Request-ID']
     const requestId = typeof rawRequestId === 'string' ? rawRequestId : ''
 
     console.error(

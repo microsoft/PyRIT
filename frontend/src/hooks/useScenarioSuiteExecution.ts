@@ -86,9 +86,11 @@ export function useScenarioSuiteExecution(
       }
       const controller = new AbortController()
       controllerRef.current = controller
+      const isActive = (): boolean => active
+      const isPollingStopped = (): boolean => pollingStoppedRef.current
       try {
         const execution = await scenarioSuitesApi.getExecution(executionId, controller.signal)
-        if (!active || pollingStoppedRef.current) {
+        if (!isActive() || isPollingStopped()) {
           return
         }
         latestExecutionRef.current = execution
@@ -100,7 +102,7 @@ export function useScenarioSuiteExecution(
         }
         schedulePoll()
       } catch (error: unknown) {
-        if (!active || controller.signal.aborted) {
+        if (!isActive() || controller.signal.aborted) {
           return
         }
         const apiError = toApiError(error)

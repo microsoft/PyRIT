@@ -248,13 +248,13 @@ export function useSeedExampleDetail(
       if (!stillCurrent()) throw refreshAborted()
       setDetail((current) => {
         if (!stillCurrent() || current == null || current.example_id !== requestedExampleId) return current
-        let changed = false
+        const state = { changed: false }
         const members = current.members.map((item) => {
           if (item.id !== memberId || item.value_url === refreshed.value_url) return item
-          changed = true
+          state.changed = true
           return { ...item, value_url: refreshed.value_url }
         })
-        if (!changed) return current
+        if (!state.changed) return current
         return { ...current, members }
       })
       if (!stillCurrent()) throw refreshAborted()

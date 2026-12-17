@@ -32,17 +32,18 @@ export function useScenarioQueue(): UseScenarioQueueResult {
     const controller = new AbortController()
 
     const fetchQueueAsync = async (): Promise<void> => {
-      if (!active) {
+      const isActive = (): boolean => active
+      if (!isActive()) {
         return
       }
       try {
         const snapshot = await scenariosApi.getQueue(controller.signal)
-        if (!active) {
+        if (!isActive()) {
           return
         }
         setState({ snapshot, loading: false, stale: false, error: null })
       } catch (error: unknown) {
-        if (!active || controller.signal.aborted) {
+        if (!isActive() || controller.signal.aborted) {
           return
         }
         const message = toApiError(error).detail
@@ -53,7 +54,7 @@ export function useScenarioQueue(): UseScenarioQueueResult {
           error: message,
         }))
       } finally {
-        if (active) {
+        if (isActive()) {
           timerRef.current = setTimeout(() => {
             timerRef.current = null
             void fetchQueueAsync()

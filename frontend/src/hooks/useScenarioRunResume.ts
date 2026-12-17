@@ -38,19 +38,20 @@ export function useScenarioRunResume({
     setError(null)
     setExecutionError(null)
     let succeeded = false
+    const isMounted = (): boolean => mountedRef.current
     try {
       const resumedRun = await scenariosApi.resumeRun(scenarioResultId)
-      if (!mountedRef.current) return
+      if (!isMounted()) return
       onResumed(resumedRun)
       if (resumedRun.status === 'FAILED') {
         setExecutionError(resumedRun.error || 'The resumed run failed. Finished results remain available.')
       }
       succeeded = true
     } catch (requestError: unknown) {
-      if (mountedRef.current) setError(toApiError(requestError).detail)
+      if (isMounted()) setError(toApiError(requestError).detail)
     } finally {
       pendingRef.current = false
-      if (mountedRef.current) {
+      if (isMounted()) {
         onRefresh(succeeded)
         setPendingRunId(null)
       }

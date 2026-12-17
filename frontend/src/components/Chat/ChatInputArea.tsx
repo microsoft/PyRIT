@@ -97,7 +97,7 @@ function getUnsupportedAttachmentTypes(attachments: MessageAttachment[], activeT
 /** Explain which attached files the target's file types exclude; like PyRIT, the file extension decides the type. */
 function getRefusedFileReason(attachments: MessageAttachment[], activeTarget: TargetInstance | null | undefined): string | null {
   const capabilities = activeTarget?.capabilities
-  if (!capabilities?.supported_input_modalities?.includes('binary_path')) return null
+  if (!capabilities?.supported_input_modalities.includes('binary_path')) return null
   const refused = attachments.filter((attachment: MessageAttachment) => attachment.type === 'file'
     && !acceptsFileType(capabilities.input_file_types, fileMimeType({ name: attachment.name, type: attachment.mimeType })))
   if (refused.length === 0) return null

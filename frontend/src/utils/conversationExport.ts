@@ -557,7 +557,7 @@ async function resolveAttachment(
     }
     // Check the advertised length before reading the body, so an oversized
     // response is cancelled rather than downloaded only to be discarded.
-    const declaredBytes = Number(response.headers?.get('content-length'))
+    const declaredBytes = Number(response.headers.get('content-length'))
     const declaredRefusal = Number.isFinite(declaredBytes)
       ? budgetRefusal(declaredBytes, dataUriLength(attachment.mimeType, declaredBytes), remaining)
       : null
