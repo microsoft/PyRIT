@@ -224,12 +224,15 @@ to `POST /api/scenarios/catalog/{scenario_name}/estimate` or `POST /api/scenario
 
 Selections are dataset-scoped and limited to 100 examples. They replace the
 scenario's default population and pass to the scenario as inline seed groups,
-each keyed by its dataset's name. All of them run, in request order, without caps
-or resampling; named sources, filters, limits, and fetch overrides cannot be
-combined with them. A selected technique that can't run an example skips it, or
-runs it with only its objective where the technique allows, under the run's
-incompatible-technique policy and with a warning in the server log, as it does
-for dataset groups. A conflict doesn't fail the request. Estimates build the
+each keyed by its dataset's name. All of them run, in request order within each
+dataset, without caps or resampling; named sources, filters, limits, and fetch
+overrides cannot be combined with them. Techniques treat them as they do dataset
+groups. A selected technique that can't run an example as given runs only its
+objective where the technique allows, with a warning in the server log.
+Otherwise, under the default `skip` policy, it skips the example with a warning
+and the request doesn't fail. Under `incompatible_technique_policy=raise` the
+launch fails with 400, or, for a run started with `prepare_in_background`, the
+run fails while its datasets are prepared. Estimates build the
 groups from stored records without loading legacy prompt templates, and count
 every selected example, so the estimate is approximate when a technique skips
 some. Launch preserves objective conditions and decomposition relationships,
