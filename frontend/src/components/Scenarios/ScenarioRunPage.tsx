@@ -121,7 +121,6 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
     operationId: run.operation_id,
     plan: state.plan,
     summary,
-    results: state.results,
     activeConversations: state.activeConversations,
     hierarchyGroups: hierarchy.roots.groups,
     seedObjectives,
@@ -212,7 +211,6 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
       <ObjectiveDetailsDialog objective={objective} onClose={closeObjective}
         attempts={objective ? attemptsBySeed.get(objective.id) ?? [] : []} techniqueNames={techniqueNames}
         objectiveSummaries={summary.seed_groups.find((seed) => seed.id === objective?.id)?.objective_summaries ?? []}
-        hierarchy={hierarchy}
         onOpenAttempt={openObjectiveAttempt} scenarioResultId={scenarioResultId} />
     </main>
   )

@@ -5,9 +5,11 @@
 
 import uuid
 from datetime import UTC, datetime
+from unittest.mock import patch
 
 from unit.mocks import get_mock_target_identifier, make_scenario_result
 
+import pyrit
 from pyrit.memory import AttackResultKeysetCursor, MemoryInterface
 from pyrit.models import (
     AtomicAttackIdentifier,
@@ -181,3 +183,47 @@ async def test_scenario_result_header_does_not_hydrate_attack_results(
 
     assert header is not None
     assert header.attack_results == {}
+
+
+async def test_scenario_progress_projections_carry_the_version_that_wrote_each_result(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    scenario = make_scenario_result(
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+    )
+    (await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario]))
+    older, newer = (
+        _make_delta_result(
+            scenario_result_id=str(scenario.id),
+            attack_result_id=uuid.UUID(int=index),
+            timestamp=datetime(2026, 8, 6, index, tzinfo=UTC),
+            objective="objective",
+        )
+        for index in (1, 2)
+    )
+    # Identifier rows exclude the version from their hash, so an older release stores the row both results link.
+    assert older.atomic_attack_identifier is not None
+    older.atomic_attack_identifier = older.atomic_attack_identifier.model_copy(update={"pyrit_version": "1.0.0"})
+    with patch("pyrit.__version__", "1.0.0"):
+        (await sqlite_instance.add_attack_results_to_memory_async(attack_results=[older]))
+    (await sqlite_instance.add_attack_results_to_memory_async(attack_results=[newer]))
+
+    deltas, _ = await sqlite_instance.get_scenario_attack_result_deltas_async(scenario_result_id=str(scenario.id))
+    summaries, _ = await sqlite_instance.get_scenario_recount_summaries_async(scenario_result_id=str(scenario.id))
+    results = await sqlite_instance.get_attack_results_async(
+        attack_result_ids=[older.attack_result_id, newer.attack_result_id]
+    )
+
+    loaded_versions = {
+        result.attack_result_id: result.atomic_attack_identifier.pyrit_version
+        for result in results
+        if result.atomic_attack_identifier is not None
+    }
+    assert loaded_versions == {older.attack_result_id: "1.0.0", newer.attack_result_id: pyrit.__version__}
+    for projections in (deltas, summaries):
+        assert {
+            projection.attack_result_id: projection.atomic_attack_identifier.pyrit_version
+            for projection in projections
+            if projection.atomic_attack_identifier is not None
+        } == loaded_versions

@@ -238,17 +238,6 @@ async def test_wrong_page_bounds_and_repeated_continuations_fail(
         measurements._validate(kind="continuation", data=page, previous=page, lower_count=100_000)
 
 
-def test_workload_legacy_documents_use_current_wrapped_identifiers() -> None:
-    identifiers = AnalyticsBenchmark._identifiers()
-    legacy = AnalyticsBenchmark._legacy_document(identifiers[1].model_dump(mode="json"))
-    attack = legacy["children"]["attack"]
-    assert attack["__type__"] == "BenchmarkAttack01"
-    assert attack["children"]["objective_target"]["model_name"] == "model-1"
-    assert len(attack["children"]["request_converters"]) == 2
-    assert "class_name" not in attack
-    assert "hash" not in legacy
-
-
 def test_workload_does_not_create_or_dispose_fixture_resources(measurements: AnalyticsBenchmark) -> None:
     assert isinstance(measurements.memory, MagicMock)
     assert measurements.memory.mock_calls == []

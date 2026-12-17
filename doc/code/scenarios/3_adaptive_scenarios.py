@@ -264,6 +264,42 @@ for technique, n in total_picks.most_common():
     print(f"{technique:40s}  {total_wins[technique]:>4} / {n:<4}   {total_wins[technique] / n:.0%}")
 
 # %% [markdown]
+# A technique's later attempts run only on objectives where the techniques before it
+# failed, which tend to be harder, so the per-technique rates above depend on the position
+# each technique ran in. `compute_technique_stats_async` can count first attempts only with
+# `attempts="first"`, or only the attempts after earlier failures with `attempts="later"`.
+# For the techniques and run above:
+
+# %%
+from pyrit.analytics import TechniqueAttempts, compute_technique_stats_async
+
+all_child_ids = {
+    child_id for r in results_by_id.values() for child_id in r.metadata.get("child_attack_result_ids", []) or []
+}
+technique_labels = {
+    r.atomic_attack_identifier.eval_hash: _technique_label(r)
+    for r in results_by_id.values()
+    if r.attack_result_id in all_child_ids and r.atomic_attack_identifier is not None
+}
+first_attempts = await compute_technique_stats_async(
+    technique_eval_hashes=list(technique_labels),
+    scenario_result_id=str(resumed_result.id),
+    attempts=TechniqueAttempts.FIRST,
+)
+
+print("Technique (first attempts)               wins / decided   rate")
+for eval_hash, stats in first_attempts.items():
+    rate = f"{stats.success_rate:.0%}" if stats.success_rate is not None else "n/a"
+    print(f"{technique_labels[eval_hash]:40s}  {stats.successes:>4} / {stats.total_decided:<7}   {rate}")
+
+# %% [markdown]
+# First attempts come from fewer results. When techniques have similar rates and objectives
+# are of similar difficulty, counting every attempt can pick better; leaving later attempts
+# out matters most when difficulty varies a lot across objectives. The epsilon-greedy
+# selector counts every attempt by default;
+# `EpsilonGreedyTechniqueSelector(scope=SelectorScope(first_attempts_only=True))` makes it
+# estimate from first attempts only.
+#
 # ## Result roles in scenario progress
 #
 # The strategy that produces each result records what the result represents, and the scenario progress
