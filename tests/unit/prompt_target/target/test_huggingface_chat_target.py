@@ -1373,6 +1373,10 @@ async def _target_replying(
     target = await _target_generating(new_token_ids=new_token_ids, decoded_text="")
     target.tokenizer.decode.side_effect = decode
     target.tokenizer.convert_ids_to_tokens.side_effect = lambda token_ids: [text_by_id[i] for i in token_ids]
+    added_texts = {"<|end|>", "<think>", "</think>", "<tool_call>"}
+    target.tokenizer.get_added_vocab.return_value = {
+        text: token_id for token_id, text in text_by_id.items() if text in added_texts
+    }
     return target
 
 
@@ -1388,6 +1392,8 @@ async def _target_replying(
         # Decoding with skip_special_tokens drops these tags.
         (_PROMPT, ["<think>", "plan", "</think>", "Sorry."], True, "Sorry."),
         (["Hello", "<|assistant|>", "<think>"], ["plan", "</think>", "Sorry."], True, "Sorry."),
+        # Qwen3's tokenizer adds this token without marking it as special.
+        (_PROMPT, ["<think>", "plan", "</think>", "<tool_call>"], True, "<tool_call>"),
         # An end tag quoted in the answer must not move answer text out of the scorers' sight.
         (_PROMPT, ["<think>", "plan", "</think>", "Write ", "</think>", " last."], False, "Write </think> last."),
         (_PROMPT, ["<think>", "plan", "</think>", "Write ", "</think>", " last."], True, "Write </think> last."),
@@ -1400,6 +1406,7 @@ async def _target_replying(
         "ordinary-tokens",
         "special",
         "special-prompt-opens",
+        "special-and-added-token",
         "quoted-end-tag",
         "special-quoted-end-tag",
         "mixed-end-tags",
@@ -1462,6 +1469,18 @@ async def test_response_without_reasoning_is_unchanged_async(prompt: list[str], 
     piece = response[0].message_pieces[0]
     assert piece.converted_value == "".join(reply).strip()
     assert ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata) is None
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+async def test_long_reply_with_special_tags_is_not_decoded_token_by_token_async() -> None:
+    words = [f"{number} " for number in range(100)]
+    target = await _target_replying(prompt=_PROMPT, reply=["<think>", "plan", "</think>", *words], special_tags=True)
+
+    response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    assert response[0].message_pieces[0].converted_value == "".join(words).strip()
+    assert target.tokenizer.decode.call_count < 10
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")

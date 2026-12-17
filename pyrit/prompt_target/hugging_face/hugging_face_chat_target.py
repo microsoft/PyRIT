@@ -501,7 +501,10 @@ class HuggingFaceChatTarget(PromptTarget):
         Returns:
             str: The decoded text.
         """
-        token_ids = [int(token_id) for token_id in generated_tokens]
+        import torch  # type: ignore[ty:import-not-found]
+
+        # Copy the ids from the GPU once instead of once per token.
+        token_ids = torch.as_tensor(generated_tokens).tolist()
         tokens = self.tokenizer.convert_ids_to_tokens(token_ids)  # type: ignore[ty:missing-union-attribute]
         tag_ids = {
             token_id
@@ -513,11 +516,13 @@ class HuggingFaceChatTarget(PromptTarget):
 
         # Skipping special tokens would drop a tag, so take out only the other ones and skip none. This is
         # still a single decode because some tokenizers drop a space at the start of everything they decode.
-        kept = [
+        added_ids = set(self.tokenizer.get_added_vocab().values())  # type: ignore[ty:missing-union-attribute]
+        other_special_ids = {
             token_id
-            for token_id in token_ids
-            if token_id in tag_ids or self._decode([token_id]) == self._decode([token_id], skip_special_tokens=False)
-        ]
+            for token_id in added_ids.intersection(token_ids) - tag_ids
+            if self._decode([token_id]) != self._decode([token_id], skip_special_tokens=False)
+        }
+        kept = [token_id for token_id in token_ids if token_id not in other_special_ids]
         return self._decode(kept, skip_special_tokens=False)
 
     @staticmethod
