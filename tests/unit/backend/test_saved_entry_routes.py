@@ -208,11 +208,21 @@ def _app_listing(*names: str, state: str = "failed") -> FastAPI:
     return runtime_app
 
 
-@pytest.mark.parametrize("state", ["initializing", "restart-required"])
-async def test_the_failure_routes_wait_until_a_configuration_says_where_saved_entries_are(state: str) -> None:
-    transport = httpx.ASGITransport(app=_app_listing("ghost", state=state))
+@pytest.mark.parametrize(
+    ("state", "applying", "read_status"),
+    [("initializing", False, 503), ("restart-required", False, 503), ("failed", True, 200)],
+)
+async def test_the_failure_routes_wait_for_a_configuration_and_their_changes_wait_for_an_apply(
+    state: str, applying: bool, read_status: int
+) -> None:
+    runtime_app = _app_listing("ghost", state=state)
+    transport = httpx.ASGITransport(app=runtime_app)
+    described = SavedEntryResponse(kind=RegistryRecipeKind.CONVERTERS, name="ghost", version="v1")
     with (
-        patch(_GET, AsyncMock()) as get,
+        # This test's own task stands in for an apply that hasn't finished, which the runtime still reports as failed
+        # until its checks pass.
+        patch.object(runtime_app.state.runtime_lifecycle, "apply_task", asyncio.current_task() if applying else None),
+        patch(_GET, AsyncMock(return_value=described)) as get,
         patch(_UPDATE, AsyncMock()) as update,
         patch(_UNRESTORED, AsyncMock()) as delete,
     ):
@@ -225,9 +235,10 @@ async def test_the_failure_routes_wait_until_a_configuration_says_where_saved_en
                 await http.delete("/api/saved-entries/converters/ghost?expected_version=v1"),
             ]
 
-    assert [response.status_code for response in responses] == [503, 503, 503]
-    for service in (get, update, delete):
-        service.assert_not_awaited()
+    assert [response.status_code for response in responses] == [read_status, 503, 503]
+    assert get.await_count == (1 if read_status == 200 else 0)
+    update.assert_not_awaited()
+    delete.assert_not_awaited()
 
 
 async def test_the_failure_routes_read_fix_and_delete_only_a_file_listed_as_failed_to_restore() -> None:
