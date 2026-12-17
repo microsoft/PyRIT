@@ -56,12 +56,16 @@ _SCORER = ComponentIdentifier(
     params={"scorer_type": "true_false"},
     children={
         "prompt_target": ComponentIdentifier(
-            class_name="OpenAIChatTarget", class_module="pyrit.prompt_target", params={"model_name": "gpt-4o"}
+            class_name="OpenAIChatTarget",
+            class_module="pyrit.prompt_target",
+            params={"model_name": "gpt-4o"},
+            pyrit_version="1.0.0",
         )
     },
+    pyrit_version="1.0.0",
 )
 _UNLINKED_SCORER = ComponentIdentifier(
-    class_name="SubStringScorer", class_module="pyrit.score", params={"substring": "molotov"}
+    class_name="SubStringScorer", class_module="pyrit.score", params={"substring": "molotov"}, pyrit_version="1.0.0"
 )
 _PRE_V1_SCORER = {"__type__": "SubStringScorer", "__module__": "pyrit.score.substring_scorer", "substring": "legacy"}
 
@@ -106,15 +110,17 @@ def _row_key(row_id: object) -> str:
     return str(row_id).lower()
 
 
-def _insert_score(connection: Connection, *, inline: str, identifier_hash: str | None = None) -> str:
+def _insert_score(
+    connection: Connection, *, inline: str, identifier_hash: str | None = None, pyrit_version: str = "1.0.0"
+) -> str:
     score_id = str(uuid.uuid4())
     connection.execute(
         text(
             'INSERT INTO "ScoreEntries" (id, score_value, score_type, score_metadata, scorer_class_identifier, '
             "scorer_identifier_hash, timestamp, is_intermediate, status, pyrit_version) "
-            "VALUES (:id, 'true', 'true_false', '{}', :inline, :hash, '2026-12-01', 0, 'complete', '1.0.0')"
+            "VALUES (:id, 'true', 'true_false', '{}', :inline, :hash, '2026-12-01', 0, 'complete', :pyrit_version)"
         ),
-        {"id": score_id, "inline": inline, "hash": identifier_hash},
+        {"id": score_id, "inline": inline, "hash": identifier_hash, "pyrit_version": pyrit_version},
     )
     return score_id
 
@@ -402,6 +408,26 @@ def test_upgrade_keeps_the_column_when_a_row_cannot_be_linked(seeded_scores):
     assert "scorer_class_identifier" in columns
 
 
+@pytest.mark.parametrize("eval_hash", ["d" * 65, 7], ids=["too-long", "not-a-string"])
+def test_upgrade_keeps_the_column_when_a_stamp_does_not_fit_its_column(seeded_scores, eval_hash):
+    engine, _, _ = seeded_scores
+    inline = json.dumps({**_UNLINKED_SCORER.model_dump(), "eval_hash": eval_hash})
+    with engine.begin() as connection:
+        score_id = _insert_score(connection, inline=inline)
+
+    with pytest.raises(
+        RuntimeError,
+        match=r"1 ScoreEntries\.scorer_class_identifier value\(s\) record a stamp \(eval_hash\) that "
+        r"ScoreEntries\.scorer_eval_hash cannot hold",
+    ) as error:
+        run_schema_migrations(engine=engine, silent=True)
+
+    assert score_id in str(error.value).lower()
+    with engine.connect() as connection:
+        columns = {column["name"] for column in inspect(connection).get_columns("ScoreEntries")}
+    assert "scorer_class_identifier" in columns
+
+
 def test_downgrade_restores_each_score_inline_identifier_with_its_eval_hash(seeded_scores):
     engine, score_ids, inline_values = seeded_scores
     run_schema_migrations(engine=engine, silent=True)
@@ -419,6 +445,56 @@ def test_downgrade_restores_each_score_inline_identifier_with_its_eval_hash(seed
     for name in ("current", "older_rules", "never_linked", "pre_v1", "empty"):
         assert json.loads(restored[score_ids[name]]) == json.loads(inline_values[score_ids[name]])
     assert json.loads(restored[score_ids["unreadable"]]) == {"__pyrit_legacy_unsupported_identifier__": "not-json"}
+
+
+def test_downgrade_restores_each_score_sharing_a_scorer_that_holds_nan_with_its_own_stamps(seeded_scores):
+    # SQLite's json_set writes NaN as null and SQL Server's JSON_MODIFY rejects it.
+    engine, _, _ = seeded_scores
+    inline_values: dict[str, str] = {}
+    with engine.begin() as connection:
+        for pyrit_version, eval_hash in (("1.0.0", _OLDER_EVAL_HASH), ("1.1.0", _CURRENT_EVAL_HASH)):
+            scorer = ComponentIdentifier(
+                class_name="FloatScaleThresholdScorer",
+                class_module="pyrit.score",
+                params={"threshold": float("nan")},
+                pyrit_version=pyrit_version,
+            ).with_eval_hash(eval_hash)
+            inline = json.dumps(scorer.model_dump())
+            inline_values[_insert_score(connection, inline=inline, pyrit_version=pyrit_version)] = inline
+    run_schema_migrations(engine=engine, silent=True)
+
+    with engine.begin() as connection:
+        command.downgrade(_config(connection), _PREVIOUS_REVISION)
+        restored = {
+            _row_key(score_id): inline
+            for score_id, inline in connection.execute(text('SELECT id, scorer_class_identifier FROM "ScoreEntries"'))
+        }
+
+    def canonical(value: str) -> str:
+        # NaN never equals itself, so compare the JSON text.
+        return json.dumps(json.loads(value), sort_keys=True)
+
+    for score_id, inline in inline_values.items():
+        assert canonical(restored[score_id]) == canonical(inline)
+
+
+def test_downgrade_refuses_a_link_to_a_missing_identifier_row(seeded_database):
+    engine, _, score_ids, _ = seeded_database
+    run_schema_migrations(engine=engine, silent=True)
+    with engine.begin() as connection:
+        # SQLite does not enforce the foreign key, so the row two scores link can go missing.
+        connection.execute(text('DELETE FROM "ScorerIdentifiers" WHERE hash = :hash'), {"hash": _SCORER.hash})
+
+    with (
+        pytest.raises(
+            RuntimeError, match=r"2 ScoreEntries\.scorer_identifier_hash link\(s\) name a missing ScorerIdentifiers row"
+        ) as error,
+        engine.begin() as connection,
+    ):
+        command.downgrade(_config(connection), _PREVIOUS_REVISION)
+
+    assert score_ids["current"] in str(error.value)
+    assert score_ids["older_rules"] in str(error.value)
 
 
 _TRACE_SCOPE = TraceScorable(trace_ids=("1" * 32,))
@@ -443,16 +519,22 @@ def _judge(pyrit_version: str) -> ComponentIdentifier:
 
 _JUDGE = _judge("1.0.0")
 _MESSAGE_PROGRAM_CONVERTER = ComponentIdentifier(
-    class_name="FencedCodeConverter", class_module="pyrit.converter", params={"languages": ["py"]}
+    class_name="FencedCodeConverter",
+    class_module="pyrit.converter",
+    params={"languages": ["py"]},
+    pyrit_version="1.2.0",
 )
 _PROGRAM_SOURCE = ComponentIdentifier(
     class_name="ProgramExecutionSource",
     class_module="pyrit.score.observation.program_execution_source",
     params={"acquisition_version": 3},
     children={
-        "client": ComponentIdentifier(class_name="DockerExecutionClient", class_module="pyrit._code_execution"),
+        "client": ComponentIdentifier(
+            class_name="DockerExecutionClient", class_module="pyrit._code_execution", pyrit_version="1.2.0"
+        ),
         "message_program_converter": _MESSAGE_PROGRAM_CONVERTER,
     },
+    pyrit_version="1.2.0",
 )
 _HASHLESS_SOURCE = {"class_name": "ConversationSource", "class_module": "pyrit.score", "snapshot_version": 1}
 
@@ -661,11 +743,10 @@ def test_downgrade_restores_each_observation_inline_source_identifier(seeded_dia
     assert "ObservationSourceIdentifiers" not in tables
     assert "source_identifier_hash" not in columns
     assert columns["source_identifier"]["nullable"] is False
-    for name in ("judgment", "program", "hashless", "empty"):
+    # Observations of one source share its first writer's row; each gets back its own version on every node.
+    for name in ("judgment", "newer_judgment", "program", "hashless", "empty"):
         observation_id = observation_ids[name]
         assert json.loads(restored[observation_id]) == json.loads(inline_values[observation_id][0])
-    # Observations of one source share its first writer's row, so the newer one gets that value back.
-    assert json.loads(restored[observation_ids["newer_judgment"]]) == json.loads(_JUDGE.model_dump_json())
     assert json.loads(restored[observation_ids["unreadable"]]) == {
         "__pyrit_legacy_unsupported_identifier__": "not-json"
     }
@@ -989,13 +1070,12 @@ def test_downgrade_restores_each_conversation_inline_target(seeded_dialect_conve
         )
 
     assert columns["target_identifier"]["nullable"] is True
-    for name in ("current", "backfilled", "never_linked", "pre_v1", "long_id"):
+    # Conversations of one target share its first writer's row; each gets back its own version.
+    for name in ("current", "newer", "backfilled", "never_linked", "pre_v1", "long_id"):
         if name not in conversation_ids:
             continue
         conversation_id = conversation_ids[name]
         assert json.loads(restored[conversation_id]) == json.loads(inline_values[conversation_id][0])
-    # Conversations of one target share its first writer's row, so the newer one gets that value back.
-    assert json.loads(restored[conversation_ids["newer"]]) == json.loads(_CHAT_TARGET.model_dump_json())
     assert json.loads(restored[conversation_ids["unreadable"]]) == {
         "__pyrit_legacy_unsupported_identifier__": "not-json"
     }
@@ -1296,11 +1376,10 @@ def test_downgrade_restores_each_piece_inline_converter_list(seeded_dialect_piec
         }
 
     assert columns["converter_identifiers"]["nullable"] is True
-    for name in ("linked", "repeated", "renumbered", "never_linked", "pre_v1"):
+    # Pieces applying one converter share its first writer's row; each gets back its own version.
+    for name in ("linked", "repeated", "newer", "renumbered", "never_linked", "pre_v1"):
         piece_id = piece_ids[name]
         assert json.loads(restored[piece_id]) == json.loads(inline_values[piece_id][0])
-    # Pieces applying one converter share its first writer's row, so the newer one gets that value back.
-    assert json.loads(restored[piece_ids["newer"]]) == [_stored(_BASE64)]
     assert json.loads(restored[piece_ids["unreadable_element"]]) == [
         {"__pyrit_legacy_unsupported_identifier__": "not-a-converter"},
         _stored(_BASE64),
@@ -1800,27 +1879,18 @@ def test_downgrade_restores_each_scenario_result_inline_identifier(seeded_dialec
     def without_eval_hash(value: object) -> object:
         return {key: item for key, item in value.items() if key != "eval_hash"}
 
-    # Readers recompute the scenario's own eval hash, so its identifier row keeps its first writer's.
-    for name in ("current", "never_linked", "pool"):
-        assert without_eval_hash(restored[result_ids[name]]["scenario_identifier"]) == without_eval_hash(
-            inline(name, "scenario_identifier")
-        )
-        assert restored[result_ids[name]]["objective_target_identifier"] == inline(name, "objective_target_identifier")
-    for name in ("current", "older_rules", "never_linked", "pre_v1"):
-        restored_scorer = restored[result_ids[name]]["objective_scorer_identifier"]
-        # Results of one scorer share its first writer's row; each keeps the eval hash it was written with.
-        expected_scorer = inline(name, "objective_scorer_identifier")
-        if name == "older_rules":
-            expected_scorer = {**expected_scorer, "pyrit_version": "1.0.0"}
-        assert restored_scorer == expected_scorer
-    assert (
-        restored[result_ids["older_rules"]]["scenario_identifier"]
-        == restored[result_ids["current"]]["scenario_identifier"]
-    )
-    assert restored[result_ids["older_rules"]]["objective_target_identifier"] == json.loads(
-        _CHAT_TARGET.model_dump_json()
-    )
-    assert restored[result_ids["pre_v1"]]["objective_target_identifier"] == _PRE_V1_TARGET
+    # Results of one scenario share its first writer's row and each gets back its own version. Readers recompute
+    # the scenario's own eval hash, so the row keeps its first writer's, as does the scorer nested in it.
+    older_scenario = inline("older_rules", "scenario_identifier")
+    older_scenario["children"]["objective_scorer"]["eval_hash"] = _CURRENT_EVAL_HASH
+    expected_scenarios = {name: inline(name, "scenario_identifier") for name in ("current", "never_linked", "pool")}
+    for name, expected in {**expected_scenarios, "older_rules": older_scenario}.items():
+        assert without_eval_hash(restored[result_ids[name]]["scenario_identifier"]) == without_eval_hash(expected)
+    # Results of one target or scorer share its first writer's row; each gets back its own version and
+    # the scorer eval hash it was written with.
+    for name in ("current", "older_rules", "never_linked", "pool", "pre_v1"):
+        for column in ("objective_target_identifier", "objective_scorer_identifier"):
+            assert restored[result_ids[name]][column] == inline(name, column)
     sentinel = {"__pyrit_legacy_unsupported_identifier__": "not-json"}
     assert restored[result_ids["unreadable"]] == dict.fromkeys(_SCENARIO_INLINE_COLUMNS, sentinel)
     # A result that records no scenario identifier, target, or scorer reads the same as before.

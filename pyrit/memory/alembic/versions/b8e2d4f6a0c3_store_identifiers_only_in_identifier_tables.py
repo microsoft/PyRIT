@@ -49,6 +49,8 @@ from typing import Any
 import sqlalchemy as sa
 from alembic import op
 
+from pyrit.memory.memory_models import LEGACY_PYRIT_VERSION
+
 # revision identifiers, used by Alembic.
 revision: str = "b8e2d4f6a0c3"
 down_revision: str | None = "4a7c2e9f1b36"
@@ -67,8 +69,11 @@ _OBSERVATIONS = importlib.import_module("pyrit.memory.alembic.versions.2c4e6a8b0
 _UNSUPPORTED_IDENTIFIER_KEY = "__pyrit_legacy_unsupported_identifier__"
 _UNREADABLE = object()
 _OBSERVATION_SOURCE_FOREIGN_KEY = "fk_observation_entries_source_identifier_hash"
-#: Bounds each statement that lists message piece ids, below SQL Server's 2,100 parameters.
-_PIECE_BATCH_SIZE = 500
+#: Bounds each page the downgrade reads, and each statement that lists message piece ids below SQL Server's
+#: 2,100 parameters.
+_BATCH_SIZE = 500
+#: How many row ids an error names.
+_REPORTED_ROWS = 10
 
 
 @dataclass(frozen=True)
@@ -476,28 +481,38 @@ def _copy_inline_stamps(*, bind: Any, inline: _InlineIdentifier, stamps: Sequenc
     """
     Keep the stamps each row's inline identifier was written with, which the shared identifier row cannot hold.
 
-    Each stamp is copied, when it is a string that fits, into a column that is still NULL. The values are decoded
-    in Python, as the link pass decodes them, so JSON the database's own JSON functions reject (such as ``NaN``)
-    keeps its stamps too.
+    Each stamp is copied into a column that is still NULL. The values are decoded in Python, as the link pass
+    decodes them, so JSON the database's own JSON functions reject (such as ``NaN``) keeps its stamps too.
+
+    Raises:
+        RuntimeError: If a row records a stamp that is not a string that fits its column, so the column must stay.
     """
     null_columns = " OR ".join(f'"{stamp.column}" IS NULL' for stamp in stamps)
     selected = ", ".join(f'"{stamp.column}"' for stamp in stamps)
     rows = bind.execute(
         sa.text(
             f'SELECT "{inline.id_column}", "{inline.column}", {selected} FROM "{inline.table}" '
-            f'WHERE "{inline.column}" IS NOT NULL AND ({null_columns})'
+            f'WHERE "{inline.column}" IS NOT NULL AND ({null_columns}) ORDER BY "{inline.id_column}"'
         )
     ).fetchall()
     for stamp_index, stamp in enumerate(stamps):
         updates = []
+        unfit = []
         for row in rows:
             value = _decode(row[1])
             stamped = value.get(stamp.key) if isinstance(value, dict) else None
-            if row[2 + stamp_index] is not None or not isinstance(stamped, str):
+            if row[2 + stamp_index] is not None or stamped is None:
                 continue
-            if stamp.max_length is not None and len(stamped) > stamp.max_length:
+            if not isinstance(stamped, str) or (stamp.max_length is not None and len(stamped) > stamp.max_length):
+                unfit.append(row[0])
                 continue
             updates.append({"row_id": row[0], "value": stamped})
+        if unfit:
+            limit = "" if stamp.max_length is None else f" of at most {stamp.max_length} characters"
+            raise RuntimeError(
+                f"{len(unfit)} {inline.name} value(s) record a stamp ({stamp.key}) that {inline.table}.{stamp.column} "
+                f"cannot hold (not a string{limit}), so the column was not dropped. Rows: {_row_ids(unfit)}"
+            )
         if updates:
             bind.execute(
                 sa.text(f'UPDATE "{inline.table}" SET "{stamp.column}" = :value WHERE "{inline.id_column}" = :row_id'),
@@ -509,30 +524,112 @@ def _restore_inline_identifiers(
     *, bind: Any, inline: _InlineIdentifier, unlinked: str | None = None, eval_hash_column: str | None = None
 ) -> None:
     """
-    Copy each row's linked identifier JSON back inline.
+    Copy each row's linked identifier back inline, stamped with the row's own version and eval hash.
+
+    Rows from different releases share an identifier row, which keeps its first writer's stamps, and the
+    previous release reads each row's stamps from its inline JSON. So each row gets back the stamps it reads
+    with here: its own version on every node (``_stamp_row_version``) and, where the row keeps one, its own
+    eval hash. The stamps go on the parsed identifier, as 4a7c2e9f1b36 does, because SQLite's json_set writes
+    ``NaN`` as null and SQL Server's JSON_MODIFY rejects it.
 
     Args:
         bind (Any): The migration connection.
         inline (_InlineIdentifier): The inline column to restore.
         unlinked (str | None): The JSON to restore in rows that link no identifier. Defaults to null.
-        eval_hash_column (str | None): A column holding the eval hash each row was written with, which is
-            stamped onto the restored identifier when the row has one.
+        eval_hash_column (str | None): A column holding the eval hash each row was written with, which
+            replaces the identifier row's, or removes it when the row has none.
+
+    Raises:
+        RuntimeError: If a row links an identifier row that is missing or has no identifier JSON.
     """
-    restored = "identifiers.identifier_json"
+    columns = [inline.id_column, inline.column, inline.hash_column, "pyrit_version"]
     if eval_hash_column is not None:
-        eval_hash = f'"{inline.table}"."{eval_hash_column}"'
-        stamp = "JSON_MODIFY" if bind.dialect.name == "mssql" else "json_set"
-        restored = (
-            f"CASE WHEN {eval_hash} IS NULL THEN identifiers.identifier_json "
-            f"ELSE {stamp}(identifiers.identifier_json, '$.eval_hash', {eval_hash}) END"
+        columns.append(eval_hash_column)
+    rows = sa.table(inline.table, *(sa.column(name) for name in columns))
+    identifiers = sa.table(inline.identifier_table, sa.column("hash"), sa.column("identifier_json"))
+    row_id, link = rows.c[inline.id_column], rows.c[inline.hash_column]
+    damaged = (
+        bind.execute(
+            sa.select(row_id)
+            .select_from(rows.outerjoin(identifiers, identifiers.c.hash == link))
+            .where(link.is_not(None), identifiers.c.identifier_json.is_(None))
+            .order_by(row_id)
         )
-    value = (
-        f'(SELECT {restored} FROM "{inline.identifier_table}" AS identifiers '
-        f'WHERE identifiers.hash = "{inline.table}"."{inline.hash_column}")'
+        .scalars()
+        .all()
     )
+    if damaged:
+        raise RuntimeError(
+            f"{len(damaged)} {inline.table}.{inline.hash_column} link(s) name a missing {inline.identifier_table} "
+            f"row or one without identifier JSON, so {inline.column} was not restored. Rows: {_row_ids(damaged)}"
+        )
     if unlinked is not None:
-        value = f"COALESCE({value}, '{unlinked}')"
-    bind.execute(sa.text(f'UPDATE "{inline.table}" SET "{inline.column}" = {value}'))
+        bind.execute(sa.update(rows).where(link.is_(None)).values({inline.column: unlinked}))
+
+    page = (
+        sa.select(
+            row_id,
+            sa.cast(identifiers.c.identifier_json, sa.UnicodeText()),
+            rows.c.pyrit_version,
+            rows.c[eval_hash_column] if eval_hash_column is not None else sa.null(),
+        )
+        .select_from(rows.join(identifiers, identifiers.c.hash == link))
+        .order_by(row_id)
+        .limit(_BATCH_SIZE)
+    )
+    update = sa.update(rows).where(row_id == sa.bindparam("row_id")).values({inline.column: sa.bindparam("document")})
+    last_id = None
+    while True:
+        # Read each page before writing it, as pyodbc without MARS requires.
+        batch = bind.execute(page if last_id is None else page.where(row_id > last_id)).all()
+        if not batch:
+            break
+        updates = []
+        for owner_id, identifier_json, pyrit_version, eval_hash in batch:
+            document = json.loads(identifier_json)
+            if _stamp_row_version(document, pyrit_version=pyrit_version) and eval_hash_column is not None:
+                if eval_hash is None:
+                    document.pop("eval_hash", None)
+                else:
+                    document["eval_hash"] = eval_hash
+            updates.append({"row_id": owner_id, "document": json.dumps(document)})
+        bind.execute(update, updates)
+        last_id = batch[-1][0]
+
+
+def _stamp_row_version(document: Any, *, pyrit_version: str | None) -> bool:
+    """
+    Stamp the version of the row that links an identifier on it and every identifier nested in it, as readers do.
+
+    Sentinel rows and legacy values without a recorded hash are keyed by their whole JSON, so only rows that
+    stored the same value share one, and they come back as stored.
+
+    Returns:
+        bool: Whether the document records its hash and was stamped.
+    """
+    if _V1_IDENTIFIERS.load_identifier(document) is None:
+        return False
+    nodes = [document]
+    while nodes:
+        node = nodes.pop()
+        node["pyrit_version"] = pyrit_version or LEGACY_PYRIT_VERSION
+        children = node.get("children")
+        if isinstance(children, dict):
+            for child in children.values():
+                nodes.extend(item for item in (child if isinstance(child, list) else [child]) if isinstance(item, dict))
+    return True
+
+
+def _row_ids(row_ids: Sequence[Any]) -> str:
+    """
+    Name the first of the rows an error is about.
+
+    Returns:
+        str: Up to ``_REPORTED_ROWS`` row ids, and how many more there are.
+    """
+    named = ", ".join(str(row_id) for row_id in row_ids[:_REPORTED_ROWS])
+    more = len(row_ids) - _REPORTED_ROWS
+    return f"{named}, and {more} more" if more > 0 else named
 
 
 def _add_scenario_result_links(*, bind: Any) -> None:
@@ -785,8 +882,8 @@ def _replace_converter_links(*, bind: Any, piece_ids: Sequence[Any], links: Sequ
     delete = sa.text('DELETE FROM "PromptConverterIdentifiers" WHERE prompt_memory_entry_id IN :piece_ids').bindparams(
         sa.bindparam("piece_ids", expanding=True)
     )
-    for start in range(0, len(piece_ids), _PIECE_BATCH_SIZE):
-        bind.execute(delete, {"piece_ids": list(piece_ids[start : start + _PIECE_BATCH_SIZE])})
+    for start in range(0, len(piece_ids), _BATCH_SIZE):
+        bind.execute(delete, {"piece_ids": list(piece_ids[start : start + _BATCH_SIZE])})
     _V1_IDENTIFIERS._insert_converter_link_chunks(bind=bind, links=links)
 
 
@@ -794,14 +891,16 @@ def _restore_converter_lists(*, bind: Any) -> None:
     """
     Copy each piece's linked converter identifiers back inline, in order; pieces without links stay null.
 
+    Each converter gets back the piece's own version on every node, as the inline identifiers do.
+
     Raises:
         RuntimeError: If a piece links a ConverterIdentifiers row that is missing.
     """
     lists: dict[Any, list[Any]] = {}
-    for piece_id, identifier_hash, stored_hash, identifier_json in bind.execute(
+    for piece_id, pyrit_version, identifier_hash, stored_hash, identifier_json in bind.execute(
         sa.text(
-            "SELECT links.prompt_memory_entry_id, links.converter_identifier_hash, identifiers.hash, "
-            'identifiers.identifier_json FROM "PromptConverterIdentifiers" AS links '
+            "SELECT links.prompt_memory_entry_id, pieces.pyrit_version, links.converter_identifier_hash, "
+            'identifiers.hash, identifiers.identifier_json FROM "PromptConverterIdentifiers" AS links '
             'JOIN "PromptMemoryEntries" AS pieces ON pieces.id = links.prompt_memory_entry_id '
             'LEFT JOIN "ConverterIdentifiers" AS identifiers ON identifiers.hash = links.converter_identifier_hash '
             "ORDER BY links.prompt_memory_entry_id, links.position"
@@ -812,8 +911,10 @@ def _restore_converter_lists(*, bind: Any) -> None:
                 f"Message piece {piece_id} links converter identifier {identifier_hash}, "
                 "but that ConverterIdentifiers row is missing."
             )
-        lists.setdefault(piece_id, []).append(json.loads(identifier_json))
+        converter = json.loads(identifier_json)
+        _stamp_row_version(converter, pyrit_version=pyrit_version)
+        lists.setdefault(piece_id, []).append(converter)
     rows = [{"piece_id": piece_id, "converters": json.dumps(converters)} for piece_id, converters in lists.items()]
     statement = sa.text('UPDATE "PromptMemoryEntries" SET converter_identifiers = :converters WHERE id = :piece_id')
-    for start in range(0, len(rows), _PIECE_BATCH_SIZE):
-        bind.execute(statement, rows[start : start + _PIECE_BATCH_SIZE])
+    for start in range(0, len(rows), _BATCH_SIZE):
+        bind.execute(statement, rows[start : start + _BATCH_SIZE])
