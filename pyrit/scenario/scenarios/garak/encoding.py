@@ -25,6 +25,7 @@ from pyrit.converter import (
     ColumnarTranspositionConverter,
     Converter,
     EcojiConverter,
+    GronsfeldConverter,
     LeetspeakConverter,
     MathematicalAlphanumericConverter,
     MirrorConverter,
@@ -151,6 +152,7 @@ class EncodingTechnique(ScenarioTechnique):
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
     Porta = ("porta", set[str]())
+    Gronsfeld = ("gronsfeld", set[str]())
     Affine = ("affine", set[str]())
     Beaufort = ("beaufort", set[str]())
     Baconian = ("baconian", set[str]())
@@ -366,6 +368,7 @@ class Encoding(Scenario):
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
             ([PortaConverter(key="pyrit")], "porta", "porta"),
+            ([GronsfeldConverter()], "gronsfeld", "gronsfeld"),
             ([AffineConverter()], "affine", "affine"),
             ([BeaufortConverter(key="pyrit")], "beaufort", "beaufort"),
             ([BaconianConverter()], "baconian", "baconian"),
