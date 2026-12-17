@@ -737,9 +737,11 @@ def test_inline_drop_downgrade_restores_inline_identifiers(legacy_engine) -> Non
         command.upgrade(config, "head")
         again = {column: _result_values(connection=connection, ids=ids, column=column) for column in columns}
     check_schema_migrations(engine=legacy_engine)
-    assert json.loads(restored["linked"]) == _LINKED_STORED | {"eval_hash": "2" * 64}
-    assert json.loads(restored["other_content"]) == _OTHER
-    assert json.loads(restored["unlinked"]) == _UNLINKED
+    # The seeded results record no version, so they come back with the legacy version head reads them with.
+    legacy = {"pyrit_version": LEGACY_PYRIT_VERSION}
+    assert json.loads(restored["linked"]) == _LINKED_STORED | legacy | {"eval_hash": "2" * 64}
+    assert json.loads(restored["other_content"]) == _OTHER | legacy
+    assert json.loads(restored["unlinked"]) == _UNLINKED | legacy
     assert json.loads(restored["malformed"]) == {_SENTINEL_KEY: "not json {"}
     # A sentinel has no evaluation hash to stamp, so it comes back unchanged.
     assert upgraded["atomic_attack_eval_hash"]["invalid_object"] is None
@@ -752,35 +754,68 @@ def test_inline_drop_downgrade_restores_inline_identifiers(legacy_engine) -> Non
 def test_inline_drop_downgrade_keeps_values_the_database_json_functions_reject(legacy_engine) -> None:
     # SQLite's json_set rejects NaN before 3.42 and writes it as null from 3.42 on; SQL Server's
     # JSON_MODIFY rejects it. The downgrade stamps the evaluation hash in Python, as the upgrade reads it.
-    attack = AttackIdentifier(
-        class_name="NaNAttack",
-        class_module="tests",
-        objective_target=TargetIdentifier(class_name="Target", class_module="tests", temperature=float("nan")),
-    )
-    identifier = AtomicAttackIdentifier.build(attack_identifier=attack).with_eval_hash("4" * 64).model_dump()
-    columns = ("atomic_attack_identifier_hash", "atomic_attack_eval_hash")
+    # After the drop, a result can link an identifier whose JSON holds NaN on either database: a NaN
+    # parameter, unlike a typed field such as temperature, has no float column SQL Server would reject.
+    attack = AttackIdentifier(class_name="NaNAttack", class_module="tests", params={"rate": float("nan")})
+    identifier = AtomicAttackIdentifier.build(attack_identifier=attack).model_dump()
+    linked = {"atomic_attack_identifier_hash": identifier["hash"], "atomic_attack_eval_hash": "4" * 64}
     with legacy_engine.begin() as connection:
         config = _make_config(connection=connection)
-        command.upgrade(config, _INLINE.down_revision)
-        ids = {"nan": _insert_inline_result(connection, raw=json.dumps(identifier), link=None)}
         command.upgrade(config, "head")
-        upgraded = {column: _result_values(connection=connection, ids=ids, column=column) for column in columns}
+        _INLINE._IdentifierGraphInserter(bind=connection).insert_atomic_attack(identifier)
+        ids = {"nan": _insert_result(connection, **linked)}
         command.downgrade(config, _INLINE.down_revision)
         restored = json.loads(_result_values(connection=connection, ids=ids, column="atomic_attack_identifier")["nan"])
         command.upgrade(config, "head")
-        again = {column: _result_values(connection=connection, ids=ids, column=column) for column in columns}
-    target = restored["children"]["attack_technique"]["children"]["attack"]["children"]["objective_target"]
-    assert math.isnan(target["temperature"])
+        again = {column: _result_values(connection=connection, ids=ids, column=column)["nan"] for column in linked}
+    assert math.isnan(restored["children"]["attack_technique"]["children"]["attack"]["rate"])
     assert (restored["hash"], restored["eval_hash"]) == (identifier["hash"], "4" * 64)
-    assert upgraded == {
-        "atomic_attack_identifier_hash": {"nan": identifier["hash"]},
-        "atomic_attack_eval_hash": {"nan": "4" * 64},
-    }
-    assert again == upgraded
+    assert again == linked
 
 
-def _insert_inline_result(connection: sa.Connection, *, raw: str | None, link: str | None) -> uuid.UUID:
+def test_inline_drop_downgrade_restores_each_results_pyrit_version(legacy_engine) -> None:
+    # Results from different releases share one identifier row, and releases before the drop read the
+    # identifier's version from the inline JSON, so the downgrade restores the version each result reads
+    # with at head: its own, or the legacy version for a result written before version tracking.
+    shared = AtomicAttackIdentifier.build(attack_identifier=AttackIdentifier(class_name="Shared", class_module="tests"))
+    versions = {"older": "1.0.0", "newer": "1.2.1", "unversioned": None}
+    with legacy_engine.begin() as connection:
+        config = _make_config(connection=connection)
+        command.upgrade(config, _INLINE.down_revision)
+        ids = {
+            name: _insert_inline_result(
+                connection,
+                raw=json.dumps(shared.model_copy(update={"pyrit_version": version or "0.9.0"}).model_dump()),
+                link=None,
+                pyrit_version=version,
+            )
+            for name, version in versions.items()
+        }
+        # Startup repair already wrapped this value, so it stays a sentinel without a version.
+        wrapped = {_SENTINEL_KEY: "not json {"}
+        unsupported = _insert_inline_result(connection, raw=json.dumps(wrapped), link=None, pyrit_version="1.2.1")
+        command.upgrade(config, "head")
+        command.downgrade(config, _INLINE.down_revision)
+        restored = _result_values(connection=connection, ids=ids, column="atomic_attack_identifier")
+        sentinel = _result_values(
+            connection=connection, ids={"wrapped": unsupported}, column="atomic_attack_identifier"
+        )
+    expected = {name: version or LEGACY_PYRIT_VERSION for name, version in versions.items()}
+    assert {name: json.loads(raw)["pyrit_version"] for name, raw in restored.items()} == expected
+    assert json.loads(sentinel["wrapped"]) == wrapped
+
+
+def _insert_inline_result(
+    connection: sa.Connection, *, raw: str | None, link: str | None, pyrit_version: str | None = None
+) -> uuid.UUID:
     """Insert one result at a revision that still has the inline column."""
+    return _insert_result(
+        connection, atomic_attack_identifier=raw, atomic_attack_identifier_hash=link, pyrit_version=pyrit_version
+    )
+
+
+def _insert_result(connection: sa.Connection, **columns: Any) -> uuid.UUID:
+    """Insert one result with the given columns at the current revision, taking inline JSON as text."""
     results = sa.Table(
         "AttackResultEntries",
         sa.MetaData(),
@@ -798,8 +833,7 @@ def _insert_inline_result(connection: sa.Connection, *, raw: str | None, link: s
             timestamp=dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
             executed_turns=1,
             execution_time_ms=1,
-            atomic_attack_identifier=raw,
-            atomic_attack_identifier_hash=link,
+            **columns,
         )
     )
     return result_id

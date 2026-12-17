@@ -29,7 +29,7 @@ from typing import Any, ClassVar
 import sqlalchemy as sa
 from alembic import op
 
-from pyrit.memory.memory_models import _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY
+from pyrit.memory.memory_models import _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY, LEGACY_PYRIT_VERSION
 from pyrit.models import ComponentIdentifier
 
 revision: str = "4a7c2e9f1b36"
@@ -360,19 +360,21 @@ def _copy_eval_hashes(*, bind: sa.Connection) -> None:
 
 def _restore_inline_identifiers(*, bind: sa.Connection) -> None:
     """
-    Copy each linked identifier back inline, stamped with the result's own evaluation hash.
+    Copy each linked identifier back inline, stamped with the result's own evaluation hash and version.
 
-    The hash is stamped on the parsed identifier, as the upgrade reads it, because the database
-    JSON functions cannot rewrite every stored identifier: SQLite's json_set rejects NaN before
-    3.42 and writes it as null from 3.42 on, and SQL Server's JSON_MODIFY rejects it. Results
-    linked to a sentinel have no evaluation hash, so their sentinel comes back unchanged.
+    Results from different releases share an identifier row, and releases before this revision read
+    an identifier's version from its inline JSON, so each result gets back the version it reads with
+    here: its own, or the legacy version when it predates version tracking. The stamps go on the
+    parsed identifier, as the upgrade reads it, because the database JSON functions cannot rewrite
+    every stored identifier: SQLite's json_set rejects NaN before 3.42 and writes it as null from
+    3.42 on, and SQL Server's JSON_MODIFY rejects it. Sentinels come back unchanged.
     """
     results = sa.Table(
         _TABLE,
         sa.MetaData(),
         sa.Column(_INLINE_COLUMN, sa.UnicodeText()),
         autoload_with=bind,
-        include_columns=["id", _INLINE_COLUMN, "atomic_attack_identifier_hash", _EVAL_HASH_COLUMN],
+        include_columns=["id", _INLINE_COLUMN, "atomic_attack_identifier_hash", _EVAL_HASH_COLUMN, "pyrit_version"],
         resolve_fks=False,
     )
     identifiers = sa.table("AtomicAttackIdentifiers", sa.column("hash"), sa.column("identifier_json"))
@@ -381,6 +383,7 @@ def _restore_inline_identifiers(*, bind: sa.Connection) -> None:
             results.c.id,
             sa.cast(identifiers.c.identifier_json, sa.UnicodeText()),
             results.c[_EVAL_HASH_COLUMN],
+            results.c.pyrit_version,
         )
         .select_from(results.join(identifiers, identifiers.c.hash == results.c.atomic_attack_identifier_hash))
         .where(identifiers.c.identifier_json.is_not(None))
@@ -399,12 +402,14 @@ def _restore_inline_identifiers(*, bind: sa.Connection) -> None:
         if not rows:
             break
         updates = []
-        for result_id, raw, eval_hash in rows:
+        for result_id, raw, eval_hash, version in rows:
             document = json.loads(raw)
-            if eval_hash is None:
-                document.pop("eval_hash", None)
-            else:
-                document["eval_hash"] = eval_hash
+            if set(document) != {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}:
+                if eval_hash is None:
+                    document.pop("eval_hash", None)
+                else:
+                    document["eval_hash"] = eval_hash
+                document["pyrit_version"] = version or LEGACY_PYRIT_VERSION
             updates.append({"result_id": result_id, "document": json.dumps(document)})
         bind.execute(update, updates)
         last_id = rows[-1].id
