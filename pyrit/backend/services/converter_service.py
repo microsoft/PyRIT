@@ -30,6 +30,7 @@ import aiofiles
 import aiofiles.os
 
 from pyrit.backend.mappers import converter_object_to_instance
+from pyrit.backend.mappers.attack_mappers import resolve_client_media_url_async
 from pyrit.backend.models import (
     ConverterInstance,
     ConverterInstanceListResponse,
@@ -659,6 +660,9 @@ class ConverterService:
             original_value_data_type=request.original_value_data_type,
             converted_value=final_value,
             converted_value_data_type=final_type,
+            converted_value_url=steps[-1].output_value_url
+            if steps
+            else await resolve_client_media_url_async(value=final_value, data_type=final_type),
             steps=steps,
         )
 
@@ -1018,6 +1022,9 @@ class ConverterService:
                     input_data_type=input_type,
                     output_value=piece.converted_value,
                     output_data_type=piece.converted_value_data_type,
+                    output_value_url=await resolve_client_media_url_async(
+                        value=piece.converted_value, data_type=piece.converted_value_data_type
+                    ),
                 )
             )
 
