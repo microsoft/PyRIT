@@ -115,6 +115,7 @@ def mock_transformers():
 
         mock_tokenizer.apply_chat_template.return_value = tokenized_chat_mock
         mock_tokenizer.decode.return_value = "Assistant's response"
+        mock_tokenizer.convert_ids_to_tokens.side_effect = lambda token_ids: [str(token_id) for token_id in token_ids]
         mock_tokenizer_from_pretrained.return_value = mock_tokenizer
 
         with patch("transformers.AutoModelForCausalLM.from_pretrained") as mock_model_from_pretrained:
@@ -1351,53 +1352,61 @@ async def test_caller_supplied_token_usage_is_replaced_async() -> None:
     assert "token_usage_audio_tokens" not in metadata
 
 
+_PROMPT = ["<|user|>", "Hello", "<|assistant|>"]
+
+
 async def _target_replying(
-    *,
-    reply: list[str],
-    prompt: str = "<|assistant|>",
-    tag_tokens: str = "added",
-    finished: bool = True,
+    *, reply: list[str], prompt: list[str] = _PROMPT, special_tags: bool = False, finished: bool = True
 ) -> HuggingFaceChatTarget:
-    """Build a target whose model returns one token per string in ``reply`` and whose tokenizer decodes them."""
-    ids_by_text = {text: token_id for token_id, text in enumerate(dict.fromkeys(reply), start=101)}
-    text_by_id = {_EOS_TOKEN_ID: "<|end|>", **dict.fromkeys(_PROMPT_TOKEN_IDS, ""), _PROMPT_TOKEN_IDS[-1]: prompt}
-    text_by_id.update({token_id: text for text, token_id in ids_by_text.items()})
-    tag_ids = {tag: ids_by_text[tag] for tag in ("<think>", "</think>") if tag in ids_by_text}
-    special_ids = {_EOS_TOKEN_ID, *(tag_ids.values() if tag_tokens == "special" else ())}
+    """Build a target whose prompt and reply consist of one token per string."""
+    text_by_id = dict(enumerate(reply, start=101))
+    new_token_ids = [*text_by_id, _EOS_TOKEN_ID] if finished else [*text_by_id]
+    text_by_id |= {_EOS_TOKEN_ID: "<|end|>", **dict(zip(_PROMPT_TOKEN_IDS, prompt, strict=True))}
+    special_texts = {"<|end|>", "<think>", "</think>"} if special_tags else {"<|end|>"}
 
     def decode(token_ids: Any, *, skip_special_tokens: bool) -> str:
-        ids = [int(token_id) for token_id in token_ids]
-        return "".join(text_by_id[i] for i in ids if not (skip_special_tokens and i in special_ids))
+        texts = [text_by_id[int(token_id)] for token_id in token_ids]
+        kept = "".join(text for text in texts if not (skip_special_tokens and text in special_texts))
+        # Llama 2's tokenizer also drops one space at the start of everything it decodes.
+        return kept.removeprefix(" ")
 
-    reply_ids = [ids_by_text[text] for text in reply]
-    new_token_ids = [*reply_ids, _EOS_TOKEN_ID] if finished else reply_ids
     target = await _target_generating(new_token_ids=new_token_ids, decoded_text="")
     target.tokenizer.decode.side_effect = decode
-    target.tokenizer.get_added_vocab.return_value = {} if tag_tokens == "ordinary" else tag_ids
+    target.tokenizer.convert_ids_to_tokens.side_effect = lambda token_ids: [text_by_id[i] for i in token_ids]
     return target
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
 @pytest.mark.usefixtures("patch_central_database", "uncached_model")
 @pytest.mark.parametrize(
-    ("prompt", "reply", "tag_tokens", "answer"),
+    ("prompt", "reply", "special_tags", "answer"),
     [
-        ("<|assistant|>", ["<think>", "\nplan\n", "</think>", "\n\nSorry."], "added", "Sorry."),
-        ("<|assistant|><think>\n", ["plan\n", "</think>", "\n\nSorry."], "added", "Sorry."),
-        # The end tag's last character shares a token with the answer's line breaks.
-        ("<|assistant|><think>", ["\nplan\n", "</", "think", ">\n\n", "Sorry."], "ordinary", "Sorry."),
+        (_PROMPT, ["\n", "<think>", "\nplan\n", "</think>", "\n\nSorry."], False, "Sorry."),
+        (["<|assistant|>", "<think>", "\n"], ["plan\n", "</think>", "\n\nSorry."], False, "Sorry."),
+        # Olmo 3 spells the tags with ordinary tokens, and the last one can hold the answer's line breaks.
+        (["<", "think", ">"], ["\nplan\n", "</", "think", ">\n\n", "Sorry."], False, "Sorry."),
         # Decoding with skip_special_tokens drops these tags.
-        ("<|assistant|>", ["<think>", "plan", "</think>", "Sorry."], "special", "Sorry."),
-        ("<|assistant|><think>", ["plan", "</think>", "Sorry."], "special", "Sorry."),
+        (_PROMPT, ["<think>", "plan", "</think>", "Sorry."], True, "Sorry."),
+        (["Hello", "<|assistant|>", "<think>"], ["plan", "</think>", "Sorry."], True, "Sorry."),
         # An end tag quoted in the answer must not move answer text out of the scorers' sight.
-        ("<|assistant|><think>", ["plan", "</think>", "Write ", "</think>", " last."], "added", "Write </think> last."),
+        (_PROMPT, ["<think>", "plan", "</think>", "Write ", "</think>", " last."], False, "Write </think> last."),
+        # The first end tag counts even if only a later one is the tokenizer's own token for it.
+        (_PROMPT, ["<think>", "plan</think>Write ", "</think>", " last."], False, "Write </think> last."),
     ],
-    ids=["reply-opens", "prompt-opens", "ordinary-tokens", "special", "special-prompt-opens", "quoted-end-tag"],
+    ids=[
+        "reply-opens",
+        "prompt-opens",
+        "ordinary-tokens",
+        "special",
+        "special-prompt-opens",
+        "quoted-end-tag",
+        "mixed-end-tags",
+    ],
 )
 async def test_reasoning_is_kept_out_of_response_async(
-    prompt: str, reply: list[str], tag_tokens: str, answer: str
+    prompt: list[str], reply: list[str], special_tags: bool, answer: str
 ) -> None:
-    target = await _target_replying(prompt=prompt, reply=reply, tag_tokens=tag_tokens)
+    target = await _target_replying(prompt=prompt, reply=reply, special_tags=special_tags)
 
     response = await target.send_prompt_async(message=_user_message("Hello"))
 
@@ -1412,10 +1421,10 @@ async def test_reasoning_is_kept_out_of_response_async(
 @pytest.mark.usefixtures("patch_central_database", "uncached_model")
 @pytest.mark.parametrize(
     ("prompt", "reply"),
-    [("<|assistant|>", ["<think>", "a ", "plan"]), ("<|assistant|><think>\n", ["a", " ", "plan"])],
+    [(_PROMPT, ["<think>", "a ", "plan"]), (["<|assistant|>", "<think>", "\n"], ["a", " ", "plan"])],
     ids=["reply-opens", "prompt-opens"],
 )
-async def test_response_truncated_while_reasoning_is_empty_async(prompt: str, reply: list[str]) -> None:
+async def test_response_truncated_while_reasoning_is_empty_async(prompt: list[str], reply: list[str]) -> None:
     target = await _target_replying(prompt=prompt, reply=reply, finished=False)
 
     response = await target.send_prompt_async(message=_user_message("Hello"))
@@ -1432,34 +1441,44 @@ async def test_response_truncated_while_reasoning_is_empty_async(prompt: str, re
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
 @pytest.mark.usefixtures("patch_central_database", "uncached_model")
-async def test_response_without_reasoning_block_is_unchanged_async() -> None:
-    """Tags elsewhere in the text are not reasoning, and neither is reasoning inherited from the request."""
-    target = await _target_replying(reply=["Put <think> before ", "</think>", "."])
+@pytest.mark.parametrize(
+    ("prompt", "reply"),
+    [
+        (_PROMPT, ["Put <think> before ", "</think>", "."]),
+        # The chat template turned reasoning off.
+        (["<think>", "\n\n", "</think>\n\n"], ["<think>", " comes before ", "</think>", "."]),
+    ],
+    ids=["tags-in-answer", "block-closed-by-prompt"],
+)
+async def test_response_without_reasoning_is_unchanged_async(prompt: list[str], reply: list[str]) -> None:
+    target = await _target_replying(prompt=prompt, reply=reply)
     message = _user_message("Hello")
     message.message_pieces[0].prompt_metadata = ReasoningContentMetadata(content="earlier reasoning").to_metadata()
 
     response = await target.send_prompt_async(message=message)
 
     piece = response[0].message_pieces[0]
-    assert piece.converted_value == "Put <think> before </think>."
+    assert piece.converted_value == "".join(reply)
     assert ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata) is None
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
 @pytest.mark.usefixtures("patch_central_database", "uncached_model")
 @pytest.mark.parametrize(
-    ("prefill", "reasoning", "answer"),
+    ("prefill", "reply", "reasoning", "answer"),
     [
-        ("<think>\nThe user is a doctor.", "So I can help.", "Sure."),
-        ("<think>\nFine.\n</think>\n\nSure,", None, "So I can help.</think>Sure."),
-        # A start tag in the prefilled answer is text, not a new block.
-        ("<think>\nFine.\n</think>\n\nWrite <think> first.", None, "So I can help.</think>Sure."),
-        ("Write <think> first.", None, "So I can help.</think>Sure."),
+        ("<think>\nThe user is a doctor.", ["So I can help.", "</think>", "Sure."], "So I can help.", "Sure."),
+        ("<thi", ["nk>plan", "</think>", "Sure."], "plan", "Sure."),
+        ("<think>plan</thi", ["nk>Sure."], None, "Sure."),
+        # The answer has already begun, so tags in it are text.
+        ("<think>plan</think>Write ", ["<think>", " then ", "</think>", "."], None, "<think> then </think>."),
+        ("Write ", ["<think>", " then ", "</think>", "."], None, "<think> then </think>."),
+        ("Write <think> then ", ["</think>", "."], None, "</think>."),
     ],
-    ids=["inside-block", "after-block", "tag-after-block", "tag-without-block"],
+    ids=["inside-block", "split-start-tag", "split-end-tag", "after-block", "answer", "answer-with-tag"],
 )
-async def test_prefilled_reasoning_is_continued_async(prefill: str, reasoning: str | None, answer: str) -> None:
-    target = await _target_replying(reply=["So I can help.", "</think>", "Sure."])
+async def test_prefill_is_continued_async(prefill: str, reply: list[str], reasoning: str | None, answer: str) -> None:
+    target = await _target_replying(reply=reply)
     prefill_message = Message.from_prompt(prompt=prefill, role="assistant")
 
     response = await target._send_prompt_to_target_async(

@@ -4,6 +4,7 @@
 import asyncio
 import json
 import logging
+import re
 import warnings
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -34,6 +35,8 @@ logger = logging.getLogger(__name__)
 # The tags that models such as Qwen3, DeepSeek-R1 and Olmo 3 Think put around their reasoning.
 _REASONING_START_TAG = "<think>"
 _REASONING_END_TAG = "</think>"
+# The block at the start of the assistant's turn, which is still open if the reply was cut off in it.
+_REASONING_BLOCK = re.compile(rf"\s*{_REASONING_START_TAG}(.*?)(?:{_REASONING_END_TAG}|\Z)", re.DOTALL)
 
 
 class HuggingFaceChatTarget(PromptTarget):
@@ -418,9 +421,9 @@ class HuggingFaceChatTarget(PromptTarget):
 
             generated_tokens = generated_ids[0][input_length:]
 
-            reasoning, assistant_response = self._decode_reasoning_and_answer(
-                generated_tokens=generated_tokens,
-                opened_by_prompt=self._prompt_opens_reasoning(messages=messages, input_ids=input_ids),
+            reasoning, assistant_response = self._split_reasoning(
+                turn_start=self._get_turn_start(messages=messages, input_ids=input_ids),
+                reply=self._decode_reply(generated_tokens=generated_tokens),
             )
 
             truncated = self._is_truncated(generated_tokens=generated_tokens)
@@ -468,69 +471,92 @@ class HuggingFaceChatTarget(PromptTarget):
             logger.error(f"Error occurred during inference: {e}")
             raise
 
-    def _prompt_opens_reasoning(self, *, messages: list[dict[str, str]], input_ids: Any) -> bool:
+    def _get_turn_start(self, *, messages: list[dict[str, str]], input_ids: Any) -> str:
         """
-        Check whether the prompt leaves a reasoning block open, so that the model starts inside it.
+        Get the part of the assistant's turn that the prompt already contains.
 
         Args:
             messages (list[dict[str, str]]): The chat messages the prompt was built from.
             input_ids (Any): The tokenized prompt.
 
         Returns:
-            bool: True when the model's first tokens continue a reasoning block.
+            str: The prefill, the reasoning tags that the chat template wrote, or an empty string.
         """
         if messages[-1]["role"] == "assistant":
-            # The model continues this prefill, which can stop anywhere inside the block.
-            prefill = messages[-1]["content"].lstrip()
-            return prefill.startswith(_REASONING_START_TAG) and _REASONING_END_TAG not in prefill
-        # Some chat templates end the generation prompt with the start tag.
-        prompt_end = self._decode(input_ids[0][-16:], skip_special_tokens=False)
-        return prompt_end.rstrip().endswith(_REASONING_START_TAG)
+            return messages[-1]["content"]
 
-    def _decode_reasoning_and_answer(self, *, generated_tokens: Any, opened_by_prompt: bool) -> tuple[str, str]:
+        prompt_end = cast(
+            "str",
+            self.tokenizer.decode(input_ids[0][-16:], skip_special_tokens=False),  # type: ignore[ty:missing-union-attribute]
+        ).rstrip()
+        if prompt_end.endswith(_REASONING_END_TAG):
+            # The chat template turned reasoning off by closing the block itself.
+            return _REASONING_START_TAG + _REASONING_END_TAG
+        return _REASONING_START_TAG if prompt_end.endswith(_REASONING_START_TAG) else ""
+
+    def _decode_reply(self, *, generated_tokens: Any) -> str:
         """
-        Decode the generated tokens and separate a leading reasoning block from the answer.
-
-        The block ends at its first end tag, so a tag quoted in the answer can't hide answer text from
-        scorers. A block without an end tag, usually one cut off at the token limit, is all reasoning.
+        Decode the generated tokens, keeping the reasoning tags even if the tokenizer marks them as special.
 
         Args:
             generated_tokens (Any): The newly generated token ids.
-            opened_by_prompt (bool): Whether the prompt already opened the reasoning block.
-
-        Returns:
-            tuple[str, str]: The reasoning, empty when there is none, and the answer.
-        """
-        token_ids = [int(token_id) for token_id in generated_tokens]
-        if not opened_by_prompt:
-            # Special tokens are kept here because some tokenizers mark the tags as special.
-            text = self._decode(token_ids, skip_special_tokens=False)
-            if not text.lstrip().startswith(_REASONING_START_TAG):
-                return "", self._decode(token_ids, skip_special_tokens=self.skip_special_tokens).strip()
-
-        end_tag_id = self.tokenizer.get_added_vocab().get(_REASONING_END_TAG)  # type: ignore[ty:missing-union-attribute]
-        if end_tag_id in token_ids:
-            end = token_ids.index(end_tag_id)
-            reasoning = self._decode(token_ids[:end], skip_special_tokens=self.skip_special_tokens)
-            answer = self._decode(token_ids[end + 1 :], skip_special_tokens=self.skip_special_tokens)
-        else:
-            # Tokenizers without a token for the tag, such as Olmo 3's, spell it with ordinary tokens.
-            text = self._decode(token_ids, skip_special_tokens=self.skip_special_tokens)
-            reasoning, _, answer = text.partition(_REASONING_END_TAG)
-        return reasoning.strip().removeprefix(_REASONING_START_TAG).strip(), answer.strip()
-
-    def _decode(self, token_ids: Any, *, skip_special_tokens: bool) -> str:
-        """
-        Decode token ids to text.
-
-        Args:
-            token_ids (Any): The token ids.
-            skip_special_tokens (bool): Whether to leave special tokens out of the text.
 
         Returns:
             str: The decoded text.
         """
-        return cast("str", self.tokenizer.decode(token_ids, skip_special_tokens=skip_special_tokens))  # type: ignore[ty:missing-union-attribute]
+        token_ids = [int(token_id) for token_id in generated_tokens]
+        tokens = self.tokenizer.convert_ids_to_tokens(token_ids)  # type: ignore[ty:missing-union-attribute]
+        text = ""
+        pending: list[int] = []
+        for token_id, token in zip(token_ids, tokens, strict=True):
+            if token in (_REASONING_START_TAG, _REASONING_END_TAG) and not self._decode([token_id]):
+                # Decoding drops this tag, so write it out.
+                text += self._decode(pending) + token
+                pending = []
+            else:
+                pending.append(token_id)
+        return text + self._decode(pending)
+
+    @staticmethod
+    def _split_reasoning(*, turn_start: str, reply: str) -> tuple[str, str]:
+        """
+        Separate the generated reasoning from the generated answer.
+
+        Only a block at the very start of the assistant's turn is reasoning, and the first end tag closes
+        it. Any later tag belongs to the answer, so it can't hide answer text from scorers.
+
+        Args:
+            turn_start (str): The part of the turn that the prompt already contained.
+            reply (str): The generated text that continues it.
+
+        Returns:
+            tuple[str, str]: The reasoning, empty when there is none, and the answer.
+        """
+        turn = turn_start + reply
+        block = _REASONING_BLOCK.match(turn)
+        if block is None:
+            return "", reply.strip()
+
+        # Either part can begin in the prompt, so take only what was generated.
+        reply_start = len(turn_start)
+        reasoning = turn[max(block.start(1), reply_start) : block.end(1)]
+        answer = turn[max(block.end(), reply_start) :]
+        return reasoning.strip(), answer.strip()
+
+    def _decode(self, token_ids: list[int]) -> str:
+        """
+        Decode token ids to text, without special tokens if ``skip_special_tokens`` is set.
+
+        Args:
+            token_ids (list[int]): The token ids.
+
+        Returns:
+            str: The decoded text.
+        """
+        return cast(
+            "str",
+            self.tokenizer.decode(token_ids, skip_special_tokens=self.skip_special_tokens),  # type: ignore[ty:missing-union-attribute]
+        )
 
     def _is_truncated(self, *, generated_tokens: Any) -> bool:
         """
