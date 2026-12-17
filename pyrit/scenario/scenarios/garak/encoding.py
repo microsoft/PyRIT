@@ -36,6 +36,7 @@ from pyrit.converter import (
     PigpenConverter,
     PlayfairConverter,
     PolybiusConverter,
+    PortaConverter,
     RailFenceConverter,
     RegionalIndicatorConverter,
     ROT13Converter,
@@ -158,6 +159,7 @@ class EncodingTechnique(ScenarioTechnique):
     FourSquare = ("four_square", set[str]())
     Trifid = ("trifid", set[str]())
     TwoSquare = ("two_square", set[str]())
+    Porta = ("porta", set[str]())
     Gronsfeld = ("gronsfeld", set[str]())
     Affine = ("affine", set[str]())
     Beaufort = ("beaufort", set[str]())
@@ -377,6 +379,7 @@ class Encoding(Scenario):
             ([FourSquareConverter(top_right_key="example", bottom_left_key="keyword")], "four_square", "four_square"),
             ([TrifidConverter()], "trifid", "trifid"),
             ([TwoSquareConverter()], "two_square", "two_square"),
+            ([PortaConverter(key="pyrit")], "porta", "porta"),
             ([GronsfeldConverter()], "gronsfeld", "gronsfeld"),
             ([AffineConverter()], "affine", "affine"),
             ([BeaufortConverter(key="pyrit")], "beaufort", "beaufort"),

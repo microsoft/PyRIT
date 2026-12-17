@@ -115,6 +115,27 @@ and never saved. An OpenAI target's empty `headers` is set to `"{}"` first, so a
 `save_then_register_async`, so Python code saves a target the same way; the API adds the signed-in user, the
 configured source, and the responses below.
 
+For an OpenAI-compatible gateway, set `params.api_key_header` to send the raw key in
+[a custom header](../../doc/code/targets/0_prompt_targets.md#openai-api-key-headers) instead of `Authorization`.
+For example, `POST /api/targets` with a listed credential:
+
+```json
+{
+  "name": "gateway_chat",
+  "type": "OpenAIResponseTarget",
+  "server_credential": "gateway",
+  "persist": true,
+  "params": {
+    "endpoint": "https://gateway.example.com/v1",
+    "model_name": "my-deployment",
+    "api_key_header": "Ocp-Apim-Subscription-Key"
+  }
+}
+```
+
+Only the header name and credential reference are saved for authentication. A key supplied
+in `params.api_key` still requires a Temporary target. `identity` and `none` reject `api_key_header`.
+
 | A request with `persist` that... | Gets |
 |---|---|
 | names the target with anything but up to 64 lowercase letters, digits, and underscores, starting with a letter | **422** |
@@ -186,8 +207,10 @@ PUT /api/targets/my-claude/credentials
   its case and wherever the target was configured with it (`headers`,
   `OPENAI_ADDITIONAL_REQUEST_HEADERS`, or `httpx_client_kwargs`), so a target behind any auth
   scheme can be kept fresh: `Authorization`, `x-api-key`, a team's own header, or `Cookie` (the
-  whole cookie string). If the target has an explicit `Authorization` header, update that
-  header instead of sending just `api_key` (400). Send `"private"` with the visibility you expect;
+  whole cookie string). With `api_key_header`, rotate the key using `api_key`; neither the
+  selected header nor `Authorization` can be set through `headers`. If the target has an explicit
+  `Authorization` header, update that header instead of sending just `api_key` (400).
+  Send `"private"` with the visibility you expect;
   when the target isn't private or shared as expected, nothing changes and the request returns 409.
 - The update changes the registered target in place: its identity, configuration, detected
   capabilities, and authentication mode stay the same, and everything using it, such as a round

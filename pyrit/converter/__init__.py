@@ -127,6 +127,7 @@ if TYPE_CHECKING:
     from pyrit.converter.playfair_converter import PlayfairConverter
     from pyrit.converter.policy_puppetry_converter import PolicyPuppetryConverter, PolicyPuppetryTemplate
     from pyrit.converter.polybius_converter import PolybiusConverter
+    from pyrit.converter.porta_converter import PortaConverter
     from pyrit.converter.prompt_template_converter import PromptTemplateConverter
     from pyrit.converter.puzzled import PuzzledConverter, PuzzleType
     from pyrit.converter.qr_code_converter import QRCodeConverter
@@ -303,6 +304,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PolicyPuppetryConverter": "pyrit.converter.policy_puppetry_converter",
     "PolicyPuppetryTemplate": "pyrit.converter.policy_puppetry_converter",
     "PolybiusConverter": "pyrit.converter.polybius_converter",
+    "PortaConverter": "pyrit.converter.porta_converter",
     "PositionSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "PromptTemplateConverter": "pyrit.converter.prompt_template_converter",
     "Converter": "pyrit.converter.converter",
