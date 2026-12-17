@@ -87,7 +87,8 @@ def safe_extract_zip(
         required_root_dir: If set, every member must extract inside
             ``dest_dir / required_root_dir``. Use this when ``dest_dir`` holds
             other files (such as a home directory) so the archive cannot write
-            next to them.
+            next to them. Top-level macOS metadata (``__MACOSX/`` and
+            ``.DS_Store``) is skipped rather than rejected.
 
     Returns:
         Resolved destination directory.
@@ -109,6 +110,8 @@ def safe_extract_zip(
 
     with zipfile.ZipFile(source) as zf:
         members = zf.infolist()
+        if root_real != dest_real:
+            members = [m for m in members if not _is_top_level_macos_metadata(m)]
         try:
             _validate_members(
                 members,
@@ -202,6 +205,11 @@ def _reject_path_traversal(m: zipfile.ZipInfo, *, dest_real: Path) -> None:
         target.relative_to(dest_real)
     except ValueError as exc:
         raise UnsafeArchiveError(f"path traversal in archive: {m.filename!r} escapes {dest_real}") from exc
+
+
+def _is_top_level_macos_metadata(m: zipfile.ZipInfo) -> bool:
+    name = m.filename.replace("\\", "/")
+    return name == ".DS_Store" or name.split("/", 1)[0] == "__MACOSX"
 
 
 def _reject_outside_root(m: zipfile.ZipInfo, *, dest_real: Path, root_real: Path) -> None:
