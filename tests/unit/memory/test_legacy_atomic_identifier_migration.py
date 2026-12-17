@@ -577,16 +577,18 @@ def test_inline_drop_keeps_each_results_evaluation_hash(migrated: _Migrated) -> 
 
 def test_inline_drop_logs_what_it_linked(migrated: _Migrated) -> None:
     # other_content is relinked; linked keeps its row, whose JSON differs only in its evaluation hash.
+    # The three unsupported values link sentinel rows, which the warning counts instead.
     if migrated.engine.dialect.name == "sqlite":
-        linked = "Linked 7 attack result(s) and relinked 1"
+        linked = "Linked 4 attack result(s) and relinked 1"
         empty = "2 inline value(s) recorded no identifier."
     else:
         # No dangling link, and the startup repair already stored the JSON null as SQL NULL.
-        linked = "Linked 6 attack result(s) and relinked 1"
+        linked = "Linked 3 attack result(s) and relinked 1"
         empty = "1 inline value(s) recorded no identifier."
     assert f"{linked} to the atomic attack identifier their inline JSON records; {empty}" in migrated.log
     assert (
-        "Preserved 3 unsupported inline atomic attack identifier value(s) as sentinel identifier rows."
+        "Preserved 3 unsupported inline atomic attack identifier value(s) as sentinel identifier rows; "
+        "3 attack result(s) link one and read as having no identifier, 0 in place of a stored identifier."
     ) in migrated.log
 
 
@@ -931,9 +933,11 @@ def test_inline_drop_links_sentinels_that_wrap_identifiers(legacy_engine, caplog
     assert stored[_sentinel_hash(wrapped)] == sentinel
     assert linked.hash in stored
     assert inline.hash not in stored
+    # The warning counts the results that now read no identifier, including the one that lost its link.
     assert (
-        "Preserved 1 unsupported inline atomic attack identifier value(s) as sentinel identifier rows." in caplog.text
-    )
+        "Preserved 1 unsupported inline atomic attack identifier value(s) as sentinel identifier rows; "
+        "2 attack result(s) link one and read as having no identifier, 1 in place of a stored identifier."
+    ) in caplog.text
 
 
 @pytest.mark.parametrize("raw", ["{}", "null"])

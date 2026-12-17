@@ -293,7 +293,7 @@ def _link_inline_identifiers(*, bind: sa.Connection) -> None:
     # Keyed by a digest so repeated large values are decoded and stored once.
     values: dict[str, _InlineValue] = {}
     sentinel_hashes: set[str] = set()
-    counts = {"linked": 0, "relinked": 0, "empty": 0}
+    counts = {"linked": 0, "relinked": 0, "empty": 0, "sentinel": 0, "replaced": 0}
     last_id = None
     while True:
         # Finish reading each batch before writing, including with pyodbc without MARS.
@@ -314,10 +314,13 @@ def _link_inline_identifiers(*, bind: sa.Connection) -> None:
             if identifier_hash is None and value.sentinel is not None:
                 identifier_hash = inserter.insert_sentinel(sentinel=value.sentinel)
                 sentinel_hashes.add(identifier_hash)
+                counts["sentinel"] += 1
+                if link_exists and link != identifier_hash:
+                    counts["replaced"] += 1
             new_link = identifier_hash or link
             if (new_link, value.eval_hash) == (link, eval_hash):
                 continue
-            if new_link != link:
+            if new_link != link and value.sentinel is None:
                 counts["relinked" if link_exists else "linked"] += 1
             updates.append({"result_id": result_id, "identifier_hash": new_link, "eval_hash": value.eval_hash})
         if updates:
@@ -332,8 +335,11 @@ def _link_inline_identifiers(*, bind: sa.Connection) -> None:
     )
     if sentinel_hashes:
         _LOGGER.warning(
-            "Preserved %d unsupported inline atomic attack identifier value(s) as sentinel identifier rows.",
+            "Preserved %d unsupported inline atomic attack identifier value(s) as sentinel identifier rows; "
+            "%d attack result(s) link one and read as having no identifier, %d in place of a stored identifier.",
             len(sentinel_hashes),
+            counts["sentinel"],
+            counts["replaced"],
         )
 
 
