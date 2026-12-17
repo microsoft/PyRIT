@@ -41,6 +41,9 @@ _EXTENSION_TO_MIME_TYPE: dict[str, str] = {
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".rtf": "application/rtf",
     ".zip": "application/zip",
+    ".gz": "application/gzip",
+    ".bz2": "application/x-bzip2",
+    ".xz": "application/x-xz",
     ".bin": "application/octet-stream",
 }
 # The first extension listed for a MIME type wins, e.g. ".html" over ".htm".
@@ -53,7 +56,8 @@ def get_mime_type(file_path: str | Path) -> str | None:
     """
     Get the MIME type for a file path.
 
-    Explicit PyRIT mappings take precedence over the platform MIME database.
+    Explicit PyRIT mappings take precedence over the platform MIME database. A path the
+    platform database only knows as a compressed encoding, such as ``.tgz``, returns None.
 
     Args:
         file_path (str | Path): Input file path.
@@ -65,8 +69,8 @@ def get_mime_type(file_path: str | Path) -> str | None:
     if mime_type := _EXTENSION_TO_MIME_TYPE.get(extension):
         return mime_type
 
-    mime_type, _ = guess_type(file_path, strict=False)
-    return mime_type
+    mime_type, encoding = guess_type(file_path, strict=False)
+    return None if encoding is not None else mime_type
 
 
 def get_file_mime_type(file_path: str | Path) -> str:

@@ -18,6 +18,10 @@ from pyrit.common import get_file_extension, get_file_mime_type, get_file_name, 
         ("video.avi", "video/x-msvideo"),
         ("document.rtf", "application/rtf"),
         ("archive.zip", "application/zip"),
+        ("logs.json.gz", "application/gzip"),
+        ("backup.tar.gz", "application/gzip"),
+        ("archive.bz2", "application/x-bzip2"),
+        ("report.pdf.xz", "application/x-xz"),
         ("config.yaml", "application/yaml"),
         ("prompt.yml", "application/yaml"),
         ("dataset.jsonl", "application/jsonlines"),
@@ -46,6 +50,13 @@ def test_get_mime_type_returns_none_when_unknown():
     assert result is None
 
 
+def test_get_mime_type_returns_none_when_fallback_reports_encoding():
+    with patch("pyrit.common.mime_type.guess_type", return_value=("application/x-tar", "gzip")):
+        result = get_mime_type("bundle.tgz")
+
+    assert result is None
+
+
 @pytest.mark.parametrize(
     ("file_path", "expected_mime_type"),
     [
@@ -53,6 +64,10 @@ def test_get_mime_type_returns_none_when_unknown():
         ("https://account.blob.core.windows.net/results/report.pdf?sv=2024&sig=abc", "application/pdf"),
         ("payload.random", "application/octet-stream"),
         ("payload", "application/octet-stream"),
+        ("logs.json.gz", "application/gzip"),
+        ("archive.bz2", "application/x-bzip2"),
+        ("report.pdf.xz", "application/x-xz"),
+        ("payload.tgz", "application/octet-stream"),
     ],
 )
 def test_get_file_mime_type(file_path: str, expected_mime_type: str):
@@ -82,6 +97,8 @@ def test_get_file_name(file_path: str, expected_name: str) -> None:
         ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".docx"),
         ("Text/HTML; charset=utf-8", ".html"),
         ("image/jpeg", ".jpg"),
+        ("application/gzip", ".gz"),
+        ("application/x-xz", ".xz"),
     ],
 )
 def test_get_file_extension_uses_explicit_mapping_first(mime_type: str, expected_extension: str):
