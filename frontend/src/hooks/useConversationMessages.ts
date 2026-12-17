@@ -314,7 +314,7 @@ export function useConversationMessages({
       if (isLatestConversationRead(convId, requestId)) {
         latestReadIdsRef.current.delete(convId)
       }
-      if (activeLoadRef.current.requestId === requestId) {
+      if ((() => activeLoadRef.current as { requestId: number } | null)()?.requestId === requestId) {
         activeLoadRef.current = null
         if (viewedConvRef.current !== null) {
           setIsLoadingMessages(false)
@@ -435,7 +435,7 @@ export function useConversationMessages({
       })
     } finally {
       if (isLatestConversationRead(convId, requestId)) latestReadIdsRef.current.delete(convId)
-      if (activeLoadRef.current.requestId === requestId) {
+      if ((() => activeLoadRef.current as { requestId: number } | null)()?.requestId === requestId) {
         activeLoadRef.current = null
         if (viewedConvRef.current as string | null !== null) setIsLoadingMoreMessages(false)
       }

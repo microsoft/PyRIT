@@ -68,12 +68,14 @@ export class CompatibilityStore {
         this.block('The backend returned a missing or invalid compatibility identity.', backendId, this.bundledId)
       } else if (backendId !== this.bundledId) {
         this.block('The frontend and backend are different builds.', backendId, this.bundledId)
-      } else {
+      } else if (this.getSnapshot().status === 'checking') {
         this.publish({ status: 'ready' })
       }
     } catch {
       // A failed or timed-out check says nothing about build identity, so it must not suggest a mismatch.
-      this.publish({ status: 'unavailable', reason: BACKEND_UNAVAILABLE_REASON })
+      if (this.getSnapshot().status === 'checking') {
+        this.publish({ status: 'unavailable', reason: BACKEND_UNAVAILABLE_REASON })
+      }
     }
   }
 }

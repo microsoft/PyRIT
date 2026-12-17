@@ -401,11 +401,16 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
     && serverDefaults.revision === defaultsRevision
   const defaultsError = defaultsCurrent ? serverDefaults.error : null
   const defaultsReady = defaultsCurrent && !defaultsError
-  const globalLabels = useMemo<Record<string, string>>(() => ({
-    ...defaultLabels,
-    ...preferences.labels,
-    ...(operatorAlias ? { operator: operatorAlias } : {}),
-  }), [defaultLabels, preferences.labels, operatorAlias])
+  const globalLabels = useMemo<Record<string, string>>(() => {
+    const merged: Record<string, string | null> = {
+      ...defaultLabels,
+      ...preferences.labels,
+      ...(operatorAlias ? { operator: operatorAlias } : {}),
+    }
+    return Object.fromEntries(
+      Object.entries(merged).filter((entry): entry is [string, string] => entry[1] !== null),
+    )
+  }, [defaultLabels, preferences.labels, operatorAlias])
 
   const rerunValues = matchPath('/scanner/launch/:scenarioName', location.pathname)
     ? new URLSearchParams(location.search).getAll('rerun') : []
