@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.converter.converter import Converter, ConverterResult
+from pyrit.converter import Converter, ConverterResult
 from pyrit.executor.core import StrategyConverterConfig
 from pyrit.executor.promptgen import ChannelLockGenerator, ChannelLockMode
 from pyrit.models import Message, PromptDataType, construct_response_from_request
