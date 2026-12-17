@@ -16,7 +16,7 @@ from pyrit.models import (
     Score,
     ScoringExpectation,
 )
-from pyrit.score.scorer import Scorer, SnapshotParticipation, _set_snapshot_participation
+from pyrit.score.scorer import Scorer, ScoringValueSource, SnapshotParticipation, _set_snapshot_participation
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
@@ -79,6 +79,34 @@ class TrueFalseInverterScorer(TrueFalseScorer):
             return self
         scoped = copy.copy(self)
         scoped._scorer = scoped_inner
+        return scoped
+
+    @property
+    def value_source(self) -> ScoringValueSource:
+        """
+        Piece representation evaluated by the wrapped scorer.
+
+        Returns:
+            ScoringValueSource: The wrapped scorer's ``value_source``.
+        """
+        return self._scorer.value_source
+
+    def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
+        """
+        Delegate ``value_source`` configuration to the wrapped scorer.
+
+        Args:
+            value_source (ScoringValueSource): Piece representation to score.
+
+        Returns:
+            Self: ``self`` when unchanged, otherwise a copy wrapping the updated scorer.
+        """
+        scoped_inner = self._scorer.with_value_source(value_source=value_source)
+        if scoped_inner is self._scorer:
+            return self
+        scoped = copy.copy(self)
+        scoped._scorer = scoped_inner
+        scoped._identifier = None
         return scoped
 
     def _get_child_scorers(self) -> tuple[Scorer, ...]:

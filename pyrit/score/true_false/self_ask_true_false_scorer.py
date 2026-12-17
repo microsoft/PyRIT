@@ -26,7 +26,7 @@ from pyrit.score.llm_scoring import _parse_judgment_observation
 from pyrit.score.observation.execution import _ObservationEvidence
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import JsonSchemaResponseHandler, ResponseHandler, TrueFalseResponseHandler
-from pyrit.score.scorer import _SelfContainedJudgeTargetRequirements
+from pyrit.score.scorer import ScoringValueSource, _SelfContainedJudgeTargetRequirements
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.system_prompt import _render_system_prompt_template
 from pyrit.score.true_false.true_false_score_aggregator import (
@@ -167,6 +167,7 @@ class SelfAskTrueFalseScorer(MessageTrueFalseScorer):
         response_handler: ResponseHandler | None = None,
         validator: ScorerPromptValidator | None = None,
         score_aggregator: TrueFalseAggregatorFunc = TrueFalseScoreAggregator.OR,
+        value_source: ScoringValueSource = "converted",
     ) -> None:
         """
         Initialize the SelfAskTrueFalseScorer.
@@ -186,6 +187,8 @@ class SelfAskTrueFalseScorer(MessageTrueFalseScorer):
             validator (ScorerPromptValidator | None): Custom validator. Defaults to None.
             score_aggregator (TrueFalseAggregatorFunc): The aggregator function to use. Defaults to
                 TrueFalseScoreAggregator.OR.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"``,
+                ``"original"``, or ``"both"``.
 
         Raises:
             ValueError: If ``chat_target`` is not provided or only one of ``system_prompt`` and
@@ -197,6 +200,7 @@ class SelfAskTrueFalseScorer(MessageTrueFalseScorer):
         super().__init__(
             validator=validator or self._DEFAULT_VALIDATOR,
             score_aggregator=score_aggregator,
+            value_source=value_source,
         )
 
         self._prompt_target = chat_target
@@ -242,6 +246,7 @@ class SelfAskTrueFalseScorer(MessageTrueFalseScorer):
         response_handler: ResponseHandler | None = None,
         validator: ScorerPromptValidator | None = None,
         score_aggregator: TrueFalseAggregatorFunc = TrueFalseScoreAggregator.OR,
+        value_source: ScoringValueSource = "converted",
     ) -> Self:
         """
         Build a scorer whose system prompt and category are driven by a ``TrueFalseQuestion``.
@@ -261,6 +266,8 @@ class SelfAskTrueFalseScorer(MessageTrueFalseScorer):
             validator (ScorerPromptValidator | None): Custom validator. Defaults to None.
             score_aggregator (TrueFalseAggregatorFunc): The aggregator function to use. Defaults to
                 TrueFalseScoreAggregator.OR.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"``,
+                ``"original"``, or ``"both"``.
 
         Returns:
             SelfAskTrueFalseScorer: The constructed scorer.
@@ -275,6 +282,7 @@ class SelfAskTrueFalseScorer(MessageTrueFalseScorer):
             response_handler=response_handler,
             validator=validator,
             score_aggregator=score_aggregator,
+            value_source=value_source,
         )
 
     def _build_identifier(self) -> ComponentIdentifier:

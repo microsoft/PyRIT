@@ -4,6 +4,7 @@
 
 from pyrit.common.text_matching import ExactTextMatching, TextMatching
 from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoringExpectation
+from pyrit.score.scorer import ScoringValueSource
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.true_false.true_false_score_aggregator import (
     TrueFalseAggregatorFunc,
@@ -30,6 +31,7 @@ class SubStringScorer(MessageTrueFalseScorer):
         categories: list[str] | None = None,
         aggregator: TrueFalseAggregatorFunc = TrueFalseScoreAggregator.OR,
         validator: ScorerPromptValidator | None = None,
+        value_source: ScoringValueSource = "converted",
     ) -> None:
         """
         Initialize the SubStringScorer.
@@ -42,12 +44,18 @@ class SubStringScorer(MessageTrueFalseScorer):
             aggregator (TrueFalseAggregatorFunc): The aggregator function to use.
                 Defaults to TrueFalseScoreAggregator.OR.
             validator (ScorerPromptValidator | None): Custom validator. Defaults to None.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"``,
+                ``"original"``, or ``"both"``.
         """
         self._substring = substring
         self._text_matcher = text_matcher if text_matcher else ExactTextMatching(case_sensitive=False)
         self._score_categories = categories if categories else []
 
-        super().__init__(score_aggregator=aggregator, validator=validator or self._DEFAULT_VALIDATOR)
+        super().__init__(
+            score_aggregator=aggregator,
+            validator=validator or self._DEFAULT_VALIDATOR,
+            value_source=value_source,
+        )
 
     def _build_identifier(self) -> ComponentIdentifier:
         """

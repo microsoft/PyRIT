@@ -4193,15 +4193,31 @@ class MemoryInterface(abc.ABC):
                     "File-backed ContentScorable values require add_scores_to_memory_async "
                     "so PyRIT can copy the source bytes into managed storage."
                 )
+            timestamp = datetime.now(tz=UTC)
             row = ScorableContentEntry(
                 id=uuid.uuid4(),
                 value=scorable.value,
                 value_sha256=value_sha256 or hashlib.sha256(scorable.value.encode("utf-8")).hexdigest(),
                 data_type=scorable.data_type,
-                timestamp=datetime.now(tz=UTC),
+                timestamp=timestamp,
             )
             rows.append(row)
-            anchors[scorable] = ContentEntryScorable(content_id=row.id, data_type=scorable.data_type)
+            orig_id: uuid.UUID | None = None
+            if scorable.original_value is not None:
+                orig_id = uuid.uuid4()
+                orig_row = ScorableContentEntry(
+                    id=orig_id,
+                    value=scorable.original_value,
+                    value_sha256=hashlib.sha256(scorable.original_value.encode("utf-8")).hexdigest(),
+                    data_type=scorable.data_type,
+                    timestamp=timestamp,
+                )
+                rows.append(orig_row)
+            anchors[scorable] = ContentEntryScorable(
+                content_id=row.id,
+                original_content_id=orig_id,
+                data_type=scorable.data_type,
+            )
         return rows, anchors
 
     @classmethod
