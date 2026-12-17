@@ -582,6 +582,33 @@ async def test_a_saved_technique_keeps_its_attack_type(tmp_path: Path) -> None:
     assert instances.get("patient_send") is old
 
 
+@pytest.mark.parametrize(
+    ("kind", "name", "recipe", "needs"),
+    [
+        (CONVERTERS, "cat_replace", {"type": "PromptSendingAttack"}, "a class_module and a class_name"),
+        (TECHNIQUES, "patient_send", _SEARCH_REPLACE_RECIPE, "a type"),
+    ],
+)
+async def test_a_recipe_of_another_kind_cant_change_a_saved_entry(
+    tmp_path: Path, kind: RegistryRecipeKind, name: str, recipe: dict[str, Any], needs: str
+) -> None:
+    await _save_replace(tmp_path)
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
+    await TechniqueService().create_async(
+        request=CreateTechniqueRequest(name="patient_send", type="PromptSendingAttack", persist=True),
+        owner=ADA,
+        recipes_source=str(tmp_path),
+    )
+    details = await _read(tmp_path, kind, name)
+    before = _file(tmp_path, kind, name).read_bytes()
+
+    with pytest.raises(SavedEntryEditError) as refusal:
+        await _edit(tmp_path, kind, name, version=details.version, recipe=recipe)
+
+    assert str(refusal.value) == f"A saved {kind.value.removesuffix('s')}'s recipe needs {needs}."
+    assert _file(tmp_path, kind, name).read_bytes() == before
+
+
 async def test_replacing_a_saved_entry_needs_the_lock_an_edit_holds(tmp_path: Path) -> None:
     recipe = ComponentRecipe(class_module="m", class_name="SearchReplaceConverter", params={})
     register = AsyncMock()
