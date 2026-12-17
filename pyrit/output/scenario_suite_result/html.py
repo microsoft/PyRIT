@@ -8,6 +8,7 @@ from typing import Any
 
 from jinja2 import Environment
 
+from pyrit.common.text_helper import escape_control_characters
 from pyrit.models import ScenarioResult, ScenarioSuiteExecutionSummary
 from pyrit.output.scenario_suite_result.base import ScenarioSuiteResultPrinterBase, SuiteReportEntry
 from pyrit.output.sink import Sink
@@ -59,6 +60,7 @@ _SUITE_HTML_TEMPLATE = """<!DOCTYPE html>
       <th class="num">Successes</th>
       <th class="num">Failures</th>
       <th class="num">Errors</th>
+      <th class="num">Undetermined</th>
       <th class="num">Success Rate</th>
       <th>Notes</th>
     </tr>
@@ -71,6 +73,7 @@ _SUITE_HTML_TEMPLATE = """<!DOCTYPE html>
       <td class="num">{{ row.successes }}</td>
       <td class="num">{{ row.failures }}</td>
       <td class="num">{{ row.errors }}</td>
+      <td class="num">{{ row.undetermined }}</td>
       <td class="num">{{ row.success_rate }}</td>
       <td{% if row.has_error %} class="err"{% endif %}>{{ row.notes }}</td>
     </tr>
@@ -119,12 +122,14 @@ class HtmlScenarioSuiteResultPrinter(ScenarioSuiteResultPrinterBase):
                 successes = str(stats.successes) if stats.successes is not None else "—"
                 failures = str(stats.failures) if stats.failures is not None else "—"
                 errors = str(stats.errors) if stats.errors is not None else "—"
+                undetermined = str(stats.undetermined) if stats.undetermined is not None else "—"
                 rate = f"{stats.success_percentage}%" if stats.success_percentage is not None else "—"
             else:
                 completed = "—"
                 successes = "—"
                 failures = "—"
                 errors = "—"
+                undetermined = "—"
                 rate = "—"
 
             notes_parts: list[str] = []
@@ -144,6 +149,7 @@ class HtmlScenarioSuiteResultPrinter(ScenarioSuiteResultPrinterBase):
                     "successes": successes,
                     "failures": failures,
                     "errors": errors,
+                    "undetermined": undetermined,
                     "success_rate": rate,
                     "notes": "; ".join(notes_parts) if notes_parts else "—",
                     "has_error": bool(row.error),
@@ -151,7 +157,7 @@ class HtmlScenarioSuiteResultPrinter(ScenarioSuiteResultPrinterBase):
             )
 
         template = Environment(autoescape=True).from_string(_SUITE_HTML_TEMPLATE)
-        return template.render(
+        rendered = template.render(
             suite={
                 "suite_name": execution.suite_name,
                 "suite_execution_id": execution.suite_execution_id,
@@ -160,6 +166,7 @@ class HtmlScenarioSuiteResultPrinter(ScenarioSuiteResultPrinterBase):
             target=target,
             entries=entry_views,
         )
+        return escape_control_characters(rendered)
 
 
 class HtmlScenarioSuiteResultMemoryPrinter(HtmlScenarioSuiteResultPrinter):

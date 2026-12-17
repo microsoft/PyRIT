@@ -31,8 +31,12 @@ async def test_render_async_reports_suite_target_and_entries(printer):
     result = make_suite_scenario_result(
         execution=execution,
         entry=entry,
-        outcomes=[("A", AttackOutcome.SUCCESS), ("B", AttackOutcome.FAILURE)],
-        planned_objectives=["A", "B", "C"],
+        outcomes=[
+            ("A", AttackOutcome.SUCCESS),
+            ("B", AttackOutcome.FAILURE),
+            ("C", AttackOutcome.UNDETERMINED),
+        ],
+        planned_objectives=["A", "B", "C", "D"],
     )
     result.scenario_identifier = make_scenario_identifier(
         objective_target=ComponentIdentifier(
@@ -53,8 +57,10 @@ async def test_render_async_reports_suite_target_and_entries(printer):
     assert "OpenAIChatTarget" in rendered
     assert "test-model" in rendered
     assert "https://example.com/" in rendered
-    assert "2/3" in rendered
-    assert "50%" in rendered
+    assert "3/4" in rendered
+    assert "33%" in rendered
+    assert "Undetermined" in rendered
+    assert '<td class="num">1</td>' in rendered
 
 
 async def test_render_async_escapes_html_in_suite_fields(printer):
@@ -62,13 +68,15 @@ async def test_render_async_escapes_html_in_suite_fields(printer):
         preset_name='<img src="x" onerror="alert(1)">',
         state=ScenarioSuiteSubmissionState.SUBMISSION_FAILED,
     )
-    entry.error = "<script>alert(1)</script>"
+    entry.error = "<script>alert(1)</script>\x1b[31mred\x1b]0;title\x07"
     execution = make_suite_execution(entries=[entry])
 
     rendered = await printer.render_async(execution, results={})
 
     assert "<img " not in rendered
     assert "<script>" not in rendered
+    assert "\x1b" not in rendered
+    assert "\x07" not in rendered
     assert "&lt;img src=&#34;x&#34; onerror=&#34;alert(1)&#34;&gt;" in rendered
     assert "error: &lt;script&gt;alert(1)&lt;/script&gt;" in rendered
 
