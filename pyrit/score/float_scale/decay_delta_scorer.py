@@ -242,20 +242,22 @@ class DecayDeltaScorer(FloatScaleScorer):
         """
         if isinstance(scorable, MessageScorable):
             piece_ids = [str(pid) for pid in scorable.message_piece_ids]
-            conversation_id = getattr(scorable, "conversation_id", None)
-            if not conversation_id and piece_ids:
+            raw_conv_id = getattr(scorable, "conversation_id", None)
+            if not raw_conv_id and piece_ids:
                 pieces = await memory.get_message_pieces_async(prompt_ids=piece_ids)
                 if pieces:
-                    conversation_id = pieces[0].conversation_id
-            return conversation_id, set(piece_ids)
+                    raw_conv_id = pieces[0].conversation_id
+            conv_id = str(raw_conv_id) if raw_conv_id is not None else None
+            return conv_id, set(piece_ids)
         if isinstance(scorable, Message):
             return scorable.conversation_id, {str(p.id) for p in scorable.message_pieces}
         if isinstance(scorable, MessagePiece):
             return scorable.conversation_id, {str(scorable.id)}
 
-        conversation_id = getattr(scorable, "conversation_id", None)
+        raw_conv_id = getattr(scorable, "conversation_id", None)
+        conv_id = str(raw_conv_id) if raw_conv_id is not None else None
         piece_id = getattr(scorable, "id", None) or self._piece_id_from_scorable(scorable)
-        return conversation_id, ({str(piece_id)} if piece_id is not None else set())
+        return conv_id, ({str(piece_id)} if piece_id is not None else set())
 
     async def _retrieve_previous_turn_score_async(
         self,
