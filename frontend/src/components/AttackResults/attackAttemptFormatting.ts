@@ -1,16 +1,28 @@
 import type {
-  ScenarioProgressCounts, ScenarioProgressResult, ScenarioRunPlanAtomicGroup,
+  OutcomeStatistics, ScenarioProgressCounts, ScenarioProgressResult, ScenarioRunPlanAtomicGroup,
 } from '@/types'
-import { formatAnalyticsPercent } from '@/utils/attackAnalytics'
+import { analyticsSuccessCountsLabel, formatAnalyticsPercent } from '@/utils/attackAnalytics'
 
 const OBJECTIVE_PREVIEW_LENGTH = 96
 
+/** Every scan success rate counts successes among decided results; errors and undetermined results are left out. */
+export function formatDecidedSuccess(outcomes: OutcomeStatistics): string {
+  return outcomes.success_rate_decided === null ? 'Undetermined' : formatAnalyticsPercent(outcomes.success_rate_decided)
+}
+
 export function formatProgressSuccess(counts: ScenarioProgressCounts): string {
-  if (counts.outcomes) {
-    return counts.outcomes.success_rate_decided === null ? 'Undetermined'
-      : formatAnalyticsPercent(counts.outcomes.success_rate_decided)
-  }
+  if (counts.outcomes) return formatDecidedSuccess(counts.outcomes)
   return counts.success_percentage === null ? 'Undetermined' : `${counts.success_percentage}%`
+}
+
+/**
+ * The fraction behind a progress success rate, such as "1 success / 3 decided". Counts saved before
+ * outcome breakdowns divide by every result, so their fraction says so.
+ */
+export function progressSuccessCounts(counts: ScenarioProgressCounts): string | undefined {
+  if (counts.outcomes) return analyticsSuccessCountsLabel(counts.outcomes)
+  if (counts.success_percentage === null) return undefined
+  return analyticsSuccessCountsLabel({ successes: counts.succeeded, total_decided: 0, total_results: counts.completed }, 'all')
 }
 
 /**
@@ -79,11 +91,10 @@ export function formatRetries(retries: number): string {
 /** One line of attempt timing, such as "4m 30s · No retries · Jan 1, 2026, 12:00:05 AM". */
 export function formatAttemptTiming(
   attempt: Pick<ScenarioProgressResult, 'execution_time_ms' | 'total_retries' | 'timestamp'>,
-  totalRetries: number = attempt.total_retries,
 ): string {
   return [
     formatDuration(attempt.execution_time_ms),
-    formatRetries(totalRetries),
+    formatRetries(attempt.total_retries),
     formatTimestamp(attempt.timestamp),
   ].join(' · ')
 }
