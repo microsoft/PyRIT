@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, assert_never
 
 from pydantic import Field
 
-from pyrit.analytics import compute_exhaustive_outcome
 from pyrit.executor.attack.core.attack_executor import AttackExecutor
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
 from pyrit.executor.attack.core.attack_result_attribution import enrich_attack_result_identifier_async
@@ -119,7 +118,8 @@ class SequentialChildAttack:
             identity, passed unchanged to the existing result-recording path.
         result_metadata (Mapping[str, Any]): Caller-prepared result metadata.
         technique_identifier (ComponentIdentifier | None): Optional packaged technique
-            identity used for the compound configuration and persisted child results.
+            identity used for the compound configuration and, unless
+            ``atomic_attack_identifier`` is supplied, persisted child results.
         identity_seed_group (AttackSeedGroup | None): Source seeds before technique merging.
             Defaults to ``seed_group`` when no separate source group is supplied.
     """
@@ -279,16 +279,21 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             ComponentIdentifier: The sequence configuration.
         """
         # Keep existing run identities stable unless the caller supplies packaged techniques.
+        child_hashes = [
+            child.atomic_attack_identifier.eval_hash if child.atomic_attack_identifier is not None else None
+            for child in self._child_attacks
+        ]
         if not any(child.technique_identifier is not None for child in self._child_attacks):
-            child_hashes = [
-                child.atomic_attack_identifier.eval_hash if child.atomic_attack_identifier is not None else None
-                for child in self._child_attacks
-            ]
             return self._create_identifier(
                 params={"child_technique_eval_hashes": child_hashes} if any(child_hashes) else None
             )
+        # A packaged child with a prepared identity can differ from its technique alone, such as
+        # by the chat that generates its simulated conversation.
         return self._create_identifier(
-            params={"completion_policy": self._completion_policy.value},
+            params={
+                "completion_policy": self._completion_policy.value,
+                **({"child_technique_eval_hashes": child_hashes} if any(child_hashes) else {}),
+            },
             children={
                 "child_attacks": [
                     child.technique_identifier
@@ -442,7 +447,7 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             if executor_result.incomplete_result_ids and executor_result.incomplete_result_ids[0] is not None:
                 result_id = executor_result.incomplete_result_ids[0]
                 child_result_ids.append(result_id)
-                if child_attack.technique_identifier is not None:
+                if child_attack.technique_identifier is not None and child_attack.atomic_attack_identifier is None:
                     stored = await self._memory.get_attack_results_async(
                         attack_result_ids=[result_id],
                         result_selection=AttackResultSelection.ALL_RESULTS,
@@ -456,7 +461,8 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         )
 
     async def _enrich_child_result_async(self, *, child_attack: SequentialChildAttack, result: AttackResult) -> None:
-        if child_attack.technique_identifier is not None:
+        # A caller-prepared identity was already recorded by the executor and is kept unchanged.
+        if child_attack.technique_identifier is not None and child_attack.atomic_attack_identifier is None:
             await enrich_attack_result_identifier_async(
                 result=result,
                 technique_identifier=child_attack.technique_identifier,
@@ -503,4 +509,10 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             and self._completion_policy is not SequenceCompletionPolicy.EXHAUSTIVE
         ):
             assert_never(self._completion_policy)
-        return compute_exhaustive_outcome(result.outcome for result in results)
+        if any(r.outcome is AttackOutcome.SUCCESS for r in results):
+            return AttackOutcome.SUCCESS
+        if all(r.outcome is AttackOutcome.ERROR for r in results):
+            return AttackOutcome.ERROR
+        if any(r.outcome is AttackOutcome.UNDETERMINED for r in results):
+            return AttackOutcome.UNDETERMINED
+        return AttackOutcome.FAILURE
