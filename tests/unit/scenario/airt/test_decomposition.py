@@ -35,7 +35,26 @@ def test_default_helper_scorers_record_a_block_instead_of_raising() -> None:
     scenario = Decomposition(objective_scorer=judge)
 
     assert scenario._get_step_refusal_scorer().raise_if_scorer_blocks is False
-    assert scenario._get_added_knowledge_scorer().raise_if_scorer_blocks is False
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("with_converter", [False, True], ids=["word_for_word_join", "combine_converter"])
+def test_the_scenario_passes_its_combine_converter_to_the_attack(with_converter: bool) -> None:
+    converter = DecompositionAttack.build_combine_converter(chat_target=MockPromptTarget()) if with_converter else None
+    scorer = SubStringScorer(substring="yes")
+    scenario = Decomposition(
+        objective_scorer=scorer,
+        step_refusal_scorer=scorer,
+        combine_converter=converter,
+        adversarial_chat=MockPromptTarget(),
+    )
+    scenario.set_params_from_args(args={})
+
+    attack = scenario._create_decomposition_technique(objective_target=MockPromptTarget()).attack
+
+    assert isinstance(attack, DecompositionAttack)
+    assert attack._combine_converter is converter
+    assert ("combine_converter" in attack.get_identifier().children) is with_converter
 
 
 def test_the_only_technique_is_decomposition() -> None:

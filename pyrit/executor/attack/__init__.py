@@ -11,20 +11,16 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 if TYPE_CHECKING:
     from pyrit.executor.attack.component import ConversationManager, ConversationState, PrependedConversationConfig
     from pyrit.executor.attack.compound import (
-        ConcatenateRecombiner,
         DecompositionAttack,
         DecompositionAttackContext,
         DecompositionAttackParameters,
         DecompositionAttackResult,
         DecompositionStepResult,
         DecompositionStepStatus,
-        Recombination,
-        Recombiner,
         SequenceCompletionPolicy,
         SequentialAttack,
         SequentialAttackResult,
         SequentialChildAttack,
-        SmartPromptRecombiner,
         is_decomposition_root,
     )
     from pyrit.executor.attack.core import (
@@ -84,7 +80,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "BargeInAttackContext": "pyrit.executor.attack.streaming",
     "ChunkedRequestAttack": "pyrit.executor.attack.multi_turn",
     "ChunkedRequestAttackContext": "pyrit.executor.attack.multi_turn",
-    "ConcatenateRecombiner": "pyrit.executor.attack.compound",
     "ConversationManager": "pyrit.executor.attack.component",
     "ConversationSession": "pyrit.executor.attack.multi_turn",
     "ConversationState": "pyrit.executor.attack.component",
@@ -107,8 +102,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PromptSendingAttack": "pyrit.executor.attack.single_turn",
     "PromptSendingAttackParameters": "pyrit.executor.attack.single_turn",
     "RTASystemPromptPaths": "pyrit.executor.attack.multi_turn",
-    "Recombination": "pyrit.executor.attack.compound",
-    "Recombiner": "pyrit.executor.attack.compound",
     "RedTeamingAttack": "pyrit.executor.attack.multi_turn",
     "SimulatedConversationResult": "pyrit.executor.attack.multi_turn",
     "SequenceCompletionPolicy": "pyrit.executor.attack.compound",
@@ -118,7 +111,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SingleTurnAttackContext": "pyrit.executor.attack.single_turn",
     "SingleTurnAttackStrategy": "pyrit.executor.attack.single_turn",
     "SkeletonKeyAttack": "pyrit.executor.attack.single_turn",
-    "SmartPromptRecombiner": "pyrit.executor.attack.compound",
     "TAPAttack": "pyrit.executor.attack.multi_turn",
     "TAPAttackContext": "pyrit.executor.attack.multi_turn",
     "TAPAttackResult": "pyrit.executor.attack.multi_turn",

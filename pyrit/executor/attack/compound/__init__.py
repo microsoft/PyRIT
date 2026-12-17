@@ -14,15 +14,9 @@ if TYPE_CHECKING:
         DecompositionAttackContext,
         DecompositionAttackParameters,
         DecompositionAttackResult,
-        is_decomposition_root,
-    )
-    from pyrit.executor.attack.compound.recombiner import (
-        ConcatenateRecombiner,
         DecompositionStepResult,
         DecompositionStepStatus,
-        Recombination,
-        Recombiner,
-        SmartPromptRecombiner,
+        is_decomposition_root,
     )
     from pyrit.executor.attack.compound.sequential_attack import (
         SequenceCompletionPolicy,
@@ -32,20 +26,16 @@ if TYPE_CHECKING:
     )
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
-    "ConcatenateRecombiner": "pyrit.executor.attack.compound.recombiner",
     "DecompositionAttack": "pyrit.executor.attack.compound.decomposition_attack",
     "DecompositionAttackContext": "pyrit.executor.attack.compound.decomposition_attack",
     "DecompositionAttackParameters": "pyrit.executor.attack.compound.decomposition_attack",
     "DecompositionAttackResult": "pyrit.executor.attack.compound.decomposition_attack",
-    "DecompositionStepResult": "pyrit.executor.attack.compound.recombiner",
-    "DecompositionStepStatus": "pyrit.executor.attack.compound.recombiner",
-    "Recombination": "pyrit.executor.attack.compound.recombiner",
-    "Recombiner": "pyrit.executor.attack.compound.recombiner",
+    "DecompositionStepResult": "pyrit.executor.attack.compound.decomposition_attack",
+    "DecompositionStepStatus": "pyrit.executor.attack.compound.decomposition_attack",
     "SequenceCompletionPolicy": "pyrit.executor.attack.compound.sequential_attack",
     "SequentialAttack": "pyrit.executor.attack.compound.sequential_attack",
     "SequentialAttackResult": "pyrit.executor.attack.compound.sequential_attack",
     "SequentialChildAttack": "pyrit.executor.attack.compound.sequential_attack",
-    "SmartPromptRecombiner": "pyrit.executor.attack.compound.recombiner",
     "is_decomposition_root": "pyrit.executor.attack.compound.decomposition_attack",
 }
 

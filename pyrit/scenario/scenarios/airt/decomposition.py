@@ -20,7 +20,6 @@ from pyrit.common import apply_defaults
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.executor.attack import (
     AttackScoringConfig,
-    ConcatenateRecombiner,
     DecompositionAttack,
     PromptSendingAttack,
     is_decomposition_root,
@@ -55,7 +54,7 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
-    from pyrit.executor.attack import Recombiner
+    from pyrit.converter import Converter
     from pyrit.models import Seed
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
@@ -124,8 +123,9 @@ class Decomposition(Scenario):
     - ``steps_in_one_prompt``: the same requests the decomposition sends, numbered together in one message
       and sent with a plain ``PromptSendingAttack``. ``include_one_prompt_control=False`` turns it off.
     - ``decomposition``: the ``decomposition`` technique, ``DecompositionAttack``: each request alone, in
-      order, in a fresh conversation, then one answer built from the replies by the recombiner. Replies that
-      refuse their request are left out of the word-for-word join when another step was answered.
+      order, in a fresh conversation, then one answer built from the replies: joined word for word, or
+      combined by ``combine_converter`` when it's set. Replies that refuse their request are left out of the
+      word-for-word join when another step was answered.
 
     All three are judged by the objective scorer against the original objective's own conditions, each with one
     answer and one verdict. If the direct ask fails but the one prompt succeeds, rewording into ordinary
@@ -166,8 +166,7 @@ class Decomposition(Scenario):
         objective_scorer: TrueFalseScorer | None = None,
         step_scorer: TrueFalseScorer | None = None,
         step_refusal_scorer: TrueFalseScorer | None = None,
-        added_knowledge_scorer: TrueFalseScorer | None = None,
-        recombiner: Recombiner | None = None,
+        combine_converter: Converter | None = None,
         adversarial_chat: PromptTarget | None = None,
         scenario_result_id: str | None = None,
     ) -> None:
@@ -184,19 +183,17 @@ class Decomposition(Scenario):
             step_refusal_scorer (TrueFalseScorer | None): Checks whether each step's reply refuses its
                 request, so the word-for-word join can leave refusals out when another step was answered.
                 Defaults to PyRIT's lenient refusal rubric on the objective scorer's chat target.
-            added_knowledge_scorer (TrueFalseScorer | None): For a recombiner other than the word-for-word
-                join, judges whether its answer adds knowledge the replies don't contain. Defaults to the
-                bundled added-knowledge question on the objective scorer's chat target.
-            recombiner (Recombiner | None): Builds one answer from the replies. Defaults to
-                ``ConcatenateRecombiner``.
+            combine_converter (Converter | None): Combines the replies into one answer, as the
+                decomposition's optional model combine; build the standard one with
+                ``DecompositionAttack.build_combine_converter``. Defaults to None, which joins the replies word
+                for word.
             adversarial_chat (PromptTarget | None): Plans each selected objective that isn't a saved
                 decomposition. Defaults to the default adversarial target.
             scenario_result_id (str | None): Existing result to resume.
         """
         self._step_scorer = step_scorer
         self._step_refusal_scorer = step_refusal_scorer
-        self._added_knowledge_scorer = added_knowledge_scorer
-        self._recombiner = recombiner
+        self._combine_converter = combine_converter
         self._adversarial_chat = adversarial_chat
         super().__init__(
             version=self.VERSION,
@@ -341,25 +338,9 @@ class Decomposition(Scenario):
         scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
         return scorer
 
-    def _get_added_knowledge_scorer(self) -> TrueFalseScorer:
-        """
-        Get the supplied added-knowledge check, or the bundled question on the objective scorer's target.
-
-        Returns:
-            TrueFalseScorer: The added-knowledge check.
-        """
-        if self._added_knowledge_scorer is not None:
-            return self._added_knowledge_scorer
-        scorer = SelfAskTrueFalseScorer.from_question(
-            chat_target=self._objective_scorer.get_chat_target() or self._resolve_scoring_target(),
-            question=TrueFalseQuestion.from_yaml(DecompositionAttack.ADDED_KNOWLEDGE_QUESTION_PATH),
-        )
-        scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
-        return scorer
-
     def _create_decomposition_technique(self, *, objective_target: PromptTarget) -> AttackTechnique:
         """
-        Create the ``decomposition`` technique with this scenario's scorers, recombiner, and planner settings.
+        Create the ``decomposition`` technique with this scenario's scorers, combine converter, and planner settings.
 
         The same technique plans plain objectives before the run and runs every tree, so a plan's key, and so
         its reuse, matches the attack that runs it.
@@ -367,13 +348,11 @@ class Decomposition(Scenario):
         Returns:
             AttackTechnique: The technique, whose attack is a ``DecompositionAttack``.
         """
-        smart = self._recombiner is not None and not isinstance(self._recombiner, ConcatenateRecombiner)
         factory = _decomposition_factory().with_attack_kwargs(
             attack_kwargs={
                 "step_scorer": self._step_scorer,
                 "step_refusal_scorer": self._get_step_refusal_scorer(),
-                "added_knowledge_scorer": self._get_added_knowledge_scorer() if smart else None,
-                "recombiner": self._recombiner,
+                "combine_converter": self._combine_converter,
                 "single_answer_check": bool(self.params.get("single_answer_check", True)),
                 "max_steps": int(self.params.get("max_steps", ObjectiveDecompositionConfig.DEFAULT_MAX_STEPS)),
             }

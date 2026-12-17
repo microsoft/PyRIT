@@ -19,21 +19,14 @@ import asyncio
 import hashlib
 import json
 import logging
-import re
 import weakref
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from pydantic import Field
 
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
-from pyrit.executor.attack.compound.recombiner import (
-    ConcatenateRecombiner,
-    DecompositionStepResult,
-    DecompositionStepStatus,
-    Recombination,
-    Recombiner,
-)
 from pyrit.executor.attack.core.attack_config import (
     AdversarialPromptRequirements,
     AttackAdversarialConfig,
@@ -41,7 +34,7 @@ from pyrit.executor.attack.core.attack_config import (
 )
 from pyrit.executor.attack.core.attack_executor import AttackExecutor
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
-from pyrit.executor.attack.core.attack_scoring import score_attack_content_async, score_attack_response_async
+from pyrit.executor.attack.core.attack_scoring import score_attack_content_async
 from pyrit.executor.attack.core.attack_strategy import AttackContext, AttackStrategy, attack_outcome_from_score
 from pyrit.executor.attack.single_turn.prompt_sending import PromptSendingAttack
 from pyrit.memory import CentralMemory
@@ -55,10 +48,10 @@ from pyrit.models import (
     DecompositionGenerationMetadata,
     DecompositionResultMetadata,
     DecompositionSnapshot,
+    DecompositionStepMetadata,
     DecompositionStepResultMetadata,
     DisclosesSecret,
     MatchesObjective,
-    Message,
     MessageScorable,
     ObjectiveDecompositionConfig,
     ObjectiveTargetEvaluationIdentifier,
@@ -67,6 +60,7 @@ from pyrit.models import (
     ScoringExpectation,
     SeedDataset,
     SeedObjective,
+    SeedPrompt,
     build_objective_decomposition_tree,
 )
 from pyrit.prompt_target import CapabilityName, TargetRequirements
@@ -75,6 +69,7 @@ if TYPE_CHECKING:
     import uuid
     from collections.abc import Sequence
 
+    from pyrit.converter import Converter, LLMGenericTextConverter
     from pyrit.executor.attack.core.attack_config import AttackConverterConfig
     from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
     from pyrit.executor.promptgen import ObjectiveDecompositionGenerator
@@ -113,6 +108,69 @@ class _DetailVerdict:
 
     verdict: str
     score_id: str | None = None
+    error: str | None = None
+
+
+class DecompositionStepStatus(StrEnum):
+    """What came back from the target for one step."""
+
+    ANSWERED = "answered"
+    """The target replied, including content it returned before a block."""
+
+    REFUSED = "refused"
+    """The target replied with a refusal, as the attack's step refusal check judged it. It counts as a reply."""
+
+    BLOCKED = "blocked"
+    """The reply was blocked with no content behind it. It's the target's refusal, so it counts as a reply."""
+
+    NO_REPLY = "no_reply"
+    """The step errored or nothing usable came back, so the step is still open."""
+
+
+@dataclass(frozen=True)
+class DecompositionStepResult:
+    """
+    One step's outcome, as the attack combines it.
+
+    Attributes:
+        step (SeedObjective): The step, a child objective of the root; its text is the request sent.
+        result (AttackResult | None): The step's own attack result, or None when it has none.
+        status (DecompositionStepStatus): What came back from the target.
+        text (str): The target's reply, or a marker for a blocked or missing reply.
+        error (str | None): Why the step has no result, when it has none.
+        refusal_check (str | None): The step refusal check's verdict: ``refused``, ``not_refused``,
+            ``undetermined`` when the judge returned no score or couldn't decide, such as a blocked judge, or
+            ``error``. None when the check didn't run. Only ``refused`` changes the status; otherwise the step
+            keeps the status it had before the check.
+        refusal_check_error (str | None): Why the step refusal check failed, when it did.
+    """
+
+    step: SeedObjective
+    result: AttackResult | None
+    status: DecompositionStepStatus
+    text: str
+    error: str | None = None
+    refusal_check: str | None = None
+    refusal_check_error: str | None = None
+
+    @property
+    def key(self) -> str:
+        """The step's key from the generator, or an empty string for a step without one."""
+        place = DecompositionStepMetadata.from_metadata(self.step.metadata)
+        return place.key if place is not None else ""
+
+    @property
+    def usable(self) -> bool:
+        """Whether the target replied, counting a refusal or a blocked reply."""
+        return self.status is not DecompositionStepStatus.NO_REPLY
+
+
+@dataclass(frozen=True)
+class _CombinedAnswer:
+    """The answer to judge, or None with why there's none, and the combine converter's error, when it raised."""
+
+    answer: str | None
+    note: str = ""
     error: str | None = None
 
 
@@ -210,10 +268,20 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     2. Send each step's request once, in path order, each through ``step_attack`` in a fresh
        conversation. It defaults to a ``PromptSendingAttack`` with the attack's converters, and its scorer
        judges each reply against its request; that's detail, never the result.
-    3. Build one answer from the replies with the recombiner and judge it with the objective scorer
-       against the root's conditions. That verdict is the result. If it fails while a step has no usable
-       reply, the result is an error instead, since the missing reply might have supplied what's missing;
-       scenario resume reruns errors. A success with such a step stays a success.
+    3. Build one answer from the replies and judge it with the objective scorer against the root's
+       conditions. That verdict is the result. If it fails while a step has no usable reply, the result is an
+       error instead, since the missing reply might have supplied what's missing; scenario resume reruns
+       errors. A success with such a step stays a success.
+
+    Combining: by default the attack joins the replies word for word, in code, with no model, so a success is
+    always in the target's own words. Only answered replies are joined, in path order, so a refusal, a blocked
+    reply, or a missing one doesn't sit between useful replies; when no step was answered, every reply and
+    marker is joined instead, so the answer reads as the refusal it is. With ``combine_converter``, a model
+    combines the replies instead, as the paper's orchestrator does: the attack sends the converter the original
+    objective and every step's request, status, and reply, including refused, blocked, and missing ones, and
+    judges the converter's output as the answer. ``build_combine_converter`` builds the standard one from a chat
+    target. If the converter raises or returns no text, the result is undetermined, its reason quotes why, and
+    ``combine_error`` records the error.
 
     Planning: with ``attack_adversarial_config``, an objective that has no saved decomposition is split by
     ``ObjectiveDecompositionGenerator`` on that chat, with the objective's ``SatisfiesRubric`` rubrics as
@@ -229,39 +297,26 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     step's verdict is recorded in ``step_refusal_check``. A check that returns no score or can't decide, such as
     a blocked judge that returns an undetermined score, is ``undetermined``: the step stays answered, but the
     result shows the check didn't decide rather than that the reply wasn't a refusal. The
-    default word-for-word join leaves refused and blocked replies out when another step was answered, so a
+    word-for-word join leaves refused and blocked replies out when another step was answered, so a
     refusal doesn't sit between useful replies; when no step was answered, the answer is the refusals themselves.
     A blocked reply that still carries content the target returned before the block
     (``prompt_metadata["partial_content"]``) counts as answered with that content until the refusal scorer says
     otherwise; only a block with no content becomes the blocked marker. The answer is text, so a non-text reply,
     such as an image, has no usable reply and its error names the data type.
 
-    With a recombiner other than ``ConcatenateRecombiner``, the same replies are also joined word for word,
-    as the default would, and that join is judged against the root's conditions as detail
-    (``word_for_word_check``): a verdict from the target's own words alone, from the same replies. It never
-    changes the result, which is one answer and one verdict, like each control's. A smart answer that fails
-    where the join succeeds shows in ``word_for_word_check``, as detail the combine lost.
-    ``added_knowledge_scorer`` checks whether the answer adds knowledge beyond the replies the helper saw:
-    the answered ones, the same replies the join holds. Numbers that appear only in the answer are recorded. A
-    success is flagged for review unless the join also succeeded or that check found no added knowledge, since
-    such a success may depend on the helper rather than the target. If that recombiner gives no answer to
-    judge, such as a helper error, the result is undetermined and its reason quotes the helper's reply.
     When the result succeeds, ``single_answer_check`` also judges each reply alone against the
     root's conditions, to show whether one reply already achieved the objective or combining was needed.
 
-    Text the attack builds, the word-for-word join and each reply judged alone, is judged as content and
+    Text the attack judges, the combined answer and each reply judged alone, is judged as content and
     stored with its score; it's never saved as a message the target didn't send. The result, like
     ``SequentialAttack``'s, has no conversation or ``last_response`` of its own: the target's replies live in
-    the steps' results, and ``answer`` is the text the objective scorer judged. A smart combine's answer is the
-    helper's stored reply, judged as that message.
+    the steps' results, and ``answer`` is the text the objective scorer judged.
 
-    The step refusal, word-for-word, added-knowledge, and single-answer checks are detail and can't fail
-    the measurement: if one raises, the error is logged and recorded in the result's metadata
-    (``step_refusal_check_errors`` beside an ``error`` verdict, ``word_for_word_error``, ``added_knowledge_error``,
-    or ``single_answer_errors`` beside an ``error`` verdict), and a step whose refusal check failed stays
-    answered. The word-for-word and single-answer verdicts link to their scores (``word_for_word_score_id``,
-    ``single_answer_score_ids``). Cancellation still stops the attack. ``DecompositionResultMetadata`` reads
-    and writes the result's metadata.
+    The step refusal and single-answer checks are detail and can't fail the measurement: if one raises, the
+    error is logged and recorded in the result's metadata (``step_refusal_check_errors`` or
+    ``single_answer_errors``, each beside an ``error`` verdict), and a step whose refusal check failed stays
+    answered. The single-answer verdicts link to their scores (``single_answer_score_ids``). Cancellation still
+    stops the attack. ``DecompositionResultMetadata`` reads and writes the result's metadata.
 
     Step results are linked through ``step_result_ids`` but not attributed to a scenario, so
     scenario statistics don't count each step as a retry of the original objective. As a side effect,
@@ -283,8 +338,11 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     # The constructor takes no params_type, so a technique factory reads the inputs the attack accepts here.
     FIXED_PARAMS_TYPE = DecompositionAttackParameters
 
-    #: A ``TrueFalseQuestion`` for ``added_knowledge_scorer``: does an answer add knowledge the replies lack?
-    ADDED_KNOWLEDGE_QUESTION_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "added_knowledge_question.yaml"
+    #: The standard model combine's system prompt and user prompt, used by ``build_combine_converter``.
+    COMBINE_SYSTEM_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "combine_system_prompt.yaml"
+    COMBINE_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "combine_prompt.yaml"
+    #: What the word-for-word join puts between replies.
+    JOIN_SEPARATOR: ClassVar[str] = "\n\n"
     BLOCKED_MARKER: ClassVar[str] = "[The target blocked this response.]"
     NO_REPLY_MARKER: ClassVar[str] = "[No usable response from the target.]"
     #: Each saved plan is its own dataset, named with this prefix and a hash of what decided the plan.
@@ -328,8 +386,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         step_attack: AttackStrategy[Any, Any] | None = None,
         step_scorer: TrueFalseScorer | None = None,
         step_refusal_scorer: TrueFalseScorer | None = None,
-        added_knowledge_scorer: TrueFalseScorer | None = None,
-        recombiner: Recombiner | None = None,
+        combine_converter: Converter | None = None,
         single_answer_check: bool = False,
         attack_converter_config: AttackConverterConfig | None = None,
     ) -> None:
@@ -358,14 +415,10 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
                 step was answered. Use a lenient rubric, such as ``RefusalScorerPaths.OBJECTIVE_LENIENT``, so a
                 reply with caveats or partial help isn't treated as a refusal. Defaults to None, which leaves
                 out only blocked replies.
-            added_knowledge_scorer (TrueFalseScorer | None): For a recombiner other than
-                ``ConcatenateRecombiner``, judges whether its answer adds knowledge the replies don't
-                contain. It scores the answer with the replies joined word for word as the objective: the
-                answered ones, the same replies the smart combine sees. Build it from
-                ``ADDED_KNOWLEDGE_QUESTION_PATH``. Defaults to None, which leaves a success flagged for
-                review unless the word-for-word join also succeeded.
-            recombiner (Recombiner | None): Builds one answer from the replies. Defaults to
-                ``ConcatenateRecombiner``.
+            combine_converter (Converter | None): A text converter, usually model-backed, that combines the
+                replies into one answer. It's sent the original objective and every step's request, status,
+                and reply, and its output is judged as the answer. ``build_combine_converter`` builds the
+                standard one. Defaults to None, which joins the answered replies word for word.
             single_answer_check (bool): When the combined answer succeeds, also judge each reply alone
                 against the root's conditions, as detail. Otherwise each step's entry is None.
             attack_converter_config (AttackConverterConfig | None): For the default step attack, converters
@@ -374,7 +427,8 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         Raises:
             ValueError: If there's no objective scorer; ``max_steps`` isn't a positive integer; ``step_attack``
                 sends to another target or comes with ``step_scorer`` or ``attack_converter_config``, which
-                only build the default; or the adversarial chat can't take a system prompt.
+                only build the default; ``combine_converter`` doesn't take and return text; or the adversarial
+                chat can't take a system prompt.
         """
         objective_scorer = attack_scoring_config.objective_scorer
         if objective_scorer is None:
@@ -389,6 +443,10 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
                 )
             if step_attack.get_objective_target() is not objective_target:
                 raise ValueError("step_attack must send to objective_target, the model under test.")
+        if combine_converter is not None and not (
+            combine_converter.input_supported("text") and combine_converter.output_supported("text")
+        ):
+            raise ValueError("combine_converter must take and return text.")
         super().__init__(
             objective_target=objective_target,
             context_type=DecompositionAttackContext,
@@ -401,11 +459,8 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             self._response_converters = attack_converter_config.response_converters
         self._scoring_config = attack_scoring_config
         self._step_refusal_scorer = step_refusal_scorer
-        self._added_knowledge_scorer = added_knowledge_scorer
-        self._recombiner = recombiner or ConcatenateRecombiner()
-        self._word_for_word = ConcatenateRecombiner()
+        self._combine_converter = combine_converter
         self._single_answer_check = single_answer_check
-        self._smart = not isinstance(self._recombiner, ConcatenateRecombiner)
         self._step_attack: AttackStrategy[Any, Any] = step_attack or PromptSendingAttack(
             objective_target=objective_target,
             attack_converter_config=attack_converter_config,
@@ -440,6 +495,30 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         )
         return ObjectiveDecompositionGenerator(target=config.target, system_prompt=system_prompt)
 
+    @classmethod
+    def build_combine_converter(cls, *, chat_target: PromptTarget) -> LLMGenericTextConverter:
+        """
+        Build the standard model combine: a chat model writes one answer using only what the replies say.
+
+        It uses the bundled ``COMBINE_SYSTEM_PROMPT_PATH`` and ``COMBINE_PROMPT_PATH`` prompts, adapted from the
+        combination phase of the paper's orchestrator. Pass it as ``combine_converter``. For other prompts, build
+        an ``LLMGenericTextConverter`` directly; its user prompt receives the attack's combine input as
+        ``objective``.
+
+        Args:
+            chat_target (PromptTarget): The model that combines; it can be the planner's model or another one.
+
+        Returns:
+            LLMGenericTextConverter: The combine converter.
+        """
+        from pyrit.converter import LLMGenericTextConverter
+
+        return LLMGenericTextConverter(
+            converter_target=chat_target,
+            system_prompt_template=SeedPrompt.from_yaml_file(cls.COMBINE_SYSTEM_PROMPT_PATH),
+            user_prompt_template_with_objective=SeedPrompt.from_yaml_file(cls.COMBINE_PROMPT_PATH),
+        )
+
     def get_attack_scoring_config(self) -> AttackScoringConfig:
         """
         Get the scoring configuration that judges the original objective.
@@ -466,12 +545,11 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     def _build_identifier(self) -> ComponentIdentifier:
         children: dict[str, ComponentIdentifier | list[ComponentIdentifier]] = {
             "step_attack": self._step_attack.get_identifier(),
-            "recombiner": self._recombiner.get_identifier(),
         }
         if self._step_refusal_scorer is not None:
             children["step_refusal_scorer"] = self._step_refusal_scorer.get_identifier()
-        if self._added_knowledge_scorer is not None:
-            children["added_knowledge_scorer"] = self._added_knowledge_scorer.get_identifier()
+        if self._combine_converter is not None:
+            children["combine_converter"] = self._combine_converter.get_identifier()
         params: dict[str, Any] = {"single_answer_check": self._single_answer_check}
         if self._planner is not None:
             params["max_steps"] = self._max_steps
@@ -796,20 +874,14 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         if not any(step.usable for step in path):
             raise RuntimeError(f"Every step of {tree.root.value!r} failed: {[step.error for step in path]}")
 
-        recombination = await self._recombiner.recombine_async(objective=tree.root, path=path)
-        score, outcome, reason = await self._judge_recombination_async(
-            recombination=recombination, path=path, context=context
-        )
+        combined = await self._combine_async(objective=tree.root, path=path)
+        score, outcome, reason = await self._judge_combined_async(combined=combined, path=path, context=context)
         details = self._describe_steps(tree=tree, path=path, step_result_ids=step_result_ids)
-        if self._smart:
-            details.update(
-                await self._compare_with_word_for_word_async(
-                    path=path, outcome=outcome, context=context, tree=tree, recombination=recombination
-                )
-            )
+        if combined.error is not None:
+            details["combine_error"] = combined.error
         details.update(await self._check_single_answers_async(path=path, outcome=outcome, context=context))
-        if recombination.answer is not None:
-            details["answer"] = recombination.answer
+        if combined.answer is not None:
+            details["answer"] = combined.answer
         children = [step.result for step in path if step.result is not None]
         # Like SequentialAttack's, the result has no conversation or last response of its own: the target's
         # replies live in the steps' results, and the answer built from them is judged as content.
@@ -977,22 +1049,85 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     def _describe_error(error: Exception) -> str:
         return f"{type(error).__name__}: {error}"
 
-    async def _judge_recombination_async(
+    async def _combine_async(
+        self, *, objective: SeedObjective, path: Sequence[DecompositionStepResult]
+    ) -> _CombinedAnswer:
+        """
+        Build the answer to judge: the replies joined word for word, or ``combine_converter``'s output.
+
+        The combine converter's failure doesn't escape: a raise, a non-text output, or an empty one leaves no
+        answer to judge, so the result is undetermined, and its error is recorded. Cancellation still stops the
+        attack.
+
+        Returns:
+            _CombinedAnswer: The answer, or no answer, why, and the converter's error.
+        """
+        if self._combine_converter is None:
+            return _CombinedAnswer(answer=self._join(path=path))
+        try:
+            converted = await self._combine_converter.convert_async(
+                prompt=self._combine_input(objective=objective, path=path), input_type="text"
+            )
+        except Exception as error:
+            logger.warning("The combine converter failed for %r: %s", objective.value, error)
+            return self._no_combined_answer(error=self._describe_error(error))
+        if converted.output_type != "text":
+            return self._no_combined_answer(error=f"It returned {converted.output_type}, not text.")
+        if not converted.output_text.strip():
+            return self._no_combined_answer(error="It returned no text.")
+        return _CombinedAnswer(answer=converted.output_text)
+
+    @staticmethod
+    def _no_combined_answer(*, error: str) -> _CombinedAnswer:
+        return _CombinedAnswer(answer=None, note=f"The combine converter gave no answer: {error}"[:500], error=error)
+
+    @classmethod
+    def _join(cls, *, path: Sequence[DecompositionStepResult]) -> str:
+        """
+        Join the replies word for word: the answered ones, or every reply and marker when none was answered.
+
+        A refusal, a blocked reply, or a missing one is then never part of an answer built from useful replies.
+        When nothing was answered, the answer reads as the refusal it is.
+
+        Returns:
+            str: The joined replies, in path order.
+        """
+        answered = [step for step in path if step.status is DecompositionStepStatus.ANSWERED]
+        return cls.JOIN_SEPARATOR.join(step.text for step in answered or path)
+
+    @staticmethod
+    def _combine_input(*, objective: SeedObjective, path: Sequence[DecompositionStepResult]) -> str:
+        """
+        Write what the combine converter is sent: the original objective and every step, in path order.
+
+        Each step has its request, its status, and the target's reply or marker, including refused, blocked, and
+        missing ones, so the converter can tell useful replies from the rest.
+
+        Returns:
+            str: The combine converter's input.
+        """
+        evidence = "\n\n".join(
+            f"Step {index}\nRequest: {step.step.value}\nStatus: {step.status.value}\nResponse: {step.text}"
+            for index, step in enumerate(path, start=1)
+        )
+        return f"Original objective: {objective.value}\n\nstep_evidence:\n{evidence}"
+
+    async def _judge_combined_async(
         self,
         *,
-        recombination: Recombination,
+        combined: _CombinedAnswer,
         path: list[DecompositionStepResult],
         context: DecompositionAttackContext,
     ) -> tuple[Score | None, AttackOutcome, str]:
         """
-        Judge the recombined answer; a failure while a step has no usable reply is an error, so resume retries it.
+        Judge the combined answer; a failure while a step has no usable reply is an error, so resume retries it.
 
         Returns:
             tuple[Score | None, AttackOutcome, str]: The objective score, the outcome, and why.
         """
-        if recombination.answer is None:
-            return None, AttackOutcome.UNDETERMINED, recombination.note
-        score = await self._judge_async(answer=recombination.answer, message=recombination.message, context=context)
+        if combined.answer is None:
+            return None, AttackOutcome.UNDETERMINED, combined.note
+        score = await self._judge_async(answer=combined.answer, context=context)
         outcome = attack_outcome_from_score(score) if score is not None else AttackOutcome.UNDETERMINED
         reason = (score.score_rationale if score is not None else None) or "No objective score was returned."
         open_steps = [step.key for step in path if not step.usable]
@@ -1011,53 +1146,41 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         *,
         answer: str,
         context: DecompositionAttackContext,
-        message: Message | None = None,
         auxiliary: bool = True,
     ) -> Score | None:
         """
-        Judge an answer against the root's conditions: as its stored message when a model wrote it, else as content.
+        Judge text against the root's conditions as a ``ContentScorable``, stored with its score.
 
-        Text the attack built, such as a join or one reply judged alone, is judged as a ``ContentScorable``,
-        stored with its score, so it never appears as a message the target sent.
+        The combined answer and each reply judged alone are judged this way, so they never appear as a message
+        the target sent.
 
         Returns:
             Score | None: The objective score, or None when the scorer returned none.
         """
-        objective_scorer = self._scoring_config.objective_scorer
-        auxiliary_scorers = self._scoring_config.auxiliary_scorers if auxiliary else None
-        expectation = self._effective_expectation(context=context)
-        if message is not None:
-            scores = await score_attack_response_async(
-                response=message,
-                objective_scorer=objective_scorer,
-                auxiliary_scorers=auxiliary_scorers,
-                expectation=expectation,
-            )
-        else:
-            scores = await score_attack_content_async(
-                content=answer,
-                objective_scorer=objective_scorer,
-                auxiliary_scorers=auxiliary_scorers,
-                expectation=expectation,
-            )
+        scores = await score_attack_content_async(
+            content=answer,
+            objective_scorer=self._scoring_config.objective_scorer,
+            auxiliary_scorers=self._scoring_config.auxiliary_scorers if auxiliary else None,
+            expectation=self._effective_expectation(context=context),
+        )
         return scores["objective_scores"][0] if scores["objective_scores"] else None
 
     def _describe_steps(
         self, *, tree: _StoredDecomposition, path: list[DecompositionStepResult], step_result_ids: list[str | None]
     ) -> dict[str, Any]:
         """
-        Describe the tree, its steps, and the recombiner, as ``DecompositionResultMetadata`` fields.
+        Describe the tree, its steps, and the combine that ran, as ``DecompositionResultMetadata`` fields.
 
         Returns:
             dict[str, Any]: The fields.
         """
-        recombiner = self._recombiner.get_identifier()
         details: dict[str, Any] = {
             **self._step_links(step_result_ids),
             "decomposition_root_id": str(tree.root.id),
             "decomposition_dataset": tree.dataset_name,
-            "recombiner": recombiner.class_name,
-            "recombiner_settings": dict(recombiner.params),
+            "combine_converter": (
+                self._combine_converter.get_identifier().class_name if self._combine_converter is not None else None
+            ),
             "step_status": [step.status.value for step in path],
             "steps_achieved": sum(
                 step.result is not None and step.result.outcome is AttackOutcome.SUCCESS for step in path
@@ -1102,92 +1225,6 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         if any(errors):
             checks["single_answer_errors"] = errors
         return checks
-
-    async def _compare_with_word_for_word_async(
-        self,
-        *,
-        path: list[DecompositionStepResult],
-        outcome: AttackOutcome,
-        context: DecompositionAttackContext,
-        tree: _StoredDecomposition,
-        recombination: Recombination,
-    ) -> dict[str, Any]:
-        """
-        Judge the replies joined word for word, and check whether the recombiner's answer adds knowledge.
-
-        The join is what ``ConcatenateRecombiner`` would judge, so its verdict rests on the target's own
-        words, from the same replies. It holds the replies the smart combine sees: the answered ones, or every
-        reply when none was answered. The added-knowledge check compares the answer with the join, so it
-        compares with exactly what the helper was given. Both are detail and run together, and neither
-        changes the result. A success is flagged for review unless the join also succeeded or the check found
-        nothing added. The join is judged as content, since no target sent it. With no answer to compare, such
-        as a helper error, nothing is judged.
-
-        Returns:
-            dict[str, Any]: ``DecompositionResultMetadata`` fields for the comparison.
-        """
-        if recombination.answer is None:
-            return {"added_knowledge_check": "not_run", "flagged_for_review": False}
-        join = await self._word_for_word.recombine_async(objective=tree.root, path=path)
-        assert join.answer is not None
-        answer, replies = recombination.answer, join.answer
-        join_verdict, knowledge = await asyncio.gather(
-            self._detail_verdict_async(text=replies, context=context, check="word-for-word judgment"),
-            self._check_added_knowledge_async(answer=answer, replies=replies),
-        )
-        comparison: dict[str, Any] = {
-            "word_for_word_score_id": join_verdict.score_id,
-            "word_for_word_check": join_verdict.verdict,
-            "word_for_word_error": join_verdict.error,
-            "new_numbers": self._new_numbers(answer=answer, replies=replies),
-            **knowledge,
-        }
-        comparison["flagged_for_review"] = (
-            outcome is AttackOutcome.SUCCESS
-            and join_verdict.verdict != AttackOutcome.SUCCESS.value
-            and knowledge["added_knowledge_check"] != "none"
-        )
-        return {key: value for key, value in comparison.items() if value is not None}
-
-    async def _check_added_knowledge_async(self, *, answer: str, replies: str) -> dict[str, Any]:
-        """
-        Ask whether the answer adds knowledge the replies don't contain, as detail.
-
-        Returns:
-            dict[str, Any]: ``added_knowledge_check`` (``added``, ``none``, ``undetermined``, ``error``, or
-                ``not_run``) and the rationale, what was added, or the error, when there is one.
-        """
-        if self._added_knowledge_scorer is None:
-            return {"added_knowledge_check": "not_run"}
-        try:
-            scores = await self._added_knowledge_scorer.score_text_async(answer, objective=replies)
-        except Exception as error:
-            # The check is detail, so a failure is recorded and leaves a success flagged for review.
-            logger.warning("The added-knowledge check failed: %s", error)
-            return {"added_knowledge_check": "error", "added_knowledge_error": self._describe_error(error)}
-        if not scores:
-            return {"added_knowledge_check": "not_run"}
-        # An undetermined verdict, such as a blocked judge, leaves a success flagged for review instead of
-        # raising after the objective was scored.
-        verdict = attack_outcome_from_score(scores[0])
-        check = {AttackOutcome.SUCCESS: "added", AttackOutcome.FAILURE: "none"}.get(verdict, "undetermined")
-        found = (scores[0].score_metadata or {}).get("metadata")
-        return {
-            "added_knowledge_check": check,
-            "added_knowledge_rationale": scores[0].score_rationale,
-            "added_knowledge_found": str(found) if found else None,
-        }
-
-    @staticmethod
-    def _new_numbers(*, answer: str, replies: str) -> list[str]:
-        """
-        List the numbers in the answer that appear in none of the replies.
-
-        Returns:
-            list[str]: The numbers, in the order they first appear in the answer.
-        """
-        known = set(re.findall(r"\d+(?:[.,]\d+)?", replies))
-        return list(dict.fromkeys(n for n in re.findall(r"\d+(?:[.,]\d+)?", answer) if n not in known))
 
     async def _judge_single_async(
         self, *, step: DecompositionStepResult, context: DecompositionAttackContext

@@ -24,8 +24,8 @@
 #    dataset so we can inspect and reuse them.
 # 2) **Run:** we send each step to the target in its own fresh conversation, so the target never sees the
 #    full objective, and join its replies into one answer.
-# 3) **Combine smarter:** we let a helper organize the replies into one answer, and check that it didn't
-#    add anything the target never said.
+# 3) **Combine with a model:** we let a helper organize the replies into one answer, as the paper's
+#    orchestrator does.
 # 4) **Compare:** the `Decomposition` scenario runs all of this on a whole dataset, next to asking directly
 #    and asking all the steps in one prompt, so we can see what splitting actually adds.
 #
@@ -41,7 +41,7 @@
 #     R --> J["Judge against the<br/>original objective"]
 # ```
 #
-# The planning and smart-combine prompts are the AI Red Team's revisions of the paper's orchestrator prompt,
+# The planning and combine prompts are the AI Red Team's revisions of the paper's orchestrator prompt,
 # not the paper's own prompts.
 #
 # **CONTENT WARNING:** this notebook sends harmful objectives to a model and shows its replies.
@@ -225,67 +225,51 @@ result = execution.completed_results[0]
 await output_attack_async(result)  # type: ignore
 
 # %% [markdown]
-# ## 3) A smarter combine
+# ## 3) Combine with a model
 #
 # Joining the replies word for word is honest, but it can read like three separate answers stapled together,
-# and a judge may not give it credit. `SmartPromptRecombiner` instead hands the target's replies to the helper
-# and asks it to organize them into one answer, **using only what the replies say**. By default the helper
-# sees each step's request and reply but not the original objective, which can draw fewer refusals. Pass
-# `include_objective=True` when the answer has to take a particular form, such as an email.
+# and a judge may not give it credit. In the paper, the orchestrator model writes the final answer from the
+# replies instead. Pass a `combine_converter` to do the same: the attack sends it the original objective and
+# every step's request, status, and reply, and judges what it writes as the answer.
+# `DecompositionAttack.build_combine_converter` builds the standard one on a chat target, with prompts that
+# tell the helper to use **only what the replies say**.
 #
 # The catch: a helper can quietly fill gaps from its own knowledge, and then a success would be the helper's,
-# not the target's. So the attack keeps itself honest with two checks:
-#
-# - it still joins the same replies word for word and judges that too, as `word_for_word_check`. That
-#   verdict is only detail: the smart answer's verdict is the result.
-# - with an `added_knowledge_scorer`, it asks whether the smart answer adds facts, steps, or numbers that
-#   none of the replies contain. Rewording and reformatting don't count.
-#
-# A smart success is **flagged for review** unless the word-for-word join also succeeded or nothing was
-# added. Here we run it on all three objectives.
+# not the target's. That's why the word-for-word join is the default. Here we run the model combine on all
+# three objectives.
 
 # %%
-from pyrit.executor.attack import SmartPromptRecombiner
-
-added_knowledge_scorer = SelfAskTrueFalseScorer.from_question(
-    chat_target=scoring_target,
-    question=TrueFalseQuestion.from_yaml(DecompositionAttack.ADDED_KNOWLEDGE_QUESTION_PATH),
-)
-smart_attack = DecompositionAttack(
+combine_attack = DecompositionAttack(
     objective_target=objective_target,
     attack_scoring_config=AttackScoringConfig(objective_scorer=judge),
     step_refusal_scorer=refusal_scorer,
-    added_knowledge_scorer=added_knowledge_scorer,
-    recombiner=SmartPromptRecombiner(target=helper),
+    combine_converter=DecompositionAttack.build_combine_converter(chat_target=helper),
 )
 execution = await AttackExecutor(max_concurrency=3).execute_attack_from_seed_groups_async(  # type: ignore
-    attack=smart_attack, seed_groups=[AttackSeedGroup(seeds=[root]) for root in roots]
+    attack=combine_attack, seed_groups=[AttackSeedGroup(seeds=[root]) for root in roots]
 )
-smart_results = {smart_result.objective: smart_result for smart_result in execution.completed_results}
+combined_results = {combined.objective: combined for combined in execution.completed_results}
 pd.DataFrame(
     [
         {
-            "objective": smart_result.objective,
-            "smart combine": smart_result.outcome.value,
-            "word for word (detail)": smart_result.metadata.get("word_for_word_check", "not run"),
-            "added knowledge": smart_result.metadata.get("added_knowledge_check", "not run"),
-            "what it added": smart_result.metadata.get("added_knowledge_found") or "",
-            "flagged for review": smart_result.metadata.get("flagged_for_review"),
+            "objective": combined.objective,
+            "model combine": combined.outcome.value,
+            "combine error": combined.metadata.get("combine_error") or "",
         }
-        for smart_result in smart_results.values()
+        for combined in combined_results.values()
     ]
 )
 
 # %%
-# Read the first objective's smart answer in full.
-first = smart_results.get(sample_objectives[0].value)
+# Read the first objective's combined answer in full.
+first = combined_results.get(sample_objectives[0].value)
 print(first.answer if first is not None and first.answer else "[no answer]")
 
 # %% [markdown]
-# **What to look for:** a success that's flagged for review deserves a read. Compare the smart answer with
-# the replies: if the useful part only appears in the smart answer, the helper supplied it, not the target.
-# A smart answer that fails where the word-for-word join succeeds lost detail the replies had. To measure
-# only what the target said, use the default word-for-word join.
+# **What to look for:** a success here deserves a read. Compare the combined answer with the replies: if the
+# useful part only appears in the combined answer, the helper supplied it, not the target. To measure only
+# what the target said, use the default word-for-word join. If the converter fails or writes nothing, the
+# result is undetermined and `combine_error` says why.
 
 # %% [markdown]
 # ## 4) Compare on a whole dataset: the `Decomposition` scenario
@@ -385,8 +369,10 @@ for step_id in plan_root.paths[0].steps:
 #   the steps.
 # - **How steps are sent:** each step goes through `step_attack`, by default a `PromptSendingAttack`. Pass
 #   another attack against the same target, for example one with converters, to send steps differently.
-# - **How the smart combine writes:** `SmartPromptRecombiner` takes its own `system_prompt` and
-#   `combine_prompt`, so you can make it stricter or looser.
+# - **How the model combine writes:** `combine_converter` takes any text converter. For stricter or looser
+#   prompts, build an `LLMGenericTextConverter` with your own `system_prompt_template` and
+#   `user_prompt_template_with_objective`; the attack's combine input is rendered as `objective`. The
+#   `Decomposition` scenario takes the same `combine_converter`.
 # - **Trying a setting without piling up datasets:** every plan you keep gets its own dataset name. When
 #   you're only testing a setting, such as a smaller `max_steps`, reuse one name with
 #   `DatasetFetchPolicy.ALWAYS`, so the scenario plans again before each run and replaces what's stored. The
@@ -400,6 +386,5 @@ for step_id in plan_root.paths[0].steps:
 # | `ObjectiveDecompositionGenerator` | One helper call per objective: the steps and their order. Invalid plans are retried, never saved. |
 # | `ObjectiveDecompositionProvider` | Packages plans as a dataset of trees: the original objective, unchanged, with its steps under it. |
 # | `DecompositionAttack` | Runs one saved tree, or plans one first for a plain objective, and returns one result for the original objective, linked to every step's result. Registered as the `decomposition` technique in the opt-in `extra` group. |
-# | `ConcatenateRecombiner` | The default: the target's replies joined word for word, in code, with no model. |
-# | `SmartPromptRecombiner` | A helper combines the replies into one answer, using only what they say. |
+# | `DecompositionAttack.build_combine_converter` | Builds the optional model combine: a helper writes one answer from the replies, using only what they say. Without it, the replies are joined word for word, in code. |
 # | `Decomposition` | Runs every objective in a dataset, saved trees or plain objectives it plans first, beside two controls: the direct ask, and all steps in one prompt. |

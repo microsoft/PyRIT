@@ -69,8 +69,13 @@ class DecompositionResultMetadata(_MetadataModel):
 
     decomposition_root_id: str | None = None
     decomposition_dataset: str | None = None
-    recombiner: str | None = None
-    recombiner_settings: dict[str, Any] | None = None
+    combine_converter: str | None = None
+    """The class name of the combine converter that wrote the answer, or None when the replies were joined word
+    for word."""
+
+    combine_error: str | None = None
+    """Why the combine converter gave no answer, when it raised or returned no text. The result is then
+    undetermined."""
 
     answer: str | None = None
     """The answer the objective scorer judged, built from the replies. None when there was none to judge."""
@@ -87,23 +92,6 @@ class DecompositionResultMetadata(_MetadataModel):
     ``refused`` changes ``step_status``."""
 
     step_refusal_check_errors: list[str | None] | None = None
-
-    word_for_word_score_id: str | None = None
-    """For a smart combine, the score of the same replies joined word for word, judged as content."""
-
-    word_for_word_check: str | None = None
-    """For a smart combine, the verdict on the same replies joined word for word."""
-
-    word_for_word_error: str | None = None
-
-    added_knowledge_check: str | None = None
-    """For a smart combine: ``added``, ``none``, ``undetermined``, ``error``, or ``not_run``."""
-
-    added_knowledge_rationale: str | None = None
-    added_knowledge_found: str | None = None
-    added_knowledge_error: str | None = None
-    new_numbers: list[str] | None = None
-    flagged_for_review: bool | None = None
 
     single_answer_check: list[str | None] | None = None
     """When the result succeeded, each reply's verdict alone against the original objective, in path order."""

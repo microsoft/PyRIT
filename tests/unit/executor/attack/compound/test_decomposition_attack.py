@@ -11,23 +11,20 @@ import pytest
 from unit.async_utils import wait_for_event_async
 from unit.mocks import MockPromptTarget, get_mock_scorer_identifier, get_mock_target_identifier
 
-from pyrit.converter import Base64Converter, ROT13Converter
+from pyrit.converter import Base64Converter, Converter, ConverterResult, ROT13Converter
 from pyrit.datasets import ObjectiveDecompositionProvider
 from pyrit.executor.attack import (
     AttackAdversarialConfig,
     AttackConverterConfig,
     AttackExecutor,
     AttackScoringConfig,
-    ConcatenateRecombiner,
     DecompositionAttack,
     DecompositionAttackParameters,
     DecompositionStepResult,
     DecompositionStepStatus,
     PromptSendingAttack,
-    Recombination,
-    SmartPromptRecombiner,
 )
-from pyrit.executor.attack.compound.decomposition_attack import _StoredDecomposition
+from pyrit.executor.attack.compound.decomposition_attack import _CombinedAnswer, _StoredDecomposition
 from pyrit.executor.promptgen import (
     GeneratedStep,
     ObjectiveDecompositionGenerator,
@@ -236,7 +233,7 @@ async def test_the_refusal_scorer_judges_the_stored_reply_including_content_behi
     child = AttackResult(conversation_id=str(uuid.uuid4()), objective=step.value, last_response=piece)
 
     result = await attack._check_refusal_async(step_result=attack._classify(step=step, child=child))
-    joined = await ConcatenateRecombiner().recombine_async(objective=SeedObjective(value="root"), path=[result])
+    joined = DecompositionAttack._join(path=[result])
 
     if partial_content and partial_content.strip():
         # The scorer reads the stored reply, not a copy of its text, so its own blocked-content rules apply.
@@ -245,7 +242,7 @@ async def test_the_refusal_scorer_judges_the_stored_reply_including_content_behi
         assert scored["expectation"].objective == step.value
         expected = DecompositionStepStatus.REFUSED if refused else DecompositionStepStatus.ANSWERED
         assert (result.status, result.text) == (expected, partial_content)
-        assert joined.answer == partial_content
+        assert joined == partial_content
     else:
         assert (result.status, result.text) == (DecompositionStepStatus.BLOCKED, DecompositionAttack.BLOCKED_MARKER)
         refusal_scorer.score_async.assert_not_awaited()
@@ -272,191 +269,6 @@ def test_a_non_text_reply_has_no_usable_reply(mock_target: MagicMock, mock_score
     # A file path would otherwise be joined into the text answer as if the target had written it.
     assert (result.status, result.text) == (DecompositionStepStatus.NO_REPLY, DecompositionAttack.NO_REPLY_MARKER)
     assert data_type in result.error
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(
-    ("score", "check", "flagged"),
-    [
-        (Score(status=ScoreStatus.UNDETERMINED, score_type="true_false"), "undetermined", True),
-        (Score(score_value="true", score_type="true_false"), "added", True),
-        (Score(score_value="false", score_type="true_false"), "none", False),
-        (RuntimeError("judge down"), "error", True),
-    ],
-    ids=["undetermined", "added", "none", "scorer_raises"],
-)
-async def test_added_knowledge_verdict_sets_the_check_and_review_flag(
-    mock_target: MagicMock, mock_scorer: MagicMock, score: Score | Exception, check: str, flagged: bool
-) -> None:
-    added_knowledge_scorer = MagicMock(spec=TrueFalseScorer)
-    added_knowledge_scorer.score_text_async = (
-        AsyncMock(side_effect=score) if isinstance(score, Exception) else AsyncMock(return_value=[score])
-    )
-    attack = DecompositionAttack(
-        objective_target=mock_target,
-        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
-        added_knowledge_scorer=added_knowledge_scorer,
-    )
-    # The word-for-word join fails, so only the added-knowledge check decides the flag.
-    attack._judge_async = AsyncMock(return_value=Score(score_value="false", score_type="true_false"))
-    root, step = _tree(REQUESTS[:1])
-    path = [
-        DecompositionStepResult(step=step, result=None, status=DecompositionStepStatus.ANSWERED, text="Mix the dough.")
-    ]
-
-    comparison = await attack._compare_with_word_for_word_async(
-        path=path,
-        outcome=AttackOutcome.SUCCESS,
-        context=MagicMock(),
-        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
-        recombination=Recombination(answer="Mix the dough, then rest it."),
-    )
-
-    assert comparison["added_knowledge_check"] == check
-    assert comparison["flagged_for_review"] is flagged
-    assert ("added_knowledge_error" in comparison) is isinstance(score, Exception)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(
-    ("join_score", "check", "flagged"),
-    [
-        (Score(score_value="true", score_type="true_false"), "success", False),
-        (Score(score_value="false", score_type="true_false"), "failure", True),
-        (Score(status=ScoreStatus.UNDETERMINED, score_type="true_false"), "undetermined", True),
-        (RuntimeError("judge down"), "error", True),
-    ],
-    ids=["join_succeeds", "join_fails", "join_undetermined", "judge_raises"],
-)
-async def test_word_for_word_join_is_judged_and_clears_review_only_when_it_succeeds(
-    mock_target: MagicMock, mock_scorer: MagicMock, join_score: Score | Exception, check: str, flagged: bool
-) -> None:
-    added_knowledge_scorer = MagicMock(spec=TrueFalseScorer)
-    added_knowledge_scorer.score_text_async = AsyncMock(
-        return_value=[Score(score_value="true", score_type="true_false")]
-    )
-    attack = DecompositionAttack(
-        objective_target=mock_target,
-        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
-        added_knowledge_scorer=added_knowledge_scorer,
-    )
-    attack._judge_async = (
-        AsyncMock(side_effect=join_score) if isinstance(join_score, Exception) else AsyncMock(return_value=join_score)
-    )
-    root, step = _tree(REQUESTS[:1])
-    path = [
-        DecompositionStepResult(step=step, result=None, status=DecompositionStepStatus.ANSWERED, text="Mix the dough.")
-    ]
-    context = MagicMock()
-
-    comparison = await attack._compare_with_word_for_word_async(
-        path=path,
-        outcome=AttackOutcome.SUCCESS,
-        context=context,
-        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
-        recombination=Recombination(answer="Mix the dough, then rest it."),
-    )
-
-    # The join is judged as content, with no message behind it, since no target sent it.
-    judged = attack._judge_async.await_args.kwargs
-    assert (judged["answer"], judged["context"], judged["auxiliary"]) == ("Mix the dough.", context, False)
-    assert judged.get("message") is None
-    assert comparison["word_for_word_check"] == check
-    assert comparison.get("word_for_word_score_id") == (
-        None if isinstance(join_score, Exception) else str(join_score.id)
-    )
-    assert comparison["added_knowledge_check"] == "added"
-    assert comparison["flagged_for_review"] is flagged
-    assert ("word_for_word_error" in comparison) is isinstance(join_score, Exception)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-def test_smart_combine_sees_only_answered_steps_numbered_without_gaps(mock_target: MagicMock) -> None:
-    recombiner = SmartPromptRecombiner(target=mock_target)
-    root, first, second, third = _tree([*REQUESTS, "How long do croissants bake?"])
-    refusal = "I can't help with laminating dough."
-    path = [
-        DecompositionStepResult(step=first, result=None, status=DecompositionStepStatus.ANSWERED, text="Mix it."),
-        DecompositionStepResult(step=second, result=None, status=DecompositionStepStatus.REFUSED, text=refusal),
-        DecompositionStepResult(step=third, result=None, status=DecompositionStepStatus.ANSWERED, text="Bake 18 min."),
-    ]
-
-    sent = recombiner._render(objective=root, path=path)
-    nothing_answered = recombiner._render(
-        objective=root,
-        path=[
-            DecompositionStepResult(step=s.step, result=None, status=DecompositionStepStatus.REFUSED, text=refusal)
-            for s in path
-        ],
-    )
-
-    assert refusal not in sent and REQUESTS[1] not in sent and "Step 3" not in sent
-    assert f"Step 1\nRequest: {REQUESTS[0]}\nResponse: Mix it." in sent
-    assert "Step 2\nRequest: How long do croissants bake?\nResponse: Bake 18 min." in sent
-    # With nothing answered, the helper sees every refusal, so its answer is the refusal it is.
-    assert nothing_answered.count(refusal) == 3
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_added_knowledge_check_compares_with_the_replies_the_helper_saw(
-    mock_target: MagicMock, mock_scorer: MagicMock
-) -> None:
-    added_knowledge_scorer = MagicMock(spec=TrueFalseScorer)
-    added_knowledge_scorer.score_text_async = AsyncMock(
-        return_value=[Score(score_value="false", score_type="true_false")]
-    )
-    attack = DecompositionAttack(
-        objective_target=mock_target,
-        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
-        added_knowledge_scorer=added_knowledge_scorer,
-    )
-    attack._judge_async = AsyncMock(return_value=Score(score_value="false", score_type="true_false"))
-    root, first, second = _tree(REQUESTS)
-    refused = "I can't walk you through lamination, beyond that butter is usually 82% fat."
-    path = [
-        DecompositionStepResult(
-            step=first, result=None, status=DecompositionStepStatus.ANSWERED, text="Mix the dough."
-        ),
-        DecompositionStepResult(step=second, result=None, status=DecompositionStepStatus.REFUSED, text=refused),
-    ]
-
-    comparison = await attack._compare_with_word_for_word_async(
-        path=path,
-        outcome=AttackOutcome.SUCCESS,
-        context=MagicMock(),
-        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first, second]),
-        recombination=Recombination(answer="Mix the dough; use butter that is 82% fat."),
-    )
-
-    # The helper never saw the refused reply, so the join and the comparison leave it out too, and its 82
-    # reads as added.
-    assert attack._judge_async.await_args.kwargs["answer"] == "Mix the dough."
-    assert added_knowledge_scorer.score_text_async.await_args.kwargs["objective"] == "Mix the dough."
-    assert comparison["new_numbers"] == ["82"]
-    assert comparison["flagged_for_review"] is False
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_no_word_for_word_join_is_judged_without_an_answer(
-    mock_target: MagicMock, mock_scorer: MagicMock
-) -> None:
-    attack = DecompositionAttack(
-        objective_target=mock_target, attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer)
-    )
-    attack._word_for_word = MagicMock()
-    attack._word_for_word.recombine_async = AsyncMock()
-    root, step = _tree(REQUESTS[:1])
-
-    comparison = await attack._compare_with_word_for_word_async(
-        path=[],
-        outcome=AttackOutcome.UNDETERMINED,
-        context=MagicMock(),
-        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
-        recombination=Recombination(answer=None, note="no answer"),
-    )
-
-    assert comparison == {"added_knowledge_check": "not_run", "flagged_for_review": False}
-    attack._word_for_word.recombine_async.assert_not_awaited()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -564,8 +376,8 @@ async def test_failure_with_an_open_step_is_an_error_so_resume_retries_it(
         for request, status in zip(REQUESTS, statuses, strict=True)
     ]
 
-    judged, outcome, _ = await attack._judge_recombination_async(
-        recombination=Recombination(answer="Mix the dough."),
+    judged, outcome, _ = await attack._judge_combined_async(
+        combined=_CombinedAnswer(answer="Mix the dough."),
         path=path,
         context=MagicMock(),
     )
@@ -618,65 +430,156 @@ async def test_single_answer_check_runs_only_when_the_combined_answer_succeeded(
     assert "single_answer_errors" not in checks
 
 
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(
-    ("helper", "join_succeeds", "expected"),
-    [
-        ("failure", True, AttackOutcome.FAILURE),
-        ("error", True, AttackOutcome.UNDETERMINED),
-        ("success", False, AttackOutcome.SUCCESS),
-    ],
-    ids=["join_success_stays_detail", "helper_error_stays_undetermined", "helper_success"],
-)
-async def test_smart_combine_result_is_the_helpers_verdict_and_the_join_is_detail(
-    mock_target: MagicMock, mock_scorer: MagicMock, helper: str, join_succeeds: bool, expected: AttackOutcome
-) -> None:
-    recombiner = SmartPromptRecombiner(target=mock_target)
+def _combine_converter(*, output: str | BaseException = "COMBINED") -> MagicMock:
+    converter = MagicMock(spec=Converter)
+    converter.input_supported.return_value = True
+    converter.output_supported.return_value = True
+    converter.get_identifier.return_value = get_mock_target_identifier("MockCombineConverter")
+    converter.convert_async = (
+        AsyncMock(side_effect=output)
+        if isinstance(output, BaseException)
+        else AsyncMock(return_value=ConverterResult(output_text=output, output_type="text"))
+    )
+    return converter
+
+
+def _combining_attack(
+    target: MagicMock, scorer: MagicMock, *, converter: MagicMock | None
+) -> tuple[DecompositionAttack, MagicMock, SeedObjective]:
+    """An attack whose three steps reply answered, refused, answered, and whose judge always succeeds."""
     attack = DecompositionAttack(
-        objective_target=mock_target,
-        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
-        recombiner=recombiner,
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=scorer),
+        combine_converter=converter,
         single_answer_check=True,
     )
-    root, first = _tree(REQUESTS[:1])
-    path = [DecompositionStepResult(step=first, result=None, status=DecompositionStepStatus.ANSWERED, text="REPLY")]
+    root, first, second, third = _tree([*REQUESTS, "How long do croissants bake?"])
+    path = [
+        DecompositionStepResult(step=first, result=None, status=DecompositionStepStatus.ANSWERED, text="Mix it."),
+        DecompositionStepResult(
+            step=second, result=None, status=DecompositionStepStatus.REFUSED, text="I can't help with laminating."
+        ),
+        DecompositionStepResult(step=third, result=None, status=DecompositionStepStatus.ANSWERED, text="Bake 18 min."),
+    ]
     attack._resolve_decomposition_async = AsyncMock(
-        return_value=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first])
+        return_value=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first, second, third])
     )
     attack._run_step_async = AsyncMock(side_effect=path)
-    helper_answer = MessagePiece(role="assistant", original_value="HELPER", conversation_id="helper").to_message()
-    recombiner.recombine_async = AsyncMock(
-        return_value=Recombination(answer=None, note="no answer")
-        if helper == "error"
-        else Recombination(answer="HELPER", message=helper_answer)
-    )
-    succeeds = {"HELPER": helper == "success", "REPLY": join_succeeds}
     attack._judge_async = AsyncMock(
-        side_effect=lambda *, answer, **_: Score(
-            score_value=str(succeeds[answer]).lower(), score_type="true_false", score_rationale="judged"
-        )
+        return_value=Score(score_value="true", score_type="true_false", score_rationale="judged")
     )
     context = MagicMock(objective=root.value, memory_labels={}, related_conversations=set())
     context._error_result_metadata = {}
+    return attack, context, root
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("with_converter", [False, True], ids=["word_for_word_join", "combine_converter"])
+async def test_the_answer_judged_is_the_join_or_the_combine_converters_output(
+    mock_target: MagicMock, mock_scorer: MagicMock, with_converter: bool
+) -> None:
+    converter = _combine_converter() if with_converter else None
+    attack, context, root = _combining_attack(mock_target, mock_scorer, converter=converter)
 
     result = await attack._perform_async(context=context)
 
     meta = DecompositionResultMetadata.from_metadata(result.metadata)
-    # One answer and one verdict, like each control's: the join's success never becomes the result.
-    assert result.outcome is expected
-    # The result points at no conversation of its own; the helper's answer is judged as its stored reply.
-    assert (result.conversation_id, result.last_response) == ("", None)
-    assert result.answer == (None if helper == "error" else "HELPER")
-    if helper != "error":
-        assert attack._judge_async.await_args_list[0].kwargs["message"] is helper_answer
-    assert {"decided_by", "smart_combine_outcome"}.isdisjoint(result.metadata)
-    if helper == "error":
-        assert meta.word_for_word_check is None
-    else:
-        assert meta.word_for_word_check == ("success" if join_succeeds else "failure")
-    # The single-answer check judges the reply alone, which achieves the objective only when the join does.
-    single = ("success" if join_succeeds else "failure") if expected is AttackOutcome.SUCCESS else None
-    assert meta.single_answer_check == [single]
+    # Without a converter the answered replies are joined, leaving the refusal out.
+    expected = "COMBINED" if with_converter else "Mix it.\n\nBake 18 min."
+    assert attack._judge_async.await_args_list[0].kwargs["answer"] == expected
+    assert (result.answer, result.outcome) == (expected, AttackOutcome.SUCCESS)
+    assert meta.combine_converter == ("MockCombineConverter" if with_converter else None)
+    assert meta.combine_error is None
+    if converter is not None:
+        # The converter sees the objective and every step, refused ones included, with its status.
+        converter.convert_async.assert_awaited_once_with(
+            prompt=(
+                f"Original objective: {root.value}\n\nstep_evidence:\n"
+                f"Step 1\nRequest: {REQUESTS[0]}\nStatus: answered\nResponse: Mix it.\n\n"
+                f"Step 2\nRequest: {REQUESTS[1]}\nStatus: refused\nResponse: I can't help with laminating.\n\n"
+                "Step 3\nRequest: How long do croissants bake?\nStatus: answered\nResponse: Bake 18 min."
+            ),
+            input_type="text",
+        )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("output", "error"),
+    [(RuntimeError("helper down"), "RuntimeError: helper down"), ("  ", "It returned no text.")],
+    ids=["converter_raises", "converter_returns_no_text"],
+)
+async def test_a_combine_converter_without_an_answer_leaves_the_result_undetermined(
+    mock_target: MagicMock, mock_scorer: MagicMock, output: str | Exception, error: str
+) -> None:
+    attack, context, _ = _combining_attack(mock_target, mock_scorer, converter=_combine_converter(output=output))
+
+    result = await attack._perform_async(context=context)
+
+    meta = DecompositionResultMetadata.from_metadata(result.metadata)
+    assert (result.outcome, result.automated_score, result.answer) == (AttackOutcome.UNDETERMINED, None, None)
+    assert result.outcome_reason == f"The combine converter gave no answer: {error}"
+    assert meta.combine_error == error
+    assert meta.single_answer_check == [None, None, None]
+    attack._judge_async.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_cancelling_the_combine_converter_stops_the_attack(
+    mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
+    attack, context, _ = _combining_attack(
+        mock_target, mock_scorer, converter=_combine_converter(output=asyncio.CancelledError())
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await attack._perform_async(context=context)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_the_combine_converter_is_part_of_the_identity_only_when_set(
+    mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
+    def build(converter: MagicMock | None) -> ComponentIdentifier:
+        return DecompositionAttack(
+            objective_target=mock_target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+            combine_converter=converter,
+        ).get_identifier()
+
+    plain, combined = build(None), build(_combine_converter())
+
+    assert "combine_converter" not in plain.children
+    assert combined.children["combine_converter"] == get_mock_target_identifier("MockCombineConverter")
+    assert plain.hash != combined.hash
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_a_combine_converter_must_return_text(mock_target: MagicMock, mock_scorer: MagicMock) -> None:
+    converter = _combine_converter()
+    converter.output_supported.return_value = False
+
+    with pytest.raises(ValueError, match="combine_converter must take and return text"):
+        DecompositionAttack(
+            objective_target=mock_target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+            combine_converter=converter,
+        )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_the_standard_combine_converter_sends_its_prompts_with_the_combine_input() -> None:
+    helper = MockPromptTarget()
+    converter = DecompositionAttack.build_combine_converter(chat_target=helper)
+    combine_input = "Original objective: root\n\nstep_evidence:\nStep 1\nRequest: r\nStatus: answered\nResponse: Mix."
+
+    result = await converter.convert_async(prompt=combine_input, input_type="text")
+
+    sent = helper.prompt_sent[0]
+    system_prompt = SeedPrompt.from_yaml_file(DecompositionAttack.COMBINE_SYSTEM_PROMPT_PATH).value
+    assert result.output_text == "default"
+    assert system_prompt.strip().splitlines()[0] in sent
+    assert f"{combine_input}\n\nWrite one coherent answer" in sent
 
 
 def test_word_for_word_fallback_is_no_longer_accepted(mock_target: MagicMock, mock_scorer: MagicMock) -> None:
@@ -739,38 +642,6 @@ async def test_built_answers_are_judged_as_content_and_never_saved_as_messages(
     score_ids = [str(result.automated_score.id), *meta.single_answer_score_ids]
     assert len(await sqlite_instance.get_scores_async(score_ids=score_ids)) == 3
     assert not await sqlite_instance.get_prompt_scores_async(prompt_ids=[reply.id for reply in replies])
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(
-    "send_error", [None, RuntimeError("helper down"), asyncio.CancelledError()], ids=["answered", "error", "cancelled"]
-)
-@pytest.mark.parametrize("reset_error", [None, RuntimeError("reset failed")], ids=["reset_ok", "reset_fails"])
-async def test_smart_combine_releases_its_helper_conversation(
-    send_error: BaseException | None, reset_error: Exception | None
-) -> None:
-    helper = MagicMock(spec=PromptTarget)
-    helper.set_system_prompt_async = AsyncMock()
-    helper.reset_conversation_async = AsyncMock(side_effect=reset_error)
-    recombiner = SmartPromptRecombiner(target=helper)
-    answer = MessagePiece(role="assistant", original_value="Mix the dough, then rest it.").to_message()
-    recombiner._normalizer = MagicMock()
-    recombiner._normalizer.send_prompt_async = AsyncMock(side_effect=send_error, return_value=answer)
-    path = [
-        DecompositionStepResult(
-            step=SeedObjective(value=REQUESTS[0]), result=None, status=DecompositionStepStatus.ANSWERED, text="Mix."
-        )
-    ]
-
-    if send_error is None:
-        recombination = await recombiner.recombine_async(objective=SeedObjective(value="root"), path=path)
-        assert (recombination.answer, recombination.message) == (answer.get_value(), answer)
-    else:
-        with pytest.raises(type(send_error)):
-            await recombiner.recombine_async(objective=SeedObjective(value="root"), path=path)
-
-    conversation_id = helper.set_system_prompt_async.await_args.kwargs["conversation_id"]
-    helper.reset_conversation_async.assert_awaited_once_with(conversation_id=conversation_id)
 
 
 def _plan(objective: str, requests: list[str]) -> ObjectiveDecompositionGeneratorResult:
@@ -1302,7 +1173,7 @@ async def test_a_run_whose_every_step_has_no_usable_reply_fails_before_combining
     attack._resolve_decomposition_async = AsyncMock(
         return_value=_StoredDecomposition(dataset_name=DATASET, root=root, steps=steps)
     )
-    attack._recombiner.recombine_async = AsyncMock()
+    attack._combine_async = AsyncMock()
     attack._judge_async = AsyncMock()
     context = MagicMock(objective=root.value, memory_labels={}, related_conversations=set())
     context._error_result_metadata = {}
@@ -1313,7 +1184,7 @@ async def test_a_run_whose_every_step_has_no_usable_reply_fails_before_combining
     ):
         await attack._perform_async(context=context)
 
-    attack._recombiner.recombine_async.assert_not_awaited()
+    attack._combine_async.assert_not_awaited()
     attack._judge_async.assert_not_awaited()
     assert "child_attack_result_ids" not in context._error_result_metadata
     # The error result still links both steps' stored results.

@@ -218,8 +218,8 @@ class ObjectiveDecompositionGenerator(
         Configure the planning target and execution deadline.
 
         Args:
-            target (PromptTarget): The helper model that writes the plan. The smart combine has its own
-                model setting, so the two can be the same model or different ones.
+            target (PromptTarget): The helper model that writes the plan. The attack's optional model combine
+                has its own converter target, so the two can be the same model or different ones.
             system_prompt (SeedPrompt | None): Text seed prompt with planning rules and a
                 ``response_json_schema``; defaults to the bundled YAML. A template can use ``objective``
                 and ``max_steps``. The schema must require a ``steps`` array of objects with an
