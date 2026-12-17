@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
 
 import { Tooltip } from '@fluentui/react-components'
@@ -36,6 +36,11 @@ export default function PaneResizeHandle({ width, min, max, onPreview, onResize 
   const [announcement, setAnnouncement] = useState('')
   const drag = useRef<Drag | null>(null)
 
+  // Removing a captured handle can end a drag without delivering a pointer event to it.
+  useEffect(() => () => {
+    if (drag.current?.moved) onPreview(null)
+  }, [onPreview])
+
   const clamp = (value: number): number => Math.min(max, Math.max(min, value))
   const reset = (): void => {
     onResize(AGENT_PANE_DEFAULT_WIDTH_PX)
@@ -43,7 +48,7 @@ export default function PaneResizeHandle({ width, min, max, onPreview, onResize 
   }
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>): void => {
-    if (event.button !== 0) return
+    if (event.button !== 0 || drag.current) return
     event.currentTarget.setPointerCapture(event.pointerId)
     drag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: width, moved: false, width }
   }
@@ -65,7 +70,8 @@ export default function PaneResizeHandle({ width, min, max, onPreview, onResize 
     onResize(current.width)
     onPreview(null)
   }
-  const handlePointerCancel = (): void => {
+  const handlePointerCancel = (event: PointerEvent<HTMLDivElement>): void => {
+    if (drag.current?.pointerId !== event.pointerId) return
     drag.current = null
     onPreview(null)
   }
@@ -97,6 +103,7 @@ export default function PaneResizeHandle({ width, min, max, onPreview, onResize 
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
+          onLostPointerCapture={handlePointerCancel}
           onDoubleClick={reset}
           onKeyDown={handleKeyDown}
         />

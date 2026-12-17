@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import PaneResizeHandle from './PaneResizeHandle'
@@ -82,6 +82,29 @@ describe('PaneResizeHandle', () => {
     expect(onResize.mock.calls).toEqual([[600]])
     expect(onPreview).toHaveBeenLastCalledWith(null)
     expect(handle()).toHaveAttribute('aria-valuenow', '600')
+  })
+
+  it.each(['unmount', 'lostpointercapture', 'pointercancel'])('discards the preview on %s', async (end: string) => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    const onPreview = jest.fn()
+    const onResize = jest.fn()
+    const { unmount } = render(<Harness onPreview={onPreview} onResize={onResize} />)
+    await user.pointer([
+      { keys: '[MouseLeft>]', target: handle(), coords: { clientX: 500 } },
+      { target: handle(), coords: { clientX: 450 } },
+    ])
+    expect(onPreview).toHaveBeenLastCalledWith(440)
+
+    if (end === 'unmount') {
+      unmount()
+    } else {
+      // jsdom's Event constructor ignores pointerId. user-event uses 1 for the mouse.
+      fireEvent(handle(), Object.assign(new Event(end, { bubbles: true }), { pointerId: 1 }))
+      await user.pointer({ keys: '[/MouseLeft]', target: handle() })
+    }
+
+    expect(onPreview).toHaveBeenLastCalledWith(null)
+    expect(onResize).not.toHaveBeenCalled()
   })
 
   it('should leave the width alone after a click that moves less than 4px', async () => {

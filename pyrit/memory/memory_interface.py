@@ -865,6 +865,9 @@ class MemoryInterface(abc.ABC):
         """
         self.memory_embedding = embedding_model
         self._operation_session: ContextVar[Session | None] = ContextVar("memory_operation_session", default=None)
+        self._pending_embeddings: ContextVar[Mapping[uuid.UUID, EmbeddingDataEntry]] = ContextVar(
+            "memory_pending_embeddings", default=MappingProxyType({})
+        )
         self._async_engines: dict[asyncio.AbstractEventLoop, AsyncEngine] = {}
         self._dataset_upload_leases: dict[uuid.UUID, DatasetUploadLease] = {}
         self._initialized = False
@@ -2148,12 +2151,10 @@ class MemoryInterface(abc.ABC):
             session.add(AgentConversationEntry(conversation))
             session.add(ConversationEntry(conversation=Conversation(conversation_id=str(conversation.id))))
             await session.run_sync(
-                lambda sync_session: self._add_message_pieces_to_session(session=sync_session, message_pieces=pieces)
+                lambda sync_session: self._add_message_pieces_to_session(
+                    session=sync_session, message_pieces=pieces, embeddings=embeddings
+                )
             )
-            if embeddings:
-                # Embeddings reference the message pieces by foreign key.
-                await session.flush()
-                session.add_all(embeddings)
 
     async def mark_copyrit_agent_conversation_updated_async(self, *, conversation_id: uuid.UUID) -> None:
         """
@@ -2698,17 +2699,24 @@ class MemoryInterface(abc.ABC):
         Raises:
             SQLAlchemyError: If the message pieces or converter identifiers cannot be persisted.
         """
+        pending = self._pending_embeddings.get()
         with closing(self._get_session()) as session:
             try:
-                self._add_message_pieces_to_session(session=session, message_pieces=message_pieces)
+                self._add_message_pieces_to_session(
+                    session=session,
+                    message_pieces=message_pieces,
+                    embeddings=[pending[piece.id] for piece in message_pieces if piece.id in pending],
+                )
                 session.commit()
             except SQLAlchemyError as e:
                 session.rollback()
                 logger.exception(f"Error inserting prompt memory entries: {e}")
                 raise
 
-    def _add_message_pieces_to_session(self, *, session: Session, message_pieces: Sequence[MessagePiece]) -> None:
-        """Insert pieces and their identifiers in the caller's transaction, without committing."""
+    def _add_message_pieces_to_session(
+        self, *, session: Session, message_pieces: Sequence[MessagePiece], embeddings: Sequence[EmbeddingDataEntry] = ()
+    ) -> None:
+        """Insert pieces, identifiers, and embeddings in the caller's transaction, without committing."""
         pieces = [piece for piece in message_pieces if not piece.not_in_memory]
         self._validate_persistable_conversation_ids(message_pieces=pieces)
         entries = [PromptMemoryEntry(entry=piece) for piece in pieces]
@@ -2731,6 +2739,10 @@ class MemoryInterface(abc.ABC):
                     )
                 )
         session.add_all(entries)
+        if embeddings:
+            # Embeddings reference the message pieces by foreign key.
+            session.flush()
+            session.add_all(embeddings)
 
     @staticmethod
     def _validate_persistable_conversation_ids(*, message_pieces: Sequence[MessagePiece]) -> None:
@@ -3336,12 +3348,6 @@ class MemoryInterface(abc.ABC):
                 "attack_technique_identifier_hash": attack_technique_identifier_hash,
             },
         )
-
-    def _add_embeddings_to_memory(self, *, embedding_data: Sequence[EmbeddingDataEntry]) -> None:
-        """
-        Insert embedding data into memory storage.
-        """
-        self._insert_entries(entries=embedding_data)
 
     def _query_entries(
         self,
@@ -5150,22 +5156,17 @@ class MemoryInterface(abc.ABC):
         Args:
             request (Message): The message to add to the memory.
         """
-        if not self._persist_messages([request]):
+        stored = self._messages_to_store([request])
+        if not stored:
             return
-        if self.memory_embedding:
-            embedding_entries = [
-                self.memory_embedding.generate_embedding_memory_data(message_piece=piece)
-                for piece in request.message_pieces
-                if not piece.not_in_memory and piece.converted_value_data_type == "text"
-            ]
-            self._add_embeddings_to_memory(embedding_data=embedding_entries)
+        self._persist_messages(messages=stored, embeddings=self._generate_message_embeddings(request.message_pieces))
 
-    def _persist_messages(self, messages: Sequence[Message]) -> Sequence[MessagePiece]:
+    def _messages_to_store(self, messages: Sequence[Message]) -> list[Message]:
         """
-        Append one conversation's messages in a single insert transaction.
+        Validate the batch before calling an embedding provider.
 
         Returns:
-            Sequence[MessagePiece]: The pieces passed to storage, for optional embedding.
+            list[Message]: Messages with at least one piece to persist.
 
         Raises:
             ValueError: If the messages are invalid or belong to different conversations.
@@ -5175,18 +5176,25 @@ class MemoryInterface(abc.ABC):
             message.validate()
             if any(not piece.not_in_memory for piece in message.message_pieces):
                 stored.append(message)
-        if not stored:
-            return ()
         if any(message.conversation_id != stored[0].conversation_id for message in stored[1:]):
             raise ValueError("Messages must belong to the same conversation.")
-        self._update_sequence(messages=stored)
-        pieces = flatten_to_message_pieces(stored)
-        self._dispatch_memory_operation(
-            "add_message_pieces_to_memory",
-            self._execute_add_message_pieces_to_memory,
-            message_pieces=pieces,
-        )
-        return pieces
+        if stored:
+            self._validate_persistable_conversation_ids(message_pieces=stored[0].message_pieces)
+        return stored
+
+    def _persist_messages(self, *, messages: Sequence[Message], embeddings: Sequence[EmbeddingDataEntry]) -> None:
+        """Assign sequences after embedding generation and commit the batch in one transaction."""
+        self._update_sequence(messages=messages)
+        # Legacy write overrides accept only message_pieces. Keep embeddings local to this dispatch.
+        token = self._pending_embeddings.set({entry.id: entry for entry in embeddings})
+        try:
+            self._dispatch_memory_operation(
+                "add_message_pieces_to_memory",
+                self._execute_add_message_pieces_to_memory,
+                message_pieces=flatten_to_message_pieces(messages),
+            )
+        finally:
+            self._pending_embeddings.reset(token)
 
     def _update_sequence(self, *, messages: Sequence[Message]) -> None:
         """Assign consecutive sequence numbers, keeping each message's pieces together."""
@@ -11960,9 +11968,9 @@ class MemoryInterface(abc.ABC):
 
     async def add_messages_to_memory_async(self, *, messages: Sequence[Message]) -> None:
         """
-        Append messages to one conversation in order, then generate optional text embeddings.
+        Append messages to one conversation in order, with optional text embeddings.
 
-        The message pieces commit together, so readers never see a partial batch.
+        Generate embeddings before the write. The pieces and their embeddings commit together.
 
         Args:
             messages (Sequence[Message]): Messages to append, each assigned the next sequence number.
@@ -11970,10 +11978,11 @@ class MemoryInterface(abc.ABC):
         Raises:
             ValueError: If the messages are invalid or belong to different conversations.
         """
-        pieces = await self._run_database_operation_async(self._persist_messages, messages)
-        entries = await self._generate_message_embeddings_async(pieces)
-        if entries:
-            await self._run_database_operation_async(self._add_embeddings_to_memory, embedding_data=entries)
+        stored = self._messages_to_store(messages)
+        if not stored:
+            return
+        embeddings = await self._generate_message_embeddings_async(flatten_to_message_pieces(stored))
+        await self._run_database_operation_async(self._persist_messages, messages=stored, embeddings=embeddings)
 
     async def _generate_message_embeddings_async(self, pieces: Sequence[MessagePiece]) -> list[EmbeddingDataEntry]:
         """
@@ -11982,11 +11991,22 @@ class MemoryInterface(abc.ABC):
         Returns:
             list[EmbeddingDataEntry]: Embeddings for the text pieces selected for storage.
         """
+        if self.memory_embedding is None:
+            return []
+        return await asyncio.to_thread(self._generate_message_embeddings, pieces)
+
+    def _generate_message_embeddings(self, pieces: Sequence[MessagePiece]) -> list[EmbeddingDataEntry]:
+        """
+        Generate embeddings only for persisted text.
+
+        Returns:
+            list[EmbeddingDataEntry]: Each embedding keyed by its message piece ID.
+        """
         embedding = self.memory_embedding
         if embedding is None:
             return []
         return [
-            await asyncio.to_thread(embedding.generate_embedding_memory_data, message_piece=piece)
+            embedding.generate_embedding_memory_data(message_piece=piece)
             for piece in pieces
             if not piece.not_in_memory and piece.converted_value_data_type == "text"
         ]

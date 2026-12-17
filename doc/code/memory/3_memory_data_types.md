@@ -152,7 +152,7 @@ During execution the ID is available as `AttackContext.attack_result_id`, and `g
 
 [`CoPyRITAgentConversation`](../../../pyrit/models/agent_conversation.py) is the header of a conversation with Co-PyRIT's agent. It holds the `id`, `operator` label, `owner_principal` allowed to continue it, `title`, `created_at`, and `updated_at`. See the [memory API reference](../../api/pyrit_memory.md).
 
-Memory generates any embeddings for the first question before opening a transaction. It then saves the header in `AgentConversationEntries`, registers the ID in `Conversations`, and saves the first question and its embeddings together. All messages are ordinary `Message` objects in `PromptMemoryEntries` under that ID. Each tool call message and its results commit together.
+Memory saves the header in `AgentConversationEntries`, registers the ID in `Conversations`, and saves the first question in one transaction. All messages are ordinary `Message` objects in `PromptMemoryEntries` under that ID. Memory generates optional text embeddings before each write and commits them with their messages. Each tool round commits separately, so a failed reply doesn't discard completed lookups.
 
 The conversation belongs to no attack execution, so attack history, attack analytics, and a `BatchScorer` run with labels leave it out. Readers of every piece, such as `ConversationAnalytics` or a `BatchScorer` run with only a time window, include it, as they include judge and adversarial conversations.
 
