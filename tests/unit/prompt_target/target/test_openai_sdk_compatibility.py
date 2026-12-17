@@ -121,6 +121,107 @@ async def test_sdk_request_and_response_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_custom_key_header_resolves_provider_per_request_async(http_module: ModuleType) -> None:
+    sent: list[Any] = []
+
+    def respond(request: Any) -> Any:
+        sent.append(request.headers)
+        return http_module.Response(200, json=_response_payload(OpenAIResponseTarget))
+
+    provider = AsyncMock(side_effect=["first-key", "next-key"])
+    async with http_module.AsyncClient(transport=http_module.MockTransport(respond)) as client:
+        target = OpenAIResponseTarget(
+            endpoint="https://gateway.test/v1",
+            model_name="test-model",
+            api_key=provider,
+            api_key_header="Ocp-Apim-Subscription-Key",
+            headers='{"X-Route": "blue"}',
+            httpx_client_kwargs={"http_client": client},
+        )
+        for _ in range(2):
+            await target.send_prompt_async(message=Message.from_prompt(prompt="hello", role="user"))
+
+    assert [headers.get_list("ocp-apim-subscription-key") for headers in sent] == [["first-key"], ["next-key"]]
+    assert all("Authorization" not in headers and headers["X-Route"] == "blue" for headers in sent)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_custom_key_header_survives_sdk_copies_async(http_module: ModuleType) -> None:
+    sent: list[str] = []
+
+    def respond(request: Any) -> Any:
+        assert "Authorization" not in request.headers
+        sent.extend(request.headers.get_list("api-key"))
+        return http_module.Response(200, json={"object": "list", "data": []})
+
+    async with http_module.AsyncClient(transport=http_module.MockTransport(respond)) as client:
+        target = OpenAIChatTarget(
+            endpoint="https://gateway.test/v1",
+            model_name="test-model",
+            api_key=AsyncMock(side_effect=["first", "second", "third"]),
+            api_key_header="api-key",
+            httpx_client_kwargs={"http_client": client},
+        )
+        source = target._client
+        copied = source.with_options(timeout=20)
+        await copied.models.list()
+        await copied.copy().models.list()
+        await copied.copy(api_key=" replacement ").with_options(max_retries=0).models.list()
+        await source.models.list()
+        with pytest.raises(ValueError, match="nonblank"):
+            source.with_options(api_key="")
+
+    assert sent == ["first", "second", "replacement", "third"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_custom_key_header_is_not_forwarded_on_redirect_async(http_module: ModuleType) -> None:
+    def redirect(request: Any) -> Any:
+        assert request.url.host == "gateway.test"
+        return http_module.Response(307, headers={"Location": "https://other.test/v1/responses"})
+
+    async with http_module.AsyncClient(transport=http_module.MockTransport(redirect), follow_redirects=True) as client:
+        target = OpenAIResponseTarget(
+            endpoint="https://gateway.test/v1",
+            model_name="test-model",
+            api_key="test-key",
+            api_key_header="api-key",
+            httpx_client_kwargs={"http_client": client, "max_retries": 0},
+        )
+        with pytest.raises(openai.APIStatusError) as error:
+            await target.send_prompt_async(message=Message.from_prompt(prompt="hello", role="user"))
+        assert error.value.status_code == 307
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_custom_key_header_update_resets_rejection_async() -> None:
+    http = httpx2 if int(openai.__version__.split(".")[0]) >= 3 else httpx
+    target = OpenAIChatTarget(
+        endpoint="https://gateway.test/v1", model_name="test-model", api_key="expired", api_key_header="api-key"
+    )
+
+    def respond(request: Any, **kwargs: Any) -> Any:
+        assert "Authorization" not in request.headers
+        if request.headers["api-key"] == "expired":
+            return http.Response(401, request=request, json={"error": {"message": "invalid subscription key"}})
+        assert request.headers.get_list("api-key") == ["replacement"]
+        return http.Response(200, request=request, json=_response_payload(OpenAIChatTarget))
+
+    try:
+        with patch.object(target._client._client, "send", new_callable=AsyncMock, side_effect=respond):
+            with pytest.raises(openai.AuthenticationError):
+                await target.send_prompt_async(message=Message.from_prompt(prompt="hello", role="user"))
+            assert target.credentials_rejected is True
+            target.update_credentials(api_key="replacement")
+            assert target.credentials_rejected is None
+            target.update_credentials(headers={"X-Route": "blue"})
+            await target.send_prompt_async(message=Message.from_prompt(prompt="hello", role="user"))
+            assert target.credentials_rejected is False
+    finally:
+        await target.cleanup_target_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("target_type", [OpenAIChatTarget, OpenAIResponseTarget])
 @pytest.mark.parametrize(
     ("scenario", "expected_exception"),
@@ -329,11 +430,15 @@ async def test_sdk_realtime_events_async() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_sdk_realtime_url_async() -> None:
+@pytest.mark.parametrize("api_key_header", [None, "x-api-key"])
+async def test_sdk_realtime_url_async(api_key_header: str | None) -> None:
     socket = MagicMock(spec=ClientConnection)
     socket.close = AsyncMock()
     target = RealtimeTarget(
-        model_name="test-model", endpoint="https://test.openai.azure.com/openai/v1", api_key="test-key"
+        model_name="test-model",
+        endpoint="https://test.openai.azure.com/openai/v1",
+        api_key="test-key",
+        api_key_header=api_key_header,
     )
     try:
         transport = (
@@ -348,6 +453,12 @@ async def test_sdk_realtime_url_async() -> None:
         assert url.host == "test.openai.azure.com"
         assert url.path == "/openai/v1/realtime"
         assert url.params["model"] == "test-model"
+        headers = httpx.Headers(connect.call_args.kwargs["additional_headers"])
+        if api_key_header:
+            assert headers.get_list(api_key_header) == ["test-key"]
+            assert "Authorization" not in headers
+        else:
+            assert headers["Authorization"] == "Bearer test-key"
     finally:
         await target.cleanup_target_async()
         await target._client.close()

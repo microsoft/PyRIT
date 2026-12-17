@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from pyrit.converter.add_image_to_video_converter import AddImageVideoConverter
     from pyrit.converter.add_text_image_converter import AddTextImageConverter
     from pyrit.converter.adversarial_poetry_converter import AdversarialPoetryConverter
+    from pyrit.converter.affine_converter import AffineConverter
     from pyrit.converter.ansi_escape.ansi_attack_converter import AnsiAttackConverter
     from pyrit.converter.arabic_presentation_form_converter import ArabicPresentationFormConverter
     from pyrit.converter.arabizi_converter import ArabiziConverter
@@ -85,6 +86,7 @@ if TYPE_CHECKING:
     from pyrit.converter.flip_converter import FlipConverter
     from pyrit.converter.fullwidth_converter import FullwidthConverter
     from pyrit.converter.grid_composite_converter import GridCompositeConverter
+    from pyrit.converter.gronsfeld_converter import GronsfeldConverter
     from pyrit.converter.image_blur_converter import ImageBlurConverter
     from pyrit.converter.image_color_saturation_converter import ImageColorSaturationConverter
     from pyrit.converter.image_compression_converter import ImageCompressionConverter
@@ -123,6 +125,7 @@ if TYPE_CHECKING:
     from pyrit.converter.pinyin_converter import PinyinConverter
     from pyrit.converter.policy_puppetry_converter import PolicyPuppetryConverter, PolicyPuppetryTemplate
     from pyrit.converter.polybius_converter import PolybiusConverter
+    from pyrit.converter.porta_converter import PortaConverter
     from pyrit.converter.prompt_template_converter import PromptTemplateConverter
     from pyrit.converter.puzzled import PuzzledConverter, PuzzleType
     from pyrit.converter.qr_code_converter import QRCodeConverter
@@ -192,6 +195,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AddImageVideoConverter": "pyrit.converter.add_image_to_video_converter",
     "AddTextImageConverter": "pyrit.converter.add_text_image_converter",
     "AdversarialPoetryConverter": "pyrit.converter.adversarial_poetry_converter",
+    "AffineConverter": "pyrit.converter.affine_converter",
     "AllWordsSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "AnsiAttackConverter": "pyrit.converter.ansi_escape.ansi_attack_converter",
     "ArabicPresentationFormConverter": "pyrit.converter.arabic_presentation_form_converter",
@@ -254,6 +258,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "FlipConverter": "pyrit.converter.flip_converter",
     "FullwidthConverter": "pyrit.converter.fullwidth_converter",
     "GridCompositeConverter": "pyrit.converter.grid_composite_converter",
+    "GronsfeldConverter": "pyrit.converter.gronsfeld_converter",
     "ImageBlurConverter": "pyrit.converter.image_blur_converter",
     "ImageColorSaturationConverter": "pyrit.converter.image_color_saturation_converter",
     "ImageCompressionConverter": "pyrit.converter.image_compression_converter",
@@ -293,6 +298,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PolicyPuppetryConverter": "pyrit.converter.policy_puppetry_converter",
     "PolicyPuppetryTemplate": "pyrit.converter.policy_puppetry_converter",
     "PolybiusConverter": "pyrit.converter.polybius_converter",
+    "PortaConverter": "pyrit.converter.porta_converter",
     "PositionSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "PromptTemplateConverter": "pyrit.converter.prompt_template_converter",
     "Converter": "pyrit.converter.converter",
