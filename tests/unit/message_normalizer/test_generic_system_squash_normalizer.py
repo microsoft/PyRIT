@@ -301,14 +301,14 @@ async def test_generic_squash_keeps_text_piece_metadata_when_image_comes_first()
                     original_value_data_type="image_path",
                     conversation_id=conversation_id,
                     sequence=0,
-                    prompt_metadata={"source": "upload"},
+                    prompt_metadata={"source": "upload", "piece": "image"},
                 ),
                 MessagePiece(
                     role="user",
                     original_value="Score this image",
                     conversation_id=conversation_id,
                     sequence=0,
-                    prompt_metadata={"json_schema": schema},
+                    prompt_metadata={"json_schema": schema, "piece": "text"},
                 ),
             ]
         ),
@@ -318,8 +318,8 @@ async def test_generic_squash_keeps_text_piece_metadata_when_image_comes_first()
     result = await JsonSchemaNormalizer().normalize_async(squashed)
 
     image_piece, text_piece = squashed[0].message_pieces
-    assert image_piece.prompt_metadata == {"source": "upload"}
-    assert text_piece.prompt_metadata == {"source": "upload", "json_schema": schema}
+    assert image_piece.prompt_metadata == {"source": "upload", "piece": "image"}
+    assert text_piece.prompt_metadata == {"source": "upload", "json_schema": schema, "piece": "text"}
     assert "### Response format" in result[0].message_pieces[1].converted_value
 
 
