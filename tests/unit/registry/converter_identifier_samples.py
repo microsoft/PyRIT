@@ -443,6 +443,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         "PlayfairConverter.merge_target": ("A", "E"),
         "PlayfairConverter.padding_char": ("Q", "Z"),
         "TrifidConverter.filler": ("*", "#", "-"),
+        "AffineConverter.a": (1, 3, 7, 9, 11),
         "MathematicalAlphanumericConverter.style": ("italic", "script", "fraktur", "monospace"),
         "PigLatinConverter.vowel_initial_suffix": ("yay", "ay"),
         "trap_template": (
