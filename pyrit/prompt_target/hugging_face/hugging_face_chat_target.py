@@ -485,10 +485,7 @@ class HuggingFaceChatTarget(PromptTarget):
         if messages[-1]["role"] == "assistant":
             return messages[-1]["content"]
 
-        prompt_end = cast(
-            "str",
-            self.tokenizer.decode(input_ids[0][-16:], skip_special_tokens=False),  # type: ignore[ty:missing-union-attribute]
-        ).rstrip()
+        prompt_end = self._decode(input_ids[0][-16:], skip_special_tokens=False).rstrip()
         if prompt_end.endswith(_REASONING_END_TAG):
             # The chat template turned reasoning off by closing the block itself.
             return _REASONING_START_TAG + _REASONING_END_TAG
@@ -506,16 +503,22 @@ class HuggingFaceChatTarget(PromptTarget):
         """
         token_ids = [int(token_id) for token_id in generated_tokens]
         tokens = self.tokenizer.convert_ids_to_tokens(token_ids)  # type: ignore[ty:missing-union-attribute]
-        text = ""
-        pending: list[int] = []
-        for token_id, token in zip(token_ids, tokens, strict=True):
-            if token in (_REASONING_START_TAG, _REASONING_END_TAG) and not self._decode([token_id]):
-                # Decoding drops this tag, so write it out.
-                text += self._decode(pending) + token
-                pending = []
-            else:
-                pending.append(token_id)
-        return text + self._decode(pending)
+        tag_ids = {
+            token_id
+            for token_id, token in zip(token_ids, tokens, strict=True)
+            if token in (_REASONING_START_TAG, _REASONING_END_TAG)
+        }
+        if all(self._decode([tag_id]) for tag_id in tag_ids):
+            return self._decode(token_ids)
+
+        # Skipping special tokens would drop a tag, so take out only the other ones and skip none. This is
+        # still a single decode because some tokenizers drop a space at the start of everything they decode.
+        kept = [
+            token_id
+            for token_id in token_ids
+            if token_id in tag_ids or self._decode([token_id]) == self._decode([token_id], skip_special_tokens=False)
+        ]
+        return self._decode(kept, skip_special_tokens=False)
 
     @staticmethod
     def _split_reasoning(*, turn_start: str, reply: str) -> tuple[str, str]:
@@ -543,20 +546,21 @@ class HuggingFaceChatTarget(PromptTarget):
         answer = turn[max(block.end(), reply_start) :]
         return reasoning.strip(), answer.strip()
 
-    def _decode(self, token_ids: list[int]) -> str:
+    def _decode(self, token_ids: Any, *, skip_special_tokens: bool | None = None) -> str:
         """
-        Decode token ids to text, without special tokens if ``skip_special_tokens`` is set.
+        Decode token ids to text.
 
         Args:
-            token_ids (list[int]): The token ids.
+            token_ids (Any): The token ids.
+            skip_special_tokens (bool | None): Whether to leave out special tokens. Defaults to the
+                target's own setting.
 
         Returns:
             str: The decoded text.
         """
-        return cast(
-            "str",
-            self.tokenizer.decode(token_ids, skip_special_tokens=self.skip_special_tokens),  # type: ignore[ty:missing-union-attribute]
-        )
+        if skip_special_tokens is None:
+            skip_special_tokens = self.skip_special_tokens
+        return cast("str", self.tokenizer.decode(token_ids, skip_special_tokens=skip_special_tokens))  # type: ignore[ty:missing-union-attribute]
 
     def _is_truncated(self, *, generated_tokens: Any) -> bool:
         """
