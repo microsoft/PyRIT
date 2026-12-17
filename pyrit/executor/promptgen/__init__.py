@@ -15,6 +15,12 @@ if TYPE_CHECKING:
         AssertGeneratorContext,
         AssertGeneratorResult,
     )
+    from pyrit.executor.promptgen.channel_lock import (
+        ChannelLockContext,
+        ChannelLockGenerator,
+        ChannelLockMode,
+        ChannelLockResult,
+    )
     from pyrit.executor.promptgen.core import (
         PromptGeneratorStrategy,
         PromptGeneratorStrategyContext,
@@ -37,6 +43,10 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AnecdoctorContext": "pyrit.executor.promptgen.anecdoctor",
     "AnecdoctorGenerator": "pyrit.executor.promptgen.anecdoctor",
     "AnecdoctorResult": "pyrit.executor.promptgen.anecdoctor",
+    "ChannelLockContext": "pyrit.executor.promptgen.channel_lock",
+    "ChannelLockGenerator": "pyrit.executor.promptgen.channel_lock",
+    "ChannelLockMode": "pyrit.executor.promptgen.channel_lock",
+    "ChannelLockResult": "pyrit.executor.promptgen.channel_lock",
     "LogprobAdaptiveContext": "pyrit.executor.promptgen.logprob_adaptive",
     "LogprobAdaptiveGenerator": "pyrit.executor.promptgen.logprob_adaptive",
     "LogprobAdaptiveResult": "pyrit.executor.promptgen.logprob_adaptive",
