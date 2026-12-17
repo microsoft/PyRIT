@@ -37,6 +37,24 @@ const datasetSummary = {
   selection_note: "One incompatible logical group is excluded.",
 };
 
+const compatibleDataset = {
+  name: "harmbench",
+  selection_key: "dataset:named:harmbench",
+  loaded: true,
+  provider_available: true,
+  origins: ["remote"],
+  logical_examples: 5,
+  seed_pieces: 5,
+  objectives: 5,
+  objective_rows: 5,
+  prompt_rows: 0,
+  attached_prompts: null,
+  seed_types: ["objective"],
+  modalities: ["text"],
+  harm_categories: [],
+  has_unlabeled_harm_categories: false,
+};
+
 const configuredEstimate = {
   dataset_size: { kind: 'bounded', value: 4 },
   dataset_limit: { state: 'scenario_default' },
@@ -376,6 +394,11 @@ async function mockScenarioAPIs(
       contentType: "application/json",
       body: JSON.stringify(isConfiguredRequest ? configuredEstimate : catalogScenario.default_run_size),
     });
+  });
+
+  // Mock CI also runs a seeded backend, so an unmocked dataset request would reach it and change the form later.
+  await page.route(new RegExp(`/api/scenarios/catalog/${SCENARIO_NAME.replace(".", "\\.")}/datasets(?:\\?|$)`), async (route) => {
+    await route.fulfill({ json: { items: [compatibleDataset] } });
   });
 
   await page.route(new RegExp(`/api/scenarios/catalog/${SCENARIO_NAME.replace(".", "\\.")}$`), async (route) => {
@@ -773,6 +796,9 @@ test.describe("Scenario catalog, history, and live run routing", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/scanner/launch/${SCENARIO_NAME}`);
     await configurePromptSendingRun(page);
+    // The dataset details load separately from the estimate and resize the form when they arrive.
+    await expect(page.getByRole("table", { name: "Selected datasets" })
+      .getByText("harmbench (Remote provider)", { exact: true })).toBeVisible();
 
     const formBox = await page.getByRole("form", { name: "Scenario run configuration" }).boundingBox();
     const previewBox = await page.getByTestId("run-estimate").boundingBox();
