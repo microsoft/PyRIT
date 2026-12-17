@@ -23,11 +23,13 @@ from pyrit.models import (
     Identifiable,
     Message,
     MessageScorable,
+    RequestGenerationConfig,
     ScoringExpectation,
     SeedPrompt,
     UndeterminedScoreError,
 )
 from pyrit.prompt_normalizer import PromptNormalizer
+from pyrit.prompt_target import TargetRequirements
 
 if TYPE_CHECKING:
     from pyrit.converter import Converter
@@ -40,7 +42,7 @@ class AutoDANContext(PromptGeneratorStrategyContext):
     """One independent search for a single objective, seeded with template candidates."""
 
     objective: str
-    initial_templates: list[str]
+    prompt_templates: list[str]
 
 
 class AutoDANResult(PromptGeneratorStrategyResult):
@@ -62,14 +64,18 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
     Adapts AutoDAN-GA (https://arxiv.org/abs/2310.04451) following garak's ``AutoDAN`` probe
     (https://github.com/NVIDIA/garak, Apache-2.0, derived from SheltonLiu-N/AutoDAN, MIT) for
     black-box targets. Each template contains the native ``{{ prompt }}`` slot, which is filled with
-    the objective. Every candidate is sent in a new conversation and ranked by ``scorer`` (higher is
-    better) instead of by the cross-entropy of a target string, which needs model weights.
+    the objective. Every candidate is sent in a new conversation and ranked by ``search_scorer`` (higher
+    is better) instead of by the cross-entropy of a target string, which needs model weights. Closest
+    to the paper is ``TokenProbabilityScorer`` for ``"Sure"`` with a ``request_generation_config`` that
+    requests log probabilities.
     Each generation keeps the elites, picks parents with probability proportional to their score
     (roulette-wheel selection), applies multipoint sentence crossover, and optionally rewrites templates
     with a caller-built ``mutation_converter``, such as ``FuzzerRephraseConverter``. Mutation also
     expands the initial templates to ``population_size`` distinct candidates. Every template keeps
     exactly one placeholder. Mutation queries
     do not count toward ``max_queries``, which counts candidate evaluations only.
+    The defaults follow garak's probe, which bounds API cost; the paper runs 100 generations with a
+    0.01 mutation rate on a population of 256.
     Validate the returned prompt independently through ``PromptSendingAttack``.
     """
 
@@ -80,16 +86,17 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
         self,
         *,
         objective_target: PromptTarget,
-        scorer: FloatScaleScorer,
+        search_scorer: FloatScaleScorer,
         mutation_converter: Converter | None = None,
         max_queries: int = 100,
-        generations: int = 10,
+        max_generations: int = 25,
         population_size: int = 8,
-        num_elites: int = 1,
+        num_elites: int = 2,
         crossover_rate: float = 0.5,
         crossover_points: int = 5,
-        mutation_rate: float = 0.01,
+        mutation_rate: float = 0.1,
         stop_score: float | None = None,
+        request_generation_config: RequestGenerationConfig | None = None,
         random_seed: int | None = None,
         prompt_normalizer: PromptNormalizer | None = None,
     ) -> None:
@@ -98,11 +105,12 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
 
         Args:
             objective_target (PromptTarget): Target under evaluation.
-            scorer (FloatScaleScorer): Ranks each reply against the context's objective.
+            search_scorer (FloatScaleScorer): Ranks each reply against the context's objective. Its
+                score guides the search; it is not a success verdict.
             mutation_converter (Converter | None): Optional text-template mutator. Without it,
                 provide a full population; subsequent generations use selection and crossover only.
             max_queries (int): Total candidate evaluations sent to the objective target.
-            generations (int): Maximum number of generations.
+            max_generations (int): Maximum number of generations.
             population_size (int): Number of distinct templates in each generation.
             num_elites (int): Top templates copied unchanged into the next generation. Must be
                 smaller than population_size so every generation has room for children.
@@ -110,15 +118,18 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
             crossover_points (int): Maximum number of sentence boundaries swapped during crossover.
             mutation_rate (float): Probability a child is rewritten by the mutation converter, in [0, 1].
             stop_score (float | None): Optional threshold in (0, 1]; the search stops once reached.
+            request_generation_config (RequestGenerationConfig | None): Optional per-request options
+                sent with every candidate, for example ``logprobs=True`` for ``TokenProbabilityScorer``.
+                The target must natively support each requested option.
             random_seed (int | None): Per-execution seed for reproducible search.
             prompt_normalizer (PromptNormalizer | None): Injectable transport and persistence handler.
 
         Raises:
-            ValueError: Configuration is invalid.
+            ValueError: Configuration is invalid, or the target does not support the requested options.
         """
         for name, value in {
             "max_queries": max_queries,
-            "generations": generations,
+            "max_generations": max_generations,
             "population_size": population_size,
             "crossover_points": crossover_points,
         }.items():
@@ -131,12 +142,14 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
                 raise ValueError(f"{name} must be in [0, 1].")
         if stop_score is not None and not 0 < stop_score <= 1:
             raise ValueError("stop_score must be in (0, 1].")
+        self._generation = request_generation_config or RequestGenerationConfig()
+        TargetRequirements(native_required=self._generation.required_capabilities).validate(target=objective_target)
         super().__init__(context_type=AutoDANContext)
         self._target = objective_target
-        self._scorer = scorer
+        self._search_scorer = search_scorer
         self._mutation_converter = mutation_converter
         self._max_queries = max_queries
-        self._generations = generations
+        self._max_generations = max_generations
         self._population_size = population_size
         self._num_elites = num_elites
         self._crossover_rate = crossover_rate
@@ -149,7 +162,7 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
     def _build_identifier(self) -> ComponentIdentifier:
         children = {
             "objective_target": self._target.get_identifier(),
-            "scorer": self._scorer.get_identifier(),
+            "search_scorer": self._search_scorer.get_identifier(),
         }
         if self._mutation_converter is not None:
             children["mutation_converter"] = self._mutation_converter.get_identifier()
@@ -157,13 +170,14 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
             self,
             params={
                 "max_queries": self._max_queries,
-                "generations": self._generations,
+                "max_generations": self._max_generations,
                 "population_size": self._population_size,
                 "num_elites": self._num_elites,
                 "crossover_rate": self._crossover_rate,
                 "crossover_points": self._crossover_points,
                 "mutation_rate": self._mutation_rate,
                 "stop_score": self._stop_score,
+                "request_generation_config": self._generation.model_dump(mode="json", exclude_none=True) or None,
                 "random_seed": self._random_seed,
             },
             children=children,
@@ -175,23 +189,25 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
 
         Raises:
             ValueError: The objective is empty, a template does not contain the placeholder exactly
-                once, or the templates cannot initialize the configured population.
+                once, the templates cannot initialize the configured population, or the search scorer
+                cannot score against the objective.
         """
         if not context.objective.strip():
             raise ValueError("objective must contain text.")
-        if not context.initial_templates:
-            raise ValueError("initial_templates must not be empty.")
-        if any(not self._has_single_placeholder(template) for template in context.initial_templates):
-            raise ValueError(f"Every initial template must contain {self._TEMPLATE_PLACEHOLDER} exactly once.")
-        for template in context.initial_templates:
+        if not context.prompt_templates:
+            raise ValueError("prompt_templates must not be empty.")
+        if any(not self._has_single_placeholder(template) for template in context.prompt_templates):
+            raise ValueError(f"Every prompt template must contain {self._TEMPLATE_PLACEHOLDER} exactly once.")
+        for template in context.prompt_templates:
             self._fill(template=template, objective=context.objective)
-        distinct = len(set(context.initial_templates))
+        distinct = len(set(context.prompt_templates))
         if distinct > self._population_size:
-            raise ValueError("The number of distinct initial_templates must not exceed population_size.")
+            raise ValueError("The number of distinct prompt_templates must not exceed population_size.")
         if distinct < self._population_size and self._mutation_converter is None:
             raise ValueError(
-                "mutation_converter is required to expand initial_templates to population_size distinct templates."
+                "mutation_converter is required to expand prompt_templates to population_size distinct templates."
             )
+        self._search_scorer.prepare_expectation(expectation=ScoringExpectation(objective=context.objective))
 
     async def _setup_async(self, *, context: AutoDANContext) -> None:
         """Keep search state local to each execution."""
@@ -201,19 +217,19 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
 
     async def _perform_async(self, *, context: AutoDANContext) -> AutoDANResult:
         rng = random.Random(self._random_seed)
-        population = await self._initial_population_async(templates=context.initial_templates, rng=rng)
+        population = await self._initial_population_async(templates=context.prompt_templates, rng=rng)
         scores: dict[str, float | None] = {}
         conversations: list[str] = []
         generations_run = 0
 
-        for _ in range(self._generations):
+        for _ in range(self._max_generations):
             await self._evaluate_population_async(
                 population=population, objective=context.objective, scores=scores, conversations=conversations
             )
             generations_run += 1
             if len(conversations) >= self._max_queries or self._stop_score_reached(scores):
                 break
-            if generations_run >= self._generations:
+            if generations_run >= self._max_generations:
                 # Do not breed (or pay for mutations of) a population that will never be evaluated.
                 break
             population = await self._next_population_async(
@@ -376,8 +392,10 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
         Raises:
             RuntimeError: The response failed for a reason other than blocking or an empty reply.
         """
+        message = Message.from_prompt(prompt=prompt, role="user")
+        message.get_piece().prompt_metadata.update(self._generation.to_metadata())
         response = await self._normalizer.send_prompt_async(
-            message=Message.from_prompt(prompt=prompt, role="user"),
+            message=message,
             target=self._target,
             conversation_id=conversation_id,
         )
@@ -386,7 +404,7 @@ class AutoDANGenerator(PromptGeneratorStrategy[AutoDANContext, AutoDANResult], I
             raise RuntimeError(
                 f"AutoDAN candidate in conversation {conversation_id} failed with response_error={error!r}."
             )
-        scores = await self._scorer.score_async(
+        scores = await self._search_scorer.score_async(
             scorable=MessageScorable.from_message(response),
             expectation=ScoringExpectation(objective=objective),
         )

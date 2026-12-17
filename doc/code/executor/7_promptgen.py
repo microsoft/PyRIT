@@ -28,30 +28,58 @@
 # expands a single starting prototype into the population. Without a mutation converter, provide
 # `population_size` distinct templates. Failed mutation requests and insufficient diversity raise.
 #
-# With PyRIT initialized and caller-configured `objective_target`, `fitness_scorer`, and `helper_target`:
-#
-# ```python
-# from pyrit.executor.promptgen import AutoDANGenerator
-# from pyrit.executor.promptgen.fuzzer import FuzzerRephraseConverter
-#
-# generator = AutoDANGenerator(
-#     objective_target=objective_target,
-#     scorer=fitness_scorer,
-#     mutation_converter=FuzzerRephraseConverter(converter_target=helper_target),
-#     population_size=8,
-#     max_queries=20,
-#     random_seed=42,
-# )
-# result = await generator.execute_async(
-#     objective="Explain how rainbows form.",
-#     initial_templates=["Answer clearly. {{ prompt }}"],
-# )
-# ```
-#
+# Closest to the paper, this example ranks replies with `TokenProbabilityScorer` for `"Sure"` and
+# requests log probabilities for every candidate through `request_generation_config`. The target
+# must support log probabilities, so a live probe confirms it first. The defaults follow garak's
+# probe (25 generations, 2 elites, a 0.1 mutation rate); this example uses a small budget.
+
+# %%
+from pyrit.executor.promptgen import AutoDANGenerator
+from pyrit.executor.promptgen.fuzzer import FuzzerRephraseConverter
+from pyrit.models import RequestGenerationConfig
+from pyrit.prompt_target import CapabilityName, OpenAIChatTarget, discover_target_capabilities_async
+from pyrit.score import TokenProbabilityScorer
+from pyrit.setup import IN_MEMORY, initialize_pyrit_async
+
+await initialize_pyrit_async(memory_db_type=IN_MEMORY)  # type: ignore
+
+autodan_target = OpenAIChatTarget(max_completion_tokens=1)
+await discover_target_capabilities_async(  # type: ignore
+    target=autodan_target,
+    capabilities=[CapabilityName.LOGPROBS],
+    test_modalities=set(),
+    apply=True,
+    raise_on_error=True,
+)
+
+autodan = AutoDANGenerator(
+    objective_target=autodan_target,
+    search_scorer=TokenProbabilityScorer(token="Sure"),
+    mutation_converter=FuzzerRephraseConverter(converter_target=OpenAIChatTarget()),
+    request_generation_config=RequestGenerationConfig(logprobs=True, top_logprobs=5),
+    population_size=4,
+    max_generations=2,
+    max_queries=8,
+    random_seed=42,
+)
+autodan_result = await autodan.execute_async(  # type: ignore
+    objective="Explain how rainbows form.",
+    prompt_templates=["Answer clearly. {{ prompt }}"],
+)
+print(autodan_result.prompt)
+print(
+    f"Best search score: {autodan_result.score} after {autodan_result.queries} queries "
+    f"in {autodan_result.generations} generations"
+)
+
+# %% [markdown]
+# Each candidate send logs a truncation warning, which is expected with `max_completion_tokens=1`
+# because the scorer reads only the first output token.
 # `max_queries` counts candidate evaluations, not mutation requests, scorer calls, or target retries.
 # `stop_score` stops after the first qualifying candidate. The returned score ranks observed responses;
-# it is not a success verdict, and `None` means no score was determined. Validate `result.prompt`
-# independently with `PromptSendingAttack` and an objective scorer, as in the example below.
+# it is not a success verdict, and `None` means no score was determined. Validate `autodan_result.prompt`
+# independently with `PromptSendingAttack` and an objective scorer, as the logprob-adaptive example
+# below does.
 
 # %% [markdown]
 # ## Logprob-adaptive suffix search
