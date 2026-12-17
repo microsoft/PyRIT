@@ -38,7 +38,7 @@ The default technique (what runs when the caller passes no `scenario_techniques`
 **not** a constructor argument — it is owned by the technique catalog and read from
 `technique_class.default()`. See "Default Technique" below.
 
-For scenarios whose technique enum is built dynamically (RapidResponse pattern), build the
+For scenarios whose technique enum is built dynamically (Sweep pattern), build the
 technique class in a module-level `@cache`-decorated function and pass the result through
 the constructor — no classmethod indirection required.
 
@@ -92,7 +92,15 @@ scenario.set_params_from_args(args={"objective_target": target, "max_concurrency
 await scenario.initialize_async()
 ```
 
-The base `Scenario` declares the common run inputs once in `_common_scenario_parameters()`: `objective_target` (a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `dataset_config` / `memory_labels` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy`.
+The base `Scenario` declares the common run inputs once in `_common_scenario_parameters()`: `objective_target` (a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `dataset_config` / `memory_labels` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective`.
+
+`trials_per_objective` (default `TRIALS_PER_OBJECTIVE`, 1) runs every built atomic attack, baseline
+included, that many times. The base copies each one per trial (`_trial_{n}` name suffix, the same
+display group, `trial_index` in the run plan), so trials resume independently and analytics count
+an objective once, succeeding if any trial does. Never loop over trials in a builder; set
+`TRIALS_PER_OBJECTIVE` for a different default. A scenario that keys saved state by atomic attack
+name removes the parameter (see `AdaptiveScenario`); when only an option does, reject trials with
+that option instead (see `AdversarialBenchmark` with `use_cached`).
 
 `incompatible_technique_policy` accepts `skip` (default) or `raise`; `None` uses
 `INCOMPATIBLE_TECHNIQUE_POLICY`. Forward `context.incompatible_technique_policy` to matrix
@@ -272,7 +280,7 @@ the base `Scenario` reads it from `technique_class.default()`.
 - **Statically declared enums:** override the `default()` classmethod to return the default
   member (e.g. `return cls.DEFAULT`, `return cls.EASY`). If the default is `ALL`, don't
   override — the base `ScenarioTechnique.default()` already falls back to `ALL`.
-- **Dynamically built enums** (`build_technique_class_from_factories`, the RapidResponse
+- **Dynamically built enums** (`build_technique_class_from_factories`, the Sweep
   pattern): declare the default via exactly one of `default_tags={...}` (every pool technique
   carrying any of those tags) or `default_names={...}` (exact technique names). Both build the
   synthetic `DEFAULT` aggregate and record it so `default()` returns it. Passing both raises
@@ -327,7 +335,7 @@ choices must identify the full technique, including its prompts, not only its in
 ### Zero-boilerplate matrix scenarios
 
 Scenarios whose construction is the plain technique × dataset cross-product delegate to the
-`build_matrix_atomic_attacks` helper in one line (see `Cyber`, `RapidResponse`):
+`build_matrix_atomic_attacks` helper in one line (see `Cyber`):
 
 ```python
 from pyrit.common.async_compatibility import run_legacy_sync_async

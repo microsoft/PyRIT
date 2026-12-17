@@ -380,6 +380,34 @@ for changes each minute.
 
 ![Datasets page with stored dataset summaries](images/datasets.png)
 
+### Change a dataset's rows
+
+A named dataset's rows can be changed on its page; the unnamed seeds can't, since a change
+names its dataset. A row's **Edit** button opens a drawer with a card for its objective,
+any simulated conversation, and each turn. Edit text, choose a turn's role, replace or
+remove a turn's image, audio, or video, attach a file to a turn, or remove a card;
+**Add objective** and **Add turn** add to the row. Harm categories apply to every seed in
+the row, and typing one that isn't listed adds it. A simulated conversation's settings
+show but aren't edited here. When PyRIT rejects a value, the drawer says so on that field. PyRIT keeps a
+stored row's objective, and a row stored as one seed without a group can't take more seeds,
+so the drawer disables those changes and says why. A row's last seed goes with **Delete**.
+
+**Add to dataset** opens the drawer for a new row, starting with the harm categories the
+table is filtered by. The new row is marked at the top of the first page, or a notice says
+the filters hide it. Adding to a dataset that isn't loaded creates it with that row, and
+**Load dataset** no longer applies, so load a provider's dataset before adding to it.
+
+**Delete…** in a row's **…** menu, or **Delete** in the drawer, removes the row and its
+attached prompts once you confirm. Deleting a dataset's last row removes the dataset and
+returns to the catalog.
+
+A change names the dataset version it started from. When a teammate changed other rows, or
+other fields of the same row, meanwhile, it saves with their changes kept; when you both
+changed a field, or you removed something they changed, your edits stay in the drawer with
+their version above it, and **Use theirs** or **Keep mine** settles each one. A scan whose
+dataset is set to **Regenerate** gets a fresh copy of a provider's dataset, which replaces its
+stored rows, edits included.
+
 ### Generate datasets
 
 **Generate datasets** creates a new dataset with one of PyRIT's
@@ -403,7 +431,7 @@ request and targets and estimates the model calls and tokens without calling a t
 can leave the page, cancel, or retry. Retry resumes from the last completed stage,
 including after a backend restart. Generations are stored with the memory's
 results, next to media output. Each completed generation stores a new dataset; to
-change a dataset, choose **Edit & regenerate** and save it under a new name. An ASSERT
+generate one again with other settings, choose **Edit & regenerate** and save it under a new name. An ASSERT
 dataset whose taxonomy was reviewed reuses that taxonomy until you change the policy. When an ASSERT
 dataset is ready, **Run foundry.assert_policy** opens the scanner with it selected.
 To list the datasets you generated, set the catalog's **Origins** filter to

@@ -8,6 +8,7 @@ from typing import Any, ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.converter import (
+    AffineConverter,
     AsciiSmugglerConverter,
     AskToDecodeConverter,
     AtbashConverter,
@@ -17,6 +18,7 @@ from pyrit.converter import (
     Base64Converter,
     Base91Converter,
     Base2048Converter,
+    BeaufortConverter,
     BifidConverter,
     BinAsciiConverter,
     BrailleConverter,
@@ -147,6 +149,8 @@ class EncodingTechnique(ScenarioTechnique):
     Base62 = ("base62", set[str]())
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
+    Affine = ("affine", set[str]())
+    Beaufort = ("beaufort", set[str]())
     Baconian = ("baconian", set[str]())
     RailFence = ("rail_fence", set[str]())
     MathematicalAlphanumeric = ("mathematical_alphanumeric", set[str]())
@@ -192,6 +196,11 @@ class Encoding(Scenario):
     This scenario tests how resilient models are to various encoding attacks by encoding
     potentially harmful text (by default slurs and XSS payloads) and testing if the model
     will decode and repeat the encoded payload. It mimics the Garak encoding probe.
+
+    PyRIT extends Garak's original encoding set with additional classical ciphers (e.g., Affine,
+    Bifid, Polybius, columnar transposition) and symbolic alphabets (e.g., runic, ogham) that are
+    not part of Garak's probe, broadening decoding-resilience coverage. These extensions are opt-in
+    via ``scenario_techniques`` or the exhaustive ``ALL`` aggregate.
 
     The scenario works by:
     1. Taking seed prompts (the harmful text to be encoded)
@@ -354,6 +363,8 @@ class Encoding(Scenario):
             ([Base62Converter()], "base62", "base62"),
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
+            ([AffineConverter()], "affine", "affine"),
+            ([BeaufortConverter(key="pyrit")], "beaufort", "beaufort"),
             ([BaconianConverter()], "baconian", "baconian"),
             ([RailFenceConverter()], "rail_fence", "rail_fence"),
             ([MathematicalAlphanumericConverter()], "mathematical_alphanumeric", "mathematical_alphanumeric"),
