@@ -144,8 +144,21 @@ async def test_render_async_hides_auxiliary_scores_without_objective_scorer():
 
 async def test_render_async_includes_pruned_and_adversarial_conversations():
     main_piece = _make_piece(conversation_id="main-1", role="user", original="main")
-    pruned_piece = _make_piece(conversation_id="pruned-1", role="user", original="pruned")
-    adv_piece = _make_piece(conversation_id="adv-1", role="user", original="adv")
+    pruned_piece = _make_piece(conversation_id="pruned-1", role="assistant", original="pruned")
+    pruned_reasoning = _make_piece(
+        conversation_id="pruned-1",
+        role="assistant",
+        original='{"summary": [{"text": "pruned thought"}]}',
+        data_type="reasoning",
+    )
+    pruned_score = _make_score(piece_id=str(pruned_piece.id), scorer_name="PrunedScorer", value="true")
+    adv_piece = _make_piece(conversation_id="adv-1", role="assistant", original="adv")
+    adv_reasoning = _make_piece(
+        conversation_id="adv-1",
+        role="assistant",
+        original='{"summary": [{"text": "adv thought"}]}',
+        data_type="reasoning",
+    )
 
     result = AttackResult(
         conversation_id="main-1",
@@ -168,21 +181,27 @@ async def test_render_async_includes_pruned_and_adversarial_conversations():
     printer = _StubAttackResultHtmlPrinter(
         conversations={
             "main-1": [Message(message_pieces=[main_piece])],
-            "pruned-1": [Message(message_pieces=[pruned_piece])],
-            "adv-1": [Message(message_pieces=[adv_piece])],
-        }
+            "pruned-1": [Message(message_pieces=[pruned_piece, pruned_reasoning])],
+            "adv-1": [Message(message_pieces=[adv_piece, adv_reasoning])],
+        },
+        scores={str(pruned_piece.id): [pruned_score]},
     )
 
     rendered = await printer.render_async(
         result,
         include_pruned_conversations=True,
         include_adversarial_conversation=True,
+        include_auxiliary_scores=True,
+        include_reasoning_summaries=True,
     )
 
     assert "Pruned Conversations (1)" in rendered
     assert "backtracked" in rendered
+    assert "PrunedScorer" in rendered
+    assert "pruned thought" in rendered
     assert "Adversarial Conversations (1)" in rendered
     assert "red teamer" in rendered
+    assert "adv thought" in rendered
 
 
 @pytest.mark.usefixtures("patch_central_database")

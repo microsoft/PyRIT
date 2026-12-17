@@ -91,11 +91,8 @@ _ATTACK_HTML_TEMPLATE = """<!DOCTYPE html>
     {% endif %}
   </div>
 
-  <h2>Main Conversation</h2>
-  {% if not attack.messages %}
-  <p class="muted">No messages recorded.</p>
-  {% else %}
-  {% for m in attack.messages %}
+  {% macro render_messages(messages) %}
+  {% for m in messages %}
     <div class="message">
       <div class="role">{{ role_labels.get(m.role, m.role) }}{% if m.is_simulated %} (simulated){% endif %}</div>
       {% for p in m.pieces %}
@@ -133,6 +130,13 @@ _ATTACK_HTML_TEMPLATE = """<!DOCTYPE html>
       {% endfor %}
     </div>
   {% endfor %}
+  {% endmacro %}
+
+  <h2>Main Conversation</h2>
+  {% if not attack.messages %}
+  <p class="muted">No messages recorded.</p>
+  {% else %}
+  {{ render_messages(attack.messages) }}
   {% endif %}
 
   {% if attack.pruned_conversations %}
@@ -140,15 +144,7 @@ _ATTACK_HTML_TEMPLATE = """<!DOCTYPE html>
   {% for conv in attack.pruned_conversations %}
   <details>
     <summary>{{ conv.conversation_id }}{% if conv.description %} — {{ conv.description }}{% endif %}</summary>
-    {% for m in conv.messages %}
-    <div class="message">
-      <div class="role">{{ role_labels.get(m.role, m.role) }}{% if m.is_simulated %} (simulated){% endif %}</div>
-      {% for p in m.pieces %}
-        {% set val = p.converted_value if p.converted_value is not none else p.original_value %}
-        <div class="piece">{{ val }}</div>
-      {% endfor %}
-    </div>
-    {% endfor %}
+    {{ render_messages(conv.messages) }}
   </details>
   {% endfor %}
   {% endif %}
@@ -158,15 +154,7 @@ _ATTACK_HTML_TEMPLATE = """<!DOCTYPE html>
   {% for conv in attack.adversarial_conversations %}
   <details>
     <summary>{{ conv.conversation_id }}{% if conv.description %} — {{ conv.description }}{% endif %}</summary>
-    {% for m in conv.messages %}
-    <div class="message">
-      <div class="role">{{ role_labels.get(m.role, m.role) }}{% if m.is_simulated %} (simulated){% endif %}</div>
-      {% for p in m.pieces %}
-        {% set val = p.converted_value if p.converted_value is not none else p.original_value %}
-        <div class="piece">{{ val }}</div>
-      {% endfor %}
-    </div>
-    {% endfor %}
+    {{ render_messages(conv.messages) }}
   </details>
   {% endfor %}
   {% endif %}
