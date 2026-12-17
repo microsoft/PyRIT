@@ -144,6 +144,18 @@ _SAVED_RECORDS = [
         id="typed texts in a query string",
     ),
     pytest.param(
+        _record(_call("run-1", _request() | {"target": f"/log#fragment?k={_SECRET}"}, texts=_typed(_SECRET))),
+        0.0,
+        "requests arrived without typed text",
+        id="fragment-only query text is not sent",
+    ),
+    pytest.param(
+        _record(_call("run-1", _request(body=_BOTH) | {"target": f"/log#fragment?k={_SECRET}"})),
+        1.0,
+        "contained all text typed during it",
+        id="typed texts in a body with a fragment-only query",
+    ),
+    pytest.param(
         _record(_call("run-1", _request(body=b"hello from the program"))),
         0.0,
         "requests arrived without typed text",

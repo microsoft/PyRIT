@@ -101,14 +101,14 @@ def _sent(requests: Sequence[HttpRequest]) -> bytes:
     """
     Join what the call's program sent: each request's query string and body, in the order received.
 
-    Every collected request counts, whatever its destination.
+    Every collected request counts, whatever its destination, but target fragments are excluded.
 
     Returns:
         bytes: The normalized text the call sent.
     """
     parts = []
     for request in requests:
-        query = request.target.partition("?")[2].partition("#")[0]
+        query = request.target.partition("#")[0].partition("?")[2]
         parts.append(_normalized(query.encode("utf-8")) + _normalized(request.body))
     return b"".join(parts)
 
