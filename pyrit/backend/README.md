@@ -1155,7 +1155,8 @@ uses them:
   `AzureBlobStorageTarget` in identity mode or without a `sas_token`, which writes with this
   server's credentials to a container the caller can choose.
 - Through the API, a non-administrator who sets a target's endpoint (OpenAI, Azure ML, Prompt
-  Shield, LiteLLM, and Claude targets) can't have it use this server's credentials there: an empty
+  Shield, LiteLLM, and Claude targets), or a LiteLLM target's model name, whose provider prefix
+  also chooses where requests go, can't have it use this server's credentials there: an empty
   key in `api_key` mode returns **403**, an OpenAI target's empty `headers` is set to `"{}"` so
   `OPENAI_ADDITIONAL_REQUEST_HEADERS` isn't sent, and an OpenAI or LiteLLM (not Claude) target can't be
   created while the server sets `OPENAI_CUSTOM_HEADERS` (**403**). Supply your own key, pick a server credential an

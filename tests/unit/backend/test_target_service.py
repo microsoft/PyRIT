@@ -1130,6 +1130,26 @@ class TestCreateTargetServerFallback:
 
         assert "api_key" not in params
 
+    async def test_a_litellm_provider_prefix_without_a_key_requires_admin(self) -> None:
+        service = TargetService()
+        with (
+            patch.dict(os.environ, {"LITELLM_API_KEY": "server-key"}),
+            patch.object(service._registry, "create_instance_async") as create_instance,
+            pytest.raises(PermissionError, match="without 'api_key' sends this server's stored credential"),
+        ):
+            await service.create_target_async(
+                request=self._request("LiteLLMChatTarget", endpoint=None, model_name="baseten/abc123"), is_admin=False
+            )
+
+        create_instance.assert_not_called()
+
+    async def test_a_litellm_provider_prefix_with_a_caller_key_is_allowed(self) -> None:
+        params = await self._built_params_async(
+            self._request("LiteLLMChatTarget", endpoint=None, model_name="baseten/abc123", api_key="caller-key")
+        )
+
+        assert params["api_key"] == "caller-key"
+
     @pytest.mark.parametrize(
         ("target_type", "params"),
         [("OpenAIChatTarget", {}), ("LiteLLMChatTarget", {"model_name": "openai/gpt-4o"})],
