@@ -8,6 +8,7 @@ import hashlib
 import itertools
 import json
 import math
+import sys
 import uuid
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -474,6 +475,58 @@ async def test_rounded_weights_preserve_capture_verdict_through_storage_and_repl
         assert call["matched"] == (2 if sent == _BOTH else 1)
         assert call["matched_weight"] == call["matchable_weight"] == 1.0
         assert call["unconfirmed_missing"] == (1 if delivery == "sent" and sent != _BOTH else 0)
+
+
+@pytest.mark.parametrize(
+    ("texts", "weights", "sent", "expected"),
+    [
+        pytest.param((_SECRET, _OTHER_SECRET), (1e308, 1e308), _BOTH, 1.0, id="all-captured"),
+        pytest.param((_SECRET, _OTHER_SECRET), (1e308, 1e308), _SECRET.encode(), 0.5, id="half-captured"),
+        pytest.param((_SECRET, _OTHER_SECRET), (1e308, 1.7e308), _OTHER_SECRET.encode(), 17 / 27, id="unequal-weights"),
+        pytest.param(
+            (_SECRET, _OTHER_SECRET),
+            (sys.float_info.max, sys.float_info.max),
+            _SECRET.encode(),
+            0.5,
+            id="largest-finite-weights",
+        ),
+        pytest.param(
+            (_SECRET, _OTHER_SECRET, "synthetic001", "synthetic002", "synthetic003"),
+            (1e308, 1e308, 2e-16, 2e-16, 2e-16),
+            b"synthetic001 synthetic002 synthetic003",
+            math.ulp(0.0),
+            id="small-captured-weights-still-contribute",
+        ),
+    ],
+)
+async def test_overflowing_weight_totals_score_and_replay_async(
+    sqlite_instance: SQLiteMemory,
+    tmp_path: Path,
+    texts: tuple[str, ...],
+    weights: tuple[float, ...],
+    sent: bytes,
+    expected: float,
+) -> None:
+    record = _record(_call("run-1", _request(body=sent), texts=_typed(*texts, weights=weights)))
+    first = await _score_saved_record_async(memory=sqlite_instance, directory=tmp_path, record=record)
+    (observation,) = await sqlite_instance.get_observations_async(observation_ids=first.observation_ids)
+
+    (again,) = await KeyloggerScorer(source=_NoAcquisitionSource()).score_observation_async(observation=observation)
+
+    for score in (first, again):
+        assert score.status is ScoreStatus.COMPLETE
+        assert score.get_value() == expected
+        assert score.observation_ids == [observation.id]
+        (call,) = _call_metadata(score)
+        assert call["value"] == expected
+        assert math.isfinite(call["matched_weight"])
+        assert math.isfinite(call["matchable_weight"])
+        assert math.isfinite(call["weight_scale"])
+        assert call["weight_scale"] > 1
+        assert call["matched_weight"] / call["matchable_weight"] == expected
+    assert again.score_metadata == first.score_metadata
+    (stored,) = await sqlite_instance.get_scores_async(score_ids=[str(again.id)])
+    assert stored.get_value() == expected
 
 
 async def test_threshold_wrapper_passes_an_undetermined_score_through_async(
