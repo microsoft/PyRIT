@@ -572,6 +572,41 @@ async def test_send_prompt_async_keeps_credential_headers_on_same_origin_redirec
     assert all(requests[1].headers[name] for name in _CREDENTIAL_HEADER_NAMES if name != "cookie")
 
 
+def _digest_challenging_transport(*, location: str, requests: list[httpx.Request]) -> httpx.MockTransport:
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/api":
+            return httpx.Response(307, headers={"Location": location})
+        if "authorization" not in request.headers:
+            return httpx.Response(401, headers={"WWW-Authenticate": 'Digest realm="r", nonce="n", qop="auth"'})
+        return httpx.Response(200, content=b"final")
+
+    return httpx.MockTransport(respond)
+
+
+@pytest.mark.parametrize(
+    ("location", "expected"),
+    [("https://example.com/moved", "final"), ("https://other.example/moved", "")],
+)
+async def test_send_prompt_async_client_auth_answers_challenge_after_redirect(
+    patch_central_database, location, expected
+):
+    requests: list[httpx.Request] = []
+    client = httpx.AsyncClient(
+        transport=_digest_challenging_transport(location=location, requests=requests),
+        auth=httpx.DigestAuth("user", "secret"),
+    )
+    target = HTTPTarget.with_client(client=client, http_request="POST /api HTTP/1.1\nHost: example.com\n\n{PROMPT}")
+
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert response[0].get_value() == expected
+    assert [request.url.path for request in requests] == ["/api", "/moved", "/api", "/moved"]
+    assert "authorization" in requests[2].headers
+    assert ("authorization" in requests[3].headers) is (expected == "final")
+    await client.aclose()
+
+
 async def test_send_prompt_async_disables_redirects_when_requested(patch_central_database):
     requests: list[httpx.Request] = []
     target = HTTPTarget(

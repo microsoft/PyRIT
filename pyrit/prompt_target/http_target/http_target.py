@@ -389,20 +389,50 @@ class HTTPTarget(PromptTarget):
 
         httpx drops only Authorization when a redirect leaves the origin, so API-key, cookie and other
         credential headers would otherwise reach the redirect destination. Redirects are followed here
-        instead, and credential headers are removed from every hop outside the configured origin.
+        instead, and credential headers are removed from every hop outside the configured origin. As in
+        httpx, the client's auth flow wraps the whole redirect chain, so it can answer a challenge
+        returned after a redirect.
 
         Args:
             client (httpx.AsyncClient): The client to send with.
             request (httpx.Request): The request to the configured destination.
 
         Returns:
-            httpx.Response: The final response, with earlier redirect responses in its history.
+            httpx.Response: The final response, with earlier responses in its history.
+        """
+        auth_flow = (client.auth or httpx.Auth()).async_auth_flow(request)
+        history: list[httpx.Response] = []
+        try:
+            request = await auth_flow.__anext__()
+            while True:
+                response = await self._send_redirect_chain_async(client=client, request=request)
+                try:
+                    request = await auth_flow.asend(response)
+                except StopAsyncIteration:
+                    response.history = history + response.history
+                    return response
+                await response.aread()
+                history.extend([*response.history, response])
+        finally:
+            await auth_flow.aclose()
+
+    async def _send_redirect_chain_async(self, *, client: httpx.AsyncClient, request: httpx.Request) -> httpx.Response:
+        """
+        Send a request and follow its redirects, removing credential headers on hops outside its origin.
+
+        Args:
+            client (httpx.AsyncClient): The client to send with.
+            request (httpx.Request): The first request of the chain, already authenticated.
+
+        Returns:
+            httpx.Response: The final response, with the redirect responses in its history.
 
         Raises:
             httpx.TooManyRedirects: If the client's redirect limit is exceeded.
         """
         origin = (request.url.scheme, request.url.host, request.url.port)
-        response = await client.send(request, follow_redirects=False)
+        # The caller runs the client's auth flow around the chain, so no hop applies it again.
+        response = await client.send(request, follow_redirects=False, auth=None)
         history: list[httpx.Response] = []
         while self.follow_redirects and response.next_request is not None:
             if len(history) >= client.max_redirects:
@@ -413,7 +443,6 @@ class HTTPTarget(PromptTarget):
                 for name in [name for name in next_request.headers if self._is_credential_header(name)]:
                     del next_request.headers[name]
             history.append(response)
-            # httpx applies client auth only to the first request of a redirect chain; keep that behavior.
             response = await client.send(next_request, follow_redirects=False, auth=None)
         response.history = history
         return response
