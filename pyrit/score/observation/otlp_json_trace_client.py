@@ -99,8 +99,9 @@ class OtlpJsonTraceClient:
                 trace leaves it incomplete. A retrieved trace without a manifest is incomplete.
                 Setting this asserts that all scoring-relevant work runs inside the manifested
                 local subtrees, none starts after a subtree's spans have all ended, no downstream
-                service does any, and sampling is off or consistently ``ParentBased``. Manifest
-                spans are not returned. Defaults to False, which never reports complete coverage.
+                service does any, and the application's sampler never drops a span whose parent
+                was sampled, as ``ParentBased`` with its default delegates does. Manifest spans
+                are not returned. Defaults to False, which never reports complete coverage.
 
         Raises:
             ValueError: If the template, timeout, or response size limit is invalid.

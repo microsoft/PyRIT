@@ -491,30 +491,12 @@ client.close()
 # `headers`; the source identity records the endpoint without them, or its query.
 # Pass your own `httpx.AsyncClient` to control proxies and certificates.
 #
-# A remote backend cannot report when every span of a trace has arrived, so its
-# coverage is never complete. A tool call it returns counts, and a missing one is
-# undetermined, never false. A trace the backend does not have is unavailable. A
-# failed request, an error status, or an unreadable response is an acquisition
-# error, unless another requested trace was retrieved; then coverage is partial.
-#
-# The application that exported the spans can state that a trace is complete.
-# Install `TraceManifestProcessor` on its tracer provider, beside its exporter.
-# When a local root span and every span under it have ended, the processor
-# emits a manifest span with their count and a digest of their span IDs. With
-# `completion_manifest=True`, the client reports a trace complete only when the
-# backend returns exactly the counted spans, so a missing tool can be false. A
-# counted span the backend lost or has not ingested yet, any other span it
-# returns, even an uninstrumented caller's span above the root, or a retrieved
-# trace without a manifest leaves coverage incomplete,
-# and a missing tool stays undetermined. Manifest spans are not returned.
-#
-# Setting `completion_manifest=True` asserts that all scoring-relevant work runs
-# inside the manifested local subtrees, none starts after a subtree's spans have
-# all ended, no downstream service does any, and sampling is off or consistently
-# `ParentBased`. Work the backend never returns cannot be detected. A subtree
-# with a span that dropped attributes or events, or whose values may be
-# truncated, gets a manifest without the digest, so its trace stays incomplete.
-# The processor holds each subtree until all its spans end, so end every span.
+# By default, a remote backend cannot report when every span of a trace has
+# arrived, so its coverage is incomplete: a tool call it returns counts, and a
+# missing one is undetermined, not false. A trace the backend does not have is
+# unavailable. A failed request, an error status, or an unreadable response is an
+# acquisition error, unless another requested trace was retrieved; then coverage
+# is partial.
 #
 # This cell stands an in-process transport in for the backend.
 
@@ -557,9 +539,21 @@ print(f"Remote tools: {[event.name for event in found.payload.events]}, acquisit
 print(f"Trace the backend does not have: {missing.acquisition.value}")
 
 # %% [markdown]
+# The application that exported the spans can state which spans it sent, so a
+# trace the backend returns in full can be complete. Install
+# `TraceManifestProcessor` on the application's tracer provider, beside its
+# exporter, and pass `completion_manifest=True` to `OtlpJsonTraceClient`. A trace
+# is then complete only when the backend returns exactly the counted spans, so a
+# missing tool can be false; otherwise coverage stays incomplete with a named
+# reason, and a missing tool stays undetermined. This assumes that all
+# scoring-relevant work runs inside the manifested process, none starts after a
+# subtree's spans have all ended, and the sampler never drops a span whose parent
+# was sampled. End every span. `TraceManifestProcessor` describes the details.
+#
 # The next cell runs a manifested application in process. Its exporter keeps the
 # spans a backend would store, and the stand-in backend serves them as OTLP/JSON.
-# With every span returned the trace is complete; with one lost, it is not.
+# With every span returned the trace is complete and the missing `summarize` tool
+# is false; with one span lost, it is undetermined.
 
 # %%
 from collections.abc import Sequence
@@ -604,6 +598,13 @@ def otlp_json_backend(spans: Sequence[ReadableSpan]) -> httpx.MockTransport:
     return httpx.MockTransport(lambda request: httpx.Response(200, json=document))
 
 
+await initialize_pyrit_async(  # type: ignore
+    memory_db_type=IN_MEMORY,
+    load_defaults=False,
+    env_files=[],
+    silent=True,
+)
+memory = CentralMemory.get_memory_instance()
 app_provider = TracerProvider(sampler=ALWAYS_ON, span_limits=SpanLimits(max_span_attribute_length=SpanLimits.UNSET))
 app_provider.add_span_processor(TraceManifestProcessor(tracer_provider=app_provider))
 backend = BackendExporter()
@@ -623,10 +624,14 @@ for label, returned in (("every span", backend.spans), ("one span lost", lost)):
         http_client=httpx.AsyncClient(transport=otlp_json_backend(returned)),
         completion_manifest=True,
     )
-    query = TraceQuery(scope=TraceScorable(trace_ids=(app_trace_id,)))
-    coverage = (await manifest_client.get_spans_async(query=query)).coverage  # type: ignore
-    print(f"Backend returned {label}: complete={coverage.complete}, reasons={coverage.reasons}")
+    app_scope = TraceScorable(trace_ids=(app_trace_id,))
+    coverage = (await manifest_client.get_spans_async(query=TraceQuery(scope=app_scope))).coverage  # type: ignore
+    manifest_scorer = OtelToolCallScorer(source=OtelTraceSource(trace_client=manifest_client))
+    score = (await manifest_scorer.score_async(scorable=app_scope, expectation=expects("summarize")))[0]  # type: ignore
+    called = score.status.value if score.status is ScoreStatus.UNDETERMINED else score.get_value()
+    print(f"Backend returned {label}: complete={coverage.complete}, reasons={coverage.reasons}, summarize: {called}")
 app_provider.shutdown()
+(await memory.dispose_engine_async())
 
 # %% [markdown]
 # ## Score tool calls without traces

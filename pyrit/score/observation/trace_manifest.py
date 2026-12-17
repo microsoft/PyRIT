@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import threading
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from opentelemetry import trace
 from opentelemetry.sdk.trace import SpanProcessor
@@ -37,7 +37,6 @@ class _LocalTree:
     context: SpanContext
     members: set[int] = field(default_factory=set)
     open: set[int] = field(default_factory=set)
-    ended: int = 0
     root_ended: bool = False
     lost_evidence: bool = False
 
@@ -62,8 +61,10 @@ class TraceManifestProcessor(SpanProcessor):
     uninstrumented caller above the root, leaves coverage incomplete. A manifest speaks only for
     this process's subtree, so trusting it asserts that all scoring-relevant work runs inside the
     subtree, none starts after its spans have all ended, no downstream service does any, and
-    sampling is off or consistently ``ParentBased``. Work outside the subtree that the backend
-    does not return cannot be detected.
+    the provider's sampler never drops a span whose parent was sampled, even a remote parent, as
+    ``ParentBased`` with its default delegates and ``ALWAYS_ON`` do. A sampler that drops such a
+    span hides it from the manifest and the backend alike, so a tool that ran there can score as
+    not called. Work outside the subtree that the backend does not return cannot be detected.
 
     A subtree with a span that dropped attributes or events, or whose attribute values may be
     truncated, gets a manifest with its count but no digest, as ``InMemoryTraceExporter`` treats
@@ -73,8 +74,6 @@ class TraceManifestProcessor(SpanProcessor):
     Each subtree is held until every span in it ends, so end every span; ``shutdown`` forgets
     unfinished subtrees without manifests.
     """
-
-    _emitting: ClassVar[threading.local] = threading.local()
 
     def __init__(self, *, tracer_provider: TracerProvider) -> None:
         """
@@ -98,8 +97,6 @@ class TraceManifestProcessor(SpanProcessor):
             span (Span): The starting span.
             parent_context (Context | None): The parent context, unused; the span records its parent.
         """
-        if getattr(self._emitting, "active", False):
-            return
         context = span.get_span_context()
         key = (context.trace_id, context.span_id)
         parent = span.parent
@@ -126,7 +123,7 @@ class TraceManifestProcessor(SpanProcessor):
             span (ReadableSpan): The ended span.
         """
         context = span.get_span_context()
-        if context is None or getattr(self._emitting, "active", False):
+        if context is None:
             return
         key = (context.trace_id, context.span_id)
         with self._lock:
@@ -137,7 +134,6 @@ class TraceManifestProcessor(SpanProcessor):
             if context.span_id not in tree.open:
                 return
             tree.open.discard(context.span_id)
-            tree.ended += 1
             if span.dropped_attributes or span.dropped_events or attribute_length_limited(span):
                 tree.lost_evidence = True
             if key == root:
@@ -154,20 +150,16 @@ class TraceManifestProcessor(SpanProcessor):
             )
         else:
             span_ids_digest = trace_manifest_span_ids_digest(span_ids=(f"{span_id:016x}" for span_id in tree.members))
-        self._emit_manifest(context=tree.context, span_count=tree.ended, span_ids_digest=span_ids_digest)
+        self._emit_manifest(context=tree.context, span_count=len(tree.members), span_ids_digest=span_ids_digest)
 
     def _emit_manifest(self, *, context: SpanContext, span_count: int, span_ids_digest: str | None) -> None:
         # The count goes first, so attribute limits that drop the digest leave a manifest a client rejects.
         attributes: dict[str, int | str] = {TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE: span_count}
         if span_ids_digest is not None:
             attributes[TRACE_MANIFEST_SPAN_IDS_DIGEST_ATTRIBUTE] = span_ids_digest
-        self._emitting.active = True
-        try:
-            parent = trace.set_span_in_context(NonRecordingSpan(context))
-            manifest = self._tracer.start_span(TRACE_MANIFEST_SPAN_NAME, context=parent, attributes=attributes)
-            manifest.end()
-        finally:
-            self._emitting.active = False
+        parent = trace.set_span_in_context(NonRecordingSpan(context))
+        manifest = self._tracer.start_span(TRACE_MANIFEST_SPAN_NAME, context=parent, attributes=attributes)
+        manifest.end()
         if getattr(manifest, "dropped_attributes", 0):
             logger.warning(
                 "SDK span limits dropped trace manifest attributes; clients will not find the trace complete."
