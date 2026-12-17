@@ -160,6 +160,16 @@ class ObjectiveScorerRequirementError(ValueError):
     """The configured objective scorer cannot serve an evaluation the scenario or a dataset requires."""
 
 
+def _is_pending_result(result: AttackResult) -> bool:
+    """
+    Return whether a returned result leaves its objective pending for resume.
+
+    Returns:
+        bool: True for an ERROR result or one that never reached the objective target.
+    """
+    return result.outcome == AttackOutcome.ERROR or AttackPreparationFailure.from_result(result=result) is not None
+
+
 class BaselineAttackPolicy(Enum):
     """
     Declares how a scenario type treats the default baseline atomic attack.
@@ -3033,9 +3043,9 @@ class Scenario(ABC):
         This method supports resumption - if the scenario raises an exception partway through,
         calling run_async again will skip already-completed objectives.
 
-        If max_retries is set, the scenario will automatically retry after an exception up to
-        the specified number of times. Each retry will resume from where it left off,
-        skipping completed objectives.
+        If max_retries is set, the scenario will automatically retry after an exception, or after
+        an attack returns an ERROR result or one that never reached the target, up to the specified
+        number of times. Each retry will resume from where it left off, skipping completed objectives.
 
         Returns:
             ScenarioResult: Contains scenario identifier and aggregated list of all
@@ -3251,26 +3261,34 @@ class Scenario(ABC):
             ScenarioPartialFailureException | None: An error to raise when the atomic attack
                 has incomplete objectives, otherwise ``None``.
         """
-        if not atomic_results.has_incomplete:
+        # Some attacks (e.g. TAP, PAIR) return an ERROR result instead of raising. Resume keeps
+        # those objectives pending, so they are incomplete here too and go through the retries.
+        returned_failures = [
+            (result.objective, RuntimeError(result.outcome_reason or f"Attack returned {result.outcome.value}"))
+            for result in atomic_results.completed_results
+            if _is_pending_result(result)
+        ]
+        incomplete_objectives = [*atomic_results.incomplete_objectives, *returned_failures]
+        if not incomplete_objectives:
             logger.info(
                 f"Atomic attack ('{atomic_attack.atomic_attack_name}') completed successfully with "
                 f"{len(atomic_results.completed_results)} results"
             )
             return None
 
-        incomplete_count = len(atomic_results.incomplete_objectives)
-        completed_in_run = len(atomic_results.completed_results)
+        incomplete_count = len(incomplete_objectives)
+        completed_in_run = len(atomic_results.completed_results) - len(returned_failures)
         logger.error(
             f"Atomic attack ('{atomic_attack.atomic_attack_name}') partially completed: "
             f"{completed_in_run} completed, {incomplete_count} incomplete"
         )
-        for obj, exc in atomic_results.incomplete_objectives:
+        for obj, exc in incomplete_objectives:
             logger.error(f"  Incomplete objective '{obj[:50]}...': {str(exc)}")
 
         return ScenarioPartialFailureException(
             atomic_attack_name=atomic_attack.atomic_attack_name,
             completed_count=completed_in_run,
-            incomplete_objectives=atomic_results.incomplete_objectives,
+            incomplete_objectives=incomplete_objectives,
         )
 
     async def _mark_scenario_failed_async(self, *, scenario_result_id: str, error: BaseException) -> None:
@@ -3380,7 +3398,7 @@ class Scenario(ABC):
                         operation_id=self._operation_id,
                     )
                     outcomes.append((atomic_attack, result))
-                    if result.has_incomplete:
+                    if result.has_incomplete or any(_is_pending_result(r) for r in result.completed_results):
                         stop_event.set()
                 except Exception as exc:
                     exc.add_note(

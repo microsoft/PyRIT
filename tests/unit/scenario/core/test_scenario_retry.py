@@ -353,6 +353,52 @@ class TestScenarioRetry:
         assert isinstance(result, ScenarioResult)
         assert call_count[0] == 2  # Initial attempt + 1 retry
 
+    @pytest.mark.parametrize("prepared", [False, True], ids=["error_result", "preparation_failure"])
+    async def test_retries_a_returned_pending_result_async(
+        self,
+        *,
+        mock_atomic_attacks: list[AtomicAttack],
+        sample_attack_results: list[AttackResult],
+        mock_objective_target: MagicMock,
+        prepared: bool,
+    ) -> None:
+        """An attack that returns an ERROR (or never reached the target) instead of raising is retried."""
+        pending = create_attack_result(
+            1, outcome=AttackOutcome.UNDETERMINED if prepared else AttackOutcome.ERROR, conversation_id="conv-pending"
+        )
+        if prepared:
+            pending.metadata = AttackPreparationFailure(
+                kind=AttackPreparationFailureKind.ADVERSARIAL_CHAT_BLOCKED,
+                reason="blocked before any prompt was sent",
+            ).to_metadata()
+        call_count = [0]
+
+        async def run_pending_then_success_async(*args, **kwargs):
+            call_count[0] += 1
+            results = [pending] if call_count[0] == 1 else [sample_attack_results[1]]
+            await save_attack_results_to_memory_async(results, atomic_attack=mock_atomic_attacks[0])
+            return AttackExecutorResult(completed_results=results, incomplete_objectives=[])
+
+        mock_atomic_attacks[0].run_async = run_pending_then_success_async
+        mock_atomic_attacks[1].run_async = create_mock_run_async(
+            [sample_attack_results[2]], atomic_attack=mock_atomic_attacks[1]
+        )
+        scenario = ConcreteScenario(name="Test Scenario", version=1, atomic_attacks_to_return=mock_atomic_attacks)
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 2}
+        )
+        await scenario.initialize_async()
+
+        result = await scenario.run_async()
+
+        assert call_count[0] == 2
+        assert result.scenario_run_state == ScenarioRunState.COMPLETED
+        successes = {
+            name: [r.objective for r in results if r.outcome == AttackOutcome.SUCCESS]
+            for name, results in result.attack_results.items()
+        }
+        assert successes == {"attack_run_1": ["objective1"], "attack_run_2": ["objective2"]}
+
     async def test_exhausts_retries_and_fails(self, mock_atomic_attacks, mock_objective_target):
         """Test that scenario fails after exhausting all retries."""
         # Configure all attempts to fail
