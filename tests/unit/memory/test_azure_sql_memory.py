@@ -872,10 +872,10 @@ def test_get_condition_json_property_match_sql_text(
 
 def test_get_condition_json_array_match_all_mode_joins_with_and(memory_interface: AzureSQLMemory):
     """match_mode='all' (default) produces per-element EXISTS clauses joined by AND."""
-    from pyrit.memory import AttackResultEntry
+    from pyrit.memory.memory_models import AtomicAttackIdentifierEntry
 
     condition = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=["Base64Converter", "ROT13Converter"],
@@ -893,10 +893,10 @@ def test_get_condition_json_array_match_any_mode_shreds_json_once(memory_interfa
     One EXISTS per value would re-parse each row's JSON once per value, which scales with the
     length of the id list (score anchors for a whole conversation).
     """
-    from pyrit.memory import AttackResultEntry
+    from pyrit.memory.memory_models import AtomicAttackIdentifierEntry
 
     condition = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=["Base64Converter", "ROT13Converter"],
@@ -914,10 +914,10 @@ def test_get_condition_json_array_match_any_mode_shreds_json_once(memory_interfa
 
 def test_get_condition_json_array_match_all_mode_requires_every_value(memory_interface: AzureSQLMemory):
     """match_mode='all' keeps one EXISTS per value, AND-joined inside the ISJSON wrapper."""
-    from pyrit.memory import AttackResultEntry
+    from pyrit.memory.memory_models import AtomicAttackIdentifierEntry
 
     condition = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=["Base64Converter", "ROT13Converter"],
@@ -935,21 +935,21 @@ def test_get_condition_json_array_match_any_mode_preserves_empty_absence_overloa
     """match_mode is ignored when array_to_match is empty — always returns the 'no converters' predicate."""
     import re
 
-    from pyrit.memory import AttackResultEntry
+    from pyrit.memory.memory_models import AtomicAttackIdentifierEntry
 
     def _normalize(condition) -> str:
         # _uid() generates a random per-call suffix on param names; strip it for equality.
         return re.sub(r":pp_[0-9a-f]+", ":pp_X", str(condition.compile(compile_kwargs={"literal_binds": False})))
 
     condition_any = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=[],
         match_mode="any",
     )
     condition_all = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=[],

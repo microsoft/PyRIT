@@ -34,7 +34,6 @@ from pyrit.memory.analytics_sql import (
     JsonArrayEmpty,
     JsonIsArray,
     JsonScalar,
-    ResolvedAttackIdentifierHash,
     UnicodeLower,
     UnicodeStrip,
 )
@@ -378,10 +377,9 @@ async def test_operation_id_filter_uses_covering_label_index(
     assert {item.key.value for item in result.items} == expected
 
 
-@pytest.mark.parametrize("version", [(3, 34, 0), (3, 35, 0)])
 @pytest.mark.parametrize("search", ["", "k", "\u00e9"])
 async def test_scalar_facet_materialization_preserves_exact_keys_absence_and_paging(
-    *, sqlite_instance: SQLiteMemory, version: tuple[int, int, int], search: str
+    *, sqlite_instance: SQLiteMemory, search: str
 ) -> None:
     values = [None, "", "A", "a", "K", "\u212a", "\u00c9", "\u00e9", "A"]
     await sqlite_instance.add_attack_results_to_memory_async(
@@ -402,17 +400,15 @@ async def test_scalar_facet_materialization_preserves_exact_keys_absence_and_pag
         }
     )
     actual = []
-    with patch("pyrit.memory.attack_analytics_query.sqlite3.sqlite_version_info", version):
-        statement = AttackAnalyticsQueryCompiler(dialect="sqlite", filters=query.filters).facet(query)
-        sql = str(statement.compile(dialect=sqlite.dialect()))
-        assert ("AS MATERIALIZED" in sql) == (version >= (3, 35, 0))
-        while True:
-            page = await reader.facets_async(query=query, control=control())
-            actual.extend((item.key.kind.value, item.key.value or "") for item in page.items)
-            if not page.has_more:
-                break
-            query.offset += len(page.items)
-            assert query.offset < len(expected)
+    statement = AttackAnalyticsQueryCompiler(dialect="sqlite", filters=query.filters).facet(query)
+    assert "AS MATERIALIZED" in str(statement.compile(dialect=sqlite.dialect()))
+    while True:
+        page = await reader.facets_async(query=query, control=control())
+        actual.extend((item.key.kind.value, item.key.value or "") for item in page.items)
+        if not page.has_more:
+            break
+        query.offset += len(page.items)
+        assert query.offset < len(expected)
     assert actual == expected
 
 
@@ -1467,16 +1463,6 @@ def test_mssql_compact_profiles_decline_unsupported_axes(compare_by: str) -> Non
     assert compiler.compact_profiles(query=query, limit=10, max_value_length=5) is None
 
 
-def test_mssql_attack_type_compaction_checks_completeness_per_identifier() -> None:
-    # Per-result completeness parses each saved result's embedded identifier JSON.
-    query = AttackAnalyticsQuery(group_by=AttackAnalyticsDimension(name="attack_type"))
-    compiler = AttackAnalyticsQueryCompiler(dialect="mssql", filters=query.filters)
-    with patch.object(
-        AttackAnalyticsQueryCompiler, "_complete_identifier_source", side_effect=AssertionError("per-result check")
-    ):
-        compiler.groups(query).compile(dialect=mssql.dialect(deprecate_large_types=True))
-
-
 def test_mssql_compaction_keeps_exact_label_keys_before_membership_grouping() -> None:
     query = AttackAnalyticsQuery(
         group_by=AttackAnalyticsDimension(name="label", label_key="team"),
@@ -1538,8 +1524,7 @@ def test_mssql_scalar_facets_group_projected_keys_with_positional_bindings(dimen
 @pytest.mark.parametrize("dimension", ["operation", "scenario", "attack_type", "objective_target"])
 def test_sqlite_scalar_facets_group_materialized_keys(dimension: str) -> None:
     query = AttackAnalyticsFacetQuery(dimension=AttackAnalyticsDimension(name=dimension))
-    with patch("pyrit.memory.attack_analytics_query.sqlite3.sqlite_version_info", (3, 35, 0)):
-        statement = AttackAnalyticsQueryCompiler(dialect="sqlite", filters=query.filters).facet(query)
+    statement = AttackAnalyticsQueryCompiler(dialect="sqlite", filters=query.filters).facet(query)
     sql = str(statement.compile(dialect=sqlite.dialect()))
     assert "facet_values AS MATERIALIZED" in sql
     assert "GROUP BY facet_values.kind0, facet_values.value0" in sql
@@ -2114,13 +2099,6 @@ def test_mssql_wide_scalar_projection_remains_correlated_to_one_result_source() 
     assert "OUTER APPLY (SELECT" in sql
 
 
-def test_mssql_indexed_hash_keeps_its_bounded_computed_expression() -> None:
-    sql = str(ResolvedAttackIdentifierHash(column("reference"), column("document")).compile(dialect=mssql.dialect()))
-    assert "CONVERT(varchar(64)" in sql
-    assert "JSON_VALUE(" in sql
-    assert "OPENJSON(" not in sql
-
-
 @pytest.mark.parametrize("length", [4001, 4096])
 async def test_sqlite_wide_labels_keep_filter_group_and_facet_semantics(
     *, sqlite_instance: SQLiteMemory, length: int
@@ -2162,100 +2140,6 @@ async def test_oversized_saved_label_is_explicitly_outside_group_and_facet_contr
         await reader.report_async(query=AttackAnalyticsQuery(group_by=axis), control=control())
     with pytest.raises(AnalyticsDataException, match="4,096-character analytics key limit"):
         await reader.facets_async(query=AttackAnalyticsFacetQuery(dimension=axis), control=control())
-
-
-async def test_canonical_and_legacy_identifiers_preserve_the_complete_cohort(sqlite_instance: SQLiteMemory) -> None:
-    canonical = make_result(converters=["Alpha"])
-    await add_legacy_attack_results_async(sqlite_instance, attack_results=[canonical])
-    legacy_attack = {
-        "class_name": "LegacyAttack",
-        "children": {
-            "objective_target": {
-                "hash": "t" * 64,
-                "class_name": "LegacyTarget",
-                "params": {"model_name": "LegacyModel"},
-            },
-            "request_converters": [{"class_name": "LegacyConverter"}, {"class_name": "LegacyConverter"}],
-            "response_converters": [],
-        },
-    }
-    async with sqlite_instance._get_async_engine().begin() as connection:
-        canonical_document = (await connection.execute(select(AttackResultEntry.atomic_attack_identifier))).scalar_one()
-        documents = [
-            {"children": {"attack": legacy_attack}},
-            {"hash": "x" * 64, "children": {"attack_technique": {"children": {"attack": legacy_attack}}}},
-            canonical_document,
-        ]
-        for index, document, outcome in zip(
-            range(2, 5),
-            documents,
-            [AttackOutcome.FAILURE, AttackOutcome.ERROR, AttackOutcome.UNDETERMINED],
-            strict=True,
-        ):
-            await connection.execute(
-                AttackResultEntry.__table__.insert().values(
-                    id=uuid.UUID(int=index),
-                    conversation_id=canonical.conversation_id,
-                    objective="Legacy metadata",
-                    outcome=outcome.value,
-                    timestamp=canonical.timestamp + timedelta(seconds=index),
-                    atomic_attack_identifier=document,
-                )
-            )
-    reader = AttackAnalyticsReader(memory=sqlite_instance)
-    report = await reader.report_async(
-        query=AttackAnalyticsQuery(
-            group_by=AttackAnalyticsDimension(name="attack_type"),
-            compare_by=AttackAnalyticsDimension(name="converter_type"),
-        ),
-        control=control(),
-    )
-    assert report.counts == {outcome.value: 1 for outcome in AttackOutcome}
-    assert {row.attack_result_id for row in report.results.items} == {
-        str(uuid.UUID(int=index)) for index in range(1, 5)
-    }
-    assert {(cell.option.key.value, cell.column.key.value): cell.counts for cell in report.cells} == {
-        ("probeattack", "alpha"): {"success": 1, "undetermined": 1},
-        ("legacyattack", "legacyconverter"): {"failure": 1, "error": 1},
-    }
-    model_report = await reader.report_async(
-        query=AttackAnalyticsQuery(group_by=AttackAnalyticsDimension(name="model")), control=control()
-    )
-    assert {group.option.key.value: group.counts for group in model_report.groups} == {
-        "model-a": {"success": 1, "undetermined": 1},
-        "LegacyModel": {"failure": 1, "error": 1},
-    }
-    for cell in report.cells:
-        assert cell.column is not None
-        filters = AttackAnalyticsFilters(
-            dimensions=[
-                AttackAnalyticsFilter(dimension=AttackAnalyticsDimension(name="attack_type"), values=[cell.option.key]),
-                AttackAnalyticsFilter(
-                    dimension=AttackAnalyticsDimension(name="converter_type"), values=[cell.column.key]
-                ),
-            ]
-        )
-        assert (
-            await reader.report_async(query=AttackAnalyticsQuery(filters=filters), control=control())
-        ).counts == cell.counts
-
-
-async def test_computed_identifier_prefers_canonical_reference(sqlite_instance: SQLiteMemory) -> None:
-    await add_legacy_attack_results_async(sqlite_instance, attack_results=[make_result()])
-    async with sqlite_instance._get_async_engine().begin() as connection:
-        canonical_hash = (
-            await connection.execute(select(AttackResultEntry.atomic_attack_identifier_hash))
-        ).scalar_one()
-        await connection.execute(
-            update(AttackResultEntry).values(atomic_attack_identifier={"hash": "other", "children": {}})
-        )
-        assert (
-            await connection.execute(select(AttackResultEntry.resolved_atomic_attack_identifier_hash))
-        ).scalar_one() == canonical_hash
-    report = await AttackAnalyticsReader(memory=sqlite_instance).report_async(
-        query=AttackAnalyticsQuery(group_by=AttackAnalyticsDimension(name="attack_type")), control=control()
-    )
-    assert report.groups[0].option.key.value == "probeattack"
 
 
 async def test_blank_and_missing_label_keys_have_exact_membership(sqlite_instance: SQLiteMemory) -> None:
@@ -2454,18 +2338,16 @@ def test_mssql_scenario_compaction_does_not_collate_native_uuid(name: str) -> No
     _assert_mssql_aggregation_inputs_projected(statement)
 
 
-def test_mssql_compaction_keeps_ungrouped_null_as_a_constant() -> None:
+def test_mssql_compaction_groups_facts_by_identifier_reference_only() -> None:
     dimensions = [
         AttackAnalyticsDimension(name="label", label_key="team"),
         AttackAnalyticsDimension(name="converter_type"),
     ]
     compiler = AttackAnalyticsQueryCompiler(dialect="mssql", filters=AttackAnalyticsFilters())
     facts = compiler._group_compiler(dimensions).root
-    modern = facts.element.selects[0]
-    projection = modern.selected_columns.atomic_attack_identifier
-    sql = str(projection.compile(dialect=mssql.dialect(deprecate_large_types=True)))
-    assert "CAST(NULL AS NVARCHAR(max))" in sql
-    assert "modern_fact_values.atomic_attack_identifier" not in sql
+    assert set(facts.c.keys()) == {"atomic_attack_identifier_hash", "outcome", "analytics_label_0", "analytics_weight"}
+    sql = str(facts.element.compile(dialect=mssql.dialect(deprecate_large_types=True)))
+    assert "UNION" not in sql
 
 
 async def test_group_matrix_and_facet_limits_keep_complete_counts(sqlite_instance: SQLiteMemory) -> None:
