@@ -202,8 +202,10 @@ class OpenAITarget(PromptTarget):
     COPY_LOCKED_PARAMETER_NAMES: ClassVar[frozenset[str]] = frozenset(
         {"endpoint", "auth_mode", "api_key", "headers", "httpx_client_kwargs"}
     )
-    # Identifier params that describe constructor inputs instead of repeating them, so copies keep the inputs.
-    _DESCRIPTIVE_IDENTIFIER_PARAMS: ClassVar[frozenset[str]] = frozenset({"tools", "tool_providers"})
+    # Identifier params that describe or redact constructor inputs instead of repeating them, so copies keep the inputs.
+    _DESCRIPTIVE_IDENTIFIER_PARAMS: ClassVar[frozenset[str]] = frozenset(
+        {"tools", "tool_providers", "extra_body_parameters"}
+    )
 
     # The OpenAI SDK adds these headers to every client it creates.
     server_header_variables: ClassVar[tuple[str, ...]] = ("OPENAI_CUSTOM_HEADERS",)

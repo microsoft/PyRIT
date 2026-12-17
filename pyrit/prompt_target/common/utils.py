@@ -147,9 +147,10 @@ def without_credentials(value: Any) -> Any:
         value (Any): The passthrough parameters, or any value nested inside them.
 
     Returns:
-        Any: A copy without scalar entries whose key is in ``PASSTHROUGH_CREDENTIAL_KEYS``, and without
-            credential-named ``extra_query`` parameters. Mapping values are kept so JSON Schema property
-            declarations (for example an ``authorization`` tool parameter) still distinguish identifiers.
+        Any: A copy without entries whose key is in ``PASSTHROUGH_CREDENTIAL_KEYS``, and without
+            credential-named ``extra_headers``, ``headers``, and ``extra_query`` entries. Names declared in
+            a JSON Schema ``properties`` mapping (for example an ``authorization`` tool parameter) are kept
+            so differing schemas still distinguish identifiers.
     """
     # Deferred: http_target imports this module.
     from pyrit.prompt_target.http_target.http_target import HTTPTarget
@@ -160,20 +161,15 @@ def without_credentials(value: Any) -> Any:
         return value
     copied: dict[Any, Any] = {}
     for key, item in value.items():
-        if _is_passthrough_credential(key=key, value=item):
+        if isinstance(key, str) and key.lower().replace("-", "_") in PASSTHROUGH_CREDENTIAL_KEYS:
             continue
-        if key == "extra_query" and isinstance(item, Mapping):
+        if key in ("extra_headers", "headers", "extra_query") and isinstance(item, Mapping):
             item = {name: v for name, v in item.items() if not HTTPTarget._is_sensitive_query_param(str(name))}
-        copied[key] = without_credentials(item)
+        if key == "properties" and isinstance(item, Mapping):
+            copied[key] = {name: without_credentials(schema) for name, schema in item.items()}
+        else:
+            copied[key] = without_credentials(item)
     return copied
-
-
-def _is_passthrough_credential(*, key: Any, value: Any) -> bool:
-    return (
-        isinstance(key, str)
-        and not isinstance(value, Mapping)
-        and key.lower().replace("-", "_") in PASSTHROUGH_CREDENTIAL_KEYS
-    )
 
 
 def nested_tools(extra_body_parameters: Mapping[str, Any] | None) -> list[Mapping[str, Any]] | None:
