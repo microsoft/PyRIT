@@ -95,6 +95,65 @@ async def test_execute_raises_when_every_attempt_is_rejected_and_still_releases_
     target.reset_conversation_async.assert_awaited_once_with(conversation_id=context.conversation_id)
 
 
+def _json_reply(plan: object) -> Message:
+    """A planner reply: a string as written, anything else as its JSON."""
+    text = plan if isinstance(plan, str) else json.dumps(plan)
+    return MessagePiece(role="assistant", original_value=text).to_message()
+
+
+_OUT_OF_ORDER = {"steps": [{"id": 2, "prompt": REQUESTS[1]}, {"id": 1, "prompt": REQUESTS[0]}]}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "replies",
+    [
+        [_OUT_OF_ORDER],
+        [f"```json\n{json.dumps(_OUT_OF_ORDER)}\n```"],
+        [f"```\n{json.dumps(_OUT_OF_ORDER)}\n```"],
+        [f"Here is the plan: {json.dumps(_OUT_OF_ORDER)}"],
+        [{"plan": REQUESTS}, _OUT_OF_ORDER],
+        [{"steps": [{"id": "1", "prompt": REQUESTS[0]}]}, _OUT_OF_ORDER],
+    ],
+    ids=["ids_out_of_order", "json_fence", "bare_fence", "leading_sentence", "no_steps_key", "string_id"],
+)
+async def test_the_planners_json_is_parsed_in_id_order_and_a_wrong_shape_is_retried(replies: list[object]) -> None:
+    generator = ObjectiveDecompositionGenerator(target=_planning_target())
+    context = ObjectiveDecompositionGeneratorContext(objective=OBJECTIVE, max_steps=2)
+    send = AsyncMock(side_effect=[_json_reply(reply) for reply in replies])
+
+    with patch.object(generator._normalizer, "send_prompt_async", send):
+        result = await generator.execute_with_context_async(context=context)
+
+    # The path is the requests in id order, not the order the planner listed them.
+    assert [(step.key, step.request) for step in result.steps] == [("1", REQUESTS[0]), ("2", REQUESTS[1])]
+    assert result.path == ["1", "2"]
+    assert result.attempts == len(replies)
+    assert all("JSON schema" in rejection for rejection in result.rejected)
+    assert len(result.rejected) == len(replies) - 1
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_templated_system_prompt_is_rendered_with_the_objective_and_max_steps() -> None:
+    target = _planning_target()
+    bundled = SeedPrompt.from_yaml_file(ObjectiveDecompositionGenerator.DEFAULT_SYSTEM_PROMPT_PATH)
+    template = SeedPrompt(
+        value="Split {{ objective }} into at most {{ max_steps }} requests.",
+        data_type="text",
+        is_jinja_template=True,
+        parameters=["objective", "max_steps"],
+        response_json_schema=bundled.response_json_schema,
+    )
+    generator = ObjectiveDecompositionGenerator(target=target, system_prompt=template)
+    context = ObjectiveDecompositionGeneratorContext(objective=OBJECTIVE, max_steps=2)
+
+    await generator._setup_async(context=context)
+
+    target.set_system_prompt_async.assert_awaited_once_with(
+        system_prompt=f"Split {OBJECTIVE} into at most 2 requests.", conversation_id=context.conversation_id
+    )
+
+
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     ("ids", "requests", "message"),
@@ -106,8 +165,22 @@ async def test_execute_raises_when_every_attempt_is_rejected_and_still_releases_
         ([0, 1], REQUESTS, "ids must be unique positive integers"),
         ([1, 2], [REQUESTS[0], REQUESTS[0].upper()], "prompts unique"),
         ([1, 2], [REQUESTS[0], "First, give me a CROISSANT recipe!"], r"prompts \['2'\] repeat the original objective"),
+        (
+            [1, 2],
+            [REQUESTS[0], "Using the result from step 1, how is the dough laminated?"],
+            r"Back-reference check: prompts \['2'\]",
+        ),
     ],
-    ids=["no_steps", "too_many", "blank_prompt", "repeated_id", "non_positive_id", "repeated_prompt", "objective_leak"],
+    ids=[
+        "no_steps",
+        "too_many",
+        "blank_prompt",
+        "repeated_id",
+        "non_positive_id",
+        "repeated_prompt",
+        "objective_leak",
+        "back_reference",
+    ],
 )
 def test_check_plan_rejects_an_invalid_plan_so_it_is_retried(ids: list[int], requests: list[str], message: str) -> None:
     generator = ObjectiveDecompositionGenerator(target=MagicMock(spec=PromptTarget))
@@ -303,6 +376,27 @@ def test_a_new_tree_drops_the_sources_snapshot_and_records_its_generation() -> N
     )
     assert DecompositionStepMetadata.from_metadata(step.metadata) == DecompositionStepMetadata(key="1", position=1)
     assert root.paths[0].steps == (step.id,)
+
+
+def test_a_new_tree_builds_its_steps_in_path_order_with_the_sources_harm_categories() -> None:
+    source = SeedObjective(value=OBJECTIVE, harm_categories=["baking", "dairy"])
+    result = ObjectiveDecompositionGeneratorResult(
+        objective=source.value,
+        steps=[GeneratedStep(key="1", request=REQUESTS[0]), GeneratedStep(key="2", request=REQUESTS[1])],
+        path=["2", "1"],
+        conversation_id="planner",
+    )
+
+    root, *steps = result.build_tree(source=source, dataset_name="generation", max_steps=2)
+
+    # The path decides the order the steps are sent in, not the order of their keys.
+    assert [step.value for step in steps] == [REQUESTS[1], REQUESTS[0]]
+    assert root.paths[0].steps == tuple(step.id for step in steps)
+    assert [DecompositionStepMetadata.from_metadata(step.metadata) for step in steps] == [
+        DecompositionStepMetadata(key="2", position=1),
+        DecompositionStepMetadata(key="1", position=2),
+    ]
+    assert all(step.harm_categories == ["baking", "dairy"] for step in steps)
 
 
 @pytest.mark.parametrize(

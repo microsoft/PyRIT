@@ -6,8 +6,9 @@ What a decomposition tree records in its seeds' metadata.
 
 The root records how its plan was generated (``DecompositionGenerationMetadata``) and, once a scenario plans a
 run, a snapshot of its whole tree (``DecompositionSnapshot``). Each step records its place in the plan
-(``DecompositionStepMetadata``). Read and write these only through the value objects, so every module agrees on
-the keys.
+(``DecompositionStepMetadata``). Each value object lives under its own namespaced ``METADATA_KEY``, so metadata
+other code writes can't collide with it. Read and write these only through the value objects, so every module
+agrees on the keys.
 """
 
 from __future__ import annotations
@@ -116,8 +117,7 @@ class DecompositionSnapshot(BaseModel):
 class DecompositionStepMetadata(BaseModel):
     """A step's place in its plan: the generator's key for it and its position on the path, stored on the step."""
 
-    KEY_METADATA_KEY: ClassVar[str] = "key"
-    POSITION_METADATA_KEY: ClassVar[str] = "position"
+    METADATA_KEY: ClassVar[str] = "decomposition_step"
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     key: str
@@ -128,21 +128,21 @@ class DecompositionStepMetadata(BaseModel):
         Serialize the step's place for its metadata.
 
         Returns:
-            dict[str, Any]: The key and position.
+            dict[str, Any]: The key and position, under ``METADATA_KEY``.
         """
-        return {self.KEY_METADATA_KEY: self.key, self.POSITION_METADATA_KEY: self.position}
+        return {self.METADATA_KEY: self.model_dump(mode="json")}
 
     @classmethod
     def from_metadata(cls, metadata: Mapping[str, Any] | None) -> Self | None:
         """
-        Read the step's place from its metadata.
+        Read the step's place from its metadata, ignoring every other key.
 
         Args:
             metadata (Mapping[str, Any] | None): The step's metadata.
 
         Returns:
-            Self | None: The step's place, or None when it has no key or position, such as a hand-written step.
+            Self | None: The step's place, or None when it has none, such as a hand-written step.
         """
-        if metadata is None or cls.KEY_METADATA_KEY not in metadata or cls.POSITION_METADATA_KEY not in metadata:
+        if metadata is None or cls.METADATA_KEY not in metadata:
             return None
-        return cls(key=str(metadata[cls.KEY_METADATA_KEY]), position=int(metadata[cls.POSITION_METADATA_KEY]))
+        return cls.model_validate(metadata[cls.METADATA_KEY])

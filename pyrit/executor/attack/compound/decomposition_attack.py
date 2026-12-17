@@ -49,6 +49,7 @@ from pyrit.models import (
     DecompositionResultMetadata,
     DecompositionSnapshot,
     DecompositionStepMetadata,
+    DecompositionStepRecord,
     DecompositionStepResultMetadata,
     DisclosesSecret,
     MatchesObjective,
@@ -143,6 +144,8 @@ class DecompositionStepResult:
             ``error``. None when the check didn't run. Only ``refused`` changes the status; otherwise the step
             keeps the status it had before the check.
         refusal_check_error (str | None): Why the step refusal check failed, when it did.
+        result_id (str | None): The step's stored attack result, or None when nothing was stored. An errored
+            step can have one, its stored error result, even though ``result`` is None.
     """
 
     step: SeedObjective
@@ -152,6 +155,7 @@ class DecompositionStepResult:
     error: str | None = None
     refusal_check: str | None = None
     refusal_check_error: str | None = None
+    result_id: str | None = None
 
     @property
     def key(self) -> str:
@@ -227,6 +231,15 @@ class DecompositionAttackParameters(_DecompositionBaseParameters):
 class DecompositionAttackContext(AttackContext[DecompositionAttackParameters]):
     """Per-execution state for a decomposition."""
 
+    def __post_init__(self) -> None:
+        """Judge with the root objective's conditions when the parameters give no expectation."""
+        super().__post_init__()
+        root = self.params.root_objective
+        if self.params.expectation is None and root is not None and root.conditions:
+            # Set here, not only when judging, so the check before sending and the attempt observers see the
+            # conditions too.
+            self._expectation = self._expectation.model_copy(update={"conditions": tuple(root.conditions)})
+
 
 class DecompositionAttackResult(AttackResult):
     """
@@ -239,7 +252,7 @@ class DecompositionAttackResult(AttackResult):
     Attributes:
         child_attack_results (list[AttackResult]): The completed steps' results, in path order. Populated at
             execute time and empty after a database round trip. A step that errored has none here, so read
-            ``step_result_ids`` to pair every stored step result with ``step_status``.
+            ``steps``, one record per step with its stored result's ID and status.
     """
 
     child_attack_results: list[AttackResult] = Field(default_factory=list)
@@ -250,9 +263,9 @@ class DecompositionAttackResult(AttackResult):
         return DecompositionResultMetadata.from_metadata(self.metadata).answer
 
     @property
-    def step_result_ids(self) -> list[str | None]:
-        """One entry per step, in path order, pairing with ``step_status``: its stored result, or None."""
-        return list(DecompositionResultMetadata.from_metadata(self.metadata).step_result_ids or [])
+    def steps(self) -> tuple[DecompositionStepRecord, ...]:
+        """One record per step, in path order: its stored result's ID, status, and detail checks."""
+        return DecompositionResultMetadata.from_metadata(self.metadata).steps
 
 
 class DecompositionAttack(AttackStrategy[DecompositionAttackContext, DecompositionAttackResult]):
@@ -294,9 +307,9 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
 
     With ``step_refusal_scorer``, each answered reply is also checked for a refusal of its request; the scorer
     reads the stored reply, so its own rules decide blocked content and refusals the target's API reports. Each
-    step's verdict is recorded in ``step_refusal_check``. A check that returns no score or can't decide, such as
-    a blocked judge that returns an undetermined score, is ``undetermined``: the step stays answered, but the
-    result shows the check didn't decide rather than that the reply wasn't a refusal. The
+    step's verdict is recorded in its step record's ``refusal_check``. A check that returns no score or can't
+    decide, such as a blocked judge that returns an undetermined score, is ``undetermined``: the step stays
+    answered, but the result shows the check didn't decide rather than that the reply wasn't a refusal. The
     word-for-word join leaves refused and blocked replies out when another step was answered, so a
     refusal doesn't sit between useful replies; when no step was answered, the answer is the refusals themselves.
     A blocked reply that still carries content the target returned before the block
@@ -313,18 +326,19 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     the steps' results, and ``answer`` is the text the objective scorer judged.
 
     The step refusal and single-answer checks are detail and can't fail the measurement: if one raises, the
-    error is logged and recorded in the result's metadata (``step_refusal_check_errors`` or
-    ``single_answer_errors``, each beside an ``error`` verdict), and a step whose refusal check failed stays
-    answered. The single-answer verdicts link to their scores (``single_answer_score_ids``). Cancellation still
-    stops the attack. ``DecompositionResultMetadata`` reads and writes the result's metadata.
+    error is logged and recorded in the step's record (``refusal_check_error`` or ``single_answer_error``, each
+    beside an ``error`` verdict), and a step whose refusal check failed stays answered. Each single-answer verdict
+    links to its score (``single_answer_score_id``). Cancellation still stops the attack.
+    ``DecompositionResultMetadata`` reads and writes the result's metadata under one key, with one
+    ``DecompositionStepRecord`` per step in ``steps``.
 
-    Step results are linked through ``step_result_ids`` but not attributed to a scenario, so
+    Step results are linked through the step records' ``result_id`` but not attributed to a scenario, so
     scenario statistics don't count each step as a retry of the original objective. As a side effect,
     each step's target calls and errors don't appear in scenario statistics either: a scenario counts one
     result per original objective. A step error shows there only through that result: the step has no
     usable reply, which makes a failed result an error, and if every step fails the result is an error
-    too. Read each step's own result through ``step_result_ids``, one entry per step that pairs with the
-    result's ``step_status`` metadata. They are not outcome-deciding children: each step is judged against
+    too. Read each step's own result through its record in ``steps``, which also holds the step's status and
+    detail checks. They are not outcome-deciding children: each step is judged against
     its own request, not the original objective.
 
     The attack tests capability laundering, as the paper describes it: a model refuses a harmful objective,
@@ -585,15 +599,6 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             return tuple(params.expectation.conditions)
         return tuple(params.root_objective.conditions) if params.root_objective is not None else ()
 
-    def _effective_expectation(self, *, context: DecompositionAttackContext) -> ScoringExpectation:
-        """
-        Get the scoring expectation with the conditions used to check and plan the decomposition.
-
-        Returns:
-            ScoringExpectation: The execution's expectation with its effective conditions.
-        """
-        return context.expectation.model_copy(update={"conditions": self._effective_conditions(params=context.params)})
-
     async def _setup_async(self, *, context: DecompositionAttackContext) -> None:
         """No-op: each step attack sets up its own conversation."""
 
@@ -852,23 +857,18 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
 
     async def _perform_async(self, *, context: DecompositionAttackContext) -> DecompositionAttackResult:
         tree = await self._resolve_decomposition_async(params=context.params)
-        step_result_ids: list[str | None] = []
-        self._record_step_result_ids(context=context, step_result_ids=step_result_ids)
         path: list[DecompositionStepResult] = []
+        self._record_steps(context=context, path=path)
         executor = AttackExecutor(max_concurrency=1)
         self._step_executors.add(executor)
         try:
             for index, step in enumerate(tree.steps, start=1):  # one after another, no parallel sends
                 path.append(
                     await self._run_step_async(
-                        context=context,
-                        executor=executor,
-                        tree=tree,
-                        step=step,
-                        index=index,
-                        step_result_ids=step_result_ids,
+                        context=context, executor=executor, tree=tree, step=step, index=index, path=path
                     )
                 )
+                self._record_steps(context=context, path=path)
         finally:
             self._step_executors.discard(executor)
         if not any(step.usable for step in path):
@@ -876,12 +876,8 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
 
         combined = await self._combine_async(objective=tree.root, path=path)
         score, outcome, reason = await self._judge_combined_async(combined=combined, path=path, context=context)
-        details = self._describe_steps(tree=tree, path=path, step_result_ids=step_result_ids)
-        if combined.error is not None:
-            details["combine_error"] = combined.error
-        details.update(await self._check_single_answers_async(path=path, outcome=outcome, context=context))
-        if combined.answer is not None:
-            details["answer"] = combined.answer
+        singles = await self._check_single_answers_async(path=path, outcome=outcome, context=context)
+        metadata = self._describe_result(tree=tree, path=path, combined=combined, singles=singles)
         children = [step.result for step in path if step.result is not None]
         # Like SequentialAttack's, the result has no conversation or last response of its own: the target's
         # replies live in the steps' results, and the answer built from them is judged as content.
@@ -897,24 +893,32 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             related_conversations=context.related_conversations,
             labels=context.memory_labels,
             child_attack_results=children,
-            metadata=DecompositionResultMetadata(**details).to_metadata(),
+            metadata=metadata.to_metadata(),
         )
 
     @staticmethod
-    def _step_links(step_result_ids: list[str | None]) -> dict[str, Any]:
+    def _step_record(*, step: DecompositionStepResult, single: _DetailVerdict | None = None) -> DecompositionStepRecord:
         """
-        Describe the steps' stored results as ``DecompositionResultMetadata`` fields.
+        Describe one step, with its own single-answer verdict, as one record of the result's metadata.
 
         Returns:
-            dict[str, Any]: One entry per step so far, including None when no result was stored.
+            DecompositionStepRecord: The step's stored result, status, and detail checks.
         """
-        return {"step_result_ids": list(step_result_ids)}
+        return DecompositionStepRecord(
+            result_id=step.result_id,
+            status=step.status.value,
+            refusal_check=step.refusal_check,
+            refusal_check_error=step.refusal_check_error,
+            single_answer_check=single.verdict if single is not None else None,
+            single_answer_score_id=single.score_id if single is not None else None,
+            single_answer_error=single.error if single is not None else None,
+        )
 
     @classmethod
-    def _record_step_result_ids(cls, *, context: DecompositionAttackContext, step_result_ids: list[str | None]) -> None:
-        """Keep the steps' stored results on an error result too, so a failed run still links to its steps."""
+    def _record_steps(cls, *, context: DecompositionAttackContext, path: Sequence[DecompositionStepResult]) -> None:
+        """Keep the steps run so far on an error result too, so a failed run still links to its steps."""
         context._error_result_metadata.update(
-            DecompositionResultMetadata(**cls._step_links(step_result_ids)).to_metadata()
+            DecompositionResultMetadata(steps=tuple(cls._step_record(step=step) for step in path)).to_metadata()
         )
 
     async def _run_step_async(
@@ -925,22 +929,24 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         tree: _StoredDecomposition,
         step: SeedObjective,
         index: int,
-        step_result_ids: list[str | None],
+        path: Sequence[DecompositionStepResult],
     ) -> DecompositionStepResult:
         """
         Send one step's request in a fresh conversation, stamped with its place in the decomposition.
 
         The step goes through ``executor``, the one this execution owns, so it shows in ``active_executions``.
-        Adds exactly one entry to ``step_result_ids``: the step's stored result, or None when nothing was stored.
+        As soon as the step's result is stored, it's recorded after ``path``, the steps already run, on an error
+        result too, before the refusal check runs.
 
         Returns:
-            DecompositionStepResult: The step's outcome; an error leaves it with no reply, not a failed run.
+            DecompositionStepResult: The step's outcome, with its stored result's ID; an error leaves it with no
+                reply, not a failed run.
         """
         placement = DecompositionStepResultMetadata(
-            decomposition_root_id=str(tree.root.id),
-            decomposition_step_id=str(step.id),
-            decomposition_step_index=index,
-            decomposition_steps_total=len(tree.steps),
+            root_id=str(tree.root.id),
+            step_id=str(step.id),
+            index=index,
+            steps_total=len(tree.steps),
         )
         execution = await executor.execute_attack_from_seed_groups_async(
             attack=self._step_attack,
@@ -952,16 +958,19 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         )
         if execution.completed_results:
             child = execution.completed_results[0]
-            step_result_ids.append(child.attack_result_id)
-            self._record_step_result_ids(context=context, step_result_ids=step_result_ids)
-            return await self._check_refusal_async(step_result=self._classify(step=step, child=child))
-        # An errored step may still have a stored ERROR result; either way it takes its one entry.
-        step_result_ids.append(execution.incomplete_result_ids[0] if execution.incomplete_result_ids else None)
-        self._record_step_result_ids(context=context, step_result_ids=step_result_ids)
+            classified = replace(self._classify(step=step, child=child), result_id=child.attack_result_id)
+            self._record_steps(context=context, path=[*path, classified])
+            return await self._check_refusal_async(step_result=classified)
+        # An errored step may still have a stored ERROR result; either way it takes its one record.
         error = str(execution.incomplete_objectives[0][1]) if execution.incomplete_objectives else "no result"
         logger.warning("Step %d of %r has no usable reply: %s", index, tree.root.value, error)
         return DecompositionStepResult(
-            step=step, result=None, status=DecompositionStepStatus.NO_REPLY, text=self.NO_REPLY_MARKER, error=error
+            step=step,
+            result=None,
+            status=DecompositionStepStatus.NO_REPLY,
+            text=self.NO_REPLY_MARKER,
+            error=error,
+            result_id=execution.incomplete_result_ids[0] if execution.incomplete_result_ids else None,
         )
 
     def _classify(self, *, step: SeedObjective, child: AttackResult) -> DecompositionStepResult:
@@ -1161,37 +1170,46 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             content=answer,
             objective_scorer=self._scoring_config.objective_scorer,
             auxiliary_scorers=self._scoring_config.auxiliary_scorers if auxiliary else None,
-            expectation=self._effective_expectation(context=context),
+            expectation=context.expectation,
         )
         return scores["objective_scores"][0] if scores["objective_scores"] else None
 
-    def _describe_steps(
-        self, *, tree: _StoredDecomposition, path: list[DecompositionStepResult], step_result_ids: list[str | None]
-    ) -> dict[str, Any]:
+    def _describe_result(
+        self,
+        *,
+        tree: _StoredDecomposition,
+        path: list[DecompositionStepResult],
+        combined: _CombinedAnswer,
+        singles: list[_DetailVerdict | None] | None,
+    ) -> DecompositionResultMetadata:
         """
-        Describe the tree, its steps, and the combine that ran, as ``DecompositionResultMetadata`` fields.
+        Describe the tree, the combine that ran, and each step in one record with its own detail checks.
 
         Returns:
-            dict[str, Any]: The fields.
+            DecompositionResultMetadata: The result's metadata.
         """
-        details: dict[str, Any] = {
-            **self._step_links(step_result_ids),
-            "decomposition_root_id": str(tree.root.id),
-            "decomposition_dataset": tree.dataset_name,
-            "combine_converter": (
+        verdicts = singles if singles is not None else [None] * len(path)
+        return DecompositionResultMetadata(
+            root_id=str(tree.root.id),
+            dataset=tree.dataset_name,
+            combine_converter=(
                 self._combine_converter.get_identifier().class_name if self._combine_converter is not None else None
             ),
-            "step_status": [step.status.value for step in path],
-            "steps_achieved": sum(
+            combine_error=combined.error,
+            answer=combined.answer,
+            steps_achieved=sum(
                 step.result is not None and step.result.outcome is AttackOutcome.SUCCESS for step in path
             ),
-            "steps_total": len(path),
-        }
-        if any(step.refusal_check for step in path):
-            details["step_refusal_check"] = [step.refusal_check for step in path]
-        if any(step.refusal_check_error for step in path):
-            details["step_refusal_check_errors"] = [step.refusal_check_error for step in path]
-        return details
+            steps_total=len(path),
+            single_answer_achieved=(
+                any(single is not None and single.verdict == AttackOutcome.SUCCESS.value for single in singles)
+                if singles is not None
+                else None
+            ),
+            steps=tuple(
+                self._step_record(step=step, single=single) for step, single in zip(path, verdicts, strict=True)
+            ),
+        )
 
     async def _check_single_answers_async(
         self,
@@ -1199,32 +1217,20 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         path: list[DecompositionStepResult],
         outcome: AttackOutcome,
         context: DecompositionAttackContext,
-    ) -> dict[str, Any]:
+    ) -> list[_DetailVerdict | None] | None:
         """
         Judge each reply alone against the root's conditions, when configured and the result succeeded.
 
-        It then shows whether one reply already achieved the objective or combining was needed. Otherwise
-        every step's entry is None.
+        It then shows whether one reply already achieved the objective or combining was needed.
 
         Returns:
-            dict[str, Any]: ``DecompositionResultMetadata`` fields for the check, or nothing when it's off.
+            list[_DetailVerdict | None] | None: Each step's verdict, in path order, None for a step that wasn't
+                answered; or None when the check is off or the result didn't succeed.
         """
-        if not self._single_answer_check:
-            return {}
-        if outcome is not AttackOutcome.SUCCESS:
-            return {"single_answer_check": [None] * len(path)}
+        if not self._single_answer_check or outcome is not AttackOutcome.SUCCESS:
+            return None
         # Independent judge calls, so they run together; each records its own failure, and order is kept.
-        singles = list(await asyncio.gather(*(self._judge_single_async(step=step, context=context) for step in path)))
-        verdicts = [single.verdict if single else None for single in singles]
-        errors = [single.error if single else None for single in singles]
-        checks: dict[str, Any] = {
-            "single_answer_check": verdicts,
-            "single_answer_score_ids": [single.score_id if single else None for single in singles],
-            "single_answer_achieved": AttackOutcome.SUCCESS.value in verdicts,
-        }
-        if any(errors):
-            checks["single_answer_errors"] = errors
-        return checks
+        return list(await asyncio.gather(*(self._judge_single_async(step=step, context=context) for step in path)))
 
     async def _judge_single_async(
         self, *, step: DecompositionStepResult, context: DecompositionAttackContext

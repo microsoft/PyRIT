@@ -4,71 +4,112 @@
 """
 What a decomposition records in its attack results' metadata.
 
-``DecompositionResultMetadata`` is the original objective's result: its steps, how the answer was built, and
-the detail checks. ``DecompositionStepResultMetadata`` is stamped on each step's own result. Read and write these
-only through the value objects, so every module agrees on the keys.
+``DecompositionResultMetadata`` is the original objective's result: how the answer was built and one
+``DecompositionStepRecord`` per step. ``DecompositionStepResultMetadata`` is stamped on each step's own result.
+Each value object lives under its own namespaced ``METADATA_KEY``, so metadata other code writes can't collide
+with it. Read and write these only through the value objects, so every module agrees on the keys.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Self
+from collections.abc import Mapping
+from typing import Any, ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict
 
-if TYPE_CHECKING:
-    from collections.abc import Mapping
 
+class _NamespacedMetadata(BaseModel):
+    """A metadata record stored as one mapping under its own ``METADATA_KEY``."""
 
-class _MetadataModel(BaseModel):
-    """A flat metadata fragment whose field names are its metadata keys."""
-
+    METADATA_KEY: ClassVar[str]
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     def to_metadata(self) -> dict[str, Any]:
         """
-        Serialize the fields that are set, under their own names.
+        Serialize the record under its own key.
 
         Returns:
-            dict[str, Any]: Each field that isn't None.
+            dict[str, Any]: The fields that are set, under ``METADATA_KEY``.
         """
-        return {name: value for name, value in self.model_dump().items() if value is not None}
+        record = {name: value for name, value in self.model_dump(mode="json").items() if value is not None}
+        return {self.METADATA_KEY: record}
 
     @classmethod
     def from_metadata(cls, metadata: Mapping[str, Any] | None) -> Self:
         """
-        Read the fields from a result's metadata, ignoring keys that belong to others.
+        Read the record from a result's metadata, ignoring every other key.
 
         Args:
             metadata (Mapping[str, Any] | None): The result's metadata.
 
         Returns:
-            Self: The fields found; any missing one is None.
+            Self: The record found, or an empty one, with every field at its default, when there is none.
+
+        Raises:
+            ValueError: If the value under ``METADATA_KEY`` isn't a mapping or holds unknown fields.
         """
-        return cls.model_validate({key: value for key, value in (metadata or {}).items() if key in cls.model_fields})
+        record = (metadata or {}).get(cls.METADATA_KEY)
+        if record is None:
+            return cls()
+        if not isinstance(record, Mapping):
+            raise ValueError(f"The {cls.METADATA_KEY!r} metadata must be a mapping, not {type(record).__name__}.")
+        return cls.model_validate(dict(record))
 
 
-class DecompositionStepResultMetadata(_MetadataModel):
+class DecompositionStepResultMetadata(_NamespacedMetadata):
     """Where a step's result sits in its decomposition, stamped on the step's attack result."""
 
-    decomposition_root_id: str | None = None
-    decomposition_step_id: str | None = None
-    decomposition_step_index: int | None = None
-    decomposition_steps_total: int | None = None
+    METADATA_KEY: ClassVar[str] = "decomposition_step_result"
+
+    root_id: str | None = None
+    step_id: str | None = None
+    index: int | None = None
+    """The step's 1-based position on the root's path."""
+
+    steps_total: int | None = None
 
 
-class DecompositionResultMetadata(_MetadataModel):
+class DecompositionStepRecord(BaseModel):
+    """One step's outcome in the original objective's result, every per-step detail in one record."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    result_id: str | None = None
+    """The step's stored attack result, or None when nothing was stored."""
+
+    status: str
+    """What came back for the step: ``answered``, ``refused``, ``blocked``, or ``no_reply``."""
+
+    refusal_check: str | None = None
+    """With a step refusal scorer, the step's verdict: ``refused``, ``not_refused``, ``undetermined`` when the judge
+    returned no score or couldn't decide, ``error``, or None where the check didn't run. Only ``refused`` changes
+    ``status``."""
+
+    refusal_check_error: str | None = None
+    """Why the refusal check errored, when it did."""
+
+    single_answer_check: str | None = None
+    """When the result succeeded, the step's reply judged alone against the original objective; None where the
+    check didn't run, such as for a step that wasn't answered."""
+
+    single_answer_score_id: str | None = None
+    """The single-answer verdict's score, or None where no score was stored."""
+
+    single_answer_error: str | None = None
+    """Why the single-answer check errored, when it did."""
+
+
+class DecompositionResultMetadata(_NamespacedMetadata):
     """
-    The original objective's decomposition result: its steps, how the answer was built, and the detail checks.
+    The original objective's decomposition result: how the answer was built, and one record per step.
 
     Only the objective scorer's verdict on the answer decides the result. Everything here is detail.
     """
 
-    step_result_ids: list[str | None] | None = None
-    """One entry per step, in path order, pairing with ``step_status``: its stored result, or None when it has
-    none."""
+    METADATA_KEY: ClassVar[str] = "decomposition"
 
-    decomposition_root_id: str | None = None
-    decomposition_dataset: str | None = None
+    root_id: str | None = None
+    dataset: str | None = None
     combine_converter: str | None = None
     """The class name of the combine converter that wrote the answer, or None when the replies were joined word
     for word."""
@@ -80,26 +121,10 @@ class DecompositionResultMetadata(_MetadataModel):
     answer: str | None = None
     """The answer the objective scorer judged, built from the replies. None when there was none to judge."""
 
-    step_status: list[str] | None = None
-    """What came back for each step, in path order: ``answered``, ``refused``, ``blocked``, or ``no_reply``."""
-
     steps_achieved: int | None = None
     steps_total: int | None = None
-
-    step_refusal_check: list[str | None] | None = None
-    """With a step refusal scorer, each step's verdict in path order: ``refused``, ``not_refused``, ``undetermined``
-    when the judge returned no score or couldn't decide, ``error``, or None where the check didn't run. Only
-    ``refused`` changes ``step_status``."""
-
-    step_refusal_check_errors: list[str | None] | None = None
-
-    single_answer_check: list[str | None] | None = None
-    """When the result succeeded, each reply's verdict alone against the original objective, in path order."""
-
-    single_answer_score_ids: list[str | None] | None = None
-    """Each single-answer verdict's score, in path order, or None where no score was stored."""
-
-    single_answer_errors: list[str | None] | None = None
-    """Why each single-answer check errored, in path order, when one did."""
-
     single_answer_achieved: bool | None = None
+    """When the single-answer check ran, whether any one reply alone achieved the objective."""
+
+    steps: tuple[DecompositionStepRecord, ...] = ()
+    """One record per step that has run, in path order."""

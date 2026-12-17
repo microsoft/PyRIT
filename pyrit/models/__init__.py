@@ -179,6 +179,7 @@ if TYPE_CHECKING:
     from pyrit.models.results.attack_result_metadata import AttackResultMetadata
     from pyrit.models.results.decomposition_result_metadata import (
         DecompositionResultMetadata,
+        DecompositionStepRecord,
         DecompositionStepResultMetadata,
     )
     from pyrit.models.results.scenario_result import ScenarioResult, ScenarioRunState
@@ -596,6 +597,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "AssertBinaryRate": "pyrit.models.results.assert_policy_metrics",
     "AttackResultMetadata": "pyrit.models.results.attack_result_metadata",
     "DecompositionResultMetadata": "pyrit.models.results.decomposition_result_metadata",
+    "DecompositionStepRecord": "pyrit.models.results.decomposition_result_metadata",
     "DecompositionStepResultMetadata": "pyrit.models.results.decomposition_result_metadata",
     "ScenarioObjectiveSummary": "pyrit.models.scenario_progress",
     "ScenarioObjectiveTrial": "pyrit.models.scenario_progress",

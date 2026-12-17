@@ -57,6 +57,36 @@ def test_the_scenario_passes_its_combine_converter_to_the_attack(with_converter:
     assert ("combine_converter" in attack.get_identifier().children) is with_converter
 
 
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("setting", ["single_answer_check", "step_scorer", "step_refusal_scorer"])
+def test_the_scenario_passes_its_step_settings_to_the_attack(setting: str) -> None:
+    objective_scorer, step_scorer, refusal_scorer = (
+        SubStringScorer(substring=text) for text in ("yes", "step", "can't")
+    )
+    scenario = Decomposition(
+        objective_scorer=objective_scorer,
+        step_scorer=step_scorer if setting == "step_scorer" else None,
+        step_refusal_scorer=refusal_scorer,
+        adversarial_chat=MockPromptTarget(),
+    )
+    # The scenario's default is True, so passing False shows the setting reaches the attack.
+    scenario.set_params_from_args(args={"single_answer_check": False} if setting == "single_answer_check" else {})
+
+    attack = scenario._create_decomposition_technique(objective_target=MockPromptTarget()).attack
+
+    assert isinstance(attack, DecompositionAttack)
+    step_attack_scorer = attack._step_attack.get_attack_scoring_config().objective_scorer
+    if setting == "single_answer_check":
+        assert attack._single_answer_check is False
+        assert step_attack_scorer is objective_scorer
+    elif setting == "step_scorer":
+        assert attack._single_answer_check is True
+        assert step_attack_scorer is step_scorer
+    else:
+        assert attack._step_refusal_scorer is refusal_scorer
+        assert attack.get_identifier().children["step_refusal_scorer"] == refusal_scorer.get_identifier()
+
+
 def test_the_only_technique_is_decomposition() -> None:
     assert [technique.value for technique in DecompositionTechnique.get_all_techniques()] == ["decomposition"]
 

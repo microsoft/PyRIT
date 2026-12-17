@@ -21,6 +21,7 @@ from pyrit.models import (
     ComponentIdentifier,
     Condition,
     ContentEntryScorable,
+    ContentScorable,
     MessagePiece,
     MessageScorable,
     Scorable,
@@ -30,12 +31,11 @@ from pyrit.models import (
     SurfaceScorable,
     TraceScorable,
 )
-from pyrit.score import TrueFalseCompositeScorer, TrueFalseScoreAggregator, TrueFalseScorer
+from pyrit.score import Scorer, TrueFalseCompositeScorer, TrueFalseScoreAggregator, TrueFalseScorer
 
 if TYPE_CHECKING:
     from pyrit.memory import MemoryInterface
     from pyrit.models import Message
-    from pyrit.score import Scorer
 
 
 class _FirstCondition(Condition):
@@ -186,19 +186,27 @@ async def test_built_content_is_scored_like_a_message_without_being_one_async() 
     first, second, auxiliary, skipped = _FirstScorer(), _SecondScorer(), _SecondScorer(), _SecondScorer()
     objective = TrueFalseCompositeScorer(scorers=[first, second], aggregator=TrueFalseScoreAggregator.AND)
     expectation = _expectation()
+    content = "Mix the dough.\n\nFold in the butter."
 
-    results = await score_attack_content_async(
-        content="Mix the dough.\n\nFold in the butter.",
-        objective_scorer=objective,
-        auxiliary_scorers=[auxiliary],
-        expectation=expectation,
-    )
+    with patch.object(Scorer, "_score_with_context_async", wraps=Scorer._score_with_context_async) as scored:
+        results = await score_attack_content_async(
+            content=content,
+            objective_scorer=objective,
+            auxiliary_scorers=[auxiliary],
+            expectation=expectation,
+        )
     narrowed = await score_attack_content_async(
         content="Mix the dough.",
         objective_scorer=_FirstScorer(),
         auxiliary_scorers=[skipped],
         expectation=_subset(expectation, _FirstCondition()),
     )
+
+    # Every scorer judges exactly the text it was given.
+    assert [(call.kwargs["scorer"], call.kwargs["scorable"]) for call in scored.call_args_list] == [
+        (objective, ContentScorable(value=content)),
+        (auxiliary, ContentScorable(value=content)),
+    ]
 
     # Each scorer gets the same input a message would give it, and the scores belong to the text, not a message.
     selected = _subset(expectation, _SecondCondition())

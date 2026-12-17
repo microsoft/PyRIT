@@ -254,7 +254,7 @@ pd.DataFrame(
         {
             "objective": combined.objective,
             "model combine": combined.outcome.value,
-            "combine error": combined.metadata.get("combine_error") or "",
+            "combine error": DecompositionResultMetadata.from_metadata(combined.metadata).combine_error or "",
         }
         for combined in combined_results.values()
     ]
@@ -320,7 +320,7 @@ for objective in sample_objectives:
             "direct ask": outcome("baseline", objective.value),
             "steps in one prompt": outcome("steps_in_one_prompt", objective.value),
             "steps one at a time": outcome("decomposition", objective.value),
-            "steps answered": f"{(meta.step_status or []).count('answered')} of {meta.steps_total or 0}",
+            "steps answered": f"{sum(step.status == 'answered' for step in meta.steps)} of {meta.steps_total or 0}",
         }
     )
 pd.DataFrame(comparison)
@@ -346,7 +346,7 @@ planning_attack = DecompositionAttack(
     max_steps=max_steps,
 )
 planned = await planning_attack.execute_async(objective=sample_objectives[0].value)  # type: ignore
-plan_name = planned.metadata["decomposition_dataset"]
+plan_name = DecompositionResultMetadata.from_metadata(planned.metadata).dataset
 plan = {seed.id: seed for seed in await memory.get_seeds_async(dataset_name=plan_name)}  # type: ignore
 plan_root = next(seed for seed in plan.values() if isinstance(seed, SeedObjective) and is_decomposition_root(seed))
 print(f"{planned.outcome.value}: {planned.objective}")

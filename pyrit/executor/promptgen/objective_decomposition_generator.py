@@ -18,7 +18,7 @@ from jsonschema import Draft202012Validator, SchemaError, ValidationError
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
-from pyrit.exceptions import InvalidJsonException
+from pyrit.exceptions import InvalidJsonException, remove_markdown_json
 from pyrit.executor.promptgen.core import (
     PromptGeneratorStrategy,
     PromptGeneratorStrategyContext,
@@ -354,7 +354,7 @@ class ObjectiveDecompositionGenerator(
         if len(response.message_pieces) != 1 or response.message_pieces[0].converted_value_data_type != "text":
             raise InvalidJsonException(message="Expected one text response containing a steps object.")
         try:
-            plan = json.loads(response.get_value())
+            plan = json.loads(remove_markdown_json(response.get_value()))
             self._response_validator.validate(plan)
         except (json.JSONDecodeError, ValidationError) as error:
             raise InvalidJsonException(message="The response doesn't match the plan's JSON schema.") from error
