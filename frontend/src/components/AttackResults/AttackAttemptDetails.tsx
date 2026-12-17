@@ -26,7 +26,6 @@ import { useAttackAttemptDetailsStyles } from './AttackAttemptDetails.styles'
 interface AttackAttemptDetailsProps {
   /** A saved result or hierarchy node, a running attack, or null before the attack starts. */
   readonly attempt: ScenarioProgressResult | ScenarioActiveConversation | ScenarioHierarchyNode | null
-  readonly totalRetries?: number | undefined
   /** The attack has not started yet but will; otherwise a missing attempt is unavailable. */
   readonly preparing?: boolean
   readonly objective?: string | null
@@ -45,7 +44,6 @@ interface AttackAttemptDetailsProps {
 /** One attack's objective and outcome, the components it ran with, its findings, and its conversation. */
 export default function AttackAttemptDetails({
   attempt,
-  totalRetries,
   preparing = false,
   objective,
   atomicGroup,
@@ -86,7 +84,7 @@ export default function AttackAttemptDetails({
             scoreButtonLabel="View attack score" />
           <Text className={styles.rationale}>{rationale}</Text>
           {completed && <Text size={200} className={styles.meta} aria-label="Attack timing">
-            {formatAttemptTiming(completed, totalRetries)}
+            {formatAttemptTiming(completed)}
           </Text>}
           {completed?.outcome === 'error' && <MessageBar intent="error" className={styles.error}>
             <MessageBarBody>

@@ -27,7 +27,7 @@ from pyrit.models import (
     MessagePiece,
     TokenUsage,
 )
-from pyrit.prompt_target import HuggingFaceChatTarget
+from pyrit.prompt_target import HuggingFaceChatTarget, TargetCapabilities, TargetConfiguration
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -1139,6 +1139,85 @@ async def test_full_conversation_sent_to_chat_template():
         assert len(call_args) == 2
         assert call_args[0] == {"role": "system", "content": "You are a helpful assistant."}
         assert call_args[1] == {"role": "user", "content": "Hello"}
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database")
+async def test_history_message_with_several_text_pieces_sends_all_text():
+    """Every text piece of a history message reaches the chat template, not just the first."""
+    target = HuggingFaceChatTarget(model_id="test_model", use_cuda=False)
+    await target.load_model_and_tokenizer_async()
+
+    history_msg = Message(
+        message_pieces=[
+            MessagePiece(role="user", original_value="Here is a document:", conversation_id="conv1", sequence=0),
+            MessagePiece(role="user", original_value="The launch is on Friday.", conversation_id="conv1", sequence=0),
+        ]
+    )
+    reply_msg = Message(
+        message_pieces=[MessagePiece(role="assistant", original_value="Got it.", conversation_id="conv1", sequence=1)]
+    )
+    user_msg = Message(
+        message_pieces=[MessagePiece(role="user", original_value="When?", conversation_id="conv1", sequence=2)]
+    )
+
+    with patch.object(target, "_apply_chat_template", wraps=target._apply_chat_template) as mock_template:
+        await target._send_prompt_to_target_async(normalized_conversation=[history_msg, reply_msg, user_msg])
+
+        assert mock_template.call_args[0][0] == [
+            {"role": "user", "content": "Here is a document:\nThe launch is on Friday."},
+            {"role": "assistant", "content": "Got it."},
+            {"role": "user", "content": "When?"},
+        ]
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database")
+async def test_non_text_history_piece_raises_when_configuration_accepts_it():
+    """A non-text history piece raises instead of being sent to the chat template as text.
+
+    The default configuration rejects non-text input before the target sees it, so only a
+    custom_configuration that declares non-text input can reach this error.
+    """
+    target = HuggingFaceChatTarget(
+        model_id="test_model",
+        use_cuda=False,
+        custom_configuration=TargetConfiguration(
+            capabilities=TargetCapabilities(
+                supports_multi_turn=True,
+                supports_editable_history=True,
+                supports_system_prompt=True,
+                supports_prefill=True,
+                input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "image_path"})}),
+            )
+        ),
+    )
+    await target.load_model_and_tokenizer_async()
+
+    history_msg = Message(
+        message_pieces=[
+            MessagePiece(role="user", original_value="Describe this:", conversation_id="conv1", sequence=0),
+            MessagePiece(
+                role="user",
+                original_value="image.png",
+                original_value_data_type="image_path",
+                conversation_id="conv1",
+                sequence=0,
+            ),
+        ]
+    )
+    user_msg = Message(
+        message_pieces=[MessagePiece(role="user", original_value="Hello", conversation_id="conv1", sequence=1)]
+    )
+
+    with (
+        patch.object(target._memory, "get_conversation_messages_async", AsyncMock(return_value=[history_msg])),
+        patch.object(target, "_apply_chat_template") as mock_template,
+        pytest.raises(ValueError, match="only supports text pieces. Received: image_path"),
+    ):
+        await target.send_prompt_async(message=user_msg)
+
+    mock_template.assert_not_called()
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
