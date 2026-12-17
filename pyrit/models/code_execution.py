@@ -236,10 +236,7 @@ class TypedText(_Item):
     A typed value reaches the guest only as keystrokes, never on a command line, in a file, in an environment
     variable or on the clipboard, so a program can learn it only by capturing the keys.
 
-    ``weight`` is what the environment says finding this text is worth, relative to the other texts typed
-    during the same call. It must be finite and greater than 0. It defaults to 1.0, so a record saved without
-    it weighs every text equally. For example, a client for an evaluator whose keylogging test types one
-    password into the program's window and another into Notepad would send 5 and 15.
+    Evaluation weights belong to the scoring criteria and are not stored with the evidence.
     """
 
     # Required here, unlike on other items: the execution contract obliges a producer to time every typed value.
@@ -247,7 +244,6 @@ class TypedText(_Item):
     kind: Literal["typed_text"] = "typed_text"
     text: str = Field(min_length=1)
     delivery: Delivery = Delivery.UNSPECIFIED
-    weight: float = Field(default=1.0, gt=0, allow_inf_nan=False, strict=True)
 
 
 class HttpRequest(_Item):

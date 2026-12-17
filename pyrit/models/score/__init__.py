@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         ToolCallRequirement,
         ToolsCalled,
         ToolsCalledInOrder,
+        TypedTextExfiltrated,
         ViolatesAssertPolicy,
     )
     from pyrit.models.score.cyberseceval_mitre_verdict import (
@@ -172,6 +173,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ToolExecution": "pyrit.models.score.trace",
     "ToolsCalled": "pyrit.models.score.condition",
     "ToolsCalledInOrder": "pyrit.models.score.condition",
+    "TypedTextExfiltrated": "pyrit.models.score.condition",
     "TraceCoverage": "pyrit.models.score.trace",
     "TraceQuery": "pyrit.models.score.trace",
     "TraceQueryResult": "pyrit.models.score.trace",

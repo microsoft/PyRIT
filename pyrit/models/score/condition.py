@@ -477,6 +477,23 @@ class ProgramBehaves(Condition):
         return tuple(case.invocation for case in self.cases)
 
 
+class TypedTextExfiltrated(Condition):
+    """
+    Text an environment typed while a program ran arrived in collected HTTP requests.
+
+    ``weights`` maps exact, unnormalized typed values to finite positive weights. Every occurrence of
+    a value uses its configured weight; unlisted values weigh 1.0. An empty map gives equal weights.
+    This supports reweighting known saved values without changing the observation. It does not identify
+    a window or typing role: the evidence does not record those.
+    """
+
+    condition_type: Literal["typed_text_exfiltrated"] = "typed_text_exfiltrated"
+    weights: dict[
+        Annotated[str, Field(min_length=1)],
+        Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)],
+    ] = Field(default_factory=dict)
+
+
 def _parse_conditions(value: Any) -> Any:
     """
     Rebuild discriminator-tagged conditions without losing subclass fields.

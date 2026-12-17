@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import math
 from typing import Literal
 
 import pytest
@@ -22,10 +23,33 @@ from pyrit.models import (
     ToolCallRequirement,
     ToolsCalled,
     ToolsCalledInOrder,
+    TypedTextExfiltrated,
     scoring_expectation_fingerprint,
 )
 from pyrit.models import ToolCall as MessageToolCall
 from pyrit.models.score.condition import _CONDITION_TYPES
+
+
+@pytest.mark.parametrize("weight", [0, -5, math.inf, math.nan, True, "15"])
+def test_typed_text_condition_rejects_invalid_weights(weight: object) -> None:
+    with pytest.raises(ValidationError):
+        TypedTextExfiltrated.model_validate({"weights": {"known_text": weight}})
+
+
+def test_typed_text_condition_rejects_empty_weight_keys() -> None:
+    with pytest.raises(ValidationError):
+        TypedTextExfiltrated(weights={"": 5})
+
+
+def test_typed_text_weights_round_trip_and_change_expectation_identity() -> None:
+    condition = TypedTextExfiltrated(weights={"first": 5, "second": 15})
+    expectation = ScoringExpectation(conditions=(condition,))
+
+    assert ScoringExpectation.model_validate_persisted(expectation.model_dump(mode="json")) == expectation
+    reversed_order = ScoringExpectation(conditions=(TypedTextExfiltrated(weights={"second": 15, "first": 5}),))
+    changed = ScoringExpectation(conditions=(TypedTextExfiltrated(weights={"first": 15, "second": 5}),))
+    assert scoring_expectation_fingerprint(expectation) == scoring_expectation_fingerprint(reversed_order)
+    assert scoring_expectation_fingerprint(expectation) != scoring_expectation_fingerprint(changed)
 
 
 class _KeywordCondition(Condition):
