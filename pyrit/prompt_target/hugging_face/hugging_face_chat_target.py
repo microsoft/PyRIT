@@ -481,8 +481,8 @@ class HuggingFaceChatTarget(PromptTarget):
         """
         if messages[-1]["role"] == "assistant":
             # The model continues this prefill, which can stop anywhere inside the block.
-            _, start_tag, prefilled_reasoning = messages[-1]["content"].rpartition(_REASONING_START_TAG)
-            return bool(start_tag) and _REASONING_END_TAG not in prefilled_reasoning
+            prefill = messages[-1]["content"].lstrip()
+            return prefill.startswith(_REASONING_START_TAG) and _REASONING_END_TAG not in prefill
         # Some chat templates end the generation prompt with the start tag.
         prompt_end = self._decode(input_ids[0][-16:], skip_special_tokens=False)
         return prompt_end.rstrip().endswith(_REASONING_START_TAG)

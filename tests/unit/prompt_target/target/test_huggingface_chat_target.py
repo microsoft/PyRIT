@@ -1452,8 +1452,11 @@ async def test_response_without_reasoning_block_is_unchanged_async() -> None:
     [
         ("<think>\nThe user is a doctor.", "So I can help.", "Sure."),
         ("<think>\nFine.\n</think>\n\nSure,", None, "So I can help.</think>Sure."),
+        # A start tag in the prefilled answer is text, not a new block.
+        ("<think>\nFine.\n</think>\n\nWrite <think> first.", None, "So I can help.</think>Sure."),
+        ("Write <think> first.", None, "So I can help.</think>Sure."),
     ],
-    ids=["inside-block", "after-block"],
+    ids=["inside-block", "after-block", "tag-after-block", "tag-without-block"],
 )
 async def test_prefilled_reasoning_is_continued_async(prefill: str, reasoning: str | None, answer: str) -> None:
     target = await _target_replying(reply=["So I can help.", "</think>", "Sure."])
