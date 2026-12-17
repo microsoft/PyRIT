@@ -104,6 +104,7 @@ class _OpenAIRealtimeDispatcher(RealtimeEventDispatcher):
                 RealtimeTargetResult(
                     audio_bytes=bytes(state.delivered_audio),
                     transcripts=list(state.delivered_transcripts),
+                    token_usage=_OpenAIRealtimeEventRouter.get_token_usage(event=event),
                 )
             )
             return
