@@ -243,3 +243,40 @@ def test_rejects_zero_compress_size_with_nonzero_file_size(tmp_path):
 
     with pytest.raises(UnsafeArchiveError, match="compressed size"):
         safe_extract_zip(source=patched, dest_dir=tmp_path / "out")
+
+
+def test_required_root_dir_extracts_members_inside_root(tmp_path):
+    archive = _zip_with([("data/", b"", None), ("data/nested/a.txt", b"hi", None)])
+    out = safe_extract_zip(source=archive, dest_dir=tmp_path, required_root_dir="data")
+    assert (out / "data" / "nested" / "a.txt").read_bytes() == b"hi"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".bashrc",
+        ".ssh/authorized_keys",
+        "other/a.txt",
+        "data/../.bashrc",
+        "data2/a.txt",
+        "other/../data/a.txt",
+        "data/x/../a.txt",
+    ],
+)
+def test_required_root_dir_rejects_members_outside_root(tmp_path, name):
+    existing = tmp_path / ".bashrc"
+    existing.write_bytes(b"original")
+    archive = _zip_with([("data/ok.txt", b"ok", None), (name, b"evil", None)])
+
+    with pytest.raises(UnsafeArchiveError, match="outside required root"):
+        safe_extract_zip(source=archive, dest_dir=tmp_path, required_root_dir="data")
+
+    assert existing.read_bytes() == b"original"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".bashrc"]
+
+
+@pytest.mark.parametrize("root", ["..", ".", "../sibling"])
+def test_required_root_dir_must_be_subdirectory(tmp_path, root):
+    archive = _zip_with([("a.txt", b"hi", None)])
+    with pytest.raises(ValueError, match="must be a subdirectory"):
+        safe_extract_zip(source=archive, dest_dir=tmp_path / "out", required_root_dir=root)

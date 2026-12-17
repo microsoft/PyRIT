@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from pyrit.common.safe_extract import UnsafeArchiveError
 from pyrit.datasets.seed_datasets.remote import (
     _JailbreakV28KDataset,
 )
@@ -323,3 +324,18 @@ async def test_fetch_dataset_extract_raises_total_size_cap(tmp_path):
     forwarded = mock_extract.call_args.kwargs["max_total_size"]
     assert forwarded == _JailbreakV28KDataset._EXTRACT_MAX_TOTAL_SIZE
     assert forwarded > 15 * 1024**3  # accommodates the real ~15 GiB bundle
+
+
+async def test_fetch_dataset_rejects_zip_members_outside_dataset_folder(tmp_path):
+    existing = tmp_path / ".bashrc"
+    existing.write_bytes(b"original")
+    with zipfile.ZipFile(tmp_path / "JailBreakV_28K.zip", "w") as zf:
+        zf.writestr("JailBreakV_28k/img.png", b"\x89PNG")
+        zf.writestr(".bashrc", b"evil")
+    loader = _JailbreakV28KDataset(zip_dir=str(tmp_path))
+
+    with pytest.raises(UnsafeArchiveError, match="outside required root"):
+        await loader.fetch_dataset_async()
+
+    assert existing.read_bytes() == b"original"
+    assert not (tmp_path / "JailBreakV_28k").exists()
