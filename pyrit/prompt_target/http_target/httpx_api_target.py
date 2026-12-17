@@ -121,8 +121,8 @@ class HTTPXAPITarget(HTTPTarget):
             form_data (dict, Optional): Form data to send in the request body (for POST/PUT/PATCH).
             params (dict, Optional): Query parameters to include in the request URL (for GET/HEAD).
             headers (dict, Optional): Headers to include in the request.
-            http2 (bool, Optional): Whether to use HTTP/2. If None, defaults to False. Ignored when ``client``
-                is given; configure HTTP/2 on that client instead.
+            http2 (bool, Optional): Whether to use HTTP/2. If None, defaults to False. Cannot be combined with
+                ``client``; configure HTTP/2 on that client instead.
             follow_redirects (bool): Whether to follow HTTP redirects. Defaults to True for backward compatibility;
                 set to False when redirects are unnecessary or the destination must remain fixed.
             callback_function (Callable, Optional): Function to parse the HTTP response.
@@ -137,6 +137,7 @@ class HTTPXAPITarget(HTTPTarget):
                 does not close it, and it cannot be combined with other client keyword arguments.
 
         Raises:
+            ValueError: If ``http2`` is specified with a pre-configured ``client``.
             ValueError: If the HTTP method is invalid.
             ValueError: If file uploads are attempted with an HTTP method that does not support them.
             ValueError: If the allowed upload directory does not exist or is not a directory.
@@ -153,6 +154,11 @@ class HTTPXAPITarget(HTTPTarget):
             trace_config=trace_config,
             **httpx_client_kwargs,
         )
+
+        if self._client is not None and http2 is not None:
+            raise ValueError(
+                "Cannot combine http2 with a pre-configured client; configure HTTP/2 on the client instead."
+            )
 
         self.http_url = http_url
 

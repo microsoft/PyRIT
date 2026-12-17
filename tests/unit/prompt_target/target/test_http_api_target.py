@@ -535,6 +535,13 @@ async def test_httpx_api_target_identifier_matches_captured_request_url(patch_ce
     assert targets[0].get_identifier().hash != targets[1].get_identifier().hash
 
 
+@pytest.mark.parametrize("http2", [True, False])
+async def test_httpx_api_target_rejects_http2_with_client_async(patch_central_database, http2: bool) -> None:
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ValueError, match="Cannot combine http2 with a pre-configured client"):
+            HTTPXAPITarget(http_url="https://example.test/invoke", client=client, http2=http2)
+
+
 async def test_send_prompt_async_uses_caller_supplied_client(patch_central_database):
     """A pre-configured client sends the request, keeping its base URL and default headers."""
     captured_requests = []
