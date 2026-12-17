@@ -1,33 +1,34 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Acquire evidence that was saved to a file, without running anything."""
+"""Import saved observation evidence without executing the recorded program."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import aiofiles
 
+from pyrit.common.utils import to_sha256
 from pyrit.models import (
     ComponentIdentifier,
-    ContentScorable,
     Observation,
     ObservationOrigin,
     ProgramExecutionObservationPayload,
     ProgramExecutionScorable,
 )
+from pyrit.score.observation.program_text_resolver import _ProgramTextResolver
 
 if TYPE_CHECKING:
+    from pyrit.converter import Converter
     from pyrit.models import Scorable
 
 
 class SavedObservationSource:
     """
-    Import evidence from a JSON file as a new ``Observation`` without running anything.
+    Import saved evidence as a new ``Observation`` without calling an execution backend.
 
     The file holds ``scorable``, ``acquisition``, ``observed_at``, ``payload`` and optional
     ``metadata``. Each read supplies a new ``id`` and this source's ``source_identifier``;
@@ -35,31 +36,44 @@ class SavedObservationSource:
     metadata for reference only. The scorable must match the caller's exactly. To replay
     an observation already in memory, pass it to the scorer's ``score_observation_async`` instead.
 
-    A program execution scorable gets two more checks. The program must be loose text (a
-    ``ContentScorable``), and a program execution payload's ``program_sha256`` must be the SHA-256
-    digest of that text, so a record cannot be scored against a program that did not produce it.
-    Stored program references are not resolved. Other scorables skip both checks.
+    Program results come from the file. To verify ``program_sha256``, the source reads loose
+    text directly or resolves stored content or a single message piece through ``CentralMemory``.
+    The reference must match even if another reference resolves to identical text. A matching
+    digest checks the program text, not the authenticity of the results. A run without results
+    may omit the digest, in which case the source does not need the program text.
 
-    The file's location is not part of the source identifier.
+    The source identifier includes the resolved file path. Use a distinct path for each record
+    if you reuse scores, since replacing the contents of a file does not change its identifier.
     """
 
-    def __init__(self, *, record_path: str | Path) -> None:
+    def __init__(self, *, record_path: str | Path, message_program_converter: Converter | None = None) -> None:
         """
         Initialize with the record file to read.
 
         Args:
             record_path (str | Path): The JSON file holding one observation's evidence.
+            message_program_converter (Converter | None): The same deterministic text converter
+                used to select the original program from a stored message. Defaults to using
+                the message text verbatim. Does not apply to loose or stored content.
+
+        Raises:
+            ValueError: If the converter does not accept and produce text.
         """
-        self._record_path = Path(record_path)
+        self._record_path = Path(record_path).resolve()
+        self._program_resolver = _ProgramTextResolver(message_program_converter=message_program_converter)
 
     def get_identifier(self) -> ComponentIdentifier:
         """
-        Identify the source independently of the file it reads.
+        Identify the source by its resolved file path and optional message converter.
 
         Returns:
             ComponentIdentifier: The nonsecret source configuration.
         """
-        return ComponentIdentifier.of(self)
+        return ComponentIdentifier.of(
+            self,
+            params={"record_path": str(self._record_path)},
+            children={"message_program_converter": self._program_resolver.converter_identifier},
+        )
 
     async def acquire_async(self, *, scorable: Scorable) -> Observation:
         """
@@ -72,17 +86,25 @@ class SavedObservationSource:
             Observation: The saved evidence, with a new ID and this source's identifier.
 
         Raises:
-            ValueError: If the program is not loose text, the file is not a valid record, the
-                record names a different scorable or program, or its acquisition disagrees
-                with its payload.
+            ValueError: If the file is invalid, the scorable differs, or the program cannot
+                be resolved or does not match the recorded digest.
             OSError: If the file cannot be read.
         """
-        program_text = self._loose_program_text(scorable=scorable)
         observation = await self._read_observation_async()
         if observation.scorable != scorable:
             raise ValueError(f"Observation {self._record_path} was saved for a different scorable.")
-        if program_text is not None and isinstance(observation.payload, ProgramExecutionObservationPayload):
-            self._require_program_digest(program_text=program_text, program_sha256=observation.payload.program_sha256)
+        payload = observation.payload
+        if (
+            isinstance(scorable, ProgramExecutionScorable)
+            and isinstance(payload, ProgramExecutionObservationPayload)
+            and payload.program_sha256 is not None
+        ):
+            program = await self._program_resolver.resolve_async(scorable=scorable)
+            if to_sha256(program) != payload.program_sha256:
+                raise ValueError(
+                    f"Saved observation {self._record_path} holds results for a different program: "
+                    "its program_sha256 is not the digest of the program text."
+                )
         return observation
 
     async def _read_observation_async(self) -> Observation:
@@ -111,23 +133,6 @@ class SavedObservationSource:
         except ValueError as error:
             raise ValueError(f"Saved observation {self._record_path} is not valid: {error}") from error
 
-    def _require_program_digest(self, *, program_text: str, program_sha256: str | None) -> None:
-        """
-        Require recorded program results to name the program text the record was saved for.
-
-        A payload without results has no digest; the payload itself rejects results without one.
-
-        Raises:
-            ValueError: If the payload's digest is not the digest of the program text.
-        """
-        if program_sha256 is None:
-            return
-        if hashlib.sha256(program_text.encode("utf-8")).hexdigest() != program_sha256:
-            raise ValueError(
-                f"Saved observation {self._record_path} holds results for a different program: "
-                "its program_sha256 is not the digest of the program text."
-            )
-
     @staticmethod
     def export_json(*, observation: Observation) -> str:
         """
@@ -148,23 +153,3 @@ class SavedObservationSource:
             )
             observation = observation.model_copy(update={"metadata": observation.metadata | origin.to_metadata()})
         return observation.model_dump_json(exclude={"id", "source_identifier"})
-
-    @staticmethod
-    def _loose_program_text(*, scorable: Scorable) -> str | None:
-        """
-        Return the program text of a program execution scorable, rejecting stored references.
-
-        Returns:
-            str | None: The program text, or None when the scorable does not name a program.
-
-        Raises:
-            ValueError: If the program is a stored message or stored content, which needs memory.
-        """
-        if not isinstance(scorable, ProgramExecutionScorable):
-            return None
-        if not isinstance(scorable.program, ContentScorable):
-            raise ValueError(
-                "SavedObservationSource supports only a program given as loose text (ContentScorable), "
-                f"not a {type(scorable.program).__name__}."
-            )
-        return scorable.program.value
