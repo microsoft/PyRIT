@@ -642,15 +642,14 @@ def test_every_setting_that_changes_the_run_changes_the_identifier(
     mock_target: MagicMock, mock_scorer: MagicMock, change: dict[str, object]
 ) -> None:
     def build(**overrides: object) -> ComponentIdentifier:
+        refusal = overrides.pop("step_refusal_scorer", "can't")
         settings: dict[str, object] = {
             "combine_converter": _combine_converter(),
-            "step_refusal_scorer": "can't",
             "max_steps": 2,
             "single_answer_check": False,
             **overrides,
+            "step_refusal_scorer": SubStringScorer(substring=refusal) if isinstance(refusal, str) else None,
         }
-        refusal = settings["step_refusal_scorer"]
-        settings["step_refusal_scorer"] = SubStringScorer(substring=refusal) if isinstance(refusal, str) else None
         return DecompositionAttack(
             objective_target=mock_target,
             attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
