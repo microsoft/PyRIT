@@ -251,12 +251,10 @@ class AnalyticsBenchmark:
                     )
                 )
             await session.commit()
-        documents = [identifier.model_dump(mode="json") for identifier in identifiers]
-        legacy = [self._legacy_document(document) for document in documents]
-        frozen_keys = {
-            id(document): ObjectiveTargetAnalyticsIdentityV1.from_atomic_document(document=document)
-            for document in [*documents, *legacy]
-        }
+        frozen_keys = [
+            ObjectiveTargetAnalyticsIdentityV1.from_atomic_identifier(identifier=identifier)
+            for identifier in identifiers
+        ]
         roles = [AttackResultMetadata(result_role=role).to_metadata() for role in AttackResultRole]
         generator = random.Random(self.RANDOM_SEED)
         start = datetime(2026, 1, 1, tzinfo=UTC)
@@ -269,9 +267,7 @@ class AnalyticsBenchmark:
                 outcome = outcomes[generator.randrange(4)]
                 self.saved_outcomes.append(outcome)
                 self.expected_outcomes[outcome] += 1
-                document = (
-                    None if index % 100 == 0 else legacy[configuration] if index % 10 == 0 else documents[configuration]
-                )
+                identified = index % 100 != 0
                 categories = [f"category-{(category + value) % 40:02}" for value in range(3)]
                 if index % 11 == 0:
                     categories.append(categories[0])
@@ -288,9 +284,8 @@ class AnalyticsBenchmark:
                         "operator": f"operator-{index % 50:03}",
                         "labels": {"team": f"team-{index % 10}", "case": f"case-{index:06}"},
                         "targeted_harm_categories": categories,
-                        "atomic_attack_identifier_hash": identifiers[configuration].hash if index % 10 else None,
-                        "atomic_attack_identifier": document,
-                        "objective_target_eval_hash_v1": frozen_keys[id(document)] if document is not None else None,
+                        "atomic_attack_identifier_hash": identifiers[configuration].hash if identified else None,
+                        "objective_target_eval_hash_v1": frozen_keys[configuration] if identified else None,
                         "attribution_data": roles[index % len(roles)],
                         "executed_turns": 0,
                         "execution_time_ms": 0,
@@ -326,33 +321,6 @@ class AnalyticsBenchmark:
             )
             for index in range(64)
         ]
-
-    @staticmethod
-    def _legacy_document(document: dict[str, Any]) -> dict[str, Any]:
-        """Keep supported historical names without a normalized identifier lookup."""
-        attack = document["children"]["attack_technique"]["children"]["attack"]
-        children = attack["children"]
-        target = children["objective_target"]
-        return {
-            "children": {
-                "attack": {
-                    "__type__": attack["class_name"],
-                    "children": {
-                        "objective_target": {
-                            "__type__": target["class_name"],
-                            "model_name": target["model_name"],
-                        },
-                        "request_converters": [
-                            {"__type__": converter["class_name"]} for converter in children["request_converters"]
-                        ],
-                        "response_converters": [
-                            {"class_name": converter["class_name"], "__type__": "IgnoredLegacyName"}
-                            for converter in children["response_converters"]
-                        ],
-                    },
-                }
-            }
-        }
 
     def _client(self, analyst: str) -> httpx.AsyncClient:
         import httpx
@@ -638,7 +606,6 @@ class AnalyticsBenchmark:
                 "target_models": 8,
                 "converter_types": "16 request types, including a Unicode name, plus one response type",
                 "request_converters": "overlapping pairs; every 16th configuration has a known empty pipeline",
-                "legacy_embedded_share": 0.09,
                 "missing_identifier_share": 0.01,
                 "high_cardinality_case_labels": self.count,
                 "results_per_conversation": "2 initially; concurrent inserts share the first conversation",

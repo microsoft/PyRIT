@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping, MutableSequence, Seque
 from types import MappingProxyType
 from typing import Any, ClassVar, NoReturn, cast
 
-from pyrit.auth import ensure_async_token_provider
+from pyrit.auth import ensure_async_token_provider, resolve_token_async
 from pyrit.common import print_deprecation_message
 from pyrit.common.constructor_capture import capture_constructor_parameters
 from pyrit.exceptions import (
@@ -640,10 +640,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
         if api_key is None or isinstance(api_key, str):
             return api_key
 
-        result = api_key()
-        if isinstance(result, Awaitable):
-            result = await result
-        return result
+        return await resolve_token_async(token_provider=api_key)
 
     async def _build_chat_messages_async(self, conversation: MutableSequence[Message]) -> list[dict[str, Any]]:
         # Text-only conversations use the simpler {"role", "content": str} form, which the widest

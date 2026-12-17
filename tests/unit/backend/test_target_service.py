@@ -14,6 +14,7 @@ from types import ModuleType
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx2
 import pytest
 from pydantic import ValidationError
 
@@ -22,7 +23,7 @@ from pyrit.backend.models.targets import TargetSaveabilityRequest, UnregisteredT
 from pyrit.backend.services import TargetService, get_target_service
 from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
 from pyrit.backend.services.target_service import StaleTargetCursorError
-from pyrit.models import ComponentIdentifier
+from pyrit.models import ComponentIdentifier, Message
 from pyrit.models.catalog import (
     ComponentRecipe,
     RegistryEntryOrigin,
@@ -34,12 +35,12 @@ from pyrit.models.catalog import (
     TargetInstance,
 )
 from pyrit.models.component_spec import SourceInstanceSpec
-from pyrit.prompt_target import GitHubCopilotTarget, PromptTarget, TargetCapabilities, TextTarget
+from pyrit.prompt_target import GitHubCopilotTarget, OpenAIChatTarget, PromptTarget, TargetCapabilities, TextTarget
 from pyrit.registry import NotSaveableError, SavedEntryConflictError, TargetRegistry
 from pyrit.registry.instance_registry import RegistryNameTakenError, registration_origin
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, openai_chat_response_json_dict
 
 
 @pytest.fixture(autouse=True)
@@ -450,6 +451,14 @@ class TestListTargetTypes:
         assert "api_key" in parameters["OpenAIChatTarget"]
         assert "custom_configuration" not in parameters["OpenAIChatTarget"]
         assert "n_seconds" in parameters["OpenAIVideoTarget"]
+
+    async def test_types_mask_request_headers_but_not_the_custom_key_header_name_async(self) -> None:
+        result = await TargetService().list_target_types_async()
+        entry = next(item for item in result.items if item.target_type == "OpenAIResponseTarget")
+        params = {parameter.name: parameter for parameter in entry.parameters}
+        assert params["headers"].sensitive
+        assert not params["api_key_header"].sensitive
+        assert params["api_key_header"].copy_locked
 
     async def test_registry_metadata_keeps_parameters_the_api_cannot_set(self) -> None:
         metadata = TargetService()._registry.get_registered_class_metadata("OpenAIChatTarget")
@@ -2191,6 +2200,36 @@ class TestServerCredentials:
         restored = TargetRegistry.get_registry_singleton().instances.get("contoso_chat")
         assert restored is not None
         assert restored._api_key == "rotated-key"  # type: ignore[attr-defined]
+
+    async def test_restored_target_sends_the_current_server_key_only_in_the_custom_header_async(
+        self, tmp_path: Path
+    ) -> None:
+        request = _listed_request(persist=True)
+        request.params["api_key_header"] = "api-key"
+        with patch.dict(os.environ, {"CONTOSO_TEST_KEY": "original-key"}):
+            created = await TargetService().create_target_async(
+                request=request, recipes_source=str(tmp_path), server_credentials=[_CONTOSO]
+            )
+        recipe = _saved_document(tmp_path, "contoso_chat")
+        assert recipe["server_credential"] == "contoso"
+        assert recipe["params"]["api_key_header"] == "api-key"
+        assert "original-key" not in json.dumps(recipe)
+        assert "original-key" not in created.model_dump_json()
+
+        TargetRegistry.reset_registry_singleton()
+        with patch.dict(os.environ, {"CONTOSO_TEST_KEY": "current-key"}):
+            assert (await _restore(tmp_path, server_credentials=[_CONTOSO])).failures == []
+        restored = TargetRegistry.get_registry_singleton().instances.get("contoso_chat")
+        assert isinstance(restored, OpenAIChatTarget)
+
+        def respond(outgoing: httpx2.Request, **kwargs: Any) -> httpx2.Response:
+            assert outgoing.headers.get_list("api-key") == ["current-key"]
+            assert "Authorization" not in outgoing.headers
+            return httpx2.Response(200, request=outgoing, json=openai_chat_response_json_dict())
+
+        with patch.object(restored._client._client, "send", new_callable=AsyncMock, side_effect=respond) as send:
+            await restored.send_prompt_async(message=Message.from_prompt(prompt="hello", role="user"))
+        send.assert_awaited_once()
 
     @pytest.mark.parametrize(
         ("changes", "message"),
