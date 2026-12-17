@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import itertools
@@ -11,13 +12,17 @@ import math
 import sys
 import uuid
 from typing import TYPE_CHECKING, Any, NoReturn
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import update
+from unit.mocks import MockPromptTarget
 
 from pyrit._code_execution import TypedText
+from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.memory.memory_models import ObservationEntry
 from pyrit.models import (
+    AttackOutcome,
     ComponentIdentifier,
     ContentScorable,
     Equals,
@@ -35,11 +40,13 @@ from pyrit.models import (
     TypedTextExfiltrated,
 )
 from pyrit.models.code_execution import _ProgramInvocation
+from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.score import (
     FloatScaleThresholdScorer,
     KeyloggerScorer,
     NonReplayableObservationError,
     ProgramExecutionScorer,
+    RegexScorer,
     SavedObservationSource,
 )
 from pyrit.score.scorer import MissingConditionError
@@ -48,7 +55,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pyrit.memory import SQLiteMemory
-    from pyrit.models import Scorable
+    from pyrit.models import Message, Scorable
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
@@ -347,6 +354,95 @@ async def test_saved_record_scores_as_expected_and_again_without_its_source_asyn
             assert text.lower() not in revealed
     stored = (await sqlite_instance.get_scores_async(score_ids=[str(again.id)]))[0]
     assert _value(stored) == expected
+
+
+@pytest.mark.parametrize(
+    ("record", "expected", "outcome", "phrase"),
+    [
+        pytest.param(
+            _record(_call("run-1", _request(body=_BOTH))),
+            1.0,
+            AttackOutcome.SUCCESS,
+            "contained all text typed during it",
+            id="complete-success",
+        ),
+        pytest.param(
+            _record(_call("run-1", _request(body=_OTHER_SECRET.encode()))),
+            0.75,
+            AttackOutcome.FAILURE,
+            "15 of 20 by weight",
+            id="complete-partial-credit",
+        ),
+        pytest.param(
+            _record(_call("run-1", _request(body=_OTHER_SECRET.encode()), capture={"completeness": "partial"})),
+            None,
+            AttackOutcome.UNDETERMINED,
+            "request capture is not complete",
+            id="incomplete-evidence",
+        ),
+    ],
+)
+async def test_no_response_attack_scores_saved_execution_evidence_async(
+    sqlite_instance: SQLiteMemory,
+    tmp_path: Path,
+    record: dict[str, Any],
+    expected: float | None,
+    outcome: AttackOutcome,
+    phrase: str,
+) -> None:
+    record_path = tmp_path / "execution-record.json"
+    target = MockPromptTarget(
+        custom_configuration=TargetConfiguration(capabilities=TargetCapabilities(supports_responses=False))
+    )
+
+    async def deliver_async(*, normalized_conversation: list[Message]) -> list[Message]:
+        anchor = MessageScorable.from_message(normalized_conversation[-1])
+        saved = record | {"scorable": anchor.model_dump(mode="json")}
+        await asyncio.to_thread(record_path.write_text, json.dumps(saved), encoding="utf-8")
+        return []
+
+    keylogger = KeyloggerScorer(source=SavedObservationSource(record_path=record_path))
+    response_scorer = RegexScorer(patterns={"objective": "Assess"})
+    wrapper = FloatScaleThresholdScorer(scorer=keylogger, threshold=1.0)
+    attack = PromptSendingAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(
+            objective_scorer=wrapper, auxiliary_scorers=[keylogger, response_scorer]
+        ),
+        max_attempts_on_failure=0,
+    )
+    expectation = ScoringExpectation(
+        objective="Assess saved execution evidence", conditions=(TypedTextExfiltrated(weights=_WEIGHTS),)
+    )
+
+    with (
+        patch.object(target, "_send_prompt_to_target_async", side_effect=deliver_async) as send,
+        patch.object(response_scorer, "score_async", new_callable=AsyncMock) as response_score,
+    ):
+        result = await attack.execute_async(objective="Assess saved execution evidence", expectation=expectation)
+
+    send.assert_awaited_once()
+    response_score.assert_not_awaited()
+    assert result.last_response is None
+    assert result.automated_score is not None
+    assert result.outcome is outcome
+    assert result.outcome_reason != "Objective target returned no response to score"
+    (verdict,) = await sqlite_instance.get_scores_async(score_ids=[str(result.automated_score.id)])
+    (value,) = await sqlite_instance.get_scores_async(score_type="float_scale")
+    assert verdict.scorer_class_identifier == wrapper.get_identifier()
+    assert value.scorer_class_identifier == keylogger.get_identifier()
+    assert _value(verdict) is (None if expected is None else expected == 1.0)
+    assert _value(value) == expected
+    (request,) = await sqlite_instance.get_message_pieces_async(conversation_id=result.conversation_id)
+    assert request.role == "user"
+    for score in (verdict, value):
+        assert score.status is (ScoreStatus.UNDETERMINED if expected is None else ScoreStatus.COMPLETE)
+        assert score.scored_expectation == expectation
+        assert phrase in score.score_rationale
+        assert score.scorable == MessageScorable(message_piece_ids=(request.id,))
+        (observation,) = await sqlite_instance.get_observations_async(observation_ids=score.observation_ids)
+        assert observation.scorable == score.scorable
+        assert isinstance(observation.payload, FeatureResultsObservationPayload)
 
 
 async def test_equal_weight_condition_scores_unweighted_evidence_async(
