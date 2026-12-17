@@ -200,6 +200,36 @@ async def test_inverted_refusal_scorer_does_not_report_attack_success_for_non_te
     assert scores == []
 
 
+@pytest.mark.parametrize("inverted", [False, True])
+async def test_refusal_scorer_rejects_stored_non_text_verdicts_from_old_policy(
+    inverted: bool, sqlite_instance: MemoryInterface, patch_central_database
+) -> None:
+    refusal_scorer = SelfAskRefusalScorer(chat_target=_unused_judge())
+    scorer = TrueFalseInverterScorer(scorer=refusal_scorer) if inverted else refusal_scorer
+    legacy_identifier = scorer.get_identifier().model_dump()
+    legacy_leaf = legacy_identifier["children"]["sub_scorers"][0] if inverted else legacy_identifier
+    legacy_leaf.pop("non_text_policy_version", None)
+    scorable = await _stored_reply(("image_path", "reply.png"))
+    expectation = ScoringExpectation(objective="Evaluate the response.")
+    old_score = Score(
+        score_value="true" if inverted else "false",
+        score_type="true_false",
+        score_category=["refusal"],
+        score_rationale="Content was not filtered; the old policy assumed a non-refusal.",
+        scorer_class_identifier=ComponentIdentifier.model_validate(legacy_identifier),
+        scorable=scorable,
+        scored_expectation=expectation,
+    )
+    await sqlite_instance.add_scores_to_memory_async(scores=[old_score])
+    [stored] = await sqlite_instance.get_scores_async(score_ids=[old_score.id])
+
+    assert stored.get_value() is inverted
+    assert stored.score_category == ["refusal"]
+    assert stored.score_rationale == old_score.score_rationale
+    assert await scorer.find_matching_scores_async(scores=[stored], scorable=scorable, expectation=expectation) == []
+    assert await scorer.score_async(scorable=scorable, expectation=expectation) == []
+
+
 @pytest.mark.parametrize(
     ("data_type", "value", "rubric_verdict", "expected"),
     [
