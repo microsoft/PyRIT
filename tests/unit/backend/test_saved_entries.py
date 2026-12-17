@@ -23,7 +23,7 @@ from pyrit.backend.routes import targets as target_routes
 from pyrit.backend.services import ConverterService, TargetService, get_converter_service, get_target_service
 from pyrit.backend.services.configuration_file_service import ConfigurationFileService
 from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
-from pyrit.backend.services.saved_entries import delete_unrestored_entry_async
+from pyrit.backend.services.saved_entries import UnlistedSavedEntryError, delete_unrestored_entry_async
 from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
 from pyrit.backend.services.scorer_service import get_scorer_service
 from pyrit.backend.services.technique_service import TechniqueService, get_technique_service
@@ -217,7 +217,7 @@ async def test_deleting_a_saved_file_whose_name_a_startup_entry_took_keeps_that_
     runtime.restore_failures = await _restore(tmp_path)
     assert [failure.reason for failure in runtime.restore_failures] == [RestoreFailureReason.NAME_CLASH]
 
-    assert await delete_unrestored_entry_async(
+    await delete_unrestored_entry_async(
         kind=CONVERTERS,
         name="cat_replace",
         expected_version=runtime.restore_failures[0].version,
@@ -518,8 +518,8 @@ async def test_a_deleted_saved_or_temporary_entrys_name_can_be_saved_again(
     assert (tmp_path / "converters" / "cat_replace.json").exists()
 
 
-async def _delete_unrestored(root: Path, runtime: RuntimeLifecycle, name: str, *, version: str | None) -> bool:
-    return await delete_unrestored_entry_async(
+async def _delete_unrestored(root: Path, runtime: RuntimeLifecycle, name: str, *, version: str | None) -> None:
+    await delete_unrestored_entry_async(
         kind=CONVERTERS, name=name, expected_version=version, recipes_source=str(root), runtime=runtime
     )
 
@@ -537,7 +537,7 @@ async def test_an_entry_that_failed_to_restore_is_deleted_and_no_longer_listed(t
 
     # Nothing registered can be using it, so work in progress doesn't stop the delete.
     with patch.object(runtime, "_has_active_work", return_value=True):
-        assert await _delete_unrestored(tmp_path, runtime, "ghost", version=runtime.restore_failures[0].version)
+        await _delete_unrestored(tmp_path, runtime, "ghost", version=runtime.restore_failures[0].version)
 
     assert not (tmp_path / "converters" / "ghost.json").exists()
     assert runtime.restore_failures == []
@@ -547,9 +547,10 @@ async def test_a_file_the_runtime_doesnt_list_as_failed_isnt_deleted_as_one(tmp_
     await _save_replace(tmp_path)
     runtime = _runtime()
 
-    assert not await _delete_unrestored(
-        tmp_path, runtime, "cat_replace", version=_file_version(tmp_path, CONVERTERS, "cat_replace")
-    )
+    with pytest.raises(UnlistedSavedEntryError, match="No saved converter named 'cat_replace' is listed as failed"):
+        await _delete_unrestored(
+            tmp_path, runtime, "cat_replace", version=_file_version(tmp_path, CONVERTERS, "cat_replace")
+        )
 
     assert (tmp_path / "converters" / "cat_replace.json").exists()
     assert ConverterRegistry.get_registry_singleton().instances.get("cat_replace") is not None
@@ -574,7 +575,7 @@ async def test_a_listed_failure_whose_file_is_already_gone_is_deleted_as_asked(t
     runtime.restore_failures = await _restore(tmp_path)
     path.unlink()
 
-    assert await _delete_unrestored(tmp_path, runtime, "ghost", version=runtime.restore_failures[0].version)
+    await _delete_unrestored(tmp_path, runtime, "ghost", version=runtime.restore_failures[0].version)
 
     assert runtime.restore_failures == []
 
@@ -608,7 +609,7 @@ async def test_a_failed_file_that_cant_be_used_is_deleted_with_the_version_it_wa
         assert failure.reason is problem
         assert (failure.version is None) is (read_error is not None)
 
-        assert await _delete_unrestored(tmp_path, runtime, "broken", version=failure.version)
+        await _delete_unrestored(tmp_path, runtime, "broken", version=failure.version)
     finally:
         if read is not None:
             read.stop()

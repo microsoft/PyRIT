@@ -10,6 +10,8 @@ ready, and only for listed names. Read, change, or delete an entry that was rest
 such as ``GET /api/converters/{id}/recipe``, ``PUT /api/converters/{id}``, and ``DELETE /api/converters/{id}``.
 """
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
@@ -26,7 +28,11 @@ from pyrit.backend.routes.common import (
     saved_entries_source,
     update_saved_entry_route_async,
 )
-from pyrit.backend.services.saved_entries import delete_unrestored_entry_async
+from pyrit.backend.services.saved_entries import (
+    UnlistedSavedEntryError,
+    delete_unrestored_entry_async,
+    require_listed_restore_failure,
+)
 from pyrit.models import REGISTRY_NAME_PATTERN
 from pyrit.models.catalog import RegistryRecipeKind
 
@@ -41,24 +47,21 @@ router = APIRouter(
 SavedEntryName = Annotated[str, Path(pattern=REGISTRY_NAME_PATTERN, description="The saved entry's name")]
 
 
-def _refuse_unlisted(*, request: Request, kind: RegistryRecipeKind, name: str, use: str) -> None:
+@contextmanager
+def _unlisted_as_not_found() -> Generator[None, None, None]:
     """
-    Refuse a name the runtime doesn't list as failed to restore.
+    Answer 404 for an entry the runtime doesn't list as failed to restore.
+
+    Yields:
+        None: While the route runs.
 
     Raises:
-        HTTPException: 404, pointing to the kind's own route.
+        HTTPException: 404, pointing to the kind's own routes.
     """
-    runtime = getattr(request.app.state, "runtime_lifecycle", None)
-    if runtime is not None and any(
-        (failure.kind, failure.name) == (kind, name) for failure in runtime.restore_failures
-    ):
-        return
-    singular = kind.value.removesuffix("s")
-    raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail=f"No saved {singular} named '{name}' is listed as failed to restore. {use} one that was restored "
-        f"through /api/{kind.value}/{name}.",
-    )
+    try:
+        yield
+    except UnlistedSavedEntryError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
 
 
 @router.get("/{kind}/{name}", response_model=SavedEntryResponse, responses=SAVED_RECIPE_RESPONSES)
@@ -75,7 +78,10 @@ async def get_saved_entry(  # pyrit-async-suffix-exempt
         HTTPException: 404 if the runtime doesn't list it or no saved entry of the kind has the name, 503 if storage
             can't be read.
     """
-    _refuse_unlisted(request=request, kind=kind, name=name, use="Read")
+    with _unlisted_as_not_found():
+        require_listed_restore_failure(
+            runtime=getattr(request.app.state, "runtime_lifecycle", None), kind=kind, name=name
+        )
     return await read_saved_entry_async(kind=kind, name=name, request=request, running_only=False)
 
 
@@ -92,7 +98,10 @@ async def update_saved_entry(  # pyrit-async-suffix-exempt
     Returns:
         SavedEntryUpdateResponse | JSONResponse: The recipe as written, or a not-saveable problem response.
     """
-    _refuse_unlisted(request=request, kind=kind, name=name, use="Change")
+    with _unlisted_as_not_found():
+        require_listed_restore_failure(
+            runtime=getattr(request.app.state, "runtime_lifecycle", None), kind=kind, name=name
+        )
     return await update_saved_entry_route_async(kind=kind, name=name, body=body, request=request, running_only=False)
 
 
@@ -128,18 +137,11 @@ async def delete_unrestored_entry(  # pyrit-async-suffix-exempt
     Raises:
         HTTPException: 403, 404, 409, or 503, with the reason.
     """
-    with delete_refusals_as_http():
-        deleted = await delete_unrestored_entry_async(
+    with _unlisted_as_not_found(), delete_refusals_as_http():
+        await delete_unrestored_entry_async(
             kind=kind,
             name=name,
             expected_version=expected_version,
             recipes_source=saved_entries_source(request),
             runtime=getattr(request.app.state, "runtime_lifecycle", None),
-        )
-    if not deleted:
-        singular = kind.value.removesuffix("s")
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No saved {singular} named '{name}' is listed as failed to restore. Delete one that was restored "
-            f"with DELETE /api/{kind.value}/{name}.",
         )

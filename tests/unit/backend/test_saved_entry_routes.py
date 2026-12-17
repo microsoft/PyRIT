@@ -86,24 +86,13 @@ def client(compatibility_headers: dict[str, str]) -> Iterator[TestClient]:
 
 
 def test_the_failure_route_deletes_a_listed_file_with_the_version_it_was_listed_with(client: TestClient) -> None:
-    with patch(_UNRESTORED, AsyncMock(return_value=True)) as delete:
+    with patch(_UNRESTORED, AsyncMock(return_value=None)) as delete:
         response = client.delete("/api/saved-entries/converters/ghost?expected_version=v1")
 
     assert response.status_code == 204
     assert delete.call_args.kwargs["kind"] is RegistryRecipeKind.CONVERTERS
     assert (delete.call_args.kwargs["name"], delete.call_args.kwargs["expected_version"]) == ("ghost", "v1")
     assert delete.call_args.kwargs["recipes_source"] == "/recipes"
-
-
-def test_the_failure_route_points_an_entry_that_restored_to_its_kind_route(client: TestClient) -> None:
-    with patch(_UNRESTORED, AsyncMock(return_value=False)):
-        response = client.delete("/api/saved-entries/converters/cat_replace?expected_version=v1")
-
-    assert response.status_code == 404
-    assert response.json()["detail"] == (
-        "No saved converter named 'cat_replace' is listed as failed to restore. Delete one that was restored with "
-        "DELETE /api/converters/cat_replace."
-    )
 
 
 @pytest.mark.parametrize(("error", "status_code", "problem_type"), _REFUSALS)
@@ -121,7 +110,7 @@ def test_the_failure_route_says_why_it_didnt_delete(
     "path", ["/api/saved-entries/converters/Cat-Replace", "/api/saved-entries/presets/cat_replace"]
 )
 def test_a_name_or_kind_that_cant_be_saved_is_refused(client: TestClient, path: str) -> None:
-    with patch(_UNRESTORED, AsyncMock(return_value=True)) as delete:
+    with patch(_UNRESTORED, AsyncMock(return_value=None)) as delete:
         response = client.delete(path)
 
     assert response.status_code == 422
@@ -192,7 +181,7 @@ def _app_in_state(state: str) -> FastAPI:
 async def test_only_a_file_that_failed_to_restore_can_be_deleted_while_the_runtime_isnt_ready() -> None:
     transport = httpx.ASGITransport(app=_app_in_state("failed"))
     with (
-        patch(_UNRESTORED, AsyncMock(return_value=True)) as delete_unrestored,
+        patch(_UNRESTORED, AsyncMock(return_value=None)) as delete_unrestored,
         patch("pyrit.backend.routes.targets.delete_registry_entry_async", AsyncMock()) as delete_target,
     ):
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
@@ -241,7 +230,7 @@ async def test_the_failure_routes_wait_until_a_configuration_says_where_saved_en
         service.assert_not_awaited()
 
 
-async def test_the_failure_routes_read_and_fix_only_a_file_listed_as_failed_to_restore() -> None:
+async def test_the_failure_routes_read_fix_and_delete_only_a_file_listed_as_failed_to_restore() -> None:
     transport = httpx.ASGITransport(app=_app_listing("ghost"))
     described = SavedEntryResponse(kind=RegistryRecipeKind.CONVERTERS, name="ghost", version="v1")
     fixed = SavedEntryUpdateResponse(kind=RegistryRecipeKind.CONVERTERS, name="ghost", version="v2", running=False)
@@ -250,8 +239,11 @@ async def test_the_failure_routes_read_and_fix_only_a_file_listed_as_failed_to_r
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
             read = await http.get("/api/saved-entries/converters/ghost")
             changed = await http.put("/api/saved-entries/converters/ghost", json=body)
-            unlisted_read = await http.get("/api/saved-entries/converters/cat_replace")
-            unlisted_change = await http.put("/api/saved-entries/converters/cat_replace", json=body)
+            unlisted = [
+                await http.get("/api/saved-entries/converters/cat_replace"),
+                await http.put("/api/saved-entries/converters/cat_replace", json=body),
+                await http.delete("/api/saved-entries/converters/cat_replace?expected_version=v1"),
+            ]
 
     assert (read.status_code, changed.status_code) == (200, 200)
     assert get.call_args.kwargs == {
@@ -261,11 +253,13 @@ async def test_the_failure_routes_read_and_fix_only_a_file_listed_as_failed_to_r
         "running_only": False,
     }
     assert (update.call_args.kwargs["running_only"], update.call_args.kwargs["is_admin"]) == (False, True)
-    assert (unlisted_read.status_code, unlisted_change.status_code) == (404, 404)
-    assert unlisted_change.json()["detail"] == (
-        "No saved converter named 'cat_replace' is listed as failed to restore. Change one that was restored "
-        "through /api/converters/cat_replace."
-    )
+    assert [response.status_code for response in unlisted] == [404, 404, 404]
+    assert {response.json()["detail"] for response in unlisted} == {
+        (
+            "No saved converter named 'cat_replace' is listed as failed to restore. Read, change, or delete one that "
+            "was restored through /api/converters/cat_replace."
+        )
+    }
     assert (get.await_count, update.await_count) == (1, 1)
 
 
