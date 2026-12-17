@@ -308,13 +308,16 @@ starts or retries a load.
 
 `error.code` is `missing_configuration` (an environment variable the provider requires isn't set), `access_denied`
 (the source rejected the credentials, or the account has no access, for example to a gated dataset), `fetch_failed`,
-`invalid_data`, `storage_failed`, `interrupted`, or `unexpected`. The message and this
-service's log entry leave out the provider's own text, which can contain credentials. The entry has the error types and
-where they were raised. A dataset loader can still log its own errors.
+`invalid_data`, `storage_failed`, `interrupted`, or `unexpected`. The message leaves out the provider's own text,
+which can contain credentials. This service's log entry has the whole error chain, with the load's `load_id`. Before
+logging, it hides the values of the provider's required environment variables and the user names, queries, and SAS
+signatures of URLs. Other secrets in an error's text, such as a token from another variable, aren't recognized. A
+dataset loader can still log its own errors.
 
 A failed load can be started again. Storing isn't always one transaction, so a load that fails while storing can leave
 part of a dataset. That load, and later `already_present` results for the dataset, then have
-`possibly_incomplete: true`: loading again keeps the stored part, so delete the dataset first. Loads live only in the
+`possibly_incomplete: true`: loading again keeps the stored part, so delete the dataset first. Deleting it through
+`DELETE /api/datasets?selection_key=...` clears the flag. Loads live only in the
 backend process, which keeps the 100 that finished last. After a restart or a live configuration apply, earlier IDs
 return 404 and partial loads are no longer flagged; `GET /api/datasets` shows what is stored. A live apply is
 refused as busy while a load is running. Shutdown lets storing finish. It interrupts a fetch, but waits until the

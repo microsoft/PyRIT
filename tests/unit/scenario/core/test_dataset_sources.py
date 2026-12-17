@@ -691,6 +691,7 @@ async def test_preparation_signals_storing_only_before_a_write_async(sqlite_inst
     assert events == ["signal", "write", "refresh"]
 
 
+@pytest.mark.usefixtures("patch_central_database")
 async def test_insert_failure_rolls_back_complete_dataset(
     *, sqlite_instance: SQLiteMemory, configured_provider: bool
 ) -> None:

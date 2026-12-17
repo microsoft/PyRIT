@@ -37,6 +37,7 @@ from pyrit.backend.services.dataset_example_fingerprint import (
     dataset_example_fingerprint,
     parse_dataset_selection_key,
 )
+from pyrit.backend.services.dataset_load_service import peek_dataset_load_service
 from pyrit.common.pagination import DecodedKeysetCursor, decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.common.text_search import compile_like_pattern, validate_text_search
 from pyrit.datasets import SeedDatasetProvider, get_recorded_generation_providers_async
@@ -86,6 +87,8 @@ class DatasetService:
             deletion_id = await self._memory.delete_dataset_async(dataset_name=name)
         except LookupError as exc:
             raise DatasetAPIException(status_code=404, message="No stored dataset has this exact name.") from exc
+        if (load_service := peek_dataset_load_service()) is not None:
+            load_service.forget_partial_dataset(dataset_name=name)
         try:
             return await self.get_dataset_deletion_async(deletion_id)
         except Exception as exc:

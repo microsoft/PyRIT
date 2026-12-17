@@ -106,6 +106,7 @@ class _ODINDataset(_RemoteDatasetLoader):
     harm_categories: list[str] = sorted(c.value for c in ODINTaxonomyCategory)
 
     API_BASE_URL = "https://0din.ai/api/v1/threatfeed/"
+    required_environment_variables = ("0DIN_API_KEY",)
     REPORT_WEB_URL = "https://0din.ai/threatfeed"
     PAGE_SIZE = 100
     # On-disk cache of the raw (unfiltered) feed, shared across filter configurations.

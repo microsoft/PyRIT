@@ -15,12 +15,12 @@ import asyncio
 import logging
 import os
 import threading
+import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import copy_context
 from datetime import UTC, datetime
-from traceback import walk_tb
 from typing import TYPE_CHECKING
 
 import httpx
@@ -34,6 +34,7 @@ from pyrit.backend.models.datasets import (
     DatasetLoadStatus,
 )
 from pyrit.backend.services.dataset_example_fingerprint import parse_dataset_selection_key
+from pyrit.common.azure_storage import redact_urls
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import CentralMemory, DiskStorageIO
@@ -279,6 +280,17 @@ class DatasetLoadService:
         if not self._admission_open:
             raise DatasetAPIException(status_code=503, message="The backend is shutting down.")
 
+    def forget_partial_dataset(self, *, dataset_name: str) -> None:
+        """
+        Stop reporting a dataset as possibly incomplete, because memory no longer stores it.
+
+        Call this after deleting the dataset through any route.
+
+        Args:
+            dataset_name (str): The deleted dataset's name.
+        """
+        self._possibly_incomplete.discard(dataset_name)
+
     async def _is_stored_async(self, name: str) -> bool:
         return name in await self._memory.get_seed_dataset_names_async()
 
@@ -290,13 +302,22 @@ class DatasetLoadService:
         def _forget(_: asyncio.Task[None]) -> None:
             del self._active[load.dataset_name]
             del self._tasks[load.load_id]
-            if load.finished_at is None:
-                # Only a cancellation that shutdown didn't request, such as a provider's own, gets here.
-                self._fail(
-                    load=load,
-                    code=DatasetLoadErrorCode.UNEXPECTED,
-                    message=f"Loading '{load.dataset_name}' stopped unexpectedly. See the server log.",
+            if load.finished_at is not None:
+                return
+            # Only a cancellation that shutdown didn't request, such as a provider's own, gets here.
+            self._fail(
+                load=load,
+                code=DatasetLoadErrorCode.UNEXPECTED,
+                message=f"Loading '{load.dataset_name}' stopped unexpectedly. See the server log.",
+            )
+            if task.cancelled():
+                logger.error(
+                    "Dataset load stopped by a cancellation the backend didn't request. load_id=%s dataset=%s",
+                    load.load_id,
+                    load.dataset_name,
                 )
+            elif (error := task.exception()) is not None:
+                self._log_error(message="Dataset load stopped unexpectedly.", load=load, provider=provider, error=error)
 
         task.add_done_callback(_forget)
 
@@ -305,7 +326,7 @@ class DatasetLoadService:
             async with self._semaphore:
                 await self._load_async(load=load, provider=provider)
         except Exception as error:
-            self._log_error(message="Dataset load failed.", load=load, error=error)
+            self._log_error(message="Dataset load failed.", load=load, provider=provider, error=error)
             await self._record_failure_async(load=load, provider=provider, error=error)
 
     async def _load_async(self, *, load: DatasetLoadResponse, provider: SeedDatasetProvider) -> None:
@@ -356,7 +377,10 @@ class DatasetLoadService:
                 code, message = self._describe_failure(provider=provider, error=error)
             except Exception as classification_error:
                 self._log_error(
-                    message="Couldn't classify a dataset load's failure.", load=load, error=classification_error
+                    message="Couldn't classify a dataset load's failure.",
+                    load=load,
+                    provider=provider,
+                    error=classification_error,
                 )
                 code = DatasetLoadErrorCode.UNEXPECTED
                 message = f"Loading '{load.dataset_name}' failed. See the server log."
@@ -369,7 +393,9 @@ class DatasetLoadService:
             if incomplete:
                 message += " Part of it may be in memory. Delete the dataset before loading it again."
         except Exception as check_error:
-            self._log_error(message="Couldn't check what a dataset load stored.", load=load, error=check_error)
+            self._log_error(
+                message="Couldn't check what a dataset load stored.", load=load, provider=provider, error=check_error
+            )
             incomplete = True
             message = (
                 "Storing the dataset failed, and memory couldn't be checked for a partial copy. If the dataset "
@@ -443,18 +469,23 @@ class DatasetLoadService:
         load.error = DatasetLoadError(code=code, message=message)
         self._finish(load=load, status=DatasetLoadStatus.FAILED)
 
-    @classmethod
-    def _log_error(cls, *, message: str, load: DatasetLoadResponse, error: Exception) -> None:
-        # Error text, and so a normal traceback, can hold a token or a signed URL. These facts can't.
-        lines = [f"{message} load_id={load.load_id} dataset={load.dataset_name}"]
-        for cause in cls._causes(error):
-            status = cls._http_status(cause)
-            lines.append(f"caused by {type(cause).__name__}{f' (HTTP {status})' if status is not None else ''}")
-            lines.extend(
-                f"  at {os.path.basename(frame.f_code.co_filename)}:{line} in {frame.f_code.co_name}"
-                for frame, line in walk_tb(cause.__traceback__)
-            )
-        logger.error("%s", "\n".join(lines))
+    @staticmethod
+    def _log_error(
+        *, message: str, load: DatasetLoadResponse, provider: SeedDatasetProvider, error: BaseException
+    ) -> None:
+        """
+        Log a failure's whole exception chain, which holds the provider's actionable text.
+
+        Error text can hold a credential. The values of the provider's required environment variables are
+        replaced, and URLs lose their user names, queries, and SAS signatures. Other secrets in the text are not
+        recognized.
+        """
+        details = "".join(traceback.format_exception(error)).rstrip()
+        for variable in provider.required_environment_variables:
+            if value := os.environ.get(variable, "").strip():
+                details = details.replace(value, f"<{variable} hidden>")
+        details = redact_urls(details)
+        logger.error("%s load_id=%s dataset=%s\n%s", message, load.load_id, load.dataset_name, details)
 
     @staticmethod
     def _missing_environment_variables(provider: SeedDatasetProvider) -> list[str]:

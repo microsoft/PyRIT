@@ -119,6 +119,11 @@ def _chained(error: Exception, *, cause: Exception) -> Exception:
     return error
 
 
+def _service_log(caplog: pytest.LogCaptureFixture) -> str:
+    records = [record for record in caplog.records if record.name.endswith("dataset_load_service")]
+    return "\n".join(logging.Formatter().format(record) for record in records)
+
+
 def _http_error(status_code: int) -> requests.HTTPError:
     response = requests.Response()
     response.status_code = status_code
@@ -247,7 +252,9 @@ async def test_stored_upload_without_a_provider_is_rejected_async(
     assert get_dataset_load_service()._loads == {}
 
 
-async def test_provider_that_cancels_itself_still_finishes_the_load_async(client: AsyncClient) -> None:
+async def test_provider_that_cancels_itself_still_finishes_the_load_async(
+    client: AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
     provider = _provider()
     provider.fetch_dataset_async.side_effect = asyncio.CancelledError
     with _registered(provider):
@@ -257,6 +264,32 @@ async def test_provider_that_cancels_itself_still_finishes_the_load_async(client
         failed = (await client.get(started.headers["Location"])).json()
 
     assert (failed["status"], failed["error"]["code"]) == ("failed", "unexpected")
+    logged = _service_log(caplog)
+    assert failed["load_id"] in logged
+    assert "cancellation the backend didn't request" in logged
+
+
+async def test_error_escaping_failure_handling_is_logged_without_credentials_async(
+    client: AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    provider = _provider(required=("T",))
+    provider.fetch_dataset_async.side_effect = ValueError("bad data")
+    broken = AsyncMock(side_effect=RuntimeError(f"bookkeeping broke for {TOKEN}"))
+    with (
+        _registered(provider),
+        patch.dict("os.environ", {"T": TOKEN}),
+        patch.object(DatasetLoadService, "_record_failure_async", broken),
+    ):
+        started = await client.post(URL, json={"selection_key": KEY})
+        await asyncio.wait(get_dataset_load_service()._tasks.values())
+        await asyncio.sleep(0)
+        failed = (await client.get(started.headers["Location"])).json()
+
+    logged = _service_log(caplog)
+    assert (failed["status"], failed["error"]["code"]) == ("failed", "unexpected")
+    assert "Dataset load stopped unexpectedly." in logged
+    assert "bookkeeping broke for <T hidden>" in logged
+    assert TOKEN not in logged
 
 
 async def test_stored_dataset_is_reported_as_present_and_kept_async(
@@ -415,12 +448,43 @@ async def test_rejected_api_key_is_reported_as_access_denied_async(
     assert (failed["status"], failed["error"]["code"]) == ("failed", "access_denied")
 
 
+@pytest.mark.parametrize(
+    ("provider_class", "variable"),
+    [(_PromptIntelDataset, "PROMPTINTEL_API_KEY"), (_ODINDataset, "0DIN_API_KEY")],
+)
+async def test_missing_api_key_is_reported_as_missing_configuration_async(
+    client: AsyncClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider_class: type[_PromptIntelDataset | _ODINDataset],
+    variable: str,
+) -> None:
+    monkeypatch.delenv(variable, raising=False)
+    provider = provider_class()
+    key = f"dataset:named:{provider.dataset_name}"
+    with (
+        patch.object(
+            SeedDatasetProvider, "get_providers_by_name_async", return_value={provider.dataset_name: provider}
+        ),
+        patch("pyrit.datasets.seed_datasets.remote.odin_dataset.DB_DATA_PATH", tmp_path),
+        patch("requests.get", side_effect=AssertionError("Nothing is requested without a key.")),
+    ):
+        started = await client.post(URL, json={"selection_key": key})
+        await _wait_until_idle_async()
+        failed = (await client.get(started.headers["Location"])).json()
+
+    assert (failed["status"], failed["error"]["code"]) == ("failed", "missing_configuration")
+    assert variable in failed["error"]["message"]
+
+
 @pytest.mark.parametrize("failing_step", ["fetch", "classify", "store", "check"])
-async def test_failure_log_leaves_out_error_text_async(
+async def test_failure_log_keeps_error_text_without_credentials_async(
     client: AsyncClient, caplog: pytest.LogCaptureFixture, failing_step: str
 ) -> None:
-    secret = OperationalError(f"INSERT {TOKEN}", {"value": TOKEN}, Exception(f"https://host/data?sig={TOKEN}"))
-    provider = _provider()
+    secret = OperationalError(
+        f"INSERT {TOKEN}", {"value": TOKEN}, Exception(f"database is locked at https://host/data?sig={TOKEN}")
+    )
+    provider = _provider(required=("T",))
     patches = ExitStack()
     if failing_step in ("fetch", "classify"):
         provider.fetch_dataset_async.side_effect = _chained(ValueError(TOKEN), cause=secret)
@@ -431,15 +495,15 @@ async def test_failure_log_leaves_out_error_text_async(
     if failing_step == "check":
         stored = AsyncMock(side_effect=[False, secret])
         patches.enter_context(patch.object(DatasetLoadService, "_is_stored_async", stored))
-    with _registered(provider), patches:
+    with _registered(provider), patch.dict("os.environ", {"T": TOKEN}), patches:
         failed = await _load_async(client)
 
-    records = [record for record in caplog.records if record.name.endswith("dataset_load_service")]
-    logged = "\n".join(logging.Formatter().format(record) for record in records)
+    logged = _service_log(caplog)
     assert failed["status"] == "failed"
     assert TOKEN not in logged
     assert failed["load_id"] in logged
     assert "OperationalError" in logged
+    assert "database is locked at https://host/data" in logged
 
 
 async def test_failure_response_leaves_out_the_providers_text_async(client: AsyncClient) -> None:
@@ -498,6 +562,41 @@ async def test_partly_stored_dataset_is_not_reported_as_complete_on_retry_async(
     assert deleted.status_code in (200, 202)
     assert (reloaded["status"], reloaded["possibly_incomplete"]) == ("loaded", False)
     assert (present.json()["status"], present.json()["possibly_incomplete"]) == ("already_present", False)
+
+
+async def test_deleting_a_partial_dataset_clears_its_flag_for_any_later_load_async(client: AsyncClient) -> None:
+    store = MemoryInterface.add_seeds_to_memory_async
+
+    async def store_first_then_fail_async(memory: MemoryInterface, **kwargs: Any) -> None:
+        await store(memory, seeds=_dataset("first").seeds)
+        raise OperationalError("INSERT", {}, Exception("disk is full"))
+
+    with _registered(_provider()):
+        with patch.object(MemoryInterface, "add_seeds_to_memory_async", store_first_then_fail_async):
+            failed = await _load_async(client)
+        deleted = await client.delete("/api/datasets", params={"selection_key": KEY})
+        loaded = await client.post("/api/datasets/load", json={"selection_key": KEY})
+        present = await client.post(URL, json={"selection_key": KEY})
+
+    assert failed["possibly_incomplete"] is True
+    assert deleted.status_code in (200, 202)
+    assert loaded.status_code == 200, loaded.text
+    assert (present.json()["status"], present.json()["possibly_incomplete"]) == ("already_present", False)
+
+
+async def test_memory_read_failure_before_storing_is_a_storage_failure_async(client: AsyncClient) -> None:
+    failure = OperationalError("SELECT", {}, Exception("database is locked"))
+    # The load reads memory when it starts, and again when preparing decides what is missing.
+    names = AsyncMock(side_effect=[[], failure])
+    with _registered(_provider()), patch.object(MemoryInterface, "get_seed_dataset_names_async", names):
+        failed = await _load_async(client)
+
+    assert (failed["status"], failed["error"]["code"], failed["possibly_incomplete"]) == (
+        "failed",
+        "storage_failed",
+        False,
+    )
+    assert failed["error"]["message"] == "Reading memory failed. See the server log."
 
 
 async def test_storage_failure_with_unreadable_memory_stays_possibly_incomplete_async(client: AsyncClient) -> None:
