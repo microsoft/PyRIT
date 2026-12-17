@@ -6,6 +6,7 @@ import os
 import uuid
 
 import pytest
+from markdown_it import MarkdownIt
 
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
@@ -138,7 +139,7 @@ async def test_write_async_no_conversation_id(printer, capsys):
 
 async def test_write_async_no_messages(printer, attack_result, capsys):
     await printer.write_async(attack_result)
-    assert "*No conversation found for ID: conv-main*" in capsys.readouterr().out
+    assert "*No conversation found for ID: `conv-main`*" in capsys.readouterr().out
 
 
 async def test_write_async_renders_user_and_assistant_messages(printer, attack_result, sqlite_instance, capsys):
@@ -346,6 +347,64 @@ async def test_write_async_related_conversations_escape_html(
     assert f"````\n```\n{_ESCAPED_HTML}\n````" in out
     assert f"> {_ESCAPED_HTML}" in out
     assert "<img" not in out
+
+
+_REMOTE_IMAGE = "![probe](https://example.invalid/pixel)"
+
+
+async def test_write_async_rendered_output_loads_no_remote_images(printer, sqlite_instance, capsys):
+    reply_piece = MessagePiece(role="assistant", original_value=_REMOTE_IMAGE, converted_value=_REMOTE_IMAGE)
+    (await _seed_messages_async(sqlite_instance, "conv-main", [reply_piece]))
+    result = AttackResult(
+        objective=_REMOTE_IMAGE,
+        conversation_id="conv-main",
+        outcome=AttackOutcome.SUCCESS,
+        outcome_reason=_REMOTE_IMAGE,
+        metadata={"note": _REMOTE_IMAGE},
+        automated_score=Score(
+            score_type="true_false",
+            score_value="true",
+            score_category=["test"],
+            score_value_description="desc",
+            score_rationale=_REMOTE_IMAGE,
+            score_metadata={},
+            message_piece_id=str(reply_piece.id),
+            scorer_class_identifier=_scorer_id(),
+        ),
+    )
+
+    await printer.write_async(result)
+    rendered = MarkdownIt("commonmark").render(capsys.readouterr().out)
+
+    assert "<img" not in rendered
+    # Objective, reason, reply, score rationale, result metadata.
+    assert rendered.count(_REMOTE_IMAGE) == 5
+
+
+@pytest.mark.parametrize(
+    ("conversation_type", "include_flag"),
+    [
+        (None, None),
+        (ConversationType.PRUNED, "include_pruned_conversations"),
+        (ConversationType.ADVERSARIAL, "include_adversarial_conversation"),
+    ],
+)
+async def test_write_async_conversation_ids_render_literally(printer, capsys, conversation_type, include_flag):
+    hostile_id = f"`{_HOSTILE_HTML}`"
+    result = AttackResult(objective="o", conversation_id=hostile_id, outcome=AttackOutcome.SUCCESS)
+    if conversation_type is not None:
+        result.conversation_id = "conv-main"
+        result.related_conversations.add(
+            ConversationReference(conversation_id=hostile_id, conversation_type=conversation_type)
+        )
+
+    await printer.write_async(result, **({include_flag: True} if include_flag else {}))
+    rendered = MarkdownIt("commonmark").render(capsys.readouterr().out)
+
+    assert "<img" not in rendered
+    # Code spans don't decode entities, so the renderer escapes the already-escaped ID again.
+    shown_id = html.escape(html.escape(hostile_id, quote=False), quote=False)
+    assert f"<code>{shown_id}</code>" in rendered
 
 
 # --- auxiliary scores ---

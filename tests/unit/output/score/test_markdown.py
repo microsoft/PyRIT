@@ -27,6 +27,5 @@ async def test_render_async_keeps_score_metadata_in_literal_code_span() -> None:
     output = await MarkdownScorePrinter().render_async([score])
 
     assert (
-        "- **Metadata:** `` {'detail': '`![probe](https://attacker.example/pixel)` &lt;b&gt;'} ``"
-        in output.splitlines()
+        "- **Metadata:** ``{'detail': '`![probe](https://attacker.example/pixel)` &lt;b&gt;'}``" in output.splitlines()
     )

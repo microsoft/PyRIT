@@ -12,7 +12,7 @@ from urllib.parse import quote, quote_from_bytes
 
 from pyrit.common import get_file_mime_type
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
-from pyrit.output._markdown_utils import escape_markdown_html, fence_markdown_code
+from pyrit.output._markdown_utils import escape_markdown_text, fence_markdown_code
 from pyrit.output.conversation.base import ConversationPrinterBase
 from pyrit.output.conversation.source import ConversationSource, MemoryConversationSource
 from pyrit.output.score.markdown import MarkdownScorePrinter
@@ -239,7 +239,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         block_lines = [
             "> **💭 Reasoning**",
             "> *Provider-generated summary (not raw chain-of-thought)*",
-            *(f"> {escape_markdown_html(line)}" if line else ">" for line in summary.splitlines()),
+            *(f"> {escape_markdown_text(line)}" if line else ">" for line in summary.splitlines()),
         ]
         return ["\n".join(block_lines) + "\n"]
 
@@ -268,10 +268,10 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
 
         if show_original and piece.converted_value != piece.original_value:
             lines.append("**Original:**\n")
-            lines.append(f"{escape_markdown_html(piece.original_value)}\n")
+            lines.append(f"{escape_markdown_text(piece.original_value)}\n")
             lines.append("\n**Converted:**\n")
 
-        lines.append(f"{escape_markdown_html(piece.converted_value)}\n")
+        lines.append(f"{escape_markdown_text(piece.converted_value)}\n")
 
         return lines
 
