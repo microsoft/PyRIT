@@ -503,25 +503,35 @@ def _triggers(connection: Connection) -> set[tuple[str, str]]:
     return set(connection.execute(text("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")).fetchall())
 
 
+def _seed_observations_at_previous_revision(engine: Engine) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), _PREVIOUS_REVISION)
+        observation_ids = _seed_observations(connection)
+        inline_values: dict[str, tuple[str, str]] = {
+            _row_key(row_id): (inline, version)
+            for row_id, inline, version in connection.execute(
+                text('SELECT id, source_identifier, pyrit_version FROM "ObservationEntries"')
+            ).fetchall()
+        }
+    return observation_ids, inline_values
+
+
 @pytest.fixture
 def seeded_observations() -> Iterator[tuple[Engine, str, dict[str, str], dict[str, tuple[str, str]]]]:
     """A SQLite database at the previous head with seeded observations, their inline values, and versions."""
-    with tempfile.TemporaryDirectory() as temp_dir:
-        db_path = os.path.join(temp_dir, "inline-observation-sources.db")
-        engine = create_engine(f"sqlite:///{db_path}")
-        try:
-            with engine.begin() as connection:
-                command.upgrade(_config(connection), _PREVIOUS_REVISION)
-                observation_ids = _seed_observations(connection)
-                inline_values: dict[str, tuple[str, str]] = {
-                    row_id: (inline, version)
-                    for row_id, inline, version in connection.execute(
-                        text('SELECT id, source_identifier, pyrit_version FROM "ObservationEntries"')
-                    ).fetchall()
-                }
-            yield engine, db_path, observation_ids, inline_values
-        finally:
-            engine.dispose()
+    with _sqlite_database("inline-observation-sources.db") as (engine, db_path):
+        observation_ids, inline_values = _seed_observations_at_previous_revision(engine)
+        yield engine, db_path, observation_ids, inline_values
+
+
+@pytest.fixture(params=_DIALECTS)
+def seeded_dialect_observations(
+    request: pytest.FixtureRequest,
+) -> Iterator[tuple[Engine, dict[str, str], dict[str, tuple[str, str]]]]:
+    """The seeded observations of ``seeded_observations`` on each dialect, for tests that read rows with raw SQL."""
+    with _database(request.param, "inline-observation-sources.db") as engine:
+        observation_ids, inline_values = _seed_observations_at_previous_revision(engine)
+        yield engine, observation_ids, inline_values
 
 
 async def _read_observations(db_path: str, observation_ids: list[str]) -> list[Observation]:
@@ -535,14 +545,17 @@ async def _read_observations(db_path: str, observation_ids: list[str]) -> list[O
             await memory.dispose_engine_async()
 
 
-def test_upgrade_links_every_observation_source_and_drops_the_column(seeded_observations, capsys):
-    engine, _, observation_ids, _ = seeded_observations
+def test_upgrade_links_every_observation_source_and_drops_the_column(seeded_dialect_observations, capsys):
+    engine, observation_ids, _ = seeded_dialect_observations
 
     run_schema_migrations(engine=engine)
 
     with engine.connect() as connection:
         columns = {column["name"]: column for column in inspect(connection).get_columns("ObservationEntries")}
-        links = dict(connection.execute(text('SELECT id, source_identifier_hash FROM "ObservationEntries"')).fetchall())
+        links = {
+            _row_key(row_id): link
+            for row_id, link in connection.execute(text('SELECT id, source_identifier_hash FROM "ObservationEntries"'))
+        }
         source_columns = {column["name"] for column in inspect(connection).get_columns("ObservationSourceIdentifiers")}
         stored = {
             identifier_hash: json.loads(identifier_json)
@@ -600,8 +613,8 @@ async def test_upgraded_observations_without_a_readable_source_fail_loudly(seede
         await _read_observations(db_path, [observation_ids[name]])
 
 
-def test_upgrade_keeps_the_observation_column_when_a_row_cannot_be_linked(seeded_observations):
-    engine, _, _, _ = seeded_observations
+def test_upgrade_keeps_the_observation_column_when_a_row_cannot_be_linked(seeded_dialect_observations):
+    engine, _, _ = seeded_dialect_observations
     v1_identifiers = importlib.import_module(_V1_IDENTIFIERS)
 
     with (
@@ -632,15 +645,18 @@ def test_upgrade_and_downgrade_keep_the_sqlite_observation_evidence_triggers(see
     assert downgraded == before
 
 
-def test_downgrade_restores_each_observation_inline_source_identifier(seeded_observations):
-    engine, _, observation_ids, inline_values = seeded_observations
+def test_downgrade_restores_each_observation_inline_source_identifier(seeded_dialect_observations):
+    engine, observation_ids, inline_values = seeded_dialect_observations
     run_schema_migrations(engine=engine, silent=True)
 
     with engine.begin() as connection:
         command.downgrade(_config(connection), _PREVIOUS_REVISION)
         columns = {column["name"]: column for column in inspect(connection).get_columns("ObservationEntries")}
         tables = set(inspect(connection).get_table_names())
-        restored = dict(connection.execute(text('SELECT id, source_identifier FROM "ObservationEntries"')).fetchall())
+        restored = {
+            _row_key(row_id): inline
+            for row_id, inline in connection.execute(text('SELECT id, source_identifier FROM "ObservationEntries"'))
+        }
 
     assert "ObservationSourceIdentifiers" not in tables
     assert "source_identifier_hash" not in columns
@@ -1062,25 +1078,37 @@ def _seed_pieces(connection: Connection) -> dict[str, str]:
     return piece_ids
 
 
+def _seed_pieces_at_previous_revision(
+    engine: Engine,
+) -> tuple[dict[str, str], dict[str, tuple[str | None, str | None]]]:
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), _PREVIOUS_REVISION)
+        piece_ids = _seed_pieces(connection)
+        inline_values: dict[str, tuple[str | None, str | None]] = {
+            _row_key(piece_id): (inline, version)
+            for piece_id, inline, version in connection.execute(
+                text('SELECT id, converter_identifiers, pyrit_version FROM "PromptMemoryEntries"')
+            ).fetchall()
+        }
+    return piece_ids, inline_values
+
+
 @pytest.fixture
 def seeded_pieces() -> Iterator[tuple[Engine, str, dict[str, str], dict[str, tuple[str | None, str | None]]]]:
     """A SQLite database at the previous head with seeded pieces, their inline converter lists, and versions."""
-    with tempfile.TemporaryDirectory() as temp_dir:
-        db_path = os.path.join(temp_dir, "inline-message-converters.db")
-        engine = create_engine(f"sqlite:///{db_path}")
-        try:
-            with engine.begin() as connection:
-                command.upgrade(_config(connection), _PREVIOUS_REVISION)
-                piece_ids = _seed_pieces(connection)
-                inline_values: dict[str, tuple[str | None, str | None]] = {
-                    piece_id: (inline, version)
-                    for piece_id, inline, version in connection.execute(
-                        text('SELECT id, converter_identifiers, pyrit_version FROM "PromptMemoryEntries"')
-                    ).fetchall()
-                }
-            yield engine, db_path, piece_ids, inline_values
-        finally:
-            engine.dispose()
+    with _sqlite_database("inline-message-converters.db") as (engine, db_path):
+        piece_ids, inline_values = _seed_pieces_at_previous_revision(engine)
+        yield engine, db_path, piece_ids, inline_values
+
+
+@pytest.fixture(params=_DIALECTS)
+def seeded_dialect_pieces(
+    request: pytest.FixtureRequest,
+) -> Iterator[tuple[Engine, dict[str, str], dict[str, tuple[str | None, str | None]]]]:
+    """The seeded pieces of ``seeded_pieces`` on each dialect, for tests that read rows with raw SQL."""
+    with _database(request.param, "inline-message-converters.db") as engine:
+        piece_ids, inline_values = _seed_pieces_at_previous_revision(engine)
+        yield engine, piece_ids, inline_values
 
 
 #: Pieces whose inline list holds a value no identifier model can read, which the upgrade keeps in sentinel rows.
@@ -1099,12 +1127,12 @@ def _piece_links(connection: Connection) -> dict[str, list[str]]:
             "ORDER BY prompt_memory_entry_id, position"
         )
     ):
-        links.setdefault(piece_id, []).append(identifier_hash)
+        links.setdefault(_row_key(piece_id), []).append(identifier_hash)
     return links
 
 
-def test_upgrade_links_every_converter_list_in_order_and_drops_the_column(seeded_pieces, capsys):
-    engine, _, piece_ids, _ = seeded_pieces
+def test_upgrade_links_every_converter_list_in_order_and_drops_the_column(seeded_dialect_pieces, capsys):
+    engine, piece_ids, _ = seeded_dialect_pieces
     with engine.connect() as connection:
         indexes_before = sorted(inspect(connection).get_indexes("PromptMemoryEntries"), key=lambda index: index["name"])
 
@@ -1234,8 +1262,8 @@ async def test_upgraded_converter_filters_return_the_pieces_inline_filters_retur
     assert len(inline_matches) == inline_match_count
 
 
-def test_upgrade_keeps_the_converter_column_when_a_list_cannot_be_linked(seeded_pieces):
-    engine, _, _, _ = seeded_pieces
+def test_upgrade_keeps_the_converter_column_when_a_list_cannot_be_linked(seeded_dialect_pieces):
+    engine, _, _ = seeded_dialect_pieces
     v1_identifiers = importlib.import_module(_V1_IDENTIFIERS)
 
     with (
@@ -1253,16 +1281,19 @@ def test_upgrade_keeps_the_converter_column_when_a_list_cannot_be_linked(seeded_
     assert sum(len(piece_links) for piece_links in links.values()) == 6
 
 
-def test_downgrade_restores_each_piece_inline_converter_list(seeded_pieces):
-    engine, _, piece_ids, inline_values = seeded_pieces
+def test_downgrade_restores_each_piece_inline_converter_list(seeded_dialect_pieces):
+    engine, piece_ids, inline_values = seeded_dialect_pieces
     run_schema_migrations(engine=engine, silent=True)
 
     with engine.begin() as connection:
         command.downgrade(_config(connection), _PREVIOUS_REVISION)
         columns = {column["name"]: column for column in inspect(connection).get_columns("PromptMemoryEntries")}
-        restored = dict(
-            connection.execute(text('SELECT id, converter_identifiers FROM "PromptMemoryEntries"')).fetchall()
-        )
+        restored = {
+            _row_key(piece_id): inline
+            for piece_id, inline in connection.execute(
+                text('SELECT id, converter_identifiers FROM "PromptMemoryEntries"')
+            )
+        }
 
     assert columns["converter_identifiers"]["nullable"] is True
     for name in ("linked", "repeated", "renumbered", "never_linked", "pre_v1"):
@@ -1382,7 +1413,8 @@ def _seed_scenario_results(connection: Connection) -> dict[str, str]:
     """
     Seed linked results of one scenario from two versions, never-linked, pre-v1.0, unreadable, and empty rows.
 
-    A pool run links a ScenarioIdentifiers row that was never written, as updating a result could leave it.
+    On SQLite, which does not enforce foreign keys, a pool run links a ScenarioIdentifiers row that was never
+    written, as updating a result could leave it. SQL Server rejects that link, so there the pool run links none.
     """
     # The conversation seeds may have stored this target already.
     connection.execute(
@@ -1440,9 +1472,9 @@ def _seed_scenario_results(connection: Connection) -> dict[str, str]:
             "1.0.0",
             "RedTeamAgent",
         ),
-        "pool_missing_row": (
+        "pool": (
             _stamped(_POOL_SCENARIO),
-            _POOL_SCENARIO.hash,
+            _POOL_SCENARIO.hash if connection.dialect.name == "sqlite" else None,
             _PROBE_TARGET.model_dump_json(),
             "null",
             "1.0.0",
@@ -1488,33 +1520,43 @@ def _seed_scenario_results(connection: Connection) -> dict[str, str]:
 _SCENARIO_INLINE_COLUMNS = ("scenario_identifier", "objective_target_identifier", "objective_scorer_identifier")
 
 
+def _seed_scenario_results_at_previous_revision(engine: Engine) -> tuple[dict[str, str], dict[str, dict[str, object]]]:
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), _PREVIOUS_REVISION)
+        result_ids = _seed_scenario_results(connection)
+        inline_values: dict[str, dict[str, object]] = {
+            _row_key(row.id): row._asdict()
+            for row in connection.execute(
+                text(
+                    f"SELECT id, pyrit_version, scenario_name, {', '.join(_SCENARIO_INLINE_COLUMNS)} "
+                    'FROM "ScenarioResultEntries"'
+                )
+            )
+        }
+    return result_ids, inline_values
+
+
 @pytest.fixture
 def seeded_scenario_results() -> Iterator[tuple[Engine, str, dict[str, str], dict[str, dict[str, object]]]]:
     """A SQLite database at the previous head with seeded scenario results and their inline values."""
-    with tempfile.TemporaryDirectory() as temp_dir:
-        db_path = os.path.join(temp_dir, "inline-scenario-results.db")
-        engine = create_engine(f"sqlite:///{db_path}")
-        try:
-            with engine.begin() as connection:
-                command.upgrade(_config(connection), _PREVIOUS_REVISION)
-                result_ids = _seed_scenario_results(connection)
-                inline_values: dict[str, dict[str, object]] = {
-                    str(row.id): row._asdict()
-                    for row in connection.execute(
-                        text(
-                            f"SELECT id, pyrit_version, scenario_name, {', '.join(_SCENARIO_INLINE_COLUMNS)} "
-                            'FROM "ScenarioResultEntries"'
-                        )
-                    )
-                }
-            yield engine, db_path, result_ids, inline_values
-        finally:
-            engine.dispose()
+    with _sqlite_database("inline-scenario-results.db") as (engine, db_path):
+        result_ids, inline_values = _seed_scenario_results_at_previous_revision(engine)
+        yield engine, db_path, result_ids, inline_values
+
+
+@pytest.fixture(params=_DIALECTS)
+def seeded_dialect_scenario_results(
+    request: pytest.FixtureRequest,
+) -> Iterator[tuple[Engine, dict[str, str], dict[str, dict[str, object]]]]:
+    """The seeded scenario results of ``seeded_scenario_results`` on each dialect, for tests that read raw SQL."""
+    with _database(request.param, "inline-scenario-results.db") as engine:
+        result_ids, inline_values = _seed_scenario_results_at_previous_revision(engine)
+        yield engine, result_ids, inline_values
 
 
 def _scenario_links(connection: Connection) -> dict[str, tuple[str | None, str | None, str | None, str | None]]:
     return {
-        str(row_id): tuple(links)
+        _row_key(row_id): tuple(links)
         for row_id, *links in connection.execute(
             text(
                 "SELECT id, scenario_identifier_hash, objective_target_identifier_hash, "
@@ -1532,8 +1574,8 @@ def _identifier_json(connection: Connection, *, table: str, identifier_hash: str
     )
 
 
-def test_upgrade_links_every_scenario_result_identifier_and_drops_the_columns(seeded_scenario_results, capsys):
-    engine, _, result_ids, inline_values = seeded_scenario_results
+def test_upgrade_links_every_scenario_result_identifier_and_drops_the_columns(seeded_dialect_scenario_results, capsys):
+    engine, result_ids, inline_values = seeded_dialect_scenario_results
 
     run_schema_migrations(engine=engine)
 
@@ -1561,9 +1603,9 @@ def test_upgrade_links_every_scenario_result_identifier_and_drops_the_columns(se
         _UNLINKED_SCORER.hash,
         _CURRENT_EVAL_HASH,
     )
-    assert linked["pool_missing_row"] == (_POOL_SCENARIO.hash, _PROBE_TARGET.hash, None, None)
+    assert linked["pool"] == (_POOL_SCENARIO.hash, _PROBE_TARGET.hash, None, None)
     # Values without a recorded hash are kept as written; unreadable ones in sentinel rows.
-    for name in ("never_linked", "pool_missing_row"):
+    for name in ("never_linked", "pool"):
         assert stored[name][0] == json.loads(inline_values[result_ids[name]]["scenario_identifier"])
     assert linked["pre_v1"][0] is None
     assert stored["pre_v1"][1:] == (_PRE_V1_TARGET, _PRE_V1_SCENARIO_SCORER)
@@ -1572,10 +1614,12 @@ def test_upgrade_links_every_scenario_result_identifier_and_drops_the_columns(se
     assert stored["unreadable"] == (sentinel, sentinel, sentinel)
     assert linked["empty"] == (None, None, None, None)
     output = capsys.readouterr().out
-    assert (
+    relinked_missing_row = (
         "ScenarioResultEntries.scenario_identifier: 1 row(s) linked a missing ScenarioIdentifiers row and are "
         "linked again."
-    ) in output
+    )
+    # Only SQLite can hold the pool run's link to a missing row.
+    assert (relinked_missing_row in output) == (engine.dialect.name == "sqlite")
     for column, (by_hash, legacy, empty) in {
         "scenario_identifier": (2, 0, 2),
         "objective_target_identifier": (4, 1, 1),
@@ -1608,7 +1652,7 @@ async def test_upgraded_scenario_results_read_the_identifiers_they_stored_inline
             for result in await memory.get_scenario_results_async(scenario_result_ids=readable_ids)
         }
 
-    for name in ("current", "never_linked", "pool_missing_row", "pre_v1"):
+    for name in ("current", "never_linked", "pool", "pre_v1"):
         result_id = result_ids[name]
         expected = _scenario_read_before(inline_values[result_id])
         assert stored[result_id].scenario_identifier.model_dump() == expected.model_dump()
@@ -1703,8 +1747,8 @@ async def test_upgraded_target_filters_return_the_scenario_results_inline_filter
     assert len(inline_matches) == inline_match_count
 
 
-def test_upgrade_keeps_the_scenario_result_columns_when_a_row_cannot_be_linked(seeded_scenario_results):
-    engine, _, _, _ = seeded_scenario_results
+def test_upgrade_keeps_the_scenario_result_columns_when_a_row_cannot_be_linked(seeded_dialect_scenario_results):
+    engine, _, _ = seeded_dialect_scenario_results
     v1_identifiers = importlib.import_module(_V1_IDENTIFIERS)
 
     with (
@@ -1720,15 +1764,15 @@ def test_upgrade_keeps_the_scenario_result_columns_when_a_row_cannot_be_linked(s
     assert set(_SCENARIO_INLINE_COLUMNS) <= columns
 
 
-def test_downgrade_restores_each_scenario_result_inline_identifier(seeded_scenario_results):
-    engine, _, result_ids, inline_values = seeded_scenario_results
+def test_downgrade_restores_each_scenario_result_inline_identifier(seeded_dialect_scenario_results):
+    engine, result_ids, inline_values = seeded_dialect_scenario_results
     run_schema_migrations(engine=engine, silent=True)
 
     with engine.begin() as connection:
         command.downgrade(_config(connection), _PREVIOUS_REVISION)
         columns = {column["name"]: column for column in inspect(connection).get_columns("ScenarioResultEntries")}
         restored = {
-            str(row.id): {
+            _row_key(row.id): {
                 name: None if value is None else json.loads(value)
                 for name, value in row._asdict().items()
                 if name != "id"
@@ -1757,7 +1801,7 @@ def test_downgrade_restores_each_scenario_result_inline_identifier(seeded_scenar
         return {key: item for key, item in value.items() if key != "eval_hash"}
 
     # Readers recompute the scenario's own eval hash, so its identifier row keeps its first writer's.
-    for name in ("current", "never_linked", "pool_missing_row"):
+    for name in ("current", "never_linked", "pool"):
         assert without_eval_hash(restored[result_ids[name]]["scenario_identifier"]) == without_eval_hash(
             inline(name, "scenario_identifier")
         )
@@ -1783,7 +1827,7 @@ def test_downgrade_restores_each_scenario_result_inline_identifier(seeded_scenar
     for name in ("pre_v1", "empty"):
         assert restored[result_ids[name]]["scenario_identifier"] is None
     assert restored[result_ids["empty"]]["objective_target_identifier"] == {}
-    for name in ("pool_missing_row", "empty"):
+    for name in ("pool", "empty"):
         assert restored[result_ids[name]]["objective_scorer_identifier"] is None
 
 
