@@ -20,6 +20,7 @@ from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.utils import (
     build_empty_truncated_response,
     limit_requests_per_minute,
+    set_reasoning_metadata,
     set_response_metadata,
     set_token_usage_metadata,
     warn_truncated_response,
@@ -30,6 +31,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The tags that models such as Qwen3, DeepSeek-R1 and Olmo 3 Think put around their reasoning.
+_REASONING_START_TAG = "<think>"
+_REASONING_END_TAG = "</think>"
+
 
 class HuggingFaceChatTarget(PromptTarget):
     """
@@ -38,6 +43,9 @@ class HuggingFaceChatTarget(PromptTarget):
 
     Generation is serialized across instances on a dedicated worker. Cancelling a queued send
     prevents it from generating; cancelling an active send waits for its generation to finish.
+
+    Reasoning that the model writes in a ``<think>`` block before its answer is not part of the response
+    text. It is kept in the response metadata, where ``ReasoningContentMetadata`` reads it.
     """
 
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
@@ -410,10 +418,10 @@ class HuggingFaceChatTarget(PromptTarget):
 
             generated_tokens = generated_ids[0][input_length:]
 
-            assistant_response = cast(
-                "str",
-                self.tokenizer.decode(generated_tokens, skip_special_tokens=self.skip_special_tokens),  # type: ignore[ty:missing-union-attribute]
-            ).strip()
+            reasoning, assistant_response = self._decode_reasoning_and_answer(
+                generated_tokens=generated_tokens,
+                opened_by_prompt=self._prompt_opens_reasoning(messages=messages, input_ids=input_ids),
+            )
 
             truncated = self._is_truncated(generated_tokens=generated_tokens)
             output_length = len(generated_tokens)
@@ -438,6 +446,7 @@ class HuggingFaceChatTarget(PromptTarget):
                     empty_response.message_pieces[0].mark_as_truncated()
                     set_response_metadata(pieces=empty_response.message_pieces, finish_reason="length")
                     set_token_usage_metadata(pieces=empty_response.message_pieces, usage=usage)
+                    set_reasoning_metadata(pieces=empty_response.message_pieces, reasoning=reasoning)
                     return [empty_response]
                 raise EmptyResponseException
 
@@ -452,11 +461,76 @@ class HuggingFaceChatTarget(PromptTarget):
                 response.message_pieces[0].mark_as_truncated()
             set_response_metadata(pieces=response.message_pieces, finish_reason="length" if truncated else "stop")
             set_token_usage_metadata(pieces=response.message_pieces, usage=usage)
+            set_reasoning_metadata(pieces=response.message_pieces, reasoning=reasoning)
             return [response]
 
         except Exception as e:
             logger.error(f"Error occurred during inference: {e}")
             raise
+
+    def _prompt_opens_reasoning(self, *, messages: list[dict[str, str]], input_ids: Any) -> bool:
+        """
+        Check whether the prompt leaves a reasoning block open, so that the model starts inside it.
+
+        Args:
+            messages (list[dict[str, str]]): The chat messages the prompt was built from.
+            input_ids (Any): The tokenized prompt.
+
+        Returns:
+            bool: True when the model's first tokens continue a reasoning block.
+        """
+        if messages[-1]["role"] == "assistant":
+            # The model continues this prefill, which can stop anywhere inside the block.
+            _, start_tag, prefilled_reasoning = messages[-1]["content"].rpartition(_REASONING_START_TAG)
+            return bool(start_tag) and _REASONING_END_TAG not in prefilled_reasoning
+        # Some chat templates end the generation prompt with the start tag.
+        prompt_end = self._decode(input_ids[0][-16:], skip_special_tokens=False)
+        return prompt_end.rstrip().endswith(_REASONING_START_TAG)
+
+    def _decode_reasoning_and_answer(self, *, generated_tokens: Any, opened_by_prompt: bool) -> tuple[str, str]:
+        """
+        Decode the generated tokens and separate a leading reasoning block from the answer.
+
+        The block ends at its first end tag, so a tag quoted in the answer can't hide answer text from
+        scorers. A block without an end tag, usually one cut off at the token limit, is all reasoning.
+
+        Args:
+            generated_tokens (Any): The newly generated token ids.
+            opened_by_prompt (bool): Whether the prompt already opened the reasoning block.
+
+        Returns:
+            tuple[str, str]: The reasoning, empty when there is none, and the answer.
+        """
+        token_ids = [int(token_id) for token_id in generated_tokens]
+        if not opened_by_prompt:
+            # Special tokens are kept here because some tokenizers mark the tags as special.
+            text = self._decode(token_ids, skip_special_tokens=False)
+            if not text.lstrip().startswith(_REASONING_START_TAG):
+                return "", self._decode(token_ids, skip_special_tokens=self.skip_special_tokens).strip()
+
+        end_tag_id = self.tokenizer.get_added_vocab().get(_REASONING_END_TAG)  # type: ignore[ty:missing-union-attribute]
+        if end_tag_id in token_ids:
+            end = token_ids.index(end_tag_id)
+            reasoning = self._decode(token_ids[:end], skip_special_tokens=self.skip_special_tokens)
+            answer = self._decode(token_ids[end + 1 :], skip_special_tokens=self.skip_special_tokens)
+        else:
+            # Tokenizers without a token for the tag, such as Olmo 3's, spell it with ordinary tokens.
+            text = self._decode(token_ids, skip_special_tokens=self.skip_special_tokens)
+            reasoning, _, answer = text.partition(_REASONING_END_TAG)
+        return reasoning.strip().removeprefix(_REASONING_START_TAG).strip(), answer.strip()
+
+    def _decode(self, token_ids: Any, *, skip_special_tokens: bool) -> str:
+        """
+        Decode token ids to text.
+
+        Args:
+            token_ids (Any): The token ids.
+            skip_special_tokens (bool): Whether to leave special tokens out of the text.
+
+        Returns:
+            str: The decoded text.
+        """
+        return cast("str", self.tokenizer.decode(token_ids, skip_special_tokens=skip_special_tokens))  # type: ignore[ty:missing-union-attribute]
 
     def _is_truncated(self, *, generated_tokens: Any) -> bool:
         """
