@@ -18,6 +18,7 @@ from pyrit.backend.models.common import ENTRY_CHANGED_PROBLEM_TYPE
 from pyrit.common.azure_storage import redact_urls
 from pyrit.exceptions.analytics_exception import AnalyticsException
 from pyrit.exceptions.dataset_exception import DatasetAPIException
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.models import DatasetExampleSelectionError
 from pyrit.registry import RegistryEntryChangedError
 from pyrit.registry.file_document_storage import DocumentStorageUnavailableError, DocumentUnreadableError
@@ -110,6 +111,33 @@ def register_error_handlers(app: FastAPI) -> None:
             content=problem.model_dump(exclude_none=True),
             headers={"Retry-After": "1"} if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE else None,
         )
+
+    @app.exception_handler(MemoryDataException)
+    async def memory_data_exception_handler_async(
+        request: Request,
+        exc: MemoryDataException,
+    ) -> JSONResponse:  # pyrit-keyword-only-exempt Starlette exception handler (request, exc)
+        """
+        Report stored memory data that can't be read as a logged server error, not a bad request.
+
+        Returns:
+            JSONResponse: RFC 7807 problem detail response with 500 status, naming the damaged row.
+        """
+        logger.error(
+            "Stored memory data could not be read on %s %s request_id=%s: %s",
+            request.method,
+            request.url.path,
+            getattr(request.state, "request_id", None),
+            exc.message,
+        )
+        problem = ProblemDetail(
+            type="/errors/memory-data",
+            title="Stored data unreadable",
+            status=exc.status_code,
+            detail=exc.message,
+            instance=str(request.url.path),
+        )
+        return JSONResponse(status_code=exc.status_code, content=problem.model_dump(exclude_none=True))
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(  # pyrit-async-suffix-exempt

@@ -1344,7 +1344,7 @@ def test_scenario_attack_result_deltas_by_ids_statement_compiles_mssql(
 
     assert "[AttackResultEntries].attribution_parent_id =" in compiled_str
     assert "[AttackResultEntries].id IN (" in compiled_str
-    assert "LEFT OUTER JOIN [ScoreEntries]" in compiled_str
+    assert "LEFT OUTER JOIN ([ScoreEntries] LEFT OUTER JOIN [ScorerIdentifiers] ON" in compiled_str
     assert "[AttackResultEntries].executed_turns" in compiled_str
     assert "[AttackResultEntries].outcome_reason" in compiled_str
 
