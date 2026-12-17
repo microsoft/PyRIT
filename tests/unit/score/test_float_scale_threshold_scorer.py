@@ -31,6 +31,7 @@ from pyrit.score import (
     PlagiarismScorer,
     ScorerPromptValidator,
     SelfAskScaleScorer,
+    SubStringScorer,
 )
 
 
@@ -424,7 +425,7 @@ async def test_float_scale_threshold_scorer_bypasses_raise_on_empty_aggregator()
 def test_get_chat_target_delegates_to_wrapped_scorer():
     """get_chat_target returns the chat target from the wrapped scorer."""
     mock_target = MagicMock(spec=PromptTarget)
-    scorer = MagicMock()
+    scorer = MagicMock(spec=MessageFloatScaleScorer)
     scorer.get_chat_target.return_value = mock_target
     scorer.get_identifier = MagicMock(return_value=ComponentIdentifier(class_name="Mock", class_module="test"))
 
@@ -434,7 +435,7 @@ def test_get_chat_target_delegates_to_wrapped_scorer():
 
 def test_get_chat_target_returns_none_when_wrapped_has_none():
     """get_chat_target returns None when the wrapped scorer has no chat target."""
-    scorer = MagicMock()
+    scorer = MagicMock(spec=MessageFloatScaleScorer)
     scorer.get_chat_target.return_value = None
     scorer.get_identifier = MagicMock(return_value=ComponentIdentifier(class_name="Mock", class_module="test"))
 
@@ -512,6 +513,12 @@ def test_init_rejects_non_finite_or_outside_unit_range_threshold(patch_central_d
     scorer = create_mock_float_scorer(0.9)
     with pytest.raises(ValueError, match="The threshold must be between 0 and 1"):
         FloatScaleThresholdScorer(scorer=scorer, threshold=threshold)
+
+
+def test_init_rejects_true_false_scorer(patch_central_database):
+    """A true/false scorer is rejected when the wrapper is built, not later when it scores."""
+    with pytest.raises(ValueError, match="The scorer must be a float scale scorer"):
+        FloatScaleThresholdScorer(scorer=SubStringScorer(substring="yes"), threshold=0.5)
 
 
 @pytest.mark.parametrize("threshold", [0.0001, 1.0])

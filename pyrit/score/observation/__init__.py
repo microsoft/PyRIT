@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from pyrit.score.observation.program_execution_source import ProgramExecutionSource
     from pyrit.score.observation.saved_observation_source import SavedObservationSource
     from pyrit.score.observation.trace_client import InMemoryTraceClient, TraceAcquisitionError, TraceClient
+    from pyrit.score.observation.trace_manifest import TraceManifestProcessor
 
 _LAZY_EXPORTS: dict[str, str] = {
     "ProgramExecutionSource": "pyrit.score.observation.program_execution_source",
@@ -40,6 +41,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SurfaceLifecycleSource": "pyrit.score.observation.lifecycle",
     "TraceAcquisitionError": "pyrit.score.observation.trace_client",
     "TraceClient": "pyrit.score.observation.trace_client",
+    "TraceManifestProcessor": "pyrit.score.observation.trace_manifest",
 }
 
 __all__ = list(_LAZY_EXPORTS)
