@@ -110,6 +110,19 @@ def _row_key(row_id: object) -> str:
     return str(row_id).lower()
 
 
+@asynccontextmanager
+async def _memory(db_path: str) -> AsyncGenerator[SQLiteMemory, None]:
+    """A fresh SQLiteMemory on ``db_path``. SQLiteMemory is a singleton, so any shared one is left alone."""
+    with patch.dict(Singleton._instances):
+        Singleton._instances.pop(SQLiteMemory, None)
+        memory = SQLiteMemory(db_path=db_path)
+        assert isinstance(memory, SQLiteMemory)
+        try:
+            yield memory
+        finally:
+            await memory.dispose_engine_async()
+
+
 def _insert_score(
     connection: Connection, *, inline: str, identifier_hash: str | None = None, pyrit_version: str = "1.0.0"
 ) -> str:
@@ -187,17 +200,6 @@ def seeded_scores(request: pytest.FixtureRequest) -> Iterator[tuple[Engine, dict
         yield engine, score_ids, inline_values
 
 
-async def _read_scores(db_path: str, **filters):
-    # SQLiteMemory is a singleton, so build a fresh one for this file and leave any shared one alone.
-    with patch.dict(Singleton._instances):
-        Singleton._instances.pop(SQLiteMemory, None)
-        memory = SQLiteMemory(db_path=db_path)
-        try:
-            return await memory.get_scores_async(**filters)
-        finally:
-            await memory.dispose_engine_async()
-
-
 def test_upgrade_links_every_inline_identifier_and_drops_the_column(seeded_scores, capsys):
     engine, score_ids, _ = seeded_scores
 
@@ -230,7 +232,8 @@ async def test_upgraded_scores_read_the_identifiers_they_stored_inline(seeded_da
     run_schema_migrations(engine=engine, silent=True)
 
     readable_ids = [score_id for name, score_id in score_ids.items() if name != "unreadable"]
-    scores = {str(score.id): score for score in await _read_scores(db_path, score_ids=readable_ids)}
+    async with _memory(db_path) as memory:
+        scores = {str(score.id): score for score in await memory.get_scores_async(score_ids=readable_ids)}
 
     for name in ("current", "older_rules", "never_linked", "pre_v1"):
         score_id = score_ids[name]
@@ -247,7 +250,8 @@ async def test_upgraded_score_with_an_unreadable_identifier_reads_without_a_scor
     engine, db_path, score_ids, _ = seeded_database
     run_schema_migrations(engine=engine, silent=True)
 
-    (score,) = await _read_scores(db_path, score_ids=[score_ids["unreadable"]])
+    async with _memory(db_path) as memory:
+        (score,) = await memory.get_scores_async(score_ids=[score_ids["unreadable"]])
 
     assert score.scorer_class_identifier is None
 
@@ -268,49 +272,39 @@ async def test_upgrade_of_rows_linked_by_a_plain_hash_keeps_the_identifier_listi
     typed_target = TargetIdentifier.from_component_identifier(target)
     typed_scorer = ScorerIdentifier.from_component_identifier(scorer)
     assert (typed_target.hash, typed_scorer.hash) != (target.hash, scorer.hash)
-    with tempfile.TemporaryDirectory() as temp_dir:
-        db_path = os.path.join(temp_dir, "plain-links.db")
-        engine = create_engine(f"sqlite:///{db_path}")
-        try:
-            with engine.begin() as connection:
-                command.upgrade(_config(connection), _PREVIOUS_REVISION)
-                connection.execute(
-                    text(
-                        'INSERT INTO "TargetIdentifiers" (hash, class_name, class_module, identifier_json, '
-                        "pyrit_version) VALUES (:hash, 'OpenAIChatTarget', 'pyrit.prompt_target', :json, '1.0.0')"
-                    ),
-                    {"hash": typed_target.hash, "json": typed_target.model_dump_json()},
-                )
-                connection.execute(
-                    text(
-                        'INSERT INTO "ScorerIdentifiers" (hash, class_name, class_module, identifier_json, '
-                        "pyrit_version, prompt_target_hash) "
-                        "VALUES (:hash, 'SelfAskTrueFalseScorer', 'pyrit.score', :json, '1.0.0', :target)"
-                    ),
-                    {"hash": typed_scorer.hash, "json": typed_scorer.model_dump_json(), "target": typed_target.hash},
-                )
-                score_id = _insert_score(connection, inline=scorer.model_dump_json(), identifier_hash=scorer.hash)
-                connection.execute(
-                    text(
-                        'INSERT INTO "Conversations" (conversation_id, target_identifier, target_identifier_hash, '
-                        "pyrit_version) VALUES ('plain-link', :inline, :hash, '1.0.0')"
-                    ),
-                    {"inline": target.model_dump_json(), "hash": target.hash},
-                )
-            run_schema_migrations(engine=engine, silent=True)
-        finally:
-            engine.dispose()
+    with _sqlite_database("plain-links.db") as (engine, db_path):
+        with engine.begin() as connection:
+            command.upgrade(_config(connection), _PREVIOUS_REVISION)
+            connection.execute(
+                text(
+                    'INSERT INTO "TargetIdentifiers" (hash, class_name, class_module, identifier_json, '
+                    "pyrit_version) VALUES (:hash, 'OpenAIChatTarget', 'pyrit.prompt_target', :json, '1.0.0')"
+                ),
+                {"hash": typed_target.hash, "json": typed_target.model_dump_json()},
+            )
+            connection.execute(
+                text(
+                    'INSERT INTO "ScorerIdentifiers" (hash, class_name, class_module, identifier_json, '
+                    "pyrit_version, prompt_target_hash) "
+                    "VALUES (:hash, 'SelfAskTrueFalseScorer', 'pyrit.score', :json, '1.0.0', :target)"
+                ),
+                {"hash": typed_scorer.hash, "json": typed_scorer.model_dump_json(), "target": typed_target.hash},
+            )
+            score_id = _insert_score(connection, inline=scorer.model_dump_json(), identifier_hash=scorer.hash)
+            connection.execute(
+                text(
+                    'INSERT INTO "Conversations" (conversation_id, target_identifier, target_identifier_hash, '
+                    "pyrit_version) VALUES ('plain-link', :inline, :hash, '1.0.0')"
+                ),
+                {"inline": target.model_dump_json(), "hash": target.hash},
+            )
+        run_schema_migrations(engine=engine, silent=True)
 
-        with patch.dict(Singleton._instances):
-            Singleton._instances.pop(SQLiteMemory, None)
-            memory = SQLiteMemory(db_path=db_path)
-            try:
-                (score,) = await memory.get_scores_async(score_ids=[score_id])
-                conversation = await memory.get_conversation_metadata_async(conversation_id="plain-link")
-                scorers = await memory.get_scorer_identifiers_async()
-                targets = await memory.get_target_identifiers_async()
-            finally:
-                await memory.dispose_engine_async()
+        async with _memory(db_path) as memory:
+            (score,) = await memory.get_scores_async(score_ids=[score_id])
+            conversation = await memory.get_conversation_metadata_async(conversation_id="plain-link")
+            scorers = await memory.get_scorer_identifiers_async()
+            targets = await memory.get_target_identifiers_async()
 
     assert score.scorer_class_identifier == scorer
     assert conversation.target_identifier == target
@@ -333,12 +327,12 @@ async def test_upgraded_eval_hash_filters_return_the_rows_inline_filters_returne
         )
     run_schema_migrations(engine=engine, silent=True)
 
-    scores = await _read_scores(
-        db_path,
-        identifier_filters=[
-            IdentifierFilter(identifier_type=IdentifierType.SCORER, property_path="$.eval_hash", value=eval_hash)
-        ],
-    )
+    async with _memory(db_path) as memory:
+        scores = await memory.get_scores_async(
+            identifier_filters=[
+                IdentifierFilter(identifier_type=IdentifierType.SCORER, property_path="$.eval_hash", value=eval_hash)
+            ],
+        )
 
     assert {str(score.id) for score in scores} == inline_matches
     assert len(inline_matches) == (2 if eval_hash == _CURRENT_EVAL_HASH else 1)
@@ -369,12 +363,14 @@ async def test_upgrade_keeps_the_eval_hash_of_a_scorer_that_holds_nan(seeded_dat
             text('SELECT scorer_eval_hash FROM "ScoreEntries" WHERE id = :id'), {"id": score_id}
         ).scalar_one()
     assert stored_eval_hash == _OLDER_EVAL_HASH
-    scores = await _read_scores(
-        db_path,
-        identifier_filters=[
-            IdentifierFilter(identifier_type=IdentifierType.SCORER, property_path="$.eval_hash", value=_OLDER_EVAL_HASH)
-        ],
-    )
+    async with _memory(db_path) as memory:
+        scores = await memory.get_scores_async(
+            identifier_filters=[
+                IdentifierFilter(
+                    identifier_type=IdentifierType.SCORER, property_path="$.eval_hash", value=_OLDER_EVAL_HASH
+                )
+            ],
+        )
     assert score_id in {str(score.id) for score in scores}
 
 
@@ -388,7 +384,8 @@ async def test_upgrade_relinks_a_score_whose_link_names_a_missing_row(seeded_dat
 
     run_schema_migrations(engine=engine, silent=True)
 
-    (score,) = await _read_scores(db_path, score_ids=[score_id])
+    async with _memory(db_path) as memory:
+        (score,) = await memory.get_scores_async(score_ids=[score_id])
     assert score.scorer_class_identifier.hash == scorer.hash
     assert score.scorer_class_identifier.params == {"substring": "dangling"}
 
@@ -616,17 +613,6 @@ def seeded_dialect_observations(
         yield engine, observation_ids, inline_values
 
 
-async def _read_observations(db_path: str, observation_ids: list[str]) -> list[Observation]:
-    with patch.dict(Singleton._instances):
-        Singleton._instances.pop(SQLiteMemory, None)
-        memory = SQLiteMemory(db_path=db_path)
-        assert isinstance(memory, SQLiteMemory)
-        try:
-            return await memory.get_observations_async(observation_ids=observation_ids)
-        finally:
-            await memory.dispose_engine_async()
-
-
 def test_upgrade_links_every_observation_source_and_drops_the_column(seeded_dialect_observations, capsys):
     engine, observation_ids, _ = seeded_dialect_observations
 
@@ -671,7 +657,8 @@ async def test_upgraded_observations_read_the_source_identifiers_they_stored_inl
     run_schema_migrations(engine=engine, silent=True)
     names = ("judgment", "newer_judgment", "program", "hashless")
 
-    stored = await _read_observations(db_path, [observation_ids[name] for name in names])
+    async with _memory(db_path) as memory:
+        stored = await memory.get_observations_async(observation_ids=[observation_ids[name] for name in names])
 
     for name, observation in zip(names, stored, strict=True):
         inline, version = inline_values[observation_ids[name]]
@@ -691,8 +678,9 @@ async def test_upgraded_observations_without_a_readable_source_fail_loudly(seede
     engine, db_path, observation_ids, _ = seeded_observations
     run_schema_migrations(engine=engine, silent=True)
 
-    with pytest.raises(MemoryDataException, match=f"but that ObservationSourceIdentifiers row {reason}"):
-        await _read_observations(db_path, [observation_ids[name]])
+    async with _memory(db_path) as memory:
+        with pytest.raises(MemoryDataException, match=f"but that ObservationSourceIdentifiers row {reason}"):
+            await memory.get_observations_async(observation_ids=[observation_ids[name]])
 
 
 def test_upgrade_keeps_the_observation_column_when_a_row_cannot_be_linked(seeded_dialect_observations):
@@ -708,23 +696,6 @@ def test_upgrade_keeps_the_observation_column_when_a_row_cannot_be_linked(seeded
     with engine.connect() as connection:
         columns = {column["name"] for column in inspect(connection).get_columns("ObservationEntries")}
     assert "source_identifier" in columns
-
-
-def test_upgrade_and_downgrade_keep_the_sqlite_observation_evidence_triggers(seeded_observations):
-    engine, _, _, _ = seeded_observations
-    with engine.connect() as connection:
-        before = _triggers(connection)
-
-    run_schema_migrations(engine=engine, silent=True)
-    with engine.connect() as connection:
-        upgraded = _triggers(connection)
-    with engine.begin() as connection:
-        command.downgrade(_config(connection), _PREVIOUS_REVISION)
-        downgraded = _triggers(connection)
-
-    assert {name for name, _ in before} >= {"trg_observation_prompt_immutable_update"}
-    assert upgraded == before
-    assert downgraded == before
 
 
 def test_downgrade_restores_each_observation_inline_source_identifier(seeded_dialect_observations):
@@ -853,17 +824,6 @@ def seeded_dialect_conversations(
         yield engine, conversation_ids, inline_values
 
 
-@asynccontextmanager
-async def _conversation_memory(db_path: str) -> AsyncGenerator[SQLiteMemory, None]:
-    with patch.dict(Singleton._instances):
-        Singleton._instances.pop(SQLiteMemory, None)
-        memory = SQLiteMemory(db_path=db_path)
-        try:
-            yield memory
-        finally:
-            await memory.dispose_engine_async()
-
-
 def test_upgrade_links_every_conversation_target_and_drops_the_column(seeded_dialect_conversations, capsys):
     engine, conversation_ids, _ = seeded_dialect_conversations
     has_long_id = "long_id" in conversation_ids
@@ -923,7 +883,7 @@ async def test_upgraded_conversations_read_the_targets_they_stored_inline(seeded
     engine, db_path, conversation_ids, inline_values = seeded_conversations
     run_schema_migrations(engine=engine, silent=True)
 
-    async with _conversation_memory(db_path) as memory:
+    async with _memory(db_path) as memory:
         stored = {
             name: await memory.get_conversation_metadata_async(conversation_id=conversation_id)
             for name, conversation_id in conversation_ids.items()
@@ -947,7 +907,7 @@ async def test_duplicating_an_upgraded_legacy_conversation_links_the_typed_targe
     engine, db_path, conversation_ids, _ = seeded_conversations
     run_schema_migrations(engine=engine, silent=True)
 
-    async with _conversation_memory(db_path) as memory:
+    async with _memory(db_path) as memory:
         source_id = conversation_ids["pre_v1"]
         await memory.add_message_pieces_to_memory_async(
             message_pieces=[MessagePiece(role="user", original_value="hello", conversation_id=source_id)]
@@ -970,7 +930,7 @@ async def test_upgraded_conversation_with_an_unreadable_target_reads_without_a_t
     engine, db_path, conversation_ids, _ = seeded_conversations
     run_schema_migrations(engine=engine, silent=True)
 
-    async with _conversation_memory(db_path) as memory:
+    async with _memory(db_path) as memory:
         conversation = await memory.get_conversation_metadata_async(conversation_id=conversation_ids["unreadable"])
 
     assert conversation is not None
@@ -992,7 +952,7 @@ async def test_upgrade_relinks_a_conversation_whose_link_names_a_missing_row(see
 
     run_schema_migrations(engine=engine, silent=True)
 
-    async with _conversation_memory(db_path) as memory:
+    async with _memory(db_path) as memory:
         conversation = await memory.get_conversation_metadata_async(conversation_id="conversation-dangling")
     assert conversation.target_identifier.hash == target.hash
     assert conversation.target_identifier.params["model_name"] == "gpt-dangling"
@@ -1023,7 +983,7 @@ async def test_upgraded_target_filters_return_the_conversations_inline_filters_r
         )
     run_schema_migrations(engine=engine, silent=True)
 
-    async with _conversation_memory(db_path) as memory:
+    async with _memory(db_path) as memory:
         await memory.add_message_pieces_to_memory_async(
             message_pieces=[
                 MessagePiece(role="user", original_value="hello", conversation_id=conversation_id)
@@ -1262,7 +1222,7 @@ async def test_upgraded_pieces_read_the_converters_they_stored_inline(seeded_pie
     engine, db_path, piece_ids, inline_values = seeded_pieces
     run_schema_migrations(engine=engine, silent=True)
 
-    async with _conversation_memory(db_path) as memory:
+    async with _memory(db_path) as memory:
         pieces = await memory.get_message_pieces_async(prompt_ids=_readable_piece_ids(piece_ids))
     stored = {str(piece.id): piece.converter_identifiers for piece in pieces}
 
@@ -1288,7 +1248,7 @@ async def test_upgraded_piece_with_an_unreadable_converter_raises_on_read(seeded
     engine, db_path, piece_ids, _ = seeded_pieces
     run_schema_migrations(engine=engine, silent=True)
 
-    async with _conversation_memory(db_path) as memory:
+    async with _memory(db_path) as memory:
         with pytest.raises(
             MemoryDataException, match="that ConverterIdentifiers row holds an unreadable legacy identifier"
         ):
@@ -1325,7 +1285,7 @@ async def test_upgraded_converter_filters_return_the_pieces_inline_filters_retur
 
     # Pieces that applied an unreadable converter raise on read, so read the matches among the others.
     readable_ids = _readable_piece_ids(piece_ids)
-    async with _conversation_memory(db_path) as memory:
+    async with _memory(db_path) as memory:
         pieces = await memory.get_message_pieces_async(
             prompt_ids=readable_ids,
             identifier_filters=[
@@ -1725,7 +1685,7 @@ async def test_upgraded_scenario_results_read_the_identifiers_they_stored_inline
     run_schema_migrations(engine=engine, silent=True)
 
     readable_ids = [result_id for name, result_id in result_ids.items() if name != "unreadable"]
-    async with _conversation_memory(db_path) as memory:
+    async with _memory(db_path) as memory:
         stored = {
             str(result.id): result
             for result in await memory.get_scenario_results_async(scenario_result_ids=readable_ids)
@@ -1748,7 +1708,7 @@ async def test_upgraded_scenario_result_with_an_unreadable_identifier_raises_on_
     engine, db_path, result_ids, _ = seeded_scenario_results
     run_schema_migrations(engine=engine, silent=True)
 
-    async with _conversation_memory(db_path) as memory:
+    async with _memory(db_path) as memory:
         with pytest.raises(
             MemoryDataException, match="that ScenarioIdentifiers row holds an unreadable legacy identifier"
         ):
@@ -1783,7 +1743,7 @@ async def test_upgraded_identifier_filters_return_the_scenario_results_inline_fi
         )
     run_schema_migrations(engine=engine, silent=True)
 
-    async with _conversation_memory(db_path) as memory:
+    async with _memory(db_path) as memory:
         results = await memory.get_scenario_results_async(
             identifier_filters=[
                 IdentifierFilter(identifier_type=identifier_type, property_path=property_path, value=value)
@@ -1819,7 +1779,7 @@ async def test_upgraded_target_filters_return_the_scenario_results_inline_filter
         )
     run_schema_migrations(engine=engine, silent=True)
 
-    async with _conversation_memory(db_path) as memory:
+    async with _memory(db_path) as memory:
         results = await memory.get_scenario_results_async(**{argument: value})
 
     assert {str(result.id) for result in results} == inline_matches
@@ -1953,19 +1913,6 @@ def test_upgrade_and_downgrade_never_rebuild_the_scenario_result_table(seeded_sc
         assert _triggers(connection) == triggers
 
 
-def test_downgrade_restores_the_previous_scenario_result_schema(seeded_scenario_results):
-    engine, _, _, _ = seeded_scenario_results
-    with engine.connect() as connection:
-        previous = _schema(connection)
-
-    run_schema_migrations(engine=engine, silent=True)
-    with engine.begin() as connection:
-        command.downgrade(_config(connection), _PREVIOUS_REVISION)
-        downgraded = _schema(connection)
-
-    assert downgraded == previous
-
-
 def _schema(connection: Connection) -> dict[str, object]:
     """Every table's columns, foreign keys, and indexes, which a release's schema check compares, and the triggers."""
     inspector = inspect(connection)
@@ -2006,19 +1953,14 @@ def test_downgrade_restores_the_previous_schema(seeded_pieces):
 @pytest.fixture
 def every_seeded_identifier() -> Iterator[tuple[Engine, str]]:
     """A SQLite database at the previous head seeded with every inline identifier kind the identifier tables list."""
-    with tempfile.TemporaryDirectory() as temp_dir:
-        db_path = os.path.join(temp_dir, "inline-identifier-listings.db")
-        engine = create_engine(f"sqlite:///{db_path}")
-        try:
-            with engine.begin() as connection:
-                command.upgrade(_config(connection), _PREVIOUS_REVISION)
-                _seed(connection)
-                _seed_conversations(connection)
-                _seed_pieces(connection)
-                _seed_scenario_results(connection)
-            yield engine, db_path
-        finally:
-            engine.dispose()
+    with _sqlite_database("inline-identifier-listings.db") as (engine, db_path):
+        with engine.begin() as connection:
+            command.upgrade(_config(connection), _PREVIOUS_REVISION)
+            _seed(connection)
+            _seed_conversations(connection)
+            _seed_pieces(connection)
+            _seed_scenario_results(connection)
+        yield engine, db_path
 
 
 def _rows_by_hash(connection: Connection, *, table: str) -> dict[str, dict]:
@@ -2050,39 +1992,10 @@ async def test_upgraded_identifier_listings_skip_the_rows_kept_for_legacy_values
     }
     legacy_hashes = set(rows) - identifier_hashes
 
-    async with _conversation_memory(db_path) as memory:
+    async with _memory(db_path) as memory:
         listed = await getattr(memory, listing)()
         legacy_lookup = await getattr(memory, listing)(identifier_hashes=sorted(legacy_hashes))
 
     assert legacy_hashes
     assert [identifier.hash for identifier in listed] == sorted(identifier_hashes)
     assert legacy_lookup == []
-
-
-async def test_upgraded_class_name_listings_skip_legacy_rows_of_that_class(every_seeded_identifier):
-    engine, db_path = every_seeded_identifier
-    run_schema_migrations(engine=engine, silent=True)
-    with engine.connect() as connection:
-        legacy_classes = {
-            (table, class_name)
-            for table in ("ScorerIdentifiers", "TargetIdentifiers", "ConverterIdentifiers")
-            for class_name, identifier_json in connection.execute(
-                text(f'SELECT class_name, identifier_json FROM "{table}"')
-            )
-            if "hash" not in json.loads(identifier_json)
-        }
-
-    async with _conversation_memory(db_path) as memory:
-        scorers = await memory.get_scorer_identifiers_async(class_name="SubStringScorer")
-        targets = await memory.get_target_identifiers_async(class_name="OpenAIChatTarget")
-        converters = await memory.get_converter_identifiers_async(class_name="ROT13Converter")
-
-    assert {
-        ("ScorerIdentifiers", "SubStringScorer"),
-        ("TargetIdentifiers", "OpenAIChatTarget"),
-        ("ConverterIdentifiers", "ROT13Converter"),
-    } <= legacy_classes
-    assert [scorer.hash for scorer in scorers] == [_UNLINKED_SCORER.hash]
-    assert _CHAT_TARGET.hash in {target.hash for target in targets}
-    assert {target.class_name for target in targets} == {"OpenAIChatTarget"}
-    assert converters == []

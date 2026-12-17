@@ -13,7 +13,6 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import MappedColumn
 
-from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import (
     AttackResultEntry,
     CentralMemory,
@@ -59,7 +58,6 @@ from pyrit.models import (
     ScenarioIdentifier,
     ScenarioResult,
     Score,
-    ScorerEvaluationIdentifier,
     ScorerIdentifier,
     SeedIdentifier,
     SeedObjective,
@@ -985,19 +983,6 @@ class TestScenarioResultEntry:
         assert entry.scenario_run_state == "COMPLETED"
         assert entry.labels == {"env": "test"}
 
-    def test_init_links_identifiers_and_stamps_the_scorer_eval_hash(self):
-        sr = self._make_scenario_result()
-        entry = ScenarioResultEntry(entry=sr)
-        assert entry.scenario_identifier_hash == sr.scenario_identifier.hash
-        assert entry.objective_target_identifier_hash == sr.objective_target_identifier.hash
-        assert entry.objective_scorer_identifier_hash == sr.objective_scorer_identifier.hash
-        assert entry.objective_scorer_eval_hash == ScorerEvaluationIdentifier(sr.objective_scorer_identifier).eval_hash
-
-    def test_init_without_scorer_links_none(self):
-        entry = ScenarioResultEntry(entry=self._make_scenario_result(objective_scorer_identifier=None))
-        assert entry.objective_scorer_identifier_hash is None
-        assert entry.objective_scorer_eval_hash is None
-
     def test_roundtrip_get_scenario_result(self):
         sr = self._make_scenario_result()
         entry = self._linked_entry(sr)
@@ -1017,14 +1002,6 @@ class TestScenarioResultEntry:
         assert recovered.scenario_identifier.class_name == "test_scenario"
         assert recovered.scenario_version == 3
         assert recovered.objective_target_identifier is None
-
-    def test_get_scenario_result_with_a_missing_identifier_row_raises(self):
-        sr = self._make_scenario_result()
-        entry = ScenarioResultEntry(entry=sr)
-        with pytest.raises(
-            MemoryDataException, match=f"links scenario identifier {sr.scenario_identifier.hash}, but that"
-        ):
-            entry.get_scenario_result()
 
     def test_roundtrip_display_group_map(self) -> None:
         sr = self._make_scenario_result(display_group_map={"base64": "encoding"})

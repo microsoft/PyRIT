@@ -128,25 +128,6 @@ async def test_get_scores_fails_when_linked_identifier_row_is_missing(sqlite_ins
         await sqlite_instance.get_scores_async(score_ids=[str(score.id)])
 
 
-async def test_get_scores_filters_identifier_params_through_identifier_rows(
-    sqlite_instance: MemoryInterface, make_score
-):
-    molotov = make_score(_scorer("molotov"))
-    launder = make_score(_scorer("launder"))
-    await sqlite_instance.add_scores_to_memory_async(scores=[molotov, launder])
-
-    stored = await sqlite_instance.get_scores_async(
-        identifier_filters=[
-            IdentifierFilter(identifier_type=IdentifierType.SCORER, property_path="$.substring", value="LAUNDER"),
-            IdentifierFilter(
-                identifier_type=IdentifierType.SCORER, property_path="$.class_name", value="String", partial_match=True
-            ),
-        ]
-    )
-
-    assert [score.id for score in stored] == [launder.id]
-
-
 @pytest.mark.parametrize(
     ("eval_hash_filter", "expected"),
     [

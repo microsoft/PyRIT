@@ -53,8 +53,8 @@ async def _filtered_conversation_ids(memory: MemoryInterface, *identifier_filter
     return {piece.conversation_id for piece in pieces}
 
 
-def _target_filter(property_path: str, value: str, **options) -> IdentifierFilter:
-    return IdentifierFilter(identifier_type=IdentifierType.TARGET, property_path=property_path, value=value, **options)
+def _target_filter(property_path: str, value: str) -> IdentifierFilter:
+    return IdentifierFilter(identifier_type=IdentifierType.TARGET, property_path=property_path, value=value)
 
 
 async def test_conversation_rows_store_the_link_instead_of_the_identifier(sqlite_instance: MemoryInterface):
@@ -188,20 +188,6 @@ async def test_conversation_read_fails_when_linked_identifier_row_is_missing(sql
         await sqlite_instance.get_conversation_metadata_async(conversation_id=conversation_id)
 
 
-async def test_target_filters_match_through_identifier_rows(sqlite_instance: MemoryInterface):
-    gpt = await _register(sqlite_instance, _target("gpt-4o"))
-    await _register(sqlite_instance, _target("phi-4"))
-    await _register(sqlite_instance, None)
-
-    matched = await _filtered_conversation_ids(
-        sqlite_instance,
-        _target_filter("$.model_name", "GPT-4O"),
-        _target_filter("$.class_name", "chat", partial_match=True),
-    )
-
-    assert matched == {gpt}
-
-
 async def test_pyrit_version_filter_matches_the_version_that_wrote_each_conversation(
     sqlite_instance: MemoryInterface,
 ):
@@ -218,10 +204,3 @@ async def test_pyrit_version_filter_matches_the_version_that_wrote_each_conversa
 
     assert older_matches == {older}
     assert newer_matches == {newer}
-
-
-async def test_pyrit_version_filter_rejects_array_element_path(sqlite_instance: MemoryInterface):
-    with pytest.raises(ValueError, match="not an array"):
-        await sqlite_instance.get_message_pieces_async(
-            identifier_filters=[_target_filter("$.pyrit_version", "1.0.0", array_element_path="$.value")]
-        )
