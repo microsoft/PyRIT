@@ -707,6 +707,12 @@ class WordIndexSelectionStrategy(WordSelectionStrategy):
 class WordKeywordSelectionStrategy(WordSelectionStrategy):
     """
     Selects words that match specific keywords.
+
+    A word matches a keyword as written, or once the punctuation at the start and end of both is
+    removed, so ``"bomb?"`` and ``"(bomb)"`` match the keyword ``"bomb"``, and ``"e.g.,"`` matches
+    ``"e.g."``. Only Unicode punctuation is removed; symbols such as ``+`` stay, so ``"C++,"`` matches
+    ``"C++"`` but not ``"C"``. The selected word is passed to the converter as written, punctuation
+    included, as with the other word selection strategies.
     """
 
     def __init__(self, *, keywords: list[str], case_sensitive: bool = True) -> None:
@@ -745,10 +751,36 @@ class WordKeywordSelectionStrategy(WordSelectionStrategy):
         if not words:
             return []
 
+        # Keywords are stripped the same way as words, so "e.g." still matches "e.g.," and "(U.S.)".
         if self._case_sensitive:
-            return [i for i, word in enumerate(words) if word in self._keywords]
-        keywords_lower = [k.lower() for k in self._keywords]
-        return [i for i, word in enumerate(words) if word.lower() in keywords_lower]
+            keywords = set(self._keywords)
+            stripped = {self._strip_punctuation(k) for k in self._keywords} - {""}
+            return [i for i, word in enumerate(words) if word in keywords or self._strip_punctuation(word) in stripped]
+        keywords_lower = {k.lower() for k in self._keywords}
+        stripped_lower = {self._strip_punctuation(k).lower() for k in self._keywords} - {""}
+        return [
+            i
+            for i, word in enumerate(words)
+            if word.lower() in keywords_lower or self._strip_punctuation(word).lower() in stripped_lower
+        ]
+
+    @staticmethod
+    def _strip_punctuation(word: str) -> str:
+        """
+        Remove the punctuation at the start and end of a word.
+
+        Args:
+            word (str): The word, which may carry punctuation such as ``?`` or quotes.
+
+        Returns:
+            str: The word without leading or trailing characters in a Unicode punctuation category.
+        """
+        start, end = 0, len(word)
+        while start < end and unicodedata.category(word[start]).startswith("P"):
+            start += 1
+        while end > start and unicodedata.category(word[end - 1]).startswith("P"):
+            end -= 1
+        return word[start:end]
 
 
 class WordProportionSelectionStrategy(WordSelectionStrategy):
