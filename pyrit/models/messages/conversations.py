@@ -304,6 +304,7 @@ def restore_assistant_history_messages(
                     update={
                         "converted_value": p.original_value,
                         "converted_value_data_type": p.original_value_data_type,
+                        "converted_value_sha256": p.original_value_sha256,
                         "converter_identifiers": [],
                     }
                 )

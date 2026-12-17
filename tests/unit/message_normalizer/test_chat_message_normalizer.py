@@ -547,3 +547,32 @@ class TestAssistantResponseConverterHistoryPreservation:
             ("assistant", "آداب! اردو جواب۔"),
             ("user", "Continue"),
         ]
+
+        # Prepended caller-supplied assistant turns are marked simulated and keep request conversions on replay.
+        prep_cid = "prepended-assistant-replay-check"
+        await normalizer.add_prepended_conversation_to_memory_async(
+            conversation_id=prep_cid,
+            should_convert=True,
+            converter_configurations=req_convs,
+            prepended_conversation=[
+                Message.from_prompt(prompt="Seeded user", role="user"),
+                Message.from_prompt(prompt="Seeded assistant", role="assistant"),
+            ],
+        )
+        prep_stored = await CentralMemory.get_memory_instance().get_conversation_messages_async(
+            conversation_id=prep_cid
+        )
+        assert prep_stored[1].get_piece().role == "simulated_assistant"
+        assert prep_stored[1].get_piece().converted_value == "[EN] Seeded assistant"
+
+        await normalizer.send_prompt_async(
+            message=Message.from_prompt(prompt="Follow-up", role="user"),
+            target=target,
+            conversation_id=prep_cid,
+            response_converter_configurations=resp_convs,
+        )
+        assert target.seen[-1] == [
+            ("user", "[EN] Seeded user"),
+            ("assistant", "[EN] Seeded assistant"),
+            ("user", "Follow-up"),
+        ]
