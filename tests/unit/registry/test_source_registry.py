@@ -98,10 +98,10 @@ class TestInstances:
         assert isinstance(source, LocalFileSurfaceSource)
         assert source.get_identifier().params["max_files"] == 5
 
-    def test_create_instance_builds_saved_observation_source(self, *, registry: SourceRegistry, tmp_path: Path) -> None:
-        source = registry.create_instance("SavedObservationSource", record_path=str(tmp_path / "record.json"))
+    def test_create_instance_builds_saved_observation_source(self, *, registry: SourceRegistry) -> None:
+        source = registry.create_instance("SavedObservationSource", record_path="record.json")
         assert isinstance(source, SavedObservationSource)
-        assert source.get_identifier().params == {}
+        assert source.get_identifier().params["record_path"] == str(Path("record.json").resolve())
 
     def test_create_named_instance_stores_source(self, registry: SourceRegistry, tmp_path: Path):
         source = registry.create_named_instance(
