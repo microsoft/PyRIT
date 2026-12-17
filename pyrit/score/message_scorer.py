@@ -1617,7 +1617,7 @@ class MessageScorer(Scorer):
         if self._value_source == "converted":
             return message
 
-        split_both_pieces = self.get_chat_target() is None and hasattr(self, "_score_aggregator")
+        split_both_pieces = self.get_chat_target() is None
         substituted = False
         new_pieces: list[MessagePiece] = []
         for piece in message.message_pieces:
@@ -1784,14 +1784,17 @@ class MessageScorer(Scorer):
             return ContentScorable(value=piece.original_value, data_type=piece.original_value_data_type)
         if (
             value_source == "both"
-            and piece.original_value_data_type == "text"
-            and piece.converted_value_data_type == "text"
-            and piece.original_value != piece.converted_value
+            and piece.original_value_data_type != "error"
+            and (
+                piece.original_value != piece.converted_value
+                or piece.original_value_data_type != piece.converted_value_data_type
+            )
         ):
             return ContentScorable(
                 value=piece.converted_value,
                 original_value=piece.original_value,
-                data_type="text",
+                data_type=piece.converted_value_data_type,
+                original_data_type=piece.original_value_data_type,
             )
         return ContentScorable(value=piece.converted_value, data_type=piece.converted_value_data_type)
 

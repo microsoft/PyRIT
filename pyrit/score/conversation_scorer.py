@@ -3,7 +3,7 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 from pyrit.exceptions import ScorerLLMResponseBlockedException
 from pyrit.models import (
@@ -323,9 +323,21 @@ class ConversationScorer(MessageScorer, ABC):
         if evidence is not None:
             trace = await evidence.acquire_async(conversation_id=scorable.conversation_id, memory=self._memory)
             rendering = evidence.render(trace)
-        text = self._render_conversation(pieces, trace_rendering=rendering)
-        if not text:
-            return []
+        if self._value_source == "both":
+            orig_text = self._render_conversation(pieces, trace_rendering=rendering, view_override="original")
+            conv_text = self._render_conversation(pieces, trace_rendering=rendering, view_override="converted")
+            if not conv_text and not orig_text:
+                return []
+            child_scorable = (
+                ContentScorable(value=conv_text, original_value=orig_text)
+                if orig_text != conv_text
+                else ContentScorable(value=conv_text)
+            )
+        else:
+            text = self._render_conversation(pieces, trace_rendering=rendering)
+            if not text:
+                return []
+            child_scorable = ContentScorable(value=text)
         observations = [observation] + ([trace.observation] if trace and trace.observation else [])
         for acquired in observations:
             _collect_observation(acquired)
@@ -343,10 +355,17 @@ class ConversationScorer(MessageScorer, ABC):
                 score.observation_ids = [acquired.id for acquired in observations]
                 return [score]
         child = self._get_wrapped_scorer()
+        scoring_child = (
+            child.with_value_source(value_source="both")
+            if self._value_source == "both"
+            and child_scorable.original_value is not None
+            and _resolve_scorer_value_source(child) != "both"
+            else child
+        )
         try:
-            scores = await child._score_nested_async(
-                scorable=ContentScorable(value=text),
-                expectation=child._select_expectation(expectation=expectation),
+            scores = await scoring_child._score_nested_async(
+                scorable=child_scorable,
+                expectation=scoring_child._select_expectation(expectation=expectation),
             )
         except ScorerLLMResponseBlockedException as error:
             scores = [
@@ -372,7 +391,11 @@ class ConversationScorer(MessageScorer, ABC):
         return results
 
     def _render_conversation(
-        self, pieces: tuple[MessagePiece, ...], *, trace_rendering: TraceRendering | None = None
+        self,
+        pieces: tuple[MessagePiece, ...],
+        *,
+        trace_rendering: TraceRendering | None = None,
+        view_override: Literal["converted", "original"] | None = None,
     ) -> str:
         """
         Render each turn inside a numbered, role-labeled fence with indented content.
@@ -398,6 +421,7 @@ class ConversationScorer(MessageScorer, ABC):
         Args:
             pieces (tuple[MessagePiece, ...]): The conversation pieces to render.
             trace_rendering (TraceRendering | None): Rendered execution evidence, if any.
+            view_override (Literal["converted", "original"] | None): Optional single-view override.
 
         Returns:
             str: The fenced transcript, or an empty string when no turn is applicable.
@@ -443,19 +467,18 @@ class ConversationScorer(MessageScorer, ABC):
                             f"Conversation piece {piece.id} with data type {p.converted_value_data_type} "
                             "is not supported by this conversation scorer."
                         )
+            if use_both and (piece.original_value_data_type != "text" or piece.converted_value_data_type != "text"):
+                raise ValueError("value_source='both' requires text pieces when original and converted values differ.")
+            effective_view = view_override or self._value_source
             role = piece.api_role.capitalize()
             if piece.is_simulated:
                 role += " (simulated)"
             partial = piece.prompt_metadata.get("partial_content")
             if self.should_score_blocked_content and piece.is_blocked() and partial:
                 text = str(partial)
-            elif use_orig:
+            elif effective_view == "original" and piece.original_value_data_type != "error":
                 text = piece.original_value
-            elif use_both:
-                if piece.original_value_data_type != "text" or piece.converted_value_data_type != "text":
-                    raise ValueError(
-                        "value_source='both' requires text pieces when original and converted values differ."
-                    )
+            elif effective_view == "both" and use_both:
                 text = f"{piece.original_value}\n\n{piece.converted_value}"
             else:
                 text = piece.converted_value

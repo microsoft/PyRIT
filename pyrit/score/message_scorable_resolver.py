@@ -101,7 +101,12 @@ class MessageScorableResolver:
             orig = entries.get(scorable.original_content_id)
             if orig is None:
                 raise ValueError(f"No stored scorable content found for id {scorable.original_content_id}.")
-            return ContentScorable(value=content.value, original_value=orig.value, data_type=content.data_type)
+            return ContentScorable(
+                value=content.value,
+                original_value=orig.value,
+                data_type=content.data_type,
+                original_data_type=orig.data_type,
+            )
         return content
 
     @staticmethod
@@ -121,7 +126,12 @@ class MessageScorableResolver:
             orig = entries.get(scorable.original_content_id)
             if orig is None:
                 raise ValueError(f"No stored scorable content found for id {scorable.original_content_id}.")
-            return ContentScorable(value=content.value, original_value=orig.value, data_type=content.data_type)
+            return ContentScorable(
+                value=content.value,
+                original_value=orig.value,
+                data_type=content.data_type,
+                original_data_type=orig.data_type,
+            )
         return content
 
     @staticmethod
@@ -173,11 +183,12 @@ class MessageScorableResolver:
     @staticmethod
     def _adapt_content(*, scorable: ContentScorable) -> Message:
         orig_val = scorable.original_value if scorable.original_value is not None else scorable.value
+        orig_type = scorable.original_data_type if scorable.original_data_type is not None else scorable.data_type
         piece = MessagePiece(
             role="user",
             original_value=orig_val,
             converted_value=scorable.value,
-            original_value_data_type=scorable.data_type,
+            original_value_data_type=orig_type,
             converted_value_data_type=scorable.data_type,
         )
         piece.not_in_memory = True

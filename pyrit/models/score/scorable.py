@@ -132,12 +132,15 @@ class ContentScorable(Scorable):
     value: str
     original_value: str | None = None
     data_type: PromptDataType = "text"
+    original_data_type: PromptDataType | None = None
 
     @model_serializer(mode="wrap")
     def _serialize_content_scorable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         dumped: dict[str, Any] = handler(self)
         if self.original_value is None:
             dumped.pop("original_value", None)
+        if self.original_data_type is None:
+            dumped.pop("original_data_type", None)
         return dumped
 
     @classmethod

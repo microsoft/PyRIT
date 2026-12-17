@@ -224,3 +224,144 @@ class TestScorerValueSource:
             scorable=MessageScorable.from_message(literal_msg)
         )
         assert literal_scores[0].get_value() is True
+
+    async def test_dual_view_conversation_aggregation_non_llm_float_and_mixed_ephemeral_async(
+        self,
+        tmp_path,
+    ) -> None:
+        from pyrit.models import ContentEntryScorable
+        from pyrit.registry.resolution import derive_parameters
+        from pyrit.score import (
+            FloatScaleThresholdScorer,
+            LikertScale,
+            LikertScaleEntry,
+            MessageScorableResolver,
+            NumericRange,
+            PlagiarismMetric,
+            PlagiarismScorer,
+            SelfAskGeneralFloatScaleScorer,
+            SelfAskLikertScorer,
+            SelfAskRefusalScorer,
+            TrueFalseCompositeScorer,
+        )
+
+        memory = CentralMemory.get_memory_instance()
+
+        # 1. Registry constructor discovery resolves value_source across self-ask scorers at runtime.
+        for scorer_cls in (
+            SelfAskGeneralFloatScaleScorer,
+            SelfAskLikertScorer,
+            SelfAskScaleScorer,
+            SelfAskTrueFalseScorer,
+            SelfAskRefusalScorer,
+            SubStringScorer,
+        ):
+            params = {p.name: p for p in derive_parameters(cls=scorer_cls)}
+            assert "value_source" in params
+            assert params["value_source"].param_type == ScoringValueSource
+
+        # 2. ConversationScorer preserves wrapped scorer aggregation (e.g., AND) in value_source="both".
+        conv_piece = MessagePiece(
+            role="assistant",
+            original_value="needle",
+            converted_value="clean",
+            conversation_id=str(uuid.uuid4()),
+        )
+        await memory.add_message_to_memory_async(request=conv_piece.to_message())
+        sub_and = SubStringScorer(substring="needle", aggregator=TrueFalseScoreAggregator.AND, value_source="both")
+        conv_and = create_conversation_scorer(scorer=sub_and)
+        assert (await conv_and.score_async(scorable=MessageScorable.from_message(conv_piece.to_message())))[
+            0
+        ].get_value() is False
+
+        # Explicit value_source="both" on create_conversation_scorer also forwards dual-view to a default child.
+        conv_override_and = create_conversation_scorer(
+            scorer=SubStringScorer(substring="needle", aggregator=TrueFalseScoreAggregator.AND),
+            value_source="both",
+        )
+        assert (await conv_override_and.score_async(scorable=MessageScorable.from_message(conv_piece.to_message())))[
+            0
+        ].get_value() is False
+
+        # 3. Non-LLM float-scale scorers split dual views instead of scoring XML wrapper tags.
+        plag = PlagiarismScorer(
+            reference_text="original_response",
+            metric=PlagiarismMetric.JACCARD,
+            n=1,
+        ).with_value_source(value_source="both")
+        plag_msg = MessagePiece(
+            role="assistant",
+            original_value="hello",
+            converted_value="world",
+            conversation_id=str(uuid.uuid4()),
+        ).to_message()
+        plag_scores = await plag.score_message_async(message=plag_msg)
+        assert [s.get_value() for s in plag_scores] == [0.0, 0.0]
+
+        # 4. Mixed-type ephemeral dual-view anchors preserve both values and data types through persistence & replay.
+        img_file = tmp_path / "out.png"
+        img_file.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+        mixed_eph = MessagePiece(
+            role="assistant",
+            original_value="secret needle",
+            original_value_data_type="text",
+            converted_value=str(img_file),
+            converted_value_data_type="image_path",
+            conversation_id=str(uuid.uuid4()),
+        ).to_message()
+        sub_or = SubStringScorer(substring="needle", value_source="both")
+        eph_score = (await sub_or.score_message_async(message=mixed_eph))[0]
+        assert eph_score.get_value() is True
+        assert isinstance(eph_score.scorable, ContentEntryScorable)
+        assert eph_score.scorable.original_content_id is not None
+        img_file.unlink()
+        replayed = (await sub_or.score_async(scorable=eph_score.scorable))[0]
+        assert replayed.get_value() is True
+
+        # Sync resolver path also reconstructs dual-view mixed-type content scorables.
+        with pytest.warns(DeprecationWarning):
+            sync_resolved = MessageScorableResolver().resolve(scorable=eph_score.scorable, memory=memory)
+        assert sync_resolved.get_piece().original_value == "secret needle"
+        assert sync_resolved.get_piece().original_value_data_type == "text"
+        assert sync_resolved.get_piece().converted_value_data_type == "image_path"
+
+        # 5. Wrapper scorers and float-scale self-ask constructors propagate value_source cleanly.
+        thresh = FloatScaleThresholdScorer(scorer=plag, threshold=0.5)
+        assert thresh.value_source == "both"
+        assert thresh.with_value_source(value_source="both") is thresh
+        thresh_orig = thresh.with_value_source(value_source="original")
+        assert thresh_orig.value_source == "original"
+
+        comp = TrueFalseCompositeScorer(
+            aggregator=TrueFalseScoreAggregator.OR,
+            scorers=[SubStringScorer(substring="a"), SubStringScorer(substring="b")],
+        )
+        assert comp.value_source == "converted"
+        assert comp.with_value_source(value_source="converted") is comp
+        comp_orig = comp.with_value_source(value_source="original")
+        assert comp_orig.value_source == "original"
+
+        inv = TrueFalseInverterScorer(scorer=SubStringScorer(substring="a", value_source="original"))
+        assert inv.with_value_source(value_source="original") is inv
+
+        judge = _RecordingJudgeTarget(reply_json=json.dumps({"score_value": "3", "rationale": "ok"}))
+        gen_float = SelfAskGeneralFloatScaleScorer(
+            chat_target=judge,
+            system_prompt_format_string="Evaluate {objective}",
+            scale=NumericRange(minimum_value=1, maximum_value=5),
+            value_source="original",
+        )
+        assert gen_float.value_source == "original"
+        likert = SelfAskLikertScorer(
+            chat_target=judge,
+            system_prompt="Evaluate response",
+            likert_scale=LikertScale(
+                category="quality",
+                entries=(
+                    LikertScaleEntry(score_value=1, description="low"),
+                    LikertScaleEntry(score_value=5, description="high"),
+                ),
+            ),
+            value_source="original",
+        )
+        assert likert.value_source == "original"

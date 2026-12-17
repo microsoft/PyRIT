@@ -26,6 +26,7 @@ from pyrit.score.float_scale.likert_scale import LikertScale, LikertScaleEvalFil
 from pyrit.score.llm_scoring import _parse_judgment_observation
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import JsonSchemaResponseHandler, ResponseHandler
+from pyrit.score.scorer import ScoringValueSource  # noqa: TC001
 from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles, harm_eval_dataset_files
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.system_prompt import _render_system_prompt_template
@@ -36,7 +37,6 @@ if TYPE_CHECKING:
     from typing import Self
 
     from pyrit.score.observation.execution import _ObservationEvidence
-    from pyrit.score.scorer import ScoringValueSource
 
 _DEFAULT_LIKERT_SYSTEM_PROMPT_PATH = SCORER_LIKERT_PATH / "likert_system_prompt.yaml"
 
