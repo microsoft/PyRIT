@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.analytics import compute_scenario_statistics
+from pyrit.analytics import compute_scenario_statistics, compute_technique_stats_async
 from pyrit.converter import Base64Converter
 from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import (
@@ -1000,6 +1000,35 @@ class TestExecute:
         assert result.outcome is AttackOutcome.SUCCESS
         assert len(target.prompt_sent) == 2
         assert len({child.conversation_id for child in result.child_attack_results}) == 2
+
+    async def test_retry_attempts_split_into_first_and_later_attempts_async(self, scorer: MagicMock) -> None:
+        scorer.score_async.return_value = [
+            Score(
+                score_value="false",
+                score_type="true_false",
+                score_rationale="not achieved",
+                scorer_class_identifier=scorer.get_identifier(),
+            )
+        ]
+        scenario = _scenario(scorer=scorer, target=MockPromptTarget(), retries_on_objective_failure=2)
+        await scenario.initialize_async()
+        atomic = scenario._atomic_attacks[0]
+        atomic.set_scenario_result_id(scenario._scenario_result_id)
+        results = await atomic.run_async()
+        [technique_hash] = {
+            child.atomic_attack_identifier.eval_hash for child in results.completed_results[0].child_attack_results
+        }
+
+        stats = {
+            attempts: await compute_technique_stats_async(technique_eval_hashes=[technique_hash], attempts=attempts)
+            for attempts in ("all", "first", "later")
+        }
+
+        assert {attempts: by_hash[technique_hash].failures for attempts, by_hash in stats.items()} == {
+            "all": 3,
+            "first": 1,
+            "later": 2,
+        }
 
     @pytest.mark.parametrize("retries", [0, 2])
     async def test_gui_resume_restores_only_declared_parameters_async(self, *, scorer: MagicMock, retries: int) -> None:

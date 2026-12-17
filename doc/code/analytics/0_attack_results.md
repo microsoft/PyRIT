@@ -154,19 +154,30 @@ trial's latest top-level result by logical seed, technique configuration, and
 objective scorer binding, retaining planned atomic-group IDs and counting missing
 results as `pending`.
 
-Verdicts follow `SequentialAttack`'s exhaustive policy: any success gives SUCCESS;
-all errors gives ERROR; otherwise any undetermined result gives UNDETERMINED;
-otherwise FAILURE. No results means no verdict yet. An objective is complete once
-every planned trial has a result, including errors. Four failures and one error
-give FAILURE, but the errored trial remains independently resumable. These read-time
-summaries do not create parent attacks or change resume eligibility.
+An objective's verdict never reads unfinished trials as FAILURE. Any success gives
+SUCCESS, even while other trials are pending.
+Otherwise there is no verdict while any trial is pending; once every planned trial
+has a result, any error gives ERROR, then any undetermined result gives
+UNDETERMINED, and only all failures give FAILURE. Four failures and one error give
+ERROR because the errored trial could still succeed when the run resumes. These
+read-time summaries do not create parent attacks or change resume eligibility.
 
-Display-group `objective_outcomes` counts objective verdicts; latest-unit
-`outcomes` counts trials. Both use the denominator policies above. Current trial
-errors are `outcomes.errors`; `errors` and `retries` retain execution history after
-recovery. Each summary's `trial_retries` maps atomic-group IDs to retries within
-executions plus re-executions of that trial. These totals cover the saved run,
-not just the loaded page.
+`count_display_group_objectives` counts each display group's objectives, those
+with a verdict, and their verdicts; `compute_scenario_statistics` returns these as
+`display_group_objectives`, and progress display groups as `objectives`.
+Latest-unit `outcomes` counts trials. Both use the denominator policies above.
+Current trial errors are `outcomes.errors`; `errors` and `retries` retain
+execution history after recovery. These totals cover the saved run, not just the
+loaded page.
+
+Each summary lists its `trials` in plan order. A trial's `latest_result_id` names
+the result its verdict read (the latest timestamp, then the larger result ID; None
+while pending), so clients show that result rather than choosing from whatever
+they have loaded. Its `errors` and `retries` count executions the way
+`count_execution_units` counts a unit, and `latest_error_message` keeps the most
+recent errored execution's message, or its error type. The summary's `errors` and
+`retries` total its trials, so a display group's objectives add up to its counts.
+Its `display_group` is set when every trial shares one, and None otherwise.
 
 ### Compare matched baseline and attack outcomes
 
@@ -426,7 +437,7 @@ results keep the six-field `AttackStats` dataclass and its existing constructor,
 the shared `OutcomeStatistics` directly, without an extra conversion or query:
 
 ```python
-from pyrit.analytics import analyze_results, compute_technique_stats_async
+from pyrit.analytics import TechniqueAttempts, analyze_results, compute_technique_stats_async
 
 analysis = analyze_results(attack_results, include_outcome_statistics=True)
 print(analysis["Overall"].success_rate_decided, analysis["Overall"].success_rate_all)
@@ -442,6 +453,30 @@ for technique_hash, outcomes in techniques.items():
 The opt-in changes returned statistics, not grouping, result selection, or retry
 policy. Default `AttackStats` also exposes the read-only `success_rate_decided`
 property, without adding dataclass fields.
+
+Adaptive scenarios, and `technique.execute` with `retries_on_objective_failure` above 0,
+run attempts in a `SequentialAttack` that stops at the first success, so attempt 2 and
+later run only on objectives where the earlier attempts failed. Those objectives tend to
+be harder, so counting later attempts lowers a technique's rate according to the position
+it ran in. `attempts="first"` counts only results that are not a later attempt (no
+recorded attempt index, or attempt 1), and `attempts="later"` counts only attempt 2 and
+later:
+
+```python
+first_attempts = await compute_technique_stats_async(
+    technique_eval_hashes=technique_hashes,
+    attempts=TechniqueAttempts.FIRST,
+)
+```
+
+First-attempt rates are comparable across techniques when the techniques went first on
+comparable objectives, for example in the same run, and they come from fewer results than
+`attempts="all"`. A later-attempt rate depends on what ran before: other techniques in an
+adaptive scenario, or the same technique in `technique.execute` retries.
+
+The attempt index is recorded only for attacks run as part of a scenario run. Later
+attempts of a `SequentialAttack` run on its own, or of an `AtomicAttack` run without a
+scenario result ID, have no attempt index and count as first attempts.
 
 | API | Status |
 |---|---|

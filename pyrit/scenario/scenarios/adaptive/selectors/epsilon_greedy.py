@@ -11,7 +11,7 @@ import random
 import struct
 from typing import TYPE_CHECKING
 
-from pyrit.analytics import compute_technique_stats_async
+from pyrit.analytics import TechniqueAttempts, compute_technique_stats_async
 from pyrit.scenario.scenarios.adaptive.selectors.technique_selector import SelectorScope
 
 if TYPE_CHECKING:
@@ -45,6 +45,10 @@ class EpsilonGreedyTechniqueSelector:
     selection. With probability ``epsilon`` picks uniformly at random;
     otherwise picks the technique with the highest Laplace-smoothed estimate
     ``(s + 1) / (n + 1)`` (unseen techniques start at 1.0).
+
+    Adaptive scenarios run each objective's chosen techniques in order until one succeeds,
+    so a technique's later attempts only see objectives the earlier techniques failed.
+    ``SelectorScope(first_attempts_only=True)`` estimates rates from first attempts only.
 
     The selector is **stateless** — it does not maintain internal counts.
     All outcome data comes from the memory database. When ``random_seed`` is set,
@@ -128,6 +132,7 @@ class EpsilonGreedyTechniqueSelector:
             technique_eval_hashes=technique_list,
             scenario_result_id=effective_run_id,
             targeted_harm_categories=self._scope.targeted_harm_categories,
+            attempts=TechniqueAttempts.FIRST if self._scope.first_attempts_only else TechniqueAttempts.ALL,
         )
 
         chosen: list[str] = []
