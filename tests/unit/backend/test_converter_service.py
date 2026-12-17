@@ -2054,7 +2054,7 @@ class TestPreviewConversion:
         with (
             patch("pyrit.backend.mappers.attack_mappers.results_container_url", return_value=container),
             patch(
-                "pyrit.backend.mappers.attack_mappers._get_sas_for_container_async",
+                "pyrit.backend.mappers.attack_mappers._get_sas_for_blob_async",
                 new_callable=AsyncMock,
                 return_value="sv=2024&sig=test",
             ),
