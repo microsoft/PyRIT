@@ -317,9 +317,8 @@ async def test_replacing_atomic_identifier_updates_evaluation_groups_and_graph(
         saved = await session.get(AttackResultEntry, uuid.UUID(changed_result.attack_result_id))
         assert saved is not None
         assert saved.atomic_attack_identifier_hash == replacement.hash
-        assert saved.atomic_attack_identifier is not None
-        assert saved.atomic_attack_identifier["hash"] == replacement.hash
-        assert saved.atomic_attack_identifier["eval_hash"] != "0" * 64
+        assert saved.atomic_attack_eval_hash is not None
+        assert saved.atomic_attack_eval_hash != "0" * 64
         assert saved.objective_target_eval_hash_v1 == ObjectiveTargetAnalyticsIdentityV1.hash(
             identifier=replacement_target
         )
@@ -376,7 +375,7 @@ async def test_replacing_atomic_identifier_updates_evaluation_groups_and_graph(
     async with await sqlite_instance.get_session_async() as session:
         saved = await session.get(AttackResultEntry, uuid.UUID(changed_result.attack_result_id))
         assert saved is not None
-        assert saved.atomic_attack_identifier is None
+        assert saved.atomic_attack_eval_hash is None
         assert saved.atomic_attack_identifier_hash is None
         assert saved.objective_target_eval_hash_v1 is None
     report_after_clear = await reader.report_async(query=AttackAnalyticsQuery(group_by=axis), control=_control())

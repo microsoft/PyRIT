@@ -16,7 +16,6 @@ from sqlalchemy import (
     INTEGER,
     JSON,
     Boolean,
-    Computed,
     DateTime,
     Float,
     ForeignKey,
@@ -25,7 +24,6 @@ from sqlalchemy import (
     TypeDecorator,
     Unicode,
     UniqueConstraint,
-    column,
 )
 from sqlalchemy.dialects.sqlite import CHAR
 from sqlalchemy.orm import (
@@ -40,7 +38,6 @@ from sqlalchemy.types import Uuid
 import pyrit
 from pyrit.common.utils import to_sha256
 from pyrit.memory.analytics_identity_v1 import ObjectiveTargetAnalyticsIdentityV1
-from pyrit.memory.analytics_sql import ResolvedAttackIdentifierHash
 from pyrit.models import (
     MEDIA_PATH_DATA_TYPES,
     SEED_RESPONSE_JSON_SCHEMA_METADATA_KEY,
@@ -2137,8 +2134,10 @@ class AttackResultEntry(Base):
         id (Uuid): The unique identifier for the attack result entry.
         conversation_id (str): The unique identifier of the conversation that produced this result.
         objective (str): Natural-language description of the attacker's objective.
-        atomic_attack_identifier (dict[str, Any] | None): Composite identifier of the attack
-            (technique, seeds, etc.).
+        atomic_attack_identifier_hash (str | None): Link to the attack's composite identifier
+            (technique, seeds, etc.) in ``AtomicAttackIdentifiers``.
+        atomic_attack_eval_hash (str | None): Evaluation hash of that identifier under the rules
+            of the PyRIT version that wrote this result.
         objective_sha256 (str): The SHA256 hash of the objective.
         last_response_id (Uuid): Foreign key to the last response MessagePiece.
         automated_score_id (Uuid): Foreign key to the automated score ScoreEntry.
@@ -2173,7 +2172,7 @@ class AttackResultEntry(Base):
         ),
         Index(
             "ix_AttackResultEntries_analytics_facts_sqlite",
-            "resolved_atomic_attack_identifier_hash",
+            "atomic_attack_identifier_hash",
             "outcome",
             "targeted_harm_categories",
             "operation",
@@ -2182,7 +2181,7 @@ class AttackResultEntry(Base):
         ).ddl_if(dialect="sqlite"),
         Index(
             "ix_AttackResultEntries_analytics_facts_mssql",
-            "resolved_atomic_attack_identifier_hash",
+            "atomic_attack_identifier_hash",
             "outcome",
             "operation",
             "operator",
@@ -2246,18 +2245,12 @@ class AttackResultEntry(Base):
     conversation_id = mapped_column(String(CONVERSATION_ID_MAX_LENGTH), nullable=False)
     _validate_conversation_id = validates("conversation_id")(_bounded_conversation_id)
     objective = mapped_column(Unicode, nullable=False)
-    atomic_attack_identifier: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     atomic_attack_identifier_hash: Mapped[str | None] = mapped_column(
         String(64), ForeignKey(f"{AtomicAttackIdentifierEntry.__tablename__}.hash"), nullable=True
     )
-    resolved_atomic_attack_identifier_hash: Mapped[str | None] = mapped_column(
-        String(64),
-        Computed(
-            ResolvedAttackIdentifierHash(column("atomic_attack_identifier_hash"), column("atomic_attack_identifier")),
-            persisted=False,
-        ),
-        nullable=True,
-    )
+    # Identifier rows are keyed by a hash that excludes the evaluation hash, and evaluation
+    # rules change between versions, so each result keeps the one it was written with.
+    atomic_attack_eval_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     objective_target_eval_hash_v1: Mapped[str | None] = mapped_column(String(64), nullable=True)
     objective_sha256 = mapped_column(String, nullable=True)
     last_response_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -2328,6 +2321,7 @@ class AttackResultEntry(Base):
     atomic_attack_identifier_entry: Mapped["AtomicAttackIdentifierEntry | None"] = relationship(
         "AtomicAttackIdentifierEntry",
         foreign_keys=[atomic_attack_identifier_hash],
+        lazy="selectin",
     )
 
     def __init__(self, *, entry: AttackResult) -> None:
@@ -2427,16 +2421,18 @@ class AttackResultEntry(Base):
 
     def _set_atomic_attack_identifier(self, *, identifier: ComponentIdentifier | None) -> None:
         """
-        Set the stored identifier, normalized foreign key, and frozen target evaluation key together.
+        Set the identifier link, its evaluation hash, and the frozen target evaluation key together.
+
+        The caller persists the identifier row itself.
 
         Args:
             identifier (ComponentIdentifier | None): An identifier prepared by
                 ``_prepare_atomic_attack_identifier``, or None to clear the association.
         """
-        self.atomic_attack_identifier = identifier.model_dump() if identifier is not None else None
         self.atomic_attack_identifier_hash = identifier.hash if identifier is not None else None
-        self.objective_target_eval_hash_v1 = ObjectiveTargetAnalyticsIdentityV1.from_atomic_document(
-            document=self.atomic_attack_identifier
+        self.atomic_attack_eval_hash = identifier.eval_hash if identifier is not None else None
+        self.objective_target_eval_hash_v1 = ObjectiveTargetAnalyticsIdentityV1.from_atomic_identifier(
+            identifier=identifier
         )
 
     @staticmethod
@@ -2523,8 +2519,10 @@ class AttackResultEntry(Base):
             )
 
         # eval_hash is recomputed on reload via AtomicAttackEvaluationIdentifier.
+        identifier_entry = self.atomic_attack_identifier_entry
         atomic_id = _load_identifier(
-            self.atomic_attack_identifier,
+            identifier_entry.identifier_json if identifier_entry is not None else None,
+            pyrit_version=self.pyrit_version or LEGACY_PYRIT_VERSION,
             eval_identifier_cls=AtomicAttackEvaluationIdentifier,
         )
 
