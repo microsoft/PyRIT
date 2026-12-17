@@ -943,6 +943,8 @@ def test_inline_drop_links_sentinels_that_wrap_identifiers(legacy_engine, caplog
 @pytest.mark.parametrize("raw", ["{}", "null"])
 def test_inline_drop_keeps_the_link_of_results_whose_json_is_empty(legacy_engine, raw: str) -> None:
     # An empty inline value records no identifier, so it does not replace the result's link.
+    if raw == "null" and legacy_engine.dialect.name != "sqlite":
+        pytest.skip("SQL Server rejects inline JSON null at this revision; startup repair stores it as SQL NULL")
     linked, _ = _scenario_identifiers_before_v1_2()
     with legacy_engine.begin() as connection:
         command.upgrade(_make_config(connection=connection), _INLINE.down_revision)
