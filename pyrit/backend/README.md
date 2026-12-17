@@ -296,7 +296,8 @@ request receives **400** with `"type": "/errors/not-saveable"`, and can be sent 
 would save a key, use a
 Temporary target, converter, or scorer, be of a type that only a scan's launch scripts added, or, for a converter, need
 or keep an uploaded file. A saved converter or scorer can use this server's keys and Azure identity, as the ones from
-the configuration do. A target left out of the
+the configuration do, except that a saved scorer can't send this server's key to an endpoint it sets, so
+`AzureContentFilterScorer` is saved without an `endpoint`. A target left out of the
 request and filled from the configured defaults is saved by name, so it must be registered and not Temporary. A
 converter copy made with `source` is saved as its changes and the name of the converter it copies, which can't be
 Temporary (otherwise **400** as above); it's rebuilt from that converter at every start, so it keeps where that
@@ -1236,6 +1237,9 @@ uses them:
   `OPENAI_ADDITIONAL_REQUEST_HEADERS` isn't sent, and an OpenAI or LiteLLM (not Claude) target can't be
   created while the server sets `OPENAI_CUSTOM_HEADERS` (**403**). Supply your own key, pick a server credential an
   administrator listed in `server_credentials`, or use `"auth_mode": "identity"` or `"none"`.
+- Through the API, a non-administrator who sets `AzureContentFilterScorer`'s `endpoint` must
+  also supply its `api_key` (otherwise **403**), so the scorer doesn't send this server's key or
+  Azure identity token there. Leave `endpoint` empty to use this server's Content Safety resource.
 - `HTTPXAPITarget`, which uploads local files, can be created through the API only when
   `target_upload_directory` is set in `.pyrit_conf`; it then uploads files only from that
   folder, and callers cannot supply their own.
