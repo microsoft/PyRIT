@@ -581,6 +581,7 @@ def test_observation_acquisition_and_scorer_do_not_load_otel_sdk() -> None:
         "SavedObservationSource",
         "TraceAcquisitionError",
         "TraceClient",
+        "TraceManifestProcessor",
     ],
 )
 def test_observation_exports_match_score_convenience_exports(name: str) -> None:

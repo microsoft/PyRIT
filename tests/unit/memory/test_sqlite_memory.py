@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy import ARRAY, DateTime, Integer, String, create_engine, event, inspect, select, text
@@ -27,6 +27,7 @@ from sqlalchemy.sql.sqltypes import NullType
 from pyrit.common import Singleton
 from pyrit.converter import Base64Converter
 from pyrit.memory import (
+    AttackResultEntry,
     EmbeddingDataEntry,
     MemoryEmbedding,
     PromptMemoryEntry,
@@ -36,6 +37,10 @@ from pyrit.memory import (
 from pyrit.memory.alembic.versions.ab8f2c1a9d07_pre_alembic_release_schema import INITIAL_METADATA
 from pyrit.memory.migration import run_schema_migrations
 from pyrit.models import (
+    AtomicAttackIdentifier,
+    AttackResult,
+    AttackSeedGroup,
+    ComponentIdentifier,
     Conversation,
     EmbeddingData,
     EmbeddingResponse,
@@ -43,6 +48,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     ScenarioRunState,
+    SeedObjective,
     SeedPrompt,
     TargetIdentifier,
     flatten_to_message_pieces,
@@ -1407,6 +1413,21 @@ async def isolated_memory_factory():
         Singleton._instances.update(saved)
 
 
+def test_sqlite_older_than_3_35_5_fails_before_opening_the_database(isolated_memory_factory, tmp_path):
+    database = tmp_path / "pyrit.db"
+    with (
+        patch.object(sqlite3, "sqlite_version", "3.35.4"),
+        patch.object(sqlite3, "sqlite_version_info", (3, 35, 4)),
+        pytest.raises(
+            RuntimeError,
+            match=r"requires SQLite 3\.35\.5 or newer, but this Python links SQLite 3\.35\.4\. "
+            r"Use a uv- or conda-managed Python",
+        ),
+    ):
+        isolated_memory_factory(db_path=database)
+    assert not database.exists()
+
+
 def test_legacy_in_memory_database_serializes_sessions_across_threads(isolated_memory_factory):
     """
     An in-memory database shares one DBAPI connection, so overlapping sessions corrupt writes.
@@ -1846,3 +1867,23 @@ async def test_metadata_filters_match_literal_keys_after_reopening_async(
         ] == ["literal"]
     finally:
         await reopened.dispose_engine_async()
+
+
+async def test_attempt_seed_key_lists_seed_hashes_in_seed_order(sqlite_instance: SQLiteMemory) -> None:
+    seed_group = AttackSeedGroup(
+        seeds=[SeedObjective(value="objective"), *(SeedPrompt(value=f"prompt {index}") for index in range(4))]
+    )
+    identifier = AtomicAttackIdentifier.build(
+        attack_identifier=ComponentIdentifier(class_name="TestAttack", class_module="tests"), seed_group=seed_group
+    )
+    expected = [seed.hash for seed in identifier.seed_identifiers]
+    # Seeds whose hashes sort differently from their positions show the key follows position.
+    assert expected != sorted(expected)
+    result = AttackResult(conversation_id="conversation", objective="objective", atomic_attack_identifier=identifier)
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
+
+    seed_key = sqlite_instance._get_scenario_attempt_unit_expressions()[3]
+    with closing(sqlite_instance._get_session()) as session:
+        key = session.execute(select(seed_key).select_from(AttackResultEntry)).scalar_one()
+
+    assert key == ",".join(expected)
