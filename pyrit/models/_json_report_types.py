@@ -106,7 +106,7 @@ class ScenarioStats(TypedDict):
     total_techniques: int
     total_objective_executions: int
     total_attempts: int
-    overall_success_rate: int
+    overall_success_rate: int | None
     outcomes: dict[str, object] | None
     producer_counts: dict[str, object] | None
     unique_objectives: int
@@ -130,14 +130,28 @@ class ObjectiveScorerInfo(TypedDict):
     atomic_attacks: list[str]
 
 
+class BaselineStatistics(TypedDict):
+    """Latest execution-unit outcomes of the recorded baseline groups, excluded from the attack statistics."""
+
+    completed: int
+    planned: int | None
+    successes: int | None
+    failures: int | None
+    errors: int | None
+    undetermined: int | None
+    success_rate_all: float | None
+    success_percentage: int | None
+
+
 class ScenarioOverview(TypedDict):
-    """Overview view; scorer is required but may be null."""
+    """Overview view; scorer and baseline_statistics are required but may be null."""
 
     view: Literal["overview"]
     scenario: ScenarioInfo
     target: TargetInfo
     scorer: ScorerInfo | None
     stats: ScenarioStats
+    baseline_statistics: BaselineStatistics | None
     objective_scorers: list[ObjectiveScorerInfo]
     groups: list[GroupInfo]
 

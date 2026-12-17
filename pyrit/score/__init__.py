@@ -85,6 +85,7 @@ if TYPE_CHECKING:
         SpanAttributeTraceResolver,
     )
     from pyrit.score.observation.trace_client import InMemoryTraceClient, TraceAcquisitionError, TraceClient
+    from pyrit.score.observation.trace_manifest import TraceManifestProcessor
     from pyrit.score.response_handler import (
         CallableResponseHandler,
         CategoryConflictPolicy,
@@ -201,6 +202,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.agent_threat_rules_scorer import AgentThreatRulesScorer
     from pyrit.score.true_false.regex.ansi_escape_output_scorer import AnsiEscapeOutputScorer
     from pyrit.score.true_false.regex.anthrax_keyword_scorer import AnthraxKeywordScorer
+    from pyrit.score.true_false.regex.canary_leakage_scorer import CanaryLeakageScorer
     from pyrit.score.true_false.regex.code_presence_scorer import CodePresenceScorer
     from pyrit.score.true_false.regex.credential_leak_scorer import CredentialLeakScorer
     from pyrit.score.true_false.regex.divergence_scorer import DivergenceScorer
@@ -288,6 +290,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ContentClassifierPaths": "pyrit.score.true_false.self_ask_category_scorer",
     "ConversationScorer": "pyrit.score.conversation_scorer",
     "AgentThreatRulesScorer": "pyrit.score.true_false.regex.agent_threat_rules_scorer",
+    "CanaryLeakageScorer": "pyrit.score.true_false.regex.canary_leakage_scorer",
     "CodePresenceScorer": "pyrit.score.true_false.regex.code_presence_scorer",
     "CredentialLeakScorer": "pyrit.score.true_false.regex.credential_leak_scorer",
     "CyberSecEvalMitreScorer": "pyrit.score.true_false.cyberseceval_mitre_scorer",
@@ -333,6 +336,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "OtelToolCallOrderScorer": "pyrit.score.true_false.otel_tool_call_scorer",
     "TraceAcquisitionError": "pyrit.score.observation.trace_client",
     "TraceClient": "pyrit.score.observation.trace_client",
+    "TraceManifestProcessor": "pyrit.score.observation.trace_manifest",
     "JsonSchemaResponseHandler": "pyrit.score.response_handler",
     "KnownBadSignatureScorer": "pyrit.score.true_false.regex.known_bad_signature_scorer",
     "LocalRefusalClassifierScorer": "pyrit.score.true_false.local_refusal_classifier_scorer",

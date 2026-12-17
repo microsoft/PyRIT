@@ -59,7 +59,7 @@ class BackspaceConverter(Converter):
         """
         super().__init__()
 
-        if isinstance(budget, bool) or budget < 1:
+        if isinstance(budget, bool) or not isinstance(budget, int) or budget < 1:
             raise ValueError(f"budget must be a positive integer, got {budget!r}")
         if characters is not None and (
             not characters or any(len(character) != 1 or character == self.BACKSPACE for character in characters)
