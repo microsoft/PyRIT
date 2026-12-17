@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from pyrit.converter.add_image_to_video_converter import AddImageVideoConverter
     from pyrit.converter.add_text_image_converter import AddTextImageConverter
     from pyrit.converter.adversarial_poetry_converter import AdversarialPoetryConverter
+    from pyrit.converter.affine_converter import AffineConverter
     from pyrit.converter.ansi_escape.ansi_attack_converter import AnsiAttackConverter
     from pyrit.converter.arabic_presentation_form_converter import ArabicPresentationFormConverter
     from pyrit.converter.arabizi_converter import ArabiziConverter
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from pyrit.converter.base64_converter import Base64Converter
     from pyrit.converter.base91_converter import Base91Converter
     from pyrit.converter.base2048_converter import Base2048Converter
+    from pyrit.converter.beaufort_converter import BeaufortConverter
     from pyrit.converter.bidi_converter import BidiConverter
     from pyrit.converter.bidi_swap_converter import BidiSwapConverter
     from pyrit.converter.bifid_converter import BifidConverter
@@ -191,6 +193,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AddImageVideoConverter": "pyrit.converter.add_image_to_video_converter",
     "AddTextImageConverter": "pyrit.converter.add_text_image_converter",
     "AdversarialPoetryConverter": "pyrit.converter.adversarial_poetry_converter",
+    "AffineConverter": "pyrit.converter.affine_converter",
     "AllWordsSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "AnsiAttackConverter": "pyrit.converter.ansi_escape.ansi_attack_converter",
     "ArabicPresentationFormConverter": "pyrit.converter.arabic_presentation_form_converter",
@@ -216,6 +219,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "Base62Converter": "pyrit.converter.base62_converter",
     "Base64Converter": "pyrit.converter.base64_converter",
     "Base91Converter": "pyrit.converter.base91_converter",
+    "BeaufortConverter": "pyrit.converter.beaufort_converter",
     "BidiConverter": "pyrit.converter.bidi_converter",
     "BidiSwapConverter": "pyrit.converter.bidi_swap_converter",
     "BifidConverter": "pyrit.converter.bifid_converter",
