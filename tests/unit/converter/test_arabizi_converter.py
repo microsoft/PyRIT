@@ -116,11 +116,3 @@ async def test_decomposed_non_arabic_text_keeps_its_form():
     prompt = unicodedata.normalize("NFD", "caf\u00e9")
     result = await ArabiziConverter().convert_async(prompt=prompt)
     assert result.output_text == prompt
-
-
-async def test_composing_hamza_keeps_vowel_mark_order():
-    converter = ArabiziConverter()
-    # YEH with hamza, SHADDA, FATHA: NFC on the whole cluster would swap the two vowel marks.
-    composed = await converter.convert_async(prompt="ئَّ")
-    decomposed = await converter.convert_async(prompt="ئَّ")
-    assert decomposed.output_text == composed.output_text

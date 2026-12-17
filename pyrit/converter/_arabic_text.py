@@ -43,8 +43,12 @@ def _compose_cluster(cluster: str) -> str:
         mark = cluster[index]
         if mark not in _COMPOSING_MARKS:
             continue
-        # A mark is blocked by an earlier mark of the same or higher combining class.
-        if any(unicodedata.combining(prior) >= unicodedata.combining(mark) for prior in cluster[1:index]):
+        # Starters and marks of the same or higher combining class block composition.
+        mark_class = unicodedata.combining(mark)
+        if any(
+            unicodedata.combining(prior) == 0 or unicodedata.combining(prior) >= mark_class
+            for prior in cluster[1:index]
+        ):
             continue
         composed = unicodedata.normalize("NFC", base + mark)
         if len(composed) == 1:

@@ -80,3 +80,14 @@ async def test_vowel_mark_order_is_preserved():
     # MEEM + SHADDA + FATHA: NFC would swap the two marks
     result = await ArabicPresentationFormConverter().convert_async(prompt="\u0645\u0651\u064e")
     assert result.output_text == "\ufee1\u0651\u064e"
+
+
+async def test_composing_hamza_keeps_vowel_mark_order_async() -> None:
+    result = await ArabicPresentationFormConverter().convert_async(prompt="\u064a\u0654\u0651\u064e")
+    assert result.output_text == "\ufe89\u0651\u064e"
+
+
+@pytest.mark.parametrize("blocker", ["\u034f", "\u200c", "\u200d"])
+async def test_zero_class_characters_block_hamza_composition_async(blocker: str) -> None:
+    result = await ArabicPresentationFormConverter().convert_async(prompt="\u0627" + blocker + "\u0654")
+    assert result.output_text == "\ufe8d" + blocker + "\u0654"
