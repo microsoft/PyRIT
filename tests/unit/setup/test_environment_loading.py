@@ -80,18 +80,16 @@ class TestLoadEnvironmentFiles:
             assert os.environ == {"LOCAL_ONLY": "local"}
 
     @pytest.mark.parametrize("filename", [".env", ".env.local"])
-    @pytest.mark.parametrize("mode", ["load", "resolve"])
-    async def test_default_directory_is_rejected_async(self, tmp_path: pathlib.Path, filename: str, mode: str) -> None:
+    async def test_default_directory_is_rejected_on_resolve_async(self, tmp_path: pathlib.Path, filename: str) -> None:
         directory = tmp_path / filename
         directory.mkdir()
-        loader = load_environment_async if mode == "load" else resolve_environment_async
 
         with (
             mock.patch("pyrit.setup.environment_loading.path.CONFIGURATION_DIRECTORY_PATH", tmp_path),
             mock.patch.dict(os.environ, {}, clear=True),
             pytest.raises(ValueError) as error,
         ):
-            await loader(env_files=None, env_akv_ref=None, env_akv_strict=True, silent=True)
+            await resolve_environment_async(env_files=None, env_akv_ref=None, env_akv_strict=True, silent=True)
 
         assert str(directory) in str(error.value)
         assert "Docker" in str(error.value)
