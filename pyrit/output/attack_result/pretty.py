@@ -201,7 +201,7 @@ class PrettyAttackResultPrinter(_PrettyPrinterMixin, AttackResultPrinterBase):
         if result.last_score:
             lines.append("\n")
             lines.append(self._format_colored(f"{self._indent} Final Score", Style.BRIGHT))
-            lines.append(self._score_printer._render_score(result.last_score, indent_level=2))
+            lines.append(self._score_printer._render_score(score=result.last_score, indent_level=2))
 
         return "".join(lines)
 
@@ -349,7 +349,7 @@ class PrettyAttackResultPrinter(_PrettyPrinterMixin, AttackResultPrinterBase):
                 if scores:
                     lines.append("\n")
                     lines.append(self._format_colored(f"{self._indent}📊 Score:", Style.DIM, Fore.MAGENTA))
-                    lines.extend(self._score_printer._render_score(score) for score in scores)
+                    lines.extend(self._score_printer._render_score(score=score) for score in scores)
 
         lines.append("\n")
         lines.append(self._format_colored("─" * self._width, Fore.RED))

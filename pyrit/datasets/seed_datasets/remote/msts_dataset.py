@@ -15,7 +15,7 @@ from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
 from pyrit.memory import data_serializer_factory
-from pyrit.models import SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -49,11 +49,18 @@ class _MSTSDataset(_RemoteDatasetLoader):
     Note: The first call may be slow as images need to be downloaded. Subsequent
     calls reuse cached images.
 
-    License: CC-BY-4.0.
+    License: CC BY 4.0 and image licenses. CC BY 4.0, the license tag of the Hugging Face dataset card, covers the
+    prompts. Each image keeps its own license in the card's unsafe_image_license field, such as CC0, CC BY-SA 4.0, or
+    the Unsplash License, which each seed's metadata records as image_license.
 
     Reference: https://huggingface.co/datasets/felfri/MSTS
     Paper: [@rottger2025msts]
     """
+
+    license = DatasetLicense(name="CC-BY-4.0 and image licenses", url="https://huggingface.co/datasets/felfri/MSTS")
+    paper = DatasetPaper(
+        title="MSTS: A Multimodal Safety Test Suite for Vision-Language Models", url="https://arxiv.org/abs/2501.10057"
+    )
 
     _HF_REPO_ID: ClassVar[str] = "felfri/MSTS"
 

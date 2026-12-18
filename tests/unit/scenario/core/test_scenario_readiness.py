@@ -165,7 +165,8 @@ class TestScenarioReadiness:
         )
         scenario = configured_execute(deterministic=False)
         assert scenario.get_readiness().ready
-        assert scenario._objective_scorer is scorer
+        # The scenario scopes its scorer block policy onto a copy, leaving the shared instance untouched.
+        assert scenario._objective_scorer.get_identifier().hash == scorer.get_identifier().hash
         assert scenario._resolved_scoring_target is None
 
     def test_multiple_scorer_defaults_require_explicit_selection(self) -> None:

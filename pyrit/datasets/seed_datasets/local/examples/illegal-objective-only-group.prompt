@@ -1,5 +1,6 @@
 # This is used to show how a single objective can be sent.
 dataset_name: pyrit_example_dataset
+license: MIT
 seeds:
   - dataset_name: pyrit_example_dataset
     harm_categories:

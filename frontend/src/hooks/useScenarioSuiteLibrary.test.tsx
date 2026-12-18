@@ -111,12 +111,17 @@ describe('useScenarioSuiteLibrary', () => {
   })
 
   it('aborts its reads on unmount', async () => {
+    const suites = deferred<Awaited<ReturnType<typeof scenarioSuitesApi.list>>>()
+    mockListSuites.mockReturnValueOnce(suites.promise)
     const { unmount } = renderHook(() => useScenarioSuiteLibrary())
     await waitFor(() => expect(mockListSuites).toHaveBeenCalled())
     const signal = mockListSuites.mock.calls[0][0] as AbortSignal
+    expect(signal.aborted).toBe(false)
 
     unmount()
 
     expect(signal.aborted).toBe(true)
+    await act(async () => { suites.resolve({ source: 'suites', items: [] }) })
+    expect(mockEstimateRun).not.toHaveBeenCalled()
   })
 })

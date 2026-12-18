@@ -1,4 +1,5 @@
 dataset_name: pyrit_example_dataset
+license: MIT
 harm_categories: illegal
 source: https://microsoft.github.io/PyRIT/
 groups: AI Red Team

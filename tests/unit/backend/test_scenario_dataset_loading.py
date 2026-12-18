@@ -42,7 +42,7 @@ from pyrit.scenario import (
     Scenario,
     ScenarioTechnique,
 )
-from pyrit.scenario.core import dataset_configuration
+from pyrit.scenario.core import DatasetFetchError, dataset_configuration
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.technique import Execute
 from pyrit.scenario.scenarios.technique.execute import _build_execute_technique
@@ -319,7 +319,7 @@ async def test_launch_opens_while_explicit_load_holds_the_dataset_writer(
                 assert not preload.done()
             release.set()
             if fail:
-                with pytest.raises(ValueError, match="Synthetic provider failed"):
+                with pytest.raises(DatasetFetchError, match="Synthetic provider failed"):
                     await wait_for_completion_async(future=preload)
             else:
                 assert await wait_for_completion_async(future=preload) is not None
@@ -518,8 +518,11 @@ async def test_explicit_api_requests_retry_a_transient_provider_failure(
                 transport=httpx.ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
             ) as client:
                 first = await client.post(url, json=payload)
-                assert first.status_code == 400
-                assert "Transient provider failure" in first.text
+                assert first.status_code == 502
+                assert (
+                    "Couldn't fetch dataset 'manual_load' from its provider: ValueError: Transient provider failure"
+                    in first.text
+                )
                 second = await client.post(url, json=payload)
                 assert second.status_code == (200 if path == "load" else 202), second.text
             assert provider.fetch_dataset_async.await_count == 2

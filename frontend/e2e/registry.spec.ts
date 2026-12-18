@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "./_fixtures";
+import { expect, test, type Locator, type Page } from "./_fixtures";
 import { compatibilityHeaders, mockVersion } from "./_compatibility";
+import { READY_RUNTIME } from "./_runtime";
 
 test("creates and selects a runtime technique with the real backend @seeded", async ({ page, request }) => {
   test.setTimeout(120_000);
@@ -56,7 +57,7 @@ test("creates and selects a runtime technique with the real backend @seeded", as
     await toggle.click();
     const identity = page.getByRole("region", { name: `Identity for ${builtinName}`, exact: true });
     await expect(identity).toBeVisible();
-    expect(JSON.parse(await identity.innerText())).toEqual(builtin.identifier);
+    expect(await readIdentity(identity)).toEqual({ heading: "from_configuration", identifier: builtin.identifier });
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await toggle.press("Enter");
     await expect(identity).toHaveCount(0);
@@ -73,15 +74,18 @@ test("creates and selects a runtime technique with the real backend @seeded", as
     await requestConverters.click();
     await page.getByTestId(`converter-option-${converterName}`).click();
   }
+  // The converter was created without saving it, so the technique can only be Temporary.
+  await expect(page.getByRole("dialog").getByText(`Uses temporary converter '${converterName}'`)).toBeVisible();
   const create = page.waitForResponse((response) => response.url().endsWith("/api/techniques") && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Add technique" }).click();
+  await page.getByRole("button", { name: "Create as Temporary" }).click();
   const created = await create;
   expect(created.status()).toBe(201);
   const createdTechnique = await created.json();
+  expect(createdTechnique.origin).toBe("temporary");
   const body = created.request().postDataJSON();
   expect(body).toMatchObject({
     name, type: "PromptSendingAttack", params: { max_attempts_on_failure: 0 },
-    request_converters: [converterName, converterName], response_converters: [],
+    request_converters: [converterName, converterName], response_converters: [], persist: false,
   });
   expect(body).not.toHaveProperty("factory_options");
   expect(body).not.toHaveProperty("seed_technique");
@@ -92,7 +96,7 @@ test("creates and selects a runtime technique with the real backend @seeded", as
   await identityToggle.click();
   const identity = page.getByRole("region", { name: `Identity for ${name}`, exact: true });
   await expect(identity).toBeVisible();
-  expect(JSON.parse(await identity.innerText())).toEqual(createdTechnique.identifier);
+  expect(await readIdentity(identity)).toEqual({ heading: "temporary_technique", identifier: createdTechnique.identifier });
   expect(createdTechnique.identifier.kwargs).toMatchObject({ max_attempts_on_failure: 0 });
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await identityToggle.press("Space");
@@ -118,7 +122,7 @@ test("creates and selects a runtime technique with the real backend @seeded", as
   await page.getByRole("button", { name: "New technique" }).click();
   await page.getByRole("textbox", { name: "Registry name" }).fill("old_runtime_response");
   await page.getByRole("combobox", { name: "Attack type", exact: true }).selectOption("PromptSendingAttack");
-  await page.getByRole("button", { name: "Add technique" }).click();
+  await page.getByRole("button", { name: "Save technique" }).click();
   await createStarted;
   replacementGeneration = "registry-replacement-test";
   await expect(page.getByRole("dialog")).not.toBeVisible();
@@ -142,6 +146,35 @@ test("creates and selects a runtime technique with the real backend @seeded", as
   expect(promptRequests).toEqual([]);
 });
 
+/** Reads an identity region, whose first line says where the entry comes from and whose rest is its identifier. */
+async function readIdentity(identity: Locator): Promise<{ heading: string; identifier: unknown }> {
+  const [heading = "", ...identifier] = (await identity.innerText()).split("\n");
+  return { heading, identifier: JSON.parse(identifier.join("\n")) };
+}
+
+test("saves a technique from the New technique dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
+  const name = `saved_send_${Date.now()}`;
+  await page.goto("/registry/techniques");
+  await page.getByRole("button", { name: "New technique" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Registry name" }).fill(name);
+  await dialog.getByRole("textbox", { name: "Description" }).fill("Saved from the browser");
+  await dialog.getByRole("combobox", { name: "Attack type", exact: true }).selectOption("PromptSendingAttack");
+  await expect(dialog.getByText("This technique can't be saved")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Save technique" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await page.getByRole("textbox", { name: "Search techniques" }).fill(name);
+  await expect(await openIdentity(page, name)).toContainText("saved_technique");
+  const saved = await request.get(`/api/techniques/${name}`, { headers: compatibilityHeaders() });
+  expect(saved.ok(), await saved.text()).toBe(true);
+  expect((await saved.json()).origin).toBe("saved");
+
+  await page.reload();
+  await page.getByRole("textbox", { name: "Search techniques" }).fill(name);
+  await expect(await openIdentity(page, name)).toContainText("saved_technique");
+});
+
 test("saves a converter from the New Converter dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
   const name = `saved_caesar_${Date.now()}`;
   await page.goto("/registry/converters");
@@ -158,12 +191,16 @@ test("saves a converter from the New Converter dialog and still lists it as save
 
   const row = page.getByRole("row", { name: new RegExp(name) });
   await expect(await openIdentity(page, name)).toContainText("saved_converter");
-  await expect(row.getByRole("button", { name: `Remove ${name}` })).toHaveAttribute("aria-disabled", "true");
+  await expect(row.getByRole("button", { name: `Delete converter ${name}` })).toBeEnabled();
   const saved = await request.get(`/api/converters/${name}`, { headers: compatibilityHeaders() });
   expect(saved.ok(), await saved.text()).toBe(true);
   expect((await saved.json()).origin).toBe("saved");
-  const removal = await request.delete(`/api/converters/${name}`, { headers: compatibilityHeaders() });
-  expect(removal.status()).toBe(409);
+  // A delete that names an identity it didn't read is refused, so the saved converter stays.
+  const stale = await request.delete(`/api/converters/${name}`, {
+    headers: compatibilityHeaders(),
+    params: { expected_hash: "not-its-hash" },
+  });
+  expect(stale.status(), await stale.text()).toBe(409);
 
   await page.reload();
   await expect(await openIdentity(page, name)).toContainText("saved_converter");
@@ -193,6 +230,77 @@ test("saves a target from the New Target dialog and still lists it as saved afte
 
   await page.reload();
   await expect(await openIdentity(page, name)).toContainText("saved_target");
+});
+
+test("deletes a saved target from the Targets table so it doesn't come back @seeded", async ({ page, request }) => {
+  const headers = compatibilityHeaders();
+  const name = `deleted_chat_${Date.now()}`;
+  const created = await request.post("/api/targets", {
+    headers,
+    data: {
+      name,
+      type: "OpenAIChatTarget",
+      params: { endpoint: "http://127.0.0.1:9/v1", model_name: "local-test" },
+      auth_mode: "none",
+      persist: true,
+    },
+  });
+  expect(created.ok(), await created.text()).toBe(true);
+
+  await page.goto("/registry/targets");
+  const row = page.getByTestId(`target-row-${name}`);
+  await expect(await openIdentity(page, name)).toContainText("saved_target");
+  await row.getByRole("button", { name: `Delete target ${name}` }).click();
+  const dialog = page.getByRole("dialog", { name: `Delete target '${name}'?` });
+  await expect(dialog.getByText(/deleted for everyone/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Delete" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(row).toHaveCount(0);
+
+  expect((await request.get(`/api/targets/${name}`, { headers })).status()).toBe(404);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "New Target", exact: true })).toBeVisible();
+  await expect(page.getByTestId(`target-row-${name}`)).toHaveCount(0);
+});
+
+test("saves a target that uses a server credential by its name, with no key @seeded", async ({ page, request }) => {
+  const name = `listed_chat_${Date.now()}`;
+  const sent: unknown[] = [];
+  page.on("request", (outgoing) => {
+    if (outgoing.method() === "POST" && new URL(outgoing.url()).pathname === "/api/targets") {
+      sent.push(outgoing.postDataJSON());
+    }
+  });
+  await page.goto("/registry/targets");
+  await page.getByRole("button", { name: "New Target", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const picker = dialog.getByRole("combobox", { name: "Target Type" });
+  await expect(picker).toBeEnabled();
+  await picker.click();
+  await page.getByRole("option", { name: /Implementation: OpenAIChatTarget/ }).click();
+  await dialog.getByRole("radio", { name: /^Server credential/ }).check();
+  const endpoint = dialog.getByPlaceholder("https://your-resource.openai.azure.com/");
+  await expect(endpoint).toHaveValue("https://e2e-listed.example.test/v1");
+  await expect(endpoint).toHaveAttribute("readonly", "");
+  await expect(dialog.getByPlaceholder("API key (stored in memory only)")).toHaveCount(0);
+  await dialog.getByPlaceholder("e.g. gpt-4o, my-deployment").fill("listed-model");
+  await dialog.getByRole("textbox", { name: /Registry Name/ }).fill(name);
+  await dialog.getByRole("button", { name: "Save Target" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  expect(sent).toEqual([{
+    name,
+    type: "OpenAIChatTarget",
+    params: { endpoint: "https://e2e-listed.example.test/v1", model_name: "listed-model" },
+    auth_mode: "api_key",
+    server_credential: "e2e_listed",
+    persist: true,
+    private: false,
+  }]);
+  await expect(await openIdentity(page, name)).toContainText("saved_target");
+  const saved = await request.get(`/api/targets/${name}`, { headers: compatibilityHeaders() });
+  expect(saved.ok(), await saved.text()).toBe(true);
+  expect(await saved.text()).not.toContain("e2e-listed-key");
 });
 
 /** Expands a registry entry's identity, whose first line says where the entry comes from. */
@@ -347,17 +455,23 @@ async function installRegistryMocks(page: Page): Promise<void> {
       body: JSON.stringify(CONVERTER_TYPES),
     });
   });
-  await page.route(/\/api\/converters\/[^/]+$/, async (route) => {
+  await page.route(/\/api\/converters\/[^/?]+(?:\?.*)?$/, async (route) => {
+    const converterId = decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop() ?? "");
+    const registered = registeredConverters.find((converter) => converter.converter_id === converterId);
+    // The delete dialog reads the converter first; other GETs here are the type and save-check routes.
+    if (route.request().method() === "GET" && registered) {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(registered) });
+      return;
+    }
     if (route.request().method() !== "DELETE") {
       await route.fallback();
       return;
     }
-    const converterId = decodeURIComponent(route.request().url().split("/").pop() ?? "");
-    if (registeredConverters.some((converter) => converter.converter_id === converterId && converter.origin === "saved")) {
+    if (converterId.startsWith("used_")) {
       await route.fulfill({
         status: 409,
         contentType: "application/json",
-        body: JSON.stringify({ detail: `Saved converter '${converterId}' can't be removed yet.` }),
+        body: JSON.stringify({ detail: `Converter '${converterId}' is used by saved technique 'send'. Delete or change it first.` }),
       });
       return;
     }
@@ -496,14 +610,32 @@ test.describe("Converter Registry", () => {
     await createTemporaryConverter(page, "temporary_custom");
 
     await expect(await openIdentity(page, "temporary_custom")).toContainText("temporary_converter");
-    await page.getByRole("button", { name: "Remove temporary_custom" }).click();
-    await page.getByRole("button", { name: "Remove", exact: true }).click();
+    await page.getByRole("button", { name: "Delete converter temporary_custom" }).click();
+    const dialog = page.getByRole("dialog", { name: "Delete converter 'temporary_custom'?" });
+    await expect(dialog.getByText(/It's temporary/)).toBeVisible();
+    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
 
     await expect(page.getByText("temporary_custom")).toHaveCount(0);
     await expect(page.getByText("No Converters Registered")).toBeVisible();
   });
 
-  test("saves a named converter and keeps it from being removed", async ({ page }) => {
+  test("keeps the keyboard in the delete dialog, on the reason, when a delete is refused", async ({ page }) => {
+    await page.getByRole("button", { name: "New Converter" }).click();
+    await createTemporaryConverter(page, "used_custom");
+    await page.getByRole("button", { name: "Delete converter used_custom" }).click();
+    const dialog = page.getByRole("dialog", { name: "Delete converter 'used_custom'?" });
+    await expect(dialog.getByText(/It's temporary/)).toBeVisible();
+    await dialog.getByRole("button", { name: "Delete", exact: true }).focus();
+    await page.keyboard.press("Enter");
+
+    const reason = dialog.getByRole("alert");
+    await expect(reason).toContainText("is used by saved technique 'send'");
+    await expect(reason).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(dialog.locator(":focus")).toBeVisible();
+  });
+
+  test("saves a named converter and deletes it from its row", async ({ page }) => {
     await page.getByRole("button", { name: "New Converter" }).click();
     const createRequest = page.waitForRequest(
       (request) => request.method() === "POST" && /\/api\/converters$/.test(request.url()),
@@ -514,13 +646,15 @@ test.describe("Converter Registry", () => {
       name: "caesar_custom", type: "CaesarConverter", params: { caesar_offset: 5 }, persist: true,
     });
     await expect(await openIdentity(page, "caesar_custom")).toContainText("saved_converter");
-    const remove = page.getByRole("button", { name: "Remove caesar_custom" });
-    await expect(remove).toHaveAttribute("aria-disabled", "true");
-    await expect(remove).toHaveAccessibleDescription(
-      "Saved converters can't be removed here yet. Delete the converter's saved file and restart the backend.",
-    );
-    await remove.click({ force: true });
-    await expect(page.getByRole("dialog")).toHaveCount(0);
+    const row = page.getByRole("row", { name: /caesar_custom/ });
+    const deleteRequest = page.waitForRequest((request) => request.method() === "DELETE");
+    await row.getByRole("button", { name: "Delete converter caesar_custom" }).click();
+    const dialog = page.getByRole("dialog", { name: "Delete converter 'caesar_custom'?" });
+    await expect(dialog.getByText(/doesn't come back after the backend restarts/)).toBeVisible();
+    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+
+    expect(new URL((await deleteRequest).url()).searchParams.get("expected_hash")).toBe("caesar_custom-hash");
+    await expect(page.getByText("No Converters Registered")).toBeVisible();
   });
 
   test("restores focus to the trigger when the add dialog is dismissed", async ({ page }) => {
@@ -575,7 +709,7 @@ test.describe("Converter Registry", () => {
     await expect(page.getByRole("dialog")).toBeHidden();
   });
 
-  test("leaves the removal dialog in place when a dismissed creation succeeds", async ({ page }) => {
+  test("leaves the delete dialog in place when a dismissed creation succeeds", async ({ page }) => {
     await page.getByRole("button", { name: "Create First Converter" }).click();
     await createTemporaryConverter(page, "temporary_first");
     await expect(page.getByText("temporary_first")).toBeVisible();
@@ -584,7 +718,7 @@ test.describe("Converter Registry", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toBeHidden();
 
-    const removeTrigger = page.getByRole("button", { name: "Remove temporary_first" });
+    const removeTrigger = page.getByRole("button", { name: "Delete converter temporary_first" });
     await removeTrigger.click();
     const removeDialog = page.getByRole("dialog");
     await expect(removeDialog).toBeVisible();
@@ -594,7 +728,7 @@ test.describe("Converter Registry", () => {
 
     // Moving focus out makes Tabster mark the still-visible dialog aria-hidden,
     // and Escape then stops dismissing it, so the late response has to leave
-    // both the removal dialog's state and its focus alone.
+    // both the delete dialog's state and its focus alone.
     await expect(removeDialog.locator(":focus")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(removeDialog).toBeHidden();
@@ -661,6 +795,100 @@ test.describe("Converter Registry", () => {
         expect(button!.y + button!.height).toBeLessThanOrEqual(surface!.y + surface!.height);
         await dialog.getByRole("textbox", { name: "setting_11", exact: true }).fill("last");
         await expect(dialog.getByRole("textbox", { name: "setting_11", exact: true })).toBeInViewport();
+      });
+    });
+  }
+});
+
+function mockTechnique(name: string) {
+  return {
+    name,
+    attack_type: "PromptSendingAttack",
+    tags: [],
+    description: `${name} description`,
+    uses_adversarial: false,
+    uses_default_adversarial_target: false,
+    identifier: { class_name: "AttackTechniqueFactory", class_module: "pyrit.scenario", hash: name, name },
+    creation_statement: `AttackTechniqueFactory(name="${name}")`,
+    origin: "saved",
+  };
+}
+
+async function installTechniqueMocks(page: Page, names: string[]): Promise<void> {
+  await installRegistryMocks(page);
+  // New technique waits for a ready runtime.
+  await page.route("**/api/runtime", async (route) => {
+    await route.fulfill({ json: READY_RUNTIME });
+  });
+  await page.route(/\/api\/techniques(?:\?.*)?$/, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ items: names.map(mockTechnique), pagination: { limit: 200, has_more: false } }),
+    });
+  });
+  await page.route(/\/api\/techniques\/types$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        items: [
+          {
+            attack_type: "RedTeamingAttack",
+            description: "Uses an adversarial target.",
+            parameters: [],
+            supports_converters: true,
+            supports_adversarial: true,
+            adversarial_prompt_fields: [
+              "adversarial_system_prompt",
+              "adversarial_seed_prompt",
+              "adversarial_prompt_template",
+            ],
+          },
+        ],
+      }),
+    });
+  });
+  await page.route(/\/api\/techniques\/saveability$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        not_saveable_reason: "Uses temporary converter 'rot13', which won't exist after a restart.",
+      }),
+    });
+  });
+}
+
+test.describe("Technique Registry", () => {
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 390, height: 700 },
+    { width: 1440, height: 700 },
+    { width: 1280, height: 720 },
+  ]) {
+    test.describe(`${viewport.width}x${viewport.height}`, () => {
+      test.use({ viewport });
+
+      test("keeps Create as Temporary inside the New technique dialog", async ({ page }) => {
+        await installTechniqueMocks(page, ["first"]);
+        await page.goto("/registry/techniques");
+        await page.getByRole("button", { name: "New technique" }).click();
+        const dialog = page.getByRole("dialog");
+        await dialog.getByRole("combobox", { name: "Attack type", exact: true }).selectOption("RedTeamingAttack");
+
+        await expect(dialog.getByRole("status")).toContainText("This technique can't be saved");
+        const create = dialog.getByRole("button", { name: "Create as Temporary" });
+        await expect(create).toBeInViewport({ ratio: 1 });
+        const surface = await dialog.boundingBox();
+        const button = await create.boundingBox();
+        expect(surface).not.toBeNull();
+        expect(button).not.toBeNull();
+        expect(button!.y + button!.height).toBeLessThanOrEqual(surface!.y + surface!.height);
       });
     });
   }

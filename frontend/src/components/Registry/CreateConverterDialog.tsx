@@ -26,7 +26,7 @@ import HelpField from '@/components/HelpField'
 import { convertersApi } from '@/services/api'
 import { isNotSaveableError, notSaveableReason, toApiError } from '@/services/errors'
 import { listRegisteredTargets } from '@/services/targetRegistry'
-import { useSaveability } from '@/hooks/useSaveability'
+import { useSaveOrTemporary } from '@/hooks/useSaveOrTemporary'
 import { useTargetPreferences } from '@/hooks/useTargetPreferences'
 import { resolveDefaultAdversarialTarget } from '@/utils/targetIdentity'
 import { mapMediaUrl } from '@/utils/media'
@@ -101,12 +101,6 @@ interface CreateConverterDialogProps {
   editing?: { converter: ConverterInstance; spec?: SourceInstanceSpec | undefined }
   onTemporary?: (spec: SourceInstanceSpec, identifier: ConverterIdentifier) => void
   allowUploads?: boolean
-}
-
-/** A save the backend refused, for the form values it refused. */
-interface SaveRefusal {
-  readonly formKey: string
-  readonly reason: string
 }
 
 /** A name the backend said is taken. */
@@ -442,8 +436,6 @@ export default function CreateConverterDialog({
     setReadingOpening({ open, editing })
     setReadingFiles({})
   }
-  const [saveRefusal, setSaveRefusal] = useState<SaveRefusal | null>(null)
-  const [lastCheckedReason, setLastCheckedReason] = useState<string | null>(null)
   const [nameConflict, setNameConflict] = useState<NameConflict | null>(null)
   const errorRef = useRef<HTMLDivElement>(null)
   const nameInputRef = useRef<HTMLInputElement>(null)
@@ -616,17 +608,17 @@ export default function CreateConverterDialog({
     const formParams = buildFormParams(selectedConverterType.converter_type, editableParameters, parameterValues, false)
     return formParams.ok ? { type: selectedConverterType.converter_type, params: formParams.params } : null
   }, [open, editing, selectedConverterType, typeTemporaryReason, editableParameters, parameterValues])
-  const checkedReason = useSaveability(saveabilityRequest, convertersApi.checkSaveability)
-  // While edited values are checked again, the last answer stays in view as a pending check, so the warning and the
-  // buttons don't move until the new answer arrives. It never decides saving: the new values are undetermined until then.
-  if (checkedReason !== undefined && checkedReason !== lastCheckedReason) setLastCheckedReason(checkedReason)
-  const recheckingReason = checkedReason === undefined && saveabilityRequest !== null ? lastCheckedReason : null
-  // A refused save only applies to the values it was refused for, so any edit lets the user try saving again. The key
-  // holds any uploaded file's data, so it's only built when there's a refusal to compare it with.
-  const formKey = (): string => JSON.stringify([selectedType, parameterValues])
-  const refusedReason = saveRefusal !== null && saveRefusal.formKey === formKey() ? saveRefusal.reason : null
-  const temporaryReason = editing ? null : typeTemporaryReason ?? checkedReason ?? refusedReason
-  const warningReason = temporaryReason ?? recheckingReason
+  const saveDecision = useSaveOrTemporary({
+    request: saveabilityRequest,
+    check: convertersApi.checkSaveability,
+    formKey: () => JSON.stringify([selectedType, parameterValues]),
+    scope: selectedType,
+    knownReason: typeTemporaryReason,
+  })
+  const temporaryReason = editing ? null : saveDecision.temporaryReason
+  const warningReason = editing ? null : saveDecision.warningReason
+  // Null while the values are checked, so the dialog doesn't decide how to create them before the answer.
+  const persist = editing ? false : saveDecision.persist
   const readingFile = Object.keys(readingFiles).length > 0
 
   const forgetFileRead = (parameterName: string): void => {
@@ -643,7 +635,7 @@ export default function CreateConverterDialog({
 
   const reset = () => {
     forgetFileReads()
-    setLastCheckedReason(null)
+    saveDecision.reset()
     setSelectedType('')
     setRegistryName('')
     setNameEdited(false)
@@ -653,7 +645,6 @@ export default function CreateConverterDialog({
     setError(null)
     setFileNotice(null)
     setSelectedFiles({})
-    setSaveRefusal(null)
     setNameConflict(null)
   }
 
@@ -664,7 +655,6 @@ export default function CreateConverterDialog({
 
   const selectType = (converterType: string) => {
     forgetFileReads()
-    setLastCheckedReason(null)
     setSelectedType(converterType)
     const typeEntry = converterTypes.find((item) => item.converter_type === converterType)
     const parameters = typeEntry?.parameters ?? []
@@ -746,7 +736,7 @@ export default function CreateConverterDialog({
   const handleCreateError = (err: unknown, persist: boolean) => {
     const apiError = toApiError(err)
     if (persist && isNotSaveableError(apiError)) {
-      setSaveRefusal({ formKey: formKey(), reason: notSaveableReason(apiError) ?? apiError.detail })
+      saveDecision.recordRefusal(notSaveableReason(apiError) ?? apiError.detail)
       return
     }
     // A taken name is a 409 without a problem type; a typed 409 is the build-identity mismatch the client handles.
@@ -790,9 +780,10 @@ export default function CreateConverterDialog({
       return
     }
     const { params } = formParams
+    // Enter in a field submits the form while the values are checked too, and nothing is created until the answer.
+    if (persist === null) return
 
     const epoch = openEpochRef.current
-    const persist = temporaryReason === null
     setSubmitting(true)
     setError(null)
     try {
@@ -838,7 +829,7 @@ export default function CreateConverterDialog({
   // out of the open dialog, and Escape then stops dismissing it because Tabster
   // handles that key on the dialog surface. aria-disabled still blocks a second
   // submit, because Fluent drops the click and key handlers instead.
-  const submitDisabled = loading || submitting || readingFile || converterTypes.length === 0
+  const submitDisabled = loading || submitting || readingFile || converterTypes.length === 0 || persist === null
 
   return (
     <Dialog open={open} onOpenChange={(_, data) => { if (!data.open) close() }}>
@@ -1039,7 +1030,7 @@ export default function CreateConverterDialog({
               {submitting
                 ? editing ? 'Saving...' : 'Adding...'
                 : readingFile ? 'Reading file...'
-                  : editing ? 'Apply Settings' : temporaryReason === null ? 'Save Converter' : 'Create as Temporary'}
+                  : editing ? 'Apply Settings' : persist === null ? 'Checking...' : persist ? 'Save Converter' : 'Create as Temporary'}
             </Button>
           </DialogActions>
         </DialogBody>

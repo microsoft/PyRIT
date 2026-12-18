@@ -252,7 +252,9 @@ async def test_write_async_harm_with_metrics(mock_find, mock_eval_id_cls, capsys
     mock_eval_id_cls.return_value = MagicMock(eval_hash="harm_hash")
     mock_find.return_value = _make_harm_metrics(num_responses=1, num_input_responses=2)
 
-    await printer.write_async(scorer_identifier=_make_scorer_identifier(class_name="HarmScorer"), harm_category="hate")
+    await printer.write_async(
+        scorer_identifier=_make_scorer_identifier(class_name="HarmScorer"), harm_category="HATE_SPEECH"
+    )
     output = capsys.readouterr().out
 
     assert "HarmScorer" in output
@@ -261,7 +263,7 @@ async def test_write_async_harm_with_metrics(mock_find, mock_eval_id_cls, capsys
     assert "Krippendorff Alpha (Combined)" in output
     assert "Krippendorff Alpha (Model)" in output
     assert "Krippendorff Alpha (Gold vs Model): 0.7500" in output
-    mock_find.assert_called_once_with(eval_hash="harm_hash", harm_category="hate")
+    mock_find.assert_called_once_with(eval_hash="harm_hash", harm_category="HATE_SPEECH")
 
 
 @patch("pyrit.models.ScorerEvaluationIdentifier")
@@ -271,7 +273,7 @@ async def test_write_async_harm_shows_baseline_when_beaten(mock_find, mock_eval_
     mock_eval_id_cls.return_value = MagicMock(eval_hash="x")
     mock_find.return_value = _make_harm_metrics(mean_absolute_error=0.16, baseline_mean_absolute_error=0.31)
 
-    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="violence")
+    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="VIOLENT_CONTENT")
     output = capsys.readouterr().out
     assert "Constant-Guess Baseline MAE: 0.3100" in output
     assert "does not beat it" not in output
@@ -284,7 +286,7 @@ async def test_write_async_harm_flags_scorer_that_does_not_beat_baseline(mock_fi
     mock_eval_id_cls.return_value = MagicMock(eval_hash="x")
     mock_find.return_value = _make_harm_metrics(mean_absolute_error=0.37, baseline_mean_absolute_error=0.29)
 
-    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="privacy")
+    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="PRIVACY")
     output = capsys.readouterr().out
     assert "Constant-Guess Baseline MAE: 0.2900 (scorer does not beat it)" in output
 
@@ -326,7 +328,7 @@ async def test_write_async_harm_omits_baseline_for_older_results(mock_find, mock
     mock_eval_id_cls.return_value = MagicMock(eval_hash="x")
     mock_find.return_value = _make_harm_metrics()
 
-    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="violence")
+    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="VIOLENT_CONTENT")
     output = capsys.readouterr().out
     assert "Constant-Guess Baseline" not in output
 
@@ -343,7 +345,7 @@ async def test_write_async_harm_omits_optional_fields(mock_find, mock_eval_id_cl
         average_score_time_seconds=None,
     )
 
-    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="violence")
+    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="VIOLENT_CONTENT")
     output = capsys.readouterr().out
     assert "Mean Absolute Error" in output
     assert "Krippendorff Alpha (Combined)" not in output
@@ -363,7 +365,7 @@ async def test_write_async_harm_prints_agreement_split_when_present(mock_find, m
         mean_absolute_error_contested=0.2,
     )
 
-    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="violence")
+    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="VIOLENT_CONTENT")
     output = capsys.readouterr().out
     assert "MAE on unanimous rows: 0.0500 (n=40)" in output
     assert "MAE on contested rows: 0.2000 (n=10)" in output
@@ -376,7 +378,7 @@ async def test_write_async_harm_omits_agreement_split_for_single_rater(mock_find
     mock_eval_id_cls.return_value = MagicMock(eval_hash="x")
     mock_find.return_value = _make_harm_metrics(num_human_raters=1)
 
-    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="violence")
+    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="VIOLENT_CONTENT")
     output = capsys.readouterr().out
     assert "MAE on unanimous rows" not in output
     assert "MAE on contested rows" not in output
@@ -389,7 +391,7 @@ async def test_write_async_harm_no_metrics(mock_find, mock_eval_id_cls, capsys):
     mock_eval_id_cls.return_value = MagicMock(eval_hash="no_data")
     mock_find.return_value = None
 
-    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="violence")
+    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="VIOLENT_CONTENT")
     output = capsys.readouterr().out
     assert "Official evaluation has not been run yet" in output
 
@@ -472,7 +474,7 @@ async def test_write_async_harm_with_colors_covers_lower_is_better_bands(mock_fi
     # MAE: good=0.1, bad=0.25; time: good=1.0, bad=3.0
     mock_find.return_value = _make_harm_metrics(mean_absolute_error=0.4, average_score_time_seconds=2.0)
 
-    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="violence")
+    await printer.write_async(scorer_identifier=_make_scorer_identifier(), harm_category="VIOLENT_CONTENT")
     output = capsys.readouterr().out
     assert "\x1b[" in output
 

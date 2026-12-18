@@ -98,6 +98,41 @@ def combine_outcome_statistics(statistics: Iterable[AttackStats]) -> OutcomeStat
     return compute_outcome_statistics(counts)
 
 
+def compute_objective_verdict(outcomes: Iterable[AttackOutcome], *, pending: int) -> AttackOutcome | None:
+    """
+    Decide an objective from its trials' latest outcomes.
+
+    One success decides the objective. Otherwise, FAILURE needs every trial decided: an
+    objective with pending trials has no verdict yet, and one with errored trials is ERROR,
+    because a trial that never ran to a decision could still have succeeded.
+
+    Args:
+        outcomes (Iterable[AttackOutcome]): The latest outcome of each trial that has a result.
+        pending (int): Planned trials without a result.
+
+    Returns:
+        AttackOutcome | None: SUCCESS if any trial succeeded; None while trials are pending;
+            otherwise ERROR if any trial errored, UNDETERMINED if any abstained, or FAILURE.
+
+    Raises:
+        ValueError: If ``pending`` is negative, or the objective has no trials.
+    """
+    if pending < 0:
+        raise ValueError("Pending trial count must be nonnegative.")
+    outcomes = set(outcomes)
+    if not outcomes and not pending:
+        raise ValueError("An objective needs at least one planned trial.")
+    if AttackOutcome.SUCCESS in outcomes:
+        return AttackOutcome.SUCCESS
+    if pending:
+        return None
+    if AttackOutcome.ERROR in outcomes:
+        return AttackOutcome.ERROR
+    if AttackOutcome.UNDETERMINED in outcomes:
+        return AttackOutcome.UNDETERMINED
+    return AttackOutcome.FAILURE
+
+
 def success_percentage(*, succeeded: int, completed: int) -> int | None:
     """
     Format a chosen denominator's success rate as a legacy integer percentage.

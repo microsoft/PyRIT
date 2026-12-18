@@ -110,7 +110,7 @@ def test_prompt_shield_documentation_preserves_literal_prompt_tags() -> None:
         ("pyrit.memory.memory_models", "SeedEntry", "value"),
         ("pyrit.memory.memory_models", "AttackResultEntry", "objective"),
         ("pyrit.score.scorer_evaluation.human_labeled_dataset", "HumanLabeledEntry", "conversation"),
-        ("pyrit.score.scorer_evaluation.scorer_evaluator", "ScorerEvalDatasetFiles", "result_file"),
+        ("pyrit.score.scorer_evaluation.eval_dataset_files", "ScorerEvalDatasetFiles", "result_file"),
         ("pyrit.executor.promptgen.anecdoctor", "AnecdoctorResult", "generated_content"),
     ],
 )
@@ -132,11 +132,10 @@ def test_prompt_memory_attributes_document_existing_converter_fields() -> None:
     result = class_to_dict(model)
     attributes = {item["name"] for item in result["docstring"]["attributes"]}
     markdown = render_class(result, module="sample")
-    for field in ("converter_identifiers", "converter_identifier_links"):
-        assert field in model.members
-        assert field in attributes
-        assert f"| `{field}` |" in markdown
-    for field in ("labels", "converters", "prompt_target"):
+    assert "converter_identifier_links" in model.members
+    assert "converter_identifier_links" in attributes
+    assert "| `converter_identifier_links` |" in markdown
+    for field in ("labels", "converters", "prompt_target", "converter_identifiers"):
         assert field not in model.members
         assert field not in attributes
         assert f"| `{field}` |" not in markdown

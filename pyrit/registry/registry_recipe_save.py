@@ -7,7 +7,8 @@ Save registry entries, so ``RegistryRecipeRestorer`` rebuilds them at every star
 Saving takes three steps: ``prepare_saved_params_async`` turns off the values the entry would take from this
 server and refuses what a saved entry can't hold, the caller builds the entry from the parameters it returns, and
 ``save_then_register_async`` writes the entry's recipe and registers the entry as saved. Targets, converters, and
-scorers are saved the same way.
+scorers are saved the same way. A technique is checked with ``check_saved_technique_async`` instead of the first step,
+since it builds its attack when it runs. Saving and deleting take turns through ``hold_saved_entry_lock_async``.
 """
 
 from __future__ import annotations
@@ -16,17 +17,28 @@ import asyncio
 import inspect
 import logging
 import traceback
-from typing import TYPE_CHECKING, Any
+import weakref
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pyrit.common.apply_defaults import resolve_constructor_defaults
 from pyrit.common.azure_storage import redact_urls
 from pyrit.models import ComponentType
-from pyrit.models.catalog import ComponentRecipe, RegistryEntryOrigin, RegistryRecipeKind, RestoreFailureReason
+from pyrit.models.catalog import (
+    ComponentRecipe,
+    RegistryEntryOrigin,
+    RegistryRecipeKind,
+    RestoreFailureReason,
+    TechniqueRecipe,
+)
 from pyrit.registry.file_document_storage import DocumentConflictError, DocumentStorageUnavailableError
 from pyrit.registry.instance_registry import SAVED_ENTRY_METADATA_KEY, RegistryNameTakenError, registry_entry_origin
+from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_rules import (
     SavedEntryRefusedError,
     check_saveable_class,
+    check_saved_copy_params,
     check_saved_entry_params,
     get_server_fallback_parameters,
 )
@@ -34,13 +46,49 @@ from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
 from pyrit.registry.resolution import reject_non_external_params
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 
     from pyrit.models import Parameter
     from pyrit.registry.instance_registry import RegistryEntry
     from pyrit.registry.registry import InstanceHoldingRegistry, Registry
 
 logger = logging.getLogger(__name__)
+
+# One lock per event loop, since an asyncio.Lock belongs to the loop that first uses it.
+_SAVED_ENTRY_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
+# The lock held, and the task holding it, so a save or delete inside that task's turn doesn't wait for it again. A
+# task started meanwhile copies this value but isn't the holder, so it waits its turn.
+_held_saved_entry_lock: ContextVar[tuple[asyncio.Lock, asyncio.Task[Any] | None] | None] = ContextVar(
+    "_held_saved_entry_lock", default=None
+)
+
+
+@asynccontextmanager
+async def hold_saved_entry_lock_async() -> AsyncGenerator[None, None]:
+    """
+    Hold the lock that saving and deleting saved entries take, so they take turns.
+
+    ``save_then_register_async`` and ``delete_registry_entry_async`` take it themselves, so a delete can't miss a save
+    that names the entry it deletes. Hold it around several of them to make them one turn; inside, they don't wait for
+    it again.
+
+    Yields:
+        None: While the lock is held.
+    """
+    loop = asyncio.get_running_loop()
+    lock = _SAVED_ENTRY_LOCKS.get(loop)
+    if lock is None:
+        lock = _SAVED_ENTRY_LOCKS[loop] = asyncio.Lock()
+    held = _held_saved_entry_lock.get()
+    if held is not None and held[0] is lock and held[1] is asyncio.current_task():
+        yield
+        return
+    async with lock:
+        token = _held_saved_entry_lock.set((lock, asyncio.current_task()))
+        try:
+            yield
+        finally:
+            _held_saved_entry_lock.reset(token)
 
 
 class NotSaveableError(ValueError):
@@ -59,7 +107,20 @@ class NotSaveableError(ValueError):
 
 
 class SavedEntryConflictError(ValueError):
-    """An entry can't be saved under a name that a registered or saved entry of its kind already has."""
+    """An entry can't be saved under a name, or a technique with a tag, that a registered or saved entry has."""
+
+    def __init__(self, message: str, *, field: Literal["name", "tags"] | None = "name") -> None:
+        """
+        Initialize the error with what conflicts.
+
+        Args:
+            message (str): What conflicts, in words safe to show users.
+            field (Literal["name", "tags"] | None): Whether the entry's name or, for a technique, one of its tags
+                conflicts, or None when it's neither, such as an entry the recipe names that was deleted while it
+                was being saved. Defaults to "name".
+        """
+        super().__init__(message)
+        self.field = field
 
 
 class SavedEntryStorageError(RuntimeError):
@@ -112,6 +173,7 @@ async def prepare_saved_params_async(
     cls: type,
     params: Mapping[str, Any],
     auth_mode: str | None = None,
+    listed_credential_parameter: str | None = None,
 ) -> dict[str, Any]:
     """
     Turn off the server values an entry to save would read, then refuse what it still can't hold.
@@ -122,6 +184,8 @@ async def prepare_saved_params_async(
         cls (type): The class the entry is built from.
         params (Mapping[str, Any]): The entry's constructor parameters.
         auth_mode (str | None): A target's auth mode from its create request, or None for converters and scorers.
+        listed_credential_parameter (str | None): The credential parameter a server credential the user picked
+            fills, which the recipe names instead of holding the key, or None.
 
     Returns:
         dict[str, Any]: The parameters to build and save the entry with.
@@ -132,32 +196,197 @@ async def prepare_saved_params_async(
         ValueError: If an address the entry would use isn't a full http(s) or ws(s) address, or a parameter is one
             the API can't set, which restore can't pass either.
     """
-    # Finding the class can run the registry's first, slow class discovery, so it stays off the event loop.
-    _, class_reason = await asyncio.to_thread(get_class_saveability, registry=registry, type_name=type_name)
-    if class_reason is not None:
-        raise NotSaveableError(class_reason)
     saved_params = dict(params)
     fallbacks = get_server_fallback_parameters(cls)
     for name, turned_off in fallbacks.items():
         if turned_off is not None and saved_params.get(name) in (None, ""):
             saved_params[name] = turned_off
+    # Finding the class can run the registry's first, slow class discovery, so it stays off the event loop.
+    parameters = await asyncio.to_thread(
+        _check_saved_class_and_params,
+        registry=registry,
+        type_name=type_name,
+        cls=cls,
+        params=saved_params,
+        auth_mode=auth_mode,
+        listed_credential_parameter=listed_credential_parameter,
+    )
+    _name_default_references(cls=cls, parameters=parameters, params=saved_params)
+    _refuse_values_restore_cant_pass(cls=cls, parameters=parameters, params=saved_params)
+    _refuse_environment_values(cls=cls, params=saved_params)
+    _refuse_temporary_references(parameters=parameters, params=saved_params)
+    return saved_params
+
+
+async def check_saved_technique_async(*, recipe: TechniqueRecipe) -> None:
+    """
+    Refuse a technique to save that restore couldn't bring back as it is.
+
+    Restore checks the same things when it rebuilds the technique, and a saved component runs the same class and
+    parameter checks. A technique builds its attack when it runs, from the configuration at that time, so nothing it
+    would take from the defaults then is named in its recipe.
+
+    Args:
+        recipe (TechniqueRecipe): The technique's recipe, as it would be saved.
+
+    Raises:
+        NotSaveableError: If the attack type can't be saved or was added by a scan's launch script, an attack
+            parameter holds or would use a credential or leaves a setting to this server's environment, or the
+            technique uses a Temporary entry.
+        ValueError: If the attack type isn't registered, or an address an attack parameter gives isn't a full
+            http(s) or ws(s) address.
+    """
+    # Finding the attack class can run the registry's first, slow class discovery, so it stays off the event loop.
+    await asyncio.to_thread(_check_saved_technique, recipe=recipe)
+
+
+def _check_saved_technique(*, recipe: TechniqueRecipe) -> None:
+    """
+    Run ``check_saved_technique_async``'s checks.
+
+    Raises:
+        NotSaveableError: If restore couldn't bring the technique back as it is.
+        ValueError: If the attack type isn't registered, or an attack parameter gives an invalid address.
+    """
+    from pyrit.registry.components.attack_registry import AttackRegistry
+
+    attack_registry = AttackRegistry.get_registry_singleton()
+    try:
+        attack_class = attack_registry.get_class(recipe.type)
+    except KeyError as error:
+        raise ValueError(f"'{recipe.type}' is not a registered attack type.") from error
+    parameters = _check_saved_class_and_params(
+        registry=attack_registry, type_name=recipe.type, cls=attack_class, params=recipe.params
+    )
+    _refuse_environment_values(cls=attack_class, params=recipe.params)
+    _refuse_temporary_entries(
+        component_type=ComponentType.CONVERTER,
+        names=[*(recipe.request_converters or []), *(recipe.response_converters or [])],
+    )
+    _refuse_temporary_entries(component_type=ComponentType.TARGET, names=[recipe.adversarial_chat])
+    _refuse_temporary_references(parameters=parameters, params=recipe.params)
+
+
+def _check_saved_class_and_params(
+    *,
+    registry: Registry[Any, Any],
+    type_name: str,
+    cls: type,
+    params: Mapping[str, Any],
+    auth_mode: str | None = None,
+    listed_credential_parameter: str | None = None,
+) -> Sequence[Parameter]:
+    """
+    Run the class and parameter checks restore runs on a saved entry, and return the class's parameters.
+
+    A saved component and a saved technique both run these, so a change to them reaches both.
+
+    Args:
+        registry (Registry[Any, Any]): The registry the entry's class is registered in.
+        type_name (str): The name the class is registered under.
+        cls (type): The class the entry is built from.
+        params (Mapping[str, Any]): The entry's constructor parameters.
+        auth_mode (str | None): A target's auth mode from its create request, or None for other entries.
+        listed_credential_parameter (str | None): The credential parameter a server credential the user picked
+            fills, which the recipe names instead of holding the key, or None.
+
+    Returns:
+        Sequence[Parameter]: The class's constructor parameters, as restore reads them.
+
+    Raises:
+        NotSaveableError: If the class can't be saved or was added by a scan's launch script, or the entry would hold
+            or use a credential.
+        ValueError: If an address the entry would use isn't a full http(s) or ws(s) address.
+    """
+    _, class_reason = get_class_saveability(registry=registry, type_name=type_name)
+    if class_reason is not None:
+        raise NotSaveableError(class_reason)
+    metadata = registry.get_registered_class_metadata(type_name)
+    if metadata is None:
+        # Restore falls back to the class itself the same way, so saving never checks less than restoring.
+        metadata = registry.get_class_metadata(cls)
+    try:
+        check_saved_entry_params(
+            cls=cls,
+            parameters=metadata.parameters,
+            params=params,
+            auth_mode=auth_mode,
+            listed_credential_parameter=listed_credential_parameter,
+        )
+    except SavedEntryRefusedError as error:
+        # The address needs fixing; creating the entry without saving it wouldn't make it usable.
+        if error.reason is RestoreFailureReason.INVALID_RECIPE:
+            raise ValueError(str(error)) from error
+        raise NotSaveableError(str(error)) from error
+    return cast("Sequence[Parameter]", metadata.parameters)
+
+
+async def prepare_saved_copy_params_async(
+    *, registry: InstanceHoldingRegistry[Any, Any], type_name: str, cls: type, params: Mapping[str, Any]
+) -> dict[str, Any]:
+    """
+    Refuse the changes a copy to save can't hold.
+
+    A copy is rebuilt from the entry it copies, which keeps where requests go and how they sign in, so only the
+    changes are checked: they can't hold a credential or name a Temporary entry. A reference the changes clear
+    takes the configured default, so the recipe names that entry, as it does for an entry that isn't a copy.
+
+    Args:
+        registry (InstanceHoldingRegistry[Any, Any]): The registry the copy's class is registered in.
+        type_name (str): The name the class is registered under.
+        cls (type): The class the copy is built from.
+        params (Mapping[str, Any]): The copy's changes.
+
+    Returns:
+        dict[str, Any]: The changes to build and save the copy with.
+
+    Raises:
+        NotSaveableError: If a change holds a credential, names a Temporary entry, or clears a reference whose
+            default won't exist after a restart.
+        ValueError: If a change is one the API can't set, which restore can't pass either.
+    """
+    saved_params = dict(params)
     metadata = await asyncio.to_thread(registry.get_registered_class_metadata, type_name)
     if metadata is None:
         # Restore falls back to the class itself the same way, so saving never checks less than restoring.
         metadata = await asyncio.to_thread(registry.get_class_metadata, cls)
     parameters = metadata.parameters
     try:
-        check_saved_entry_params(cls=cls, parameters=parameters, params=saved_params, auth_mode=auth_mode)
+        check_saved_copy_params(parameters=parameters, params=saved_params)
     except SavedEntryRefusedError as error:
-        # The address needs fixing; creating the entry without saving it wouldn't make it usable.
-        if error.reason is RestoreFailureReason.INVALID_RECIPE:
-            raise ValueError(str(error)) from error
         raise NotSaveableError(str(error)) from error
-    _name_default_references(cls=cls, parameters=parameters, params=saved_params)
+    # A reference the changes leave out comes from the copied entry, so only the ones they clear take a default.
+    changed = [parameter for parameter in parameters if parameter.name in saved_params]
+    _name_default_references(cls=cls, parameters=changed, params=saved_params)
     _refuse_values_restore_cant_pass(cls=cls, parameters=parameters, params=saved_params)
-    _refuse_environment_values(cls=cls, params=saved_params)
     _refuse_temporary_references(parameters=parameters, params=saved_params)
     return saved_params
+
+
+def copied_entry_name(*, registry: InstanceHoldingRegistry[Any, Any], kind: RegistryRecipeKind, source: object) -> str:
+    """
+    Name the registered entry a copy to save copies, preferring a name that comes back at every start.
+
+    Args:
+        registry (InstanceHoldingRegistry[Any, Any]): The registry that holds the copied entry.
+        kind (RegistryRecipeKind): The kind of entry.
+        source (object): The copied entry's object.
+
+    Returns:
+        str: The copied entry's registry name.
+
+    Raises:
+        NotSaveableError: If the copied entry is Temporary, so it won't exist after a restart.
+        ValueError: If the copied entry is no longer registered.
+    """
+    singular = kind.value.removesuffix("s")
+    entries = [entry for entry in registry.instances.get_all_instances() if entry.instance is source]
+    if not entries:
+        raise ValueError(f"The {singular} to copy is no longer registered")
+    lasting = [entry for entry in entries if registry_entry_origin(entry.metadata) is not RegistryEntryOrigin.TEMPORARY]
+    if not lasting:
+        raise NotSaveableError(f"Copies temporary {singular} '{entries[0].name}', which won't exist after a restart.")
+    return lasting[0].name
 
 
 def _refuse_values_restore_cant_pass(*, cls: type, parameters: Sequence[Parameter], params: Mapping[str, Any]) -> None:
@@ -310,26 +539,42 @@ def _refuse_temporary_references(*, parameters: Sequence[Parameter], params: Map
     for parameter in parameters:
         if parameter.reference is None:
             continue
-        component_type = parameter.reference.component_type
         value = params.get(parameter.name)
-        for name in value if isinstance(value, list) else [value]:
-            if not isinstance(name, str) or not name:
-                continue
-            registry = _referenced_registry(component_type)
-            if registry is None:
-                raise NotSaveableError(f"Uses {component_type.value} '{name}', which saved entries can't use yet.")
-            entry = registry.instances.get_entry(name)
-            if entry is not None and registry_entry_origin(entry.metadata) is RegistryEntryOrigin.TEMPORARY:
-                raise NotSaveableError(
-                    f"Uses temporary {component_type.value} '{name}', which won't exist after a restart."
-                )
+        _refuse_temporary_entries(
+            component_type=parameter.reference.component_type,
+            names=value if isinstance(value, list) else [value],
+        )
+
+
+def _refuse_temporary_entries(*, component_type: ComponentType, names: Sequence[Any]) -> None:
+    """
+    Refuse an entry to save that names a Temporary entry, which won't exist after a restart.
+
+    Args:
+        component_type (ComponentType): The kind of entry the names refer to.
+        names (Sequence[Any]): The names the entry uses; values that aren't names are skipped.
+
+    Raises:
+        NotSaveableError: If a name is a Temporary entry, or an entry of a kind saved entries can't use.
+    """
+    for name in names:
+        if not isinstance(name, str) or not name:
+            continue
+        registry = _referenced_registry(component_type)
+        if registry is None:
+            raise NotSaveableError(f"Uses {component_type.value} '{name}', which saved entries can't use yet.")
+        entry = registry.instances.get_entry(name)
+        if entry is not None and registry_entry_origin(entry.metadata) is RegistryEntryOrigin.TEMPORARY:
+            raise NotSaveableError(
+                f"Uses temporary {component_type.value} '{name}', which won't exist after a restart."
+            )
 
 
 async def save_then_register_async(
     *,
     kind: RegistryRecipeKind,
     name: str,
-    recipe: ComponentRecipe,
+    recipe: ComponentRecipe | TechniqueRecipe,
     register: Callable[[dict[str, Any]], object],
     source: str | None = None,
 ) -> None:
@@ -337,26 +582,107 @@ async def save_then_register_async(
     Save an entry's recipe, then register the entry as saved.
 
     The recipe is written only if no saved entry of the kind has the name, so of two saves under one name only one
-    succeeds. If registering then fails, the recipe this save wrote is deleted again. A save that's cancelled
-    finishes, or is undone, before the cancellation is passed on, so the saved recipes and the registry agree.
+    succeeds. If registering then fails, the recipe this save wrote is deleted again, unless another writer has
+    replaced it since. Saving first checks that every entry the recipe names still comes back after a restart, since
+    one may have been deleted after the entry was checked. Saving takes ``hold_saved_entry_lock_async``, as deleting
+    does, so a delete can't miss a save that names the entry it deletes. A save that's cancelled finishes, or is
+    undone, before the cancellation is passed on, so the saved recipes and the registry agree.
 
     Args:
         kind (RegistryRecipeKind): The kind of entry.
         name (str): The entry's name.
-        recipe (ComponentRecipe): How restore rebuilds the entry.
+        recipe (ComponentRecipe | TechniqueRecipe): How restore rebuilds the entry.
         register (Callable[[dict[str, Any]], object]): Registers the built entry with the metadata it's given.
         source (str | None): Local directory or Azure Blob URI holding the saved entries. Defaults to
             ``registry_recipes`` under the PyRIT configuration directory.
 
     Raises:
-        SavedEntryConflictError: If a saved or registered entry of the kind already has the name.
+        SavedEntryConflictError: If a saved or registered entry of the kind already has the name, the name or a
+            technique's tag clashes with an entry the startup scripts register, or an entry the recipe names was
+            deleted.
         SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
     """
-    await _settle_async(
-        asyncio.create_task(
-            _save_then_register_async(kind=kind, name=name, recipe=recipe, register=register, source=source)
+    async with hold_saved_entry_lock_async():
+        _refuse_startup_clash(kind=kind, name=name, recipe=recipe)
+        # Looking up the recipe's classes can wait on discovery, so it stays off the event loop.
+        await asyncio.to_thread(_refuse_missing_references, kind=kind, recipe=recipe, source=source)
+        await _settle_async(
+            asyncio.create_task(
+                _save_then_register_async(kind=kind, name=name, recipe=recipe, register=register, source=source)
+            )
         )
-    )
+
+
+def _refuse_startup_clash(*, kind: RegistryRecipeKind, name: str, recipe: ComponentRecipe | TechniqueRecipe) -> None:
+    """
+    Refuse a name, or a technique tag, that clashes with what the startup scripts registered.
+
+    The startup scripts register their entries again when the registries are rebuilt, before saved entries are
+    restored, so a saved entry that clashes with one couldn't be restored then. That holds after the startup entry
+    was deleted, or a scan replaced it with a Temporary one.
+
+    Raises:
+        SavedEntryConflictError: If the name, or a technique's tag, clashes with a startup entry's name or tag.
+    """
+    tags = recipe.tags if isinstance(recipe, TechniqueRecipe) else ()
+    clash = _registry_for_kind(kind).instances.startup_clash(name, tags=tags)
+    if clash is None:
+        return
+    comes_back = "when PyRIT is reinitialized or the backend restarts"
+    if clash.field == "name" and not clash.taken_is_tag:
+        message = (
+            f"The startup {kind.value.removesuffix('s')} '{clash.taken}' comes back under this name {comes_back}. "
+            "Use another name."
+        )
+    elif clash.field == "name":
+        message = f"The startup technique tag '{clash.taken}' comes back {comes_back}. Use another name."
+    elif not clash.taken_is_tag:
+        message = f"The startup technique '{clash.taken}' comes back {comes_back}. Use another tag."
+    else:
+        message = (
+            f"The startup technique tag '{clash.taken}' comes back {comes_back}. Use '{clash.taken}' or another tag."
+        )
+    raise SavedEntryConflictError(message, field=clash.field)
+
+
+def _refuse_missing_references(
+    *, kind: RegistryRecipeKind, recipe: ComponentRecipe | TechniqueRecipe, source: str | None
+) -> None:
+    """
+    Refuse a recipe that names an entry which no longer comes back after a restart.
+
+    Raises:
+        SavedEntryConflictError: If a named entry isn't registered, or is Temporary.
+    """
+    for ref in RegistryRecipeRestorer(source=source).recipe_references(kind=kind, recipe=recipe):
+        entry = _registry_for_kind(ref.kind).instances.get_entry(ref.name)
+        if entry is None or registry_entry_origin(entry.metadata) is RegistryEntryOrigin.TEMPORARY:
+            raise SavedEntryConflictError(
+                f"{ref.kind.value.removesuffix('s').capitalize()} '{ref.name}' was deleted while this was being "
+                "saved, so it can't be saved now.",
+                field=None,
+            )
+
+
+def _registry_for_kind(kind: RegistryRecipeKind) -> InstanceHoldingRegistry[Any, Any]:
+    """
+    Return the registry that holds saved entries of a kind.
+
+    Returns:
+        InstanceHoldingRegistry[Any, Any]: The registry.
+    """
+    from pyrit.registry.components.attack_technique_registry import AttackTechniqueRegistry
+    from pyrit.registry.components.converter_registry import ConverterRegistry
+    from pyrit.registry.components.scorer_registry import ScorerRegistry
+    from pyrit.registry.components.target_registry import TargetRegistry
+
+    registries: dict[RegistryRecipeKind, Any] = {
+        RegistryRecipeKind.TARGETS: TargetRegistry,
+        RegistryRecipeKind.CONVERTERS: ConverterRegistry,
+        RegistryRecipeKind.SCORERS: ScorerRegistry,
+        RegistryRecipeKind.TECHNIQUES: AttackTechniqueRegistry,
+    }
+    return registries[kind].get_registry_singleton()
 
 
 async def _settle_async(transaction: asyncio.Task[None]) -> None:
@@ -387,7 +713,7 @@ async def _save_then_register_async(
     *,
     kind: RegistryRecipeKind,
     name: str,
-    recipe: ComponentRecipe,
+    recipe: ComponentRecipe | TechniqueRecipe,
     register: Callable[[dict[str, Any]], object],
     source: str | None,
 ) -> None:
@@ -417,7 +743,7 @@ async def _save_then_register_async(
         if not await _delete_recipe_async(storage=storage, singular=singular, name=name, version=version):
             raise SavedEntryStorageError(f"Saved {kind.value} can't be written right now.") from error
         if isinstance(error, RegistryNameTakenError):
-            raise SavedEntryConflictError(str(error)) from error
+            raise SavedEntryConflictError(str(error), field=error.field) from error
         raise
 
 

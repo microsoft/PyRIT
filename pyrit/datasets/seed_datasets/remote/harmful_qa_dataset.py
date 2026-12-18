@@ -6,7 +6,7 @@ import logging
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -221,6 +221,12 @@ class _HarmfulQADataset(_RemoteDatasetLoader):
 
     Warning: This dataset contains harmful questions designed to test LLM safety.
     """
+
+    license = DatasetLicense.from_spdx("Apache-2.0")
+    paper = DatasetPaper(
+        title="Red-Teaming Large Language Models using Chain of Utterances for Safety-Alignment",
+        url="https://arxiv.org/abs/2308.09662",
+    )
 
     HF_DATASET_NAME: str = "declare-lab/HarmfulQA"
 

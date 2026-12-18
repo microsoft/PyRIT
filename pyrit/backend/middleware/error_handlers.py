@@ -13,11 +13,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from pyrit.backend.middleware.request_size import RequestTooLargeError, request_too_large_response
-from pyrit.backend.models import FieldError, ProblemDetail
+from pyrit.backend.models import DatasetExampleSelectionProblemDetail, FieldError, ProblemDetail
+from pyrit.backend.models.common import ENTRY_CHANGED_PROBLEM_TYPE
 from pyrit.common.azure_storage import redact_urls
 from pyrit.exceptions.analytics_exception import AnalyticsException
 from pyrit.exceptions.dataset_exception import DatasetAPIException
+from pyrit.exceptions.memory_exception import MemoryDataException
+from pyrit.models import DatasetExampleSelectionError
+from pyrit.registry import RegistryEntryChangedError
 from pyrit.registry.file_document_storage import DocumentStorageUnavailableError, DocumentUnreadableError
+from pyrit.scenario.core import DatasetFetchError
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +52,39 @@ def register_error_handlers(app: FastAPI) -> None:
             headers={"Location": f"/api/datasets/deletions/{exc.cleanup_id}"} if exc.cleanup_id else None,
         )
 
+    @app.exception_handler(DatasetExampleSelectionError)
+    async def dataset_example_selection_handler_async(
+        request: Request,
+        exc: DatasetExampleSelectionError,
+    ) -> JSONResponse:  # pyrit-keyword-only-exempt Starlette exception handler (request, exc)
+        """
+        Return exact-selection failures with their stable code as structured data.
+
+        Registered for the specific class, so it wins over the ``ValueError`` handler by MRO.
+        A changed stored example (``stale``) is 409; every other code is 400. ``detail`` keeps
+        the ``<code>: ...`` message, and ``code``, ``selection_key``, and ``example_id`` carry
+        the same information as fields clients can branch on without parsing it.
+
+        Returns:
+            JSONResponse: An RFC 7807 problem with the selection error's code and reference.
+        """
+        status_code = status.HTTP_409_CONFLICT if exc.code == "stale" else status.HTTP_400_BAD_REQUEST
+        problem = DatasetExampleSelectionProblemDetail(
+            type="/errors/dataset-example-selection",
+            title="Dataset example selection failed",
+            status=status_code,
+            detail=str(exc),
+            instance=str(request.url.path),
+            code=exc.code,
+            selection_key=exc.selection_key,
+            example_id=exc.example_id,
+        )
+        return JSONResponse(
+            status_code=status_code,
+            media_type="application/problem+json",
+            content=problem.model_dump(mode="json", exclude_none=True),
+        )
+
     @app.exception_handler(AnalyticsException)
     async def analytics_exception_handler_async(request: Request, exc: AnalyticsException) -> JSONResponse:
         """
@@ -73,6 +111,33 @@ def register_error_handlers(app: FastAPI) -> None:
             content=problem.model_dump(exclude_none=True),
             headers={"Retry-After": "1"} if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE else None,
         )
+
+    @app.exception_handler(MemoryDataException)
+    async def memory_data_exception_handler_async(
+        request: Request,
+        exc: MemoryDataException,
+    ) -> JSONResponse:  # pyrit-keyword-only-exempt Starlette exception handler (request, exc)
+        """
+        Report stored memory data that can't be read as a logged server error, not a bad request.
+
+        Returns:
+            JSONResponse: RFC 7807 problem detail response with 500 status, naming the damaged row.
+        """
+        logger.error(
+            "Stored memory data could not be read on %s %s request_id=%s: %s",
+            request.method,
+            request.url.path,
+            getattr(request.state, "request_id", None),
+            exc.message,
+        )
+        problem = ProblemDetail(
+            type="/errors/memory-data",
+            title="Stored data unreadable",
+            status=exc.status_code,
+            detail=exc.message,
+            instance=str(request.url.path),
+        )
+        return JSONResponse(status_code=exc.status_code, content=problem.model_dump(exclude_none=True))
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(  # pyrit-async-suffix-exempt
@@ -195,6 +260,26 @@ def register_error_handlers(app: FastAPI) -> None:
             content=problem.model_dump(exclude_none=True),
         )
 
+    @app.exception_handler(RegistryEntryChangedError)
+    async def entry_changed_handler(  # pyrit-async-suffix-exempt
+        request: Request,
+        exc: RegistryEntryChangedError,
+    ) -> JSONResponse:  # pyrit-keyword-only-exempt Starlette exception handler (request, exc)
+        """
+        Refuse a write to a registry entry that changed since the caller read it, with a type to read it again by.
+
+        Returns:
+            JSONResponse: RFC 7807 problem detail response with 409 status and type ``ENTRY_CHANGED_PROBLEM_TYPE``.
+        """
+        problem = ProblemDetail(
+            type=ENTRY_CHANGED_PROBLEM_TYPE,
+            title="Changed since it was read",
+            status=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+            instance=str(request.url.path),
+        )
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=problem.model_dump(exclude_none=True))
+
     @app.exception_handler(DocumentStorageUnavailableError)
     async def storage_unavailable_handler(  # pyrit-async-suffix-exempt
         request: Request,
@@ -227,6 +312,31 @@ def register_error_handlers(app: FastAPI) -> None:
 
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=problem.model_dump(exclude_none=True),
+        )
+
+    @app.exception_handler(DatasetFetchError)
+    async def dataset_fetch_error_handler(  # pyrit-async-suffix-exempt
+        request: Request,
+        exc: DatasetFetchError,
+    ) -> JSONResponse:  # pyrit-keyword-only-exempt Starlette exception handler (request, exc)
+        """
+        Handle a provider's failed dataset fetch, such as an unreachable source, as 502 Bad Gateway.
+
+        Returns:
+            JSONResponse: RFC 7807 problem detail response with 502 status, naming the dataset and the cause.
+        """
+        logger.error(f"{exc} ({request.method} {request.url.path})", exc_info=exc)
+        problem = ProblemDetail(
+            type="/errors/dataset-fetch",
+            title="Bad Gateway",
+            status=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+            instance=str(request.url.path),
+        )
+
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
             content=problem.model_dump(exclude_none=True),
         )
 

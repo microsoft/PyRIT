@@ -27,6 +27,7 @@ from pyrit.models import (
     RequestGenerationInfo,
     RequestTraceContext,
     TargetIdentifier,
+    TokenLogprobs,
     ToolCaptureCoverage,
     ToolDefinition,
     WebSearchConfig,
@@ -218,7 +219,8 @@ class PromptTarget(Identifiable):
     # one), each mapped to whether an empty value takes this server's setting. A saved target sets
     # each one that would, since a server setting can carry a credential, and none can carry a
     # credential itself: a user name or password, a SAS token, a fragment, or a query other than
-    # ``api-version``.
+    # ``api-version``. When a non-administrator sets one through the create-target API, the target
+    # doesn't use this server's ``server_fallback_parameters`` or ``server_header_variables``.
     destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({})
 
     # Environment variables the target's client reads extra headers from, whatever the target's own
@@ -232,6 +234,14 @@ class PromptTarget(Identifiable):
 
     # Why this target type can't be saved even without a credential, or None when it can.
     not_saveable_reason: ClassVar[str | None] = None
+
+    # The parameter a server credential from the administrator's list fills with its key, and the parameter
+    # whose address must be the credential's endpoint; None when the target can't use one.
+    listed_credential_parameters: ClassVar[tuple[str, str] | None] = None
+
+    # The parameter that takes extra request headers as a JSON object, or None. With a server credential, these
+    # can't include headers that change where or how a request is sent.
+    request_headers_parameter: ClassVar[str | None] = None
 
     # Constructor parameters that choose where requests go or how they authenticate. A private
     # copy built from API input keeps its source's values for these, so a credential stays
@@ -509,6 +519,8 @@ class PromptTarget(Identifiable):
             # A resent request must not keep the identifiers of its earlier send if this one is rejected.
             ProviderTraceReference.clear_metadata(piece.prompt_metadata)
             RequestGenerationInfo.clear_metadata(piece.prompt_metadata)
+            # Clear response evidence before normalization can copy the outbound request.
+            TokenLogprobs.clear_metadata(piece.prompt_metadata)
             piece.prompt_metadata[RequestTraceContext.REQUEST_METADATA_KEY] = 1
         message.validate()
         generation_config = self.validate_request_generation_config(message)

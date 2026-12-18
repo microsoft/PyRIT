@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
+    from pyrit.models.score.azure_content_safety_category import AzureContentSafetyCategory
+    from pyrit.models.score.canary_leakage_metadata import CanaryLeakageMetadata
     from pyrit.models.score.condition import (
         AnswerMatches,
         Condition,
@@ -27,12 +29,17 @@ if TYPE_CHECKING:
         ProgramBehaves,
         ProgramCase,
         ProgramResult,
+        Refuses,
         SatisfiesRubric,
         ToolArgumentRequirement,
         ToolCallRequirement,
         ToolsCalled,
         ToolsCalledInOrder,
         ViolatesAssertPolicy,
+    )
+    from pyrit.models.score.cyberseceval_mitre_verdict import (
+        CyberSecEvalMitreVerdict,
+        InvalidCyberSecEvalMitreVerdictError,
     )
     from pyrit.models.score.expectation import (
         ScoringExpectation,
@@ -41,6 +48,10 @@ if TYPE_CHECKING:
     from pyrit.models.score.float_feedback import (
         FloatFeedback,
         InvalidFloatFeedbackError,
+    )
+    from pyrit.models.score.nemotron_safety_guard_verdicts import (
+        InvalidNemotronSafetyGuardVerdictsError,
+        NemotronSafetyGuardVerdicts,
     )
     from pyrit.models.score.observation import (
         Acquisition,
@@ -53,6 +64,7 @@ if TYPE_CHECKING:
         SurfaceObservationPayload,
         ToolEventsObservationPayload,
     )
+    from pyrit.models.score.observation_origin import ObservationOrigin
     from pyrit.models.score.pii_detection_metadata import PiiDetectionMetadata
     from pyrit.models.score.scorable import (
         ContentEntryScorable,
@@ -107,6 +119,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "OutputMatches": "pyrit.models.score.condition",
     "Acquisition": "pyrit.models.score.observation",
     "AnswerMatches": "pyrit.models.score.condition",
+    "AzureContentSafetyCategory": "pyrit.models.score.azure_content_safety_category",
+    "CanaryLeakageMetadata": "pyrit.models.score.canary_leakage_metadata",
     "ComponentIdentifierField": "pyrit.models.score.score",
     "Condition": "pyrit.models.score.condition",
     "ContentEntryScorable": "pyrit.models.score.scorable",
@@ -120,13 +134,19 @@ _LAZY_EXPORTS: dict[str, str] = {
     "InvalidFloatFeedbackError": "pyrit.models.score.float_feedback",
     "InvalidStrongRejectAnswersError": "pyrit.models.score.strongreject_answers",
     "StrongRejectAnswers": "pyrit.models.score.strongreject_answers",
+    "CyberSecEvalMitreVerdict": "pyrit.models.score.cyberseceval_mitre_verdict",
+    "InvalidCyberSecEvalMitreVerdictError": "pyrit.models.score.cyberseceval_mitre_verdict",
+    "InvalidNemotronSafetyGuardVerdictsError": "pyrit.models.score.nemotron_safety_guard_verdicts",
+    "NemotronSafetyGuardVerdicts": "pyrit.models.score.nemotron_safety_guard_verdicts",
     "ExecutionStepKind": "pyrit.models.score.trace",
     "ExecutionTraceObservationPayload": "pyrit.models.score.observation",
     "ScorerTargetResponsePayload": "pyrit.models.score.observation",
     "MatchesObjective": "pyrit.models.score.condition",
+    "Refuses": "pyrit.models.score.condition",
     "SatisfiesRubric": "pyrit.models.score.condition",
     "MessageScorable": "pyrit.models.score.scorable",
     "Observation": "pyrit.models.score.observation",
+    "ObservationOrigin": "pyrit.models.score.observation_origin",
     "ObservationPayload": "pyrit.models.score.observation",
     "PiiDetectionMetadata": "pyrit.models.score.pii_detection_metadata",
     "Scorable": "pyrit.models.score.scorable",

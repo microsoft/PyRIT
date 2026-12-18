@@ -92,6 +92,7 @@ describe("MainLayout", () => {
     expect(skipLink.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(banner.compareDocumentPosition(subtitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole("main")).not.toContainElement(banner);
+    expect(await screen.findByText("Co-PyRIT 1.0.0")).toBeInTheDocument();
   });
 
   it("renders the header with title and subtitle", async () => {

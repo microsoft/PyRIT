@@ -22,7 +22,7 @@ import {
 } from '@/components/ScenarioSuites/suiteMembers'
 import { useScenarioSuiteLibrary } from '@/hooks/useScenarioSuiteLibrary'
 import { type SuiteMutationOutcome, useScenarioSuiteMutations } from '@/hooks/useScenarioSuiteMutations'
-import type { ScenarioPresetResponse, ScenarioSuiteResponse } from '@/types'
+import type { ScenarioPresetResponse, ScenarioSuiteResponse, ScorerInstance } from '@/types'
 import { fluentRef } from '@/utils/fluentRef'
 
 import AddSuiteScenarioDialog from './AddSuiteScenarioDialog'
@@ -31,6 +31,13 @@ import NewSuiteDialog from './NewSuiteDialog'
 import RegistrySuiteCard from './RegistrySuiteCard'
 import RegistryUnusedScenarios, { type ScenarioRefusal } from './RegistryUnusedScenarios'
 import { useScenarioPresetRegistryStyles } from './ScenarioPresetRegistry.styles'
+
+interface ScenarioPresetRegistryProps {
+  /** Registered scorers offered as a new scenario's objective scorer. */
+  scorers: ScorerInstance[]
+  scorersLoading?: boolean | undefined
+  scorersError?: string | null | undefined
+}
 
 interface SharedEdit {
   readonly presetName: string
@@ -66,7 +73,9 @@ function unusedScenarios(
  * of scenarios that the Scanner launches together; this page creates presets and adds,
  * edits, and removes the scenarios inside them.
  */
-export default function ScenarioPresetRegistry() {
+export default function ScenarioPresetRegistry({
+  scorers = [], scorersLoading, scorersError,
+}: Partial<ScenarioPresetRegistryProps>) {
   const styles = useScenarioPresetRegistryStyles()
   const navigate = useNavigate()
   // Links such as the Scanner's Create a preset open the New preset dialog through this route.
@@ -339,6 +348,9 @@ export default function ScenarioPresetRegistry() {
         <NewSuiteDialog
           scenarios={scenarioOptions}
           savedScenarios={savedScenarios}
+          scorers={scorers}
+          scorersLoading={scorersLoading}
+          scorersError={scorersError}
           existingNames={new Set(library.suites.map((item) => item.suite.name))}
           onCreate={mutations.createSuite}
           onCreated={(name) => {
@@ -353,6 +365,9 @@ export default function ScenarioPresetRegistry() {
           suiteName={adding.suite.name}
           scenarios={scenarioOptions}
           savedScenarios={savedScenarios}
+          scorers={scorers}
+          scorersLoading={scorersLoading}
+          scorersError={scorersError}
           onAdd={async (scenario, retry) => {
             const outcome = await mutations.addScenario(adding, scenario, retry)
             if (outcome.status === 'done') setCardOpen(adding.suite.name, true)

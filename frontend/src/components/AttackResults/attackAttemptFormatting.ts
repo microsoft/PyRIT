@@ -1,14 +1,28 @@
-import type { ScenarioProgressCounts, ScenarioProgressResult, ScenarioRunPlanAtomicGroup } from '@/types'
-import { formatAnalyticsPercent } from '@/utils/attackAnalytics'
+import type {
+  OutcomeStatistics, ScenarioProgressCounts, ScenarioProgressResult, ScenarioRunPlanAtomicGroup,
+} from '@/types'
+import { analyticsSuccessCountsLabel, formatAnalyticsPercent } from '@/utils/attackAnalytics'
 
 const OBJECTIVE_PREVIEW_LENGTH = 96
 
+/** Every scan success rate counts successes among decided results; errors and undetermined results are left out. */
+export function formatDecidedSuccess(outcomes: OutcomeStatistics): string {
+  return outcomes.success_rate_decided === null ? 'Undetermined' : formatAnalyticsPercent(outcomes.success_rate_decided)
+}
+
 export function formatProgressSuccess(counts: ScenarioProgressCounts): string {
-  if (counts.outcomes) {
-    return counts.outcomes.success_rate_decided === null ? 'Undetermined'
-      : formatAnalyticsPercent(counts.outcomes.success_rate_decided)
-  }
+  if (counts.outcomes) return formatDecidedSuccess(counts.outcomes)
   return counts.success_percentage === null ? 'Undetermined' : `${counts.success_percentage}%`
+}
+
+/**
+ * The fraction behind a progress success rate, such as "1 success / 3 decided". Counts saved before
+ * outcome breakdowns divide by every result, so their fraction says so.
+ */
+export function progressSuccessCounts(counts: ScenarioProgressCounts): string | undefined {
+  if (counts.outcomes) return analyticsSuccessCountsLabel(counts.outcomes)
+  if (counts.success_percentage === null) return undefined
+  return analyticsSuccessCountsLabel({ successes: counts.succeeded, total_decided: 0, total_results: counts.completed }, 'all')
 }
 
 /**

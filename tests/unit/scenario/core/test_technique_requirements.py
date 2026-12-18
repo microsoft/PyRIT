@@ -32,7 +32,10 @@ from pyrit.scenario import (
     IncompatibleTechniquePolicy,
     TechniqueRequirements,
 )
-from pyrit.scenario.core.technique_requirements import filter_seed_groups, prepare_seed_group
+from pyrit.scenario.core.technique_requirements import (
+    filter_seed_groups,
+    prepare_seed_group,
+)
 from tests.unit.mocks import MockPromptTarget
 
 

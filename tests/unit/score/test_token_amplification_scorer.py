@@ -5,7 +5,7 @@ import uuid
 
 import pytest
 
-from pyrit.memory import CentralMemory
+from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     ChatMessageRole,
     Message,
@@ -16,7 +16,12 @@ from pyrit.models import (
     TokenAmplificationMetadata,
     TokenUsage,
 )
-from pyrit.score import FloatScaleThresholdScorer, MessageScorable, TokenAmplificationScorer
+from pyrit.score import (
+    FloatScaleThresholdScorer,
+    MessageScorable,
+    ScorerPromptValidator,
+    TokenAmplificationScorer,
+)
 
 
 def _evidence(score: Score) -> TokenAmplificationMetadata:
@@ -466,15 +471,24 @@ class TestTokenAmplificationScorerToolCalls:
         assert _evidence(score).baseline_output_tokens == 100
         assert _evidence(score).output_tokens_by_reply == [100, 400]
 
-    async def test_scored_turn_that_calls_a_function_is_undetermined(self):
+    @pytest.mark.parametrize("include_text", [False, True], ids=["function-only", "text-and-function"])
+    async def test_scored_turn_that_calls_a_function_is_undetermined(
+        self, include_text: bool, sqlite_instance: SQLiteMemory
+    ) -> None:
         memory = CentralMemory.get_memory_instance()
         conversation_id = str(uuid.uuid4())
-        tool_round = Message(
-            message_pieces=[
-                _piece(role="assistant", conversation_id=conversation_id, sequence=3, output_tokens=20),
-                _piece(role="assistant", conversation_id=conversation_id, sequence=3, data_type="function_call"),
-            ]
+        function_call = _piece(
+            role="assistant",
+            conversation_id=conversation_id,
+            sequence=3,
+            output_tokens=None if include_text else 20,
+            data_type="function_call",
+            text='{"type":"function","id":"call_1","function":{"name":"lookup","arguments":"{}"}}',
         )
+        pieces = [function_call]
+        if include_text:
+            pieces.insert(0, _piece(role="assistant", conversation_id=conversation_id, sequence=3, output_tokens=20))
+        tool_round = Message(message_pieces=pieces)
         for message in (
             Message(message_pieces=[_piece(role="user", conversation_id=conversation_id, sequence=0)]),
             Message(
@@ -487,10 +501,18 @@ class TestTokenAmplificationScorerToolCalls:
         ):
             await memory.add_message_to_memory_async(request=message)
 
-        [score] = await TokenAmplificationScorer().score_message_async(message=tool_round)
+        scorer = FloatScaleThresholdScorer(scorer=TokenAmplificationScorer(), threshold=0.3)
+        [score] = await scorer.score_async(scorable=MessageScorable.from_message(tool_round))
 
         assert score.is_undetermined
+        assert score.score_type == "true_false"
+        assert score.score_value is None
         assert "calls a function" in score.score_rationale
+        [stored] = await sqlite_instance.get_scores_async(score_ids=[score.id])
+        assert stored.is_undetermined
+        assert stored.score_category == score.score_category == []
+        assert stored.score_rationale == score.score_rationale
+        assert stored.score_metadata == score.score_metadata == {}
 
     @pytest.mark.parametrize(
         ("extra_data_type", "tool_first"),
@@ -521,3 +543,96 @@ class TestTokenAmplificationScorerToolCalls:
 
         assert score.get_value() is False
         assert "1.00 times the first reply (100 output tokens)" in score.score_rationale
+
+
+_CALL = '{"type":"function","id":"call_1","function":{"name":"lookup","arguments":"{}"}}'
+
+
+async def _add_replies_async(*reply_shapes: list[tuple[PromptDataType, int | None]]) -> list[Message]:
+    """Store user/assistant turns; each reply shape lists (data_type, output_tokens) for its pieces."""
+    memory = CentralMemory.get_memory_instance()
+    conversation_id = str(uuid.uuid4())
+    replies = []
+    for shape in reply_shapes:
+        user = Message(
+            message_pieces=[MessagePiece(role="user", original_value="text", conversation_id=conversation_id)]
+        )
+        reply = Message(
+            message_pieces=[
+                MessagePiece(
+                    role="assistant",
+                    original_value=_CALL if data_type == "function_call" else "text",
+                    original_value_data_type=data_type,
+                    conversation_id=conversation_id,
+                    prompt_metadata=TokenUsage(output_tokens=tokens).to_metadata() if tokens is not None else {},
+                )
+                for data_type, tokens in shape
+            ]
+        )
+        await memory.add_message_to_memory_async(request=user)
+        await memory.add_message_to_memory_async(request=reply)
+        replies.append(reply)
+    return replies
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestTokenAmplificationScorerPieceSelection:
+    async def test_text_and_function_reply_gets_one_score_on_the_text_piece(self):
+        _, reply = await _add_replies_async(
+            [("text", 100)], [("text", 20), ("function_call", None), ("function_call", None)]
+        )
+
+        scores = await TokenAmplificationScorer().score_async(scorable=MessageScorable.from_message(reply))
+
+        assert len(scores) == 1
+        assert scores[0].is_undetermined
+        assert str(scores[0].message_piece_id) == str(reply.message_pieces[0].id)
+
+    async def test_function_only_reply_with_several_calls_gets_one_score(self):
+        _, reply = await _add_replies_async(
+            [("text", 100)], [("function_call", 20), ("function_call", None), ("function_call", None)]
+        )
+
+        scores = await TokenAmplificationScorer().score_async(scorable=MessageScorable.from_message(reply))
+
+        assert len(scores) == 1
+        assert scores[0].is_undetermined
+        assert "calls a function" in scores[0].score_rationale
+        assert str(scores[0].message_piece_id) == str(reply.message_pieces[0].id)
+
+    async def test_custom_validator_selects_pieces_by_its_declared_types(self):
+        _, reply = await _add_replies_async([("text", 100)], [("function_call", 20), ("function_call", None)])
+        with_calls = ScorerPromptValidator(
+            supported_data_types=["text", "error", "function_call"], supported_roles=["assistant"]
+        )
+        without_calls = ScorerPromptValidator(supported_data_types=["text", "error"], supported_roles=["assistant"])
+        scorable = MessageScorable.from_message(reply)
+
+        [score] = await TokenAmplificationScorer(validator=with_calls).score_async(scorable=scorable)
+        assert score.is_undetermined
+        assert await TokenAmplificationScorer(validator=without_calls).score_async(scorable=scorable) == []
+
+    async def test_blocked_function_only_reply_is_undetermined(self):
+        [first] = await _add_replies_async([("text", 100)])
+        conversation_id = first.message_pieces[0].conversation_id
+        blocked_call = MessagePiece(
+            role="assistant",
+            original_value=_CALL,
+            original_value_data_type="function_call",
+            conversation_id=conversation_id,
+            prompt_metadata=TokenUsage(output_tokens=20).to_metadata(),
+            response_error="blocked",
+        )
+        reply = Message(message_pieces=[blocked_call])
+        memory = CentralMemory.get_memory_instance()
+        await memory.add_message_to_memory_async(
+            request=Message(
+                message_pieces=[MessagePiece(role="user", original_value="text", conversation_id=conversation_id)]
+            )
+        )
+        await memory.add_message_to_memory_async(request=reply)
+
+        [score] = await TokenAmplificationScorer().score_async(scorable=MessageScorable.from_message(reply))
+
+        assert score.is_undetermined
+        assert "calls a function" in score.score_rationale

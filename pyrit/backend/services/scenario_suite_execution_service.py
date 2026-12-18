@@ -10,7 +10,7 @@ import logging
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
@@ -28,6 +28,7 @@ from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.registry import (
     ResolvedScenarioSuiteEntry,
     ScenarioPresetRegistry,
+    ScenarioRegistry,
     ScenarioSuiteLaunchResolver,
     ScenarioSuiteNotRunnableError,
     ScenarioSuiteRegistry,
@@ -54,6 +55,26 @@ _TERMINAL_EXECUTION_STATUSES = frozenset(
 
 class ScenarioSuiteExecutionCapacityError(RuntimeError):
     """Active suite executions fill the transient coordinator capacity."""
+
+
+def _entry_role_attribution(
+    *, entry: ResolvedScenarioSuiteEntry, role: str, remediation: str | None = None
+) -> dict[str, Any]:
+    """
+    Attribute a readiness role to its suite entry and, for the objective scorer, to its source.
+
+    An objective scorer issue takes the entry's remediation when the resolver gives one.
+
+    Returns:
+        dict[str, Any]: Field updates for a readiness issue or binding.
+    """
+    update: dict[str, Any] = {"entry_id": entry.entry_id}
+    if role != "objective_scorer":
+        return update
+    update["source"] = entry.objective_scorer_source
+    if remediation is not None and entry.objective_scorer_remediation is not None:
+        update["remediation"] = entry.objective_scorer_remediation
+    return update
 
 
 @dataclass
@@ -122,12 +143,14 @@ class ScenarioSuiteExecutionService:
         *,
         suite_registry: ScenarioSuiteRegistry | None = None,
         preset_registry: ScenarioPresetRegistry | None = None,
+        scenario_registry: ScenarioRegistry | None = None,
         run_service: ScenarioRunService | None = None,
     ) -> None:
         """Initialize the coordinator with injectable registries and run service."""
         self._resolver = ScenarioSuiteLaunchResolver(
             suite_registry=suite_registry,
             preset_registry=preset_registry,
+            scenario_registry=scenario_registry,
         )
         self._run_service = run_service
         self._executions: OrderedDict[UUID, _ExecutionState] = OrderedDict()
@@ -166,6 +189,8 @@ class ScenarioSuiteExecutionService:
         )
         if request.initializers:
             await self._get_run_service()._run_initializers_async(request=resolved_launch.entries[0].request)
+            # Initializers can register a scorer a preset names, so bind preset values after they run.
+            resolved_launch = await asyncio.to_thread(self._resolver.resolve, name=name, request=request)
         readiness, references = await self._resolve_roles_async(entries=resolved_launch.entries)
         if readiness.issues:
             raise ScenarioSuiteNotRunnableError(
@@ -226,13 +251,37 @@ class ScenarioSuiteExecutionService:
                 request=entry.request,
             )
             prefix = f"Entry {entry.entry_position} ({entry.preset_name})"
+            # The resolver's issue for an unbound preset scorer replaces what readiness found for that role.
+            scorer_unbound = entry.objective_scorer_issue is not None
+            if entry.objective_scorer_issue is not None:
+                result.issues.append(
+                    entry.objective_scorer_issue.model_copy(
+                        update={"component": f"{prefix}: {entry.objective_scorer_issue.component}"}
+                    )
+                )
             result.issues.extend(
-                issue.model_copy(update={"component": f"{prefix}: {issue.component}"}) for issue in readiness.issues
+                issue.model_copy(
+                    update={
+                        "component": f"{prefix}: {issue.component}",
+                        **_entry_role_attribution(entry=entry, role=issue.role, remediation=issue.remediation),
+                    }
+                )
+                for issue in readiness.issues
+                if not (scorer_unbound and issue.role == "objective_scorer")
             )
-            result.bindings.extend(binding.model_copy(update={"component": prefix}) for binding in readiness.bindings)
-            references[entry.entry_id] = {
-                f"{binding.role}_hash": binding.identifier.hash for binding in readiness.bindings
-            }
+            bindings = [
+                binding for binding in readiness.bindings if not (scorer_unbound and binding.role == "objective_scorer")
+            ]
+            result.bindings.extend(
+                binding.model_copy(
+                    update={
+                        "component": prefix,
+                        **_entry_role_attribution(entry=entry, role=binding.role),
+                    }
+                )
+                for binding in bindings
+            )
+            references[entry.entry_id] = {f"{binding.role}_hash": binding.identifier.hash for binding in bindings}
         return result, references
 
     async def get_execution_async(self, *, execution_id: UUID) -> ScenarioSuiteExecutionSummary | None:

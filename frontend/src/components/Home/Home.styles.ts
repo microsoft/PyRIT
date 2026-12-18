@@ -173,6 +173,7 @@ export const useHomeStyles = makeStyles({
     overflow: 'hidden',
     display: '-webkit-box',
     WebkitLineClamp: 2,
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- Required alongside WebkitLineClamp for multi-line ellipsis.
     WebkitBoxOrient: 'vertical',
   },
   operationCard: {

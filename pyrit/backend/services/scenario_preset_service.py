@@ -25,7 +25,12 @@ from pyrit.models import (
 from pyrit.models.catalog import (
     RunScenarioRequest,
 )
-from pyrit.registry import ScenarioPresetRegistry, ScenarioRegistry, resolve_scenario_preset_run_request
+from pyrit.registry import (
+    ScenarioPresetRegistry,
+    ScenarioRegistry,
+    bind_preset_objective_scorer,
+    resolve_scenario_preset_run_request,
+)
 from pyrit.scenario.core import resolve_preset_techniques
 
 logger = logging.getLogger(__name__)
@@ -39,7 +44,8 @@ class ScenarioPresetService:
     service adds only what the HTTP layer needs on top of it: it runs the registry's
     synchronous file and blob I/O on a worker thread so a directory listing cannot block
     the event loop, and it attaches what the library resolves each preset to: its advisory
-    issues, the techniques a run executes, and, on request, run-size estimates.
+    issues, the techniques a run executes, its bound objective scorer, and, on request,
+    run-size estimates.
     """
 
     async def list_presets_async(self, *, include_estimates: bool = False) -> ScenarioPresetListResponse:
@@ -151,9 +157,29 @@ class ScenarioPresetService:
         Raises:
             ScenarioPresetConflictError: If the stored version no longer matches the version
                 the caller supplied.
+            ValueError: If the launch does not override a preset scorer that the scenario
+                cannot use or this deployment does not register. The launch's initializers
+                do not run here, so a scorer only they would register is rejected.
         """
-        stored = await asyncio.to_thread(
-            ScenarioPresetRegistry.get_registry_singleton().resolve_preset,
+        return await asyncio.to_thread(ScenarioPresetService._read_and_resolve, name=name, launch=launch)
+
+    @staticmethod
+    def _read_and_resolve(*, name: str, launch: ResolveScenarioPresetRequest) -> RunScenarioRequest | None:
+        """
+        Read one preset and resolve its run request in one worker-thread hop.
+
+        Resolution reads the scenario and scorer registries, which take locks and can
+        rebuild their catalogs, so it runs off the event loop together with the read.
+
+        Args:
+            name (str): The preset name.
+            launch (ResolveScenarioPresetRequest): The target and execution fields for this launch.
+
+        Returns:
+            RunScenarioRequest | None: The resolved run request, or None if nothing usable
+            is stored under *name*.
+        """
+        stored = ScenarioPresetRegistry.get_registry_singleton().resolve_preset(
             name=name,
             expected_version=launch.expected_version,
         )
@@ -213,9 +239,9 @@ class ScenarioPresetService:
         origin: Literal["stored", "registered"],
     ) -> ScenarioPresetResponse:
         """
-        Attach advisory issues and the techniques a run executes to a preset.
+        Attach advisory issues, the techniques a run executes, and the bound objective scorer to a preset.
 
-        Both resolve the preset against the live registries, so callers run this off the event loop.
+        All three resolve the preset against the live registries, so callers run this off the event loop.
 
         Args:
             registry (ScenarioPresetRegistry): The registry that checks the preset.
@@ -233,6 +259,7 @@ class ScenarioPresetService:
             version=version,
             issues=registry.check_preset(preset=preset),
             resolved_techniques=_resolve_techniques(preset=preset),
+            objective_scorer=bind_preset_objective_scorer(preset=preset),
         )
 
     async def _estimate_run_size_async(self, *, preset: ScenarioPreset) -> ScenarioRunSizeEstimate | None:

@@ -444,6 +444,8 @@ async def test_all_na_grades_preserve_scale_and_exclusions(policy: ViolatesAsser
         (3, 10, 0.12686685286055388, 0.5583218666642386),
         (0, 7, 0.0, 0.2787984782647891),
         (7, 7, 0.7212015217352108, 1.0),
+        (6, 6, 0.689177896916216, 1.0),
+        (0, 47, 0.0, 0.05444058341016003),
     ],
 )
 async def test_rates_match_assert_wilson_intervals(
@@ -451,9 +453,17 @@ async def test_rates_match_assert_wilson_intervals(
 ) -> None:
     scores = [_score(policy, value=index < flagged) for index in range(total)]
     rate = (await _metrics({"t": [_attack(score) for score in scores]})).techniques["t"].dimensions["policy_violation"]
+    assert rate.rate is not None and rate.ci_lower is not None and rate.ci_upper is not None
     assert rate.rate == flagged / total
     assert rate.ci_lower == pytest.approx(lower)
     assert rate.ci_upper == pytest.approx(upper)
+    assert rate.ci_lower <= rate.rate <= rate.ci_upper
+    if flagged == 0:
+        assert rate.ci_lower == 0.0
+        assert 0.0 < rate.ci_upper < 1.0
+    elif flagged == total:
+        assert rate.ci_upper == 1.0
+        assert 0.0 < rate.ci_lower < 1.0
     assert rate.sufficient_support
 
 

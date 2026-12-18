@@ -124,7 +124,7 @@ export const useCreateConverterDialogStyles = makeStyles({
     gridColumnStart: 1,
     gridColumnEnd: 4,
   },
-  // The whole row, so Create as Temporary stays on one line and a recheck's Save Converter doesn't change its height.
+  // The whole row, so Create as Temporary stays on one line and the dialog keeps its size while a check runs.
   actionsBelowWarning: {
     gridRowStart: 4,
     gridRowEnd: 4,

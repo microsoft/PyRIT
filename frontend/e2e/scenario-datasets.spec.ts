@@ -114,6 +114,51 @@ async function setLimit(page: Page, label: string, value: string): Promise<void>
   await expect(input).toHaveCount(0)
 }
 
+/** Where the sticky Scanner header is, so a check can prove the app shell didn't move. */
+async function scannerHeaderBox(page: Page): Promise<{ x: number, y: number, width: number, height: number }> {
+  const box = await page.locator('header[data-tour="feature-tabs"]').boundingBox()
+  expect(box).not.toBeNull()
+  return box!
+}
+
+/** The focused field sits below the sticky Scanner header, and the header (with the app shell) stayed put. */
+async function expectFieldClearOfHeader(page: Page, field: Locator, header: { y: number, height: number }): Promise<void> {
+  await expect(field).toBeFocused()
+  expect(await scannerHeaderBox(page)).toEqual(header)
+  const box = await field.boundingBox()
+  expect(box).not.toBeNull()
+  expect(box!.y).toBeGreaterThanOrEqual(header.y + header.height)
+  expect(await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)).toBe(0)
+}
+
+/**
+ * Launch scan lists a missing target and focuses its Go to link, so the list stays in view; Go to Objective Target
+ * brings the field into view below the sticky Scanner header, from there or from the bottom of the form, without
+ * moving the app shell.
+ */
+async function expectTargetProblem(page: Page, testInfo: TestInfo, launch: Locator): Promise<void> {
+  const header = await scannerHeaderBox(page)
+  await launch.focus()
+  await launch.press('Enter')
+  const problems = page.getByTestId('launch-problems')
+  await expect(problems).toContainText("This scan can't launch yet:")
+  await expect(problems.getByRole('listitem')).toHaveText(['Select a target.Go to Objective Target'])
+  const targetSelect = page.getByTestId('scenario-target-select')
+  await expect(targetSelect).toHaveAttribute('aria-invalid', 'true')
+  const goTo = problems.getByRole('button', { name: 'Go to Objective Target', exact: true })
+  await expect(goTo).toBeFocused()
+  await expect(problems).toBeInViewport({ ratio: 1 })
+  expect(await scannerHeaderBox(page)).toEqual(header)
+  await goTo.press('Enter')
+  await expectFieldClearOfHeader(page, targetSelect, header)
+
+  await page.getByTestId('scenario-detail').evaluate((form: HTMLElement) => { form.scrollTop = form.scrollHeight })
+  await expect(problems).toBeInViewport()
+  await capture(page, testInfo, 'launch-problems', problems)
+  await problems.getByRole('button', { name: 'Go to Objective Target', exact: true }).click()
+  await expectFieldClearOfHeader(page, targetSelect, header)
+}
+
 function estimateValue(page: Page, label: string): Locator {
   return page.getByTestId('run-estimate').getByRole('term').filter({ hasText: label })
     .locator('..').getByRole('definition')
@@ -341,6 +386,41 @@ test('keeps a run whose dataset preparation failed out of Resume', async ({ page
   expect(errors).toEqual([])
 })
 
+test('shows every launch problem after the press, scrolling only the form', async ({ page, request }: DatasetTestContext, testInfo: TestInfo): Promise<void> => {
+  const narrow = testInfo.project.name.endsWith('narrow')
+  const { name, width, height, invalidLimit, rows } = narrow
+    ? { name: 'narrow', width: 390, height: 844, invalidLimit: false, rows: 2 }
+    : { name: 'desktop', width: 1440, height: 1000, invalidLimit: true, rows: 3 }
+  const preset = `launch_problems_${presetSuffix(testInfo)}`
+  await savePreset(request, { name: preset, scenario_name: SCENARIO, include_baseline: false })
+  await page.setViewportSize({ width, height })
+  await page.goto(presetScannerRoutePath(SCENARIO, preset))
+  await expect(page.getByRole('table', { name: 'Selected datasets' })).toBeVisible()
+  await expect(page.getByTestId('scenario-target-select')).toHaveValue('')
+  for (const technique of await page.getByRole('group', { name: 'Techniques' }).getByRole('checkbox').all()) {
+    if (await technique.isChecked()) await technique.uncheck()
+  }
+  if (invalidLimit) {
+    const total = await openLimit(page, 'Maximum objectives')
+    await total.fill('0')
+    await page.keyboard.press('Escape')
+  }
+  const header = await scannerHeaderBox(page)
+  const launch = page.getByRole('button', { name: 'Launch scan', exact: true })
+  await launch.focus()
+  await launch.press('Enter')
+
+  const problems = page.getByTestId('launch-problems')
+  await expect(problems.getByRole('listitem')).toHaveCount(rows)
+  await expect(problems.getByRole('button', { name: 'Go to Objective Target', exact: true })).toBeFocused()
+  await expect(problems).toBeInViewport({ ratio: 1 })
+  expect(await scannerHeaderBox(page)).toEqual(header)
+  expect(await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)).toBe(0)
+  const path = testInfo.outputPath(`launch-problems-after-press-${name}.png`)
+  await page.screenshot({ path, animations: 'disabled' })
+  await testInfo.attach(`launch-problems-after-press-${name}`, { path, contentType: 'image/png' })
+})
+
 test('configures, saves, refreshes, estimates without a target, and launches the same dataset request', async ({ page, request }: DatasetTestContext, testInfo: TestInfo): Promise<void> => {
   const name = `dataset_journey_${presetSuffix(testInfo)}`
   const errors: string[] = []
@@ -367,7 +447,10 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   await expect(scenario).toHaveValue(SCENARIO)
   const creatingScenario = page.waitForResponse((response: Response) =>
     new URL(response.url()).pathname === '/api/scenario-presets' && response.request().method() === 'POST')
-  await newPreset.getByRole('button', { name: 'Create', exact: true }).focus()
+  const create = newPreset.getByRole('button', { name: 'Create', exact: true })
+  // Create waits for the scenario's configuration to load from its defaults.
+  await expect(create).toBeEnabled()
+  await create.focus()
   await page.keyboard.press('Enter')
   const createdResponse = await creatingScenario
   expect(createdResponse.status(), await createdResponse.text()).toBe(201)
@@ -442,9 +525,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
 
   const launch = page.getByRole('button', { name: 'Launch scan', exact: true })
   await expect(launch).toBeEnabled()
-  await launch.focus()
-  await launch.press('Enter')
-  await expect(page.getByRole('alert').filter({ hasText: 'Select a target.' })).toHaveText('Select a target.')
+  await expectTargetProblem(page, testInfo, launch)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   const rejected = await request.post('/api/scenarios/runs', {
     headers: compatibilityHeaders(), data: { ...response.request().postDataJSON(), scenario_name: SCENARIO },
@@ -458,6 +539,9 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   await targetSelect.press('End')
   await targetSelect.press('Tab')
   await expect(targetSelect).toHaveValue(TARGET)
+  // The only problem is fixed, so the list clears.
+  await expect(page.getByTestId('launch-problems')).toHaveCount(0)
+  await expect(targetSelect).not.toHaveAttribute('aria-invalid', 'true')
   await expectBudget(await withTarget, 4)
   await expect(launch).toBeEnabled()
   await launch.focus()
@@ -575,13 +659,22 @@ test('retains configured limits through deliberately held and failed estimates a
   await page.keyboard.press('Escape')
   await expect(page.getByRole('region', { name: 'Datasets', exact: true }).getByRole('alert'))
     .toHaveText('Maximum objectives must be a positive integer.')
-  await expect(page.getByRole('button', { name: 'Launch scan', exact: true })).toBeDisabled()
+  // Launch scan stays enabled and lists the invalid limit with a way back to the datasets.
+  await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
+  const limitProblem = page.getByTestId('launch-problems').getByRole('listitem')
+    .filter({ hasText: 'Maximum objectives must be a positive integer.' })
+  await expect(limitProblem).toHaveText('Maximum objectives must be a positive integer.Go to datasets')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  // Go to datasets moves to the limit that has the error, not to Add dataset.
+  await limitProblem.getByRole('button', { name: 'Go to datasets', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Edit Maximum objectives' })).toBeFocused()
   await openLimit(page, 'Maximum objectives')
   const reset = nextEstimate(page)
   await page.getByRole('button', { name: 'Reset to 5', exact: true }).focus()
   await page.keyboard.press('Enter')
   await page.keyboard.press('Escape')
   await expect(page.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveText('Up to 5')
+  await expect(limitProblem).toHaveCount(0)
   await expectBudget(await reset, 5)
 
   await control(request, 'hold_metadata')
@@ -600,11 +693,11 @@ test('retains configured limits through deliberately held and failed estimates a
   await control(request, 'fail_metadata')
   await control(request, 'release_metadata')
   await expect(page.getByRole('region', { name: 'Datasets', exact: true }).getByRole('alert'))
-    .toHaveText('Deliberate offline dataset metadata failure.')
+    .toHaveText("Couldn't load this scenario's datasets: Deliberate offline dataset metadata failure.")
   await expect(metadataStatus).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveText('Up to 5')
   await capture(page, testInfo, 'dataset-metadata-deliberate-error', page.getByRole('region', { name: 'Datasets', exact: true }))
-  await page.getByRole('button', { name: 'Retry checking datasets', exact: true }).focus()
+  await page.getByRole('button', { name: "Retry loading this scenario's datasets", exact: true }).focus()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('button', { name: 'Edit acceptance_primary objective limit' })).toHaveText('Up to 2 of 8')
   await assertNoPreparation(request)

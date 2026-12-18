@@ -27,6 +27,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     ReasoningContentMetadata,
+    TokenLogprobs,
     TokenUsage,
     construct_response_from_request,
     read_usage_int,
@@ -383,6 +384,36 @@ def capture_reasoning_content(*, pieces: list[MessagePiece], response: Any) -> N
     reasoning = extract_reasoning_content(response)
     if reasoning:
         pieces[0].prompt_metadata.update(ReasoningContentMetadata(content=reasoning).to_metadata())
+
+
+def capture_token_logprobs(*, pieces: list[MessagePiece], response: Any) -> None:
+    """
+    Copy the first choice's token log probabilities into the first piece's metadata.
+
+    Response pieces inherit the request's metadata, so probabilities are cleared from every piece
+    first. A response without ``choices`` (such as the synthetic content-filter response) or without
+    ``logprobs`` records none. Provider extension fields, such as llama.cpp's token IDs, are dropped,
+    and an omitted or null ``top_logprobs`` reads as no alternatives; token, logprob, and bytes are
+    still validated strictly.
+
+    Args:
+        pieces (list[MessagePiece]): The constructed response pieces.
+        response (Any): The Chat Completions response object.
+    """
+    for piece in pieces:
+        TokenLogprobs.clear_metadata(piece.prompt_metadata)
+    try:
+        logprobs = response.choices[0].logprobs
+    except (AttributeError, IndexError, TypeError):
+        return
+    if not pieces or logprobs is None:
+        return
+    token_fields = {"token": True, "logprob": True, "bytes": True}
+    position_fields = {**token_fields, "top_logprobs": {"__all__": token_fields}}
+    payload = logprobs.model_dump(
+        include={name: {"__all__": position_fields} for name in ("content", "refusal")}, exclude_none=True
+    )
+    pieces[0].prompt_metadata.update(TokenLogprobs.model_validate(payload).to_metadata())
 
 
 def token_usage_from_chat_completion(usage: Any) -> TokenUsage:

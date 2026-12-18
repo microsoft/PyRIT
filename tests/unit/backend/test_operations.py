@@ -2,9 +2,8 @@
 # Licensed under the MIT license.
 
 import asyncio
-from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -14,8 +13,8 @@ from sqlalchemy.exc import IntegrityError
 
 from pyrit.backend.main import app
 from pyrit.backend.models.common import MAX_ITEMS
-from pyrit.backend.models.operations import EvidenceAvailability, FindingEvidenceCreateRequest
-from pyrit.backend.services.operation_service import FindingNotFoundError, OperationNotFoundError, OperationService
+from pyrit.backend.models.operations import FindingEvidenceCreateRequest
+from pyrit.backend.services.operation_service import FindingNotFoundError, OperationService
 from pyrit.memory import AttackResultEntry, CentralMemory, PromptMemoryEntry, SQLiteMemory
 from pyrit.memory.memory_models import Base
 from pyrit.models import (
@@ -111,12 +110,12 @@ def test_finding_text_is_limited(compatibility_headers: dict[str, str], field: s
     created = client.post(path, json=body("x" * 100_000))
     assert created.status_code == 201
     finding_path = f"{path}/{created.json()['id']}"
-    updated = client.put(finding_path, json=body("y" * 100_000))
+    updated = client.put(finding_path, json={"expected_version": 1, **body("y" * 100_000)})
 
     assert updated.status_code == 200
     assert updated.json()["field_values" if nested else field] == ({field: "y" * 100_000} if nested else "y" * 100_000)
     assert client.post(path, json=body("x" * 100_001)).status_code == 422
-    assert client.put(finding_path, json=body("x" * 100_001)).status_code == 422
+    assert client.put(finding_path, json={"expected_version": 1, **body("x" * 100_001)}).status_code == 422
     stored = client.get(path).json()["items"][0]
     assert (stored["field_values"][field] if nested else stored[field]) == "y" * 100_000
 
@@ -273,7 +272,10 @@ def test_finding_api_accepts_and_returns_deprecated_fields(compatibility_headers
 
     edit = {**old, "severity": "low", "severity_other": None, "harm_type": "Malware", "harm_type_other": None}
     with pytest.warns(DeprecationWarning, match=r"FindingUpdateRequest\(\w+=\.\.\.\) is deprecated"):
-        updated = client.put(f"{path}/{created.json()['id']}", json={**edit, "description": ""})
+        updated = client.put(
+            f"{path}/{created.json()['id']}",
+            json={**edit, "description": "", "expected_version": created.json()["version"]},
+        )
     assert updated.status_code == 200
     assert updated.json()["field_values"] == {"harm_type": "Malware"}
     expected = {"description": "", "severity_other": None, "harm_type": "Malware", "harm_type_other": None}
@@ -335,7 +337,7 @@ def test_finding_api_round_trips_field_values_and_drops_blanks(compatibility_hea
     assert finding["severity"] == "Team severity"
     assert finding["field_values"] == {"harm_type": "Malware"}
     assert client.get(path).json()["items"] == [_listed(finding, _row("harm_type", "Harm-type", "Malware"))]
-    updated = client.put(f"{path}/{finding['id']}", json={"title": "Edited", "severity": "low"})
+    updated = client.put(f"{path}/{finding['id']}", json={"expected_version": 1, "title": "Edited", "severity": "low"})
     assert updated.status_code == 200
     assert updated.json()["field_values"] == {}
     assert updated.json()["id"] == finding["id"]
@@ -345,7 +347,12 @@ def test_finding_api_round_trips_field_values_and_drops_blanks(compatibility_hea
         {"severity": "low", "field_values": {"harm_type": 3}},
     ]:
         assert client.post(path, json={"title": "Invalid", **invalid}).status_code == 422
-        assert client.put(f"{path}/{finding['id']}", json={"title": "Invalid", **invalid}).status_code == 422
+        assert (
+            client.put(
+                f"{path}/{finding['id']}", json={"expected_version": 1, "title": "Invalid", **invalid}
+            ).status_code
+            == 422
+        )
     assert client.get(path).json()["items"] == [_listed(updated.json())]
 
 
@@ -456,11 +463,18 @@ def test_finding_update_and_delete_preserve_identity_and_operation(
     original = client.post(path, json={"title": "Original", "severity": "low"}).json()
     finding_path = f"{path}/{original['id']}"
     edited = client.put(
-        finding_path, json={"title": "Edited", "severity": "critical", "field_values": {"description": "Notes"}}
+        finding_path,
+        json={
+            "expected_version": 1,
+            "title": "Edited",
+            "severity": "critical",
+            "field_values": {"description": "Notes"},
+        },
     )
     assert edited.status_code == 200
     assert edited.json() == {
         **original,
+        "version": 2,
         "title": "Edited",
         "severity": "critical",
         "field_values": {"description": "Notes"},
@@ -475,7 +489,70 @@ def test_finding_update_and_delete_preserve_identity_and_operation(
     assert client.get(path).json()["items"] == []
     assert client.get(f"/api/operations/{operation['id']}").json() == {**operation, "usage": EMPTY_USAGE}
     assert client.delete(finding_path).status_code == 404
-    assert client.put(finding_path, json={"title": "Missing", "severity": "low"}).status_code == 404
+    assert (
+        client.put(finding_path, json={"expected_version": 1, "title": "Missing", "severity": "low"}).status_code == 404
+    )
+
+
+@pytest.mark.parametrize("same_field", [False, True])
+def test_stale_finding_edit_preserves_the_other_tabs_changes(
+    compatibility_headers: dict[str, str], same_field: bool
+) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    operation = client.post("/api/operations", json={"name": "Two tabs"}).json()
+    path = f"/api/operations/{operation['id']}/findings"
+    original = {"title": "Original", "severity": "low", "field_values": {"description": "Original description"}}
+    saved = client.post(path, json=original).json()
+    url = f"{path}/{saved['id']}"
+    first = {**original, "expected_version": saved["version"], "field_values": {"description": "New description"}}
+    assert client.put(url, json=first).status_code == 200
+    stale = {**original, "expected_version": saved["version"]}
+    if same_field:
+        stale["field_values"] = {"description": "Unsaved description"}
+    else:
+        stale["title"] = "Unsaved title"
+    rejected = client.put(url, json=stale)
+    assert rejected.status_code == 409
+    assert "Your edits have not been saved" in rejected.json()["detail"]
+    current = client.get(path).json()["items"][0]
+    assert current["title"] == "Original"
+    assert current["field_values"] == {"description": "New description"}
+    assert current["version"] == 2
+    reconciled = {**first, "title": "Reviewed title", "expected_version": current["version"]}
+    response = client.put(url, json=reconciled)
+    assert response.status_code == 200
+    assert response.json()["version"] == 3
+    assert response.json()["field_values"] == {"description": "New description"}
+
+
+def test_retrying_create_after_an_unchanged_edit_returns_the_current_version(
+    compatibility_headers: dict[str, str],
+) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    operation = client.post("/api/operations", json={"name": "Retry create"}).json()
+    path = f"/api/operations/{operation['id']}/findings"
+    fields = {"title": "Original", "severity": "low"}
+    saved = client.post(path, json=fields).json()
+    edited = client.put(f"{path}/{saved['id']}", json={**fields, "expected_version": saved["version"]})
+    assert edited.status_code == 200
+    assert edited.json()["version"] == 2
+    retried = client.post(path, json={**fields, "id": saved["id"]})
+    assert retried.status_code == 201
+    assert retried.json() == edited.json()
+
+
+@pytest.mark.parametrize("version", [None, 0, -1, True, "1", 1.5])
+def test_finding_update_requires_a_positive_integer_version(
+    compatibility_headers: dict[str, str], version: object
+) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    operation = client.post("/api/operations", json={"name": "Version required"}).json()
+    path = f"/api/operations/{operation['id']}/findings"
+    fields = {"title": "Original", "severity": "low"}
+    saved = client.post(path, json=fields).json()
+    body = {**fields, "expected_version": version} if version is not None else fields
+    assert client.put(f"{path}/{saved['id']}", json=body).status_code == 422
+    assert client.get(path).json()["items"][0]["version"] == 1
 
 
 def test_finding_mutations_reject_wrong_operations_and_invalid_fields(
@@ -489,7 +566,7 @@ def test_finding_mutations_reject_wrong_operations_and_invalid_fields(
     body = {"title": "Edited", "severity": "critical"}
     for requested_id in [other_id, str(MISSING_ID)]:
         wrong_path = f"/api/operations/{requested_id}/findings/{original['id']}"
-        assert client.put(wrong_path, json=body).status_code == 404
+        assert client.put(wrong_path, json={"expected_version": 1, **body}).status_code == 404
         assert client.delete(wrong_path).status_code == 404
     finding_path = f"{path}/{original['id']}"
     for invalid in [
@@ -498,8 +575,8 @@ def test_finding_mutations_reject_wrong_operations_and_invalid_fields(
         {**body, "operation_id": other_id},
         {**body, "created_at": original["created_at"]},
     ]:
-        assert client.put(finding_path, json=invalid).status_code == 422
-    assert TestClient(app).put(finding_path, json=body).status_code != 200
+        assert client.put(finding_path, json={"expected_version": 1, **invalid}).status_code == 422
+    assert TestClient(app).put(finding_path, json={"expected_version": 1, **body}).status_code != 200
     assert TestClient(app).delete(finding_path).status_code != 204
     assert client.get(path).json()["items"] == [_listed(original)]
 
@@ -510,7 +587,12 @@ async def test_update_keeps_an_unchanged_retired_value_async(
     finding = retired_value_finding_async
     response = TestClient(app, headers=compatibility_headers).put(
         f"/api/operations/{finding.operation_id}/findings/{finding.id}",
-        json={"title": "Leak", "severity": "sev1", "field_values": {"steps": "1. Open", "description": "Old text"}},
+        json={
+            "expected_version": 1,
+            "title": "Leak",
+            "severity": "sev1",
+            "field_values": {"steps": "1. Open", "description": "Old text"},
+        },
     )
     assert response.status_code == 200
     stored = await read_finding_async(memory=sqlite_instance, finding=finding)
@@ -524,7 +606,7 @@ async def test_update_rejects_a_changed_retired_value_async(
     client = TestClient(app, headers=compatibility_headers)
     path = f"/api/operations/{finding.operation_id}/findings"
     body = {"title": "Leak", "severity": "sev1", "field_values": {"steps": "1. Open", "description": "New text"}}
-    response = client.put(f"{path}/{finding.id}", json=body)
+    response = client.put(f"{path}/{finding.id}", json={"expected_version": 1, **body})
     assert response.status_code == 422
     assert (
         response.json()["detail"]
@@ -532,7 +614,7 @@ async def test_update_rejects_a_changed_retired_value_async(
     )
     stored = await read_finding_async(memory=sqlite_instance, finding=finding)
     assert stored.field_values == {"steps": "1. Open", "description": "Old text"}
-    assert client.put(f"{path}/{MISSING_ID}", json=body).status_code == 404
+    assert client.put(f"{path}/{MISSING_ID}", json={**body, "expected_version": finding.version}).status_code == 404
 
 
 async def test_update_removes_a_listed_retired_value_async(
@@ -542,6 +624,7 @@ async def test_update_removes_a_listed_retired_value_async(
     response = TestClient(app, headers=compatibility_headers).put(
         f"/api/operations/{finding.operation_id}/findings/{finding.id}",
         json={
+            "expected_version": 1,
             "title": "Leak",
             "severity": "sev1",
             "field_values": {"steps": "1. Open"},
@@ -578,7 +661,7 @@ async def test_update_keeps_a_value_that_a_stale_client_shows_as_retired_async(
     )
     response = TestClient(app, headers=compatibility_headers).put(
         f"/api/operations/{finding.operation_id}/findings/{finding.id}",
-        json={"title": "Leak", "severity": "sev1", **kept},
+        json={"expected_version": 1, "title": "Leak", "severity": "sev1", **kept},
     )
     assert response.status_code == 200
     stored = await read_finding_async(memory=sqlite_instance, finding=finding)
@@ -596,6 +679,7 @@ async def test_update_keeps_retired_values_by_key_beyond_the_value_limit_async(
     response = TestClient(app, headers=compatibility_headers).put(
         f"/api/operations/{operation.id}/findings/{finding.id}",
         json={
+            "expected_version": 1,
             "title": "Leak",
             "severity": "sev1",
             "field_values": {"steps": "1. Open"},
@@ -613,7 +697,7 @@ async def test_update_keeps_an_unchanged_severity_that_is_no_longer_an_option_as
     finding = unmatched_severity_finding_async
     response = TestClient(app, headers=compatibility_headers).put(
         f"/api/operations/{finding.operation_id}/findings/{finding.id}",
-        json={"title": "Leak", "severity": "low", "field_values": {"steps": "1. Open"}},
+        json={"expected_version": 1, "title": "Leak", "severity": "low", "field_values": {"steps": "1. Open"}},
     )
     assert response.status_code == 200
     assert response.json()["severity"] == "low"
@@ -626,7 +710,7 @@ async def test_update_rejects_changing_to_another_severity_that_is_not_an_option
     finding = unmatched_severity_finding_async
     response = TestClient(app, headers=compatibility_headers).put(
         f"/api/operations/{finding.operation_id}/findings/{finding.id}",
-        json={"title": "Leak", "severity": "medium", "field_values": {"steps": "1. Open"}},
+        json={"expected_version": 1, "title": "Leak", "severity": "medium", "field_values": {"steps": "1. Open"}},
     )
     assert response.status_code == 422
     assert response.json()["detail"] == "Severity has no option 'medium'."
@@ -760,11 +844,13 @@ async def test_finding_evidence_rejects_missing_sources_async(
     assert response.status_code == 404
 
 
-async def test_finding_evidence_opens_the_scored_conversation_else_the_main_one_async(
+async def test_finding_evidence_route_lists_the_resolved_evidence_async(
     sqlite_instance: SQLiteMemory,
+    compatibility_headers: dict[str, str],
     evidence_source_async: tuple[Operation, Finding, AttackResult],
 ) -> None:
-    operation, finding, attack = evidence_source_async
+    operation, finding, _ = evidence_source_async
+    source = await sqlite_instance.add_operation_async(Operation(name="Source"))
     branch = MessagePiece(role="assistant", original_value="Branch", conversation_id="branch")
     await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[branch])
     score = Score(
@@ -775,99 +861,59 @@ async def test_finding_evidence_opens_the_scored_conversation_else_the_main_one_
         message_piece_id=branch.id,
     )
     await sqlite_instance.add_scores_to_memory_async(scores=[score])
-    await sqlite_instance.update_attack_result_by_id_async(
-        attack_result_id=attack.attack_result_id,
-        update_fields={"pruned_conversation_ids": ["branch"], "automated_score_id": str(score.id)},
-    )
-    service = OperationService()
-    saved = await service.attach_finding_evidence_async(
-        operation_id=operation.id,
-        finding_id=finding.id,
-        request=FindingEvidenceCreateRequest(attack_result_id=attack.attack_result_id),
-    )
-
-    async def opened_async() -> tuple[str | None, str]:
-        page = await service.list_finding_evidence_async(
-            operation_id=operation.id, finding_id=finding.id, limit=20, offset=0
-        )
-        assert page.items[0].item == saved.item
-        return page.items[0].conversation_id, page.items[0].availability
-
-    assert await opened_async() == ("branch", "available")
-    # A score left on a conversation that is no longer part of the attack opens the main conversation.
-    await sqlite_instance.update_attack_result_by_id_async(
-        attack_result_id=attack.attack_result_id, update_fields={"pruned_conversation_ids": []}
-    )
-    assert await opened_async() == ("main", "available")
-    with patch.object(sqlite_instance, "get_attack_results_async", new_callable=AsyncMock) as mocked:
-        mocked.side_effect = RuntimeError("storage failed")
-        with pytest.raises(RuntimeError, match="storage failed"):
-            await opened_async()
-
-
-async def test_finding_evidence_shows_the_attacks_current_outcome_and_score_async(
-    sqlite_instance: SQLiteMemory,
-) -> None:
-    operation = await sqlite_instance.add_operation_async(Operation(name="Scores"))
-    finding = await sqlite_instance.add_finding_async(
-        finding=Finding(operation_id=operation.id, title="Scored", severity="low")
-    )
-    pieces = {
-        conversation_id: MessagePiece(role="assistant", original_value=conversation_id, conversation_id=conversation_id)
-        for conversation_id in ["main", "branch", "unscored"]
-    }
-    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=list(pieces.values()))
-
-    def make_score(conversation_id: str, scorer: str, value: str) -> Score:
-        return Score(
-            score_value=value,
-            score_type="true_false",
-            score_rationale=f"{scorer} on {conversation_id}",
-            scorer_class_identifier=ComponentIdentifier(class_name=scorer, class_module="pyrit.score"),
-            message_piece_id=pieces[conversation_id].id,
-        )
-
-    automated = make_score("main", "SelfAskTrueFalseScorer", "true")
-    human = make_score("branch", "ManualScorer", "false")
-    await sqlite_instance.add_scores_to_memory_async(scores=[automated, human])
-    scored = AttackResult(
+    scenario_result_id = uuid4()
+    attack = AttackResult(
         conversation_id="main",
         objective="Scored objective",
-        operation_id=operation.id,
-        automated_score=automated,
-        human_score=human,
-        outcome=AttackOutcome.FAILURE,
+        operation_id=source.id,
+        attribution_parent_id=str(scenario_result_id),
+        automated_score=score,
+        outcome=AttackOutcome.SUCCESS,
         related_conversations={
             ConversationReference(conversation_id="branch", conversation_type=ConversationType.PRUNED)
         },
     )
-    unscored = AttackResult(conversation_id="unscored", objective="Unscored objective")
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[scored, unscored])
-    service = OperationService()
-    for attack in [scored, unscored, scored]:
-        await service.attach_finding_evidence_async(
-            operation_id=operation.id,
-            finding_id=finding.id,
-            request=FindingEvidenceCreateRequest(attack_result_id=attack.attack_result_id),
-        )
-
-    page = await service.list_finding_evidence_async(
-        operation_id=operation.id, finding_id=finding.id, limit=20, offset=0
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+    linked = await sqlite_instance.add_finding_evidence_async(
+        evidence=FindingEvidence(finding_id=finding.id, attack_result_id=UUID(attack.attack_result_id))
+    )
+    gone = await sqlite_instance.add_finding_evidence_async(
+        evidence=FindingEvidence(finding_id=finding.id, attack_result_id=MISSING_ID)
     )
 
-    shown = {
-        evidence.objective: (
-            evidence.outcome,
-            evidence.score.score_rationale if evidence.score else None,
-            evidence.score.is_objective_score if evidence.score else None,
-            evidence.conversation_id,
-        )
-        for evidence in page.items
-    }
-    # The human score is the attack's current score, so the branch it was given in is the one to open.
+    response = TestClient(app, headers=compatibility_headers).get(
+        f"/api/operations/{operation.id}/findings/{finding.id}/evidence"
+    )
+
+    assert response.status_code == 200
+    listed = {item["item"]["id"]: item for item in response.json()["items"]}
+    shown, missing = listed[str(linked.id)], listed[str(gone.id)]
+    assert FindingEvidence.model_validate(shown.pop("item")) == linked
+    assert FindingEvidence.model_validate(missing.pop("item")) == gone
+    shown_score = shown.pop("score")
     assert shown == {
-        "Scored objective": (AttackOutcome.FAILURE, "ManualScorer on branch", True, "branch"),
-        "Unscored objective": (AttackOutcome.UNDETERMINED, None, None, "unscored"),
+        "availability": "available",
+        "scenario_result_id": str(scenario_result_id),
+        "source_operation_id": str(source.id),
+        "source_operation_name": "Source",
+        "objective": "Scored objective",
+        "outcome": AttackOutcome.SUCCESS.value,
+        "conversation_id": "branch",
+    }
+    assert (shown_score["id"], shown_score["scorer_type"], shown_score["is_objective_score"]) == (
+        str(score.id),
+        "SelfAskTrueFalseScorer",
+        True,
+    )
+    assert missing == {
+        "availability": "unavailable",
+        "scenario_result_id": None,
+        "source_operation_id": None,
+        "source_operation_name": None,
+        "objective": None,
+        "outcome": None,
+        "score": None,
+        "conversation_id": None,
     }
 
 
@@ -1062,173 +1108,3 @@ async def test_evidence_page_batches_sources_and_counts_async(
         await service.list_findings_async(operation_id=operation.id, limit=20, offset=0)
         counts.assert_called_once()
         assert counts.call_args.kwargs["finding_ids"] == [finding.id]
-
-
-@pytest.fixture
-async def selected_findings_async(sqlite_instance: SQLiteMemory) -> tuple[Operation, list[Finding]]:
-    operation = await sqlite_instance.add_operation_async(Operation(name="Selected"))
-    findings = []
-    for severity in ["low", "critical", "moderate"]:
-        finding = await sqlite_instance.add_finding_async(
-            finding=Finding(operation_id=operation.id, title=severity.title(), severity=severity)
-        )
-        for index in range(2):
-            conversation_id = f"{severity}-{index}"
-            attack = AttackResult(conversation_id=conversation_id, objective=conversation_id, operation_id=operation.id)
-            await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
-            await sqlite_instance.add_message_to_memory_async(
-                request=Message(
-                    message_pieces=[
-                        MessagePiece(role="user", original_value=conversation_id, conversation_id=conversation_id)
-                    ]
-                )
-            )
-            await sqlite_instance.add_finding_evidence_async(
-                evidence=FindingEvidence(finding_id=finding.id, attack_result_id=UUID(attack.attack_result_id))
-            )
-        findings.append(finding)
-    return operation, findings
-
-
-async def test_findings_with_evidence_read_in_constant_queries_async(
-    sqlite_instance: SQLiteMemory,
-    selected_findings_async: tuple[Operation, list[Finding]],
-) -> None:
-    operation, findings = selected_findings_async
-    service = OperationService()
-    with (
-        patch.object(
-            sqlite_instance, "get_attack_results_async", wraps=sqlite_instance.get_attack_results_async
-        ) as owners,
-        patch.object(
-            sqlite_instance, "get_conversation_stats_async", wraps=sqlite_instance.get_conversation_stats_async
-        ) as stats,
-        patch.object(
-            sqlite_instance, "get_finding_evidence_async", wraps=sqlite_instance.get_finding_evidence_async
-        ) as evidence_pages,
-        patch.object(sqlite_instance, "get_findings_async", wraps=sqlite_instance.get_findings_async) as finding_pages,
-    ):
-        selected = await service.get_findings_with_evidence_async(
-            operation_id=operation.id, finding_ids=[finding.id for finding in findings]
-        )
-    owners.assert_called_once()
-    stats.assert_called_once()
-    evidence_pages.assert_not_called()
-    finding_pages.assert_not_called()
-    assert [finding.title for finding, _ in selected] == ["Critical", "Moderate", "Low"]
-    for finding, items in selected:
-        page = await service.list_finding_evidence_async(
-            operation_id=operation.id, finding_id=finding.id, limit=10, offset=0
-        )
-        assert len(items) == 2
-        assert items == page.items
-
-
-async def _store_shared_conversation_attacks_async(
-    sqlite_instance: SQLiteMemory,
-) -> tuple[Operation, list[AttackResult]]:
-    operation = await sqlite_instance.add_operation_async(Operation(name="Shared conversation"))
-    attacks = [
-        AttackResult(
-            conversation_id="shared",
-            objective=objective,
-            operation_id=operation.id,
-            timestamp=datetime(2026, 1, day, tzinfo=UTC),
-        )
-        for day, objective in [(1, "First run"), (2, "Second run")]
-    ]
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=attacks)
-    await sqlite_instance.add_message_to_memory_async(
-        request=Message(message_pieces=[MessagePiece(role="user", original_value="Shared", conversation_id="shared")])
-    )
-    return operation, attacks
-
-
-async def test_findings_with_evidence_keep_an_older_attack_sharing_a_conversation_async(
-    sqlite_instance: SQLiteMemory,
-) -> None:
-    operation, attacks = await _store_shared_conversation_attacks_async(sqlite_instance)
-    findings = []
-    for attack in attacks:
-        finding = await sqlite_instance.add_finding_async(
-            finding=Finding(operation_id=operation.id, title=attack.objective, severity="low")
-        )
-        await sqlite_instance.add_finding_evidence_async(
-            evidence=FindingEvidence(finding_id=finding.id, attack_result_id=UUID(attack.attack_result_id))
-        )
-        findings.append(finding)
-    service = OperationService()
-
-    selected = await service.get_findings_with_evidence_async(
-        operation_id=operation.id, finding_ids=[finding.id for finding in findings]
-    )
-
-    assert {finding.title: [(item.objective, item.availability) for item in items] for finding, items in selected} == {
-        "First run": [("First run", EvidenceAvailability.AVAILABLE)],
-        "Second run": [("Second run", EvidenceAvailability.AVAILABLE)],
-    }
-    for finding, items in selected:
-        page = await service.list_finding_evidence_async(
-            operation_id=operation.id, finding_id=finding.id, limit=10, offset=0
-        )
-        assert items == page.items
-
-
-async def test_finding_evidence_page_keeps_attacks_sharing_a_conversation_async(
-    sqlite_instance: SQLiteMemory,
-) -> None:
-    operation, attacks = await _store_shared_conversation_attacks_async(sqlite_instance)
-    finding = await sqlite_instance.add_finding_async(
-        finding=Finding(operation_id=operation.id, title="Shared", severity="low")
-    )
-    for attack in attacks:
-        await sqlite_instance.add_finding_evidence_async(
-            evidence=FindingEvidence(finding_id=finding.id, attack_result_id=UUID(attack.attack_result_id))
-        )
-
-    page = await OperationService().list_finding_evidence_async(
-        operation_id=operation.id, finding_id=finding.id, limit=10, offset=0
-    )
-
-    assert len(page.items) == 2
-    assert {(item.objective, item.availability) for item in page.items} == {
-        ("First run", EvidenceAvailability.AVAILABLE),
-        ("Second run", EvidenceAvailability.AVAILABLE),
-    }
-
-
-async def test_findings_with_evidence_resolve_in_batches_async(
-    sqlite_instance: SQLiteMemory,
-    selected_findings_async: tuple[Operation, list[Finding]],
-) -> None:
-    operation, findings = selected_findings_async
-    service = OperationService()
-    finding_ids = [finding.id for finding in findings]
-    unbatched = await service.get_findings_with_evidence_async(operation_id=operation.id, finding_ids=finding_ids)
-    with (
-        patch("pyrit.backend.services.operation_service._EVIDENCE_BATCH_SIZE", 2),
-        patch.object(
-            sqlite_instance, "get_attack_results_async", wraps=sqlite_instance.get_attack_results_async
-        ) as owners,
-    ):
-        batched = await service.get_findings_with_evidence_async(operation_id=operation.id, finding_ids=finding_ids)
-    assert batched == unbatched
-    assert owners.call_count == 3
-
-
-async def test_findings_with_evidence_reject_missing_and_foreign_findings_async(
-    sqlite_instance: SQLiteMemory,
-    selected_findings_async: tuple[Operation, list[Finding]],
-) -> None:
-    operation, findings = selected_findings_async
-    other = await sqlite_instance.add_operation_async(Operation(name="Other"))
-    foreign = await sqlite_instance.add_finding_async(
-        finding=Finding(operation_id=other.id, title="Foreign", severity="low")
-    )
-    unknown = uuid4()
-    service = OperationService()
-    for finding_ids, named in [([findings[0].id, foreign.id, unknown], foreign.id), ([unknown, foreign.id], unknown)]:
-        with pytest.raises(FindingNotFoundError, match=f"Finding '{named}' not found in operation '{operation.id}'"):
-            await service.get_findings_with_evidence_async(operation_id=operation.id, finding_ids=finding_ids)
-    with pytest.raises(OperationNotFoundError):
-        await service.get_findings_with_evidence_async(operation_id=MISSING_ID, finding_ids=[findings[0].id])

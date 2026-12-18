@@ -24,16 +24,18 @@ if TYPE_CHECKING:
 
 class RuntimeProfile(BaseModel):
     """
-    One trusted way a backend runs program text, such as Python or PowerShell.
+    One operator-configured runtime for program text, such as Python or PowerShell.
 
     ``name`` is what callers pass; the client maps it to its own configuration. Names are local to one
     backend: two backends can both offer ``python`` with different versions and packages. The client's
-    identifier records what each name selects.
+    identifier records what each name selects. A model's tool for the runtime is named after it, such as
+    ``run_python``. ``description`` tells a model what the runtime is, such as "Python 3.12".
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: _RuntimeProfileName
+    description: str = Field(default="", max_length=200)
 
 
 class ExecutionCapabilities(BaseModel):
@@ -49,13 +51,15 @@ class ExecutionCapabilities(BaseModel):
     ``max_arguments_bytes`` and ``max_arguments``, when set, also bound the arguments' size and how many
     there are. Timeouts are in seconds;
     ``min_timeout_seconds``, when set, is the shortest timeout the backend can honor, for backends
-    whose deadline also covers starting an environment.
+    whose deadline also covers starting an environment. ``description`` tells a model where its code
+    runs.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     runtime_profiles: tuple[RuntimeProfile, ...] = Field(min_length=1)
     fresh_per_invocation: bool
+    description: str = Field(default="an execution backend", min_length=1, max_length=500)
     max_input_bytes: int = Field(default=65_536, ge=1)
     max_arguments_bytes: int | None = Field(default=None, ge=1)
     max_arguments: int | None = Field(default=None, ge=0)
