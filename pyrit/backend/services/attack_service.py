@@ -818,7 +818,7 @@ class AttackService:
                 raise AttackStateConflictError("The attack could not be created")
         finally:
             if not inserted:
-                await self._cleanup_saved_media_async(persisted_paths)
+                await remove_created_media_async(memory=self._memory, paths=persisted_paths)
         return CreateAttackResponse(
             attack_result_id=attack_result.attack_result_id,
             conversation_id=conversation.conversation_id,
@@ -1161,7 +1161,7 @@ class AttackService:
             finally:
                 if not inserted:
                     try:
-                        await self._cleanup_saved_media_async(persisted_paths)
+                        await remove_created_media_async(memory=self._memory, paths=persisted_paths)
                     except Exception:
                         if not save_failed and not target_cleanup_failed:
                             raise
@@ -1172,10 +1172,6 @@ class AttackService:
             attack_result_id=attack_result_id,
             conversation_id=conversation_id,
         )
-
-    async def _cleanup_saved_media_async(self, paths: list[str]) -> None:
-        """Remove only files created for a failed or duplicate save attempt."""
-        await remove_created_media_async(memory=self._memory, paths=paths)
 
     async def _saved_conversation_response_async(
         self, *, attack_result_id: str, conversation_id: str

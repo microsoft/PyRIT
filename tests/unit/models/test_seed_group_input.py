@@ -105,6 +105,17 @@ def test_media_rejects_inline_content_and_relative_paths(value: str) -> None:
         SeedGroupInput.model_validate(_group(turns=[{"media": [{"data_type": "image_path", "value": value}]}]))
 
 
+@pytest.mark.parametrize(
+    "value",
+    [r"\\localhost\share\leak.png", "//localhost/share/leak.png", r"\\?\C:\results\a.png", r"\\.\pipe\a.png"],
+    ids=["unc", "unc_forward_slashes", "device", "device_namespace"],
+)
+def test_media_rejects_unc_and_device_paths(value: str) -> None:
+    """Stored media is a local results file, so a network or device path is refused before anything reads it."""
+    with pytest.raises(ValidationError, match="UNC and device paths are not accepted"):
+        SeedGroupInput.model_validate(_group(turns=[{"media": [{"data_type": "image_path", "value": value}]}]))
+
+
 def test_selection_keeps_stored_and_typed_entries_in_order() -> None:
     """Entries are told apart by their fields and keep the order they were given."""
     reference = {"selection_key": "key", "example_id": str(uuid4()), "fingerprint": "a" * 64}
@@ -124,7 +135,7 @@ def test_selection_rejects_an_entry_mixing_both_shapes() -> None:
 
 
 def test_selection_error_lists_every_problem_and_describes_the_first() -> None:
-    """Several problems raise once; the single fields describe the first."""
+    """Several problems raise once; the code, detail, and message describe the first."""
     first_id, second_id = uuid4(), uuid4()
     error = DatasetExampleSelectionError.from_problems(
         [
@@ -133,14 +144,16 @@ def test_selection_error_lists_every_problem_and_describes_the_first() -> None:
         ]
     )
 
-    assert (error.code, error.selection_key, error.example_id, error.detail) == ("stale", "a", first_id, "Changed.")
+    assert (error.code, error.detail) == ("stale", "Changed.")
     assert [(problem.index, problem.code) for problem in error.problems] == [(1, "stale"), (4, "missing")]
     assert str(error) == f"stale: selection_key='a' example_id={first_id} Changed. (1 more)"
 
 
 def test_selection_error_for_one_entry_records_its_position() -> None:
     """An error about one typed entry names its position, never its text."""
-    error = DatasetExampleSelectionError(code="media_unavailable", detail="Upload expired.", index=2)
+    error = DatasetExampleSelectionError.from_problems(
+        [DatasetExampleProblem(index=2, code="media_unavailable", detail="Upload expired.")]
+    )
 
     assert [problem.model_dump() for problem in error.problems] == [
         {

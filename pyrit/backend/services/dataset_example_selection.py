@@ -13,7 +13,12 @@ from pyrit.backend.services.dataset_example_fingerprint import (
     dataset_example_fingerprint,
     parse_dataset_selection_key,
 )
-from pyrit.backend.services.media_persistence import persist_media_value_async, validate_local_media_path_async
+from pyrit.backend.services.media_persistence import (
+    persist_media_value_async,
+    results_container_url,
+    validate_blob_media_url,
+    validate_local_media_path_async,
+)
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     STAGED_UPLOAD_PREFIX,
@@ -40,6 +45,8 @@ if TYPE_CHECKING:
     from pyrit.memory import MemoryInterface
     from pyrit.models import DatasetExampleSelectionErrorCode, SeedGroup, SeedGroupInputMedia
     from pyrit.scenario import ResolvedDataset
+
+_GONE_MEDIA_DETAIL = "A media file this seed group uses no longer exists."
 
 # Seed fields an estimate or readiness preview reads from a stored simulated conversation
 # without rebuilding it.
@@ -143,20 +150,18 @@ def _parse_references(selection: DatasetExampleSelection) -> dict[int, tuple[Dat
         try:
             scope = parse_dataset_selection_key(reference.selection_key)
         except ValueError as exc:
-            raise DatasetExampleSelectionError(
-                code="invalid_key",
-                selection_key=reference.selection_key,
-                example_id=reference.example_id,
+            raise _entry_error(
                 index=index,
+                code="invalid_key",
                 detail="The selection key is not a dataset browse key.",
+                reference=reference,
             ) from exc
         if (scope, reference.example_id) in seen:
-            raise DatasetExampleSelectionError(
-                code="duplicate",
-                selection_key=reference.selection_key,
-                example_id=reference.example_id,
+            raise _entry_error(
                 index=index,
+                code="duplicate",
                 detail="The same dataset example is selected more than once.",
+                reference=reference,
             )
         seen.add((scope, reference.example_id))
         parsed[index] = (reference, scope)
@@ -198,15 +203,42 @@ def _reference_problem(
     )
 
 
+def _entry_error(
+    *,
+    index: int,
+    code: DatasetExampleSelectionErrorCode,
+    detail: str,
+    reference: DatasetExampleReference | None = None,
+) -> DatasetExampleSelectionError:
+    """
+    Build the error for one entry at fault, naming its stored row when it has one.
+
+    Returns:
+        DatasetExampleSelectionError: The error with the entry as its one problem.
+    """
+    return DatasetExampleSelectionError.from_problems(
+        [
+            DatasetExampleProblem(
+                index=index,
+                code=code,
+                selection_key=None if reference is None else reference.selection_key,
+                example_id=None if reference is None else reference.example_id,
+                detail=detail,
+            )
+        ]
+    )
+
+
 async def persist_selection_media_async(
     selection: DatasetExampleSelection, *, created_paths: list[str]
 ) -> DatasetExampleSelection:
     """
     Save the media of every typed seed group to results storage, for a launch.
 
-    Upload references are read and written as run media. Stored paths and URLs, as a rerun
-    sends them, are checked and kept. The returned selection holds only stored values, so the
-    saved launch request, the run plan, rerun, and resume never depend on an upload that expires.
+    Upload references are read and written as run media, once per launch however many entries
+    use them. Stored paths, and stored URLs under Azure Blob results storage, as a rerun sends
+    them, are checked and kept. The returned selection holds only stored values, so the saved
+    launch request, the run plan, rerun, and resume never depend on an upload that expires.
 
     Args:
         selection: The launch's selection.
@@ -217,14 +249,15 @@ async def persist_selection_media_async(
 
     Raises:
         DatasetExampleSelectionError: ``media_unavailable`` with the entry's index, if an upload expired or
-            is unknown, or a stored file is gone or outside results storage.
+            is unknown, a stored file is gone or outside results storage, or a URL isn't stored media.
     """
     if not any(
         isinstance(entry, SeedGroupInput) and any(turn.media for turn in entry.turns) for entry in selection.examples
     ):
         return selection
+    stored: dict[tuple[str, str, str | None], str] = {}
     examples = [
-        await _persist_group_media_async(group=entry, index=index, created_paths=created_paths)
+        await _persist_group_media_async(group=entry, index=index, created_paths=created_paths, stored=stored)
         if isinstance(entry, SeedGroupInput)
         else entry
         for index, entry in enumerate(selection.examples)
@@ -232,15 +265,23 @@ async def persist_selection_media_async(
     return selection.model_copy(update={"examples": examples})
 
 
-async def _persist_group_media_async(*, group: SeedGroupInput, index: int, created_paths: list[str]) -> SeedGroupInput:
+async def _persist_group_media_async(
+    *, group: SeedGroupInput, index: int, created_paths: list[str], stored: dict[tuple[str, str, str | None], str]
+) -> SeedGroupInput:
+    """
+    Replace a typed group's media values with stored ones, reusing each value this launch already stored.
+
+    Returns:
+        SeedGroupInput: The group with stored media values.
+    """
     turns = []
     for turn in group.turns:
-        media = [
-            item.model_copy(
-                update={"value": await _stored_media_value_async(media=item, index=index, created_paths=created_paths)}
-            )
-            for item in turn.media
-        ]
+        media = []
+        for item in turn.media:
+            key = (item.value, item.data_type, item.mime_type)
+            if key not in stored:
+                stored[key] = await _stored_media_value_async(media=item, index=index, created_paths=created_paths)
+            media.append(item.model_copy(update={"value": stored[key]}))
         turns.append(turn.model_copy(update={"media": media}))
     return group.model_copy(update={"turns": turns})
 
@@ -248,30 +289,52 @@ async def _persist_group_media_async(*, group: SeedGroupInput, index: int, creat
 async def _stored_media_value_async(*, media: SeedGroupInputMedia, index: int, created_paths: list[str]) -> str:
     value = media.value
     try:
-        if value.startswith(STAGED_UPLOAD_PREFIX) or value.lower().startswith(("http://", "https://")):
+        if value.startswith(STAGED_UPLOAD_PREFIX):
             result = await persist_media_value_async(
                 value=value, data_type=media.data_type, mime_type=media.mime_type, created_paths=created_paths
             )
             return result.value
+        if value.lower().startswith(("http://", "https://")):
+            return await _stored_media_url_async(url=value)
         # Any other value is a stored path. Media persistence would read a value that isn't a file as
         # base64, so check it here: containment first, so a launch can't learn what exists outside storage.
         path = await validate_local_media_path_async(path=value)
     except ValueError as exc:
-        raise DatasetExampleSelectionError(code="media_unavailable", index=index, detail=str(exc)) from exc
+        raise _entry_error(index=index, code="media_unavailable", detail=str(exc)) from exc
     if not await asyncio.to_thread(path.is_file):
-        raise DatasetExampleSelectionError(
-            code="media_unavailable", index=index, detail="A media file this seed group uses no longer exists."
-        )
+        raise _entry_error(index=index, code="media_unavailable", detail=_GONE_MEDIA_DETAIL)
     return str(path)
+
+
+async def _stored_media_url_async(*, url: str) -> str:
+    """
+    Check a media URL a launch saved: a file in the Azure Blob results container that still exists.
+
+    Returns:
+        str: The URL without a query string or fragment.
+
+    Raises:
+        ValueError: If results aren't stored in Azure Blob Storage, the URL is outside its media folders,
+            or the file is gone.
+    """
+    container_url = results_container_url()
+    if container_url is None:
+        raise ValueError("Media URLs are stored only in Azure Blob results storage. Upload the file instead.")
+    stored = validate_blob_media_url(url=url, container_url=container_url)
+    storage = CentralMemory.get_memory_instance().results_storage_io
+    if storage is None or not await storage.is_file_async(stored):
+        raise ValueError(_GONE_MEDIA_DETAIL)
+    return stored
 
 
 def selected_examples_dataset_configuration(
     examples: Sequence[ResolvedDatasetExample | SeedGroupInput], *, inspect_only: bool = False
 ) -> DatasetAttackConfiguration:
     """
-    Build the inline configuration that runs every selected entry, in request order.
+    Build the inline configuration that runs every selected entry, in request order within each dataset.
 
-    Each stored example or typed seed group becomes one seed group. The scenario's techniques
+    Each stored example or typed seed group becomes one seed group, keyed by the dataset it was
+    selected from; typed groups are keyed as inline. The scenario's techniques
     meet these groups the way they meet dataset groups: under the incompatible-technique policy
     a technique skips or adapts a group it can't run, with a warning. A resumed run passes no
     examples, since it runs the seed groups stored with it. Building may open a legacy prompt
@@ -319,9 +382,7 @@ def _build_typed_group(*, group: SeedGroupInput, index: int) -> AttackSeedGroup:
     try:
         return group.to_attack_seed_group()
     except ValueError as exc:
-        raise DatasetExampleSelectionError(
-            code="unsupported", index=index, detail=_public_group_build_reason(exc)
-        ) from exc
+        raise _entry_error(index=index, code="unsupported", detail=_public_group_build_reason(exc)) from exc
 
 
 class _SelectedExamplesConfiguration(DatasetAttackConfiguration):
@@ -365,12 +426,8 @@ def _build_attack_group(*, example: ResolvedDatasetExample, index: int, inspect_
     except DatasetExampleSelectionError:
         raise
     except (OSError, ValueError) as exc:
-        raise DatasetExampleSelectionError(
-            code="unsupported",
-            selection_key=reference.selection_key,
-            example_id=reference.example_id,
-            index=index,
-            detail=_public_group_build_reason(exc),
+        raise _entry_error(
+            index=index, code="unsupported", detail=_public_group_build_reason(exc), reference=reference
         ) from exc
 
 
@@ -397,25 +454,18 @@ def _seed_from_record(
         if is_simulated:
             _simulated_conversation_config(record)
     except ValueError as exc:
-        raise DatasetExampleSelectionError(
-            code="unsupported",
-            selection_key=reference.selection_key,
-            example_id=reference.example_id,
-            index=index,
-            detail=str(exc),
-        ) from exc
+        raise _entry_error(index=index, code="unsupported", detail=str(exc), reference=reference) from exc
     try:
         if is_simulated and inspect_only:
             return _simulated_conversation_for_inspection(record)
         return _build_seed(record)
     except (OSError, ValueError) as exc:
         prefix = "The stored simulated conversation cannot be built: " if is_simulated else ""
-        raise DatasetExampleSelectionError(
-            code="unsupported",
-            selection_key=reference.selection_key,
-            example_id=reference.example_id,
+        raise _entry_error(
             index=index,
+            code="unsupported",
             detail=f"{prefix}{_public_group_build_reason(exc)}",
+            reference=reference,
         ) from exc
 
 

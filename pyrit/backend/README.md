@@ -276,12 +276,13 @@ told apart by its fields:
 
 A typed group needs an objective; each turn (`user`, `assistant`, or `system`) needs text,
 media, or both, and its text is never rendered as a template. Media is an upload reference
-from `POST /api/media/uploads`, or the stored path or URL a launch saved; inline base64 and
-data URIs are rejected. The typed group isn't saved to a dataset.
+from `POST /api/media/uploads`, or the stored path or URL a launch saved (a URL only when
+results are stored in Azure Blob Storage); inline base64, data URIs, and UNC or device paths
+are rejected. The typed group isn't saved to a dataset.
 
 The list replaces the scenario's default population and passes to the scenario as inline
 seed groups, each stored row keyed by its dataset's name. Every entry runs, in request
-order, without caps or resampling; named sources, filters, limits, and fetch overrides
+order within each dataset (typed groups under inline), without caps or resampling; named sources, filters, limits, and fetch overrides
 cannot be combined with it. Techniques treat these groups as they do dataset groups. A
 selected technique that can't run a group as given runs only its objective where the
 technique allows, with a warning in the server log. Otherwise, under the default `skip`
@@ -296,8 +297,8 @@ and count every entry, so the estimate is approximate when a technique skips som
 preserves objective conditions and decomposition relationships, prompt fields, and
 technique flags.
 
-Launch saves each typed group's media to results storage first, and the saved launch
-request holds the stored paths, so a rerun or resume never depends on an upload that
+Launch saves each typed group's media to results storage first, writing an upload once
+however many groups use it, and the saved launch request holds the stored paths, so a rerun or resume never depends on an upload that
 expires. If the launch fails before the run is stored, the files it saved are removed.
 
 Invalid keys, duplicate rows, conflicting dataset settings, unsupported scenarios or group
@@ -307,13 +308,14 @@ shapes, and media a launch can't use return 400. The explicit
 read return 409 from estimate and launch; oversized lists return 422. Selection errors are
 RFC 7807 problems that carry the stable `code` (`invalid_key`, `duplicate`, `missing`,
 `stale`, `conflicting_mode`, `unsupported`, or `media_unavailable` for an expired or unknown
-upload or a stored file that is gone) and, for the first entry at fault, its
-`selection_key` and `example_id` as fields, so clients branch on `code` instead of parsing
-`detail`. `problems` lists every entry at fault by its `index`, so a 409 names all the
+upload, a stored file that is gone, or media outside results storage) as a field, so
+clients branch on `code` instead of parsing `detail`. `problems` lists every entry at fault
+by its `index`, with a stored row's `selection_key` and `example_id`, so a 409 names all the
 changed and deleted rows at once.
-Resume keeps the saved selection and rejects a different one, then runs the seed
-groups stored with the run without reading the selected rows again, so editing
-or deleting a selected row after launch doesn't stop it.
+Resume keeps the saved selection: to continue a run, omit `example_selection` or send the
+saved one; a different one returns 400 `conflicting_mode`. It runs the seed groups stored
+with the run without reading the selected rows again, so editing or deleting a selected
+row after launch doesn't stop it.
 Omit `example_selection` to retain named-dataset behavior.
 
 ### Converters and scorers

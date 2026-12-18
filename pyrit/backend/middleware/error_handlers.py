@@ -62,12 +62,11 @@ def register_error_handlers(app: FastAPI) -> None:
 
         Registered for the specific class, so it wins over the ``ValueError`` handler by MRO.
         Changed or deleted stored examples (``stale``, ``missing``) are 409; every other code is
-        400. ``detail`` keeps the ``<code>: ...`` message, and ``code``, ``selection_key``, and
-        ``example_id`` carry the first problem as fields clients can branch on without parsing it.
-        ``problems`` lists every offending entry by position.
+        400. ``detail`` keeps the ``<code>: ...`` message, and ``code`` carries it as a field clients
+        can branch on without parsing it. ``problems`` lists every offending entry by position.
 
         Returns:
-            JSONResponse: An RFC 7807 problem with the selection error's code and reference.
+            JSONResponse: An RFC 7807 problem with the selection error's code and problems.
         """
         changed = exc.code in ("stale", "missing")
         status_code = status.HTTP_409_CONFLICT if changed else status.HTTP_400_BAD_REQUEST
@@ -78,8 +77,6 @@ def register_error_handlers(app: FastAPI) -> None:
             detail=str(exc),
             instance=str(request.url.path),
             code=exc.code,
-            selection_key=exc.selection_key,
-            example_id=exc.example_id,
             problems=exc.problems or None,
         )
         return JSONResponse(

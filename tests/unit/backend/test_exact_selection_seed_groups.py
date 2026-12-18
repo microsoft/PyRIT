@@ -20,7 +20,7 @@ from pyrit.backend.services.scenario_run_service import _LAUNCH_REQUEST_METADATA
 from pyrit.backend.services.staged_media import staged_media_store
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.memory import MemoryInterface, SeedEntry
+from pyrit.memory import AzureBlobStorageIO, MemoryInterface, SeedEntry
 from pyrit.models import (
     STAGED_UPLOAD_PREFIX,
     DatasetExampleSelection,
@@ -60,6 +60,9 @@ ESTIMATE_URL = f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate"
 SEARCH_URL = f"/api/scenarios/catalog/{SCENARIO_NAME}/seed-groups/search"
 UPLOAD = f"{STAGED_UPLOAD_PREFIX}6f0c9a52-1f3e-4d7a-9a51-0c2b8e7d4f13"
 PNG = b"\x89PNG\r\n\x1a\nimage"
+RESULTS_CONTAINER = "https://account.blob.core.windows.net/results"
+
+pytestmark = pytest.mark.usefixtures("block_dataset_provider_lookup")
 
 _ADAPTING = AttackTechniqueFactory(
     name="direct",
@@ -240,7 +243,6 @@ async def test_estimate_and_launch_list_every_changed_and_deleted_row(
         assert response.status_code == 409
         problem = response.json()
         assert problem["code"] == "stale"
-        assert problem["example_id"] == str(seeds[1].id)
         assert problem["detail"].endswith("(2 more)")
         assert [(item["index"], item["code"], item["example_id"]) for item in problem["problems"]] == [
             (2, "stale", str(seeds[1].id)),
@@ -248,6 +250,30 @@ async def test_estimate_and_launch_list_every_changed_and_deleted_row(
             (4, "stale", str(seeds[3].id)),
         ]
         assert "SECRET_EDIT" not in str(problem)
+
+
+async def test_estimate_and_launch_return_409_for_a_deleted_row(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    seed = SeedObjective(value="goal", dataset_name=FIRST, added_by="test")
+    await _store(sqlite_instance, seed)
+    reference = await _reference(sqlite_instance, dataset_name=FIRST, example_id=seed.id)
+    body = {"example_selection": {"examples": [{"objective": "typed goal"}, reference]}}
+    async with await sqlite_instance.get_session_async() as session:
+        await session.delete(await session.get(SeedEntry, seed.id))
+        await session.commit()
+
+    estimate = await client.post(ESTIMATE_URL, json=body)
+    launch = await client.post(
+        "/api/scenarios/runs", json={**body, "scenario_name": SCENARIO_NAME, "target_name": TARGET_NAME}
+    )
+
+    # A deleted row is a change since it was read, as an edited one is.
+    for response in (estimate, launch):
+        assert response.status_code == 409
+        problem = response.json()
+        assert problem["code"] == "missing"
+        assert [(item["index"], item["code"]) for item in problem["problems"]] == [(1, "missing")]
 
 
 async def test_launch_names_the_typed_row_whose_upload_expired(client: AsyncClient, tmp_path: Path) -> None:
@@ -270,7 +296,6 @@ async def test_launch_names_the_typed_row_whose_upload_expired(client: AsyncClie
     assert launch.status_code == 400
     problem = launch.json()
     assert problem["code"] == "media_unavailable"
-    assert problem.get("selection_key") is None
     assert problem["detail"].startswith("media_unavailable: index=1 Attachment upload expired.")
     assert [(item["index"], item["code"], item.get("example_id")) for item in problem["problems"]] == [
         (1, "media_unavailable", None)
@@ -418,6 +443,93 @@ async def test_a_failed_launch_removes_the_media_it_saved_and_keeps_stored_files
     assert managed_media_path.read_bytes() == b"image"
     assert not Path(written).exists()
     assert _media_files(sqlite_instance) == files
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_failed_launch_reports_its_own_error_when_removing_its_media_fails(
+    sqlite_instance: MemoryInterface, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    registry = _run_registry(error=RuntimeError("initialization failed"))
+    with (
+        patch.object(staged_media_store, "_directory", tmp_path / "uploads"),
+        patch(
+            "pyrit.backend.services.scenario_run_service.remove_created_media_async",
+            side_effect=OSError("storage unavailable"),
+        ) as remove,
+    ):
+        upload = await staged_media_store.stage_async(PNG)
+        selection = DatasetExampleSelection(examples=[_image_group("image", upload, mime_type="image/png")])
+        with pytest.raises(RuntimeError, match="initialization failed"):
+            await _prepare_async(registry=registry, selection=selection)
+
+    remove.assert_awaited_once()
+    assert "Failed to remove media written for a launch that didn't start" in caplog.text
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_launch_writes_an_upload_used_by_several_typed_rows_once(
+    sqlite_instance: MemoryInterface, tmp_path: Path
+) -> None:
+    registry = _run_registry()
+    files = _media_files(sqlite_instance)
+    with patch.object(staged_media_store, "_directory", tmp_path / "uploads"):
+        upload = await staged_media_store.stage_async(PNG)
+        selection = DatasetExampleSelection(
+            examples=[
+                _image_group("first image", upload, mime_type="image/png"),
+                _image_group("second image", upload, mime_type="image/png"),
+            ]
+        )
+        await _prepare_async(registry=registry, selection=selection)
+
+    first, second = _saved_media_values(registry)
+    assert first == second
+    assert _media_files(sqlite_instance) - files == {Path(first)}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_launch_refuses_a_typed_media_url_under_local_results_storage(sqlite_instance: MemoryInterface) -> None:
+    registry = _run_registry()
+    selection = DatasetExampleSelection(
+        examples=[SeedGroupInput(objective="goal"), _image_group("image", "https://example.com/picture.png")]
+    )
+
+    with pytest.raises(DatasetExampleSelectionError) as caught:
+        await _prepare_async(registry=registry, selection=selection)
+
+    # A URL would be sent as is and fail only when an attack reads it.
+    assert [(problem.index, problem.code) for problem in caught.value.problems] == [(1, "media_unavailable")]
+    assert "Upload the file instead" in str(caught.value)
+    registry.create_and_initialize_async.assert_not_called()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("exists", [True, False], ids=["stored", "gone"])
+async def test_launch_keeps_a_blob_media_url_only_while_its_file_exists(
+    sqlite_instance: MemoryInterface, exists: bool
+) -> None:
+    url = f"{RESULTS_CONTAINER}/prompt-memory-entries/images/a.png"
+    storage = MagicMock(spec=AzureBlobStorageIO)
+    storage.is_file_async = AsyncMock(return_value=exists)
+    registry = _run_registry()
+    selection = DatasetExampleSelection(examples=[_image_group("image", url)])
+
+    with (
+        patch.object(sqlite_instance, "results_path", RESULTS_CONTAINER),
+        patch.object(sqlite_instance, "results_storage_io", storage),
+    ):
+        if exists:
+            await _prepare_async(registry=registry, selection=selection)
+        else:
+            with pytest.raises(DatasetExampleSelectionError, match="no longer exists") as caught:
+                await _prepare_async(registry=registry, selection=selection)
+
+    storage.is_file_async.assert_awaited_once_with(url)
+    if exists:
+        assert _saved_media_values(registry) == [url]
+    else:
+        assert [(problem.index, problem.code) for problem in caught.value.problems] == [(0, "media_unavailable")]
+        registry.create_and_initialize_async.assert_not_called()
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -147,9 +147,6 @@ class DatasetExampleSelectionError(ValueError):
         *,
         code: DatasetExampleSelectionErrorCode,
         detail: str,
-        selection_key: str | None = None,
-        example_id: UUID | None = None,
-        index: int | None = None,
         problems: Sequence[DatasetExampleProblem] = (),
     ) -> None:
         """
@@ -158,36 +155,27 @@ class DatasetExampleSelectionError(ValueError):
         Args:
             code: Stable error code such as ``stale`` or ``missing``.
             detail: Explanation that does not include seed text.
-            selection_key: Browse key of the offending reference, when there is one.
-            example_id: Example id of the offending reference, when there is one.
-            index: Position of the offending entry, when the error is about one entry.
-            problems: Every offending entry, when there are several. The other fields describe the first.
+            problems: Every offending entry, by position, when the error is about entries. ``code`` and
+                ``detail`` are then the first entry's; use ``from_problems``.
         """
         self.code = code
         self.detail = detail
-        self.selection_key = selection_key
-        self.example_id = example_id
         self.problems = list(problems)
-        if not self.problems and index is not None:
-            self.problems = [
-                DatasetExampleProblem(
-                    index=index, code=code, selection_key=selection_key, example_id=example_id, detail=detail
-                )
-            ]
         reference = ""
-        if selection_key is not None:
-            reference = f" selection_key={selection_key!r}"
-            if example_id is not None:
-                reference += f" example_id={example_id}"
-        elif index is not None:
-            reference = f" index={index}"
+        if self.problems:
+            first = self.problems[0]
+            reference = f" index={first.index}"
+            if first.selection_key is not None:
+                reference = f" selection_key={first.selection_key!r}"
+                if first.example_id is not None:
+                    reference += f" example_id={first.example_id}"
         more = f" ({len(self.problems) - 1} more)" if len(self.problems) > 1 else ""
         super().__init__(f"{code}:{reference} {detail}{more}")
 
     @classmethod
     def from_problems(cls, problems: Sequence[DatasetExampleProblem]) -> Self:
         """
-        Report several offending entries at once, described by the first.
+        Report one or more offending entries, described by the first.
 
         Args:
             problems: The offending entries, in selection order. Must not be empty.
@@ -196,14 +184,7 @@ class DatasetExampleSelectionError(ValueError):
             DatasetExampleSelectionError: The error listing every problem.
         """
         first = problems[0]
-        return cls(
-            code=first.code,
-            detail=first.detail,
-            selection_key=first.selection_key,
-            example_id=first.example_id,
-            index=first.index,
-            problems=problems,
-        )
+        return cls(code=first.code, detail=first.detail, problems=problems)
 
 
 class DatasetExampleReference(BaseModel):
@@ -237,6 +218,9 @@ class SeedGroupInputMedia(BaseModel):
     def _validate_value(cls, value: str) -> str:
         if value.startswith(STAGED_UPLOAD_PREFIX) or value.lower().startswith(("http://", "https://")):
             return value
+        # Stored media is a local results file. A UNC or device path never is, and checking one would reach it.
+        if PureWindowsPath(value).drive.startswith("\\\\"):
+            raise ValueError("Media paths must be local files; UNC and device paths are not accepted.")
         # A stored file has an extension; base64 text can't contain a dot, so this also rules it out.
         for path in (PurePosixPath(value), PureWindowsPath(value)):
             if path.is_absolute() and path.suffix:
@@ -342,7 +326,9 @@ DatasetExampleEntry = Annotated[
 
 class DatasetExampleSelection(BaseModel):
     """
-    Exact seed groups to estimate and launch, in order. Empty and oversized lists are rejected.
+    Exact seed groups to estimate and launch. Empty and oversized lists are rejected.
+
+    Entries run in request order within each dataset they were selected from; typed groups run under inline.
 
     Each entry is a stored example reference or a typed seed group, told apart by the fields present.
     """

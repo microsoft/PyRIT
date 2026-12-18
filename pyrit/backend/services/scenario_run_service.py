@@ -1186,7 +1186,10 @@ class ScenarioRunService:
         if "example_selection" in request.model_fields_set and request.example_selection != saved:
             raise DatasetExampleSelectionError(
                 code="conflicting_mode",
-                detail="Resume must keep the saved exact example selection.",
+                detail=(
+                    "Resume runs the saved exact example selection. Omit example_selection, or send the saved one, "
+                    "to continue the run."
+                ),
             )
         return saved
 
