@@ -3876,18 +3876,17 @@ class MemoryInterface(abc.ABC):
             ValueError: If an observation does not match its scored content.
         """
         all_scores = [*scores, *intermediate_scores]
-        candidate_scorables = [
-            *(score.scorable for score in all_scores if isinstance(score.scorable, ContentScorable)),
-            *(obs.scorable for obs in observations if isinstance(obs.scorable, ContentScorable)),
-        ]
         media_scorables = list(
             dict.fromkeys(
-                scorable
-                for scorable in candidate_scorables
-                if scorable.data_type in MEDIA_PATH_DATA_TYPES
-                or (
-                    scorable.original_value is not None
-                    and (scorable.original_data_type or scorable.data_type) in MEDIA_PATH_DATA_TYPES
+                score.scorable
+                for score in all_scores
+                if isinstance(score.scorable, ContentScorable)
+                and (
+                    score.scorable.data_type in MEDIA_PATH_DATA_TYPES
+                    or (
+                        score.scorable.original_value is not None
+                        and (score.scorable.original_data_type or score.scorable.data_type) in MEDIA_PATH_DATA_TYPES
+                    )
                 )
             )
         )
@@ -3899,6 +3898,9 @@ class MemoryInterface(abc.ABC):
                 intermediate_scores=intermediate_scores,
             )
             return
+
+        observations = [Observation.model_validate(observation.model_dump()) for observation in observations]
+        self._validate_score_inputs(scores=all_scores, observations=observations)
 
         # A failed copy cancels the others, so no media files are written for scores that are not stored.
         prepared_content = await gather_with_cleanup_async(
