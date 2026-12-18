@@ -142,7 +142,9 @@ def test_mcp_resource_metadata_uses_a_forwarded_origin_only_when_it_is_listed(
 
 
 def test_mcp_resource_metadata_is_not_found_when_entra_is_off() -> None:
-    response = TestClient(_metadata_app(policy=AuthenticationPolicy(mode="local"))).get(METADATA_PATH)
+    response = TestClient(_metadata_app(policy=AuthenticationPolicy(mode="local")), base_url="http://localhost").get(
+        METADATA_PATH
+    )
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Not Found"}

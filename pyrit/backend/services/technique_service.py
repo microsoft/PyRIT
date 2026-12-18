@@ -187,7 +187,8 @@ class TechniqueService:
                 technique uses a Temporary entry.
             ValueError: If the attack type isn't registered, or an address an attack parameter gives isn't a full
                 http(s) or ws(s) address.
-            SavedEntryConflictError: If the name or a tag conflicts with a registered technique.
+            SavedEntryConflictError: If the name or a tag conflicts with a registered technique, or with one the
+                startup scripts register.
             SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
         """
         recipe_fields = request.model_dump(exclude_unset=True, exclude={"name", "persist", "private"})

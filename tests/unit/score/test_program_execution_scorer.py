@@ -18,6 +18,7 @@ from pyrit._code_execution import (
     ExecutionInfrastructureError,
     RuntimeProfile,
 )
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     Acquisition,
     ComponentIdentifier,
@@ -705,7 +706,7 @@ async def test_each_acquisition_returns_new_evidence_without_memory_async() -> N
     execution = ProgramExecutionScorable(
         program=ContentScorable(value="x"), runtime_profile_name=_PROFILE, invocations=(_ProgramInvocation(),)
     )
-    with patch("pyrit.score.observation.program_execution_source.CentralMemory.get_memory_instance") as memory:
+    with patch.object(CentralMemory, "get_memory_instance") as memory:
         memory.side_effect = AssertionError("Loose program acquisition must not read memory")
         first = await source.acquire_async(scorable=execution)
         second = await source.acquire_async(scorable=execution)
