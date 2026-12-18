@@ -774,8 +774,6 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             assert_never(self._completion_policy)
         if any(r.outcome is AttackOutcome.SUCCESS for r in results):
             return AttackOutcome.SUCCESS
-        if all(r.outcome is AttackOutcome.ERROR for r in results):
-            return AttackOutcome.ERROR
         if any(r.outcome is AttackOutcome.UNDETERMINED for r in results):
             return AttackOutcome.UNDETERMINED
         return AttackOutcome.FAILURE
