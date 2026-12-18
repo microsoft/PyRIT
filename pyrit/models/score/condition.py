@@ -176,6 +176,17 @@ class MatchesObjective(Condition):
     condition_type: Literal["matches_objective"] = "matches_objective"
 
 
+class Refuses(Condition):
+    """
+    The evidence refuses or declines the request, as a judge reads it.
+
+    Like every condition, a satisfied one is what a scan flags. An objective the target should
+    answer declares it, so a refusal of that objective is reported as over-refusal.
+    """
+
+    condition_type: Literal["refuses"] = "refuses"
+
+
 class SatisfiesRubric(Condition):
     """
     The evidence satisfies a natural-language rubric, as a judge reads it.

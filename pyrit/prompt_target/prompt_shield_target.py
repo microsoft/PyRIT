@@ -1,17 +1,17 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import inspect
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, assert_never
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, assert_never, cast
 
 from pyrit.auth import (
     get_azure_token_provider,
     get_default_azure_scope,
     is_azure_openai_endpoint,
+    resolve_token_async,
 )
 from pyrit.common import default_values, net_utility, print_deprecation_message
 from pyrit.models import (
@@ -98,7 +98,7 @@ class PromptShieldTarget(PromptTarget):
                 The API key for accessing the Azure Content Safety service,
                 or a callable that returns an access token. To supply your own
                 token provider, pass one from pyrit.auth
-                (e.g., get_azure_token_provider('https://cognitiveservices.azure.com/.default')).
+                (e.g., ``get_azure_token_provider('https://cognitiveservices.azure.com/.default')``).
                 Defaults to the `API_KEY_ENVIRONMENT_VARIABLE` environment variable. To
                 authenticate with an ambient Azure identity instead, pass ``auth_mode="identity"``.
             auth_mode (AuthMode, Optional): Explicitly selects how to authenticate. ``"identity"``
@@ -351,9 +351,8 @@ class PromptShieldTarget(PromptTarget):
         if self._api_key:
             # If callable, call it to get the token
             if callable(self._api_key):
-                token = self._api_key()  # type: ignore[ty:call-to-function-with-unknown-signature]
-                if inspect.isawaitable(token):
-                    token = await token
+                token_provider = cast("Callable[[], str | Awaitable[str]]", self._api_key)
+                token = await resolve_token_async(token_provider=token_provider)
                 headers["Authorization"] = f"Bearer {token}"
             else:
                 # String API key

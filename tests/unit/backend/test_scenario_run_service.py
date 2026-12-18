@@ -37,7 +37,7 @@ from pyrit.memory import (
     ScenarioRunStateRecord,
     SQLiteMemory,
 )
-from pyrit.memory.memory_models import ScenarioResultEntry
+from pyrit.memory.memory_models import ScenarioIdentifierEntry, ScenarioResultEntry
 from pyrit.models import (
     DEFAULT_FINDING_FIELDS,
     SCENARIO_RUN_PLAN_METADATA_KEY,
@@ -180,12 +180,13 @@ async def test_invalid_persisted_header_blocks_execution_async(
 ) -> None:
     stored = make_scenario_result(objective_target_identifier=get_mock_target_identifier(), attack_results={})
     entry = ScenarioResultEntry(entry=stored)
+    identifier = ScenarioIdentifierEntry.from_domain_model(stored.scenario_identifier)
     if invalid_field == "scenario_identifier":
-        entry.scenario_identifier = {"class_name": 123}
+        identifier.identifier_json = {"class_name": 123}
     else:
         entry.scenario_run_state = "invalid-state"
     with sqlite_instance._get_session() as session:
-        session.add(entry)
+        session.add_all([identifier, entry])
         session.commit()
     scenario = MagicMock(spec=Scenario)
     scenario._scenario_result_id = str(stored.id)
@@ -235,6 +236,13 @@ async def test_list_runs_filters_by_id_and_shows_current_operation_name_async(sq
         scenario_name="Legacy", objective_target_identifier=target, attack_results={}, labels={"operation": "Old"}
     )
     with sqlite_instance._get_session() as session:
+        # Write the rows directly so the legacy label stays as stored, with the identifier rows they link.
+        for identifier in (
+            linked.objective_target_identifier,
+            linked.scenario_identifier,
+            legacy.scenario_identifier,
+        ):
+            sqlite_instance._persist_identifier(session=session, identifier=identifier)
         session.add_all([ScenarioResultEntry(entry=result) for result in (linked, legacy)])
         session.commit()
     service = ScenarioRunService()
@@ -880,6 +888,58 @@ async def test_prepare_and_restore_preserve_common_input_support_async(
             await service._prepare_run_async(request=restored)
             for name in ("objective_target", "max_concurrency", "max_retries", "include_baseline"):
                 assert name not in registry.create_and_initialize_async.call_args.kwargs
+    await service.close_async()
+
+
+@pytest.mark.parametrize(
+    ("declares_trials", "saved_params", "restored"),
+    [
+        # A single trial, and runs saved before trials existed, have no count in their identity.
+        (True, {}, 1),
+        (True, {"trials_per_objective": 3}, 3),
+        # Adaptive scenarios remove the parameter, so their restore must not add it.
+        (False, {}, None),
+    ],
+)
+async def test_restore_reads_a_missing_trial_count_as_one_async(
+    patch_central_database: MagicMock,
+    declares_trials: bool,
+    saved_params: dict[str, Any],
+    restored: int | None,
+) -> None:
+    declared = [
+        parameter
+        for parameter in Scam.supported_parameters()
+        if declares_trials or parameter.name != "trials_per_objective"
+    ]
+    registry = MagicMock(spec=ScenarioRegistry)
+    registry.get_class.return_value = Scam
+    registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=Scenario))
+    service = ScenarioRunService()
+    with (
+        patch.object(Scam, "supported_parameters", return_value=declared),
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+        patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
+        patch.object(type(service._configuration_resolver), "resolve_target"),
+    ):
+        await service._prepare_run_async(
+            request=RunScenarioRequest(scenario_name="test.trials", target_name="my_target")
+        )
+        saved = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"][
+            _svc_mod._LAUNCH_REQUEST_METADATA_KEY
+        ]
+        stored = make_scenario_result(
+            scenario_name="test.trials",
+            techniques=["prompt_sending"],
+            datasets=[],
+            params=saved_params,
+            attack_results={},
+            metadata={_svc_mod._LAUNCH_REQUEST_METADATA_KEY: saved},
+        )
+        request = service._restore_launch_request(stored=stored)
+    assert request.scenario_params is not None
+    assert request.scenario_params.get("trials_per_objective") == restored
+    assert ("trials_per_objective" in request.scenario_params) is declares_trials
     await service.close_async()
 
 
@@ -3399,6 +3459,35 @@ class TestScenarioRunServiceListRuns:
         assert "header-secret" not in serialized
         assert "/v1" not in serialized
         assert "password" not in serialized
+
+    @pytest.mark.parametrize(
+        ("params", "expected"),
+        [
+            # Attempts mapped onto trials are unset, and the identity leaves unset parameters out.
+            (
+                {"trials_per_objective": 3, "num_jailbreak_attempts": None},
+                {"trials_per_objective": 3},
+            ),
+            # A run saved before trials existed keeps its attempt count.
+            ({"num_jailbreak_attempts": 2}, {"num_jailbreak_attempts": 2}),
+        ],
+    )
+    async def test_history_reports_trials_and_deprecated_attempts_only_when_set(
+        self, mock_memory, params: dict[str, Any], expected: dict[str, Any]
+    ) -> None:
+        # Built the way a run builds its identity, which drops unset parameters.
+        identifier = ScenarioIdentifier.of(Jailbreak.__new__(Jailbreak), params=params, version=Jailbreak.VERSION)
+        record = _make_history_record(result_id="sr-trials", run_state=ScenarioRunState.COMPLETED)
+        record = replace(
+            record,
+            scenario_name=identifier.class_name,
+            scenario_identifier=identifier.model_dump(mode="json"),
+        )
+        mock_memory.get_scenario_run_history_page_async = AsyncMock(return_value=([record], {}, False))
+
+        summary = (await ScenarioRunService().list_runs_async()).items[0]
+
+        assert {key: value for key, value in summary.scenario_parameters.items() if key != "version"} == expected
 
     async def test_history_reports_recorded_scorer_without_judge_endpoint(self, mock_memory) -> None:
         judge = ComponentIdentifier(

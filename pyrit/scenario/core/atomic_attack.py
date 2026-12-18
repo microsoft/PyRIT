@@ -15,7 +15,9 @@ have a common interface for scenarios.
 
 from __future__ import annotations
 
+import copy
 import logging
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from pyrit.common import print_deprecation_message
@@ -35,11 +37,37 @@ from pyrit.models import (
 from pyrit.scenario.core.technique_requirements import PreparedSeedGroup, prepare_seed_group
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.attack_technique import AttackTechnique
     from pyrit.score import ScorerSelection, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
+
+
+def simulated_conversation_chat_eval_hash(
+    *, adversarial_chat: PromptTarget | None, seed_groups: Iterable[AttackSeedGroup]
+) -> str | None:
+    """
+    Compute the behavioral hash of the chat that generates simulated conversations for these groups.
+
+    The executor only uses this chat to generate simulated conversations, so it is part of an
+    attack's identity only then. The objective-target projection is the standard behavioral
+    projection for any target: operational settings such as endpoints and rate limits do not
+    change the hash.
+
+    Args:
+        adversarial_chat (PromptTarget | None): The chat forwarded to the executor.
+        seed_groups (Iterable[AttackSeedGroup]): The prepared execution groups.
+
+    Returns:
+        str | None: The chat's eval hash, or ``None`` when no group has a simulated conversation
+            or no chat is supplied.
+    """
+    if adversarial_chat is None or not any(group.has_simulated_conversation for group in seed_groups):
+        return None
+    return ObjectiveTargetEvaluationIdentifier(adversarial_chat.get_identifier()).eval_hash
 
 
 def compute_atomic_group_id(
@@ -74,6 +102,31 @@ def compute_atomic_group_id(
             "scorer_hash": objective_scorer_binding.scorer_hash,
         }
     return config_hash(key)
+
+
+def name_objective_attacks(*, prefix: str, seed_groups: Sequence[AttackSeedGroup]) -> list[tuple[str, AttackSeedGroup]]:
+    """
+    Name one atomic attack per objective, stably across resumes.
+
+    Each name is ``"{prefix}::{key}"``, where the key is the objective's SHA-256, or the seed
+    group's logical ID when the objective repeats. Remaining duplicates get an occurrence suffix.
+
+    Args:
+        prefix (str): The name prefix, such as the dataset name.
+        seed_groups (Sequence[AttackSeedGroup]): The seed groups, in order.
+
+    Returns:
+        list[tuple[str, AttackSeedGroup]]: Unique names with their seed groups, in order.
+    """
+    objective_counts = Counter(group.objective.value for group in seed_groups)
+    occurrences: Counter[str] = Counter()
+    named: list[tuple[str, AttackSeedGroup]] = []
+    for group in seed_groups:
+        key = group.logical_id if objective_counts[group.objective.value] > 1 else to_sha256(group.objective.value)
+        occurrences[key] += 1
+        suffix = f"__{occurrences[key]}" if occurrences[key] > 1 else ""
+        named.append((f"{prefix}::{key}{suffix}", group))
+    return named
 
 
 class AtomicAttack:
@@ -147,6 +200,7 @@ class AtomicAttack:
         self.display_group = display_group or atomic_attack_name
         self._technique_name = technique_name
         self._group_kind = group_kind
+        self._trial_index: int | None = None
 
         self._attack_technique = attack_technique
 
@@ -179,15 +233,9 @@ class AtomicAttack:
             for group in seed_groups
         }
         self._adversarial_chat = adversarial_chat
-        # The executor only uses this chat to generate simulated conversations, so it is part of
-        # this attack's identity only then. The objective-target projection is the standard
-        # behavioral projection for any target: operational settings such as endpoints and rate
-        # limits do not change the hash.
-        self._simulated_conversation_adversarial_chat_eval_hash = (
-            ObjectiveTargetEvaluationIdentifier(adversarial_chat.get_identifier()).eval_hash
-            if adversarial_chat is not None
-            and any(prepared.seed_group.has_simulated_conversation for prepared in self._prepared_seed_groups.values())
-            else None
+        self._simulated_conversation_adversarial_chat_eval_hash = simulated_conversation_chat_eval_hash(
+            adversarial_chat=adversarial_chat,
+            seed_groups=(prepared.seed_group for prepared in self._prepared_seed_groups.values()),
         )
         self._objective_scorer = objective_scorer
         self._objective_scorer_selection = objective_scorer_selection
@@ -265,9 +313,42 @@ class AtomicAttack:
         return self._technique_name
 
     @property
+    def objective_scorer(self) -> TrueFalseScorer | None:
+        """The scorer that judges this attack's objectives, when one was supplied."""
+        return self._objective_scorer
+
+    @property
+    def adversarial_chat(self) -> PromptTarget | None:
+        """The chat target this attack uses to generate simulated conversations, when supplied."""
+        return self._adversarial_chat
+
+    @property
     def group_kind(self) -> ScenarioRunPlanGroupKind:
         """What this group runs, as recorded in the scenario's run plan."""
         return self._group_kind
+
+    @property
+    def trial_index(self) -> int | None:
+        """Which trial this attack is, from 1, in a run that sends each objective more than once; else None."""
+        return self._trial_index
+
+    def for_trial(self, *, trial_index: int) -> AtomicAttack:
+        """
+        Copy this attack as one trial of a run that sends each objective several times.
+
+        The copy shares the technique and seed groups. Its name gains a ``_trial_{n}`` suffix, so
+        each trial is its own unit for progress, resume, and results, under the same display group.
+
+        Args:
+            trial_index (int): The trial number, from 1.
+
+        Returns:
+            AtomicAttack: The trial's attack.
+        """
+        trial = copy.copy(self)
+        trial.atomic_attack_name = f"{self.atomic_attack_name}_trial_{trial_index}"
+        trial._trial_index = trial_index
+        return trial
 
     @property
     def objective_scorer_binding(self) -> ScenarioRunPlanScorerBinding | None:

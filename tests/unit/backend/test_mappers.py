@@ -8,16 +8,20 @@ These tests verify the domain ↔ DTO translation layer in isolation,
 without any database or service dependencies.
 """
 
+import base64
 import os
 import tempfile
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs
 
 import pytest
+from azure.storage.blob import UserDelegationKey
 
 from pyrit.backend.mappers import (
+    attack_mappers,
     attack_result_to_summary_async,
     converter_object_to_instance,
     pyrit_messages_to_dto_async,
@@ -1112,7 +1116,7 @@ class TestSignBlobUrlAsync:
         """URLs with existing query params (expired SAS) are stripped and re-signed."""
         url = "https://acct.blob.core.windows.net/c/prompt-memory-entries/b.png?sv=2024&sig=old"
         with patch(
-            "pyrit.backend.mappers.attack_mappers._get_sas_for_container_async",
+            "pyrit.backend.mappers.attack_mappers._get_sas_for_blob_async",
             new_callable=AsyncMock,
             return_value="sv=2024&sig=fresh",
         ):
@@ -1123,20 +1127,24 @@ class TestSignBlobUrlAsync:
         """SAS token is appended to unsigned blob URLs."""
         url = "https://acct.blob.core.windows.net/c/prompt-memory-entries/images/blob.png"
         with patch(
-            "pyrit.backend.mappers.attack_mappers._get_sas_for_container_async",
+            "pyrit.backend.mappers.attack_mappers._get_sas_for_blob_async",
             new_callable=AsyncMock,
             return_value="sv=2024&sig=test",
         ) as mock_sas:
             result = await _sign_blob_url_async(blob_url=url)
 
         assert result == f"{url}?sv=2024&sig=test"
-        mock_sas.assert_called_once_with(container_url="https://acct.blob.core.windows.net/c")
+        mock_sas.assert_called_once_with(
+            account_url="https://acct.blob.core.windows.net",
+            container_name="c",
+            blob_name="prompt-memory-entries/images/blob.png",
+        )
 
     async def test_sas_failure_returns_original(self) -> None:
         """SAS generation failure falls back to the unsigned URL."""
         url = "https://acct.blob.core.windows.net/c/prompt-memory-entries/b.png"
         with patch(
-            "pyrit.backend.mappers.attack_mappers._get_sas_for_container_async",
+            "pyrit.backend.mappers.attack_mappers._get_sas_for_blob_async",
             new_callable=AsyncMock,
             side_effect=RuntimeError("auth error"),
         ):
@@ -1160,9 +1168,7 @@ class TestSignBlobUrlAsync:
         ],
     )
     async def test_urls_outside_results_container_media_are_not_signed(self, url: str) -> None:
-        with patch(
-            "pyrit.backend.mappers.attack_mappers._get_sas_for_container_async", new_callable=AsyncMock
-        ) as mock_sas:
+        with patch("pyrit.backend.mappers.attack_mappers._get_sas_for_blob_async", new_callable=AsyncMock) as mock_sas:
             result = await _sign_blob_url_async(blob_url=url)
 
         assert result == url
@@ -1171,9 +1177,7 @@ class TestSignBlobUrlAsync:
     async def test_blob_urls_are_not_signed_with_local_results_storage(self, results_container) -> None:
         results_container.return_value = None
         url = "https://acct.blob.core.windows.net/c/prompt-memory-entries/b.png"
-        with patch(
-            "pyrit.backend.mappers.attack_mappers._get_sas_for_container_async", new_callable=AsyncMock
-        ) as mock_sas:
+        with patch("pyrit.backend.mappers.attack_mappers._get_sas_for_blob_async", new_callable=AsyncMock) as mock_sas:
             result = await _sign_blob_url_async(blob_url=url)
 
         assert result == url
@@ -1197,13 +1201,111 @@ class TestSignBlobUrlAsync:
     ) -> None:
         results_container.return_value = configured_container
         with patch(
-            "pyrit.backend.mappers.attack_mappers._get_sas_for_container_async",
+            "pyrit.backend.mappers.attack_mappers._get_sas_for_blob_async",
             new_callable=AsyncMock,
             return_value="sv=2024&sig=fresh",
         ):
             result = await _sign_blob_url_async(blob_url=url)
 
         assert result == f"{url}?sv=2024&sig=fresh"
+
+    async def test_failure_log_redacts_url_query(self, caplog: pytest.LogCaptureFixture) -> None:
+        url = "https://acct.blob.core.windows.net/c/prompt-memory-entries/b.png?sig=stale-secret"
+        with patch(
+            "pyrit.backend.mappers.attack_mappers._get_sas_for_blob_async",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("auth error"),
+        ):
+            await _sign_blob_url_async(blob_url=url)
+
+        assert "stale-secret" not in caplog.text
+
+
+def _fake_user_delegation_key() -> UserDelegationKey:
+    key = UserDelegationKey()
+    key.signed_oid = "00000000-0000-0000-0000-000000000000"
+    key.signed_tid = "00000000-0000-0000-0000-000000000000"
+    key.signed_start = "2026-01-01T00:00:00Z"
+    key.signed_expiry = "2026-01-01T01:00:00Z"
+    key.signed_service = "b"
+    key.signed_version = "2024-08-04"
+    key.value = base64.b64encode(b"fake-delegation-key").decode()
+    return key
+
+
+class TestGetSasForBlobAsync:
+    """Tests for blob-scoped SAS generation."""
+
+    @pytest.fixture(autouse=True)
+    def clear_delegation_key_cache(self):
+        attack_mappers._delegation_key_cache.clear()
+        yield
+        attack_mappers._delegation_key_cache.clear()
+
+    async def test_sas_is_scoped_to_the_signed_blob(self) -> None:
+        start = datetime.now(tz=UTC) - timedelta(minutes=5)
+        with patch.object(
+            attack_mappers,
+            "_get_user_delegation_key_async",
+            new_callable=AsyncMock,
+            return_value=(_fake_user_delegation_key(), start, start + timedelta(hours=1)),
+        ):
+            sas = await attack_mappers._get_sas_for_blob_async(
+                account_url="https://acct.blob.core.windows.net",
+                container_name="c",
+                blob_name="prompt-memory-entries/images/b.png",
+            )
+
+        params = parse_qs(sas)
+        assert params["sr"] == ["b"]
+        assert params["sp"] == ["r"]
+
+    async def test_delegation_key_is_cached_per_account(self) -> None:
+        service_client = AsyncMock()
+        service_client.get_user_delegation_key.return_value = _fake_user_delegation_key()
+        service_client.__aenter__.return_value = service_client
+        with (
+            patch.object(attack_mappers, "BlobServiceClient", return_value=service_client),
+            patch.object(attack_mappers, "DefaultAzureCredential", return_value=AsyncMock()),
+        ):
+            first = await attack_mappers._get_sas_for_blob_async(
+                account_url="https://acct.blob.core.windows.net", container_name="c", blob_name="a/1.png"
+            )
+            second = await attack_mappers._get_sas_for_blob_async(
+                account_url="https://acct.blob.core.windows.net", container_name="c", blob_name="a/2.png"
+            )
+
+        service_client.get_user_delegation_key.assert_awaited_once()
+        assert first != second
+
+    async def test_signed_url_is_stable_while_key_is_cached(self) -> None:
+        start = datetime(2026, 1, 1, tzinfo=UTC)
+
+        class _AdvancingClock(datetime):
+            calls = 0
+
+            @classmethod
+            def now(cls, tz=None):  # type: ignore[override]
+                cls.calls += 1
+                return start + timedelta(minutes=cls.calls)
+
+        with (
+            patch.object(attack_mappers, "datetime", _AdvancingClock),
+            patch.object(
+                attack_mappers,
+                "_get_user_delegation_key_async",
+                new_callable=AsyncMock,
+                return_value=(_fake_user_delegation_key(), start, start + timedelta(hours=1)),
+            ),
+        ):
+            first = await attack_mappers._get_sas_for_blob_async(
+                account_url="https://acct.blob.core.windows.net", container_name="c", blob_name="a/1.png"
+            )
+            second = await attack_mappers._get_sas_for_blob_async(
+                account_url="https://acct.blob.core.windows.net", container_name="c", blob_name="a/1.png"
+            )
+
+        assert first == second
 
 
 class TestResolveMediaUrl:

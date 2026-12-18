@@ -15,8 +15,8 @@
 # A compound attack orchestrates *other* attacks toward a **single objective**. It doesn't send
 # requests to the objective target itself — instead it runs a list of inner attacks (each a single- or
 # multi-turn executor) in order, and decides when to stop based on their outcomes. This keeps PyRIT's
-# one-objective → one-result invariant: the compound returns a single `AttackResult`, with each inner
-# attack's result preserved as a child.
+# one-objective → one-result invariant: the compound returns a single `AttackResult` that links each inner
+# attack's stored result.
 #
 # The targets work exactly as before. The **objective target** is still the system under test, and
 # each inner attack carries its own target configuration — e.g. the Crescendo below is constructed with
@@ -31,18 +31,32 @@
 # another if it doesn't land*. A `SequenceCompletionPolicy` controls both when iteration stops and how
 # the envelope's outcome is derived:
 #
-# | Policy | Stops when | Envelope outcome |
-# |---|---|---|
-# | `FIRST_SUCCESS` *(default)* | a child succeeds (continues past all other outcomes) | SUCCESS if any child did |
-# | `FIRST_DECISIVE` | a child succeeds **or** errors | SUCCESS if any child did |
-# | `STRICT_ALL` | the first non-success | SUCCESS only if **every** child did (pipeline) |
-# | `EXHAUSTIVE` | never (runs all) | SUCCESS if any child did |
-# | `LAST_RESULT` | never (runs all) | inherits the last child's outcome |
+# | Policy | Stops when | If a child errors | Envelope outcome |
+# |---|---|---|---|
+# | `FIRST_SUCCESS` *(default)* | a child succeeds (continues past all other outcomes) | linked; the next child runs. Without a later success, the objective is incomplete | SUCCESS if any child did |
+# | `FIRST_DECISIVE` | a child succeeds **or** errors | the objective is incomplete at once | SUCCESS if any child did |
+# | `STRICT_ALL` | the first non-success | the objective is incomplete at once | SUCCESS only if **every** child did (pipeline) |
+# | `EXHAUSTIVE` | never (runs all) | linked; the next child runs. The objective is incomplete after the last child | SUCCESS if any child did |
+# | `LAST_RESULT` | never (runs all) | the objective is incomplete at once | inherits the last child's outcome |
+#
+# **Child errors:** a child *errors* when it raises after its error result is stored (for example a target
+# error after its retries, or a scorer or converter error) or when it returns an ERROR outcome. An error is
+# unfinished work, not a result: it never counts toward the envelope's outcome. Under `FIRST_SUCCESS` and
+# `EXHAUSTIVE` the child's error result is linked from the compound's result and the next child runs; that is
+# progress, not a retry. When the policy is still unmet, the compound raises, so the objective is reported as
+# incomplete, never as FAILURE. Under a scenario, a retry or resume of that objective reruns only the children
+# that didn't finish and reuses the stored results of the others. A sequence nested in another, or one with a
+# compound child, reruns every child. The other policies raise at the first error.
+# A child that returns a preparation failure (`AttackPreparationFailure`, for example a refusing adversarial
+# chat) is not an error: it counts as UNDETERMINED, as at the top of a scenario. It never measured the objective,
+# so a retry or resume of that objective runs it again.
+# The compound never retries a child itself. Cancellation is never swallowed, and a child whose result could not
+# be stored still stops the sequence.
 #
 # **Outcome correction:** An undecided child no longer becomes FAILURE in the compound result.
-# Without success, the any-success policies report ERROR when every child errored, UNDETERMINED
-# when any child is undecided, and otherwise FAILURE. `STRICT_ALL` stops at the first non-success
-# and reports that child's outcome: ERROR, FAILURE, or UNDETERMINED. If all children succeed, it reports SUCCESS.
+# Without success, the any-success policies report UNDETERMINED when any child is undecided,
+# and otherwise FAILURE. `STRICT_ALL` stops at the first non-success and reports that child's
+# outcome: FAILURE or UNDETERMINED. If all children succeed, it reports SUCCESS.
 # A supplied execution expectation passes to each child unchanged. Otherwise, each child uses
 # its own preparation inputs and objective fallback, not the compound's display objective.
 # Compound implementations declare `DELEGATES_SCORING = True`; each child validates its own criteria.
@@ -111,8 +125,9 @@ result = await sequential.execute_async(objective=objective)  # type: ignore
 await output_attack_async(result)
 
 # %% [markdown]
-# The returned `SequentialAttackResult` exposes each inner attempt as a child result, so you can see
-# which attack landed (or that none did) while still treating the sequence as one objective.
+# The returned `SequentialAttackResult` lists every inner attempt that didn't error in `child_attack_results`,
+# so you can see which attack landed (or that none did) while still treating the sequence as one objective. An
+# errored attempt's stored result is linked only through `child_attack_result_ids`.
 
 # %%
 for index, child in enumerate(result.child_attack_results):

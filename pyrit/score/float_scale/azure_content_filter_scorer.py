@@ -20,7 +20,12 @@ from azure.ai.contentsafety.models import (
 )
 from azure.core.credentials import AzureKeyCredential
 
-from pyrit.auth import AsyncTokenProviderCredential, ensure_async_token_provider, get_azure_async_token_provider
+from pyrit.auth import (
+    AsyncTokenProviderCredential,
+    ensure_async_token_provider,
+    get_azure_async_token_provider,
+    is_azure_openai_endpoint,
+)
 from pyrit.common import default_values
 from pyrit.memory import DataTypeSerializer, data_serializer_factory
 from pyrit.models import (
@@ -143,14 +148,16 @@ class AzureContentFilterScorer(MessageFloatScaleScorer):
                 or a callable that returns an access token. Both synchronous and asynchronous
                 token providers are supported. Sync providers are automatically wrapped for
                 async compatibility. If not provided (via parameter or environment variable),
-                Entra ID authentication is used automatically.
+                Entra ID authentication is used automatically for a recognized Azure Content Safety
+                endpoint (*.cognitiveservices.azure.com).
                 Defaults to the `API_KEY_ENVIRONMENT_VARIABLE` environment variable.
             harm_categories (list[TextCategory] | None): The harm categories you want to query for as
                 defined in azure.ai.contentsafety.models.TextCategory. If not provided, defaults to all categories.
             validator (ScorerPromptValidator | None): Custom validator for the scorer. Defaults to None.
 
         Raises:
-            ValueError: If no endpoint is provided.
+            ValueError: If no endpoint is provided, or if no API key is available for an endpoint
+                that is not a recognized Azure Content Safety endpoint.
             RuntimeError: If the API key is not a string when validation is performed.
         """
         if harm_categories:
@@ -162,7 +169,7 @@ class AzureContentFilterScorer(MessageFloatScaleScorer):
             env_var_name=self.ENDPOINT_URI_ENVIRONMENT_VARIABLE, passed_value=endpoint or ""
         )
 
-        # API key: use passed value, env var, or fall back to Entra ID for Azure endpoints
+        # API key: use passed value, env var, or fall back to Entra ID for recognized Azure endpoints
         resolved_api_key: str | Callable[[], str | Awaitable[str]]
         if api_key is not None and callable(api_key):
             resolved_api_key = api_key
@@ -170,9 +177,17 @@ class AzureContentFilterScorer(MessageFloatScaleScorer):
             api_key_value = default_values.get_non_required_value(
                 env_var_name=self.API_KEY_ENVIRONMENT_VARIABLE, passed_value=api_key
             )
-            resolved_api_key = api_key_value or get_azure_async_token_provider(
-                "https://cognitiveservices.azure.com/.default"
-            )
+            if api_key_value:
+                resolved_api_key = api_key_value
+            elif is_azure_openai_endpoint(self._endpoint):
+                resolved_api_key = get_azure_async_token_provider("https://cognitiveservices.azure.com/.default")
+            else:
+                raise ValueError(
+                    f"No API key available for endpoint '{self._endpoint}'. Set the "
+                    f"{self.API_KEY_ENVIRONMENT_VARIABLE} environment variable, pass api_key (a key or a "
+                    "token provider callable), or use a recognized Azure Content Safety endpoint "
+                    "(*.cognitiveservices.azure.com) to authenticate with Microsoft Entra ID."
+                )
 
         # Ensure api_key is async-compatible (wrap sync token providers if needed)
         self._api_key = ensure_async_token_provider(resolved_api_key)

@@ -343,7 +343,7 @@ async def test_restart_completes_committed_mutation_cleanup_without_removing_new
         assert_type(result["version"], str | None)
         assert result.keys() == DatasetMutationResult.__required_keys__
         assert result["seeds"][0].keys() == DatasetSeedMutationResult.__required_keys__
-        assert result["seeds"] == [{"index": 0, "id": seed.id, "operation": "added"}]
+        assert result["seeds"] == [{"index": 0, "id": seed.id, "example_id": seed.id, "operation": "added"}]
         assert result["added"] == result["deleted"] == 1
         assert old_path.exists() and new_path.exists()
     finally:
