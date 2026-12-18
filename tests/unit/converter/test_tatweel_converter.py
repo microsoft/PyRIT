@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import unicodedata
+
 import pytest
 
 from pyrit.converter import ConverterResult, TatweelConverter
@@ -14,6 +16,8 @@ REH = chr(0x0631)
 WAW = chr(0x0648)
 HAMZA = chr(0x0621)
 ALEF_WITH_HAMZA_ABOVE = chr(0x0623)
+FATHA = chr(0x064E)
+HAMZA_ABOVE = chr(0x0654)
 
 
 def test_input_supported():
@@ -63,6 +67,23 @@ async def test_inserted_only_at_joins_in_words():
     ).replace("-", TATWEEL)
     result = await TatweelConverter().convert_async(prompt=prompt)
     assert result.output_text == expected
+
+
+async def test_inserts_tatweel_after_combining_mark():
+    result = await TatweelConverter().convert_async(prompt=BEH + FATHA + chr(0x062A))
+    assert result.output_text == BEH + FATHA + TATWEEL + chr(0x062A)
+
+
+async def test_inserts_tatweel_after_multiple_combining_marks():
+    prompt = BEH + FATHA + HAMZA_ABOVE + chr(0x062A)
+    result = await TatweelConverter().convert_async(prompt=prompt)
+    assert result.output_text == BEH + FATHA + HAMZA_ABOVE + TATWEEL + chr(0x062A)
+
+
+async def test_nfd_input_inserts_tatweel_before_next_base_letter():
+    prompt = unicodedata.normalize("NFD", "بئر")
+    result = await TatweelConverter().convert_async(prompt=prompt)
+    assert result.output_text == "بـئـر"
 
 
 async def test_not_inserted_across_non_arabic_boundary():
