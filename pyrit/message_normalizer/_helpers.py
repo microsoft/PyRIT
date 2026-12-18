@@ -17,7 +17,7 @@ flattened into text without losing media semantics.
 
 from collections.abc import Sequence
 
-from pyrit.models import Message, MessagePiece, PromptDataType
+from pyrit.models import MEDIA_PATH_DATA_TYPES, Message, MessagePiece, PromptDataType
 
 
 def get_unflattenable_converter_output_types(
@@ -85,7 +85,7 @@ def format_message_piece_for_context(*, piece: MessagePiece) -> str:
 
     if piece.original_value != piece.converted_value:
         original = piece.original_value
-        if piece.original_value_data_type != "text":
+        if piece.original_value_data_type in MEDIA_PATH_DATA_TYPES:
             # A converter turned media into text; describe the original instead of exposing its path.
             original = _format_media_placeholder(data_type=piece.original_value_data_type, description=description)
         return f"{piece.converted_value} (original: {original})"
