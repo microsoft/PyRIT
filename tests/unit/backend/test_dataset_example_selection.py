@@ -62,7 +62,7 @@ from pyrit.scenario import (
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.scenarios.airt import AggregationLeakage, DeletionResidue, Psychosocial
+from pyrit.scenario.scenarios.airt import AggregationLeakage, Decomposition, DeletionResidue, Psychosocial
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
@@ -472,6 +472,7 @@ async def test_load_route_rejects_exact_selection_before_memory(sqlite_instance:
         ApiKey,
         AssertPolicy,
         AudioAchillesHeel,
+        Decomposition,
         DeletionResidue,
         Divergence,
         Encoding,
