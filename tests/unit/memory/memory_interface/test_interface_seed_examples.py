@@ -442,3 +442,101 @@ async def test_get_seed_example_returns_empty_outside_its_dataset(sqlite_instanc
     assert len(seeds) == 2
     assert await sqlite_instance.get_seed_example_async(dataset_name="other", example_id=group) == []
     assert await sqlite_instance.get_seed_example_async(dataset_name=None, example_id=group) == []
+
+
+async def test_dataset_seed_examples_page_across_datasets_and_break_ties_by_dataset_name(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    shared, newest, oldest = uuid4(), uuid4(), uuid4()
+    await _add(
+        sqlite_instance,
+        SeedPrompt(value="newest", dataset_name="alpha", id=newest, date_added=T0 + timedelta(3)),
+        # One logical ID stored in two datasets is two examples with equal dates and IDs.
+        SeedPrompt(value="shared in alpha", dataset_name="alpha", prompt_group_id=shared, date_added=T0 + timedelta(2)),
+        SeedPrompt(value="shared in beta", dataset_name="beta", prompt_group_id=shared, date_added=T0 + timedelta(2)),
+        SeedPrompt(value="oldest", dataset_name="beta", id=oldest, date_added=T0),
+        SeedPrompt(value="not requested", dataset_name="gamma", date_added=T0 + timedelta(4)),
+    )
+
+    first, first_total, after = await sqlite_instance.get_dataset_seed_examples_async(
+        dataset_names=["alpha", "beta"], limit=2
+    )
+    second, second_total, last = await sqlite_instance.get_dataset_seed_examples_async(
+        dataset_names=["alpha", "beta"], limit=2, after=after
+    )
+
+    assert [*first, *second] == [("alpha", newest), ("beta", shared), ("alpha", shared), ("beta", oldest)]
+    assert after is not None
+    assert (after.timestamp, after.identifier, after.name) == (T0 + timedelta(2), str(shared), "beta")
+    assert [seed.value for seed in second[("alpha", shared)]] == ["shared in alpha"]
+    assert last is None
+    assert first_total == second_total == 4
+
+
+async def test_dataset_seed_examples_match_filters_within_each_dataset(sqlite_instance: MemoryInterface) -> None:
+    shared = uuid4()
+    await _add(
+        sqlite_instance,
+        SeedObjective(value="objective", dataset_name="alpha", prompt_group_id=shared, harm_categories=["Violence"]),
+        SeedPrompt(value="say hello", dataset_name="alpha", prompt_group_id=shared),
+        SeedObjective(value="objective", dataset_name="beta", prompt_group_id=shared),
+        SeedPrompt(value="say goodbye", dataset_name="beta", prompt_group_id=shared),
+    )
+
+    async def keys(**filters: Any) -> list[tuple[str, UUID]]:
+        examples, total, _ = await sqlite_instance.get_dataset_seed_examples_async(
+            dataset_names=["alpha", "beta"], limit=10, **filters
+        )
+        assert total == len(examples)
+        return list(examples)
+
+    assert await keys(harm_categories=["violence"]) == [("alpha", shared)]
+    assert await keys(value_search="goodbye") == [("beta", shared)]
+    # Beta's member can't satisfy the search for alpha's example, nor alpha's harm category for beta's.
+    assert await keys(harm_categories=["violence"], value_search="goodbye") == []
+    assert set(await keys(seed_types=["objective"])) == {("alpha", shared), ("beta", shared)}
+
+
+async def test_dataset_seed_examples_correlate_filters_with_exists_on_both_dialects_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    await _add(sqlite_instance, SeedPrompt(value="prompt", dataset_name="alpha", date_added=T0))
+    statements: list[Select[Any]] = []
+
+    def capture(_connection: Any, statement: Any, *_args: Any) -> None:
+        if isinstance(statement, Select):
+            statements.append(statement)
+
+    engine = sqlite_instance._get_async_engine().sync_engine
+    event.listen(engine, "before_execute", capture)
+    try:
+        await sqlite_instance.get_dataset_seed_examples_async(
+            dataset_names=["alpha", "beta"],
+            limit=1,
+            seed_types=["prompt"],
+            after=DecodedKeysetCursor(timestamp=T0, identifier="ffffffff-ffff-ffff-ffff-ffffffffffff", name="beta"),
+        )
+    finally:
+        event.remove(engine, "before_execute", capture)
+
+    assert len(statements) == 3
+    for dialect in (mssql.dialect(), sqlite.dialect()):
+        page = str(statements[1].compile(dialect=dialect, compile_kwargs={"literal_binds": True})).lower()
+        # SQL Server has no tuple IN, so filters match (dataset, example) pairs with a correlated EXISTS.
+        assert "exists (select" in page
+        assert '"seedpromptentries".dataset_name = example_member.dataset_name' in page.replace("[", '"').replace(
+            "]", '"'
+        )
+        assert "anon_1.dataset_name < " in page and "'beta')" in page
+        assert "example_id_key desc, anon_1.dataset_name desc" in page
+
+
+async def test_dataset_seed_examples_need_names_and_a_named_cursor(sqlite_instance: MemoryInterface) -> None:
+    with pytest.raises(ValueError, match="at least one named dataset"):
+        await sqlite_instance.get_dataset_seed_examples_async(dataset_names=[], limit=1)
+    with pytest.raises(ValueError, match="at least one named dataset"):
+        await sqlite_instance.get_dataset_seed_examples_async(dataset_names=[""], limit=1)
+    with pytest.raises(ValueError, match="names its dataset"):
+        await sqlite_instance.get_dataset_seed_examples_async(
+            dataset_names=["alpha"], limit=1, after=DecodedKeysetCursor(timestamp=T0, identifier=str(uuid4()))
+        )
