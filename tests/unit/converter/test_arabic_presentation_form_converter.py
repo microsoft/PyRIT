@@ -61,8 +61,8 @@ async def test_input_type_not_supported_raises():
         await ArabicPresentationFormConverter().convert_async(prompt=ALEF, input_type="image")
 
 
-# ALEF with madda or hamza, WAW and YEH with hamza; the last case has a FATHA between base and hamza in NFD.
-@pytest.mark.parametrize("text", ["\u0622", "\u0623", "\u0624", "\u0625", "\u0626", "\u0623\u064e"])
+# ALEF with madda or hamza, WAW and YEH with hamza; then a FATHA between base and hamza in NFD, and a prepended mark.
+@pytest.mark.parametrize("text", ["\u0622", "\u0623", "\u0624", "\u0625", "\u0626", "\u0623\u064e", "\u0600\u0623"])
 async def test_decomposed_letters_match_precomposed(text):
     converter = ArabicPresentationFormConverter()
     composed = await converter.convert_async(prompt=text)
@@ -87,7 +87,8 @@ async def test_composing_hamza_keeps_vowel_mark_order_async() -> None:
     assert result.output_text == "\ufe89\u0651\u064e"
 
 
-@pytest.mark.parametrize("blocker", ["\u034f", "\u200c", "\u200d"])
-async def test_zero_class_characters_block_hamza_composition_async(blocker: str) -> None:
+# CGJ, ZWNJ and ZWJ have combining class 0; INVERTED DAMMA has the same class as HAMZA ABOVE.
+@pytest.mark.parametrize("blocker", ["\u034f", "\u200c", "\u200d", "\u0657"])
+async def test_blocking_characters_prevent_hamza_composition_async(blocker: str) -> None:
     result = await ArabicPresentationFormConverter().convert_async(prompt="\u0627" + blocker + "\u0654")
     assert result.output_text == "\ufe8d" + blocker + "\u0654"

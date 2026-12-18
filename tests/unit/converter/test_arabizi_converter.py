@@ -103,8 +103,8 @@ async def test_input_type_not_supported_raises():
         await ArabiziConverter().convert_async(prompt=BEH, input_type="image")
 
 
-# ALEF with madda or hamza, WAW and YEH with hamza; the last case has a FATHA between base and hamza in NFD.
-@pytest.mark.parametrize("text", ["\u0622", "\u0623", "\u0624", "\u0625", "\u0626", "\u0623\u064e"])
+# ALEF with madda or hamza, WAW and YEH with hamza; then a FATHA between base and hamza in NFD, and a prepended mark.
+@pytest.mark.parametrize("text", ["\u0622", "\u0623", "\u0624", "\u0625", "\u0626", "\u0623\u064e", "\u0600\u0623"])
 async def test_decomposed_letters_match_precomposed(text):
     converter = ArabiziConverter()
     composed = await converter.convert_async(prompt=text)

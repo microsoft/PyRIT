@@ -13,8 +13,8 @@ def compose_arabic_clusters(text: str) -> str:
     """
     Compose Arabic letters written as a base letter plus combining madda or hamza.
 
-    Only the base letter and its madda or hamza are composed, in grapheme clusters that start
-    in the main Arabic block. All other characters keep their original order.
+    Only the base letter and its madda or hamza are composed. All other characters keep their
+    original order.
 
     Args:
         text (str): The text to compose.
@@ -27,7 +27,7 @@ def compose_arabic_clusters(text: str) -> str:
 
 def _compose_cluster(cluster: str) -> str:
     """
-    Compose the first letter of a cluster with its madda or hamza, without moving other marks.
+    Compose the letter in a cluster with its madda or hamza, without moving other marks.
 
     Args:
         cluster (str): One grapheme cluster.
@@ -35,23 +35,38 @@ def _compose_cluster(cluster: str) -> str:
     Returns:
         str: The cluster, composed where Unicode defines a single code point.
     """
-    base = cluster[0]
-    if not "\u0600" <= base <= "\u06ff":
-        return cluster
-
-    for index in range(1, len(cluster)):
-        mark = cluster[index]
+    for index, mark in enumerate(cluster):
         if mark not in _COMPOSING_MARKS:
             continue
-        # Starters and marks of the same or higher combining class block composition.
-        mark_class = unicodedata.combining(mark)
-        if any(
-            unicodedata.combining(prior) == 0 or unicodedata.combining(prior) >= mark_class
-            for prior in cluster[1:index]
-        ):
+        start = _composition_start(cluster, index=index)
+        if start is None:
             continue
-        composed = unicodedata.normalize("NFC", base + mark)
+        composed = unicodedata.normalize("NFC", cluster[start] + mark)
         if len(composed) == 1:
-            return composed + cluster[1:index] + cluster[index + 1 :]
+            return cluster[:start] + composed + cluster[start + 1 : index] + cluster[index + 1 :]
 
     return cluster
+
+
+def _composition_start(cluster: str, *, index: int) -> int | None:
+    """
+    Find the starter that the mark at ``index`` can compose with.
+
+    The starter is the nearest earlier character with combining class 0. Marks of the same or higher combining class
+    between the starter and the mark block composition, as in Unicode normalization.
+
+    Args:
+        cluster (str): One grapheme cluster.
+        index (int): Position of the composing mark in the cluster.
+
+    Returns:
+        int | None: Position of the starter, or None when there is none or composition is blocked.
+    """
+    mark_class = unicodedata.combining(cluster[index])
+    for position in range(index - 1, -1, -1):
+        prior_class = unicodedata.combining(cluster[position])
+        if prior_class == 0:
+            return position
+        if prior_class >= mark_class:
+            return None
+    return None
