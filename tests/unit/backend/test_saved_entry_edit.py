@@ -971,6 +971,25 @@ async def test_an_edit_checks_a_saved_converter_that_names_a_file_without_buildi
             pass
 
 
+async def test_an_edit_clears_a_setting_its_recipe_leaves_out(tmp_path: Path) -> None:
+    _write(tmp_path, TARGETS, "saved_chat", _saved_chat(temperature=0.9))
+    assert (await _restore(tmp_path)).failures == []
+    instances = TargetRegistry.get_registry_singleton().instances
+    details = await _read(tmp_path, TARGETS, "saved_chat", running_only=True)
+    params = {key: value for key, value in details.recipe["params"].items() if key != "temperature"}
+
+    # The recipe replaces the saved one whole, so a setting it leaves out is cleared, not kept.
+    await _edit(tmp_path, TARGETS, "saved_chat", version=details.version, recipe={**details.recipe, "params": params})
+
+    assert "temperature" not in json.loads(_file(tmp_path, TARGETS, "saved_chat").read_text())["params"]
+    running = instances.get("saved_chat")
+    assert isinstance(running, OpenAIChatTarget) and running._temperature is None
+    TargetRegistry.reset_registry_singleton()
+    assert (await _restore(tmp_path)).failures == []
+    restored = TargetRegistry.get_registry_singleton().instances.get("saved_chat")
+    assert isinstance(restored, OpenAIChatTarget) and restored._temperature is None
+
+
 async def test_an_edit_that_fixes_an_entry_that_failed_to_restore_only_saves_it(tmp_path: Path) -> None:
     _write(tmp_path, TARGETS, "saved_chat", _saved_chat(endpoint="https://api.example.test/v1"))
     assert [failure.name for failure in (await _restore(tmp_path)).failures] == ["saved_chat"]
