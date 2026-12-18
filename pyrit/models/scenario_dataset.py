@@ -216,7 +216,7 @@ class DatasetExampleReference(BaseModel):
     fingerprint: str = Field(pattern=_FINGERPRINT_PATTERN)
 
 
-class NewSeedGroupMedia(BaseModel):
+class SeedGroupInputMedia(BaseModel):
     """One image or audio file in a typed turn, by reference rather than by content."""
 
     model_config = ConfigDict(extra="forbid")
@@ -247,14 +247,14 @@ class NewSeedGroupMedia(BaseModel):
         )
 
 
-class NewSeedGroupTurn(BaseModel):
+class SeedGroupInputTurn(BaseModel):
     """One turn of a typed seed group: text, media, or both."""
 
     model_config = ConfigDict(extra="forbid")
 
     role: Literal["user", "assistant", "system"] = "user"
     text: str | None = Field(None, max_length=MAX_TEXT_LENGTH)
-    media: list[NewSeedGroupMedia] = Field(default_factory=list, max_length=MAX_ITEMS)
+    media: list[SeedGroupInputMedia] = Field(default_factory=list, max_length=MAX_ITEMS)
 
     @model_validator(mode="after")
     def _require_content(self) -> Self:
@@ -289,7 +289,7 @@ class NewSeedGroupTurn(BaseModel):
         ]
 
 
-class NewSeedGroup(BaseModel):
+class SeedGroupInput(BaseModel):
     """A seed group typed by the user, run in place without saving it to a dataset first."""
 
     model_config = ConfigDict(extra="forbid")
@@ -298,7 +298,7 @@ class NewSeedGroup(BaseModel):
     harm_categories: list[Annotated[str, Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH)]] = Field(
         default_factory=list, max_length=MAX_ITEMS
     )
-    turns: list[NewSeedGroupTurn] = Field(default_factory=list, max_length=MAX_ITEMS)
+    turns: list[SeedGroupInputTurn] = Field(default_factory=list, max_length=MAX_ITEMS)
 
     @field_validator("objective")
     @classmethod
@@ -329,12 +329,12 @@ class NewSeedGroup(BaseModel):
 
 def _example_kind(value: Any) -> str:
     if isinstance(value, dict):
-        return "new" if "objective" in value else "stored"
-    return "new" if isinstance(value, NewSeedGroup) else "stored"
+        return "typed" if "objective" in value else "stored"
+    return "typed" if isinstance(value, SeedGroupInput) else "stored"
 
 
 DatasetExampleEntry = Annotated[
-    Annotated[DatasetExampleReference, Tag("stored")] | Annotated[NewSeedGroup, Tag("new")],
+    Annotated[DatasetExampleReference, Tag("stored")] | Annotated[SeedGroupInput, Tag("typed")],
     Discriminator(_example_kind),
 ]
 """One entry of an exact selection: a stored example or a typed seed group."""

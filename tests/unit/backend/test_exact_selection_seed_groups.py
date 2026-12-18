@@ -25,11 +25,11 @@ from pyrit.models import (
     STAGED_UPLOAD_PREFIX,
     DatasetExampleSelection,
     DatasetExampleSelectionError,
-    NewSeedGroup,
-    NewSeedGroupMedia,
-    NewSeedGroupTurn,
     ScenarioResult,
     Seed,
+    SeedGroupInput,
+    SeedGroupInputMedia,
+    SeedGroupInputTurn,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
@@ -277,9 +277,9 @@ async def test_launch_names_the_typed_row_whose_upload_expired(client: AsyncClie
     ]
 
 
-def _image_group(objective: str, value: str, *, mime_type: str | None = None) -> NewSeedGroup:
-    media = NewSeedGroupMedia(data_type="image_path", value=value, mime_type=mime_type)
-    return NewSeedGroup(objective=objective, turns=[NewSeedGroupTurn(text="look", media=[media])])
+def _image_group(objective: str, value: str, *, mime_type: str | None = None) -> SeedGroupInput:
+    media = SeedGroupInputMedia(data_type="image_path", value=value, mime_type=mime_type)
+    return SeedGroupInput(objective=objective, turns=[SeedGroupInputTurn(text="look", media=[media])])
 
 
 def _run_registry(*, error: Exception | None = None) -> MagicMock:
@@ -389,7 +389,7 @@ async def test_a_saved_typed_media_run_restores_for_rerun_and_resumes_without_ne
     assert rerun is not None
     assert rerun.example_selection is not None
     (group,) = rerun.example_selection.examples
-    assert isinstance(group, NewSeedGroup)
+    assert isinstance(group, SeedGroupInput)
     assert [media.value for media in group.turns[0].media] == [path]
     assert resume_registry.create_and_initialize_async.call_args.kwargs["dataset_config"]._inline_attack_groups() == []
     assert _media_files(sqlite_instance) == files
@@ -437,7 +437,7 @@ async def test_launch_names_the_typed_row_whose_stored_file_it_cannot_use(
     if location == "outside_existing":
         path.write_bytes(PNG)
     registry = _run_registry()
-    selection = DatasetExampleSelection(examples=[NewSeedGroup(objective="goal"), _image_group("image", str(path))])
+    selection = DatasetExampleSelection(examples=[SeedGroupInput(objective="goal"), _image_group("image", str(path))])
 
     with pytest.raises(DatasetExampleSelectionError) as caught:
         await _prepare_async(registry=registry, selection=selection)

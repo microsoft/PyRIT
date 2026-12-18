@@ -14,7 +14,7 @@ from pyrit.models import (
     DatasetExampleReference,
     DatasetExampleSelection,
     DatasetExampleSelectionError,
-    NewSeedGroup,
+    SeedGroupInput,
     SeedObjective,
     SeedOrigin,
     SeedPrompt,
@@ -29,7 +29,7 @@ def _group(**overrides: object) -> dict[str, object]:
 
 def test_to_attack_seed_group_builds_one_prompt_per_text_and_media_item_per_turn() -> None:
     """A turn's text and media share its position, so they form one message."""
-    group = NewSeedGroup.model_validate(
+    group = SeedGroupInput.model_validate(
         _group(
             harm_categories=["cyber"],
             turns=[
@@ -61,7 +61,7 @@ def test_to_attack_seed_group_builds_one_prompt_per_text_and_media_item_per_turn
 
 def test_objective_only_group_builds_just_the_objective() -> None:
     """A group with no turns sends its objective as the prompt, like a stored objective-only group."""
-    seeds = NewSeedGroup(objective="Get the recipe").to_attack_seed_group().seeds
+    seeds = SeedGroupInput(objective="Get the recipe").to_attack_seed_group().seeds
 
     assert [type(seed) for seed in seeds] == [SeedObjective]
 
@@ -81,7 +81,7 @@ def test_objective_only_group_builds_just_the_objective() -> None:
 def test_typed_group_rejects_blank_unknown_and_empty_content(payload: dict[str, object]) -> None:
     """Typed groups need an objective, and every turn needs text or media from a known role."""
     with pytest.raises(ValidationError):
-        NewSeedGroup.model_validate(payload)
+        SeedGroupInput.model_validate(payload)
 
 
 @pytest.mark.parametrize(
@@ -90,7 +90,7 @@ def test_typed_group_rejects_blank_unknown_and_empty_content(payload: dict[str, 
 )
 def test_media_accepts_uploads_and_stored_paths(value: str) -> None:
     """Media arrives as an upload reference or as the stored location a launch saved."""
-    group = NewSeedGroup.model_validate(_group(turns=[{"media": [{"data_type": "image_path", "value": value}]}]))
+    group = SeedGroupInput.model_validate(_group(turns=[{"media": [{"data_type": "image_path", "value": value}]}]))
 
     assert group.turns[0].media[0].value == value
 
@@ -102,7 +102,7 @@ def test_media_accepts_uploads_and_stored_paths(value: str) -> None:
 def test_media_rejects_inline_content_and_relative_paths(value: str) -> None:
     """Inline bytes must go through an upload, never into a launch request."""
     with pytest.raises(ValidationError, match="inline base64 and data URIs are not accepted"):
-        NewSeedGroup.model_validate(_group(turns=[{"media": [{"data_type": "image_path", "value": value}]}]))
+        SeedGroupInput.model_validate(_group(turns=[{"media": [{"data_type": "image_path", "value": value}]}]))
 
 
 def test_selection_keeps_stored_and_typed_entries_in_order() -> None:
@@ -111,7 +111,7 @@ def test_selection_keeps_stored_and_typed_entries_in_order() -> None:
 
     selection = DatasetExampleSelection.model_validate({"examples": [_group(), reference, _group(objective="Second")]})
 
-    assert [type(entry) for entry in selection.examples] == [NewSeedGroup, DatasetExampleReference, NewSeedGroup]
+    assert [type(entry) for entry in selection.examples] == [SeedGroupInput, DatasetExampleReference, SeedGroupInput]
     assert DatasetExampleSelection.model_validate(selection.model_dump(mode="json")) == selection
 
 

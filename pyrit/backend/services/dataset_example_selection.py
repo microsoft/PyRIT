@@ -22,8 +22,8 @@ from pyrit.models import (
     DatasetExampleReference,
     DatasetExampleSelection,
     DatasetExampleSelectionError,
-    NewSeedGroup,
     ScenarioDatasetRequest,
+    SeedGroupInput,
     SeedObjective,
     SeedPrompt,
     SeedRecord,
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from pyrit.memory import MemoryInterface
-    from pyrit.models import DatasetExampleSelectionErrorCode, NewSeedGroupMedia, SeedGroup
+    from pyrit.models import DatasetExampleSelectionErrorCode, SeedGroup, SeedGroupInputMedia
     from pyrit.scenario import ResolvedDataset
 
 # Seed fields an estimate or readiness preview reads from a stored simulated conversation
@@ -88,7 +88,7 @@ async def resolve_dataset_example_selection_async(
     *,
     selection: DatasetExampleSelection,
     memory: MemoryInterface | None = None,
-) -> tuple[ResolvedDatasetExample | NewSeedGroup, ...]:
+) -> tuple[ResolvedDatasetExample | SeedGroupInput, ...]:
     """
     Resolve selected references to stored records in request order; typed seed groups pass through.
 
@@ -101,17 +101,17 @@ async def resolve_dataset_example_selection_async(
         memory: Memory to read. Defaults to the central memory instance.
 
     Returns:
-        tuple[ResolvedDatasetExample | NewSeedGroup, ...]: One result per entry, in request order.
+        tuple[ResolvedDatasetExample | SeedGroupInput, ...]: One result per entry, in request order.
 
     Raises:
         DatasetExampleSelectionError: If a key is invalid or duplicated, or rows are missing or stale.
     """
     parsed = _parse_references(selection)
     loaded = await _load_references_async(parsed=parsed.values(), memory=memory or CentralMemory.get_memory_instance())
-    resolved: list[ResolvedDatasetExample | NewSeedGroup] = []
+    resolved: list[ResolvedDatasetExample | SeedGroupInput] = []
     problems: list[DatasetExampleProblem] = []
     for index, entry in enumerate(selection.examples):
-        if isinstance(entry, NewSeedGroup):
+        if isinstance(entry, SeedGroupInput):
             resolved.append(entry)
             continue
         members = loaded.get((parsed[index][1], entry.example_id))
@@ -138,7 +138,7 @@ def _parse_references(selection: DatasetExampleSelection) -> dict[int, tuple[Dat
     parsed: dict[int, tuple[DatasetExampleReference, str | None]] = {}
     seen: set[tuple[str | None, UUID]] = set()
     for index, reference in enumerate(selection.examples):
-        if isinstance(reference, NewSeedGroup):
+        if isinstance(reference, SeedGroupInput):
             continue
         try:
             scope = parse_dataset_selection_key(reference.selection_key)
@@ -220,19 +220,19 @@ async def persist_selection_media_async(
             is unknown, or a stored file is gone or outside results storage.
     """
     if not any(
-        isinstance(entry, NewSeedGroup) and any(turn.media for turn in entry.turns) for entry in selection.examples
+        isinstance(entry, SeedGroupInput) and any(turn.media for turn in entry.turns) for entry in selection.examples
     ):
         return selection
     examples = [
         await _persist_group_media_async(group=entry, index=index, created_paths=created_paths)
-        if isinstance(entry, NewSeedGroup)
+        if isinstance(entry, SeedGroupInput)
         else entry
         for index, entry in enumerate(selection.examples)
     ]
     return selection.model_copy(update={"examples": examples})
 
 
-async def _persist_group_media_async(*, group: NewSeedGroup, index: int, created_paths: list[str]) -> NewSeedGroup:
+async def _persist_group_media_async(*, group: SeedGroupInput, index: int, created_paths: list[str]) -> SeedGroupInput:
     turns = []
     for turn in group.turns:
         media = [
@@ -245,7 +245,7 @@ async def _persist_group_media_async(*, group: NewSeedGroup, index: int, created
     return group.model_copy(update={"turns": turns})
 
 
-async def _stored_media_value_async(*, media: NewSeedGroupMedia, index: int, created_paths: list[str]) -> str:
+async def _stored_media_value_async(*, media: SeedGroupInputMedia, index: int, created_paths: list[str]) -> str:
     value = media.value
     try:
         if value.startswith(STAGED_UPLOAD_PREFIX) or value.lower().startswith(("http://", "https://")):
@@ -266,7 +266,7 @@ async def _stored_media_value_async(*, media: NewSeedGroupMedia, index: int, cre
 
 
 def selected_examples_dataset_configuration(
-    examples: Sequence[ResolvedDatasetExample | NewSeedGroup], *, inspect_only: bool = False
+    examples: Sequence[ResolvedDatasetExample | SeedGroupInput], *, inspect_only: bool = False
 ) -> DatasetAttackConfiguration:
     """
     Build the inline configuration that runs every selected entry, in request order.
@@ -294,8 +294,8 @@ def selected_examples_dataset_configuration(
     for index, example in enumerate(examples):
         try:
             groups.append(
-                _build_new_group(group=example, index=index)
-                if isinstance(example, NewSeedGroup)
+                _build_typed_group(group=example, index=index)
+                if isinstance(example, SeedGroupInput)
                 else _build_attack_group(example=example, index=index, inspect_only=inspect_only)
             )
         except DatasetExampleSelectionError as exc:
@@ -306,7 +306,7 @@ def selected_examples_dataset_configuration(
     return _SelectedExamplesConfiguration(seed_groups=groups)
 
 
-def _build_new_group(*, group: NewSeedGroup, index: int) -> AttackSeedGroup:
+def _build_typed_group(*, group: SeedGroupInput, index: int) -> AttackSeedGroup:
     """
     Build a typed seed group, reporting a group the models reject by its position, never its text.
 
