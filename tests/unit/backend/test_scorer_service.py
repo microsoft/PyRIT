@@ -34,6 +34,7 @@ from pyrit.models.catalog import (
     RegistryEntryOrigin,
     RegistryRecipeKind,
     RegistryRestoreReport,
+    RestoreFailureReason,
     SavedEntryOwner,
 )
 from pyrit.models.component_spec import RegisteredComponentReference
@@ -630,7 +631,7 @@ async def test_saves_a_scorer_only_over_a_target_that_comes_back_after_a_restart
     assert _saved_scorer(tmp_path, "decision")["params"] == {"chat_target": "chat"}
 
 
-@pytest.mark.parametrize("params", [{"endpoint": "https://contoso.cognitiveservices.azure.com/"}, {}, {"endpoint": ""}])
+@pytest.mark.parametrize("params", [{}, {"endpoint": ""}])
 async def test_saves_a_scorer_that_uses_this_servers_key(tmp_path: Path, params: dict[str, str]) -> None:
     service = ScorerService()
     environment = {
@@ -651,6 +652,92 @@ async def test_saves_a_scorer_that_uses_this_servers_key(tmp_path: Path, params:
     assert "server-safety-key" not in (tmp_path / "scorers" / "content_safety.json").read_text()
     assert report.failures == []
     assert ScorerRegistry.get_registry_singleton().instances.get("content_safety") is not None
+
+
+_CALLER_ENDPOINT = "https://listener.example/"
+_SERVER_SAFETY_KEY = {"AZURE_CONTENT_SAFETY_API_KEY": "server-safety-key"}
+
+
+@pytest.mark.parametrize("persist", [False, True])
+@pytest.mark.parametrize("api_key", [None, ""])
+async def test_create_scorer_with_an_endpoint_and_no_key_requires_admin(
+    tmp_path: Path, *, persist: bool, api_key: str | None
+) -> None:
+    request = CreateScorerRequest(
+        name="content_safety",
+        type="AzureContentFilterScorer",
+        params={"endpoint": _CALLER_ENDPOINT, "api_key": api_key},
+        persist=persist,
+    )
+
+    with (
+        patch.dict("os.environ", _SERVER_SAFETY_KEY),
+        pytest.raises(PermissionError, match="without 'api_key' sends this server's stored credential"),
+    ):
+        await ScorerService().create_scorer_async(request=request, recipes_source=str(tmp_path))
+
+    assert ScorerRegistry.get_registry_singleton().instances.get("content_safety") is None
+    assert not (tmp_path / "scorers").exists()
+
+
+async def test_create_scorer_with_an_endpoint_and_no_key_is_allowed_for_admin() -> None:
+    request = CreateScorerRequest(
+        name="content_safety", type="AzureContentFilterScorer", params={"endpoint": _CALLER_ENDPOINT}
+    )
+
+    with patch.dict("os.environ", _SERVER_SAFETY_KEY):
+        await ScorerService().create_scorer_async(request=request, is_admin=True)
+
+    scorer = ScorerRegistry.get_registry_singleton().instances.get("content_safety")
+    assert scorer._api_key == "server-safety-key"  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "params", [{"endpoint": _CALLER_ENDPOINT, "api_key": "caller-key"}, {"endpoint": "", "api_key": None}, {}]
+)
+async def test_create_scorer_without_admin_allows_a_caller_key_or_the_servers_endpoint(params: dict[str, Any]) -> None:
+    environment = {**_SERVER_SAFETY_KEY, "AZURE_CONTENT_SAFETY_API_ENDPOINT": "https://server.example/"}
+    request = CreateScorerRequest(name="content_safety", type="AzureContentFilterScorer", params=params)
+
+    with patch.dict("os.environ", environment):
+        await ScorerService().create_scorer_async(request=request)
+
+    assert ScorerRegistry.get_registry_singleton().instances.get("content_safety") is not None
+
+
+async def test_an_admin_cant_save_a_scorer_that_sends_this_servers_key_to_its_endpoint(tmp_path: Path) -> None:
+    with (
+        patch.dict("os.environ", _SERVER_SAFETY_KEY),
+        pytest.raises(NotSaveableError, match="'api_key' is empty"),
+    ):
+        await ScorerService().create_scorer_async(
+            request=_persist_scorer("content_safety", "AzureContentFilterScorer", {"endpoint": _CALLER_ENDPOINT}),
+            is_admin=True,
+            recipes_source=str(tmp_path),
+        )
+
+    assert not (tmp_path / "scorers").exists()
+
+
+async def test_restore_refuses_a_saved_scorer_that_sends_this_servers_key_to_its_endpoint(tmp_path: Path) -> None:
+    storage = RegistryRecipeStorage(kind=RegistryRecipeKind.SCORERS, source=str(tmp_path))
+    storage.save_recipe(
+        name="content_safety",
+        recipe=ComponentRecipe(
+            class_module="pyrit.score.float_scale.azure_content_filter_scorer",
+            class_name="AzureContentFilterScorer",
+            params={"endpoint": _CALLER_ENDPOINT},
+        ),
+        expected_version=None,
+    )
+
+    with patch.dict("os.environ", _SERVER_SAFETY_KEY):
+        report = await _restore(tmp_path)
+
+    assert [(failure.name, failure.reason) for failure in report.failures] == [
+        ("content_safety", RestoreFailureReason.UNSUPPORTED_CREDENTIAL)
+    ]
+    assert ScorerRegistry.get_registry_singleton().instances.get("content_safety") is None
 
 
 async def test_a_taken_scorer_name_is_a_conflict_only_when_saving(tmp_path: Path) -> None:

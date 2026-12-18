@@ -136,6 +136,7 @@ async def save_entry_async(
         )
     return await get_scorer_service().save_scorer_async(
         request=request,
+        is_admin=is_admin,
         owner=owner,
         recipes_source=recipes_source,
         expected_version=expected_version,
