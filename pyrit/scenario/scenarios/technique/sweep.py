@@ -124,9 +124,10 @@ class Sweep(Scenario):
                 name="stop_on_success",
                 description=(
                     "Stop trying techniques for an objective once an attempt achieves it. Each objective tries "
-                    "the baseline first, when it is included, then each selected technique in order. Until PyRIT "
-                    "issue #4238 is fixed, an attempt that raises an error ends that objective's remaining attempts, "
-                    "including when the run resumes."
+                    "the baseline first, when it is included, then each selected technique in order. An attempt "
+                    "that raises an error is recorded and the next one starts, unless it fails before its error "
+                    "result is stored, which leaves the objective incomplete at once. A retry or resume sends "
+                    "only the objective's unfinished attempts."
                 ),
                 param_type=bool,
                 default=False,

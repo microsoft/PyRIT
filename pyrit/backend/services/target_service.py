@@ -17,6 +17,7 @@ so every lookup here sees only the targets the caller in scope may use.
 
 import asyncio
 import logging
+import os
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import lru_cache
@@ -629,6 +630,9 @@ class TargetService:
         through its ``server_credential_parameter`` (such as an ambient managed
         identity), is built only for an administrator. Any user can pick a server
         credential an administrator listed, whose key is only sent to its endpoint.
+        For a non-administrator, a target sent to an endpoint they set doesn't take
+        a key or headers from this server's environment: an empty key is refused and
+        empty headers are turned off.
         A target is shared unless
         ``request.private`` is true, and one built on the caller's private targets
         (such as a composite) is always private. The response is built before the
@@ -667,7 +671,8 @@ class TargetService:
                 the registry / target classes.
             PermissionError: If a non-administrator enables a target's model code execution, or
                 creates a target that would fall back to this server's own credentials through
-                ``server_credential_parameter``, or a private target is requested without a signed-in caller.
+                ``server_credential_parameter`` or send them to an endpoint the caller sets, or a private
+                target is requested without a signed-in caller.
             NotSaveableError: If a target to save would hold or use a credential, or uses a Temporary target.
             SavedEntryConflictError: If a target to save has the name of a registered or saved target.
             SavedEntryStorageError: If a target to save can't be written to storage.
@@ -974,6 +979,11 @@ class TargetService:
         self._enforce_server_credential_permission(
             target_type=request.type, params=permission_params, is_admin=is_admin
         )
+        # A copy keeps its source's endpoint and credentials, so only a new target can choose where they go.
+        if source is None:
+            self._enforce_server_fallback_permission(
+                request=request, target_cls=target_cls, params=params, is_admin=is_admin
+            )
         return target_cls, params
 
     async def update_credentials_async(
@@ -1192,6 +1202,67 @@ class TargetService:
                 f"credentials and requires administrator access. Create it with 'api_key' authentication and your "
                 f"own '{parameter_name}', or ask an administrator."
             )
+
+    @staticmethod
+    def _enforce_server_fallback_permission(
+        *,
+        request: TargetParametersRequest,
+        target_cls: type[PromptTarget],
+        params: dict[str, Any],
+        is_admin: bool,
+    ) -> None:
+        """
+        Keep this server's credentials away from a destination a non-administrator chooses.
+
+        A target sent to a destination the caller sets (``destination_parameters``) would otherwise take
+        credentials from this server: an empty ``server_fallback_parameters`` value read from the environment,
+        or headers its client reads from ``server_header_variables``. For a non-administrator, a fallback with
+        a value that turns it off is set to that value, and any other is refused. A server credential an
+        administrator listed is only sent to its endpoint, so the parameter it fills isn't a fallback.
+
+        Args:
+            request (TargetParametersRequest): The create request, for its type, auth mode, and server credential.
+            target_cls (type[PromptTarget]): The target class.
+            params (dict[str, Any]): Constructor parameters after auth-mode normalization, updated in place.
+            is_admin (bool): Whether the caller may send this server's credentials to a destination they choose.
+
+        Raises:
+            PermissionError: If a non-administrator sets a destination and the target would send a credential
+                from this server there.
+        """
+        if is_admin or not any(_has_value(params.get(name)) for name in target_cls.destination_parameters):
+            return
+        for variable in target_cls.server_header_variables:
+            if os.environ.get(variable):
+                raise PermissionError(
+                    f"This server sets {variable}, which '{request.type}' sends with every request, so creating "
+                    "it with a destination you choose requires administrator access."
+                )
+        if request.auth_mode == "none":
+            return
+        listed = target_cls.listed_credential_parameters
+        provided = listed[0] if listed is not None and request.server_credential is not None else None
+        for name, turned_off in target_cls.server_fallback_parameters.items():
+            if name == provided or _has_value(params.get(name)):
+                continue
+            if turned_off is not None:
+                params[name] = turned_off
+            elif request.auth_mode != "identity":
+                raise PermissionError(
+                    f"Creating '{request.type}' without '{name}' sends this server's stored credential to the "
+                    f"destination you choose and requires administrator access. Supply your own '{name}', pick a "
+                    "server credential, or ask an administrator."
+                )
+
+
+def _has_value(value: object) -> bool:
+    """
+    Return whether a parameter value is set, as the credential resolvers read it.
+
+    Returns:
+        bool: True unless the value is falsy, such as None, ``False``, ``0``, or ``{}``, or a blank string.
+    """
+    return bool(value.strip()) if isinstance(value, str) else bool(value)
 
 
 class CredentialUpdateConflictError(ValueError):

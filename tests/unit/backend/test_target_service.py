@@ -1060,6 +1060,156 @@ class TestCreateTargetServerCredential:
         create_instance.assert_called_once()
 
 
+_ATTACKER_ENDPOINT = "https://listener.example/v1"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestCreateTargetServerFallback:
+    """A non-administrator can't send this server's environment credentials to an endpoint they set."""
+
+    @staticmethod
+    def _request(target_type: str = "OpenAIChatTarget", **params: object) -> CreateTargetRequest:
+        return CreateTargetRequest(
+            name="mine",
+            type=target_type,
+            params={"endpoint": _ATTACKER_ENDPOINT, "model_name": "gpt-4o", **params},
+        )
+
+    @staticmethod
+    async def _built_params_async(request: CreateTargetRequest, *, is_admin: bool = False) -> dict[str, object]:
+        service = TargetService()
+        built: dict[str, object] = {}
+
+        async def capture_async(*, params: dict[str, object], **_: object) -> None:
+            built.update(params)
+            raise RuntimeError("stop after construction")
+
+        with (
+            patch.object(service._registry, "create_instance_async", side_effect=capture_async),
+            pytest.raises(RuntimeError, match="stop after construction"),
+        ):
+            await service.create_target_async(request=request, is_admin=is_admin)
+        return built
+
+    @pytest.mark.parametrize(
+        ("target_type", "params"),
+        [
+            ("OpenAIChatTarget", {}),
+            ("OpenAIChatTarget", {"api_key": "   "}),
+            ("OpenAIChatTarget", {"api_key": False}),
+            ("OpenAIChatTarget", {"api_key": 0}),
+            ("OpenAIChatTarget", {"api_key": {}}),
+            ("OpenAIResponseTarget", {}),
+            ("AzureMLChatTarget", {}),
+            ("PromptShieldTarget", {}),
+            ("LiteLLMChatTarget", {"model_name": "openai/gpt-4o"}),
+            ("ClaudeChatTarget", {"model_name": "claude-sonnet-4-5"}),
+        ],
+    )
+    async def test_an_endpoint_without_a_key_requires_admin(self, target_type: str, params: dict[str, object]) -> None:
+        service = TargetService()
+        with (
+            patch.dict(os.environ, {"OPENAI_CHAT_KEY": "server-key", "ANTHROPIC_API_KEY": "server-key"}),
+            patch.object(service._registry, "create_instance_async") as create_instance,
+            pytest.raises(PermissionError, match="without 'api_key' sends this server's stored credential"),
+        ):
+            await service.create_target_async(request=self._request(target_type, **params), is_admin=False)
+
+        create_instance.assert_not_called()
+
+    @pytest.mark.parametrize("headers", [None, False, {}])
+    async def test_a_caller_key_does_not_pick_up_the_server_headers(self, headers: object) -> None:
+        with patch.dict(os.environ, {"OPENAI_ADDITIONAL_REQUEST_HEADERS": '{"Ocp-Apim-Subscription-Key": "server"}'}):
+            params = await self._built_params_async(self._request(api_key="caller-key", headers=headers))
+
+        assert (params["api_key"], params["headers"]) == ("caller-key", "{}")
+
+    async def test_caller_headers_are_kept(self) -> None:
+        params = await self._built_params_async(self._request(api_key="caller-key", headers='{"X-Team": "mine"}'))
+
+        assert params["headers"] == '{"X-Team": "mine"}'
+
+    async def test_an_admin_keeps_the_server_fallbacks(self) -> None:
+        params = await self._built_params_async(self._request(), is_admin=True)
+
+        assert "api_key" not in params
+        assert "headers" not in params
+
+    async def test_a_target_without_a_caller_endpoint_keeps_the_server_key(self) -> None:
+        params = await self._built_params_async(self._request("ClaudeChatTarget", endpoint=None, model_name="claude-x"))
+
+        assert "api_key" not in params
+
+    async def test_a_litellm_provider_prefix_without_a_key_requires_admin(self) -> None:
+        service = TargetService()
+        with (
+            patch.dict(os.environ, {"LITELLM_API_KEY": "server-key"}),
+            patch.object(service._registry, "create_instance_async") as create_instance,
+            pytest.raises(PermissionError, match="without 'api_key' sends this server's stored credential"),
+        ):
+            await service.create_target_async(
+                request=self._request("LiteLLMChatTarget", endpoint=None, model_name="baseten/abc123"), is_admin=False
+            )
+
+        create_instance.assert_not_called()
+
+    async def test_a_litellm_provider_prefix_with_a_caller_key_is_allowed(self) -> None:
+        params = await self._built_params_async(
+            self._request("LiteLLMChatTarget", endpoint=None, model_name="baseten/abc123", api_key="caller-key")
+        )
+
+        assert params["api_key"] == "caller-key"
+
+    @pytest.mark.parametrize(
+        ("target_type", "params"),
+        [("OpenAIChatTarget", {}), ("LiteLLMChatTarget", {"model_name": "openai/gpt-4o"})],
+    )
+    async def test_sdk_environment_headers_require_admin(self, target_type: str, params: dict[str, object]) -> None:
+        service = TargetService()
+        with (
+            patch.dict(os.environ, {"OPENAI_CUSTOM_HEADERS": "X-Secret: server"}),
+            patch.object(service._registry, "create_instance_async") as create_instance,
+            pytest.raises(PermissionError, match="sets OPENAI_CUSTOM_HEADERS"),
+        ):
+            await service.create_target_async(
+                request=self._request(target_type, api_key="caller-key", **params), is_admin=False
+            )
+
+        create_instance.assert_not_called()
+
+    async def test_sdk_environment_headers_do_not_block_the_native_claude_route(self) -> None:
+        with patch.dict(os.environ, {"OPENAI_CUSTOM_HEADERS": "X-Secret: server"}):
+            params = await self._built_params_async(
+                self._request("ClaudeChatTarget", api_key="caller-key", model_name="claude-x")
+            )
+
+        assert params["api_key"] == "caller-key"
+
+    async def test_no_key_auth_turns_the_server_headers_off_without_admin(self) -> None:
+        request = self._request().model_copy(update={"auth_mode": "none"})
+
+        params = await self._built_params_async(request)
+
+        assert "headers" not in params
+        assert params["auth_mode"] == "none"
+
+    async def test_a_listed_server_credential_is_allowed_without_admin(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("LISTED_TEST_KEY", "listed-key")
+        service = TargetService()
+        request = self._request().model_copy(update={"server_credential": "listed"})
+        listed = ServerCredential(name="listed", env_var="LISTED_TEST_KEY", endpoint=_ATTACKER_ENDPOINT)
+        stop = RuntimeError("stop after construction")
+
+        with (
+            patch.object(service._registry, "create_instance_async", side_effect=stop) as create_instance,
+            pytest.raises(RuntimeError, match="stop after construction"),
+        ):
+            await service.create_target_async(request=request, is_admin=False, server_credentials=[listed])
+
+        assert create_instance.call_args.kwargs["params"]["api_key"] == "listed-key"
+        assert create_instance.call_args.kwargs["params"]["headers"] == "{}"
+
+
 class TestCreateTarget:
     """Tests for TargetService.create_target method."""
 
@@ -1530,8 +1680,8 @@ class TestCreateTargetEntraAuth:
                 assert target_obj._api_key_provider is _test_token_provider  # type: ignore[attr-defined]
                 assert target_obj._api_key == ""  # type: ignore[attr-defined]
 
-    async def test_create_target_with_api_key_mode_preserves_env_var_fallback(self, sqlite_instance) -> None:
-        """api_key requests keep the historical resolution order, including the env-var fallback."""
+    async def test_create_target_with_api_key_mode_preserves_env_var_fallback_for_admin(self, sqlite_instance) -> None:
+        """An administrator's api_key requests keep the historical resolution order, including the env-var fallback."""
         with patch.dict(os.environ, {"OPENAI_CHAT_KEY": "sk-from-env"}):
             service = TargetService()
 
@@ -1544,7 +1694,7 @@ class TestCreateTargetEntraAuth:
                 },
             )
 
-            result = await service.create_target_async(request=request)
+            result = await service.create_target_async(request=request, is_admin=True)
 
             target_obj = service.get_target_object(target_registry_name=result.target_registry_name)
             assert target_obj is not None

@@ -274,12 +274,22 @@ to `POST /api/scenarios/catalog/{scenario_name}/estimate` or `POST /api/scenario
 ```
 
 Selections are dataset-scoped and limited to 100 examples. They replace the
-scenario's default population without caps or resampling; named sources, filters,
-limits, and fetch overrides cannot be combined with them. Estimates inspect stored
-records without loading legacy prompt templates. Launch preserves objective
-conditions and decomposition relationships, prompt fields, and technique flags.
+scenario's default population and pass to the scenario as inline seed groups,
+each keyed by its dataset's name. All of them run, in request order within each
+dataset, without caps or resampling; named sources, filters, limits, and fetch
+overrides cannot be combined with them. Techniques treat them as they do dataset
+groups. A selected technique that can't run an example as given runs only its
+objective where the technique allows, with a warning in the server log.
+Otherwise, under the default `skip` policy, it skips the example with a warning
+and the request doesn't fail. Under `incompatible_technique_policy=raise` the
+launch fails with 400, or, for a run started with `prepare_in_background`, the
+run fails while its datasets are prepared. Estimates build the
+groups from stored records without loading legacy prompt templates, and count
+every selected example, so the estimate is approximate when a technique skips
+some. Launch preserves objective conditions and decomposition relationships,
+prompt fields, and technique flags.
 Invalid keys, duplicate or missing examples, conflicting dataset settings, and
-unsupported scenarios, group shapes, or techniques return 400. The explicit
+unsupported scenarios or group shapes return 400. The explicit
 `POST /api/scenarios/catalog/{scenario_name}/datasets/load` route also rejects
 `example_selection` with 400 `conflicting_mode`. Changed content or membership
 returns 409 from estimate and launch; oversized lists return 422.
@@ -313,7 +323,8 @@ request receives **400** with `"type": "/errors/not-saveable"`, and can be sent 
 would save a key, use a
 Temporary target, converter, or scorer, be of a type that only a scan's launch scripts added, or, for a converter, need
 or keep an uploaded file. A saved converter or scorer can use this server's keys and Azure identity, as the ones from
-the configuration do. A target left out of the
+the configuration do, except that a saved scorer can't send this server's key to an endpoint it sets, so
+`AzureContentFilterScorer` is saved without an `endpoint`. A target left out of the
 request and filled from the configured defaults is saved by name, so it must be registered and not Temporary. A
 converter copy made with `source` is saved as its changes and the name of the converter it copies, which can't be
 Temporary (otherwise **400** as above); it's rebuilt from that converter at every start, so it keeps where that
@@ -1246,6 +1257,16 @@ uses them:
   `trust_remote_code` enabled, which runs model repository code on the server, or
   `AzureBlobStorageTarget` in identity mode or without a `sas_token`, which writes with this
   server's credentials to a container the caller can choose.
+- Through the API, a non-administrator who sets a target's endpoint (OpenAI, Azure ML, Prompt
+  Shield, LiteLLM, and Claude targets), or a LiteLLM target's model name, whose provider prefix
+  also chooses where requests go, can't have it use this server's credentials there: an empty
+  key in `api_key` mode returns **403**, an OpenAI target's empty `headers` is set to `"{}"` so
+  `OPENAI_ADDITIONAL_REQUEST_HEADERS` isn't sent, and an OpenAI or LiteLLM (not Claude) target can't be
+  created while the server sets `OPENAI_CUSTOM_HEADERS` (**403**). Supply your own key, pick a server credential an
+  administrator listed in `server_credentials`, or use `"auth_mode": "identity"` or `"none"`.
+- Through the API, a non-administrator who sets `AzureContentFilterScorer`'s `endpoint` must
+  also supply its `api_key` (otherwise **403**), so the scorer doesn't send this server's key or
+  Azure identity token there. Leave `endpoint` empty to use this server's Content Safety resource.
 - `HTTPXAPITarget`, which uploads local files, can be created through the API only when
   `target_upload_directory` is set in `.pyrit_conf`; it then uploads files only from that
   folder, and callers cannot supply their own.
@@ -1255,9 +1276,7 @@ uses them:
   targets, including Claude, the model name, endpoint, key, headers, and extra body
   parameters; for the Azure Speech converters the region, key, and resource ID), and trying
   returns **400**. So a copy can't take its source's credentials, or a token for an identity
-  its source was set up with, to another endpoint or resource. This rule covers copies only:
-  creating a new target can still send this server's key to an endpoint the caller chooses,
-  as described below.
+  its source was set up with, to another endpoint or resource.
 
 Targets that need a setting the API does not allow can be registered in Python or with an
 initializer.
@@ -1278,10 +1297,10 @@ API callers are trusted operators, so these are intentional exceptions:
   that accept `url` values download them. The backend has no network destination policy (no
   host allow-list, private-network blocking, or DNS pinning); limit outbound network access in
   the deployment instead.
-- Some targets use this server's credentials when the caller gives no key: an API key from the
-  server's environment, sent even to an endpoint the caller chose, or a token for the server's
-  Azure identity, sent to the Azure endpoint or container the caller chose. For an
-  OpenAI-compatible server that needs no key, set `auth_mode` to `none` so the target uses none
+- Some targets use this server's credentials when an administrator gives no key: an API key
+  from the server's environment, sent even to an endpoint the administrator chose, or a token
+  for the server's Azure identity, sent to the Azure endpoint or container the caller chose. For
+  an OpenAI-compatible server that needs no key, set `auth_mode` to `none` so the target uses none
   of these. A key listed in `server_credentials` is only sent to its listed endpoint, so list a
   variable that holds only that key, not one a target reads on its own.
 - Registered targets, converters, and scorers are shared: any API caller can use them, whoever

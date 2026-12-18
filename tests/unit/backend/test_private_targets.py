@@ -63,8 +63,9 @@ def _request(name: str = "mine", *, private: bool | None = None, **params: Any) 
 
 
 async def _create_async(caller: str | None, request: CreateTargetRequest) -> Any:
+    # As an administrator, so a target without its own key can use the server's, as an operator's would.
     with caller_principal_scope(caller):
-        return await TargetService().create_target_async(request=request)
+        return await TargetService().create_target_async(request=request, is_admin=True)
 
 
 def _entry(caller: str | None, name: str) -> Any:

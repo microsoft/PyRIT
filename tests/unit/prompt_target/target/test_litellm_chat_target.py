@@ -945,6 +945,15 @@ def test_identifier_distinguishes_extra_body_parameters() -> None:
     assert low.get_identifier().hash != high.get_identifier().hash
 
 
+@pytest.mark.usefixtures("patch_central_database", "litellm_stub")
+def test_identifier_excludes_passthrough_credentials() -> None:
+    target = LiteLLMChatTarget(
+        model_name="openai/gpt-4o",
+        extra_body_parameters={"extra_headers": {"Authorization": "Bearer FAKE-PASSTHROUGH"}, "seed": 1},
+    )
+    assert target.get_identifier().params["extra_body_parameters"] == {"extra_headers": {}, "seed": 1}
+
+
 # ---------------------------------------------------------------------------
 # Request body
 # ---------------------------------------------------------------------------

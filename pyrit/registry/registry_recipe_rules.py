@@ -241,6 +241,22 @@ def get_server_fallback_parameters(cls: type) -> Mapping[str, str | None]:
     return cast("Mapping[str, str | None]", getattr(cls, "server_fallback_parameters", {}))
 
 
+def sets_destination(*, cls: type, params: Mapping[str, Any]) -> bool:
+    """
+    Return whether the values set one of the class's ``destination_parameters``, as the class reads them.
+
+    Args:
+        cls (type): The class the values build.
+        params (Mapping[str, Any]): The constructor parameter values.
+
+    Returns:
+        bool: True when a destination parameter has a value, so requests don't go where this server's settings say.
+    """
+    # PromptTarget declares this mapping; a registry can also supply a non-target class without it.
+    destinations = cast("Mapping[str, bool]", getattr(cls, "destination_parameters", {}))
+    return any(params.get(name) for name in destinations)
+
+
 def _check_class(cls: type) -> None:
     """
     Refuse a class that a saved entry can't build.
@@ -299,8 +315,8 @@ def _check_server_fallbacks(
 
     Raises:
         SavedEntryRefusedError: If the class doesn't support the auth mode, or a parameter the class reads
-            from the server is left empty in an auth mode that reads it, or holds a value other than the
-            one that turns the server's value off.
+            from the server is left empty in an auth mode that reads it (for a class without auth modes, only
+            when a destination is set), or holds a value other than the one that turns the server's value off.
     """
     if auth_mode is None:
         auth_mode = "api_key"
@@ -315,6 +331,10 @@ def _check_server_fallbacks(
             message=f"'{cls.__name__}' only supports auth_mode {modes}.",
         )
     fallbacks = get_server_fallback_parameters(cls)
+    # A component without auth modes, such as a scorer, may use this server's credential with this server's own
+    # destination; it only can't send it to a destination the entry sets.
+    if supported_auth_modes is None and not sets_destination(cls=cls, params=params):
+        return
     for name, turned_off in fallbacks.items():
         value = params.get(name)
         if value in (None, ""):

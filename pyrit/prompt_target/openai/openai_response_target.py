@@ -71,6 +71,7 @@ from pyrit.prompt_target.common.utils import (
     nested_tools,
     validate_temperature,
     validate_top_p,
+    without_credentials,
     without_tool_settings,
 )
 from pyrit.prompt_target.openai._response_adapter import ResponsesResponseAdapter
@@ -393,7 +394,7 @@ class OpenAIResponseTarget(OpenAITarget):
                 "max_output_tokens": self._max_output_tokens,
                 "reasoning_effort": self._reasoning_effort,
                 "reasoning_summary": self._reasoning_summary,
-                "extra_body_parameters": self._extra_body_parameters,
+                "extra_body_parameters": without_credentials(self._extra_body_parameters),
                 "execute_tools": None if self._execute_tools else False,
                 "tools": sorted(
                     (self._to_openai_function_tool(tool=tool) for tool in self._direct_tools),

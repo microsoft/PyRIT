@@ -162,6 +162,8 @@ During execution the ID is available as `AttackContext.attack_result_id`, and `g
 
 Identifiers are content-addressed: the same configuration always produces the same hash, and any change to params or children produces a different one. This is used throughout PyRIT to track which exact configuration produced a given result.
 
+Target identifiers never record credentials, including credentials passed through `extra_body_parameters` (for example an `Authorization` entry in `extra_headers`). Earlier versions recorded those, so after upgrading, a target that passes credentials this way gets a new hash. Resuming, replaying, or rebinding existing runs or targets that use it won't match, so register such targets again. Identifiers stored before the upgrade may still contain those credentials, so rotate them.
+
 ### Composite Identifiers
 
 For atomic attacks, `AtomicAttackIdentifier.build` composes a tree of identifiers:

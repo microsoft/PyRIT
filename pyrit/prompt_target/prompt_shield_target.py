@@ -100,7 +100,7 @@ class PromptShieldTarget(PromptTarget):
                 The API key for accessing the Azure Content Safety service,
                 or a callable that returns an access token. To supply your own
                 token provider, pass one from pyrit.auth
-                (e.g., get_azure_token_provider('https://cognitiveservices.azure.com/.default')).
+                (e.g., ``get_azure_token_provider('https://cognitiveservices.azure.com/.default')``).
                 Defaults to the `API_KEY_ENVIRONMENT_VARIABLE` environment variable. To
                 authenticate with an ambient Azure identity instead, pass ``auth_mode="identity"``.
             auth_mode (AuthMode, Optional): Explicitly selects how to authenticate. ``"identity"``

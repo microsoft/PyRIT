@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import asyncio
+import contextlib
 import logging
 import mimetypes
 from collections.abc import Callable
@@ -120,9 +121,11 @@ class HTTPXAPITarget(HTTPTarget):
             form_data (dict, Optional): Form data to send in the request body (for POST/PUT/PATCH).
             params (dict, Optional): Query parameters to include in the request URL (for GET/HEAD).
             headers (dict, Optional): Headers to include in the request.
-            http2 (bool, Optional): Whether to use HTTP/2. If None, defaults to False.
+            http2 (bool, Optional): Whether to use HTTP/2. If None, defaults to False. Cannot be combined with
+                ``client``; configure HTTP/2 on that client instead.
             follow_redirects (bool): Whether to follow HTTP redirects. Defaults to True for backward compatibility;
                 set to False when redirects are unnecessary or the destination must remain fixed.
+                Credential headers are not sent to redirect destinations outside the configured origin.
             callback_function (Callable, Optional): Function to parse the HTTP response.
             max_requests_per_minute (int, Optional): Maximum number of requests per minute.
             custom_configuration (TargetConfiguration, Optional): Override the default configuration for this target
@@ -131,8 +134,11 @@ class HTTPXAPITarget(HTTPTarget):
                 arbitrary HTTP endpoint is not known to support W3C trace context. Pass
                 ``TargetTraceConfig(enabled=True)`` for an instrumented endpoint.
             **httpx_client_kwargs: Additional keyword arguments to pass to the httpx.AsyncClient constructor.
+                Pass ``client`` instead to send through a pre-configured ``httpx.AsyncClient``. The target
+                does not close it, and it cannot be combined with other client keyword arguments.
 
         Raises:
+            ValueError: If ``http2`` is specified with a pre-configured ``client``.
             ValueError: If the HTTP method is invalid.
             ValueError: If file uploads are attempted with an HTTP method that does not support them.
             ValueError: If the allowed upload directory does not exist or is not a directory.
@@ -149,6 +155,11 @@ class HTTPXAPITarget(HTTPTarget):
             trace_config=trace_config,
             **httpx_client_kwargs,
         )
+
+        if self._client is not None and http2 is not None:
+            raise ValueError(
+                "Cannot combine http2 with a pre-configured client; configure HTTP/2 on the client instead."
+            )
 
         self.http_url = http_url
 
@@ -227,7 +238,13 @@ class HTTPXAPITarget(HTTPTarget):
 
         http2_version = self.http2 if self.http2 is not None else False
 
-        async with httpx.AsyncClient(http2=http2_version, **self.httpx_client_kwargs) as client:
+        # A client the caller passed in is used as is and left open, as HTTPTarget does.
+        client_context = (
+            contextlib.nullcontext(self._client)
+            if self._client is not None
+            else httpx.AsyncClient(http2=http2_version, **self.httpx_client_kwargs)
+        )
+        async with client_context as client:
             headers = request_trace_headers(request=message, headers=self.headers, default_headers=client.headers)
             try:
                 if upload_path:
@@ -241,26 +258,25 @@ class HTTPXAPITarget(HTTPTarget):
                     files = {"file": (filename, file_bytes, mime_type)}
                     logger.info(f"HTTPXApiTarget: uploading file={filename} via {self.method} to {self.http_url}")
 
-                    response = await client.request(
+                    http_request = client.build_request(
                         method=self.method,
                         url=self.http_url,
                         headers=headers,
                         params=self.params,
                         files=files,
-                        follow_redirects=self.follow_redirects,
                     )
                 else:
                     # No file upload, handle based on HTTP method
                     logger.info(f"HTTPXApiTarget: sending {self.method} to {self.http_url} with possible JSON/form.")
-                    response = await client.request(
+                    http_request = client.build_request(
                         method=self.method,
                         url=self.http_url,
                         headers=headers,
                         params=self.params,
                         json=self.json_data if self.method in {"POST", "PUT", "PATCH"} else None,
                         data=self.form_data if self.method in {"POST", "PUT", "PATCH"} else None,
-                        follow_redirects=self.follow_redirects,
                     )
+                response = await self._send_following_redirects_async(client=client, request=http_request)
 
             except httpx.TimeoutException:
                 logger.error(f"Timeout error for URL: {self.http_url}")
