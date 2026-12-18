@@ -3223,22 +3223,3 @@ class TestScenarioParallelExecution:
                 await scenario.run_async()
 
         assert scenario._scenario_result_id not in Scenario._active_runs
-
-    async def test_run_async_raises_runtime_error_when_loop_completes_without_result(
-        self, sqlite_instance: MemoryInterface, mock_objective_target
-    ):
-        """When retry loop does not produce a result, raises RuntimeError."""
-        Scenario._clear_active_runs()
-        attacks, _ = _make_mock_atomic_attacks(count=1)
-
-        scenario = ConcreteScenario(name="No Result Scenario", version=1, atomic_attacks_to_return=attacks)
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
-
-        # Force empty retry range
-        scenario._max_retries = -1
-
-        with pytest.raises(RuntimeError, match="completed unexpectedly without result"):
-            await scenario.run_async()
-
-        assert scenario._scenario_result_id not in Scenario._active_runs

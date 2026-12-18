@@ -73,6 +73,7 @@ its database collation.
   `private`, and `allow_credential_updates`), and the target's own constructor checks don't run, so null doesn't
   mean the create succeeds: a round robin with one member gets null here and a 400 from create
 - `PUT /api/targets/{id}/credentials` - Update the API key or request headers of a target that allows it
+- `DELETE /api/targets/{id}` - Delete a target (see [Deleting registry entries](#deleting-registry-entries))
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
   Detection probes the registered target with task-local probe settings, so
@@ -246,12 +247,22 @@ to `POST /api/scenarios/catalog/{scenario_name}/estimate` or `POST /api/scenario
 ```
 
 Selections are dataset-scoped and limited to 100 examples. They replace the
-scenario's default population without caps or resampling; named sources, filters,
-limits, and fetch overrides cannot be combined with them. Estimates inspect stored
-records without loading legacy prompt templates. Launch preserves objective
-conditions and decomposition relationships, prompt fields, and technique flags.
+scenario's default population and pass to the scenario as inline seed groups,
+each keyed by its dataset's name. All of them run, in request order within each
+dataset, without caps or resampling; named sources, filters, limits, and fetch
+overrides cannot be combined with them. Techniques treat them as they do dataset
+groups. A selected technique that can't run an example as given runs only its
+objective where the technique allows, with a warning in the server log.
+Otherwise, under the default `skip` policy, it skips the example with a warning
+and the request doesn't fail. Under `incompatible_technique_policy=raise` the
+launch fails with 400, or, for a run started with `prepare_in_background`, the
+run fails while its datasets are prepared. Estimates build the
+groups from stored records without loading legacy prompt templates, and count
+every selected example, so the estimate is approximate when a technique skips
+some. Launch preserves objective conditions and decomposition relationships,
+prompt fields, and technique flags.
 Invalid keys, duplicate or missing examples, conflicting dataset settings, and
-unsupported scenarios, group shapes, or techniques return 400. The explicit
+unsupported scenarios or group shapes return 400. The explicit
 `POST /api/scenarios/catalog/{scenario_name}/datasets/load` route also rejects
 `example_selection` with 400 `conflicting_mode`. Changed content or membership
 returns 409 from estimate and launch; oversized lists return 422.
@@ -274,8 +285,9 @@ Omit `example_selection` to retain named-dataset behavior.
   null when the save checks pass. It runs the checks saving runs before the converter is built, and an unknown type or
   a parameter those checks refuse gets the same **400** as create. It doesn't check the name, and the converter's own
   constructor checks don't run, so null doesn't mean the create succeeds.
-- `DELETE /api/converters/{converter_id}` - Remove a converter
+- `DELETE /api/converters/{converter_id}` - Delete a converter (see [Deleting registry entries](#deleting-registry-entries))
 - `POST /api/scorers` - Create a scorer
+- `DELETE /api/scorers/{id}` - Delete a scorer (see [Deleting registry entries](#deleting-registry-entries))
 
 A created converter or scorer is Temporary unless the request sets `"persist": true`, which works as it does for
 targets: it needs `register` left on and a name of lowercase letters, digits, and underscores (otherwise **422**), the
@@ -284,7 +296,8 @@ request receives **400** with `"type": "/errors/not-saveable"`, and can be sent 
 would save a key, use a
 Temporary target, converter, or scorer, be of a type that only a scan's launch scripts added, or, for a converter, need
 or keep an uploaded file. A saved converter or scorer can use this server's keys and Azure identity, as the ones from
-the configuration do. A target left out of the
+the configuration do, except that a saved scorer can't send this server's key to an endpoint it sets, so
+`AzureContentFilterScorer` is saved without an `endpoint`. A target left out of the
 request and filled from the configured defaults is saved by name, so it must be registered and not Temporary. A
 converter copy made with `source` is saved as its changes and the name of the converter it copies, which can't be
 Temporary (otherwise **400** as above); it's rebuilt from that converter at every start, so it keeps where that
@@ -292,8 +305,43 @@ converter sends requests and how it signs in. A private converter or scorer can'
 converter name receives **409** with or without `persist`, a taken scorer name receives **409** when saving and
 **400** otherwise, and storage that can't be written receives **503**. Each listed converter's and scorer's
 `origin` is `saved`, `configuration`, or
-`temporary`, as for targets. A saved converter can't be removed through the API yet (**409**): delete its file under
-`registry_recipes_source` and restart the backend.
+`temporary`, as for targets.
+
+### Deleting registry entries
+
+`DELETE /api/targets/{id}`, `DELETE /api/converters/{id}`, `DELETE /api/scorers/{id}`, and
+`DELETE /api/techniques/{name}` delete an entry of any origin that the caller can see (**204**; **404** otherwise).
+Send `expected_hash` with the identifier hash that was read, so an entry that changed since isn't deleted (**409** with
+`"type": "/errors/entry-changed"`; read it again before deleting it). What deleting does depends on the entry's
+`origin`:
+
+- `saved`: its file is deleted too, so it doesn't come back after a restart.
+- `configuration`: it's removed until the configuration is applied again or the backend restarts, when it comes back
+  under its name. Until then no saved entry can use its name, or for a technique a name or tag that clashes with its
+  name or tags as registering a technique checks them (**409**; a temporary entry can). That holds too after a scan's
+  initializers replaced it with a temporary one.
+- `temporary`: it's removed and doesn't come back.
+
+Deleting removes the name, not the object: a run, send, or other entry that already uses it keeps using it until it
+finishes or the configuration is applied again. **409** when another saved entry names it (they're listed); change or
+delete those first. **503** when saved entries can't be read or written. Saved entries are shared like the others,
+and the person who saved one, kept in its file, is attribution only. Saving and deleting take turns, and a save
+checks again that the entries it names still come back after a restart (**409** otherwise). A save whose entry then
+can't be registered deletes its file again, unless another writer has replaced the file since. Deleting a converter
+also deletes the uploaded files no other converter uses.
+
+A saved file that couldn't be restored keeps the runtime from becoming ready, so an administrator deletes it through a
+route that answers while the runtime isn't ready (**403** for anyone else; in local mode that needs
+`PYRIT_ALLOW_UNAUTHENTICATED_ADMIN=true`):
+
+- `DELETE /api/saved-entries/{kind}/{name}?expected_version=<version>` - Delete the file of an entry listed in
+  `restore_failures` of `GET /api/config/runtime`, where `kind` is `targets`, `converters`, `scorers`, or
+  `techniques`, and take it off that list; a registered entry with the same name stays. Send the listed `version`,
+  and leave it out only for a file that couldn't be read, such as a broken link, which is listed without one. **204**
+  also when the file was already gone. **404** when the runtime doesn't list it, **409** when the file changed since
+  it was listed (typed as above; apply the configuration or restart the backend to list it again) or another saved
+  entry names it, and **503** when storage can't be read or written or the runtime is starting. Apply the
+  configuration or restart the backend to finish recovering.
 
 ### Scenario dataset preparation
 
@@ -879,6 +927,7 @@ IDs remain available through the single-node and saved-conversation APIs.
 | `POST /api/techniques/{name}/edit` | Validate a source-pinned run-local override without registering a factory |
 | `POST /api/techniques` | Validate and register a basic runtime technique, saving it with `persist`; 201 on success |
 | `POST /api/techniques/saveability` | Say whether a technique could be saved, without building or saving it |
+| `DELETE /api/techniques/{name}` | Delete a technique (see [Deleting registry entries](#deleting-registry-entries)) |
 
 The list accepts `limit` (default 50, range 1-200) and `cursor` (the last returned
 registry name). Results use registry-name order. Follow `pagination.next_cursor`
@@ -947,8 +996,8 @@ ready; remove that field from `techniques/<name>.json` under `registry_recipes_s
 restart the backend.
 
 Added techniques are available in compatible scenarios. A Temporary technique is gone after the backend restarts or
-is reinitialized, while a saved one comes back; to remove a saved technique, delete `techniques/<name>.json` under
-`registry_recipes_source` and restart the backend. Existing scenario snapshots and runs do not
+is reinitialized, while a saved one comes back until it's deleted (see
+[Deleting registry entries](#deleting-registry-entries)). Existing scenario snapshots and runs do not
 change. List and detail responses include Python-created factories without
 disclosing target credentials.
 Scenario-local factories take precedence over registered factories of the same name.
@@ -1174,10 +1223,23 @@ uses them:
   only those URLs for display.
 - The configuration routes (`/api/config`), which read, change, and apply the server
   configuration and environment files, require an administrator.
+- Only an administrator can preview a `url` input (`POST /api/converters/preview`), because the
+  image converters download it from this server. Message sends still run converters on `url`
+  pieces for any caller, as described in the exceptions below.
 - Through the API, only an administrator can create `HuggingFaceChatTarget` with
   `trust_remote_code` enabled, which runs model repository code on the server, or
   `AzureBlobStorageTarget` in identity mode or without a `sas_token`, which writes with this
   server's credentials to a container the caller can choose.
+- Through the API, a non-administrator who sets a target's endpoint (OpenAI, Azure ML, Prompt
+  Shield, LiteLLM, and Claude targets), or a LiteLLM target's model name, whose provider prefix
+  also chooses where requests go, can't have it use this server's credentials there: an empty
+  key in `api_key` mode returns **403**, an OpenAI target's empty `headers` is set to `"{}"` so
+  `OPENAI_ADDITIONAL_REQUEST_HEADERS` isn't sent, and an OpenAI or LiteLLM (not Claude) target can't be
+  created while the server sets `OPENAI_CUSTOM_HEADERS` (**403**). Supply your own key, pick a server credential an
+  administrator listed in `server_credentials`, or use `"auth_mode": "identity"` or `"none"`.
+- Through the API, a non-administrator who sets `AzureContentFilterScorer`'s `endpoint` must
+  also supply its `api_key` (otherwise **403**), so the scorer doesn't send this server's key or
+  Azure identity token there. Leave `endpoint` empty to use this server's Content Safety resource.
 - `HTTPXAPITarget`, which uploads local files, can be created through the API only when
   `target_upload_directory` is set in `.pyrit_conf`; it then uploads files only from that
   folder, and callers cannot supply their own.
@@ -1187,9 +1249,7 @@ uses them:
   targets, including Claude, the model name, endpoint, key, headers, and extra body
   parameters; for the Azure Speech converters the region, key, and resource ID), and trying
   returns **400**. So a copy can't take its source's credentials, or a token for an identity
-  its source was set up with, to another endpoint or resource. This rule covers copies only:
-  creating a new target can still send this server's key to an endpoint the caller chooses,
-  as described below.
+  its source was set up with, to another endpoint or resource.
 
 Targets that need a setting the API does not allow can be registered in Python or with an
 initializer.
@@ -1199,7 +1259,10 @@ or `ENTRA_ADMIN_GROUP_ID` groups, and members of `ENTRA_ADMIN_GROUP_ID` are admi
 local mode (`PYRIT_AUTH_MODE=local`), meant for loopback-only development, requests are not
 authenticated: anyone who can reach the server is an API caller, and callers are administrators
 only when the server sets `PYRIT_ALLOW_UNAUTHENTICATED_ADMIN=true`. Other API callers receive
-**403** for administrator-only operations.
+**403** for administrator-only operations. Local mode also stops a request whose `Host` is not
+`localhost`, `127.0.0.1`, `[::1]`, or the host of an origin in `PYRIT_CORS_ORIGINS` before it
+reaches any route (the authentication layer answers **400**), so a web page cannot reach the
+server by pointing its own host name at the loopback address.
 
 API callers are trusted operators, so these are intentional exceptions:
 
@@ -1207,10 +1270,10 @@ API callers are trusted operators, so these are intentional exceptions:
   that accept `url` values download them. The backend has no network destination policy (no
   host allow-list, private-network blocking, or DNS pinning); limit outbound network access in
   the deployment instead.
-- Some targets use this server's credentials when the caller gives no key: an API key from the
-  server's environment, sent even to an endpoint the caller chose, or a token for the server's
-  Azure identity, sent to the Azure endpoint or container the caller chose. For an
-  OpenAI-compatible server that needs no key, set `auth_mode` to `none` so the target uses none
+- Some targets use this server's credentials when an administrator gives no key: an API key
+  from the server's environment, sent even to an endpoint the administrator chose, or a token
+  for the server's Azure identity, sent to the Azure endpoint or container the caller chose. For
+  an OpenAI-compatible server that needs no key, set `auth_mode` to `none` so the target uses none
   of these. A key listed in `server_credentials` is only sent to its listed endpoint, so list a
   variable that holds only that key, not one a target reads on its own.
 - Registered targets, converters, and scorers are shared: any API caller can use them, whoever

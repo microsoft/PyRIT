@@ -20,8 +20,8 @@ from pyrit.analytics import compute_assert_policy_metrics_async, compute_scenari
 from pyrit.backend.services import ScenarioService
 from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
 from pyrit.backend.services.dataset_example_selection import (
-    exact_example_dataset_configuration,
     resolve_dataset_example_selection_async,
+    selected_examples_dataset_configuration,
 )
 from pyrit.converter import Base64Converter, TranslationConverter
 from pyrit.datasets import AssertProvider
@@ -337,7 +337,7 @@ async def test_exact_stored_group_uses_the_shared_resolution_seam_async(harness:
         pytest.raises(DatasetExampleSelectionError, match="unsupported"),
     ):
         await ScenarioService().estimate_scenario_run_size_async(scenario_name="foundry.assert_policy", request=request)
-    config = exact_example_dataset_configuration(
+    config = selected_examples_dataset_configuration(
         await resolve_dataset_example_selection_async(selection=selection, memory=memory)
     )
     scenario = AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial)

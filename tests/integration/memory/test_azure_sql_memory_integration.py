@@ -21,6 +21,7 @@ from pyrit.memory.memory_models import (
     ConversationEntry,
     ScenarioResultEntry,
     ScoreEntry,
+    TargetIdentifierEntry,
 )
 from pyrit.models import (
     AtomicAttackIdentifier,
@@ -234,13 +235,16 @@ async def cleanup_scenario_data_by_field_async(
             def cleanup(session: Session) -> None:
                 try:
                     all_results = (
-                        session.query(ScenarioResultEntry)
-                        .filter(ScenarioResultEntry.objective_target_identifier.isnot(None))
+                        session.query(ScenarioResultEntry, TargetIdentifierEntry.identifier_json)
+                        .join(
+                            TargetIdentifierEntry,
+                            TargetIdentifierEntry.hash == ScenarioResultEntry.objective_target_identifier_hash,
+                        )
                         .all()
                     )
 
-                    for result in all_results:
-                        field_value = result.objective_target_identifier.get(field_name, "")
+                    for result, target_identifier in all_results:
+                        field_value = (target_identifier or {}).get(field_name, "")
                         if test_id in field_value:
                             session.delete(result)
 

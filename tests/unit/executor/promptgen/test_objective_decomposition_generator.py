@@ -240,12 +240,14 @@ async def test_the_planner_gets_only_rubrics_as_success_criteria(
 async def test_a_failed_generation_is_named_with_its_type_and_fails_the_fetch_unless_skipped(
     caplog: pytest.LogCaptureFixture, skip_failed: bool, hanging: set[str], kept: list[str] | None
 ) -> None:
-    generator = ObjectiveDecompositionGenerator(target=MagicMock(spec=PromptTarget), timeout_seconds=0.05)
+    # The hang never finishes, so only the deadline ends it; the deadline leaves the other objective ample time
+    # even on a slow runner.
+    generator = ObjectiveDecompositionGenerator(target=MagicMock(spec=PromptTarget), timeout_seconds=1)
 
     async def plan_or_hang(*, message: Any, **_: Any) -> ObjectiveDecompositionGeneratorResult:
         objective = json.loads(message.get_value())["objective"]
         if objective in hanging:
-            await asyncio.sleep(1)
+            await asyncio.Event().wait()
         return ObjectiveDecompositionGeneratorResult(
             objective=objective,
             steps=[GeneratedStep(key="1", request="How is dough mixed?")],
