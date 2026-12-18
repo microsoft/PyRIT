@@ -25,7 +25,7 @@ from pyrit.score.llm_scoring import _parse_judgment_observation
 from pyrit.score.observation.execution import _ObservationEvidence
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import JsonSchemaResponseHandler, ResponseHandler, TrueFalseResponseHandler
-from pyrit.score.scorer import _SelfContainedJudgeTargetRequirements
+from pyrit.score.scorer import ScoringValueSource, _SelfContainedJudgeTargetRequirements
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.true_false.true_false_score_aggregator import (
     TrueFalseAggregatorFunc,
@@ -95,6 +95,7 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
         validator: ScorerPromptValidator | None = None,
         score_aggregator: TrueFalseAggregatorFunc = TrueFalseScoreAggregator.OR,
         require_refuses_condition: bool = False,
+        value_source: ScoringValueSource = "converted",
     ) -> None:
         """
         Initialize the SelfAskRefusalScorer.
@@ -122,6 +123,8 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
                 conditions declare ``Refuses``, such as a dataset's over-refusal rows, and rejects the
                 rest. It still judges whether the response refused; the option makes it the judge a
                 ``CompatibleScorers`` pool routes those objectives to. Defaults to False.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"``,
+                ``"original"``, or ``"both"``.
 
         Raises:
             ValueError: If ``chat_target`` is not provided.
@@ -143,6 +146,7 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
         super().__init__(
             score_aggregator=score_aggregator,
             validator=validator or self._DEFAULT_VALIDATOR,
+            value_source=value_source,
         )
 
         self._prompt_target = chat_target

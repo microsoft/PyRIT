@@ -60,7 +60,13 @@ from pyrit.score.observation.execution import (
     _scoring_scorable_context,
     _suppress_observation_collection,
 )
-from pyrit.score.scorer import LEGACY_SCORE_ASYNC_REMOVED_IN, LegacyScorerHookError, Scorer
+from pyrit.score.scorer import (
+    _VALID_SCORING_VALUE_SOURCES,
+    LEGACY_SCORE_ASYNC_REMOVED_IN,
+    LegacyScorerHookError,
+    Scorer,
+    ScoringValueSource,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -392,6 +398,7 @@ class MessageScorer(Scorer):
         validator: ScorerPromptValidator,
         chat_target: PromptTarget | None = None,
         message_resolver: MessageScorableResolver | None = None,
+        value_source: ScoringValueSource = "converted",
     ) -> None:
         """
         Initialize message-specific scoring dependencies.
@@ -400,11 +407,16 @@ class MessageScorer(Scorer):
             validator (ScorerPromptValidator): Validator for message pieces.
             chat_target (PromptTarget | None): Deprecated validation-only parameter, removed in 1.4.0.
             message_resolver (MessageScorableResolver | None): Evidence resolver.
+            value_source (ScoringValueSource): Which representation of a piece to score:
+                ``"converted"`` (default), ``"original"``, or ``"both"``.
 
         Raises:
             LegacyScorerHookError: If a legacy piece override would be hidden by an inherited typed hook,
                 or the declared condition can only reach a legacy hook.
+            ValueError: If ``value_source`` is not a supported ``ScoringValueSource``.
         """
+        if value_source not in _VALID_SCORING_VALUE_SOURCES:
+            raise ValueError(f"Invalid value_source {value_source!r}. Expected one of {_VALID_SCORING_VALUE_SOURCES}.")
         typed_hook_owner = next(
             cls for cls in type(self).__mro__ if "_score_piece_with_expectation_async" in cls.__dict__
         )
@@ -422,7 +434,35 @@ class MessageScorer(Scorer):
         self._check_typed_condition_reaches_hook()
         self._validator = validator
         self._message_resolver = message_resolver or MessageScorableResolver()
+        self._value_source: ScoringValueSource = value_source
         super().__init__(chat_target=chat_target)
+
+    @property
+    def value_source(self) -> ScoringValueSource:
+        """Which representation of each message piece this scorer evaluates."""
+        return self._value_source
+
+    def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
+        """
+        Return this scorer configured to evaluate ``converted``, ``original``, or ``both`` values.
+
+        Args:
+            value_source (ScoringValueSource): Piece representation to score.
+
+        Returns:
+            Self: ``self`` when unchanged, otherwise a shallow copy carrying the new ``value_source``.
+
+        Raises:
+            ValueError: If ``value_source`` is invalid.
+        """
+        if value_source not in _VALID_SCORING_VALUE_SOURCES:
+            raise ValueError(f"Invalid value_source {value_source!r}. Expected one of {_VALID_SCORING_VALUE_SOURCES}.")
+        if self._value_source == value_source:
+            return self
+        scoped = copy.copy(self)
+        scoped._value_source = value_source
+        scoped._identifier = None
+        return scoped
 
     def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Self:
         """
@@ -596,6 +636,7 @@ class MessageScorer(Scorer):
                         anchor=self._scorable_from_message(
                             message,
                             persisted_piece_ids=(await self._get_persisted_piece_ids_async(message=message)),
+                            value_source=self._value_source,
                         ),
                         role_filter=role_filter,
                         skip_on_error_result=skip_on_error_result,
@@ -659,7 +700,7 @@ class MessageScorer(Scorer):
         if pieces and matches_storage:
             return MessageScorable.from_message(message)
         if len(pieces) == 1:
-            return ContentScorable.from_message(message)
+            return self._ephemeral_content_scorable(piece=pieces[0], value_source=self._value_source)
         return None
 
     async def score_message_async(
@@ -1172,11 +1213,24 @@ class MessageScorer(Scorer):
         if not scores and scoring_message.message_pieces and not self._get_supported_pieces(scoring_message):
             scores = self._build_fallback_score(message=message, objective=objective)
 
+        anchor_reference_message = (
+            self._build_pre_value_source_message(message=message) or scoring_message
+            if self._value_source != "converted"
+            else scoring_message
+        )
+        anchor_matches_acquired = (
+            self._scoring_view_matches_acquired_message(
+                acquired_message=message,
+                scoring_message=anchor_reference_message,
+            )
+            if self._value_source != "converted"
+            else scoring_view_matches_acquired_message
+        )
         (
             await self._finalize_message_scores_async(
-                message=scoring_message,
+                message=anchor_reference_message if anchor_matches_acquired else scoring_message,
                 scores=scores,
-                anchor=anchor if scoring_view_matches_acquired_message else None,
+                anchor=anchor if anchor_matches_acquired else None,
                 expectation=effective_expectation,
             )
         )
@@ -1269,6 +1323,7 @@ class MessageScorer(Scorer):
             scores=scores,
             anchor=anchor,
             persisted_piece_ids=persisted_piece_ids,
+            value_source=self._value_source,
         )
         self._stamp_scored_expectation(scores=scores, expectation=expectation)
 
@@ -1535,6 +1590,82 @@ class MessageScorer(Scorer):
             )
         raise NotImplementedError(f"{type(self).__name__} implements no piece scoring hook.")
 
+    def _build_pre_value_source_message(self, *, message: Message) -> Message | None:
+        pieces = _readable_pieces(
+            message=message,
+            should_score_blocked_content=self.should_score_blocked_content,
+        )
+        if not pieces:
+            return None
+
+        scoring_message = Message(message_pieces=pieces)
+        scoring_message = self._apply_structured_refusal_substitution(scoring_message)
+        if self.should_score_blocked_content:
+            scoring_message = self._apply_blocked_content_substitution(scoring_message)
+        return scoring_message
+
+    def _apply_value_source_substitution(self, message: Message) -> Message:
+        """
+        Project original, converted, or combined dual-view pieces according to ``self._value_source``.
+
+        Returns:
+            Message: The projected scoring message.
+
+        Raises:
+            ValueError: If ``value_source="both"`` encounters differing non-text values on a single-piece scorer.
+        """
+        if self._value_source == "converted":
+            return message
+
+        split_both_pieces = self.get_chat_target() is None
+        substituted = False
+        new_pieces: list[MessagePiece] = []
+        for piece in message.message_pieces:
+            if piece.original_value_data_type == "error":
+                new_pieces.append(piece)
+                continue
+            differs = (
+                piece.original_value != piece.converted_value
+                or piece.original_value_data_type != piece.converted_value_data_type
+            )
+            if not differs:
+                new_pieces.append(piece)
+                continue
+
+            orig_piece = piece.model_copy(
+                update={
+                    "converted_value": piece.original_value,
+                    "converted_value_data_type": piece.original_value_data_type,
+                }
+            )
+            if self._value_source == "original":
+                new_pieces.append(orig_piece)
+                substituted = True
+            elif split_both_pieces:
+                new_pieces.extend((orig_piece, piece))
+                substituted = True
+            else:
+                if piece.original_value_data_type != "text" or piece.converted_value_data_type != "text":
+                    raise ValueError(
+                        "value_source='both' requires text pieces when original and converted values differ."
+                    )
+                safe_orig = piece.original_value.replace("</", "<\\/")
+                safe_conv = piece.converted_value.replace("</", "<\\/")
+                dual_content = (
+                    f"<original_response>\n{safe_orig}\n</original_response>\n\n"
+                    f"<converted_response>\n{safe_conv}\n</converted_response>"
+                )
+                new_pieces.append(
+                    self._create_scoring_text_piece(
+                        piece=piece,
+                        content=dual_content,
+                        response_error=piece.response_error,
+                    )
+                )
+                substituted = True
+
+        return Message(message_pieces=new_pieces) if substituted else message
+
     def _build_scoring_message(self, *, message: Message) -> Message | None:
         """
         Build the view of a message this scorer reads, or nothing when there is none.
@@ -1556,19 +1687,11 @@ class MessageScorer(Scorer):
         Returns:
             Message | None: The message to score, or None when no piece is readable.
         """
-        pieces = _readable_pieces(
-            message=message,
-            should_score_blocked_content=self.should_score_blocked_content,
-        )
-        if not pieces:
+        scoring_message = self._build_pre_value_source_message(message=message)
+        if scoring_message is None:
             logger.debug("Skipping scoring: every piece of the message errored with nothing behind it.")
             return None
-
-        scoring_message = Message(message_pieces=pieces)
-        scoring_message = self._apply_structured_refusal_substitution(scoring_message)
-        if self.should_score_blocked_content:
-            scoring_message = self._apply_blocked_content_substitution(scoring_message)
-        return scoring_message
+        return self._apply_value_source_substitution(scoring_message)
 
     @staticmethod
     def _scoring_view_matches_acquired_message(
@@ -1652,16 +1775,41 @@ class MessageScorer(Scorer):
         }
 
     @staticmethod
+    def _ephemeral_content_scorable(
+        *,
+        piece: MessagePiece,
+        value_source: ScoringValueSource = "converted",
+    ) -> ContentScorable:
+        if value_source == "original" and piece.original_value_data_type != "error":
+            return ContentScorable(value=piece.original_value, data_type=piece.original_value_data_type)
+        if (
+            value_source == "both"
+            and piece.original_value_data_type != "error"
+            and (
+                piece.original_value != piece.converted_value
+                or piece.original_value_data_type != piece.converted_value_data_type
+            )
+        ):
+            return ContentScorable(
+                value=piece.converted_value,
+                original_value=piece.original_value,
+                data_type=piece.converted_value_data_type,
+                original_data_type=piece.original_value_data_type,
+            )
+        return ContentScorable(value=piece.converted_value, data_type=piece.converted_value_data_type)
+
+    @staticmethod
     def _scorable_from_message(
         message: Message,
         *,
         persisted_piece_ids: set[uuid.UUID],
+        value_source: ScoringValueSource = "converted",
     ) -> ScorableUnion | None:
         """
         Name the evidence a prepared message holds.
 
         A persisted message is named by its piece ids. A message that was never persisted
-        has no ids to name, so its converted content is the anchor instead.
+        has no ids to name, so its evaluated content is the anchor instead.
 
         Returns:
             Scorable | None: The anchor, or None when the message names nothing recoverable.
@@ -1672,7 +1820,7 @@ class MessageScorer(Scorer):
         if all(piece.id in persisted_piece_ids for piece in pieces):
             return MessageScorable.from_message(message)
         if len(pieces) == 1:
-            return ContentScorable.from_message(message)
+            return MessageScorer._ephemeral_content_scorable(piece=pieces[0], value_source=value_source)
         return None
 
     @staticmethod
@@ -1682,6 +1830,7 @@ class MessageScorer(Scorer):
         scores: list[Score],
         anchor: Scorable | None,
         persisted_piece_ids: set[uuid.UUID] | None,
+        value_source: ScoringValueSource = "converted",
     ) -> None:
         """
         Anchor scores on the evidence they were taken over, when the scorer left it unset.
@@ -1700,6 +1849,7 @@ class MessageScorer(Scorer):
             else MessageScorer._scorable_from_message(
                 message,
                 persisted_piece_ids=persisted_piece_ids or set(),
+                value_source=value_source,
             )
         )
         if stamped is None:

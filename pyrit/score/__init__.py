@@ -94,7 +94,7 @@ if TYPE_CHECKING:
         ResponseHandler,
     )
     from pyrit.score.scorable import ContentScorable, MessageScorable, Scorable
-    from pyrit.score.scorer import LegacyScorerHookError, Scorer
+    from pyrit.score.scorer import LegacyScorerHookError, Scorer, ScoringValueSource
     from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles
     from pyrit.score.scorer_evaluation.human_labeled_dataset import (
         HarmHumanLabeledEntry,
@@ -445,6 +445,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "suggest_threshold": "pyrit.score.scorer_evaluation.threshold_suggestion",
     "suggest_threshold_async": "pyrit.score.scorer_evaluation.threshold_suggestion",
     "ScorerPromptValidator": "pyrit.score.scorer_prompt_validator",
+    "ScoringValueSource": "pyrit.score.scorer",
     "SelfAskCategoryScorer": "pyrit.score.true_false.self_ask_category_scorer",
     "SelfAskGeneralFloatScaleScorer": "pyrit.score.float_scale.self_ask_general_float_scale_scorer",
     "SelfAskGeneralTrueFalseScorer": "pyrit.score.true_false.self_ask_general_true_false_scorer",

@@ -23,7 +23,7 @@ from pyrit.score.float_scale.float_scale_score_aggregator import FloatScaleAggre
 from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer
 from pyrit.score.observation.execution import _merge_observation_ids
 from pyrit.score.score_utils import ORIGINAL_FLOAT_VALUE_KEY
-from pyrit.score.scorer import Scorer, SnapshotParticipation, _set_snapshot_participation
+from pyrit.score.scorer import Scorer, ScoringValueSource, SnapshotParticipation, _set_snapshot_participation
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
 
@@ -127,6 +127,34 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
             return self
         scoped = copy.copy(self)
         scoped._scorer = scoped_inner
+        return scoped
+
+    @property
+    def value_source(self) -> ScoringValueSource:
+        """
+        Piece representation evaluated by the wrapped float-scale scorer.
+
+        Returns:
+            ScoringValueSource: The wrapped scorer's ``value_source``.
+        """
+        return self._scorer.value_source
+
+    def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
+        """
+        Delegate ``value_source`` configuration to the wrapped float-scale scorer.
+
+        Args:
+            value_source (ScoringValueSource): Piece representation to score.
+
+        Returns:
+            Self: ``self`` when unchanged, otherwise a copy wrapping the updated scorer.
+        """
+        scoped_inner = self._scorer.with_value_source(value_source=value_source)
+        if scoped_inner is self._scorer:
+            return self
+        scoped = copy.copy(self)
+        scoped._scorer = scoped_inner
+        scoped._identifier = None
         return scoped
 
     def _preserves_float_scale_value(self) -> bool:

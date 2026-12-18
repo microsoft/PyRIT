@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from pyrit.models import Message, Score, ScorerCapabilityName, UndeterminedScoreError
 from pyrit.score.message_scorer import MessageScorer
-from pyrit.score.scorer import Scorer
+from pyrit.score.scorer import Scorer, ScoringValueSource
 
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
@@ -94,6 +94,7 @@ class MessageFloatScaleScorer(FloatScaleScorer, MessageScorer):
         validator: ScorerPromptValidator,
         chat_target: PromptTarget | None = None,
         message_resolver: MessageScorableResolver | None = None,
+        value_source: ScoringValueSource = "converted",
     ) -> None:
         """
         Initialize the FloatScaleScorer.
@@ -102,11 +103,13 @@ class MessageFloatScaleScorer(FloatScaleScorer, MessageScorer):
             validator: A validator object used to validate scores.
             chat_target: Deprecated validation-only parameter, removed in 1.4.0.
             message_resolver: Message evidence resolver.
+            value_source: Piece representation to score: ``"converted"``, ``"original"``, or ``"both"``.
         """
         super().__init__(
             chat_target=chat_target,
             validator=validator,
             message_resolver=message_resolver,
+            value_source=value_source,
         )
 
     def _build_fallback_score(self, *, message: Message, objective: str | None) -> list[Score]:

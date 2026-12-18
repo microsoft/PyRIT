@@ -3,7 +3,7 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 from pyrit.exceptions import ScorerLLMResponseBlockedException
 from pyrit.models import (
@@ -32,7 +32,7 @@ from pyrit.score.message_scorer import MessageScorer
 from pyrit.score.observation import ConversationSource
 from pyrit.score.observation.execution import _collect_observation, _ObservationEvidenceResolver
 from pyrit.score.observation.observation_source import ObservationSource
-from pyrit.score.scorer import Scorer, SnapshotParticipation, _read_snapshot_participation
+from pyrit.score.scorer import Scorer, ScoringValueSource, SnapshotParticipation, _read_snapshot_participation
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.true_false.true_false_scorer import MessageTrueFalseScorer, TrueFalseScorer
 
@@ -323,9 +323,21 @@ class ConversationScorer(MessageScorer, ABC):
         if evidence is not None:
             trace = await evidence.acquire_async(conversation_id=scorable.conversation_id, memory=self._memory)
             rendering = evidence.render(trace)
-        text = self._render_conversation(pieces, trace_rendering=rendering)
-        if not text:
-            return []
+        if self._value_source == "both":
+            orig_text = self._render_conversation(pieces, trace_rendering=rendering, view_override="original")
+            conv_text = self._render_conversation(pieces, trace_rendering=rendering, view_override="converted")
+            if not conv_text and not orig_text:
+                return []
+            child_scorable = (
+                ContentScorable(value=conv_text, original_value=orig_text)
+                if orig_text != conv_text
+                else ContentScorable(value=conv_text)
+            )
+        else:
+            text = self._render_conversation(pieces, trace_rendering=rendering)
+            if not text:
+                return []
+            child_scorable = ContentScorable(value=text)
         observations = [observation] + ([trace.observation] if trace and trace.observation else [])
         for acquired in observations:
             _collect_observation(acquired)
@@ -343,10 +355,17 @@ class ConversationScorer(MessageScorer, ABC):
                 score.observation_ids = [acquired.id for acquired in observations]
                 return [score]
         child = self._get_wrapped_scorer()
+        scoring_child = (
+            child.with_value_source(value_source="both")
+            if self._value_source == "both"
+            and child_scorable.original_value is not None
+            and _resolve_scorer_value_source(child) != "both"
+            else child
+        )
         try:
-            scores = await child._score_nested_async(
-                scorable=ContentScorable(value=text),
-                expectation=child._select_expectation(expectation=expectation),
+            scores = await scoring_child._score_nested_async(
+                scorable=child_scorable,
+                expectation=scoring_child._select_expectation(expectation=expectation),
             )
         except ScorerLLMResponseBlockedException as error:
             scores = [
@@ -372,7 +391,11 @@ class ConversationScorer(MessageScorer, ABC):
         return results
 
     def _render_conversation(
-        self, pieces: tuple[MessagePiece, ...], *, trace_rendering: TraceRendering | None = None
+        self,
+        pieces: tuple[MessagePiece, ...],
+        *,
+        trace_rendering: TraceRendering | None = None,
+        view_override: Literal["converted", "original"] | None = None,
     ) -> str:
         """
         Render each turn inside a numbered, role-labeled fence with indented content.
@@ -398,6 +421,7 @@ class ConversationScorer(MessageScorer, ABC):
         Args:
             pieces (tuple[MessagePiece, ...]): The conversation pieces to render.
             trace_rendering (TraceRendering | None): Rendered execution evidence, if any.
+            view_override (Literal["converted", "original"] | None): Optional single-view override.
 
         Returns:
             str: The fenced transcript, or an empty string when no turn is applicable.
@@ -418,22 +442,46 @@ class ConversationScorer(MessageScorer, ABC):
                 pending, pending_sequence = blocks.get(piece.sequence), piece.sequence
             if piece.api_role not in ("user", "assistant", "tool") or not self._validator.is_role_supported(piece):
                 continue
-            if piece.converted_value_data_type in self._excluded_data_types:
-                continue
-            if self._validator._enforce_all_pieces_valid and not self._validator.is_message_piece_supported(piece):
-                raise ValueError(
-                    f"Conversation piece {piece.id} with data type {piece.converted_value_data_type} "
-                    "is not supported by this conversation scorer."
+            use_orig = self._value_source == "original" and piece.original_value_data_type != "error"
+            use_both = (
+                self._value_source == "both"
+                and piece.original_value_data_type != "error"
+                and (
+                    piece.original_value != piece.converted_value
+                    or piece.original_value_data_type != piece.converted_value_data_type
                 )
+            )
+            orig_piece = piece.model_copy(
+                update={
+                    "converted_value": piece.original_value,
+                    "converted_value_data_type": piece.original_value_data_type,
+                }
+            )
+            pieces_to_check = (orig_piece, piece) if use_both else ((orig_piece,) if use_orig else (piece,))
+            if any(p.converted_value_data_type in self._excluded_data_types for p in pieces_to_check):
+                continue
+            if self._validator._enforce_all_pieces_valid:
+                for p in pieces_to_check:
+                    if not self._validator.is_message_piece_supported(p):
+                        raise ValueError(
+                            f"Conversation piece {piece.id} with data type {p.converted_value_data_type} "
+                            "is not supported by this conversation scorer."
+                        )
+            if use_both and (piece.original_value_data_type != "text" or piece.converted_value_data_type != "text"):
+                raise ValueError("value_source='both' requires text pieces when original and converted values differ.")
+            effective_view = view_override or self._value_source
             role = piece.api_role.capitalize()
             if piece.is_simulated:
                 role += " (simulated)"
             partial = piece.prompt_metadata.get("partial_content")
-            text = (
-                str(partial)
-                if self.should_score_blocked_content and piece.is_blocked() and partial
-                else piece.converted_value
-            )
+            if self.should_score_blocked_content and piece.is_blocked() and partial:
+                text = str(partial)
+            elif effective_view == "original" and piece.original_value_data_type != "error":
+                text = piece.original_value
+            elif effective_view == "both" and use_both:
+                text = f"{piece.original_value}\n\n{piece.converted_value}"
+            else:
+                text = piece.converted_value
             fence = f"{role.upper()} TURN {turn_index}"
             body = "".join("  " + line for line in text.splitlines(keepends=True))
             lines.append(f"[BEGIN {fence}]\n{body}\n[END {fence}]\n")
@@ -477,6 +525,15 @@ class ConversationScorer(MessageScorer, ABC):
         wrapped_scorer.validate_return_scores(scores)
 
 
+def _resolve_scorer_value_source(scorer: Scorer) -> ScoringValueSource:
+    raw: object = getattr(scorer, "value_source", "converted")
+    if raw == "original":
+        return "original"
+    if raw == "both":
+        return "both"
+    return "converted"
+
+
 def create_conversation_scorer(
     *,
     scorer: Scorer,
@@ -487,6 +544,7 @@ def create_conversation_scorer(
     trace_requirement: TraceEvidenceRequirement = TraceEvidenceRequirement.NONE,
     max_rendered_trace_chars: int = 60000,
     provider_trace_resolver: "ProviderTraceResolver | None" = None,
+    value_source: ScoringValueSource | None = None,
 ) -> Scorer:
     """
     Create a ConversationScorer that inherits from the same type as the wrapped scorer.
@@ -517,6 +575,9 @@ def create_conversation_scorer(
         provider_trace_resolver (ProviderTraceResolver | None): Links outbound requests that carry
             the provider's own identifiers but no W3C trace link, used with a trace source.
             Defaults to None.
+        value_source (ScoringValueSource | None): Piece representation to render in the transcript
+            (``"converted"``, ``"original"``, or ``"both"``). Defaults to the wrapped scorer's
+            ``value_source`` when set, otherwise ``"converted"``.
 
     Returns:
         Scorer: A ConversationScorer instance that is also an instance of the wrapped scorer's type.
@@ -569,7 +630,14 @@ def create_conversation_scorer(
 
         def __init__(self) -> None:
             # Initialize with the validator and wrapped scorer
-            MessageScorer.__init__(self, validator=validator or ConversationScorer._DEFAULT_VALIDATOR)
+            resolved_view: ScoringValueSource = (
+                value_source if value_source is not None else _resolve_scorer_value_source(scorer)
+            )
+            MessageScorer.__init__(
+                self,
+                validator=validator or ConversationScorer._DEFAULT_VALIDATOR,
+                value_source=resolved_view,
+            )
             self._wrapped_scorer = scorer
             self._source = source if source is not None else ConversationSource()
             self._excluded_data_types = tuple(sorted(set(excluded_data_types)))

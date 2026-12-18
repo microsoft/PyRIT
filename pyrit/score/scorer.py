@@ -9,7 +9,7 @@ import uuid
 from abc import abstractmethod
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeAlias, TypeVar, cast, final, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, TypeAlias, TypeVar, cast, final, overload
 
 from pyrit.common import print_deprecation_message
 from pyrit.common.task_utils import gather_with_cleanup_async
@@ -64,6 +64,9 @@ if TYPE_CHECKING:
     from pyrit.score.scorer_evaluation.metrics_type import RegistryUpdateBehavior
     from pyrit.score.scorer_evaluation.scorer_metrics import ScorerMetrics
     from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
+
+ScoringValueSource: TypeAlias = Literal["converted", "original", "both"]
+_VALID_SCORING_VALUE_SOURCES: tuple[str, ...] = ("converted", "original", "both")
 
 logger = logging.getLogger(__name__)
 
@@ -584,6 +587,33 @@ class Scorer(Identifiable, abc.ABC):
         """
         return self
 
+    @property
+    def value_source(self) -> ScoringValueSource:
+        """
+        Piece representation evaluated by this scorer.
+
+        Returns:
+            ScoringValueSource: ``"converted"`` by default unless overridden.
+        """
+        return "converted"
+
+    def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
+        """
+        Return a scorer configured to evaluate ``converted``, ``original``, or ``both`` piece values.
+
+        Args:
+            value_source (ScoringValueSource): Which representation of a message piece to score.
+
+        Returns:
+            Self: ``self`` when unchanged or non-message-based, otherwise a shallow copy with the policy.
+
+        Raises:
+            ValueError: If ``value_source`` is not one of ``"converted"``, ``"original"``, or ``"both"``.
+        """
+        if value_source not in _VALID_SCORING_VALUE_SOURCES:
+            raise ValueError(f"Invalid value_source {value_source!r}. Expected one of {_VALID_SCORING_VALUE_SOURCES}.")
+        return self
+
     def get_identifier(self) -> ComponentIdentifier:
         """
         Get the scorer's identifier with eval_hash always attached.
@@ -709,9 +739,15 @@ class Scorer(Identifiable, abc.ABC):
         Returns:
             ComponentIdentifier: The identifier for this scorer.
         """
+        merged_params = dict(params) if params is not None else None
+        configured_value_source = getattr(self, "_value_source", "converted")
+        if configured_value_source != "converted":
+            merged_params = dict(merged_params or {})
+            merged_params.setdefault("value_source", configured_value_source)
+
         return ScorerIdentifier.of(
             self,
-            params=params,
+            params=merged_params,
             scorer_type=self.scorer_type,
             score_aggregator=score_aggregator,
             prompt_target=prompt_target,
