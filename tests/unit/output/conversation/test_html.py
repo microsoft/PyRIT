@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
+from pyrit.output import FileSink
 from pyrit.output.conversation.html import HtmlConversationMemoryPrinter, HtmlConversationPrinter
-from pyrit.output.sink import FileSink
 
 
 class _StubSource:
