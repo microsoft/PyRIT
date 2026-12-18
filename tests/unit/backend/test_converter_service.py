@@ -2903,7 +2903,9 @@ class TestPersistConverter:
         self, upload_service: ConverterService, tmp_path: Path
     ) -> None:
         storage = RegistryRecipeStorage(kind=RegistryRecipeKind.CONVERTERS, source=str(tmp_path))
-        storage.create_recipe(name="base64_converter", recipe=ComponentRecipe(class_module="m", class_name="X"))
+        storage.save_recipe(
+            name="base64_converter", recipe=ComponentRecipe(class_module="m", class_name="X"), expected_version=None
+        )
         before = (tmp_path / "converters" / "base64_converter.json").read_bytes()
 
         with pytest.raises(SavedEntryConflictError, match="A saved converter named 'base64_converter' already exists."):

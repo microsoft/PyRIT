@@ -26,7 +26,8 @@ from pyrit.models.catalog import (
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.output.scorer.json import format_scorer_type, scorer_metrics_to_dict
 from pyrit.registry import (
-    SavedEntryReplacement,
+    SavedEntryBuilder,
+    SavedEntryWrite,
     ScorerRegistry,
     check_saved_name_available,
     creator_metadata,
@@ -200,7 +201,6 @@ class ScorerService:
         request: CreateScorerRequest,
         owner: SavedEntryOwner | None = None,
         recipes_source: str | None = None,
-        replacing: SavedEntryReplacement | None = None,
     ) -> ScorerInstance | UnregisteredScorer:
         """
         Build a scorer through the shared registry resolver, with optional registration.
@@ -213,7 +213,6 @@ class ScorerService:
             request: The create scorer request with type, params, and name.
             owner: The signed-in user, recorded on a saved scorer, or None when sign-in is off.
             recipes_source: Where saved entries are stored, or None for the default folder.
-            replacing: The saved scorer an edit rebuilds, whose recipe is overwritten instead of created, or None.
 
         Returns:
             ScorerInstance | UnregisteredScorer: A named instance, or an unregistered
@@ -227,9 +226,10 @@ class ScorerService:
             SavedEntryStorageError: If a scorer to save can't be written to storage.
         """
         if request.persist and request.name is not None:
-            return await self._save_scorer_async(
-                name=request.name, request=request, owner=owner, recipes_source=recipes_source, replacing=replacing
+            scorer, _ = await self._save_scorer_async(
+                name=request.name, request=request, owner=owner, recipes_source=recipes_source
             )
+            return scorer
 
         def create() -> ScorerInstance | UnregisteredScorer:
             if request.type not in self._registry:
@@ -294,6 +294,48 @@ class ScorerService:
         """
         return self._registry.create_instance_from_external_input(scorer_type, params=params)
 
+    async def save_scorer_async(
+        self,
+        *,
+        request: CreateScorerRequest,
+        owner: SavedEntryOwner | None,
+        recipes_source: str | None,
+        expected_version: str,
+        build_unregistered: SavedEntryBuilder,
+    ) -> SavedEntryWrite:
+        """
+        Build the scorer a create request with ``persist`` describes, as creating it does, and save it in place of the
+        saved scorer read at ``expected_version``.
+
+        Args:
+            request (CreateScorerRequest): The scorer to save.
+            owner (SavedEntryOwner | None): Who saved the scorer, or None to keep who did.
+            recipes_source (str | None): Where saved entries are stored, or None for the default folder.
+            expected_version (str): The version of the saved recipe it replaces, as the caller read it.
+            build_unregistered (SavedEntryBuilder): Builds a saved entry as restore does, to check the saved
+                entries that use the scorer.
+
+        Returns:
+            SavedEntryWrite: The recipe as written, and whether the scorer runs.
+
+        Raises:
+            ValueError: If the scorer type is unknown, or the registry or scorer rejects the parameters.
+            NotSaveableError: If the scorer would hold a credential, or names a Temporary entry.
+            SavedEntryConflictError: If an entry other than the saved scorer has the name, or the new settings
+                conflict with another entry.
+            SavedEntryStorageError: If saved entries can't be read or written.
+        """
+        assert request.name is not None  # a create request with persist has a name
+        _, written = await self._save_scorer_async(
+            name=request.name,
+            request=request,
+            owner=owner,
+            recipes_source=recipes_source,
+            expected_version=expected_version,
+            build_unregistered=build_unregistered,
+        )
+        return written
+
     async def _save_scorer_async(
         self,
         *,
@@ -301,15 +343,16 @@ class ScorerService:
         request: CreateScorerRequest,
         owner: SavedEntryOwner | None,
         recipes_source: str | None,
-        replacing: SavedEntryReplacement | None = None,
-    ) -> ScorerInstance:
+        expected_version: str | None = None,
+        build_unregistered: SavedEntryBuilder | None = None,
+    ) -> tuple[ScorerInstance, SavedEntryWrite]:
         """
-        Build the requested scorer, save its recipe, then register it as a saved entry.
+        Build the requested scorer, save its recipe, then register it as a saved entry, or for an edit, change it.
 
         The recipe names the class by the registry name the request used, which restore looks up.
 
         Returns:
-            ScorerInstance: The saved scorer.
+            tuple[ScorerInstance, SavedEntryWrite]: The saved scorer, and what the save wrote.
 
         Raises:
             ValueError: If the scorer type is unknown, or the registry or scorer rejects the parameters.
@@ -330,7 +373,7 @@ class ScorerService:
         )
 
         def build() -> tuple[Any, ScorerInstance, dict[str, Any]]:
-            check_saved_name_available(instances=self._registry.instances, name=name, replacing=replacing)
+            check_saved_name_available(instances=self._registry.instances, name=name, expected_version=expected_version)
             with record_private_references() as private_references:
                 scorer = self._construct(scorer_type=request.type, params=params)
             creator = creator_metadata(
@@ -339,24 +382,25 @@ class ScorerService:
             return scorer, self._build_instance(name=name, scorer=scorer, origin=RegistryEntryOrigin.SAVED), creator
 
         scorer, instance, creator = await asyncio.to_thread(build)
-        await save_then_register_async(
+        written = await save_then_register_async(
             kind=RegistryRecipeKind.SCORERS,
             name=name,
             recipe=ComponentRecipe(
                 class_module=scorer_cls.__module__, class_name=request.type, params=params, owner=owner
             ),
             source=recipes_source,
-            register=lambda metadata: register_saved_entry(
+            register=lambda metadata, replacing: register_saved_entry(
                 instances=self._registry.instances,
                 instance=scorer,
                 name=name,
                 metadata={**creator, **metadata},
                 replacing=replacing,
             ),
-            replacing=replacing,
+            expected_version=expected_version,
             instance=scorer,
+            build_unregistered=build_unregistered,
         )
-        return instance
+        return instance, written
 
 
 @lru_cache(maxsize=1)

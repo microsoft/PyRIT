@@ -706,12 +706,14 @@ async def test_a_delete_waits_for_a_save_in_progress_and_then_sees_it(tmp_path: 
     _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
     assert await _restore(tmp_path) == []
     writing, finish_writing = threading.Event(), threading.Event()
-    create_recipe = RegistryRecipeStorage.create_recipe
+    save_recipe = RegistryRecipeStorage.save_recipe
 
-    def create_recipe_slowly(storage: RegistryRecipeStorage, *, name: str, recipe: ComponentRecipe) -> str:
+    def save_recipe_slowly(
+        storage: RegistryRecipeStorage, *, name: str, recipe: ComponentRecipe, expected_version: str | None
+    ) -> str:
         writing.set()
         finish_writing.wait(TEST_WATCHDOG_SECONDS)
-        return create_recipe(storage, name=name, recipe=recipe)
+        return save_recipe(storage, name=name, recipe=recipe, expected_version=expected_version)
 
     request = CreateConverterRequest(
         name="formal_tone",
@@ -719,7 +721,7 @@ async def test_a_delete_waits_for_a_save_in_progress_and_then_sees_it(tmp_path: 
         params={"converter_target": "saved_chat", "tone": "formal"},
         persist=True,
     )
-    with patch.object(RegistryRecipeStorage, "create_recipe", create_recipe_slowly):
+    with patch.object(RegistryRecipeStorage, "save_recipe", save_recipe_slowly):
         save = asyncio.create_task(
             ConverterService().create_converter_async(request=request, recipes_source=str(tmp_path))
         )
@@ -743,12 +745,14 @@ async def test_a_delete_waits_for_a_copy_being_saved_and_then_sees_it(tmp_path: 
     copied = ConverterRegistry.get_registry_singleton().instances.get_entry("cat_replace")
     assert copied is not None
     writing, finish_writing = threading.Event(), threading.Event()
-    create_recipe = RegistryRecipeStorage.create_recipe
+    save_recipe = RegistryRecipeStorage.save_recipe
 
-    def create_recipe_slowly(storage: RegistryRecipeStorage, *, name: str, recipe: ComponentRecipe) -> str:
+    def save_recipe_slowly(
+        storage: RegistryRecipeStorage, *, name: str, recipe: ComponentRecipe, expected_version: str | None
+    ) -> str:
         writing.set()
         finish_writing.wait(TEST_WATCHDOG_SECONDS)
-        return create_recipe(storage, name=name, recipe=recipe)
+        return save_recipe(storage, name=name, recipe=recipe, expected_version=expected_version)
 
     request = CreateConverterRequest(
         name="bird_replace",
@@ -758,7 +762,7 @@ async def test_a_delete_waits_for_a_copy_being_saved_and_then_sees_it(tmp_path: 
             source_name="cat_replace", source_hash=copied.instance.get_identifier().hash, params={"replace": "bird"}
         ),
     )
-    with patch.object(RegistryRecipeStorage, "create_recipe", create_recipe_slowly):
+    with patch.object(RegistryRecipeStorage, "save_recipe", save_recipe_slowly):
         save = asyncio.create_task(
             ConverterService().create_converter_async(request=request, owner=ADA, recipes_source=str(tmp_path))
         )

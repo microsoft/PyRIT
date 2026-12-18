@@ -4,13 +4,14 @@
 """
 Build saved registry entries through the API's own create for each kind.
 
-Restore and an edit both turn a saved recipe into its create request with ``create_request`` and build it with
-``create_entry_async``, so an edited entry is built as the next restore builds it.
+Restore and an edit both turn a saved recipe into its create request with ``create_request``, and an edit saves it
+with ``save_entry_async``, so an edited entry is built as the next restore builds it.
 """
 
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import ValidationError
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Sequence
 
     from pyrit.models.catalog import SavedEntryOwner, ServerCredential, StoredRecipe
-    from pyrit.registry import SavedEntryReplacement
+    from pyrit.registry import SavedEntryWrite
     from pyrit.registry.instance_registry import SupportsIdentifier
 
 EntryRequest = CreateTargetRequest | CreateConverterRequest | CreateScorerRequest | CreateTechniqueRequest
@@ -60,56 +61,86 @@ async def build_saved_entry_async(
     """
     request = create_request(stored)
     with caller_principal_scope(None):
-        await create_entry_async(
-            request, upload_directory=upload_directory, is_admin=True, server_credentials=server_credentials
-        )
+        if isinstance(request, CreateTechniqueRequest):
+            await get_technique_service().create_async(request=request)
+        elif isinstance(request, CreateTargetRequest):
+            await get_target_service().create_target_async(
+                request=request,
+                upload_directory=upload_directory,
+                is_admin=True,
+                server_credentials=server_credentials,
+            )
+        elif isinstance(request, CreateConverterRequest):
+            await get_converter_service().create_converter_async(request=request)
+        else:
+            await get_scorer_service().create_scorer_async(request=request)
 
 
-async def create_entry_async(
+async def save_entry_async(
     request: EntryRequest,
     *,
     upload_directory: str | None,
     is_admin: bool,
     server_credentials: Sequence[ServerCredential],
-    owner: SavedEntryOwner | None = None,
-    recipes_source: str | None = None,
-    replacing: SavedEntryReplacement | None = None,
-) -> None:
+    owner: SavedEntryOwner | None,
+    recipes_source: str | None,
+    expected_version: str,
+) -> SavedEntryWrite:
     """
-    Create an entry with the API's create for its kind, as restore and an edit both do.
+    Save an entry with the API's create for its kind in place of the saved one read at ``expected_version``.
+
+    The saved entries that use a running entry are built as restore builds them, with this server's upload folder and
+    server credentials, to check that they still can be.
 
     Args:
-        request (EntryRequest): The create request, as ``create_request`` makes it from a saved recipe.
+        request (EntryRequest): The create request with ``persist``, as ``create_request`` makes it from a recipe.
         upload_directory (str | None): The folder this server lets targets upload files from, or None.
-        is_admin (bool): Whether the caller is an administrator, which some target settings take.
+        is_admin (bool): Whether the caller is an administrator, which some settings take.
         server_credentials (Sequence[ServerCredential]): The server credentials an administrator lets targets use.
-        owner (SavedEntryOwner | None): Who saved the entry, for one to save. Defaults to None.
-        recipes_source (str | None): Where saved entries are stored, or None for the default folder. Defaults to
-            None.
-        replacing (SavedEntryReplacement | None): The saved entry an edit rebuilds, or None. Defaults to None.
+        owner (SavedEntryOwner | None): Who saved the entry, or None to keep who did.
+        recipes_source (str | None): Where saved entries are stored, or None for the default folder.
+        expected_version (str): The version of the saved recipe it replaces, as the caller read it.
+
+    Returns:
+        SavedEntryWrite: The recipe as written, with its new version, and whether the entry runs.
     """
+    build_unregistered = partial(
+        build_unregistered_entry_async, upload_directory=upload_directory, server_credentials=server_credentials
+    )
     if isinstance(request, CreateTechniqueRequest):
-        await get_technique_service().create_async(
-            request=request, owner=owner, recipes_source=recipes_source, replacing=replacing
+        return await get_technique_service().save_technique_async(
+            request=request,
+            owner=owner,
+            recipes_source=recipes_source,
+            expected_version=expected_version,
+            build_unregistered=build_unregistered,
         )
-    elif isinstance(request, CreateTargetRequest):
-        await get_target_service().create_target_async(
+    if isinstance(request, CreateTargetRequest):
+        return await get_target_service().save_target_async(
             request=request,
             upload_directory=upload_directory,
             is_admin=is_admin,
             owner=owner,
             recipes_source=recipes_source,
             server_credentials=server_credentials,
-            replacing=replacing,
+            expected_version=expected_version,
+            build_unregistered=build_unregistered,
         )
-    elif isinstance(request, CreateConverterRequest):
-        await get_converter_service().create_converter_async(
-            request=request, owner=owner, recipes_source=recipes_source, replacing=replacing
+    if isinstance(request, CreateConverterRequest):
+        return await get_converter_service().save_converter_async(
+            request=request,
+            owner=owner,
+            recipes_source=recipes_source,
+            expected_version=expected_version,
+            build_unregistered=build_unregistered,
         )
-    else:
-        await get_scorer_service().create_scorer_async(
-            request=request, owner=owner, recipes_source=recipes_source, replacing=replacing
-        )
+    return await get_scorer_service().save_scorer_async(
+        request=request,
+        owner=owner,
+        recipes_source=recipes_source,
+        expected_version=expected_version,
+        build_unregistered=build_unregistered,
+    )
 
 
 @asynccontextmanager

@@ -667,7 +667,7 @@ async def test_a_taken_scorer_name_is_a_conflict_only_when_saving(tmp_path: Path
 
 async def test_a_saved_scorer_file_with_the_name_is_a_conflict_that_leaves_the_file(tmp_path: Path) -> None:
     storage = RegistryRecipeStorage(kind=RegistryRecipeKind.SCORERS, source=str(tmp_path))
-    storage.create_recipe(name="leak", recipe=ComponentRecipe(class_module="m", class_name="X"))
+    storage.save_recipe(name="leak", recipe=ComponentRecipe(class_module="m", class_name="X"), expected_version=None)
     before = (tmp_path / "scorers" / "leak.json").read_bytes()
 
     with pytest.raises(SavedEntryConflictError, match="A saved scorer named 'leak' already exists."):

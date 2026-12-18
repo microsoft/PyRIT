@@ -5,36 +5,27 @@
 Read and change saved registry entries through the API that creates them.
 
 An edit turns the changed recipe into the create request restore would build it from, so it passes every check a new
-entry does and is built as the next restore builds it. The registry library replaces the saved recipe and the running
-entry together, and work that resolved the old entry keeps it. A restored entry is read and changed through its
-kind's route by anyone signed in, as anyone can save one; a file the runtime lists as failed to restore is read and
-changed by an administrator through the saved-entries route, which only saves it.
+entry does and is built as the next restore builds it. It's saved with the version the caller read, and the registry
+library replaces the saved recipe and the running entry together; work that resolved the old entry keeps it. A restored
+entry is read and changed through its kind's route by anyone signed in, as anyone can save one; a file the runtime
+lists as failed to restore is read and changed by an administrator through the saved-entries route, which only saves
+it.
 """
 
 from __future__ import annotations
 
-from functools import partial
 from typing import TYPE_CHECKING
 
 from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
-from pyrit.backend.services.saved_entry_restore import (
-    build_unregistered_entry_async,
-    create_entry_async,
-    create_request,
-)
+from pyrit.backend.services.saved_entry_restore import create_request, save_entry_async
 from pyrit.models.catalog import RegistryRecipeKind, RestoreFailure, SavedEntryRef, StoredRecipe, TechniqueRecipe
-from pyrit.registry import (
-    SavedEntryEditError,
-    SavedEntryReplacement,
-    edit_saved_entry_async,
-    read_saved_recipe_async,
-)
+from pyrit.registry import SavedEntryEditError, check_saved_entry_changeable_async, read_saved_recipe_async
 from pyrit.registry.registry_recipe_restore import RecipeRejectedError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pyrit.models.catalog import ComponentRecipe, ServerCredential
+    from pyrit.models.catalog import ServerCredential
 
 
 class SavedEntryNotFoundError(LookupError):
@@ -110,7 +101,7 @@ async def update_saved_entry_async(
     Raises:
         SavedEntryNotFoundError: If no saved entry of the kind has the name, or with ``running_only``, none that the
             caller can see is running.
-        RegistryEntryChangedError: If the file changed since it was read, including while the edit replaced it.
+        RegistryEntryChangedError: If the file changed since it was read, including while the new settings were built.
         SavedEntryUnusableError: If the file can't be read, isn't a valid entry, or was saved by a newer PyRIT.
         SavedEntryEditError: If the recipe isn't one of the kind, or changes the class or attack type, the converter a
             copy copies, or who saved the entry.
@@ -128,30 +119,32 @@ async def update_saved_entry_async(
             f"A saved {_singular(kind)}'s recipe needs "
             + ("a type." if kind is RegistryRecipeKind.TECHNIQUES else "a class_module and a class_name.")
         )
-    edit = await edit_saved_entry_async(
+    if not await check_saved_entry_changeable_async(
         kind=kind,
         name=name,
         expected_version=request.expected_version,
-        rebuild_async=partial(
-            _rebuild_async,
-            kind=kind,
-            name=name,
-            recipe=request.recipe,
-            is_admin=is_admin,
-            recipes_source=recipes_source,
-            server_credentials=server_credentials,
-            upload_directory=upload_directory,
-        ),
         source=recipes_source,
         running_only=running_only,
-        build_unregistered=partial(
-            build_unregistered_entry_async, upload_directory=upload_directory, server_credentials=server_credentials
-        ),
-    )
-    if edit is None:
+    ):
         raise SavedEntryNotFoundError(f"No saved {_singular(kind)} is named '{name}'.")
+    stored = StoredRecipe(
+        ref=SavedEntryRef(kind=kind, name=name), recipe=request.recipe, version=request.expected_version
+    )
+    try:
+        entry_request = create_request(stored, persist=True)
+    except RecipeRejectedError as error:
+        raise ValueError(str(error)) from error
+    written = await save_entry_async(
+        entry_request,
+        upload_directory=upload_directory,
+        is_admin=is_admin,
+        server_credentials=server_credentials,
+        owner=request.recipe.owner,
+        recipes_source=recipes_source,
+        expected_version=request.expected_version,
+    )
     return SavedEntryUpdateResponse(
-        **_describe(kind=kind, name=name, stored=edit.saved).model_dump(), running=edit.previous is not None
+        **_describe(kind=kind, name=name, stored=written.stored).model_dump(), running=written.running
     )
 
 
@@ -165,44 +158,6 @@ def _describe(*, kind: RegistryRecipeKind, name: str, stored: StoredRecipe | Res
     if isinstance(stored, RestoreFailure):
         return SavedEntryResponse(kind=kind, name=name, version=stored.version, problem=stored.reason)
     return SavedEntryResponse(kind=kind, name=name, version=stored.version, recipe=stored.recipe)
-
-
-async def _rebuild_async(
-    replacing: SavedEntryReplacement,
-    *,
-    kind: RegistryRecipeKind,
-    name: str,
-    recipe: ComponentRecipe | TechniqueRecipe,
-    is_admin: bool,
-    recipes_source: str | None,
-    server_credentials: Sequence[ServerCredential],
-    upload_directory: str | None,
-) -> None:
-    """
-    Build an edited entry from its new recipe with restore's mapping and the caller's rights, and save it in place of
-    the recipe it replaces, as ``edit_saved_entry_async`` asks.
-
-    Raises:
-        ValueError: If the recipe doesn't make a valid create request, such as a copy of a converter that isn't
-            registered.
-    """
-    # A recipe that leaves out who saved the entry keeps who did; the library refuses a different one.
-    if recipe.owner is None:
-        recipe = recipe.model_copy(update={"owner": replacing.previous.owner})
-    stored = StoredRecipe(ref=SavedEntryRef(kind=kind, name=name), recipe=recipe, version=replacing.version)
-    try:
-        request = create_request(stored, persist=True)
-    except RecipeRejectedError as error:
-        raise ValueError(str(error)) from error
-    await create_entry_async(
-        request,
-        upload_directory=upload_directory,
-        is_admin=is_admin,
-        server_credentials=server_credentials,
-        owner=recipe.owner,
-        recipes_source=recipes_source,
-        replacing=replacing,
-    )
 
 
 def _singular(kind: RegistryRecipeKind) -> str:

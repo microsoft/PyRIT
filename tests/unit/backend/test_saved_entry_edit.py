@@ -52,12 +52,11 @@ from pyrit.registry import (
     RegistryEntryChangedError,
     SavedEntryConflictError,
     SavedEntryEditError,
-    SavedEntryReplacement,
     SavedEntryStorageError,
     SavedEntryUnusableError,
     ScorerRegistry,
     TargetRegistry,
-    save_then_register_async,
+    hold_saved_entry_lock_async,
 )
 from pyrit.registry.file_document_storage import DocumentStorageUnavailableError
 from pyrit.registry.instance_registry import (
@@ -610,23 +609,6 @@ async def test_a_recipe_of_another_kind_cant_change_a_saved_entry(
     assert _file(tmp_path, kind, name).read_bytes() == before
 
 
-async def test_replacing_a_saved_entry_needs_the_lock_an_edit_holds(tmp_path: Path) -> None:
-    recipe = ComponentRecipe(class_module="m", class_name="SearchReplaceConverter", params={})
-    register = AsyncMock()
-
-    with pytest.raises(RuntimeError):
-        await save_then_register_async(
-            kind=CONVERTERS,
-            name="cat_replace",
-            recipe=recipe,
-            register=register,
-            source=str(tmp_path),
-            replacing=SavedEntryReplacement(version="v1", previous=recipe),
-        )
-
-    register.assert_not_called()
-
-
 async def test_an_edit_needs_the_version_it_read_and_anyone_signed_in_can_make_it(tmp_path: Path) -> None:
     await _save_replace(tmp_path)
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
@@ -912,7 +894,7 @@ async def test_an_edit_a_saved_entry_couldnt_be_built_with_keeps_and_logs_each_e
         yield
 
     with (
-        patch("pyrit.backend.services.saved_entry_edit.build_unregistered_entry_async", build_with_a_bug_async),
+        patch("pyrit.backend.services.saved_entry_restore.build_unregistered_entry_async", build_with_a_bug_async),
         caplog.at_level(logging.ERROR),
         pytest.raises(SavedEntryConflictError) as refusal,
     ):
@@ -1368,7 +1350,7 @@ async def test_the_running_entry_stays_registered_until_the_rebuilt_one_replaces
     old = instances.get("cat_replace")
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
     loop = asyncio.get_running_loop()
-    replace_recipe = RegistryRecipeStorage.replace_recipe
+    save_recipe = RegistryRecipeStorage.save_recipe
     found: list[object] = []
     refusals: list[Exception] = []
 
@@ -1386,9 +1368,9 @@ async def test_the_running_entry_stays_registered_until_the_rebuilt_one_replaces
             asyncio.run_coroutine_threadsafe(create_unsaved_async(), loop).result(TEST_WATCHDOG_SECONDS)
         except Exception as error:
             refusals.append(error)
-        return replace_recipe(storage, **kwargs)
+        return save_recipe(storage, **kwargs)
 
-    with patch.object(RegistryRecipeStorage, "replace_recipe", look_up_then_write):
+    with patch.object(RegistryRecipeStorage, "save_recipe", look_up_then_write):
         await _edit(
             tmp_path,
             CONVERTERS,
@@ -1406,6 +1388,81 @@ async def test_the_running_entry_stays_registered_until_the_rebuilt_one_replaces
     assert registry_entry_origin(entry.metadata) is RegistryEntryOrigin.SAVED
 
 
+async def test_an_edit_lets_saves_and_deletes_take_their_turns_while_it_builds(tmp_path: Path) -> None:
+    await _save_replace(tmp_path)
+    details = await _read(tmp_path, CONVERTERS, "cat_replace")
+    building, release = asyncio.Event(), asyncio.Event()
+    construct = ConverterService._construct_async
+
+    async def wait_then_construct(service: ConverterService, **kwargs: Any) -> Any:
+        building.set()
+        await release.wait()
+        return await construct(service, **kwargs)
+
+    async def take_a_turn() -> None:
+        async with hold_saved_entry_lock_async():
+            pass
+
+    with patch.object(ConverterService, "_construct_async", wait_then_construct):
+        edit = asyncio.create_task(
+            _edit(
+                tmp_path,
+                CONVERTERS,
+                "cat_replace",
+                version=details.version,
+                recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
+            )
+        )
+        try:
+            await asyncio.wait_for(building.wait(), TEST_WATCHDOG_SECONDS)
+            # The edit holds the saved entry lock only to check and write, not while its entry is built.
+            await asyncio.wait_for(take_a_turn(), TEST_WATCHDOG_SECONDS)
+        finally:
+            release.set()
+        edited = await edit
+
+    assert edited.running is True
+    assert json.loads(_file(tmp_path, CONVERTERS, "cat_replace").read_text())["params"]["replace"] == "bird"
+
+
+async def test_an_edit_whose_file_changed_while_it_built_is_refused_and_leaves_the_other_edit(tmp_path: Path) -> None:
+    await _save_replace(tmp_path)
+    instances = ConverterRegistry.get_registry_singleton().instances
+    details = await _read(tmp_path, CONVERTERS, "cat_replace")
+    building, release = asyncio.Event(), asyncio.Event()
+    construct = ConverterService._construct_async
+
+    async def wait_once_then_construct(service: ConverterService, **kwargs: Any) -> Any:
+        if not building.is_set():
+            building.set()
+            await release.wait()
+        return await construct(service, **kwargs)
+
+    def edit_to(replace: str) -> Any:
+        return _edit(
+            tmp_path,
+            CONVERTERS,
+            "cat_replace",
+            version=details.version,
+            recipe={**details.recipe, "params": {"pattern": "cat", "replace": replace}},
+        )
+
+    with patch.object(ConverterService, "_construct_async", wait_once_then_construct):
+        first = asyncio.create_task(edit_to("bird"))
+        try:
+            await asyncio.wait_for(building.wait(), TEST_WATCHDOG_SECONDS)
+            second = await asyncio.wait_for(edit_to("fish"), TEST_WATCHDOG_SECONDS)
+        finally:
+            release.set()
+        with pytest.raises(RegistryEntryChangedError, match="^Saved converter 'cat_replace' changed since it was read"):
+            await first
+
+    content = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
+    assert json.loads(content)["params"]["replace"] == "fish"
+    assert second.version == hashlib.sha256(content).hexdigest()
+    assert instances.get("cat_replace").get_identifier().params["replace_list"] == ["fish"]
+
+
 async def test_a_write_that_fails_leaves_the_file_and_the_running_entry_as_they_were(tmp_path: Path) -> None:
     await _save_replace(tmp_path)
     instances = ConverterRegistry.get_registry_singleton().instances
@@ -1413,7 +1470,7 @@ async def test_a_write_that_fails_leaves_the_file_and_the_running_entry_as_they_
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
     before = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
 
-    with patch.object(RegistryRecipeStorage, "replace_recipe", side_effect=_unavailable(tmp_path)):
+    with patch.object(RegistryRecipeStorage, "save_recipe", side_effect=_unavailable(tmp_path)):
         with pytest.raises(SavedEntryStorageError, match="^Saved converters can't be written right now.$"):
             await _edit(
                 tmp_path,
@@ -1434,18 +1491,18 @@ async def test_new_settings_that_couldnt_replace_the_running_entry_or_be_taken_b
     instances = ConverterRegistry.get_registry_singleton().instances
     old = instances.get("cat_replace")
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
-    replace_recipe = RegistryRecipeStorage.replace_recipe
+    save_recipe = RegistryRecipeStorage.save_recipe
     writes: list[str] = []
 
     def write_then_fail(storage: RegistryRecipeStorage, **kwargs: Any) -> str:
         writes.append(kwargs["recipe"].params["replace"])
         if len(writes) > 1:
             raise _unavailable(tmp_path)
-        return replace_recipe(storage, **kwargs)
+        return save_recipe(storage, **kwargs)
 
     with (
         patch.object(type(instances), "replace_expected", side_effect=ValueError("refused")),
-        patch.object(RegistryRecipeStorage, "replace_recipe", write_then_fail),
+        patch.object(RegistryRecipeStorage, "save_recipe", write_then_fail),
     ):
         with pytest.raises(SavedEntryConflictError) as refusal:
             await _edit(
@@ -1470,11 +1527,11 @@ async def test_new_settings_that_couldnt_replace_the_running_entry_or_be_taken_b
 async def test_a_finished_edit_is_described_from_what_it_wrote(tmp_path: Path) -> None:
     await _save_replace(tmp_path)
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
-    read_recipe, replace_recipe = RegistryRecipeStorage.read_recipe, RegistryRecipeStorage.replace_recipe
+    read_recipe, save_recipe = RegistryRecipeStorage.read_recipe, RegistryRecipeStorage.save_recipe
     written = threading.Event()
 
     def write(storage: RegistryRecipeStorage, **kwargs: Any) -> str:
-        version = replace_recipe(storage, **kwargs)
+        version = save_recipe(storage, **kwargs)
         written.set()
         return version
 
@@ -1484,7 +1541,7 @@ async def test_a_finished_edit_is_described_from_what_it_wrote(tmp_path: Path) -
         return read_recipe(storage, name)
 
     with (
-        patch.object(RegistryRecipeStorage, "replace_recipe", write),
+        patch.object(RegistryRecipeStorage, "save_recipe", write),
         patch.object(RegistryRecipeStorage, "read_recipe", read),
     ):
         edited = await _edit(
@@ -1562,14 +1619,14 @@ async def test_a_cancelled_edit_keeps_the_new_entry_it_finished_saving(tmp_path:
     old = instances.get("cat_replace")
     details = await _read(tmp_path, CONVERTERS, "cat_replace")
     writing, release = threading.Event(), threading.Event()
-    replace_recipe = RegistryRecipeStorage.replace_recipe
+    save_recipe = RegistryRecipeStorage.save_recipe
 
-    def slow_replace_recipe(storage: RegistryRecipeStorage, **kwargs: Any) -> str:
+    def slow_save_recipe(storage: RegistryRecipeStorage, **kwargs: Any) -> str:
         writing.set()
         release.wait(TEST_WATCHDOG_SECONDS)
-        return replace_recipe(storage, **kwargs)
+        return save_recipe(storage, **kwargs)
 
-    with patch.object(RegistryRecipeStorage, "replace_recipe", slow_replace_recipe):
+    with patch.object(RegistryRecipeStorage, "save_recipe", slow_save_recipe):
         edit = asyncio.create_task(
             _edit(
                 tmp_path,

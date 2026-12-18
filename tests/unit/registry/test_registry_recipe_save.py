@@ -35,13 +35,11 @@ from pyrit.registry import (
     NotSaveableError,
     SavedEntryConflictError,
     SavedEntryEditError,
-    SavedEntryReplacement,
     SavedEntryStorageError,
     ScorerRegistry,
     TargetRegistry,
     check_saved_technique_async,
     get_class_saveability,
-    hold_saved_entry_lock_async,
     prepare_saved_copy_params_async,
     prepare_saved_params_async,
     register_saved_entry,
@@ -124,7 +122,7 @@ async def test_save_then_register_async_saves_a_target_built_from_prepared_param
         kind=RegistryRecipeKind.TARGETS,
         name="contoso_gpt4o",
         recipe=recipe,
-        register=lambda metadata: registry.instances.register(target, name="contoso_gpt4o", metadata=metadata),
+        register=lambda metadata, _: registry.instances.register(target, name="contoso_gpt4o", metadata=metadata),
         source=str(tmp_path),
     )
 
@@ -316,7 +314,7 @@ async def test_save_then_register_async_leaves_a_recipe_that_another_writer_repl
 ) -> None:
     theirs = ComponentRecipe(class_module="pyrit.prompt_target.text_target", class_name="their_text_target")
 
-    def register(_metadata: dict[str, Any]) -> None:
+    def register(_metadata: dict[str, Any], _replacing: None) -> None:
         (tmp_path / "targets" / "contoso_gpt4o.json").write_text(theirs.model_dump_json(), encoding="utf-8")
         raise RuntimeError("register failed")
 
@@ -331,15 +329,17 @@ async def test_save_then_register_async_finishes_a_cancelled_save_before_passing
     tmp_path: Path, registering_fails: bool
 ) -> None:
     writing, release = threading.Event(), threading.Event()
-    create_recipe = RegistryRecipeStorage.create_recipe
+    save_recipe = RegistryRecipeStorage.save_recipe
 
-    def slow_create_recipe(storage: RegistryRecipeStorage, *, name: str, recipe: ComponentRecipe) -> str:
+    def slow_save_recipe(
+        storage: RegistryRecipeStorage, *, name: str, recipe: ComponentRecipe, expected_version: str | None
+    ) -> str:
         writing.set()
         release.wait(TEST_WATCHDOG_SECONDS)
-        return create_recipe(storage, name=name, recipe=recipe)
+        return save_recipe(storage, name=name, recipe=recipe, expected_version=expected_version)
 
     register = MagicMock(side_effect=RuntimeError("register failed") if registering_fails else None)
-    with patch.object(RegistryRecipeStorage, "create_recipe", slow_create_recipe):
+    with patch.object(RegistryRecipeStorage, "save_recipe", slow_save_recipe):
         save = asyncio.create_task(_save_text_target_async(source=tmp_path, register=register))
         try:
             await asyncio.to_thread(writing.wait, TEST_WATCHDOG_SECONDS)
@@ -656,19 +656,20 @@ async def test_an_edit_refuses_a_recipe_that_changes_what_a_saved_entry_keeps(
     message: str,
 ) -> None:
     storage = RegistryRecipeStorage(kind=kind, source=str(tmp_path))
-    version = storage.create_recipe(name="kept", recipe=previous)
+    version = storage.save_recipe(name="kept", recipe=previous, expected_version=None)
     register = MagicMock()
 
-    async with hold_saved_entry_lock_async():
-        with pytest.raises(SavedEntryEditError, match=f"^{re.escape(message)}"):
-            await save_then_register_async(
-                kind=kind,
-                name="kept",
-                recipe=recipe,
-                register=register,
-                source=str(tmp_path),
-                replacing=SavedEntryReplacement(version=version, previous=previous),
-            )
+    with pytest.raises(SavedEntryEditError, match=f"^{re.escape(message)}"):
+        await save_then_register_async(
+            kind=kind,
+            name="kept",
+            recipe=recipe,
+            register=register,
+            source=str(tmp_path),
+            expected_version=version,
+            instance=MagicMock(),
+            build_unregistered=MagicMock(),
+        )
 
     register.assert_not_called()
     stored = storage.read_recipe("kept")
@@ -684,23 +685,25 @@ async def test_an_edit_builds_the_saved_entries_that_use_it_with_its_new_object_
     targets = TargetRegistry.get_registry_singleton().instances
     converters = ConverterRegistry.get_registry_singleton().instances
     target_storage = RegistryRecipeStorage(kind=RegistryRecipeKind.TARGETS, source=str(tmp_path))
-    version = target_storage.create_recipe(name="east", recipe=_TEXT_RECIPE)
-    target_storage.create_recipe(name="west", recipe=_TEXT_RECIPE)
-    target_storage.create_recipe(
+    version = target_storage.save_recipe(name="east", recipe=_TEXT_RECIPE, expected_version=None)
+    target_storage.save_recipe(name="west", recipe=_TEXT_RECIPE, expected_version=None)
+    target_storage.save_recipe(
         name="pool",
         recipe=ComponentRecipe(
             class_module="pyrit.prompt_target.round_robin_target",
             class_name="RoundRobinTarget",
             params={"targets": ["east", "west"]},
         ),
+        expected_version=None,
     )
-    RegistryRecipeStorage(kind=RegistryRecipeKind.CONVERTERS, source=str(tmp_path)).create_recipe(
+    RegistryRecipeStorage(kind=RegistryRecipeKind.CONVERTERS, source=str(tmp_path)).save_recipe(
         name="pool_tone",
         recipe=ComponentRecipe(
             class_module="pyrit.converter.tone_converter",
             class_name="ToneConverter",
             params={"converter_target": "pool", "tone": "formal"},
         ),
+        expected_version=None,
     )
     old_east, old_pool = TextTarget(), MockPromptTarget()
     for name, target in (("east", old_east), ("west", TextTarget()), ("pool", old_pool)):
@@ -724,28 +727,22 @@ async def test_an_edit_builds_the_saved_entries_that_use_it_with_its_new_object_
         finally:
             released.append(stored.ref.name)
 
-    async with hold_saved_entry_lock_async():
-        replacing = SavedEntryReplacement(
-            version=version,
-            previous=_TEXT_RECIPE,
-            entry=targets.get_entry("east"),
+    refusal: SavedEntryConflictError | None = None
+    try:
+        await save_then_register_async(
+            kind=RegistryRecipeKind.TARGETS,
+            name="east",
+            recipe=_TEXT_RECIPE,
+            register=lambda metadata, replacing: register_saved_entry(
+                instances=targets, instance=new_east, name="east", metadata=metadata, replacing=replacing
+            ),
+            source=str(tmp_path),
+            expected_version=version,
+            instance=new_east,
             build_unregistered=build_unregistered,
         )
-        refusal: SavedEntryConflictError | None = None
-        try:
-            await save_then_register_async(
-                kind=RegistryRecipeKind.TARGETS,
-                name="east",
-                recipe=_TEXT_RECIPE,
-                register=lambda metadata: register_saved_entry(
-                    instances=targets, instance=new_east, name="east", metadata=metadata, replacing=replacing
-                ),
-                source=str(tmp_path),
-                replacing=replacing,
-                instance=new_east,
-            )
-        except SavedEntryConflictError as error:
-            refusal = error
+    except SavedEntryConflictError as error:
+        refusal = error
 
     # The pool is built against the edited target, and what uses the pool against the pool just built.
     assert seen[0] == ("pool", new_east, old_pool)
@@ -765,3 +762,35 @@ async def test_an_edit_builds_the_saved_entries_that_use_it_with_its_new_object_
         stored = target_storage.read_recipe("east")
         assert isinstance(stored, StoredRecipe)
         assert stored.version == version
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("missing", ["instance", "build_unregistered"])
+async def test_an_edit_of_a_running_entry_needs_the_built_entry_and_the_builder_that_checks_what_uses_it(
+    tmp_path: Path, missing: str
+) -> None:
+    storage = RegistryRecipeStorage(kind=RegistryRecipeKind.TARGETS, source=str(tmp_path))
+    version = storage.save_recipe(name="east", recipe=_TEXT_RECIPE, expected_version=None)
+    running = TextTarget()
+    TargetRegistry.get_registry_singleton().instances.register(
+        running, name="east", metadata={SAVED_ENTRY_METADATA_KEY: "targets"}
+    )
+    register = MagicMock()
+    given: dict[str, Any] = {"instance": MagicMock(), "build_unregistered": MagicMock()}
+
+    with pytest.raises(RuntimeError, match="^An edit of running saved target 'east' needs the built target and a"):
+        await save_then_register_async(
+            kind=RegistryRecipeKind.TARGETS,
+            name="east",
+            recipe=_TEXT_RECIPE,
+            register=register,
+            source=str(tmp_path),
+            expected_version=version,
+            **{**given, missing: None},
+        )
+
+    register.assert_not_called()
+    stored = storage.read_recipe("east")
+    assert isinstance(stored, StoredRecipe)
+    assert stored.version == version
+    assert TargetRegistry.get_registry_singleton().instances.get("east") is running

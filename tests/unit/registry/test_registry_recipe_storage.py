@@ -401,7 +401,7 @@ class TestRegistryRecipeStorageWrites:
         storage = RegistryRecipeStorage(kind=RegistryRecipeKind.TARGETS, source=str(tmp_path))
         recipe = ComponentRecipe.model_validate(_TARGET | {"owner": {"oid": "user-oid", "name": "Ada"}})
 
-        version = storage.create_recipe(name="contoso_gpt4o", recipe=recipe)
+        version = storage.save_recipe(name="contoso_gpt4o", recipe=recipe, expected_version=None)
 
         stored = storage.list_recipes().recipes["contoso_gpt4o"]
         assert (stored.recipe, stored.version) == (recipe, version)
@@ -413,7 +413,7 @@ class TestRegistryRecipeStorageWrites:
     def test_leaves_out_an_owner_that_was_not_recorded(self, tmp_path: Path) -> None:
         storage = RegistryRecipeStorage(kind=RegistryRecipeKind.TARGETS, source=str(tmp_path))
 
-        storage.create_recipe(name="contoso_gpt4o", recipe=ComponentRecipe.model_validate(_TARGET))
+        storage.save_recipe(name="contoso_gpt4o", recipe=ComponentRecipe.model_validate(_TARGET), expected_version=None)
 
         assert "owner" not in json.loads((tmp_path / "targets" / "contoso_gpt4o.json").read_text())
 
@@ -429,31 +429,28 @@ class TestRegistryRecipeStorageWrites:
         self, tmp_path: Path, kind: RegistryRecipeKind, recipe: ComponentRecipe | TechniqueRecipe, replace: bool
     ) -> None:
         storage = RegistryRecipeStorage(kind=kind, source=str(tmp_path))
-        version = storage.create_recipe(name="contoso", recipe=recipe) if replace else None
+        version = storage.save_recipe(name="contoso", recipe=recipe, expected_version=None) if replace else None
 
         with patch("pyrit.registry.registry_recipe_storage.RECIPE_SCHEMA_VERSION", 2):
-            if version is None:
-                storage.create_recipe(name="contoso", recipe=recipe)
-            else:
-                storage.replace_recipe(name="contoso", recipe=recipe, expected_version=version)
+            storage.save_recipe(name="contoso", recipe=recipe, expected_version=version)
 
         assert json.loads((tmp_path / kind.value / "contoso.json").read_text())["schema_version"] == 2
         assert recipe.schema_version == 1
 
     def test_refuses_to_create_a_recipe_that_is_already_saved(self, tmp_path: Path) -> None:
         storage = RegistryRecipeStorage(kind=RegistryRecipeKind.TARGETS, source=str(tmp_path))
-        storage.create_recipe(name="contoso_gpt4o", recipe=ComponentRecipe.model_validate(_TARGET))
+        storage.save_recipe(name="contoso_gpt4o", recipe=ComponentRecipe.model_validate(_TARGET), expected_version=None)
         before = (tmp_path / "targets" / "contoso_gpt4o.json").read_bytes()
         other = ComponentRecipe.model_validate(_TARGET | {"params": {}})
 
         with pytest.raises(DocumentConflictError):
-            storage.create_recipe(name="contoso_gpt4o", recipe=other)
+            storage.save_recipe(name="contoso_gpt4o", recipe=other, expected_version=None)
 
         assert (tmp_path / "targets" / "contoso_gpt4o.json").read_bytes() == before
 
     def test_deletes_a_recipe_once(self, tmp_path: Path) -> None:
         storage = RegistryRecipeStorage(kind=RegistryRecipeKind.TARGETS, source=str(tmp_path))
-        storage.create_recipe(name="contoso_gpt4o", recipe=ComponentRecipe.model_validate(_TARGET))
+        storage.save_recipe(name="contoso_gpt4o", recipe=ComponentRecipe.model_validate(_TARGET), expected_version=None)
 
         assert storage.delete_recipe("contoso_gpt4o") is True
         assert storage.delete_recipe("contoso_gpt4o") is False

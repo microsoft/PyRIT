@@ -55,13 +55,19 @@ from pyrit.backend.services.media_persistence import (
 from pyrit.common.azure_storage import is_azure_blob_uri
 from pyrit.memory import data_serializer_factory
 from pyrit.models import ConverterIdentifier, MessagePiece, Parameter, PromptDataType
-from pyrit.models.catalog import ComponentRecipe, RegistryEntryOrigin, RegistryRecipeKind, SavedEntryOwner
+from pyrit.models.catalog import (
+    ComponentRecipe,
+    RegistryEntryOrigin,
+    RegistryRecipeKind,
+    SavedEntryOwner,
+)
 from pyrit.models.component_spec import SourceInstanceSpec
 from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
 from pyrit.registry import (
     ConverterRegistry,
     NotSaveableError,
-    SavedEntryReplacement,
+    SavedEntryBuilder,
+    SavedEntryWrite,
     check_saved_name_available,
     copied_entry_name,
     creator_metadata,
@@ -279,7 +285,6 @@ class ConverterService:
         request: CreateConverterRequest,
         owner: SavedEntryOwner | None = None,
         recipes_source: str | None = None,
-        replacing: SavedEntryReplacement | None = None,
     ) -> ConverterInstance | UnregisteredConverter:
         """
         Create a new converter instance from API request.
@@ -295,7 +300,6 @@ class ConverterService:
             request: The create converter request with type and params.
             owner: The signed-in user, recorded on a saved converter, or None when sign-in is off.
             recipes_source: Where saved entries are stored, or None for the default folder.
-            replacing: The saved converter an edit rebuilds, whose recipe is overwritten instead of created, or None.
 
         Returns:
             ConverterInstance with the new converter's details.
@@ -312,11 +316,7 @@ class ConverterService:
             raise ValueError("A private converter must be registered; set register=true.")
         with record_private_references() as private_references:
             return await self._create_converter_recording_private_references_async(
-                request=request,
-                private_references=private_references,
-                owner=owner,
-                recipes_source=recipes_source,
-                replacing=replacing,
+                request=request, private_references=private_references, owner=owner, recipes_source=recipes_source
             )
 
     async def _create_converter_recording_private_references_async(
@@ -326,7 +326,6 @@ class ConverterService:
         private_references: dict[str, str],
         owner: SavedEntryOwner | None,
         recipes_source: str | None,
-        replacing: SavedEntryReplacement | None,
     ) -> ConverterInstance | UnregisteredConverter:
         """
         Create a converter while the private entries it uses are recorded in ``private_references``.
@@ -340,14 +339,14 @@ class ConverterService:
         if request.type not in self._registry:
             raise ValueError(f"Converter type '{request.type}' not found")
         if request.persist and request.name is not None:
-            return await self._save_converter_async(
+            converter, _ = await self._save_converter_async(
                 name=request.name,
                 request=request,
                 private_references=private_references,
                 owner=owner,
                 recipes_source=recipes_source,
-                replacing=replacing,
             )
+            return converter
         if request.register_instance:
             if request.name is None:
                 raise ValueError("name is required when register=true")
@@ -504,6 +503,54 @@ class ConverterService:
         )
         return converter_cls, saved_params
 
+    async def save_converter_async(
+        self,
+        *,
+        request: CreateConverterRequest,
+        owner: SavedEntryOwner | None,
+        recipes_source: str | None,
+        expected_version: str,
+        build_unregistered: SavedEntryBuilder,
+    ) -> SavedEntryWrite:
+        """
+        Build the converter a create request with ``persist`` describes, as creating it does, and save it in place of
+        the saved converter read at ``expected_version``.
+
+        Args:
+            request (CreateConverterRequest): The converter to save.
+            owner (SavedEntryOwner | None): Who saved the converter, or None to keep who did.
+            recipes_source (str | None): Where saved entries are stored, or None for the default folder.
+            expected_version (str): The version of the saved recipe it replaces, as the caller read it.
+            build_unregistered (SavedEntryBuilder): Builds a saved entry as restore does, to check the saved
+                entries that use the converter.
+
+        Returns:
+            SavedEntryWrite: The recipe as written, and whether the converter runs.
+
+        Raises:
+            ValueError: If the converter type is not found, the converter a copy copies changed, or a parameter is
+                invalid.
+            NotSaveableError: If the converter would hold a credential or use an uploaded file, or names a Temporary
+                entry.
+            SavedEntryConflictError: If an entry other than the saved converter has the name, or the new settings
+                conflict with another entry.
+            SavedEntryStorageError: If saved entries can't be read or written.
+        """
+        if request.type not in self._registry:
+            raise ValueError(f"Converter type '{request.type}' not found")
+        assert request.name is not None  # a create request with persist has a name
+        with record_private_references() as private_references:
+            _, written = await self._save_converter_async(
+                name=request.name,
+                request=request,
+                private_references=private_references,
+                owner=owner,
+                recipes_source=recipes_source,
+                expected_version=expected_version,
+                build_unregistered=build_unregistered,
+            )
+        return written
+
     async def _save_converter_async(
         self,
         *,
@@ -512,16 +559,17 @@ class ConverterService:
         private_references: dict[str, str],
         owner: SavedEntryOwner | None,
         recipes_source: str | None,
-        replacing: SavedEntryReplacement | None = None,
-    ) -> ConverterInstance:
+        expected_version: str | None = None,
+        build_unregistered: SavedEntryBuilder | None = None,
+    ) -> tuple[ConverterInstance, SavedEntryWrite]:
         """
-        Build the requested converter, save its recipe, then register it as a saved entry.
+        Build the requested converter, save its recipe, then register it as a saved entry, or for an edit, change it.
 
         It is built as restore builds it, with no file parameters, and the recipe names the class by
         the registry name the request used, which restore looks up.
 
         Returns:
-            ConverterInstance: The saved converter.
+            tuple[ConverterInstance, SavedEntryWrite]: The saved converter, and what the save wrote.
 
         Raises:
             NotSaveableError: If the converter would hold a credential or use an uploaded file, or names a
@@ -537,35 +585,37 @@ class ConverterService:
                 private_references=private_references,
                 owner=owner,
                 recipes_source=recipes_source,
-                replacing=replacing,
+                expected_version=expected_version,
+                build_unregistered=build_unregistered,
             )
         converter_cls, params = await self._prepare_saved_params_async(
             converter_type=request.type, params=request.params
         )
-        check_saved_name_available(instances=self._registry.instances, name=name, replacing=replacing)
+        check_saved_name_available(instances=self._registry.instances, name=name, expected_version=expected_version)
         converter_obj = await self._construct_async(converter_type=request.type, params=params)
         converter = self._build_instance_from_object(
             converter_id=name, converter_obj=converter_obj, origin=RegistryEntryOrigin.SAVED
         )
         creator = creator_metadata(name=name, requested_private=request.private, private_references=private_references)
-        await save_then_register_async(
+        written = await save_then_register_async(
             kind=RegistryRecipeKind.CONVERTERS,
             name=name,
             recipe=ComponentRecipe(
                 class_module=converter_cls.__module__, class_name=request.type, params=params, owner=owner
             ),
             source=recipes_source,
-            register=lambda metadata: register_saved_entry(
+            register=lambda metadata, replacing: register_saved_entry(
                 instances=self._registry.instances,
                 instance=converter_obj,
                 name=name,
                 metadata={**creator, **metadata},
                 replacing=replacing,
             ),
-            replacing=replacing,
+            expected_version=expected_version,
             instance=converter_obj,
+            build_unregistered=build_unregistered,
         )
-        return converter
+        return converter, written
 
     async def _save_converter_copy_async(
         self,
@@ -576,8 +626,9 @@ class ConverterService:
         private_references: dict[str, str],
         owner: SavedEntryOwner | None,
         recipes_source: str | None,
-        replacing: SavedEntryReplacement | None = None,
-    ) -> ConverterInstance:
+        expected_version: str | None = None,
+        build_unregistered: SavedEntryBuilder | None = None,
+    ) -> tuple[ConverterInstance, SavedEntryWrite]:
         """
         Build a copy of a registered converter with the requested changes, save it, then register it as saved.
 
@@ -586,7 +637,7 @@ class ConverterService:
         empty is saved as None, so the copy comes back without its source's file.
 
         Returns:
-            ConverterInstance: The saved copy.
+            tuple[ConverterInstance, SavedEntryWrite]: The saved copy, and what the save wrote.
 
         Raises:
             NotSaveableError: If the copied converter is Temporary, or a change holds a credential, names a Temporary
@@ -602,7 +653,7 @@ class ConverterService:
         left_empty = self._refuse_saved_uploads(converter_type=request.type, params=source_spec.params)
         changes = {name: None if name in left_empty else value for name, value in source_spec.params.items()}
         source_name = copied_entry_name(registry=self._registry, kind=RegistryRecipeKind.CONVERTERS, source=source)
-        check_saved_name_available(instances=self._registry.instances, name=name, replacing=replacing)
+        check_saved_name_available(instances=self._registry.instances, name=name, expected_version=expected_version)
         converter_obj = await self._construct_async(
             converter_type=request.type, params=changes, source=source, source_spec=source_spec
         )
@@ -619,7 +670,7 @@ class ConverterService:
             converter_id=name, converter_obj=converter_obj, origin=RegistryEntryOrigin.SAVED
         )
         creator = creator_metadata(name=name, requested_private=request.private, private_references=private_references)
-        await save_then_register_async(
+        written = await save_then_register_async(
             kind=RegistryRecipeKind.CONVERTERS,
             name=name,
             recipe=ComponentRecipe(
@@ -630,17 +681,18 @@ class ConverterService:
                 owner=owner,
             ),
             source=recipes_source,
-            register=lambda metadata: register_saved_entry(
+            register=lambda metadata, replacing: register_saved_entry(
                 instances=self._registry.instances,
                 instance=converter_obj,
                 name=name,
                 metadata={**creator, **metadata},
                 replacing=replacing,
             ),
-            replacing=replacing,
+            expected_version=expected_version,
             instance=converter_obj,
+            build_unregistered=build_unregistered,
         )
-        return converter
+        return converter, written
 
     async def preview_conversion_async(self, *, request: ConverterPreviewRequest) -> ConverterPreviewResponse:
         """

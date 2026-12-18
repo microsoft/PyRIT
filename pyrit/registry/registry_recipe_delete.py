@@ -15,7 +15,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from pyrit.models.catalog import RegistryEntryOrigin, RegistryRecipeKind, RestoreFailure, SavedEntryRef, StoredRecipe
+from pyrit.models.catalog import RegistryEntryOrigin, RegistryRecipeKind, SavedEntryRef
 from pyrit.registry.file_document_storage import DocumentConflictError, DocumentStorageUnavailableError
 from pyrit.registry.instance_registry import registry_entry_origin
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
@@ -23,6 +23,7 @@ from pyrit.registry.registry_recipe_save import (
     RegistryEntryChangedError,
     SavedEntryStorageError,
     _log_failure,
+    _read_async,
     _registry_for_kind,
     hold_saved_entry_lock_async,
 )
@@ -122,27 +123,6 @@ async def delete_saved_recipe_async(
         await _refuse_named_async(kind=kind, name=name, source=source)
         await _delete_or_put_back_async(storage=storage, kind=kind, name=name, entry=None, version=stored.version)
         return True
-
-
-async def _read_async(
-    *, storage: RegistryRecipeStorage, kind: RegistryRecipeKind, name: str
-) -> StoredRecipe | RestoreFailure | None:
-    """
-    Read one saved recipe off the event loop.
-
-    Returns:
-        StoredRecipe | RestoreFailure | None: The recipe, why its file can't be used, or None if no file has the name.
-
-    Raises:
-        SavedEntryStorageError: If storage can't be read.
-    """
-    try:
-        return await asyncio.to_thread(storage.read_recipe, name)
-    except DocumentStorageUnavailableError as error:
-        logger.error(
-            "Saved %s '%s' couldn't be read from %s (%s).", _singular(kind), name, storage.display_source, error.reason
-        )
-        raise SavedEntryStorageError(f"Saved {kind.value} can't be read right now.") from error
 
 
 async def _delete_or_put_back_async(

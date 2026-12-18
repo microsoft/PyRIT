@@ -1697,18 +1697,20 @@ async def test_restore_cancellation_propagates_from_startup_async(runtime: Runti
 async def test_a_target_save_in_flight_makes_apply_busy_async(runtime: RuntimeLifecycle, tmp_path: Path) -> None:
     TargetRegistry.reset_registry_singleton()
     writing, finish_writing = Event(), Event()
-    create_recipe = RegistryRecipeStorage.create_recipe
+    save_recipe = RegistryRecipeStorage.save_recipe
 
-    def create_recipe_slowly(storage: RegistryRecipeStorage, *, name: str, recipe: ComponentRecipe) -> str:
+    def save_recipe_slowly(
+        storage: RegistryRecipeStorage, *, name: str, recipe: ComponentRecipe, expected_version: str | None
+    ) -> str:
         writing.set()
         finish_writing.wait(TEST_WATCHDOG_SECONDS)
-        return create_recipe(storage, name=name, recipe=recipe)
+        return save_recipe(storage, name=name, recipe=recipe, expected_version=expected_version)
 
     runtime.app.include_router(targets.router, prefix="/api")
     runtime.app.state.registry_recipes_source = str(tmp_path / "recipes")
     body = {"name": "saved_text", "type": "TextTarget", "params": {}, "persist": True}
     try:
-        with patch.object(RegistryRecipeStorage, "create_recipe", create_recipe_slowly):
+        with patch.object(RegistryRecipeStorage, "save_recipe", save_recipe_slowly):
             transport = httpx.ASGITransport(app=runtime.app)
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 save = asyncio.create_task(client.post("/api/targets", json=body))

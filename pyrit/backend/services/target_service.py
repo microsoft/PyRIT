@@ -66,7 +66,8 @@ from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALIT
 from pyrit.registry import (
     NotSaveableError,
     RegistryEntry,
-    SavedEntryReplacement,
+    SavedEntryBuilder,
+    SavedEntryWrite,
     TargetRegistry,
     allows_credential_updates,
     check_saved_name_available,
@@ -604,7 +605,6 @@ class TargetService:
         owner: SavedEntryOwner | None = None,
         recipes_source: str | None = None,
         server_credentials: Sequence[ServerCredential] = (),
-        replacing: SavedEntryReplacement | None = None,
     ) -> TargetInstance | UnregisteredTarget:
         """
         Create a new target instance from API request.
@@ -644,7 +644,6 @@ class TargetService:
             owner: The signed-in user, recorded on a saved target, or None when sign-in is off.
             recipes_source: Where saved entries are stored, or None for the default folder.
             server_credentials: The server credentials an administrator lets users pick.
-            replacing: The saved target an edit rebuilds, whose recipe is overwritten instead of created, or None.
 
         Returns:
             TargetInstance with the new target's details.
@@ -666,6 +665,86 @@ class TargetService:
             NotSaveableError: If a target to save would hold or use a credential, or uses a Temporary target.
             SavedEntryConflictError: If a target to save has the name of a registered or saved target.
             SavedEntryStorageError: If a target to save can't be written to storage.
+        """
+        target, _ = await self._create_target_async(
+            request=request,
+            upload_directory=upload_directory,
+            is_admin=is_admin,
+            owner=owner,
+            recipes_source=recipes_source,
+            server_credentials=server_credentials,
+        )
+        return target
+
+    async def save_target_async(
+        self,
+        *,
+        request: CreateTargetRequest,
+        upload_directory: str | None,
+        is_admin: bool,
+        owner: SavedEntryOwner | None,
+        recipes_source: str | None,
+        server_credentials: Sequence[ServerCredential],
+        expected_version: str,
+        build_unregistered: SavedEntryBuilder,
+    ) -> SavedEntryWrite:
+        """
+        Build the target a create request with ``persist`` describes, as creating it does, and save it in place of the
+        saved target read at ``expected_version``.
+
+        Args:
+            request (CreateTargetRequest): The target to save.
+            upload_directory (str | None): Folder the server lets API-created targets upload files from, or None.
+            is_admin (bool): Whether the caller is an administrator, which some settings take, as for a new target.
+            owner (SavedEntryOwner | None): Who saved the target, or None to keep who did.
+            recipes_source (str | None): Where saved entries are stored, or None for the default folder.
+            server_credentials (Sequence[ServerCredential]): The server credentials an administrator lets users pick.
+            expected_version (str): The version of the saved recipe it replaces, as the caller read it.
+            build_unregistered (SavedEntryBuilder): Builds a saved entry as restore does, to check the saved
+                entries that use the target.
+
+        Returns:
+            SavedEntryWrite: The recipe as written, and whether the target runs.
+
+        Raises:
+            ValueError: If the new settings aren't valid, as for a new target.
+            PermissionError: If the new settings need an administrator, as for a new target.
+            NotSaveableError: If the target would hold or use a credential, or uses a Temporary target.
+            SavedEntryConflictError: If an entry other than the saved target has the name, or the new settings
+                conflict with another entry.
+            SavedEntryStorageError: If saved entries can't be read or written.
+        """
+        _, written = await self._create_target_async(
+            request=request,
+            upload_directory=upload_directory,
+            is_admin=is_admin,
+            owner=owner,
+            recipes_source=recipes_source,
+            server_credentials=server_credentials,
+            expected_version=expected_version,
+            build_unregistered=build_unregistered,
+        )
+        assert written is not None  # a create request with persist saves the target
+        return written
+
+    async def _create_target_async(
+        self,
+        *,
+        request: CreateTargetRequest,
+        upload_directory: str | None,
+        is_admin: bool,
+        owner: SavedEntryOwner | None,
+        recipes_source: str | None,
+        server_credentials: Sequence[ServerCredential],
+        expected_version: str | None = None,
+        build_unregistered: SavedEntryBuilder | None = None,
+    ) -> tuple[TargetInstance | UnregisteredTarget, SavedEntryWrite | None]:
+        """
+        Create a target as ``create_target_async`` describes, or for an edit, save it in place of a saved one.
+
+        Returns:
+            tuple[TargetInstance | UnregisteredTarget, SavedEntryWrite | None]: The target, and what a save wrote, or
+                None for a target that isn't saved.
         """
         if request.private and not request.register_instance:
             raise ValueError("A private target must be registered; set register=true.")
@@ -691,7 +770,7 @@ class TargetService:
             assert target_registry_name is not None  # the request requires a name to register a target
             if request.persist:
                 check_saved_name_available(
-                    instances=self._registry.instances, name=target_registry_name, replacing=replacing
+                    instances=self._registry.instances, name=target_registry_name, expected_version=expected_version
                 )
             else:
                 self._registry.instances.validate_name_available(target_registry_name)
@@ -715,11 +794,12 @@ class TargetService:
             )
         if not request.register_instance:
             try:
-                return UnregisteredTarget(
+                unregistered = UnregisteredTarget(
                     identifier=TargetIdentifier.from_component_identifier(target_obj.get_identifier()),
                     capabilities=target_obj.capabilities,
                     generation_ranges=target_obj.generation_ranges,
                 )
+                return unregistered, None
             finally:
                 await release_component_async(target_obj)
         assert target_registry_name is not None  # the request requires a name to register a target
@@ -729,8 +809,9 @@ class TargetService:
                 requested_private=request.private,
                 private_references=private_references,
             )
+            written = None
             if request.persist:
-                target = await self._save_and_register_async(
+                target, written = await self._save_and_register_async(
                     name=target_registry_name,
                     type_name=request.type,
                     target_cls=target_cls,
@@ -741,7 +822,8 @@ class TargetService:
                     owner=owner,
                     recipes_source=recipes_source,
                     creator=creator,
-                    replacing=replacing,
+                    expected_version=expected_version,
+                    build_unregistered=build_unregistered,
                 )
             else:
                 allowed = self._credential_updates_allowed(
@@ -756,10 +838,10 @@ class TargetService:
         except Exception:
             await release_component_async(target_obj)
             raise
-        if replacing is not None and not replacing.running:
+        if written is not None and not written.running:
             # An edit of an entry that isn't running only rewrote its file, so nothing holds what was built to check it.
             await release_component_async(target_obj)
-        return target
+        return target, written
 
     async def build_target_async(
         self,
@@ -1113,17 +1195,18 @@ class TargetService:
         owner: SavedEntryOwner | None,
         recipes_source: str | None,
         creator: Mapping[str, Any],
-        replacing: SavedEntryReplacement | None = None,
-    ) -> TargetInstance:
+        expected_version: str | None = None,
+        build_unregistered: SavedEntryBuilder | None = None,
+    ) -> tuple[TargetInstance, SavedEntryWrite]:
         """
-        Save the target's recipe through the registry library, then return the saved target.
+        Save the target's recipe through the registry library, then return the saved target and what was written.
 
         The recipe names the class by the registry name the request used, which restore looks up, and keeps the
         auth mode apart from the parameters, as the create request does. The registered entry also keeps the
         creator metadata from ``creator_metadata``.
 
         Returns:
-            TargetInstance: The saved target.
+            tuple[TargetInstance, SavedEntryWrite]: The saved target, and what the save wrote.
 
         Raises:
             SavedEntryConflictError: If a saved or registered target already has the name.
@@ -1133,7 +1216,7 @@ class TargetService:
             RegistryEntry(name=name, instance=target_obj, metadata=dict(creator)), origin=RegistryEntryOrigin.SAVED
         )
         auth_parameters = target_cls.get_auth_mode_parameters(auth_mode=auth_mode)
-        await save_then_register_async(
+        written = await save_then_register_async(
             kind=RegistryRecipeKind.TARGETS,
             name=name,
             recipe=ComponentRecipe(
@@ -1144,7 +1227,7 @@ class TargetService:
                 server_credential=server_credential,
                 owner=owner,
             ),
-            register=lambda metadata: register_saved_entry(
+            register=lambda metadata, replacing: register_saved_entry(
                 instances=self._registry.instances,
                 instance=target_obj,
                 name=name,
@@ -1152,10 +1235,11 @@ class TargetService:
                 replacing=replacing,
             ),
             source=recipes_source,
-            replacing=replacing,
+            expected_version=expected_version,
             instance=target_obj,
+            build_unregistered=build_unregistered,
         )
-        return target
+        return target, written
 
     async def _enforce_code_execution_permission_async(
         self, *, target_type: str, params: dict[str, Any], is_admin: bool

@@ -27,11 +27,13 @@ from pyrit.registry import (
     AttackRegistry,
     AttackTechniqueRegistry,
     NotSaveableError,
+    SavedEntryBuilder,
     SavedEntryConflictError,
-    SavedEntryReplacement,
+    SavedEntryWrite,
     check_saved_technique_async,
     creator_metadata,
     record_private_references,
+    running_saved_entry,
     save_then_register_async,
 )
 from pyrit.registry.components.attack_technique_registry import TechniqueSelectorConflictError
@@ -103,7 +105,6 @@ class TechniqueService:
         request: CreateTechniqueRequest,
         owner: SavedEntryOwner | None = None,
         recipes_source: str | None = None,
-        replacing: SavedEntryReplacement | None = None,
     ) -> TechniqueInstance:
         """
         Validate, project, and register without sending prompts or creating attacks.
@@ -116,8 +117,6 @@ class TechniqueService:
                 is off. Defaults to None.
             recipes_source (str | None): Where saved entries are stored, or None for the default folder. Defaults to
                 None.
-            replacing (SavedEntryReplacement | None): The saved technique an edit rebuilds, whose recipe is
-                overwritten instead of created, or None. Defaults to None.
 
         Returns:
             TechniqueInstance: Safe settings for the admitted factory.
@@ -130,9 +129,8 @@ class TechniqueService:
             SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
         """
         if request.persist:
-            return await self._save_async(
-                request=request, owner=owner, recipes_source=recipes_source, replacing=replacing
-            )
+            technique, _ = await self._save_async(request=request, owner=owner, recipes_source=recipes_source)
+            return technique
         return await asyncio.to_thread(self._create, request)
 
     async def build_technique_async(self, *, request: CreateTechniqueRequest) -> AttackTechniqueFactory:
@@ -191,21 +189,63 @@ class TechniqueService:
             return SaveabilityResponse(not_saveable_reason=error.cause)
         return SaveabilityResponse()
 
+    async def save_technique_async(
+        self,
+        *,
+        request: CreateTechniqueRequest,
+        owner: SavedEntryOwner | None,
+        recipes_source: str | None,
+        expected_version: str,
+        build_unregistered: SavedEntryBuilder,
+    ) -> SavedEntryWrite:
+        """
+        Check and build the technique a create request with ``persist`` describes, as creating it does, and save it in
+        place of the saved technique read at ``expected_version``.
+
+        Args:
+            request (CreateTechniqueRequest): The technique to save.
+            owner (SavedEntryOwner | None): Who saved the technique, or None to keep who did.
+            recipes_source (str | None): Where saved entries are stored, or None for the default folder.
+            expected_version (str): The version of the saved recipe it replaces, as the caller read it.
+            build_unregistered (SavedEntryBuilder): Builds a saved entry as restore does, to check the saved
+                entries that use the technique.
+
+        Returns:
+            SavedEntryWrite: The recipe as written, and whether the technique runs.
+
+        Raises:
+            NotSaveableError: If the technique couldn't be restored as it is, as for a new one.
+            ValueError: If the attack type isn't registered, or an attack parameter is invalid.
+            SavedEntryConflictError: If the name or a tag conflicts with another technique, or with one the startup
+                scripts register.
+            SavedEntryStorageError: If saved entries can't be read or written.
+        """
+        _, written = await self._save_async(
+            request=request,
+            owner=owner,
+            recipes_source=recipes_source,
+            expected_version=expected_version,
+            build_unregistered=build_unregistered,
+        )
+        return written
+
     async def _save_async(
         self,
         *,
         request: CreateTechniqueRequest,
         owner: SavedEntryOwner | None,
         recipes_source: str | None,
-        replacing: SavedEntryReplacement | None = None,
-    ) -> TechniqueInstance:
+        expected_version: str | None = None,
+        build_unregistered: SavedEntryBuilder | None = None,
+    ) -> tuple[TechniqueInstance, SavedEntryWrite]:
         """
         Check the requested technique as restore would, build it, then save its recipe and register it as saved.
 
-        The recipe is the request without its name, which restore builds with the same call.
+        The recipe is the request without its name, which restore builds with the same call. With
+        ``expected_version``, it changes the saved technique instead.
 
         Returns:
-            TechniqueInstance: The saved technique.
+            tuple[TechniqueInstance, SavedEntryWrite]: The saved technique, and what the save wrote.
 
         Raises:
             NotSaveableError: If the technique's attack type was added by a scan's launch script or can't be saved,
@@ -222,10 +262,16 @@ class TechniqueService:
         await check_saved_technique_async(recipe=recipe)
         with record_private_references() as private_references:
             factory = await asyncio.to_thread(self._build, request)
-        # An edit's running technique keeps its name and tags until the rebuilt one replaces it.
-        running = replacing.entry if replacing is not None else None
         try:
-            await asyncio.to_thread(self._registry.instances.check_runtime_available, factory, ignore=running)
+            await asyncio.to_thread(
+                self._registry.instances.check_runtime_available,
+                factory,
+                ignore=(
+                    running_saved_entry(instances=self._registry.instances, name=request.name)
+                    if expected_version is not None
+                    else None
+                ),
+            )
         except TechniqueSelectorConflictError as error:
             raise SavedEntryConflictError(str(error), field=error.field) from error
         result = await asyncio.to_thread(
@@ -234,22 +280,23 @@ class TechniqueService:
         creator = creator_metadata(
             name=request.name, requested_private=request.private, private_references=private_references
         )
-        await save_then_register_async(
+        written = await save_then_register_async(
             kind=RegistryRecipeKind.TECHNIQUES,
             name=request.name,
             recipe=recipe,
-            register=lambda metadata: (
+            register=lambda metadata, replacing: (
                 self._registry.instances.register_runtime(factory, metadata={**creator, **metadata})
-                if running is None
+                if replacing is None
                 else self._registry.instances.replace_expected(
-                    factory, name=request.name, expected=running, metadata={**creator, **metadata}
+                    factory, name=request.name, expected=replacing, metadata={**creator, **metadata}
                 )
             ),
             source=recipes_source,
-            replacing=replacing,
+            expected_version=expected_version,
             instance=factory,
+            build_unregistered=build_unregistered,
         )
-        return result
+        return result, written
 
     async def types_async(self) -> TechniqueTypeResponse:
         """

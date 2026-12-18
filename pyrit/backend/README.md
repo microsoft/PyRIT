@@ -361,7 +361,8 @@ save one:
   until the rebuilt one replaces it in one step, and a run, chat, or other entry that already uses it keeps its old
   settings until it finishes or the configuration is applied again. The response has the recipe as written, its new
   `version`, and `running`. **404** when no running saved entry the caller can see has the name. **409** when the entry
-  isn't a saved one; the file changed since that version (with `"type": "/errors/entry-changed"`; read it again);
+  isn't a saved one; the file changed since that version, also while the new settings were built, since other saves
+  don't wait for that (with `"type": "/errors/entry-changed"`; read it again);
   the file can't be read, isn't a valid entry (delete it and save it again), or was saved by a newer PyRIT (change it
   with a PyRIT that reads it), and the message says which; the new settings conflict with another entry, including
   one the startup scripts register, as for a new entry; the saved entries the recipe names lead back to it, which
