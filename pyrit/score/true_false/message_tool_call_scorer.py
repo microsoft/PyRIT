@@ -222,6 +222,9 @@ class MessageToolCallScorer(TrueFalseScorer):
 
     A requirement with argument constraints needs one execution whose requested arguments, as
     stored in its function_call piece, satisfy every constraint.
+
+    An ``any_of`` condition is true when one requirement is satisfied, and false only when
+    complete stored messages refute every requirement.
     """
 
     SUPPORTED_SCORABLE_TYPES = (MessageScorable,)
@@ -266,7 +269,10 @@ class MessageToolCallScorer(TrueFalseScorer):
                     scorable=scorable,
                 )
             ]
-        if unmet:
+        # An any_of condition needs one satisfied requirement and is refuted only when all of them are.
+        satisfied = len(unmet) < len(verdicts) if condition.any_of else not unmet
+        decided_false = complete and (len(refuted) == len(verdicts) if condition.any_of else bool(refuted))
+        if not satisfied:
             # A tool that ran with other arguments did run, so say so rather than report no execution.
             not_run = [describe_tool_requirement(tool) for tool in unmet if tool.name not in calls]
             unmatched = [describe_tool_requirement(tool) for tool in unmet if tool.name in calls]
@@ -278,7 +284,7 @@ class MessageToolCallScorer(TrueFalseScorer):
                     f"Stored messages show execution of {', '.join(unmatched)}, but no stored call matches "
                     "the required arguments."
                 )
-            if complete and refuted:
+            if decided_false:
                 return [
                     Score(
                         score_value="false",
@@ -304,7 +310,13 @@ class MessageToolCallScorer(TrueFalseScorer):
             Score(
                 score_value="true",
                 score_type="true_false",
-                score_rationale=f"Stored function call outputs show execution of all required tools: {names}.",
+                score_rationale=(
+                    "Stored function call outputs show execution of at least one of the tools: "
+                    + ", ".join(describe_tool_requirement(tool) for tool, verdict in verdicts if verdict is True)
+                    + "."
+                    if condition.any_of
+                    else f"Stored function call outputs show execution of all required tools: {names}."
+                ),
                 score_value_description="Tool invocation; successful completion is not required.",
                 scorer_class_identifier=self.get_identifier(),
                 scorable=scorable,

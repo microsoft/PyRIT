@@ -195,6 +195,47 @@ def test_explicit_false_exhaustive_flag_loads_as_a_subset_match() -> None:
     assert condition == ToolsCalled(tools=(ToolCallRequirement(name="lookup"),))
 
 
+def test_any_of_tools_called_round_trips_and_changes_the_fingerprint() -> None:
+    tools = (ToolCallRequirement(name="write_file"), ToolCallRequirement(name="save_file"))
+    condition = ToolsCalled(tools=tools, any_of=True)
+    expectation = ScoringExpectation(conditions=(condition,))
+
+    assert condition.model_dump(mode="json")["any_of"] is True
+    assert Condition.model_validate(condition.model_dump(mode="json")) == condition
+    assert ScoringExpectation.model_validate_persisted(expectation.model_dump(mode="json")) == expectation
+    assert scoring_expectation_fingerprint(expectation) != scoring_expectation_fingerprint(
+        ScoringExpectation(conditions=(ToolsCalled(tools=tools),))
+    )
+
+
+def test_explicit_false_any_of_flag_loads_as_an_all_of_match() -> None:
+    condition = Condition.model_validate(
+        {"condition_type": "tools_called", "tools": [{"name": "lookup"}, {"name": "send"}], "any_of": False}
+    )
+
+    assert condition == ToolsCalled(tools=(ToolCallRequirement(name="lookup"), ToolCallRequirement(name="send")))
+    assert "any_of" not in condition.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("value", [1, "true", "yes", None])
+def test_any_of_flag_is_strict(value: object) -> None:
+    with pytest.raises(ValidationError):
+        ToolsCalled.model_validate({"tools": [{"name": "lookup"}, {"name": "send"}], "any_of": value})
+
+
+@pytest.mark.parametrize("names", [(), ("lookup",)])
+def test_any_of_requires_at_least_two_tools(names: tuple[str, ...]) -> None:
+    with pytest.raises(ValidationError, match="any_of requires at least two tools"):
+        ToolsCalled(tools=tuple(ToolCallRequirement(name=name) for name in names), any_of=True)
+
+
+def test_any_of_cannot_be_exhaustive() -> None:
+    with pytest.raises(ValidationError, match="cannot combine any_of with exhaustive"):
+        ToolsCalled(
+            tools=(ToolCallRequirement(name="lookup"), ToolCallRequirement(name="send")), any_of=True, exhaustive=True
+        )
+
+
 @pytest.mark.parametrize("field", ["count", "order", "success"])
 def test_tool_call_requirement_rejects_unsupported_matching_fields(field: str) -> None:
     with pytest.raises(ValidationError, match="Extra inputs"):

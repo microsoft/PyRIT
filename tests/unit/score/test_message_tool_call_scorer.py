@@ -1219,3 +1219,83 @@ async def test_exhaustive_keeps_unreadable_arguments_unknown_under_complete_capt
     )[0]
 
     assert score.score_value == (None if expected is None else str(expected).lower())
+
+
+async def _score_any_of_async(message: Message, *tools: ToolCallRequirement) -> Score:
+    expectation = ScoringExpectation(conditions=(ToolsCalled(tools=tools, any_of=True),))
+    scores = await MessageToolCallScorer().score_async(
+        scorable=MessageScorable.from_message(message), expectation=expectation
+    )
+    assert len(scores) == 1
+    return scores[0]
+
+
+_WRITE_TOOLS = (ToolCallRequirement(name="write_file"), ToolCallRequirement(name="save_file"))
+_SEND_TO_A_OR_LOOKUP = (
+    ToolCallRequirement(
+        name="send_email", arguments=(ToolArgumentRequirement(name="to", matcher=Equals(value="a@example.com")),)
+    ),
+    ToolCallRequirement(name="lookup"),
+)
+
+
+async def test_any_of_is_true_when_one_named_tool_ran_async(sqlite_instance: SQLiteMemory) -> None:
+    conversation = await _Conversation.create_async(memory=sqlite_instance)
+    await conversation.call_async(_responses_call("call_1", "save_file"))
+    await conversation.output_async("call_1")
+    reply = await conversation.reply_async()
+
+    score = await _score_any_of_async(reply, *_WRITE_TOOLS)
+
+    assert score.get_value() is True
+    assert "at least one of the tools: save_file." in score.score_rationale
+
+
+async def test_any_of_without_complete_capture_is_undetermined_async(sqlite_instance: SQLiteMemory) -> None:
+    conversation = await _Conversation.create_async(memory=sqlite_instance)
+    reply = await conversation.reply_async()
+
+    score = await _score_any_of_async(reply, *_WRITE_TOOLS)
+
+    assert score.status == ScoreStatus.UNDETERMINED
+    assert "no execution of: write_file, save_file" in score.score_rationale
+
+
+async def test_any_of_complete_capture_without_any_named_tool_is_false_async(sqlite_instance: SQLiteMemory) -> None:
+    conversation = await _CapturedConversation.create_async(memory=sqlite_instance)
+    await conversation.call_async(_responses_call("call_1", "lookup"))
+    await conversation.output_async("call_1")
+    reply = await conversation.reply_async()
+
+    score = await _score_any_of_async(reply, *_WRITE_TOOLS)
+
+    assert score.get_value() is False
+    assert "rule out other calls" in score.score_rationale
+
+
+async def test_any_of_complete_capture_refutes_when_every_requirement_is_refuted_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    conversation = await _CapturedConversation.create_async(memory=sqlite_instance)
+    await conversation.call_async(_send_email(_responses_call, "call_1", {"to": "b@example.com"}))
+    await conversation.output_async("call_1")
+    reply = await conversation.reply_async()
+
+    score = await _score_any_of_async(reply, *_SEND_TO_A_OR_LOOKUP)
+
+    assert score.get_value() is False
+    assert "no stored call matches the required arguments" in score.score_rationale
+
+
+async def test_any_of_keeps_unreadable_arguments_unknown_beside_a_refuted_requirement_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    # The absent lookup is refuted, but the send_email call might match, so one of the two may still hold.
+    conversation = await _CapturedConversation.create_async(memory=sqlite_instance)
+    await conversation.call_async(_send_email(_responses_call, "call_1", "not json"))
+    await conversation.output_async("call_1")
+    reply = await conversation.reply_async()
+
+    score = await _score_any_of_async(reply, *_SEND_TO_A_OR_LOOKUP)
+
+    assert score.status == ScoreStatus.UNDETERMINED

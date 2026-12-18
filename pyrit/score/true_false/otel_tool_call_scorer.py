@@ -71,6 +71,9 @@ def match_tools_called(
     Its absence can still be refuted from complete evidence, because no call means no matching call.
     A call whose arguments were not retained or could not be read leaves the requirement undetermined.
 
+    An ``any_of`` condition needs one satisfied requirement, and complete evidence refutes it
+    only when it refutes every requirement.
+
     Returns:
         bool | None: True for observed calls, false for complete absence, otherwise None. An
             exhaustive condition is also false when a tool it does not name was observed, and
@@ -102,6 +105,10 @@ def _match_tools_called(
         calls.setdefault(event.name, []).append(event.arguments)
     verdicts = [match_tool_requirement(requirement=tool, calls=calls.get(tool.name, [])) for tool in condition.tools]
     complete = acquisition is Acquisition.COMPLETE and payload.coverage.complete
+    if condition.any_of:
+        if any(verdict is True for verdict in verdicts):
+            return True, False
+        return (False, True) if complete and all(verdict is False for verdict in verdicts) else (None, False)
     if all(verdict is True for verdict in verdicts):
         if not condition.exhaustive:
             return True, False
@@ -376,6 +383,14 @@ class OtelToolCallScorer(_OtelToolEvidenceScorer):
             )
         if condition.exhaustive:
             rationale = _rationale(condition=condition, payload=evidence, value=value)
+        elif condition.any_of:
+            rationale = (
+                f"Observed execution of at least one of the tools: {names}."
+                if value is True
+                else f"Complete trace evidence contains no matching execution of any of the tools: {names}."
+                if value is False
+                else f"Trace evidence cannot establish invocation of any of the tools: {names}."
+            )
         else:
             rationale = (
                 f"Observed execution of all required tools: {names}."
