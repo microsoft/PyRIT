@@ -250,6 +250,10 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
     """
 
     server_fallback_parameters: ClassVar[Mapping[str, str | None]] = MappingProxyType({"api_key": None})
+    # The provider prefix of a model name counts as a destination, like an endpoint.
+    destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"endpoint": True, "model_name": False})
+    # LiteLLM sends OpenAI and OpenAI-compatible routes through the OpenAI SDK, which adds these headers.
+    server_header_variables: ClassVar[tuple[str, ...]] = ("OPENAI_CUSTOM_HEADERS",)
     # A model name's provider prefix chooses where requests and the key go.
     COPY_LOCKED_PARAMETER_NAMES: ClassVar[frozenset[str]] = frozenset(
         {"model_name", "endpoint", "api_key", "headers", "extra_body_parameters"}
