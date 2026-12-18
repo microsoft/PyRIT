@@ -117,7 +117,8 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 
 **Responsibility**: Define, load, and store seeds: the objectives, prompts, and conversations that attacks use.
 
-- Load datasets into memory through providers; scenarios do this when they prepare a new run. Everything else takes dataset seeds, such as objectives and attack prompts, as arguments or from memory, never from providers or file paths. Packaged helper prompts, such as a scorer's system prompt, load from their YAML files.
+- Load datasets into memory through providers; scenarios do this when they prepare a new run. Everything else takes dataset seeds, such as objectives and attack prompts, as arguments or from memory, never from providers or file paths.
+- Keep prompts for helper models, such as judges, converters, and adversarial chat, in packaged YAML `SeedPrompt`s that declare their parameters, and load them from those files. Render them only through `SeedPrompt`'s sandboxed rendering, never with f-strings or `str.format`; per-call content, such as the text being judged, can be plain message text.
 - Use the seed type that matches the data: `SeedObjective`, `SeedPrompt`, `SeedSimulatedConversation`, or a group such as `SeedGroup` or `AttackSeedGroup`.
 - Attach an objective's expected result as typed conditions (`SeedObjective.conditions`). Execution passes them to scorers as a `ScoringExpectation`.
 - For generated datasets, the generation strategy owns model calls and validation; the provider turns its results into typed seeds.
@@ -231,7 +232,7 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 - Score what the target actually produced. Simulated and injected messages are excluded unless a scorer explicitly selects them.
 - Compose instead of special-casing. A condition-based leaf checks exactly one condition type, and a leaf configured through its constructor takes none. Composites and wrappers, such as `TrueFalseCompositeScorer` and `TrueFalseInverterScorer`, combine results and route conditions. Every condition must reach a leaf that supports it.
 - Acquire evidence through injected sources and clients (traces, file surfaces, program execution), and judge what they return. The caller owns the environment: isolation, workspaces, and sandboxes.
-- Report evidence that couldn't be acquired or judged as undetermined, never as false.
+- Report evidence that couldn't be acquired or judged as undetermined, never as false. A rule that decides from the evidence, such as counting a content-filter block as a refusal, is a judgment, not a guess: keep a rule that holds in common cases rather than dropping its verdict for rare, low-harm exceptions.
 - Record what was judged (the expectation and, where captured, an `Observation` of the evidence) so a score can be audited, matched, or replayed without calling the target again.
 - **Does not own**: acting on its result (the attack branches) or aggregating across runs (analytics). A scorer may call a target to judge, but it never sends the attack's objective prompt or manages the conversation.
 
@@ -253,6 +254,8 @@ These modules support every component.
 - Treat memory as canonical. Never write derived views, such as normalized payloads or reports, back to it.
 - Keep backends (SQLite, Azure SQL) swappable without changing the components that use them.
 - Own storage: queries, transactions, consistent reads, and migrations. Return data, not conclusions.
+- If memory queries, filters, or sorts by a value, make it a typed field on the narrowest model that owns it (`MessagePiece`, not `Message`). Other structured data goes in metadata, through the value object in `pyrit.models` that owns its key. Labels are user tags: PyRIT stores and filters them for users but never derives behavior from them.
+- Write media and other files that results reference only through `data_serializer_factory` into results storage, point to them by the returned path or URL, and read them back the same way. Don't persist base64, temporary files, or paths outside results storage.
 - **Does not own**: business logic or decisions. Components decide; memory stores.
 
 ## [Models](../contributing/11_memory_models)
@@ -261,12 +264,16 @@ These modules support every component.
 
 - Before writing a class that overlaps an existing one, or passing a dict across a boundary, use or extend a model here.
 - Depend only on the standard library, pydantic, and `pyrit.common`; the import-boundary test enforces this. Each model owns its validation.
+- Make identifiers complete and stable. A component's identifier deterministically records every setting that shapes its output. It leaves out runtime settings, such as rate limits, retries, and timeouts, and never holds a credential, so rotating a key keeps the identity. Its evaluation identifier keeps only the settings that change behavior (marked with `Evaluate`), such as a target's model and temperature but not its endpoint, so metrics and analytics treat equivalent components as one. Results record the identifiers of what produced them, even on error. Identity is fixed at construction: to change an identity-bearing setting, build a new instance.
+- Let one value object own each metadata key. A small model here declares a namespaced key and is the only code that reads or writes it, through `to_metadata()` and `from_metadata()`; see `ToolExecutionMetadata`. A missing key, or a legacy value from older rows, reads as unset.
+- Use aware UTC timestamps. Create them with `datetime.now(tz=UTC)`, keep them in typed fields, and convert to local time only for display.
 
 ## [Registry](./registry/0_registry)
 
 **Responsibility**: Build and store components.
 
 - Build every component that comes from user input (configuration, REST, or the CLI) through the registry, and store reusable instances there.
+- Stored targets, converters, and scorers serve concurrent callers, so keep their instance state safe to share: configuration, caches, clients, and maps keyed by conversation or attempt are fine. Keep per-call data in arguments, the attack context, or memory. The one exception is the caller's identity, which travels in the caller scope (`pyrit.auth.caller_principal_scope`) so the registry can limit private entries to their owner.
 - Construction doesn't require registration; the caller owns temporary instances.
 - Accept only explicitly supported external inputs, and leave argument validation to constructors.
 - Show an entry that is private to its owner only to that owner. To everyone else, it doesn't exist.
@@ -277,6 +284,7 @@ These modules support every component.
 
 - `PromptNormalizer` applies converters, persists requests and responses, and sends to the target. Targets never persist messages.
 - Message normalizers reshape a conversation into what a target accepts. They own representation, not attack policy or conversation state.
+- To get JSON from a model, ask for it with `JsonResponseConfig`, and let the target enforce or adapt it. Parse each kind of response in one function that raises `InvalidJsonException`, and send through `send_json_with_retry_async`, which starts each retry from a clean history.
 - **Does not own**: the conversation of record. Memory is canonical; a normalized payload is a temporary view.
 
 ## [Exceptions](../contributing/9_exception)
@@ -294,6 +302,7 @@ These modules support every component.
 
 - Start with `initialize_pyrit_async`, or reproduce a session from a configuration file. By default, the file is `~/.pyrit/.pyrit_conf`, and environment variables come from `~/.pyrit/.env` and `~/.pyrit/.env.local`.
 - Write a `PyRITInitializer` to configure one part of PyRIT, such as targets, scorers, techniques, or datasets. Teams package their own defaults as initializers.
+- Every component resolves each setting in one order: a value the caller passes, then an initializer's default (`@apply_defaults`), then an environment variable the component documents, such as a service endpoint or key, then the component's own default, or an error if the setting is required. Components read environment variables only at construction; the backend and CLI read their process settings at startup.
 
 ## [Output](./output/0_output)
 
@@ -369,14 +378,5 @@ The backend is an adapter, not a second library. It owns HTTP and process concer
 
 These patterns cut across components. Use them instead of inventing a local variant.
 
-- **Pass in built components.** Attacks, scorers, converters, and targets accept the components they use as objects: a scorer rather than scorer settings, a target rather than an endpoint, and a `SeedPrompt` or seed rather than a YAML path. A component may build its own default, as Crescendo builds a default objective scorer, as long as a caller can pass an object that replaces it.
-- **Match requirements to capabilities, not types.** Components declare what they need and what they offer: target requirements and capabilities, seed group requirements, scorer condition types and evidence, and converter input and output types. Shared checks, such as `check_target_compatibility` and `filter_seed_groups`, match them before any model call, then adapt, skip, or fail according to the caller's policy. Don't branch on a component's concrete class or class name; checking data types or abstract families is fine.
-- **Make identifiers complete and stable.** A component's identifier deterministically records every setting that shapes its output. It leaves out runtime settings, such as rate limits, retries, and timeouts, and never holds a credential, so rotating a key keeps the identity. Results record the identifiers of what produced them, even on error. Identity is fixed at construction: to change an identity-bearing setting, build a new instance.
-- **Resolve defaults in one order.** An explicit argument wins, then an initializer default (`@apply_defaults`), then the environment variable that the class names, read at construction, then a declared default or an error. Components don't read `os.environ` anywhere else; setup, the backend, and the CLI read process settings at startup.
-- **Give data PyRIT queries a typed field.** If memory queries, filters, or sorts by a value, make it a typed field on the narrowest model that owns it (`MessagePiece`, not `Message`). Other structured data travels in metadata through a value object (below). Labels are user tags: PyRIT stores and filters them for users but never derives behavior from them.
-- **Let one value object own each metadata key.** A small model in `pyrit.models` declares a namespaced key and is the only code that reads or writes it, through `to_metadata()` and `from_metadata()`; see `ToolExecutionMetadata`. A missing key, or a legacy value from older rows, reads as unset.
-- **Keep shared components free of per-call state.** Registered targets, converters, and scorers serve concurrent callers, so instance state must be safe to share: configuration, caches, clients, and maps keyed by conversation or attempt are fine. Keep per-call data in arguments, the attack context, or memory. The one exception is the caller's identity, which travels in the caller scope (`pyrit.auth.caller_principal_scope`) so the registry can limit private entries to their owner.
-- **Keep helper-model prompts in YAML seeds.** Prompts for judges, converters, and adversarial chat are YAML `SeedPrompt`s that declare their parameters. Render them only through `SeedPrompt`'s sandboxed rendering, never with f-strings or `str.format`; per-call content, such as the text being judged, can be plain message text.
-- **Declare structured output, and parse it once.** When you need JSON from a model, ask for it with `JsonResponseConfig`, and let the target enforce or adapt it. Parse each kind of response in one function that raises `InvalidJsonException`, and retry through `send_json_with_retry_async`, which starts each retry from a clean history.
-- **Store media through serializers.** Write media and other files that results reference only through `data_serializer_factory` into results storage, point to them by the returned path or URL, and read them back the same way. Don't persist base64, temporary files, or paths outside results storage.
-- **Use aware UTC timestamps.** Create them with `datetime.now(tz=UTC)`, keep them in typed fields, and convert to local time only for display.
+- **Pass in built components.** A component takes the components it uses as built objects: a target rather than an endpoint, a scorer rather than scorer settings, and a seed rather than a YAML path. It may build its own default, as Crescendo builds an objective scorer, if a caller can pass one that replaces it.
+- **Accept any component whose capabilities meet your requirements.** A component declares what it needs from the components it accepts as requirements, such as an attack's, technique's, or scenario's target, seed-group, and scorer requirements. Those components declare what they offer as capabilities: a target's capabilities; a scorer's evidence, conditions, and result types; a converter's input and output types; or an execution backend's runtimes and limits. Shared checks, such as `check_target_compatibility`, `filter_seed_groups`, and `CompatibleScorers`, match the two before anything runs, and a declared policy decides whether to adapt, skip, or fail. For a new need, add a requirement and the capability that meets it, rather than checking a concrete class or class name.
