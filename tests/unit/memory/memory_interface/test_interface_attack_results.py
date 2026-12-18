@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects import mssql
 from unit.mocks import add_legacy_attack_results_async, get_mock_target_identifier, make_scenario_result
 
@@ -17,7 +17,7 @@ from pyrit.common.utils import to_sha256
 from pyrit.memory import AttackResultEntry, AttackResultKeysetCursor, MemoryInterface, SQLiteMemory
 from pyrit.memory.analytics_identity_v1 import ObjectiveTargetAnalyticsIdentityV1
 from pyrit.memory.memory_interface import _AttackResultQuery
-from pyrit.memory.memory_models import AtomicAttackIdentifierEntry, TargetIdentifierEntry
+from pyrit.memory.memory_models import AtomicAttackIdentifierEntry, ScorerIdentifierEntry, TargetIdentifierEntry
 from pyrit.models import (
     AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
@@ -786,6 +786,35 @@ async def test_attack_result_with_last_response_and_scores(sqlite_instance: Memo
     assert all_entries[0].human_score.id == human_score.id
     assert all_entries[0].last_score is not None
     assert all_entries[0].last_score.id == human_score.id
+
+
+async def test_get_attack_results_reads_links_to_unreadable_legacy_identifiers_as_unset(
+    sqlite_instance: MemoryInterface,
+):
+    scorer = ComponentIdentifier(class_name="SubStringScorer", class_module="pyrit.score")
+    score = Score(score_value="true", score_type="true_false", scorer_class_identifier=scorer)
+    attack_result = AttackResult(
+        conversation_id="conv_legacy",
+        objective="objective",
+        atomic_attack_identifier=AtomicAttackIdentifier.build(
+            attack_identifier=ComponentIdentifier(class_name="TestAttack", class_module="test.module"),
+        ),
+        automated_score=score,
+        outcome=AttackOutcome.SUCCESS,
+    )
+    (await sqlite_instance.add_scores_to_memory_async(scores=[score]))
+    (await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack_result]))
+    # The migrations keep each inline value no identifier model can read in a row holding only the sentinel key.
+    sentinel = {"__pyrit_legacy_unsupported_identifier__": "not-json"}
+    with sqlite_instance.engine.begin() as connection:
+        connection.execute(update(AtomicAttackIdentifierEntry).values(identifier_json=sentinel))
+        connection.execute(update(ScorerIdentifierEntry).values(identifier_json=sentinel, class_name=None))
+
+    (stored,) = await sqlite_instance.get_attack_results_async(conversation_id="conv_legacy")
+
+    assert stored.atomic_attack_identifier is None
+    assert stored.automated_score is not None
+    assert stored.automated_score.scorer_class_identifier is None
 
 
 async def test_attack_result_all_outcomes(sqlite_instance: MemoryInterface):
@@ -2603,6 +2632,39 @@ async def test_attack_identifier_eval_hash_filter_reads_the_hash_each_result_was
     )
 
     assert {result.conversation_id for result in results} == expected
+
+
+async def test_attack_identifier_pyrit_version_filter_matches_the_version_each_result_reads_back(
+    sqlite_instance: MemoryInterface,
+):
+    """Results sharing an identifier row match the version that wrote each, as scores and conversations do."""
+    older = _make_attack_result_with_identifier("conv_older", "CrescendoAttack")
+    newer = _make_attack_result_with_identifier("conv_newer", "CrescendoAttack")
+    (await sqlite_instance.add_attack_results_to_memory_async(attack_results=[older, newer]))
+    async with sqlite_instance._get_async_engine().begin() as connection:
+        for result, pyrit_version in ((older, "0.9.0"), (newer, "1.2.0")):
+            await connection.execute(
+                AttackResultEntry.__table__.update()
+                .where(AttackResultEntry.id == uuid.UUID(result.attack_result_id))
+                .values(pyrit_version=pyrit_version)
+            )
+    shared_row_version = older.atomic_attack_identifier.pyrit_version
+
+    matches = {}
+    for pyrit_version in ("0.9.0", "1.2.0", shared_row_version):
+        version_filter = IdentifierFilter(
+            identifier_type=IdentifierType.ATTACK, property_path="$.pyrit_version", value=pyrit_version
+        )
+        results = await sqlite_instance.get_attack_results_async(identifier_filters=[version_filter])
+        matches[pyrit_version] = {
+            result.conversation_id: result.atomic_attack_identifier.pyrit_version for result in results
+        }
+
+    assert matches == {
+        "0.9.0": {"conv_older": "0.9.0"},
+        "1.2.0": {"conv_newer": "1.2.0"},
+        shared_row_version: {},
+    }
 
 
 async def test_get_attack_results_pagination_returns_recency_ordered_page(sqlite_instance: MemoryInterface):

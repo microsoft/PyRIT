@@ -37,7 +37,7 @@ from pyrit.auth import get_caller_principal
 from pyrit.models.catalog import RegistryEntryOrigin
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterator, Mapping
+    from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 
     from pyrit.models import ComponentIdentifier
     from pyrit.registry.tag_query import TagQuery
@@ -87,6 +87,24 @@ class RegistryNameTakenError(ValueError):
 
     #: What the new entry gives that is taken: its name, or for a technique, which tags also select, a tag.
     field: Literal["name", "tags"] = "name"
+
+
+@dataclass(frozen=True)
+class SelectorClash:
+    """
+    A name, or for a technique a tag, that clashes with another entry's name or tag.
+
+    Attributes:
+        field (Literal["name", "tags"]): Whether the entry's name or one of its tags clashes.
+        value (str): The name or tag that clashes.
+        taken (str): The other entry's name or tag it clashes with.
+        taken_is_tag (bool): Whether ``taken`` is a tag rather than a name.
+    """
+
+    field: Literal["name", "tags"]
+    value: str
+    taken: str
+    taken_is_tag: bool = False
 
 
 @dataclass
@@ -468,6 +486,10 @@ class InstanceRegistry(Protocol[T]):
         """Raise if ``name`` is reserved or already registered."""
         ...
 
+    def startup_clash(self, name: str, *, tags: Sequence[str] = ()) -> SelectorClash | None:
+        """Return how ``name`` or ``tags`` clash with what the startup scripts registered here, if they do."""
+        ...
+
     def unregister(self, name: str, *, expected_entry: RegistryEntry[T] | None = None) -> T | None:
         """Remove and return ``name`` when it still refers to ``expected_entry``, if supplied."""
         ...
@@ -596,6 +618,9 @@ class DefaultInstanceRegistry(Generic[T]):
         self._instance_version = 0
         self._instance_type: type[T] | Callable[[], type[T]] | None = instance_type
         self._reserved_names = frozenset(reserved_names or ())
+        # The names, and the tags that also select, the startup scripts registered since this container was built.
+        # They register them again when the registries are rebuilt, so deleting or replacing an entry keeps them.
+        self._startup_selectors: dict[str, tuple[str, ...]] = {}
         self._entry_kind = entry_kind
 
     @property
@@ -722,8 +747,21 @@ class DefaultInstanceRegistry(Generic[T]):
             owner = get_entry_owner(entry)
             if owner is not None and is_private_entry(entry):
                 self._private_entry_counts[owner] = self._private_entry_counts.get(owner, 0) + 1
+            if registry_entry_origin(entry.metadata) is RegistryEntryOrigin.CONFIGURATION:
+                self._startup_selectors[name] = self._selector_tags(entry)
             self._metadata_cache = None
             self._instance_version += 1
+
+    def _selector_tags(self, entry: RegistryEntry[T]) -> tuple[str, ...]:
+        """
+        Return the tags that select an entry, as its name does.
+
+        Only techniques are selected by tag, so other entries have none.
+
+        Returns:
+            tuple[str, ...]: The entry's selecting tags.
+        """
+        return ()
 
     def _forget_owner(self, entry: RegistryEntry[T]) -> None:
         owner = get_entry_owner(entry)
@@ -772,6 +810,26 @@ class DefaultInstanceRegistry(Generic[T]):
                 else:
                     _record_saved_entry_refusal(previous)
                 raise RegistryNameTakenError(f"Instance '{name}' already exists")
+
+    def startup_clash(self, name: str, *, tags: Sequence[str] = ()) -> SelectorClash | None:
+        """
+        Say whether a name clashes with one the startup scripts registered since this container was built.
+
+        The startup scripts register those entries again when the registries are rebuilt, so a saved entry under the
+        name couldn't be restored then, even after the startup entry was deleted or a scan replaced it. Saving refuses
+        it; a Temporary entry can still use the name.
+
+        Args:
+            name (str): The name to check.
+            tags (Sequence[str]): The entry's tags, which only select techniques. Defaults to none.
+
+        Returns:
+            SelectorClash | None: The clash, or None.
+        """
+        with self._lock:
+            if name in self._startup_selectors:
+                return SelectorClash(field="name", value=name, taken=name)
+        return None
 
     def unregister(self, name: str, *, expected_entry: RegistryEntry[T] | None = None) -> T | None:
         """
