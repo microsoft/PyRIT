@@ -91,7 +91,7 @@ function presetName(prefix: string, viewName: string, testInfo: TestInfo): strin
   return `${prefix}_${viewName}_repeat${testInfo.repeatEachIndex}_retry${testInfo.retry}`
 }
 
-/** Opens a preset card and waits for its panel to stop moving, so a click inside it lands. */
+/** Opens a collapsible card and waits for its panel to stop moving, so a click inside it lands. */
 async function openCard(toggle: Locator, card: Locator): Promise<void> {
   await openAccordion(toggle, card.locator('.fui-AccordionPanel'))
 }
@@ -396,7 +396,10 @@ for (const view of VIEWPORTS) {
     ): Promise<void> => {
       await page.goto('/scanner/launch')
       // Scenarios registered outside PyRIT's packages are listed under Other scenarios.
-      await page.getByRole('button', { name: /^Other scenarios/ }).click()
+      await openCard(
+        page.getByRole('button', { name: /^Other scenarios/ }),
+        page.getByTestId('scenario-module-other-scenarios'),
+      )
       for (const [scenarioName, technique, policy, baseline] of [
         [SCENARIO, 'offline_plain', 'enabled', true],
         ['technique_no_baseline', 'offline_rot13', 'forbidden', false],
