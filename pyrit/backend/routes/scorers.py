@@ -6,6 +6,7 @@
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 
+from pyrit.backend.middleware.auth import has_admin_access
 from pyrit.backend.models import (
     CreateScorerRequest,
     ProblemDetail,
@@ -73,6 +74,11 @@ async def list_scorers(
                 "can't be saved as asked but can be created without saving it"
             ),
         },
+        403: {
+            "model": ProblemDetail,
+            "description": "Administrator access is required to send the server's stored credentials to an "
+            "endpoint the caller sets",
+        },
         409: {"model": ProblemDetail, "description": "A scorer to save has the name of a registered or saved scorer"},
         503: {"model": ProblemDetail, "description": "Saved scorers can't be written right now"},
     },
@@ -92,6 +98,7 @@ async def create_scorer(
     try:
         return await get_scorer_service().create_scorer_async(
             request=body,
+            is_admin=has_admin_access(request),
             owner=saved_entry_owner_from_request(request) if body.persist else None,
             recipes_source=getattr(request.app.state, "registry_recipes_source", None),
         )
