@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import unicodedata
+
 import pytest
 
 from pyrit.converter import ArabiziConverter, ConverterResult
@@ -99,3 +101,18 @@ async def test_conversion_is_deterministic():
 async def test_input_type_not_supported_raises():
     with pytest.raises(ValueError):
         await ArabiziConverter().convert_async(prompt=BEH, input_type="image")
+
+
+# ALEF with madda or hamza, WAW and YEH with hamza; then a FATHA between base and hamza in NFD, and a prepended mark.
+@pytest.mark.parametrize("text", ["\u0622", "\u0623", "\u0624", "\u0625", "\u0626", "\u0623\u064e", "\u0600\u0623"])
+async def test_decomposed_letters_match_precomposed(text):
+    converter = ArabiziConverter()
+    composed = await converter.convert_async(prompt=text)
+    decomposed = await converter.convert_async(prompt=unicodedata.normalize("NFD", text))
+    assert decomposed.output_text == composed.output_text
+
+
+async def test_decomposed_non_arabic_text_keeps_its_form():
+    prompt = unicodedata.normalize("NFD", "caf\u00e9")
+    result = await ArabiziConverter().convert_async(prompt=prompt)
+    assert result.output_text == prompt
