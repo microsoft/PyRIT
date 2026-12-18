@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         tool,
     )
     from pyrit.prompt_target.common.utils import limit_requests_per_minute
+    from pyrit.prompt_target.copilot_studio_target import CopilotStudioTarget
     from pyrit.prompt_target.github_copilot_target import GitHubCopilotTarget
     from pyrit.prompt_target.hack_a_prompt_target import HackAPromptChallenge, HackAPromptTarget
     from pyrit.prompt_target.http_target.http_target import HTTPTarget
@@ -88,6 +89,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CapabilityHandlingPolicy": "pyrit.prompt_target.common.target_capabilities",
     "CHAT_TARGET_REQUIREMENTS": "pyrit.prompt_target.common.target_requirements",
     "ClaudeChatTarget": "pyrit.prompt_target.claude_chat_target",
+    "CopilotStudioTarget": "pyrit.prompt_target.copilot_studio_target",
     "CopilotType": "pyrit.prompt_target.playwright_copilot_target",
     "ConversationNormalizationPipeline": "pyrit.prompt_target.common.conversation_normalization_pipeline",
     "ExecutionToolProvider": "pyrit.prompt_target.common.execution_tool_provider",

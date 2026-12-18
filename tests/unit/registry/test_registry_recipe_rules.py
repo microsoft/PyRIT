@@ -407,6 +407,11 @@ def test_check_saveable_class_lists_the_auth_modes_a_saved_target_can_use(
             "'HTTPXAPITarget' uploads files from a folder the server chooses, which a saved entry can't use yet.",
         ),
         (
+            "CopilotStudioTarget",
+            RestoreFailureReason.UNSUPPORTED_CLASS,
+            "It needs a Microsoft Entra user token, which saved targets can't hold yet.",
+        ),
+        (
             "HuggingFaceChatTarget",
             RestoreFailureReason.UNSUPPORTED_CLASS,
             "It needs a Hugging Face token or model files on this server, and saved targets can hold neither yet.",
