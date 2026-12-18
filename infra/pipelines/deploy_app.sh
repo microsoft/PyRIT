@@ -125,7 +125,8 @@ stop_app() {
         --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$PYRIT_APP_NAME" --revision "$revision" -o none
     fi
   done <<< "$revision_names"
-  for ((attempt = 1; attempt <= ${PYRIT_STOP_POLL_ATTEMPTS:-60}; attempt++)); do
+  # The checks outlast the app's 300-second termination grace period, which lets requests in flight finish.
+  for ((attempt = 1; attempt <= ${PYRIT_STOP_POLL_ATTEMPTS:-90}; attempt++)); do
     if ! revisions=$(az containerapp revision list \
       --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$PYRIT_APP_NAME" --all -o json); then
       deployment_error "Could not read app revisions to confirm shutdown"

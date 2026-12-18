@@ -39,6 +39,10 @@ if TYPE_CHECKING:
     from pyrit.registry.components.scorer_registry import ScorerMetadata, ScorerRegistry
     from pyrit.registry.components.source_registry import SourceMetadata, SourceRegistry
     from pyrit.registry.components.target_registry import TargetMetadata, TargetRegistry
+    from pyrit.registry.components.work_item_publisher_registry import (
+        WorkItemPublisherMetadata,
+        WorkItemPublisherRegistry,
+    )
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AttackRegistry": "pyrit.registry.components.attack_registry",
@@ -63,6 +67,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SourceMetadata": "pyrit.registry.components.source_registry",
     "TargetRegistry": "pyrit.registry.components.target_registry",
     "TargetMetadata": "pyrit.registry.components.target_registry",
+    "WorkItemPublisherRegistry": "pyrit.registry.components.work_item_publisher_registry",
+    "WorkItemPublisherMetadata": "pyrit.registry.components.work_item_publisher_registry",
 }
 
 __all__ = list(_LAZY_EXPORTS)

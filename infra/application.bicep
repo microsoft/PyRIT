@@ -280,9 +280,16 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
                   : 'https://${acaOriginHostName},https://${frontDoorHostName}')
                 : 'https://${acaOriginHostName}'
             }
+            // Evidence links written into other systems, such as published findings, open the public origin.
+            {
+              name: 'PYRIT_PUBLIC_ORIGIN'
+              value: enableFrontDoor ? 'https://${frontDoorHostName}' : 'https://${acaOriginHostName}'
+            }
           ]
         }
       ]
+      // Above Front Door's 240-second timeout, so a request in flight during a deployment can finish. ACA allows 600.
+      terminationGracePeriodSeconds: 300
       scale: {
         minReplicas: minReplicas
         maxReplicas: maxReplicas

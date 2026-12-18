@@ -84,11 +84,11 @@ async def _build_report_async(*, operation_id: UUID, request: FindingExportReque
     return build_finding_report(
         selection=selection,
         fields=fields,
-        link_for=partial(_conversation_link, dashboard_origin=request.dashboard_origin),
+        link_for=partial(conversation_link, dashboard_origin=request.dashboard_origin),
     )
 
 
-def _conversation_link(  # pyrit-keyword-only-exempt build_finding_report link_for (resolved, conversation_id)
+def conversation_link(  # pyrit-keyword-only-exempt build_finding_report link_for (resolved, conversation_id)
     resolved: ResolvedFindingEvidence, conversation_id: str, *, dashboard_origin: AnyHttpUrl
 ) -> str:
     """
