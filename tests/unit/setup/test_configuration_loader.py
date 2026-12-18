@@ -97,6 +97,25 @@ class TestConfigurationLoader:
         with pytest.raises(ValueError, match="scenario_suites_source"):
             ConfigurationLoader(scenario_suites_source=invalid_value)  # type: ignore[arg-type]
 
+    def test_seed_datasets_source_loads_from_yaml(self, tmp_path: pathlib.Path) -> None:
+        """Test loading an Azure Blob container URI with a prefix for seed datasets."""
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            "seed_datasets_source: https://account.blob.core.windows.net/pyrit-storage/seed-datasets\n",
+            encoding="utf-8",
+        )
+
+        config = ConfigurationLoader.from_yaml_file(config_path)
+
+        assert config.seed_datasets_source == "https://account.blob.core.windows.net/pyrit-storage/seed-datasets"
+        assert ConfigurationLoader().seed_datasets_source is None
+
+    @pytest.mark.parametrize("invalid_value", ["", "   ", 42])
+    def test_seed_datasets_source_rejects_invalid_value(self, invalid_value: object) -> None:
+        """Test rejecting empty or non-string seed dataset sources."""
+        with pytest.raises(ValueError, match="seed_datasets_source"):
+            ConfigurationLoader(seed_datasets_source=invalid_value)  # type: ignore[arg-type]
+
     def test_registry_recipes_source_loads_from_yaml(self, tmp_path: pathlib.Path) -> None:
         """Test loading an Azure Blob container URI for saved registry entries."""
         config_path = tmp_path / "config.yaml"
