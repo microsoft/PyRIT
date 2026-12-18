@@ -161,9 +161,12 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
     the label must name one ``HarmCategory``. ``exploits.csv`` is labeled with the exploits pillar,
     which combines insecure code and malware, so this scorer cannot be evaluated on it.
 
-    The scored message is the model response, judged once with the text of all its pieces. The
-    prompt it is judged against is, in order, the fixed ``user_prompt``, the latest earlier user
-    turn of the scored conversation, or the scoring objective.
+    The scorer joins the response's supported text pieces and asks the guard for one judgment.
+    All category scores come from that judgment, so ``FloatScaleThresholdScorer`` can
+    recompute the verdict without calling the guard again.
+
+    The prompt the response is judged against is, in order, the fixed ``user_prompt``, the
+    latest earlier user turn of the scored conversation, or the scoring objective.
 
     The bundled request is the prompt NeMo Guardrails sends to both models, as one user message.
     Serve the model from a chat endpoint that applies its chat template, such as vLLM's OpenAI

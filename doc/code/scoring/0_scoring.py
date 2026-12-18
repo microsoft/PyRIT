@@ -202,10 +202,8 @@ print(df.to_string(index=False))
 # setting that changes the judgment or parsing. Subclasses without their own declaration
 # can still capture observations, but replay raises `NonReplayableObservationError`.
 # `FloatScaleThresholdScorer` applies its threshold to the wrapped scorer's replay result.
-# For a multi-piece message, replay requires one judgment covering all inputs to the threshold.
-# With one text piece and unsupported reasoning, `SelfAskScaleScorer` judges only the text.
-# `NemotronSafetyGuardScorer` joins several text pieces and judges them together.
-# Replaying just one of several independent judgments raises `NonReplayableObservationError`.
+# For a multi-piece message, one stored judgment must cover all inputs to the threshold.
+# Replaying only one of several independent judgments raises `NonReplayableObservationError`.
 # Other wrappers do not replay.
 #
 # Deleting a score through `await memory.get_session_async()` and ORM `await session.delete()` removes its
