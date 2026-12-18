@@ -200,7 +200,8 @@ _STARTUP_TIMEOUT_HELP = "Seconds to wait for a local backend to start (default: 
 _REQUEST_TIMEOUT_HELP = (
     "HTTP read timeout in seconds for non-polling server requests "
     "(catalog/results/cancel/etc). Defaults to 60. Polling a live "
-    "scenario run always waits indefinitely regardless of this value."
+    "scenario run and check-target always wait indefinitely regardless "
+    "of this value."
 )
 _AUTH_MODE_HELP = (
     "Backend authentication mode (default: server.auth_mode or auto). "

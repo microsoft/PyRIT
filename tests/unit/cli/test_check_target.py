@@ -52,8 +52,7 @@ async def test_check_target_reports_a_missing_target(capsys: pytest.CaptureFixtu
     assert "Target 'mine' not found" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(("status_code", "found"), [(200, True), (404, False)])
-async def test_client_posts_to_the_check_health_route(status_code: int, found: bool) -> None:
+async def _check_through_the_client_async(*, status_code: int) -> tuple[httpx.Request, TargetInstance | None]:
     requests: list[httpx.Request] = []
 
     def record(request: httpx.Request) -> httpx.Response:
@@ -62,9 +61,25 @@ async def test_client_posts_to_the_check_health_route(status_code: int, found: b
         return httpx.Response(status_code, json=body.model_dump(mode="json"))
 
     client = PyRITApiClient(base_url="http://localhost:8000")
-    async with httpx.AsyncClient(transport=httpx.MockTransport(record), base_url="http://localhost:8000") as transport:
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(record), base_url="http://localhost:8000", timeout=60.0
+    ) as transport:
         client._client = transport
         target = await client.check_target_health_async(target_registry_name="my/target")
+    return requests[0], target
 
-    assert (requests[0].method, requests[0].url.raw_path) == ("POST", b"/api/targets/my%2Ftarget/check-health")
+
+@pytest.mark.parametrize(("status_code", "found"), [(200, True), (404, False)])
+async def test_client_posts_to_the_check_health_route(status_code: int, found: bool) -> None:
+    request, target = await _check_through_the_client_async(status_code=status_code)
+
+    assert (request.method, request.url.raw_path) == ("POST", b"/api/targets/my%2Ftarget/check-health")
     assert (target is not None) is found
+
+
+async def test_client_waits_for_a_check_that_outlasts_the_read_timeout() -> None:
+    # A target paced to one request a minute waits that minute before its test request, as long as the default
+    # read timeout, so the client waits for the server's answer instead.
+    request, _ = await _check_through_the_client_async(status_code=200)
+
+    assert request.extensions["timeout"] == {"connect": 10.0, "read": None, "write": 30.0, "pool": 10.0}
