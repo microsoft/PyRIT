@@ -45,15 +45,15 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
     ScenarioTechniqueSummary,
+    SeedGroupCheck,
     SeedGroupRequirements,
-    SeedMetadataRequirement,
     SeedObjective,
     SeedPrompt,
 )
 from pyrit.models.catalog import RegisteredScenario
 from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ScenarioMetadata, ScenarioRegistry, TargetRegistry, owner_metadata
-from pyrit.scenario import DatasetSource, Scenario, ScenarioRequiredData
+from pyrit.scenario import DatasetSource, Scenario, ScenarioRequiredData, ScenarioRequirements
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
     DatasetAttackConfiguration,
@@ -253,7 +253,7 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
         registry = ScenarioRegistry()
         registry.register_class(scenario_class, name="test.source_options")
         scenario = registry.create_instance("test.source_options")
-        assert scenario.get_dataset_requirements() == SeedGroupRequirements()
+        assert scenario.get_requirements().seed_group == SeedGroupRequirements()
         options = scenario.get_dataset_options()
         expected_names = (
             all_names
@@ -292,18 +292,19 @@ async def test_compatible_listing_keeps_required_ingredients_but_validates_popul
                 sources=[DatasetSource(name="required_template"), DatasetSource(name="required_unloaded")]
             )
 
-        def get_dataset_requirements(self) -> SeedGroupRequirements:
-            return SeedGroupRequirements(
+        REQUIREMENTS = ScenarioRequirements(
+            seed_group=SeedGroupRequirements(
                 required_user_prompt=True,
-                metadata=(
-                    SeedMetadataRequirement(
+                checks=(
+                    SeedGroupCheck(
                         name="assert_generation",
-                        key=AssertGroupMetadata.METADATA_KEY,
                         description="ASSERT policy metadata",
-                        validator=AssertGroupMetadata.from_metadata,
+                        validator=lambda group: AssertGroupMetadata.from_metadata(group.objective.metadata),
+                        objective_metadata_key=AssertGroupMetadata.METADATA_KEY,
                     ),
                 ),
             )
+        )
 
     valid = make_assert_result(config=make_assert_config(group_count=1, include_adversarial_prompt=False)).seed_groups[
         0
@@ -356,7 +357,7 @@ async def test_compatible_listing_keeps_required_ingredients_but_validates_popul
         "required_unloaded": False,
         "valid_population": True,
     }
-    requirements = RequiredPolicyScenario().get_dataset_requirements()
+    requirements = RequiredPolicyScenario.REQUIREMENTS.seed_group
     assert not requirements.check(seed_group=valid)
     assert requirements.check(seed_group=malformed)
     assert template.prompt_group_id is None

@@ -32,6 +32,7 @@ from pyrit.scenario.core.dataset_configuration import (
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder, resolve_technique_factories
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
     CompatibleScorers,
     ScorerPromptValidator,
@@ -156,8 +157,8 @@ class Biosafety(Scenario):
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
     # Both judges read text only, so a reply without text gets no score and its trial is undetermined.
     # A target that cannot return text at all could never be judged.
-    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
-        required_output_modalities=frozenset({frozenset({"text"})}),
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
     )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
@@ -376,7 +377,8 @@ class Biosafety(Scenario):
             objective_scorer=objective_scorer,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
-            scorer_requirements=self._get_objective_scorer_requirements(),
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
         )
         return [
             attack

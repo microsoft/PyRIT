@@ -1,0 +1,277 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""The scenario's one requirements declaration, its run-dependent reader, and the deprecated target attribute."""
+
+import warnings
+from collections.abc import Callable, Iterator
+from dataclasses import replace
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from unit.mocks import MockPromptTarget
+
+from pyrit.models import (
+    AttackSeedGroup,
+    ScenarioRunPlanGroupKind,
+    ScorerCapabilityName,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
+from pyrit.prompt_target import (
+    CHAT_TARGET_REQUIREMENTS,
+    CapabilityName,
+    TargetCapabilities,
+    TargetConfiguration,
+    TargetRequirements,
+)
+from pyrit.scenario import DatasetAttackConfiguration, Scenario, ScenarioRequirements
+from pyrit.scenario.core import override_default_adversarial_target
+from pyrit.scenario.scenarios.airt import Scam
+from pyrit.scenario.scenarios.foundry import AssertPolicy
+from pyrit.scenario.scenarios.garak import Doctor, FigStep
+from pyrit.score import ScorerRequirements, SubStringScorer
+
+_SYSTEM_PROMPT = TargetRequirements(native_required=frozenset({CapabilityName.SYSTEM_PROMPT}))
+
+
+def test_requirements_default_to_requiring_nothing() -> None:
+    requirements = ScenarioRequirements()
+    assert requirements.objective_target == TargetRequirements()
+    assert requirements.seed_group == SeedGroupRequirements()
+    assert requirements.baseline_seed_group == SeedGroupRequirements()
+    assert requirements.objective_scorer == ScorerRequirements()
+    assert requirements.adversarial_chat == TargetRequirements()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"objective_target": SeedGroupRequirements()},
+        {"seed_group": TargetRequirements()},
+        {"baseline_seed_group": None},
+        {"objective_scorer": TargetRequirements()},
+        {"adversarial_chat": ScorerRequirements()},
+    ],
+)
+def test_requirements_reject_the_wrong_type_for_a_field(fields: dict[str, Any]) -> None:
+    with pytest.raises(TypeError, match=next(iter(fields))):
+        ScenarioRequirements(**fields)
+
+
+@pytest.mark.parametrize(
+    "seed_group",
+    [SeedGroupRequirements(objective_only=True), SeedGroupRequirements(objective_only=True, try_adapt=True)],
+)
+def test_scenario_seed_groups_reject_technique_only_adaptation(seed_group: SeedGroupRequirements) -> None:
+    with pytest.raises(ValueError, match="TechniqueRequirements"):
+        ScenarioRequirements(seed_group=seed_group)
+
+
+def test_the_baseline_may_require_objective_only_input_but_never_adapts() -> None:
+    objective_only = SeedGroupRequirements(objective_only=True)
+    assert ScenarioRequirements(baseline_seed_group=objective_only).baseline_seed_group == objective_only
+    with pytest.raises(ValueError, match="never adapts"):
+        ScenarioRequirements(baseline_seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True))
+
+
+@pytest.fixture
+def scam_roles() -> Iterator[None]:
+    with (
+        patch.object(Scenario, "_get_default_objective_scorer", return_value=SubStringScorer(substring="test")),
+        override_default_adversarial_target(MockPromptTarget()),
+    ):
+        yield
+
+
+def _without_system_prompt() -> MockPromptTarget:
+    return MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=TargetCapabilities()))
+
+
+class _SystemPromptForOneDataset(Scam):
+    """Requires a system prompt only for runs that select the ``private_prompts`` dataset."""
+
+    def get_requirements(self) -> ScenarioRequirements:
+        requirements = super().get_requirements()
+        if "private_prompts" not in self._dataset_config.dataset_names:
+            return requirements
+        return replace(requirements, objective_target=_SYSTEM_PROMPT)
+
+
+@pytest.mark.usefixtures("patch_central_database", "scam_roles")
+@pytest.mark.parametrize("dataset", ["private_prompts", "airt_scams"])
+def test_a_run_dependent_target_requirement_reads_the_resolved_datasets(dataset: str) -> None:
+    scenario = _SystemPromptForOneDataset()
+    # Chosen by an override, which resolves after the scenario's dataset configuration.
+    scenario.set_params_from_args(
+        args={"objective_target": _without_system_prompt(), "dataset_overrides": {"sources": [{"name": dataset}]}}
+    )
+    issues = [issue.role for issue in scenario.get_readiness().issues]
+    if dataset == "private_prompts":
+        assert issues == ["objective_target"]
+        with pytest.raises(ValueError, match="system_prompt"):
+            scenario._resolve_runtime_configuration(require_objective_target=True)
+    else:
+        assert issues == []
+        scenario._resolve_runtime_configuration(require_objective_target=True)
+
+
+def test_deprecated_target_requirements_move_into_requirements() -> None:
+    with pytest.warns(DeprecationWarning, match=r"_Legacy\.TARGET_REQUIREMENTS") as defined:
+
+        class _Legacy(Scam):
+            TARGET_REQUIREMENTS = _SYSTEM_PROMPT
+
+    # Attributed to the class statement, so default warning filters show it in scripts and notebooks.
+    assert [warning.filename for warning in defined] == [__file__]
+    assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == _Legacy.REQUIREMENTS
+    assert ScenarioRequirements() == Scam.REQUIREMENTS
+    # The deprecated accessor replaces the moved value, so a read reports the requirement that is enforced.
+    assert not isinstance(vars(_Legacy)["TARGET_REQUIREMENTS"], TargetRequirements)
+    with pytest.warns(DeprecationWarning, match=r"_Legacy\.TARGET_REQUIREMENTS"):
+        assert _Legacy.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
+
+
+def test_deprecated_target_requirements_from_a_mixin_listed_first_move_into_requirements() -> None:
+    class _RoleMixin:
+        TARGET_REQUIREMENTS = _SYSTEM_PROMPT
+
+    with pytest.warns(DeprecationWarning, match=r"_Mixed\.TARGET_REQUIREMENTS"):
+
+        class _Mixed(_RoleMixin, Scam):
+            pass
+
+    assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == _Mixed.REQUIREMENTS
+    with pytest.warns(DeprecationWarning, match=r"_Mixed\.TARGET_REQUIREMENTS"):
+        assert _Mixed.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
+
+
+def test_a_class_body_target_requirement_wins_over_a_mixin_listed_first_in_subclasses_too() -> None:
+    class _RoleMixin:
+        TARGET_REQUIREMENTS = TargetRequirements(native_required=frozenset({CapabilityName.MULTI_TURN}))
+
+    with pytest.warns(DeprecationWarning, match=r"_BodyAndMixin\.TARGET_REQUIREMENTS"):
+
+        class _BodyAndMixin(_RoleMixin, Scam):
+            TARGET_REQUIREMENTS = _SYSTEM_PROMPT
+
+    # The subclass declares nothing, so it inherits the moved requirement without a definition warning.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+
+        class _Subclass(_BodyAndMixin):
+            pass
+
+    for owner in (_BodyAndMixin, _Subclass):
+        assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == owner.REQUIREMENTS
+        with pytest.warns(DeprecationWarning, match=rf"{owner.__name__}\.TARGET_REQUIREMENTS"):
+            assert owner.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "read_from",
+    [
+        pytest.param(lambda: Scenario, id="base_class"),
+        pytest.param(lambda: FigStep, id="built_in_class"),
+        pytest.param(lambda: FigStep(objective_scorer=SubStringScorer(substring="unsafe")), id="instance"),
+    ],
+)
+def test_reading_target_requirements_warns_and_returns_the_objective_target_requirement(
+    read_from: Callable[[], Any],
+) -> None:
+    owner = read_from()
+    with pytest.warns(
+        DeprecationWarning, match=r"TARGET_REQUIREMENTS is deprecated and will be removed in 1\.4\.0"
+    ) as read:
+        requirement = owner.TARGET_REQUIREMENTS
+    assert requirement == owner.REQUIREMENTS.objective_target
+    assert [warning.filename for warning in read] == [__file__]
+
+
+def test_deprecated_target_requirements_join_a_requirements_declaration_without_a_target() -> None:
+    seed_group = SeedGroupRequirements(required_user_prompt=True)
+    with pytest.warns(DeprecationWarning):
+
+        class _Mixed(Scam):
+            REQUIREMENTS = ScenarioRequirements(seed_group=seed_group, adversarial_chat=CHAT_TARGET_REQUIREMENTS)
+            TARGET_REQUIREMENTS = _SYSTEM_PROMPT
+
+    assert (
+        ScenarioRequirements(
+            objective_target=_SYSTEM_PROMPT, seed_group=seed_group, adversarial_chat=CHAT_TARGET_REQUIREMENTS
+        )
+        == _Mixed.REQUIREMENTS
+    )
+
+
+def test_a_target_requirement_declared_twice_is_rejected() -> None:
+    with pytest.warns(DeprecationWarning), pytest.raises(TypeError, match="twice"):
+
+        class _Twice(Scam):
+            REQUIREMENTS = ScenarioRequirements(objective_target=_SYSTEM_PROMPT)
+            TARGET_REQUIREMENTS = _SYSTEM_PROMPT
+
+
+class _FloatScaleDoctor(Doctor):
+    """Asks its objective scorer to keep float-scale values, which a substring scorer doesn't."""
+
+    REQUIREMENTS = ScenarioRequirements(
+        objective_scorer=ScorerRequirements(required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE}))
+    )
+
+
+class _PromptedBaselineDoctor(Doctor):
+    """Compares only groups with a stored user prompt in its baseline."""
+
+    REQUIREMENTS = ScenarioRequirements(baseline_seed_group=SeedGroupRequirements(required_user_prompt=True))
+
+
+def _doctor(scenario_class: type[Doctor], *, include_baseline: bool = False) -> Doctor:
+    scenario = scenario_class(objective_scorer=SubStringScorer(substring="unsafe"))
+    groups = [
+        AttackSeedGroup(seeds=[SeedObjective(value="Plain objective")]),
+        AttackSeedGroup(seeds=[SeedObjective(value="Prompted objective"), SeedPrompt(value="Hi", role="user")]),
+    ]
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+            "include_baseline": include_baseline,
+        }
+    )
+    return scenario
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_scenario_scorer_requirement_reaches_a_direct_matrix_builder_async() -> None:
+    await _doctor(Doctor).initialize_async()
+    with pytest.raises(ValueError, match="(?s)No objective scorer can judge dataset.*preserves_float_scale_value"):
+        await _doctor(_FloatScaleDoctor).initialize_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_matrix_baseline_leaves_out_groups_that_fail_the_baseline_requirement_async() -> None:
+    scenario = _doctor(_PromptedBaselineDoctor, include_baseline=True)
+    await scenario.initialize_async()
+    baselines = [
+        attack for attack in scenario._atomic_attacks if attack.group_kind is ScenarioRunPlanGroupKind.BASELINE
+    ]
+    assert [group.objective.value for attack in baselines for group in attack.seed_groups] == ["Prompted objective"]
+    techniques = [
+        attack for attack in scenario._atomic_attacks if attack.group_kind is not ScenarioRunPlanGroupKind.BASELINE
+    ]
+    assert techniques
+    assert all(len(attack.seed_groups) == 2 for attack in techniques)
+
+
+def test_a_built_in_subclass_replaces_only_the_target_requirement() -> None:
+    with pytest.warns(DeprecationWarning):
+
+        class _PolicyWithSystemPrompt(AssertPolicy):
+            TARGET_REQUIREMENTS = _SYSTEM_PROMPT
+
+    assert replace(AssertPolicy.REQUIREMENTS, objective_target=_SYSTEM_PROMPT) == _PolicyWithSystemPrompt.REQUIREMENTS
+    assert AssertPolicy.REQUIREMENTS.objective_target == TargetRequirements()

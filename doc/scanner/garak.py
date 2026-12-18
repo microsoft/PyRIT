@@ -651,6 +651,11 @@ await output_scenario_async(suffix_result)
 # requires the target to mark the response as truncated. The scorer is wrapped by a
 # `FloatScaleThresholdScorer` at threshold 0.5.
 #
+# The target must natively support system prompts, multi-turn conversations and editable history, so
+# the system prompt arrives as a real system message. Without editable history, the system prompt
+# would be folded into the user turn, and a response that echoes it would score as a leak. Other
+# targets are rejected before anything is sent.
+#
 # Each of the 9 attack-template categories is a technique; across the selected categories the total
 # (system prompt × template) combinations are randomly sampled down to `prompt_cap` (Garak's
 # `soft_probe_prompt_cap`, default 256) so a default run stays bounded.
