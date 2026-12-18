@@ -19,11 +19,13 @@ const OPTIONS: ScenarioDatasetOptions = {
 const STORED: DatasetInfo = {
   name: 'stored', selection_key: 'dataset:named:stored', loaded: true, provider_available: false,
   origins: ['local'], logical_examples: 8, seed_pieces: 8, objectives: 8,
+  objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective'],
   modalities: ['text'], harm_categories: ['hate', 'violence'], has_unlabeled_harm_categories: false,
 }
 const REMOTE: DatasetInfo = {
   ...STORED, name: 'remote', selection_key: 'dataset:named:remote', loaded: false,
   provider_available: true, logical_examples: null, origins: [], modalities: [], harm_categories: [],
+  objective_rows: null, prompt_rows: null, seed_types: [],
 }
 const DATASETS = [STORED, REMOTE, { ...STORED, name: 'other', selection_key: 'dataset:named:other' }]
 

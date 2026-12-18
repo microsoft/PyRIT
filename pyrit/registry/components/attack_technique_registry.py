@@ -36,13 +36,14 @@ from pyrit.registry.instance_registry import (
     DefaultInstanceRegistry,
     RegistryNameTakenError,
     SavedEntryReplacementError,
+    SelectorClash,
     _record_saved_entry_refusal,
 )
 from pyrit.registry.registry import Registry
 from pyrit.registry.registry_metadata import RegistryMetadata
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
     from typing import Protocol
 
     from pyrit.models import Parameter
@@ -192,6 +193,57 @@ class TechniqueAdmissionError(ValueError):
     """A technique can't be registered for a reason of its own, such as a name a scenario can't use."""
 
 
+def _selector_clash(
+    *, name: str, tags: Iterable[str], names: Mapping[str, str], tags_taken: Mapping[str, str]
+) -> SelectorClash | None:
+    """
+    Find a technique name or tag that clashes with other techniques' names and tags.
+
+    Names are case-insensitive, and a tag selects techniques as a name does, so a name can't match another
+    technique's name or tag, and a tag can't match another technique's name. A tag can be shared, but only spelled the
+    same way. A tag that repeats the technique's own name doesn't clash with another technique.
+
+    Args:
+        name (str): The technique's name.
+        tags (Iterable[str]): The technique's tags.
+        names (Mapping[str, str]): The other techniques' names, by their case-folded spelling.
+        tags_taken (Mapping[str, str]): The other techniques' tags, by their case-folded spelling.
+
+    Returns:
+        SelectorClash | None: The first clash, or None.
+    """
+    folded_name = name.casefold()
+    if folded_name in names:
+        return SelectorClash(field="name", value=name, taken=names[folded_name])
+    if folded_name in tags_taken:
+        return SelectorClash(field="name", value=name, taken=tags_taken[folded_name], taken_is_tag=True)
+    for tag in tags:
+        folded = tag.casefold()
+        if folded == folded_name:
+            continue
+        if folded in names:
+            return SelectorClash(field="tags", value=tag, taken=names[folded])
+        if folded in tags_taken and tags_taken[folded] != tag:
+            return SelectorClash(field="tags", value=tag, taken=tags_taken[folded], taken_is_tag=True)
+    return None
+
+
+def _registered_clash_message(clash: SelectorClash) -> str:
+    """
+    Describe a clash with a registered technique the caller can see.
+
+    Returns:
+        str: The message.
+    """
+    if clash.field == "name":
+        if clash.taken_is_tag:
+            return f"Technique name '{clash.value}' conflicts with an aggregate tag"
+        return f"Technique '{clash.value}' already exists (names are case-insensitive)"
+    if clash.taken_is_tag:
+        return f"Tag '{clash.value}' conflicts with tag '{clash.taken}'"
+    return f"Tag '{clash.value}' conflicts with a technique name"
+
+
 class TechniqueInstanceRegistry(DefaultInstanceRegistry["AttackTechniqueFactory"]):
     """Factory storage with an atomic runtime-admission path."""
 
@@ -234,6 +286,37 @@ class TechniqueInstanceRegistry(DefaultInstanceRegistry["AttackTechniqueFactory"
             self._check_available(factory)
             self.register(factory, name=factory.name, tags=factory.technique_tags, metadata=metadata)
 
+    def startup_clash(self, name: str, *, tags: Sequence[str] = ()) -> SelectorClash | None:
+        """
+        Say whether a technique's name or tags clash with what the startup scripts registered since this container
+        was built, by the rule registering a technique uses.
+
+        The startup scripts register those techniques again when the registries are rebuilt, so a saved technique
+        that clashes with one couldn't be restored then, even after the startup technique was deleted or a scan
+        replaced it.
+
+        Args:
+            name (str): The technique's name.
+            tags (Sequence[str]): The technique's tags. Defaults to none.
+
+        Returns:
+            SelectorClash | None: The first clash, or None.
+        """
+        with self._lock:
+            startup = dict(self._startup_selectors)
+        names = {startup_name.casefold(): startup_name for startup_name in startup}
+        tags_taken = {tag.casefold(): tag for startup_tags in startup.values() for tag in startup_tags}
+        return _selector_clash(name=name, tags=tags, names=names, tags_taken=tags_taken)
+
+    def _selector_tags(self, entry: RegistryEntry[AttackTechniqueFactory]) -> tuple[str, ...]:
+        """
+        Return a technique's tags, which select it as its name does.
+
+        Returns:
+            tuple[str, ...]: The technique's tags.
+        """
+        return tuple(entry.instance.technique_tags)
+
     def _check_available(self, factory: AttackTechniqueFactory) -> None:
         """
         Check a technique against the registered ones; the caller holds the instance lock.
@@ -265,24 +348,12 @@ class TechniqueInstanceRegistry(DefaultInstanceRegistry["AttackTechniqueFactory"
                 folded = tag.casefold()
                 if folded in hidden_names or hidden_tags.get(folded, tag) != tag:
                     raise TechniqueSelectorConflictError(f"The technique name or tag '{tag}' is taken.", field="tags")
-            if folded_name in names:
-                raise TechniqueSelectorConflictError(
-                    f"Technique '{factory.name}' already exists (names are case-insensitive)", field="name"
-                )
-            if folded_name in tags:
-                raise TechniqueSelectorConflictError(
-                    f"Technique name '{factory.name}' conflicts with an aggregate tag", field="name"
-                )
+            clash = _selector_clash(name=factory.name, tags=factory.technique_tags, names=names, tags_taken=tags)
+            if clash is not None:
+                raise TechniqueSelectorConflictError(_registered_clash_message(clash), field=clash.field)
             for tag in factory.technique_tags:
-                folded = tag.casefold()
-                if folded == folded_name:
+                if tag.casefold() == folded_name:
                     raise TechniqueAdmissionError(f"Tag '{tag}' repeats the technique's name")
-                if folded in names:
-                    raise TechniqueSelectorConflictError(f"Tag '{tag}' conflicts with a technique name", field="tags")
-                if folded in tags and tags[folded] != tag:
-                    raise TechniqueSelectorConflictError(
-                        f"Tag '{tag}' conflicts with tag '{tags[folded]}'", field="tags"
-                    )
         except TechniqueSelectorConflictError:
             # Code that catches the error would leave a saved technique standing in, so the clash is recorded.
             for entry in saved_clashes:
@@ -551,9 +622,11 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
             AttackTechniqueFactory: A validated copy retaining unedited and opaque source settings.
 
         Raises:
+            TechniquePromptError: If an edited adversarial prompt is blank, invalid, or uses unsupported variables.
             ValueError: If a supplied field is read-only, invalid, or no longer registered.
         """
         from pyrit.registry.resolution import resolve_constructor_args, resolve_reference_value
+        from pyrit.scenario.core.attack_technique_factory import TechniquePromptError
 
         supplied = changes.model_fields_set - {"params"}
         if unsupported := supplied - self.get_editable_settings(source).keys():
@@ -574,6 +647,11 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
         )
         for name in supplied - {"simulation", "request_converters", "response_converters"}:
             value = getattr(changes, name)
+            if name.startswith("adversarial_") and name != "adversarial_chat" and isinstance(value, str):
+                try:
+                    source.validate_adversarial_prompt(field=name, prompt=value)
+                except ValueError as error:
+                    raise TechniquePromptError(str(error), field=name) from error
             if name == "adversarial_chat" and value is not None:
                 value = resolve_reference_value(
                     component_type=ComponentType.TARGET, value=value, owner="Technique", name=name

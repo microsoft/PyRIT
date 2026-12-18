@@ -187,7 +187,8 @@ class TechniqueService:
                 technique uses a Temporary entry.
             ValueError: If the attack type isn't registered, or an address an attack parameter gives isn't a full
                 http(s) or ws(s) address.
-            SavedEntryConflictError: If the name or a tag conflicts with a registered technique.
+            SavedEntryConflictError: If the name or a tag conflicts with a registered technique, or with one the
+                startup scripts register.
             SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
         """
         recipe_fields = request.model_dump(exclude_unset=True, exclude={"name", "persist", "private"})
@@ -227,10 +228,11 @@ class TechniqueService:
 
     @staticmethod
     def _types() -> TechniqueTypeResponse:
-        metadata = AttackRegistry.get_registry_singleton().get_all_registered_class_metadata()
+        registry = AttackRegistry.get_registry_singleton()
         items = []
-        for entry in metadata:
+        for entry in registry.get_all_registered_class_metadata():
             names = {parameter.name for parameter in entry.parameters}
+            supports_adversarial = "attack_adversarial_config" in names
             items.append(
                 TechniqueTypeEntry(
                     attack_type=entry.registry_name,
@@ -246,7 +248,12 @@ class TechniqueService:
                             "attack_scoring_config",
                         }
                     ],
-                    supports_adversarial="attack_adversarial_config" in names,
+                    supports_adversarial=supports_adversarial,
+                    adversarial_prompt_fields=(
+                        AttackTechniqueFactory.get_adversarial_prompt_fields(registry.get_class(entry.registry_name))
+                        if supports_adversarial
+                        else []
+                    ),
                     supports_converters="attack_converter_config" in names,
                 )
             )

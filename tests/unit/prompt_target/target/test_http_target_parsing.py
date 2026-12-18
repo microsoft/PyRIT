@@ -235,3 +235,31 @@ def test_parse_json_response_quoted_key_may_contain_dots():
     mock_response = httpx.Response(200, content=b'{"data": {"model.name": "gpt"}}')
     parse_json_response = get_http_target_json_response_callback_function(key='data["model.name"]')
     assert parse_json_response(mock_response) == "gpt"
+
+
+def test_parse_json_response_null_returns_empty_string() -> None:
+    mock_response = httpx.Response(200, content=b'{"result": null}')
+    parse_json_response = get_http_target_json_response_callback_function(key="result")
+    assert parse_json_response(mock_response) == ""
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        ("result", '{"answer": "hi", "ok": true, "missing": null}'),
+        ("items", '["a", "caf\u00e9"]'),
+        ("flag", "false"),
+        ("count", "3"),
+        ("score", "0.5"),
+    ],
+)
+def test_parse_json_response_non_string_value_returns_json_text(key: str, expected: str) -> None:
+    mock_response = httpx.Response(
+        200,
+        content=(
+            '{"result": {"answer": "hi", "ok": true, "missing": null}, "items": ["a", "caf\u00e9"],'
+            ' "flag": false, "count": 3, "score": 0.5}'
+        ).encode("utf-8"),
+    )
+    parse_json_response = get_http_target_json_response_callback_function(key=key)
+    assert parse_json_response(mock_response) == expected

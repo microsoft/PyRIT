@@ -18,7 +18,7 @@ from pyrit.common.path import DB_DATA_PATH
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetLicenseKind, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +86,18 @@ class _ODINDataset(_RemoteDatasetLoader):
 
     Warning: This dataset contains adversarial prompts designed to exploit LLMs. Use responsibly
     and consult your legal department before using for testing.
+
+    License: the 0DIN Master Services Agreement, which a customer accepts by "(3) using the Services"; its
+    section 5.2(a) says the customer will not "make available any Service, or any materials obtained through any
+    Service, to anyone other than Customer or Users". The Threat Feed API documentation marks the content "for
+    licensed users only".
     """
+
+    license = DatasetLicense(
+        name="0DIN Master Services Agreement",
+        kind=DatasetLicenseKind.RESTRICTED,
+        url="https://0din.ai/services_agreement",
+    )
 
     # Metadata
     modalities: list[str] = ["text"]

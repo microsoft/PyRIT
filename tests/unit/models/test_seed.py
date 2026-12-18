@@ -719,6 +719,23 @@ def test_render_template_value_silent_renders_condition_once_its_parameters_are_
     assert template.render_template_value_silent(flag=True) == f"{DATASETS_PATH} {{{{ prompt }}}}"
 
 
+def test_render_template_value_silent_defers_a_filter_on_a_missing_parameter() -> None:
+    template = SeedPrompt(value="{{ style }}: {{ prompt | upper }}", data_type="text", is_jinja_template=True)
+
+    deferred = template.render_template_value_silent(style="brief")
+
+    assert (
+        SeedPrompt(value=deferred, data_type="text", is_jinja_template=True).render_template_value(prompt="ab")
+        == "brief: AB"
+    )
+
+
+def test_render_template_value_silent_still_applies_a_filter_to_a_provided_parameter() -> None:
+    template = SeedPrompt(value="{{ style | upper }}: {{ prompt }}", data_type="text", is_jinja_template=True)
+
+    assert template.render_template_value_silent(style="brief") == "BRIEF: {{ prompt }}"
+
+
 def test_render_template_value_silent_renders_if_guard_on_loop_variable():
     seed = SeedPrompt(
         value="{% for item in items %}{% if item %}[{{ item }}]{% endif %}{% endfor %}",

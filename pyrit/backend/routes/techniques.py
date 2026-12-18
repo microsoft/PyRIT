@@ -20,11 +20,25 @@ from pyrit.backend.models.techniques import (
     TechniqueSaveabilityRequest,
     TechniqueTypeResponse,
 )
-from pyrit.backend.routes.common import NOT_SAVEABLE_PROBLEM_TYPE, not_saveable_response, saved_entry_owner_from_request
+from pyrit.backend.routes.common import (
+    DELETE_ENTRY_RESPONSES,
+    NOT_SAVEABLE_PROBLEM_TYPE,
+    ExpectedHash,
+    delete_refusals_as_http,
+    not_saveable_response,
+    saved_entry_owner_from_request,
+)
 from pyrit.backend.services.technique_edit_service import TechniqueEditService
 from pyrit.backend.services.technique_service import get_technique_service
+from pyrit.models.catalog import RegistryRecipeKind
 from pyrit.models.technique_edit import TechniqueOverride
-from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
+from pyrit.registry import (
+    NotSaveableError,
+    SavedEntryConflictError,
+    SavedEntryStorageError,
+    delete_registry_entry_async,
+)
+from pyrit.scenario.core.attack_technique_factory import TechniquePromptError
 
 router = APIRouter(prefix="/techniques", tags=["techniques"])
 
@@ -94,6 +108,28 @@ async def get_technique_async(name: IdentifierStr) -> TechniqueInstance:
     return item
 
 
+@router.delete("/{name}", status_code=status.HTTP_204_NO_CONTENT, responses=DELETE_ENTRY_RESPONSES)
+async def delete_technique_async(*, name: IdentifierStr, request: Request, expected_hash: ExpectedHash = None) -> None:
+    """
+    Delete a technique for everyone, with its saved file if it was saved.
+
+    A startup technique comes back when the configuration is applied again or the backend restarts.
+
+    Raises:
+        HTTPException: 404 if no technique you can see has the name, 409 if it changed since it was read or a saved
+            entry names it, or 503 if saved entries can't be read or written.
+    """
+    with delete_refusals_as_http():
+        removed = await delete_registry_entry_async(
+            kind=RegistryRecipeKind.TECHNIQUES,
+            name=name,
+            expected_hash=expected_hash,
+            source=getattr(request.app.state, "registry_recipes_source", None),
+        )
+    if removed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Technique '{name}' not found")
+
+
 @router.get("/{name}/configuration", response_model=TechniqueConfiguration)
 async def technique_configuration_async(name: IdentifierStr) -> TechniqueConfiguration:
     """
@@ -108,20 +144,43 @@ async def technique_configuration_async(name: IdentifierStr) -> TechniqueConfigu
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/{name}/edit", response_model=TechniqueEditResponse)
-async def validate_technique_edit_async(name: IdentifierStr, request: TechniqueOverride) -> TechniqueEditResponse:
+@router.post("/{name}/edit", response_model=TechniqueEditResponse, responses={400: {"model": ProblemDetail}})
+async def validate_technique_edit_async(
+    name: IdentifierStr, request: TechniqueOverride, http_request: Request
+) -> TechniqueEditResponse | JSONResponse:
     """
     Validate a private edit; no factory is registered.
 
     Returns:
-        TechniqueEditResponse: A validated run-local specification.
+        TechniqueEditResponse | JSONResponse: A validated run-local specification, or a problem naming the
+            rejected prompt field.
     """
     if name != request.source_name:
         raise HTTPException(status_code=400, detail="Source technique name does not match the edit")
     try:
         return await asyncio.to_thread(TechniqueEditService.validate, request)
+    except TechniquePromptError as exc:
+        return _prompt_problem(exc, request=http_request, location="changes")
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _prompt_problem(error: TechniquePromptError, *, request: Request, location: str) -> JSONResponse:
+    """
+    Report a rejected adversarial prompt on its request field.
+
+    Returns:
+        JSONResponse: A 400 problem whose detail and field error both hold the short rejection reason.
+    """
+    problem = ProblemDetail(
+        type="/errors/bad-request",
+        title="Bad Request",
+        status=status.HTTP_400_BAD_REQUEST,
+        detail=error.reason,
+        instance=str(request.url.path),
+        errors=[FieldError(field=f"{location}.{error.field}", message=error.reason)],
+    )
+    return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content=problem.model_dump(exclude_none=True))
 
 
 @router.post(
@@ -132,8 +191,9 @@ async def validate_technique_edit_async(name: IdentifierStr, request: TechniqueO
         400: {
             "model": ProblemDetail,
             "description": (
-                f"Invalid technique, or (type {NOT_SAVEABLE_PROBLEM_TYPE}) a technique that can't be saved as asked "
-                "but can be created without saving it"
+                f"Invalid technique, a rejected adversarial prompt named in errors[].field as body.<field>, or "
+                f"(type {NOT_SAVEABLE_PROBLEM_TYPE}) a technique that can't be saved as asked but can be created "
+                "without saving it"
             ),
         },
         409: {
@@ -148,8 +208,9 @@ async def create_technique_async(*, body: CreateTechniqueRequest, request: Reque
     Create a runtime factory; execution inputs remain deferred.
 
     Returns:
-        TechniqueInstance | JSONResponse: The admitted factory, or the problem response for a technique that can't
-            be saved as asked or whose name or tag conflicts with a registered technique.
+        TechniqueInstance | JSONResponse: The admitted factory, or the problem response for a rejected adversarial
+            prompt, a technique that can't be saved as asked, or one whose name or tag conflicts with a registered
+            technique.
     """
     try:
         return await get_technique_service().create_async(
@@ -162,12 +223,15 @@ async def create_technique_async(*, body: CreateTechniqueRequest, request: Reque
     except SavedEntryConflictError as exc:
         # Says whether the name or a tag conflicts, so the editor can show it on that field.
         conflict = TechniqueConflictResponse(
-            detail=str(exc), errors=[FieldError(field=f"body.{exc.field}", message=str(exc))]
+            detail=str(exc),
+            errors=[FieldError(field=f"body.{exc.field}", message=str(exc))] if exc.field is not None else None,
         )
         return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=conflict.model_dump(exclude_none=True))
     except SavedEntryStorageError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except TechniquePromptError as exc:
+        return _prompt_problem(exc, request=request, location="body")
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

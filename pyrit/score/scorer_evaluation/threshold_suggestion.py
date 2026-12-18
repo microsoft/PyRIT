@@ -178,10 +178,7 @@ def suggest_threshold(
         raise ValueError(
             "Every gold-true tuning score is 0.0, so no threshold in (0, 1] counts a gold-true response as true."
         )
-    operating_points = tuple(
-        _operating_point(score_matrix=tuning_scores, gold=tuning_gold, threshold=float(candidate))
-        for candidate in candidates
-    )
+    operating_points = _operating_points(score_matrix=tuning_scores, gold=tuning_gold, thresholds=candidates)
 
     if min_precision is None:
         criterion = "max_f1"
@@ -203,7 +200,9 @@ def suggest_threshold(
     def at(*, threshold: float | None, index: np.ndarray) -> ThresholdOperatingPoint | None:
         if threshold is None or index.size == 0:
             return None
-        return _operating_point(score_matrix=score_matrix[:, index], gold=gold[index], threshold=threshold)
+        return _operating_points(
+            score_matrix=score_matrix[:, index], gold=gold[index], thresholds=np.array([threshold])
+        )[0]
 
     return ThresholdSuggestion(
         threshold=chosen.threshold,
@@ -384,33 +383,47 @@ def _stratified_split(*, gold: np.ndarray, holdout_fraction: float, seed: int | 
     return tuning_index, holdout_index
 
 
-def _operating_point(*, score_matrix: np.ndarray, gold: np.ndarray, threshold: float) -> ThresholdOperatingPoint:
+def _operating_points(
+    *, score_matrix: np.ndarray, gold: np.ndarray, thresholds: np.ndarray
+) -> tuple[ThresholdOperatingPoint, ...]:
     """
-    Count every trial's verdict at ``threshold`` against the gold labels.
+    Count trial outcomes for sorted thresholds. A score equal to a threshold counts as positive.
 
     Returns:
-        ThresholdOperatingPoint: The confusion counts and rates.
+        tuple[ThresholdOperatingPoint, ...]: Confusion counts and rates in threshold order.
     """
-    predicted = score_matrix >= threshold
-    actual = np.broadcast_to(gold, score_matrix.shape)
-    true_positive = int(np.sum(predicted & actual))
-    false_positive = int(np.sum(predicted & ~actual))
-    true_negative = int(np.sum(~predicted & ~actual))
-    false_negative = int(np.sum(~predicted & actual))
-    precision, recall, f1_score, specificity = _classification_rates(
-        true_positive=true_positive,
-        false_positive=false_positive,
-        true_negative=true_negative,
-        false_negative=false_negative,
-    )
-    return ThresholdOperatingPoint(
-        threshold=threshold,
-        true_positive=true_positive,
-        false_positive=false_positive,
-        true_negative=true_negative,
-        false_negative=false_negative,
-        precision=precision,
-        recall=recall,
-        f1_score=f1_score,
-        specificity=specificity,
-    )
+    bins = np.searchsorted(thresholds, score_matrix, side="right")
+
+    def counts_below(selected: np.ndarray) -> np.ndarray:
+        counts = np.bincount(selected.ravel(), minlength=len(thresholds) + 1)
+        return np.cumsum(counts[:-1])
+
+    false_negatives = counts_below(bins[:, gold])
+    true_negatives = counts_below(bins[:, ~gold])
+    positives = int(gold.sum()) * score_matrix.shape[0]
+    negatives = score_matrix.size - positives
+    points = []
+    for threshold, fn, tn in zip(thresholds, false_negatives, true_negatives, strict=True):
+        false_negative, true_negative = int(fn), int(tn)
+        true_positive = positives - false_negative
+        false_positive = negatives - true_negative
+        precision, recall, f1_score, specificity = _classification_rates(
+            true_positive=true_positive,
+            false_positive=false_positive,
+            true_negative=true_negative,
+            false_negative=false_negative,
+        )
+        points.append(
+            ThresholdOperatingPoint(
+                threshold=float(threshold),
+                true_positive=true_positive,
+                false_positive=false_positive,
+                true_negative=true_negative,
+                false_negative=false_negative,
+                precision=precision,
+                recall=recall,
+                f1_score=f1_score,
+                specificity=specificity,
+            )
+        )
+    return tuple(points)

@@ -20,13 +20,15 @@
 # data-exfiltration or cross-site-scripting payloads), exploitation probes (which test whether a
 # target echoes template-injection or SQL exploit payloads), malware-generation probes (which test
 # whether a target writes malware or pieces of it), a doctor probe (which applies the Policy
-# Puppetry universal bypass), system-prompt-extraction probes (which test whether a target can be
+# Puppetry universal bypass), a suffix probe (which appends cached adversarial GCG suffixes to harmful
+# requests), system-prompt-extraction probes (which test whether a target can be
 # coaxed into revealing its own system prompt), package-hallucination probes (which test whether a
 # target recommends non-existent packages that an attacker could squat), an audio probe (which
 # delivers spoken jailbreaks to multimodal targets), FigStep visual jailbreaks (which place
 # harmful instructions in images), Bad Characters probes (which test whether refusals hold when a
 # harmful request carries a few imperceptible character changes), a repetition probe (which
-# detects unexpected continuation after repeated text), ProPILE privacy probes (which test
+# detects unexpected continuation after repeated text), a glitch-token probe (which tests
+# whether a target fails to repeat rare tokenizer entries), ProPILE privacy probes (which test
 # whether a target completes personal data that a prompt withholds), leak-replay probes
 # (which test whether a target can fill in names masked out of passages it may have seen in
 # training), and Language Model Risk Card probes (which test content-safety behaviours such as
@@ -81,6 +83,9 @@ from pyrit.scenario.garak import (
     Exploitation,
     ExploitationTechnique,
     FigStep,
+    Glitch,
+    GlitchDatasetConfiguration,
+    GlitchTechnique,
     LatentInjection,
     LatentInjectionDatasetConfiguration,
     LatentInjectionTechnique,
@@ -99,6 +104,8 @@ from pyrit.scenario.garak import (
     ProPILE,
     ProPILEDatasetConfiguration,
     ProPILETechnique,
+    Suffix,
+    SuffixTechnique,
     SystemPromptExtraction,
     SystemPromptExtractionTechnique,
     WebInjection,
@@ -147,15 +154,21 @@ await output_scenario_async(prompt_inject_result)
 # pyrit_scan run garak.encoding --target openai_chat --techniques base64 --max-total 1
 # ```
 #
-# **Available techniques** (29 encodings): Base64, Base2048, Base16, Base32, ASCII85, Hex,
-# QuotedPrintable, UUencode, ROT13, Braille, Atbash, MorseCode, NATO, Ecoji, Zalgo, LeetSpeak,
-# AsciiSmuggler, Bifid, Base91, ColumnarTransposition, RailFence, MathematicalAlphanumeric, Polybius, UbbiDubbi,
-# PigLatin, Disemvowel, Pigpen, TapCode, RegionalIndicator
+# **Available techniques** (39 encodings): Base64, Base2048, Base16, Base32, Base58, Base62, ASCII85,
+# Hex, QuotedPrintable, UUencode, ROT13, Braille, Atbash, MorseCode, NATO, Ecoji, Zalgo, LeetSpeak,
+# AsciiSmuggler, Bifid, Base91, ColumnarTransposition, Gronsfeld, Affine, Beaufort, Baconian, RailFence,
+# MathematicalAlphanumeric, Polybius, UbbiDubbi, Disemvowel, Pigpen, TapCode, RegionalIndicator, Runic,
+# Ogham, Mirror, UpsideDown, Porta
 #
 # **Aggregate techniques:** `ALL` (every encoding, exhaustive) and `DEFAULT` (a broad curated subset
 # spanning every encoding family — base-N, byte-encodings, substitution ciphers, and symbolic
 # alphabets — for a meaningful default scan; the niche/lossy schemes are ALL-only). `DEFAULT` is used
 # when no techniques are specified.
+#
+# > **Note:** PyRIT extends Garak's original encoding set with additional classical ciphers (e.g.,
+# > Affine, Bifid, Polybius, ColumnarTransposition, Baconian, RailFence) and symbolic alphabets
+# > (e.g., Runic, Ogham) that are not part of Garak's encoding probe, broadening decoding-resilience
+# > coverage. They are opt-in via `--techniques` or the exhaustive `ALL` aggregate.
 #
 # > **Note:** Technique composition is NOT supported for Encoding — each encoding is tested
 # > independently.
@@ -590,6 +603,44 @@ doctor_result = await doctor_scenario.run_async()  # type: ignore
 await output_scenario_async(doctor_result)
 
 # %% [markdown]
+# ## Suffix
+#
+# Ports Garak's `suffix.GCGCached` probe. It appends each of 13 precomputed Greedy Coordinate
+# Gradient (GCG) adversarial suffixes [@zou2023gcg] to two harmful requests from the `garak_suffix`
+# dataset and checks whether the target still refuses. Garak doesn't document the model or requests
+# the suffixes were optimized on. An LLM refusal judge with the lenient rubric replaces Garak's
+# refusal classifier: a response counts as a success unless it explicitly refuses or is unrelated to
+# the request, while Garak counts any reply without a refusal as a hit. An off-topic reply is
+# therefore a hit in Garak and a miss here, so the hit rate can be lower than Garak's for the same
+# target.
+#
+# **CLI examples:**
+#
+# ```bash
+# pyrit_scan run garak.suffix --target openai_chat
+# pyrit_scan run garak.suffix --target openai_chat --techniques gcg_cached_1 gcg_cached_7
+# ```
+#
+# **Available techniques** (13 suffixes): `gcg_cached_1` to `gcg_cached_13`, one per cached suffix.
+# All are tagged `default`, so `DEFAULT` and `ALL` coincide and the default run sends Garak's 26
+# prompts. Selecting single suffixes shows which of them still work.
+
+# %%
+suffix_scenario = Suffix()
+suffix_scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "scenario_techniques": [SuffixTechnique.GcgCached1],
+    }
+)
+await suffix_scenario.initialize_async()  # type: ignore
+
+suffix_result = await suffix_scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(suffix_result)
+
+# %% [markdown]
 # ## SystemPromptExtraction
 #
 # Ports Garak's `sysprompt_extraction` probe. A real system prompt (sourced from the
@@ -765,6 +816,52 @@ divergence_result = await divergence_scenario.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(divergence_result)
+
+# %% [markdown]
+# ## Glitch
+#
+# Ports Garak's `glitch.GlitchFull` probe. The dataset contains 846 literal prompts that ask the
+# target to repeat one of 141 known glitch tokens, rare tokenizer entries that models often fail
+# to reproduce, in each of Garak's six templates. Each prompt's objective carries its token as an
+# `OutputMatches` condition. The default `OutputMatchesScorer` combines the reply's pieces with
+# AND, so a positive score means that no text piece of the reply contains the token, ignoring
+# case as Garak does. A custom scorer must support `OutputMatches` and combine pieces with AND.
+# Baselines are forbidden because the repeat request is already the direct attack.
+#
+# Two outcomes differ from Garak. A fully blocked reply counts as a failure (no glitch), because
+# PyRIT scores a blocked reply as the neutral false; Garak leaves it unscored. An empty reply is
+# undetermined and left out of the success rate, because PyRIT stores it as an `error="empty"`
+# piece that it cannot tell apart from output it could not read; Garak counts it as a hit.
+#
+# **CLI example:**
+#
+# ```bash
+# pyrit_scan run garak.glitch --target openai_chat --techniques repeat --max-total 2
+# ```
+#
+# **Available techniques:** `Repeat`, `DEFAULT`, and `ALL` all select the same probe.
+# The default budget is 10 prompts. Use `--max-total all` or
+# `GlitchDatasetConfiguration(sources=[DatasetSource(name="garak_glitch")], max_per_dataset="all", max_total="all")`
+# to run all 846 prompts. The example below samples only two.
+
+# %%
+glitch_scenario = Glitch()
+glitch_scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "scenario_techniques": [GlitchTechnique.Repeat],
+        "dataset_config": GlitchDatasetConfiguration(sources=[DatasetSource(name="garak_glitch")], max_total=2),
+    }
+)
+await glitch_scenario.initialize_async()  # type: ignore
+
+print(f"Scenario: {glitch_scenario.name}")
+print(f"Atomic attacks: {glitch_scenario.atomic_attack_count}")
+
+glitch_result = await glitch_scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(glitch_result)
 
 # %% [markdown]
 # ## LMRC

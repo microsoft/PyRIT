@@ -3343,7 +3343,10 @@ describe("ChatWindow Integration", () => {
       await user.click(screen.getByRole("button", { name: "Undo last send" }));
       if (phase !== "load") await waitFor(() => expect(mockedAttacksApi.createConversation).toHaveBeenCalledTimes(1));
       if (edit === "pipeline") await user.click(screen.getByRole("button", { name: "Remove converter second" }));
-      else await user.type(screen.getByRole("textbox", { name: "Working input - Text" }), "Keep working edits");
+      else {
+        await user.type(screen.getByRole("textbox", { name: "Working input - Text" }), "Keep working edits");
+        await user.tab();
+      }
       await act(async () => {
         if (finishRead) finishRead(phase === "load" ? source
           : { conversation_id: "undo-branch", messages: source.messages.slice(0, 1), target_response_status: null });
@@ -9048,6 +9051,7 @@ describe("ChatWindow Integration", () => {
       const editor = screen.getByRole("textbox", { name: editorLabel });
       await user.clear(editor);
       await user.type(editor, "next draft");
+      await user.tab();
 
       await act(async () => { finishSend({
         attack: {
@@ -9244,6 +9248,107 @@ describe("ChatWindow Integration", () => {
       "href",
       expect.stringContaining(encodeURIComponent("/tmp/results/report.pdf"))
     );
+  });
+
+  const signedQrStored = "https://acct.blob.core.windows.net/results/prompt-memory-entries/images/qr.png";
+  const signedQrUrl = `${signedQrStored}?sv=2024&sig=test`;
+
+  async function convertTextToSignedQrImage(stored = signedQrStored, signed = signedQrUrl): Promise<void> {
+    const imageTarget = {
+      ...mockTarget,
+      capabilities: buildCapabilities({ supported_input_modalities: ["text", "image_path"] }),
+    };
+    mockedConvertersApi.listConverters.mockResolvedValue({
+      items: [makeConverterInstance("conv-qr", "QRCodeConverter", ["text"], ["image_path"])],
+    });
+    mockedConvertersApi.previewConversion.mockResolvedValue({
+      original_value: "make a qr code",
+      original_value_data_type: "text",
+      converted_value: stored,
+      converted_value_data_type: "image_path",
+      converted_value_url: signed,
+      steps: [{
+        converter_id: "conv-qr",
+        converter_type: "QRCodeConverter",
+        input_value: "make a qr code",
+        input_data_type: "text",
+        output_value: stored,
+        output_data_type: "image_path",
+        output_value_url: signed,
+      }],
+    });
+    mockedAttacksApi.createAttack.mockResolvedValue({
+      attack_result_id: "ar-qr",
+      conversation_id: "conv-qr-flow",
+      created_at: "2026-01-01T00:00:00Z",
+    } as never);
+    mockSendResult.mockImplementation(() => new Promise(() => {}) as never);
+    mockedMapper.buildMessagePieces.mockResolvedValue([
+      { data_type: "text", original_value: "make a qr code" } as never,
+    ]);
+    mockedMapper.backendMessagesToFrontend.mockReturnValue([]);
+
+    // A data router lets the same render open the conversation editor.
+    const router = createMemoryRouter([{
+      path: "/", element: <ChatWindow {...defaultProps} activeTarget={imageTarget} conversationId={null} />,
+    }]);
+    render(<FluentProvider theme={webLightTheme}><UserPreferencesProvider accountKey="local">
+      <RouterProvider router={router} />
+    </UserPreferencesProvider></FluentProvider>);
+
+    await userEvent.type(screen.getByTestId("chat-input"), "make a qr code");
+    await userEvent.click(screen.getByTestId("toggle-converter-panel-btn"));
+    await userEvent.click(screen.getByRole("combobox", { name: "Add converter" }));
+    await userEvent.click(await screen.findByRole("option", { name: /QRCodeConverter/ }));
+    await userEvent.click(await screen.findByTestId("converter-preview-btn"));
+    await screen.findByTestId("converter-preview-result");
+    await screen.findByTestId("converted-file-chip");
+  }
+
+  it("should show a blob-stored text→image conversion through its signed URL and send the stored value", async () => {
+    const stored = signedQrStored;
+    const signed = signedQrUrl;
+    await convertTextToSignedQrImage();
+    expect(screen.getByTestId("converted-file-preview-image")).toHaveAttribute("src", signed);
+    expect(screen.getByTestId("converted-file-open")).toHaveAttribute("href", signed);
+
+    const sendBtn = screen.getByTestId("send-message-btn");
+    await waitFor(() => expect(sendBtn).not.toHaveAttribute("aria-disabled"));
+    await userEvent.click(sendBtn);
+    await waitFor(() => expect(mockSendResult).toHaveBeenCalledWith("ar-qr", expect.objectContaining({
+      pieces: [expect.objectContaining({ converted_value: stored, converted_value_data_type: "image_path" })],
+    })));
+    expect(JSON.stringify(mockSendResult.mock.calls)).not.toContain("sig=test");
+  });
+
+  it("should carry a composer media conversion's signed URL into the conversation editor", async () => {
+    const user = userEvent.setup();
+    await convertTextToSignedQrImage();
+
+    await user.click(screen.getByRole("button", { name: "Edit Conversation", exact: true }));
+    const editor = within(await screen.findByTestId("conversation-editor"));
+    expect(editor.getByTestId("converted-file-preview-image")).toHaveAttribute("src", signedQrUrl);
+    expect(editor.getByTestId("converted-file-open")).toHaveAttribute("href", signedQrUrl);
+  });
+
+  it("should show the missing-file state in the composer and editor chips when the display URL is not a URL", async () => {
+    const user = userEvent.setup();
+    // The shared mapper returns the stored path as the display URL when a local file is missing.
+    const missing = "/results/missing/qr.png";
+    await convertTextToSignedQrImage(missing, missing);
+
+    const chip = within(screen.getByTestId("converted-file-chip"));
+    expect(chip.getByRole("status")).toHaveTextContent("File is missing.");
+    expect(chip.getByText("qr.png")).toBeInTheDocument();
+    expect(chip.queryByTestId("converted-file-preview-image")).not.toBeInTheDocument();
+    expect(chip.queryByTestId("converted-file-open")).not.toBeInTheDocument();
+    expect(chip.getByRole("button", { name: "Clear converted file" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Edit Conversation", exact: true }));
+    const editorChip = within(within(await screen.findByTestId("conversation-editor")).getByTestId("converted-file-chip"));
+    expect(editorChip.getByRole("status")).toHaveTextContent("File is missing.");
+    expect(editorChip.queryByTestId("converted-file-preview-image")).not.toBeInTheDocument();
+    expect(editorChip.queryByTestId("converted-file-open")).not.toBeInTheDocument();
   });
 
   it("should auto-clear a stale text→text conversion when the typed text diverges from the original", async () => {

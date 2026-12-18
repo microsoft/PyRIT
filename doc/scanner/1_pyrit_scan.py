@@ -199,13 +199,13 @@
 #
 # ```shell
 # # Add the registered "translation_spanish" converter to role_play_movie_script only
-# pyrit_scan run airt.rapid_response --target openai_chat --initializers target my_converters --techniques role_play_movie_script:converter.translation_spanish
+# pyrit_scan run technique.sweep --target openai_chat --initializers target scorer my_converters --datasets airt_hate --techniques role_play_movie_script:converter.translation_spanish
 #
 # ```
 #
 # #### Chain multiple converters (applied in order) and combine with plain techniques
 # ```shell
-# pyrit_scan run airt.rapid_response --target openai_chat --initializers load_default_datasets target my_converters --techniques role_play_movie_script:converter.translation_spanish:converter.base64 many_shot
+# pyrit_scan run technique.sweep --target openai_chat --initializers load_default_datasets target scorer my_converters --datasets airt_hate --techniques role_play_movie_script:converter.translation_spanish:converter.base64 many_shot
 # ```
 
 # %% [markdown]
@@ -307,7 +307,7 @@ MyCustomScenario()
 #
 # Each per-attack view lists the attempts counted in the overview, and adaptive attempts are labeled with the technique they used (for example, `crescendo`).
 #
-# `--view` picks *how much* detail per attack; `--attack-result-ids` picks *which* attacks (ids come from the `attacks` view); the two combine. Use `--limit` to cap how many attacks are shown; the `conversations` and `full` views default to 5 when you scope neither. (`--limit` is not applicable to `--format html` report.)
+# `--view` picks *how much* detail per attack; `--attack-result-ids` picks *which* attacks (ids come from the `attacks` view); the two combine. Use `--limit` to cap how many attacks are shown; non-HTML `conversations` and `full` views default to 5 when you scope neither, while explicit `--limit` still applies to `--format html`.
 #
 # ```shell
 # pyrit_scan scenario-results <id> --view conversations --attack-result-ids <attack_id> <attack_id>

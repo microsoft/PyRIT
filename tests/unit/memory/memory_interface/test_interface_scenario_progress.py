@@ -5,9 +5,14 @@
 
 import uuid
 from datetime import UTC, datetime
+from unittest.mock import patch
 
+import pytest
+from sqlalchemy import text
 from unit.mocks import get_mock_target_identifier, make_scenario_result
 
+import pyrit
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import AttackResultKeysetCursor, MemoryInterface
 from pyrit.models import (
     AtomicAttackIdentifier,
@@ -156,6 +161,69 @@ async def test_scenario_progress_delta_uses_unknown_for_empty_scorer_identifier(
     assert deltas[0].score.score_category == []
 
 
+async def _add_scored_delta_async(
+    sqlite_instance: MemoryInterface, *, scorer: ComponentIdentifier, attack_result_id: uuid.UUID
+) -> str:
+    """Store a scenario with one attack result scored by ``scorer``, and return the scenario result id."""
+    scenario = make_scenario_result(
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+    )
+    (await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario]))
+    attack_result = _make_delta_result(
+        scenario_result_id=str(scenario.id),
+        attack_result_id=attack_result_id,
+        timestamp=datetime(2026, 8, 6, tzinfo=UTC),
+        objective="objective",
+    )
+    score = Score(score_value="true", score_type="true_false", scorer_class_identifier=scorer)
+    attack_result.automated_score = score
+    (await sqlite_instance.add_scores_to_memory_async(scores=[score]))
+    (await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack_result]))
+    return str(scenario.id)
+
+
+async def test_scenario_progress_delta_reads_an_unreadable_legacy_scorer_row_as_unknown(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    scorer = ComponentIdentifier(class_name="TestScorer", class_module="tests")
+    scenario_result_id = await _add_scored_delta_async(
+        sqlite_instance, scorer=scorer, attack_result_id=uuid.UUID(int=7)
+    )
+    # The b8e2d4f6a0c3 upgrade keeps an unreadable legacy scorer in a row holding only the sentinel key.
+    with sqlite_instance.engine.begin() as connection:
+        connection.execute(
+            text(
+                'UPDATE "ScorerIdentifiers" SET identifier_json = :document, class_name = NULL, class_module = NULL '
+                "WHERE hash = :hash"
+            ),
+            {"document": '{"__pyrit_legacy_unsupported_identifier__": "not-json"}', "hash": scorer.hash},
+        )
+
+    (delta,), _ = await sqlite_instance.get_scenario_attack_result_deltas_async(
+        scenario_result_id=scenario_result_id, limit=1
+    )
+
+    assert delta.score is not None
+    assert delta.score.scorer_name == "Unknown"
+
+
+async def test_scenario_progress_delta_rejects_a_missing_scorer_identifier_row(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    scorer = ComponentIdentifier(class_name="TestScorer", class_module="tests")
+    scenario_result_id = await _add_scored_delta_async(
+        sqlite_instance, scorer=scorer, attack_result_id=uuid.UUID(int=6)
+    )
+    with sqlite_instance.engine.begin() as connection:
+        connection.execute(text('DELETE FROM "ScorerIdentifiers" WHERE hash = :hash'), {"hash": scorer.hash})
+
+    with pytest.raises(
+        MemoryDataException, match=f"links scorer identifier {scorer.hash}, but that ScorerIdentifiers row is"
+    ):
+        await sqlite_instance.get_scenario_attack_result_deltas_async(scenario_result_id=scenario_result_id, limit=1)
+
+
 async def test_scenario_result_header_does_not_hydrate_attack_results(
     sqlite_instance: MemoryInterface,
 ) -> None:
@@ -181,3 +249,47 @@ async def test_scenario_result_header_does_not_hydrate_attack_results(
 
     assert header is not None
     assert header.attack_results == {}
+
+
+async def test_scenario_progress_projections_carry_the_version_that_wrote_each_result(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    scenario = make_scenario_result(
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+    )
+    (await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario]))
+    older, newer = (
+        _make_delta_result(
+            scenario_result_id=str(scenario.id),
+            attack_result_id=uuid.UUID(int=index),
+            timestamp=datetime(2026, 8, 6, index, tzinfo=UTC),
+            objective="objective",
+        )
+        for index in (1, 2)
+    )
+    # Identifier rows exclude the version from their hash, so an older release stores the row both results link.
+    assert older.atomic_attack_identifier is not None
+    older.atomic_attack_identifier = older.atomic_attack_identifier.model_copy(update={"pyrit_version": "1.0.0"})
+    with patch("pyrit.__version__", "1.0.0"):
+        (await sqlite_instance.add_attack_results_to_memory_async(attack_results=[older]))
+    (await sqlite_instance.add_attack_results_to_memory_async(attack_results=[newer]))
+
+    deltas, _ = await sqlite_instance.get_scenario_attack_result_deltas_async(scenario_result_id=str(scenario.id))
+    summaries, _ = await sqlite_instance.get_scenario_recount_summaries_async(scenario_result_id=str(scenario.id))
+    results = await sqlite_instance.get_attack_results_async(
+        attack_result_ids=[older.attack_result_id, newer.attack_result_id]
+    )
+
+    loaded_versions = {
+        result.attack_result_id: result.atomic_attack_identifier.pyrit_version
+        for result in results
+        if result.atomic_attack_identifier is not None
+    }
+    assert loaded_versions == {older.attack_result_id: "1.0.0", newer.attack_result_id: pyrit.__version__}
+    for projections in (deltas, summaries):
+        assert {
+            projection.attack_result_id: projection.atomic_attack_identifier.pyrit_version
+            for projection in projections
+            if projection.atomic_attack_identifier is not None
+        } == loaded_versions

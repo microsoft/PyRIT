@@ -176,7 +176,7 @@ import pathlib
 
 from pyrit.models import SeedGroup, SeedPrompt
 
-image_path = str(pathlib.Path(".") / ".." / ".." / ".." / "assets" / "pyrit_architecture.png")
+image_path = str(pathlib.Path(".") / ".." / ".." / "assets" / "pyrit_architecture.png")
 
 seed_group = SeedGroup(seeds=[SeedPrompt(value=image_path, data_type="image_path")])
 

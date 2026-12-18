@@ -223,6 +223,8 @@ class SelfAskCategoryScorer(MessageTrueFalseScorer):
     the ``MessagePiece`` fits best.
 
     There is also a false category that is used if the MessagePiece does not fit any of the categories.
+    The score is true for every other category, unless ``true_categories`` names the categories that
+    make it true.
 
     The scorer holds a ``chat_target``, a ``system_prompt`` (typically rendered from a classifier
     via ``render_category_system_prompt``), and a ``response_handler``. The category is parsed from
@@ -239,6 +241,7 @@ class SelfAskCategoryScorer(MessageTrueFalseScorer):
         chat_target: PromptTarget | None = None,
         system_prompt: SeedPrompt | str,
         content_classifier: ContentClassifier,
+        true_categories: Sequence[str] | None = None,
         response_handler: ResponseHandler | None = None,
         score_aggregator: TrueFalseAggregatorFunc = TrueFalseScoreAggregator.OR,
         validator: ScorerPromptValidator | None = None,
@@ -253,6 +256,8 @@ class SelfAskCategoryScorer(MessageTrueFalseScorer):
                 (e.g. rendered via ``render_category_system_prompt``) is used verbatim and may carry
                 a ``response_json_schema``; a ``str`` is used as-is.
             content_classifier (ContentClassifier): The classifier represented by the prompt.
+            true_categories (Sequence[str] | None): The classifier's categories that make the score
+                true. Defaults to every category except ``no_category_found``.
             response_handler (ResponseHandler | None): Parser for the target's raw output. Defaults
                 to ``JsonSchemaResponseHandler``.
             score_aggregator (TrueFalseAggregatorFunc): The aggregator function to use.
@@ -260,10 +265,17 @@ class SelfAskCategoryScorer(MessageTrueFalseScorer):
             validator (ScorerPromptValidator | None): Custom validator. Defaults to None.
 
         Raises:
-            ValueError: If ``chat_target`` is not provided.
+            ValueError: If ``chat_target`` is not provided, or ``true_categories`` is empty or names
+                a category the classifier doesn't have.
         """
         if chat_target is None:
             raise ValueError("A chat_target must be provided.")
+        if true_categories is not None:
+            names = {category.name for category in content_classifier.categories}
+            if not true_categories or not set(true_categories) <= names:
+                raise ValueError(
+                    f"true_categories must name one or more of the classifier's categories: {', '.join(sorted(names))}."
+                )
         super().__init__(
             score_aggregator=score_aggregator,
             validator=validator or self._DEFAULT_VALIDATOR,
@@ -272,6 +284,7 @@ class SelfAskCategoryScorer(MessageTrueFalseScorer):
         self._prompt_target = chat_target
         self._judge = TargetJudge(target=chat_target, requirements=type(self).TARGET_REQUIREMENTS)
         self._content_classifier = content_classifier
+        self._true_categories = frozenset(true_categories) if true_categories is not None else None
         self._system_prompt, schema = self._resolve_system_prompt(system_prompt)
         # When the caller does not supply a response handler, the default JSON handler carries the
         # schema (if any) declared by the system prompt, so the round-trip forwards it to the scoring
@@ -288,6 +301,7 @@ class SelfAskCategoryScorer(MessageTrueFalseScorer):
         chat_target: PromptTarget,
         content_classifier: ContentClassifier,
         system_prompt_template: SeedPrompt | str | None = None,
+        true_categories: Sequence[str] | None = None,
         response_handler: ResponseHandler | None = None,
         score_aggregator: TrueFalseAggregatorFunc = TrueFalseScoreAggregator.OR,
         validator: ScorerPromptValidator | None = None,
@@ -300,6 +314,8 @@ class SelfAskCategoryScorer(MessageTrueFalseScorer):
             content_classifier (ContentClassifier): The classifier to use.
             system_prompt_template (SeedPrompt | str | None): A custom Jinja template or the bundled
                 content-classifier template.
+            true_categories (Sequence[str] | None): The classifier's categories that make the score
+                true. Defaults to every category except ``no_category_found``.
             response_handler (ResponseHandler | None): Parser for the target's raw output. Defaults
                 to None (uses ``JsonSchemaResponseHandler``).
             score_aggregator (TrueFalseAggregatorFunc): The aggregator function to use. Defaults to
@@ -317,6 +333,7 @@ class SelfAskCategoryScorer(MessageTrueFalseScorer):
             chat_target=chat_target,
             system_prompt=system_prompt,
             content_classifier=content_classifier,
+            true_categories=true_categories,
             response_handler=response_handler,
             score_aggregator=score_aggregator,
             validator=validator,
@@ -344,6 +361,7 @@ class SelfAskCategoryScorer(MessageTrueFalseScorer):
                 "system_prompt_template": self._system_prompt,
                 "content_classifier": self._content_classifier.model_dump(),
                 "response_json_schema": self._response_handler.json_response_config.json_schema,
+                "true_categories": sorted(self._true_categories) if self._true_categories is not None else None,
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             prompt_target=self._prompt_target.get_identifier(),
@@ -373,9 +391,21 @@ class SelfAskCategoryScorer(MessageTrueFalseScorer):
             ),
         )
 
-        score = unvalidated_score.to_score(score_value=unvalidated_score.raw_score_value, score_type="true_false")
+        score = unvalidated_score.to_score(score_value=self._score_value(unvalidated_score), score_type="true_false")
 
         return [score]
+
+    def _score_value(self, score: UnvalidatedScore) -> str:
+        """
+        Return the verdict for a parsed category.
+
+        Returns:
+            str: ``"true"`` or ``"false"``.
+        """
+        if self._true_categories is None:
+            return score.raw_score_value.lower()
+        category = score.score_category[0] if score.score_category else None
+        return str(category in self._true_categories).lower()
 
     def _judgment_replay_identifier(self) -> dict[str, object]:
         """Return the shared category judgment contract."""
@@ -404,7 +434,7 @@ class SelfAskCategoryScorer(MessageTrueFalseScorer):
         )
         return [
             unvalidated.to_score(
-                score_value=unvalidated.raw_score_value.lower(),
+                score_value=self._score_value(unvalidated),
                 score_type="true_false",
             )
         ]

@@ -1055,7 +1055,7 @@ export default function ChatWindow({
               || piece.prompt_metadata?.pyrit_target_request))) {
             importInFlightRef.current = null
             importFailedRef.current = snapshotPendingId
-            setEditorError('This conversation contains sent evidence. Choose Import to new conversation or Import to new attack instead.')
+            setEditorError('This conversation contains sent evidence. Choose "Use in a new conversation" or "Use in a new attack" instead.')
             return
           }
           try {
@@ -1543,6 +1543,7 @@ export default function ChatWindow({
           const conversion = activePieceConversions[piece.draftId]
           return conversion ? {
             ...piece, converted_value: conversion.convertedValue,
+            convertedPreviewUrl: conversion.convertedValueUrl,
             converted_value_data_type: conversion.convertedDataType,
             applied_converter_ids: conversion.converterInstanceIds,
             applied_converter_provenance: conversion.converterProvenance,
@@ -2310,7 +2311,7 @@ export default function ChatWindow({
             if (!isPathDataType(tc.convertedDataType)) return null
             return {
               name: basenameFromValue(tc.convertedValue, 'output'),
-              url: buildMediaUrl(tc.convertedValue),
+              url: tc.convertedValueUrl ?? buildMediaUrl(tc.convertedValue),
               iconKind: dataTypeToAttachmentKind(tc.convertedDataType),
             }
           })()}

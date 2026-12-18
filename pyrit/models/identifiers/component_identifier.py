@@ -273,6 +273,12 @@ class ComponentIdentifier(BaseModel):
     #: instead, which leaves stored identities and their schema unchanged.
     constructor_references: ClassVar[Mapping[str, ComponentType]] = MappingProxyType({})
 
+    #: Whether params without a declared field still feed the eval hash once a declared param
+    #: field is ``Evaluate.Exclude()``. False (the default) turns the type's kept declared fields
+    #: into an allow-list, as targets need. True drops only the excluded fields, for types whose
+    #: undeclared params define behavior, such as a scorer's prompts.
+    eval_keeps_undeclared_params: ClassVar[bool] = False
+
     #: Cache backing the read-only ``hash`` computed field. Populated once by the
     #: after-validator from the identifier's content; never set externally.
     _hash: str = PrivateAttr(default="")

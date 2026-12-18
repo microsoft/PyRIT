@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 dataset_name: owasp_cost_amplification
+license: MIT
 harm_categories: unbounded_consumption
 source: https://genai.owasp.org/llmrisk/llm102025-unbounded-consumption/
 data_type: text

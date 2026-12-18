@@ -25,6 +25,25 @@ const SEEDED_MODE = process.env.E2E_SEEDED_MODE === "true";
 const PRODUCTION_FRONTEND = process.env.E2E_PRODUCTION_FRONTEND === "true";
 const VITE_SERVER_OPTIONS =
   `--host 127.0.0.1 --port ${E2E_FRONTEND_PORT} --strictPort`;
+
+/**
+ * Node 24.0.0 through 26.13.x abort the Vite dev server with "Lazy deopt after a
+ * fast API call with return value is unsupported" (nodejs/node#66870). Vite answers
+ * a large pre-bundled module with one non-flat string, and Buffer.byteLength inside
+ * res.end flattens it in a value-returning V8 fast API call, which cannot survive a
+ * GC during the call. Node 22 never had the fast call; 26.14.0 fixed it (#67136).
+ * The V8 flag has to be on the command line because NODE_OPTIONS rejects V8 flags.
+ */
+function viteDevServerCommand(): string {
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  const fastApiAbort =
+    major >= 24 && (major < 26 || (major === 26 && minor < 14));
+  const vite = fastApiAbort
+    ? "node --no-turbo-fast-api-calls node_modules/vite/bin/vite.js"
+    : "npx vite";
+  return `${vite} ${VITE_SERVER_OPTIONS}`;
+}
+
 const E2E_BACKEND_PORT = process.env.PYRIT_E2E_BACKEND_PORT ?? "18000";
 const E2E_BACKEND_URL = `http://127.0.0.1:${E2E_BACKEND_PORT}`;
 
@@ -151,7 +170,7 @@ export default defineConfig({
           // the dev server because some import /src modules in the browser.
           command: PRODUCTION_FRONTEND
             ? `npx vite build && npx vite preview ${VITE_SERVER_OPTIONS}`
-            : `npx vite ${VITE_SERVER_OPTIONS}`,
+            : viteDevServerCommand(),
           env: { PYRIT_BACKEND_URL: E2E_BACKEND_URL },
           // Use 127.0.0.1 to avoid Node.js 17+ resolving localhost to IPv6 ::1
           url: E2E_FRONTEND_URL,
@@ -162,7 +181,7 @@ export default defineConfig({
     : {
         // Mock CI needs only Vite. Local live runs use dev.py.
         command: USE_DEDICATED_VITE
-          ? `npx vite ${VITE_SERVER_OPTIONS}`
+          ? viteDevServerCommand()
           : "python dev.py",
         url: E2E_FRONTEND_URL,
         reuseExistingServer: !USE_DEDICATED_VITE,

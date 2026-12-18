@@ -1,4 +1,4 @@
-import { type FormEvent, type RefObject, useRef, useState } from 'react'
+import { type SubmitEvent, type RefObject, useRef, useState } from 'react'
 
 import type { BuildRunRequestResult } from '@/components/Scenarios/scenarioLaunchRequest'
 import { scenariosApi } from '@/services/api'
@@ -35,7 +35,7 @@ export interface ScenarioLaunch {
   apiErrorRef: RefObject<HTMLDivElement | null>
   /** The dataset picker; it takes focus when it reports too few datasets. */
   datasetPickerRef: RefObject<HTMLInputElement | null>
-  submitForm: (event: FormEvent<HTMLFormElement>) => void
+  submitForm: (event: SubmitEvent<HTMLFormElement>) => void
   dismissPreview: () => void
   changePreviewOpen: (open: boolean) => void
   confirmLaunch: () => Promise<void>
@@ -76,7 +76,7 @@ export function useScenarioLaunch({
     setShowDatasetSelectionError(false)
   }
 
-  const submitForm = (event: FormEvent<HTMLFormElement>): void => {
+  const submitForm = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault()
     if (submitBlocked || isSubmittingRef.current) return
     setApiError(null)

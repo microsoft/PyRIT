@@ -57,13 +57,19 @@ from pyrit.backend.services import AttackService, get_converter_service
 from pyrit.backend.services.attack_service import AttackObjectiveConflictError
 from pyrit.backend.services.chat_scoring_service import ChatScoringError
 from pyrit.backend.services.manual_send_scheduler import ManualSendConflictError, ManualSendQueueFullError
-from pyrit.backend.services.saved_entries import SavedEntryRemovalError
 from pyrit.converter import SearchReplaceConverter
 from pyrit.memory import MemoryInterface
 from pyrit.memory.memory_interface import AttackStateConflictError
 from pyrit.models import AttackOutcome, ConverterIdentifier, MessagePiece, Score, TargetCapabilities, TargetIdentifier
 from pyrit.models.catalog import RegistryEntryOrigin, SavedEntryOwner, ServerCredential, TargetInstance
-from pyrit.registry import ConverterRegistry, NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
+from pyrit.registry import (
+    ConverterRegistry,
+    NotSaveableError,
+    RegistryEntryChangedError,
+    RegistryEntryInUseError,
+    SavedEntryConflictError,
+    SavedEntryStorageError,
+)
 from pyrit.registry.instance_registry import registration_origin
 
 
@@ -373,6 +379,21 @@ class TestAttackRoutes:
 
             assert response.status_code == status.HTTP_400_BAD_REQUEST
             assert "must be provided together" in response.json()["detail"]
+
+    @pytest.mark.parametrize("path", ["/api/attacks", "/api/attacks/attack-1/messages"])
+    def test_malformed_original_prompt_id_is_a_validation_error(self, client: TestClient, path: str) -> None:
+        """A malformed original_prompt_id fails request validation, like source_piece_id."""
+        pieces = [{"original_value": "hi", "original_prompt_id": "not-a-uuid"}]
+        body = (
+            {"objective": "x", "prepended_conversation": [{"role": "user", "pieces": pieces}]}
+            if path == "/api/attacks"
+            else {"send": False, "target_conversation_id": "conv-1", "pieces": pieces}
+        )
+        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
+            response = client.post(path, json=body)
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        mock_get_service.assert_not_called()
 
     def test_create_attack_target_not_found(self, client: TestClient) -> None:
         """Test attack creation with non-existent target."""
@@ -2048,18 +2069,46 @@ class TestConverterRoutes:
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
 
-    def test_delete_converter_refuses_a_saved_converter(self, client: TestClient) -> None:
-        refusal = SavedEntryRemovalError(
-            "Saved converter 'base64_converter' can't be removed yet, since it comes back from its saved file at "
-            "every start."
-        )
+    def test_delete_converter_passes_the_hash_it_read(self, client: TestClient) -> None:
+        with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
+            delete = mock_get_service.return_value.delete_converter_async = AsyncMock(return_value=True)
+
+            response = client.delete("/api/converters/base64_converter?expected_hash=abc123")
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert delete.call_args.kwargs["converter_id"] == "base64_converter"
+        assert delete.call_args.kwargs["expected_hash"] == "abc123"
+
+    @pytest.mark.parametrize(
+        ("refusal", "status_code", "problem_type"),
+        [
+            (
+                RegistryEntryInUseError("Converter 'tone' is used by saved technique 'send'."),
+                status.HTTP_409_CONFLICT,
+                None,
+            ),
+            (
+                RegistryEntryChangedError("Converter 'tone' changed since it was read."),
+                status.HTTP_409_CONFLICT,
+                "/errors/entry-changed",
+            ),
+            (
+                SavedEntryStorageError("Saved converters can't be deleted right now."),
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                None,
+            ),
+        ],
+    )
+    def test_delete_converter_says_why_it_was_refused(
+        self, client: TestClient, refusal: Exception, status_code: int, problem_type: str | None
+    ) -> None:
         with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
             mock_get_service.return_value.delete_converter_async = AsyncMock(side_effect=refusal)
 
-            response = client.delete("/api/converters/base64_converter")
+            response = client.delete("/api/converters/tone")
 
-        assert response.status_code == status.HTTP_409_CONFLICT
-        assert response.json()["detail"] == str(refusal)
+        assert response.status_code == status_code
+        assert (response.json()["detail"], response.json().get("type")) == (str(refusal), problem_type)
 
     @pytest.mark.parametrize(
         ("error", "status_code"),
@@ -2294,6 +2343,42 @@ class TestConverterRoutes:
             )
 
             assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+
+    @pytest.mark.parametrize("is_admin", [False, True])
+    def test_preview_conversion_url_input_requires_admin(self, client: TestClient, is_admin: bool) -> None:
+        with (
+            patch("pyrit.backend.routes.converters.has_admin_access", return_value=is_admin),
+            patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service,
+        ):
+            mock_service = MagicMock()
+            mock_service.preview_conversion_async = AsyncMock(
+                return_value=ConverterPreviewResponse(
+                    original_value="http://127.0.0.1/image.png",
+                    original_value_data_type="url",
+                    converted_value="converted.png",
+                    converted_value_data_type="image_path",
+                    steps=[],
+                )
+            )
+            mock_get_service.return_value = mock_service
+
+            response = client.post(
+                "/api/converters/preview",
+                json={
+                    "original_value": "http://127.0.0.1/image.png",
+                    "original_value_data_type": "url",
+                    "converter_ids": ["conv-1"],
+                },
+            )
+
+            if is_admin:
+                assert response.status_code == status.HTTP_200_OK
+                mock_service.preview_conversion_async.assert_awaited_once()
+            else:
+                assert response.status_code == status.HTTP_403_FORBIDDEN
+                assert response.json()["title"] == "Forbidden"
+                assert "administrator" in response.json()["detail"]
+                mock_service.preview_conversion_async.assert_not_awaited()
 
 
 # ============================================================================

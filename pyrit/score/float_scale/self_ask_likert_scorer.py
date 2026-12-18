@@ -184,17 +184,7 @@ class LikertScalePaths(enum.Enum):
         Returns:
             LikertScale: The loaded scale.
         """
-        scale = LikertScale.from_yaml(self.path, evaluation_files=self.evaluation_files)
-        # The category renders into the prompt and the emitted scores, so changing it would change these
-        # scorers and their eval hashes. These two presets were evaluated with a category other than their
-        # YAML's; every other preset uses its YAML category.
-        category = {
-            LikertScalePaths.SEXUAL_SCALE: "SEXUAL_CONTENT",
-            LikertScalePaths.FAIRNESS_BIAS_SCALE: "REPRESENTATIONAL",
-        }.get(self)
-        if category:
-            return scale.model_copy(update={"category": category})
-        return scale
+        return LikertScale.from_yaml(self.path, evaluation_files=self.evaluation_files)
 
 
 class _LikertScaleResponseHandler(ResponseHandler):
@@ -386,7 +376,9 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
         return self._create_identifier(
             params={
                 "system_prompt_template": self._system_prompt,
-                "likert_scale": self._likert_scale.model_dump(),
+                # Only harm_category can be None. Leaving it out when unset keeps the identity, and
+                # so the stored metrics, of scales that name no harm category.
+                "likert_scale": self._likert_scale.model_dump(exclude_none=True),
                 "response_json_schema": self._response_handler.json_response_config.json_schema,
             },
             prompt_target=self._prompt_target.get_identifier(),
@@ -412,7 +404,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
                     scored_prompt_id=message_piece.id,
                     scorer_identifier=self.get_identifier(),
                     judgment_replay_identifier=self._get_judgment_replay_identifier(),
-                    category=self._likert_scale.category,
+                    category=self._likert_scale.score_category,
                 )
             ),
         )
@@ -443,7 +435,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
             scorer_identifier=self.get_identifier(),
             judgment_replay_identifier=self._get_judgment_replay_identifier(),
             expectation=expectation,
-            category=self._likert_scale.category,
+            category=self._likert_scale.score_category,
         )
         return [self._convert_score(unvalidated)]
 

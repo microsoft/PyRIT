@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import threading
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -154,6 +155,23 @@ class TestPromptIntelDatasetFetch:
         assert dataset.seeds[0].value == record["prompt"]
         assert dataset.seeds[0].date_added is None
         assert dataset.seeds[1].date_added is not None
+
+    async def test_fetch_pages_off_the_event_loop_thread_async(
+        self, *, api_key: str, mock_promptintel_response: dict[str, Any]
+    ) -> None:
+        loop_thread = threading.get_ident()
+        fetch_threads: list[int] = []
+
+        def fetch_all_prompts() -> list[dict[str, Any]]:
+            fetch_threads.append(threading.get_ident())
+            return mock_promptintel_response["data"]
+
+        loader = _PromptIntelDataset(api_key=api_key)
+        with patch.object(loader, "_fetch_all_prompts", side_effect=fetch_all_prompts):
+            await loader.fetch_dataset_async()
+
+        assert len(fetch_threads) == 1
+        assert fetch_threads[0] != loop_thread
 
     async def test_fetch_no_api_key_raises(self):
         with patch.dict("os.environ", {}, clear=True):

@@ -36,6 +36,7 @@ from pyrit.executor.attack.component.adversarial_conversation_manager import (
 from pyrit.executor.attack.core.attack_config import (
     DEFAULT_ADVERSARIAL_FIRST_MESSAGE,
     DEFAULT_ADVERSARIAL_PROMPT_TEMPLATE,
+    AdversarialPromptRequirements,
 )
 from pyrit.models import (
     JSON_SCHEMA_METADATA_KEY,
@@ -380,6 +381,14 @@ def _adversarial_config(**overrides) -> AttackAdversarialConfig:
     return AttackAdversarialConfig(**kwargs)
 
 
+def _requirements(*, user_messages: bool) -> AdversarialPromptRequirements:
+    return AdversarialPromptRequirements(
+        default_system_prompt_path="unused.yaml",
+        system_prompt_parameters=("objective",),
+        accepts_user_messages=user_messages,
+    )
+
+
 def _param_system_prompt(*, schema: dict | None = None) -> SeedPrompt:
     # A SeedPrompt system prompt that declares the ``objective`` parameter the resolver validates.
     return SeedPrompt(
@@ -403,9 +412,7 @@ class TestResolveConfig:
                 first_message=None,
                 adversarial_prompt_template=None,
             ),
-            default_system_prompt_path="unused.yaml",
-            system_prompt_required_parameters=["objective"],
-            resolve_user_messages=True,
+            requirements=_requirements(user_messages=True),
         )
         assert resolved.first_message is not None
         assert resolved.first_message.value == DEFAULT_ADVERSARIAL_FIRST_MESSAGE
@@ -420,9 +427,7 @@ class TestResolveConfig:
                 first_message="open {{ objective }}",
                 adversarial_prompt_template="{{ feedback_text }}",
             ),
-            default_system_prompt_path="unused.yaml",
-            system_prompt_required_parameters=["objective"],
-            resolve_user_messages=True,
+            requirements=_requirements(user_messages=True),
         )
         assert isinstance(resolved.first_message, SeedPrompt)
         assert resolved.first_message.value == "open {{ objective }}"
@@ -438,9 +443,7 @@ class TestResolveConfig:
                 first_message=first,
                 adversarial_prompt_template=per_turn,
             ),
-            default_system_prompt_path="unused.yaml",
-            system_prompt_required_parameters=["objective"],
-            resolve_user_messages=True,
+            requirements=_requirements(user_messages=True),
         )
         assert resolved.first_message is first
         assert resolved.next_message_template is per_turn
@@ -450,9 +453,7 @@ class TestResolveConfig:
         # override-mode attacks build the adversarial prompt themselves, so both stay None.
         resolved = _AdversarialConversationManager.resolve_config(
             config=_adversarial_config(system_prompt="system {{ objective }}"),
-            default_system_prompt_path="unused.yaml",
-            system_prompt_required_parameters=["objective"],
-            resolve_user_messages=False,
+            requirements=_requirements(user_messages=False),
         )
         assert resolved.first_message is None
         assert resolved.next_message_template is None
@@ -460,8 +461,7 @@ class TestResolveConfig:
     def test_resolves_inline_system_prompt_string(self):
         resolved = _AdversarialConversationManager.resolve_config(
             config=_adversarial_config(system_prompt="system {{ objective }}"),
-            default_system_prompt_path="unused.yaml",
-            system_prompt_required_parameters=["objective"],
+            requirements=_requirements(user_messages=False),
         )
         assert isinstance(resolved.system_prompt, SeedPrompt)
         assert resolved.system_prompt.value == "system {{ objective }}"
@@ -470,8 +470,7 @@ class TestResolveConfig:
         system = _param_system_prompt()
         resolved = _AdversarialConversationManager.resolve_config(
             config=_adversarial_config(system_prompt=system),
-            default_system_prompt_path="unused.yaml",
-            system_prompt_required_parameters=["objective"],
+            requirements=_requirements(user_messages=False),
         )
         assert resolved.system_prompt is system
 
@@ -479,8 +478,7 @@ class TestResolveConfig:
         with pytest.raises(ValueError, match="needs an objective"):
             _AdversarialConversationManager.resolve_config(
                 config=_adversarial_config(system_prompt=_system_prompt("no parameters here", schema=None)),
-                default_system_prompt_path="unused.yaml",
-                system_prompt_required_parameters=["objective"],
+                requirements=_requirements(user_messages=False),
                 system_prompt_error_message="Adversarial system prompt needs an objective",
             )
 
@@ -492,9 +490,7 @@ class TestResolveConfig:
                     system_prompt=_param_system_prompt(schema=SCHEMA),
                     first_message=_first_message(schema=OTHER_SCHEMA),
                 ),
-                default_system_prompt_path="unused.yaml",
-                system_prompt_required_parameters=["objective"],
-                resolve_user_messages=True,
+                requirements=_requirements(user_messages=True),
             )
 
     def test_override_mode_ignores_first_message_schema_conflict(self):
@@ -504,9 +500,7 @@ class TestResolveConfig:
                 system_prompt=_param_system_prompt(schema=SCHEMA),
                 first_message=_first_message(schema=OTHER_SCHEMA),
             ),
-            default_system_prompt_path="unused.yaml",
-            system_prompt_required_parameters=["objective"],
-            resolve_user_messages=False,
+            requirements=_requirements(user_messages=False),
         )
         assert resolved.first_message is None
 
@@ -514,9 +508,7 @@ class TestResolveConfig:
         with pytest.raises(ValueError, match="First message must be a string or SeedPrompt"):
             _AdversarialConversationManager.resolve_config(
                 config=_adversarial_config(system_prompt="system {{ objective }}", first_message=123),
-                default_system_prompt_path="unused.yaml",
-                system_prompt_required_parameters=["objective"],
-                resolve_user_messages=True,
+                requirements=_requirements(user_messages=True),
             )
 
     def test_raises_on_invalid_next_message_type(self):
@@ -527,9 +519,7 @@ class TestResolveConfig:
                     first_message="open {{ objective }}",
                     adversarial_prompt_template=123,
                 ),
-                default_system_prompt_path="unused.yaml",
-                system_prompt_required_parameters=["objective"],
-                resolve_user_messages=True,
+                requirements=_requirements(user_messages=True),
             )
 
 

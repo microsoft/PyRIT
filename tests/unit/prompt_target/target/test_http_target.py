@@ -3,7 +3,7 @@
 
 import uuid
 from collections.abc import Callable
-from typing import Any
+from typing import Any, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -973,3 +973,27 @@ async def test_identifier_tracks_configured_client_encoding_async(patch_central_
         assert identity.get_identifier().hash != gzip.get_identifier().hash
         assert _target_eval_hash(identity) != _target_eval_hash(gzip)
         assert identity.get_identifier().hash == identity_kwargs.get_identifier().hash
+
+
+class _DerivedHTTPTarget(HTTPTarget):
+    pass
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_cls", [HTTPTarget, _DerivedHTTPTarget])
+def test_with_client_returns_calling_class(target_cls: type[HTTPTarget]) -> None:
+    client = MagicMock(spec=httpx.AsyncClient)
+
+    target = target_cls.with_client(client=client, http_request="POST / HTTP/1.1\nHost: example.com\n\n{PROMPT}")
+
+    assert type(target) is target_cls
+    assert target._client is client
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_with_client_preserves_subclass_type() -> None:
+    target = _DerivedHTTPTarget.with_client(
+        client=MagicMock(spec=httpx.AsyncClient), http_request="POST / HTTP/1.1\nHost: example.com\n\n{PROMPT}"
+    )
+
+    assert_type(target, _DerivedHTTPTarget)

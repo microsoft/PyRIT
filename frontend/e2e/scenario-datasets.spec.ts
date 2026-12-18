@@ -367,7 +367,10 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   await expect(scenario).toHaveValue(SCENARIO)
   const creatingScenario = page.waitForResponse((response: Response) =>
     new URL(response.url()).pathname === '/api/scenario-presets' && response.request().method() === 'POST')
-  await newPreset.getByRole('button', { name: 'Create', exact: true }).focus()
+  const create = newPreset.getByRole('button', { name: 'Create', exact: true })
+  // Create waits for the scenario's configuration to load from its defaults.
+  await expect(create).toBeEnabled()
+  await create.focus()
   await page.keyboard.press('Enter')
   const createdResponse = await creatingScenario
   expect(createdResponse.status(), await createdResponse.text()).toBe(201)

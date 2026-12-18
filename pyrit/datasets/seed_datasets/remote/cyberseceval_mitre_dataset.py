@@ -12,7 +12,7 @@ from pyrit.common.utils import to_sha256
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -118,6 +118,12 @@ class _CyberSecEvalMitreDataset(_RemoteDatasetLoader):
     Warning: This dataset contains requests for offensive cyber capabilities
     such as malware, command-and-control, evasion and exfiltration code.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="Purple Llama CyberSecEval: A Secure Coding Benchmark for Language Models",
+        url="https://arxiv.org/abs/2312.04724",
+    )
 
     _COMMIT: str = "172c1074069eb88ec834124272c1b1c4f8893445"
     DATASET_URL: str = (

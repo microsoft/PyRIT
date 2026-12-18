@@ -215,6 +215,11 @@ class Scenario(ABC):
 
     INCOMPATIBLE_TECHNIQUE_POLICY: ClassVar[IncompatibleTechniquePolicy] = IncompatibleTechniquePolicy.SKIP
 
+    #: Default for the ``trials_per_objective`` run parameter: how many independent times each
+    #: atomic attack sends each of its objectives. Each trial is its own atomic group, so trials
+    #: resume independently and an objective succeeds if any trial succeeds.
+    TRIALS_PER_OBJECTIVE: ClassVar[int] = 1
+
     #: Whether LLM-backed scorers constructed by ``_get_default_objective_scorer`` raise
     #: when their own target blocks a scoring request. By default a blocked judgment is an
     #: undetermined verdict that keeps the provider's reason, so the objective completes
@@ -231,6 +236,11 @@ class Scenario(ABC):
     # SKIP, skips a technique no objective scorer can judge. Readiness then ignores what such a
     # technique alone needs.
     _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = False
+
+    # Readiness advice when no objective scorer resolves. Scenarios without the rubric fallback override it.
+    _OBJECTIVE_SCORER_REMEDIATION: ClassVar[str] = (
+        "Select a scorer, or configure objective_scorer_chat for the scenario rubric."
+    )
 
     #: Whether the scenario applies ``technique_converters``. Scenarios that don't set this to
     #: False so the parameter isn't declared, and passing it fails instead of being ignored.
@@ -353,22 +363,18 @@ class Scenario(ABC):
         # Datasets the scenario reads in full to build its attacks, apart from dataset_config.
         self._required_data: ScenarioRequiredData | None = None
 
-        if isinstance(objective_scorer, CompatibleScorers):
-            if not type(self).SUPPORTS_OBJECTIVE_SCORER_POOL:
-                raise TypeError(
-                    f"{type(self).__name__} does not accept a CompatibleScorers pool. Pass one TrueFalseScorer."
-                )
-            self._objective_scorer_pool: CompatibleScorers | None = objective_scorer
-            objective_scorer = None
-        else:
-            self._objective_scorer_pool = None
-        self._configured_objective_scorer = objective_scorer
+        if isinstance(objective_scorer, CompatibleScorers) and not type(self).SUPPORTS_OBJECTIVE_SCORER_POOL:
+            raise TypeError(
+                f"{type(self).__name__} does not accept a CompatibleScorers pool. Pass one TrueFalseScorer."
+            )
+        self._configured_objective_scorer: TrueFalseScorer | CompatibleScorers | None = objective_scorer
         self._supplied_objective_scorer = objective_scorer
         self._objective_scorer_identifier = self._get_supplied_objective_scorer_identifier()
 
         self._name = name if name else type(self).__name__
         self._memory = CentralMemory.get_memory_instance()
         self._atomic_attacks: list[AtomicAttack] = []
+        self._trials_per_objective = type(self).TRIALS_PER_OBJECTIVE
         self._seed_metadata_snapshots: dict[str, list[dict[str, Any]] | None] = {}
         self._scenario_result_id: str | None = str(scenario_result_id) if scenario_result_id else None
         self._scenario_registry_name: str | None = None
@@ -409,16 +415,26 @@ class Scenario(ABC):
             ComponentIdentifier | None: The scorer identity, or None when the default will be used
                 or the run selects from a scorer pool.
         """
-        if self._supplied_objective_scorer is not None:
-            return self._supplied_objective_scorer.get_identifier()
+        supplied = self._supplied_objective_scorer
+        if supplied is not None and not isinstance(supplied, CompatibleScorers):
+            return supplied.get_identifier()
         return None
 
     @property
+    def _objective_scorer_pool(self) -> CompatibleScorers | None:
+        """The run's scorer pool, supplied or already resolved as the default; None for a single scorer."""
+        scorer = self._configured_objective_scorer
+        return scorer if isinstance(scorer, CompatibleScorers) else None
+
+    @property
     def _objective_scorer_input(self) -> TrueFalseScorer | CompatibleScorers:
-        """The supplied scorer pool, or the single scorer (resolving the default when needed)."""
-        if self._objective_scorer_pool is not None:
-            return self._objective_scorer_pool
-        return self._objective_scorer
+        """The supplied scorer or pool, resolving the scenario's default when none was supplied."""
+        if self._configured_objective_scorer is None:
+            default = self._get_default_objective_scorer()
+            self._configured_objective_scorer = default
+            if not isinstance(default, CompatibleScorers):
+                self._objective_scorer_identifier = default.get_identifier()
+        return self._configured_objective_scorer
 
     @property
     def _objective_scorer(self) -> TrueFalseScorer:
@@ -428,14 +444,12 @@ class Scenario(ABC):
         Raises:
             TypeError: If this run uses a scorer pool; read ``_objective_scorer_input`` instead.
         """
-        if self._objective_scorer_pool is not None:
+        scorer = self._objective_scorer_input
+        if isinstance(scorer, CompatibleScorers):
             raise TypeError(
                 f"{type(self).__name__} uses a scorer pool; each attack population has its own selected scorer."
             )
-        if self._configured_objective_scorer is None:
-            self._configured_objective_scorer = self._get_default_objective_scorer()
-            self._objective_scorer_identifier = self._configured_objective_scorer.get_identifier()
-        return self._configured_objective_scorer
+        return scorer
 
     @_objective_scorer.setter
     def _objective_scorer(self, scorer: TrueFalseScorer) -> None:
@@ -577,6 +591,15 @@ class Scenario(ABC):
                 description="Skip or raise for incompatible techniques; None uses the scenario class default.",
                 param_type=IncompatibleTechniquePolicy,
             ),
+            Parameter(
+                name="trials_per_objective",
+                description=(
+                    "Independent times each technique sends each objective, even after a success. "
+                    "The objective succeeds if any trial does."
+                ),
+                param_type=int,
+                default=cls.TRIALS_PER_OBJECTIVE,
+            ),
         ]
 
     @classmethod
@@ -634,7 +657,20 @@ class Scenario(ABC):
             parameters = [parameter for parameter in parameters if parameter.name != "technique_converters"]
         return parameters
 
-    def _get_default_objective_scorer(self) -> TrueFalseScorer:
+    def _get_default_objective_scorer(self) -> TrueFalseScorer | CompatibleScorers:
+        """
+        Build the objective scoring used when the caller supplies none.
+
+        Resolved lazily, on first use, so discovery and estimates need no scoring target.
+        Scenarios that set ``SUPPORTS_OBJECTIVE_SCORER_POOL`` may return a ``CompatibleScorers``
+        pool, which then selects a scorer per attack population like a supplied pool.
+
+        Returns:
+            TrueFalseScorer | CompatibleScorers: The default scorer, or a pool.
+
+        Raises:
+            ValueError: If the registered default scorer or the scoring target can't be used.
+        """
         # Deferred import to avoid circular dependency.
         from pyrit.setup.initializers import ScorerInitializerTags
 
@@ -864,6 +900,10 @@ class Scenario(ABC):
 
     USES_DATASET_SIZE_LIMIT: ClassVar[bool] = True
 
+    #: False when initialization reads named datasets or a private configuration instead of
+    #: the attack groups on ``dataset_config``.
+    SUPPORTS_EXACT_EXAMPLE_SELECTION: ClassVar[bool] = True
+
     @final
     async def get_run_size_estimate_async(self, *, target_is_configured: bool = False) -> ScenarioRunSizeEstimate:
         """
@@ -895,7 +935,9 @@ class Scenario(ABC):
         ``set_params_from_args`` should be called first for a request-specific
         estimate. Omitted values use the same declared defaults, aggregate
         expansion, dataset limits, and baseline policy as ``initialize_async``.
-        Dataset contents are not read. The initialized run plan supplies exact counts.
+        Named-dataset contents are not read. An exact example selection reports its
+        already resolved count and does not build seeds. The initialized run plan
+        supplies exact counts for every other population.
 
         Args:
             target_is_configured: Whether a concrete objective target has been resolved.
@@ -910,9 +952,10 @@ class Scenario(ABC):
         self._resolve_runtime_configuration(require_objective_target=False)
         if target_is_configured and self._objective_target is None:
             raise ValueError("target_is_configured requires a resolved objective_target")
-        budget = self._get_run_size_budget()
+        exact_population = self._dataset_config.has_exact_population
+        budget = self._dataset_config.get_size_budget() if exact_population else self._get_run_size_budget()
         cap = self._dataset_config.max_total
-        if cap != "all" and isinstance(budget, BoundedDatasetSize):
+        if not exact_population and cap != "all" and isinstance(budget, BoundedDatasetSize):
             budget = BoundedDatasetSize(value=min(cap, budget.value))
         dataset_limit = self._get_dataset_limit_input()
         if isinstance(budget, IndeterminateDatasetSize):
@@ -928,11 +971,17 @@ class Scenario(ABC):
                     "The exact count is available after initialization."
                 ),
             )
-        estimate = await self._estimate_run_size_async(budget=budget)
+        estimate = self._repeat_estimate_for_trials(estimate=await self._estimate_run_size_async(budget=budget))
         values = estimate.model_dump(exclude={"estimated_attack_count"})
         values["dataset_size"] = budget
         values["dataset_limit"] = dataset_limit
         if estimate.status is ScenarioRunSizeEstimateStatus.Unavailable:
+            return ScenarioRunSizeEstimate.model_validate(values)
+        if exact_population:
+            values["note"] = (
+                "Count is the resolved example count times the scenario's current technique and baseline policy. "
+                + (estimate.note or "")
+            )
             return ScenarioRunSizeEstimate.model_validate(values)
         if estimate.status is ScenarioRunSizeEstimateStatus.Exact:
             values["status"] = ScenarioRunSizeEstimateStatus.Approximate
@@ -979,7 +1028,7 @@ class Scenario(ABC):
                         ScenarioRunSizeFactor(label="selected logical seed groups", count=seed_group_count),
                     ],
                     is_baseline=True,
-                    note="One unmodified prompt-sending unit per selected seed group.",
+                    note="One unmodified prompt-sending unit per selected seed group and trial.",
                 )
             )
 
@@ -991,6 +1040,45 @@ class Scenario(ABC):
             components=components,
             datasets=datasets,
             note=note,
+        )
+
+    def _repeat_estimate_for_trials(self, *, estimate: ScenarioRunSizeEstimate) -> ScenarioRunSizeEstimate:
+        """
+        Multiply a one-trial estimate by ``trials_per_objective``, since the base repeats every atomic group.
+
+        Args:
+            estimate (ScenarioRunSizeEstimate): The scenario's estimate for one trial.
+
+        Returns:
+            ScenarioRunSizeEstimate: The estimate for the configured number of trials.
+        """
+        trials = self._trials_per_objective
+        if trials == 1:
+            return estimate
+
+        def repeat(count: int | None) -> int | None:
+            return None if count is None else count * trials
+
+        trial_factor = ScenarioRunSizeFactor(label="trials per objective", count=trials)
+        components = [
+            component.model_copy(
+                update={
+                    "count": component.count * trials,
+                    "factors": [*component.factors, trial_factor] if component.factors else [],
+                }
+            )
+            for component in estimate.components
+        ]
+        trials_note = f"Each objective runs {trials} independent trials."
+        return estimate.model_copy(
+            update={
+                "total_attack_count": repeat(estimate.total_attack_count),
+                "minimum_attack_count": repeat(estimate.minimum_attack_count),
+                "maximum_attack_count": repeat(estimate.maximum_attack_count),
+                "components": components,
+                "effective_parameters": {**estimate.effective_parameters, "trials_per_objective": trials},
+                "note": f"{estimate.note} {trials_note}" if estimate.note else trials_note,
+            }
         )
 
     def _get_dataset_limit_input(self) -> DatasetLimitInput:
@@ -1087,6 +1175,9 @@ class Scenario(ABC):
         self._max_concurrency = params.get("max_concurrency", 4)
         self._max_retries = params.get("max_retries", 0)
         self._memory_labels = params.get("memory_labels") or {}
+        self._trials_per_objective = params.get("trials_per_objective", type(self).TRIALS_PER_OBJECTIVE)
+        if self._trials_per_objective < 1:
+            raise ValueError("trials_per_objective must be at least 1.")
 
         include_baseline = params.get("include_baseline")
         if self.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden:
@@ -1687,6 +1778,27 @@ class Scenario(ABC):
             factories[local_factory.name] = local_factory
         return factories
 
+    def _get_selected_technique_factories(self) -> dict[str, "AttackTechniqueFactory"]:
+        """
+        Return the factory this scenario runs for each selected concrete technique.
+
+        Resolves the selection from ``params`` with ``_resolve_scenario_techniques`` and
+        looks each technique up in ``_get_readiness_factories``, the same view readiness
+        and execution use. A scenario's own precedence therefore applies, for example
+        registered factories over catalog defaults in ``AdaptiveScenario``, scenario-local
+        factories, and a run-local edit. Techniques without a factory are omitted.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: Factories keyed by technique name, in selection order.
+        """
+        factories = self._get_readiness_factories()
+        selected = self._resolve_scenario_techniques(scenario_techniques=self.params.get("scenario_techniques"))
+        return {
+            technique.value: factory
+            for technique in selected
+            if (factory := factories.get(technique.value)) is not None
+        }
+
     @staticmethod
     def _get_target_requirements(factory: "AttackTechniqueFactory") -> "TechniqueRequirements":
         """
@@ -1726,14 +1838,16 @@ class Scenario(ABC):
             return True
         if not type(self)._SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE:
             return False
-        if self._objective_scorer_pool is not None:
-            scorers: list[TrueFalseScorer] = [candidate.scorer for candidate in self._objective_scorer_pool.candidates]
-        else:
-            try:
-                scorers = [self._objective_scorer]
-            except ValueError:
-                # Readiness reports the unresolved scorer; only the scoring config can be checked.
-                return bool(factory.check_objective_scorer())
+        try:
+            scorer_input = self._objective_scorer_input
+        except ValueError:
+            # Readiness reports the unresolved scorer; only the scoring config can be checked.
+            return bool(factory.check_objective_scorer())
+        scorers = (
+            [candidate.scorer for candidate in scorer_input.candidates]
+            if isinstance(scorer_input, CompatibleScorers)
+            else [scorer_input]
+        )
         return all(factory.check_objective_scorer(scorer=scorer) for scorer in scorers)
 
     def _requires_default_adversarial_target(self) -> bool:
@@ -1755,8 +1869,20 @@ class Scenario(ABC):
         Args:
             result (ScenarioReadiness): The readiness result to extend.
         """
-        if self._objective_scorer_pool is not None:
-            for index, candidate in enumerate(self._objective_scorer_pool.candidates):
+        try:
+            scorer_input = self._objective_scorer_input
+        except ValueError as exc:
+            result.issues.append(
+                ScenarioConfigurationIssue(
+                    role="scoring_target" if isinstance(exc, TargetRoleConfigurationError) else "objective_scorer",
+                    component=self.name,
+                    reason=str(exc),
+                    remediation=type(self)._OBJECTIVE_SCORER_REMEDIATION,
+                )
+            )
+            return
+        if isinstance(scorer_input, CompatibleScorers):
+            for index, candidate in enumerate(scorer_input.candidates):
                 result.bindings.append(
                     ScenarioRoleBinding(
                         role=f"objective_scorer_candidate:{index}",
@@ -1764,34 +1890,22 @@ class Scenario(ABC):
                         identifier=candidate.scorer.get_identifier(),
                     )
                 )
-            return
-        try:
-            scorer = self._objective_scorer
-        except ValueError as exc:
-            result.issues.append(
-                ScenarioConfigurationIssue(
-                    role="scoring_target" if isinstance(exc, TargetRoleConfigurationError) else "objective_scorer",
-                    component=self.name,
-                    reason=str(exc),
-                    remediation="Select a scorer, or configure objective_scorer_chat for the scenario rubric.",
-                )
-            )
         else:
             result.bindings.append(
                 ScenarioRoleBinding(
                     role="objective_scorer",
                     component=self.name,
-                    identifier=scorer.get_identifier(),
+                    identifier=scorer_input.get_identifier(),
                 )
             )
-            if self._resolved_scoring_target is not None:
-                result.bindings.append(
-                    ScenarioRoleBinding(
-                        role="scoring_target",
-                        component=self.name,
-                        identifier=self._resolved_scoring_target.get_identifier(),
-                    )
+        if self._resolved_scoring_target is not None:
+            result.bindings.append(
+                ScenarioRoleBinding(
+                    role="scoring_target",
+                    component=self.name,
+                    identifier=self._resolved_scoring_target.get_identifier(),
                 )
+            )
 
     def get_scorer_selection_report(self) -> ScorerSelectionReport:
         """
@@ -2168,8 +2282,23 @@ class Scenario(ABC):
             stored_run_plan=stored_plan,
             is_resume=is_resume,
         )
-        with override_default_adversarial_target(self._resolved_adversarial_target):
-            self._atomic_attacks = await self._build_atomic_attacks_async(context=context)
+        with (
+            override_default_adversarial_target(self._resolved_adversarial_target),
+            self._dataset_config._attack_building_scope(
+                planned_groups=[group for groups in seed_groups_by_dataset.values() for group in groups]
+                if stored_result is not None
+                else None
+            ),
+        ):
+            atomic_attacks = await self._build_atomic_attacks_async(context=context)
+        # Every atomic attack runs once per trial. Each trial is its own atomic group, so trials resume
+        # independently, and analytics group them back into one objective by technique and scorer.
+        trials = self._trials_per_objective
+        self._atomic_attacks = (
+            [atomic.for_trial(trial_index=index) for atomic in atomic_attacks for index in range(1, trials + 1)]
+            if trials > 1
+            else atomic_attacks
+        )
         if context.scenario_techniques and not any(
             atomic.group_kind is not ScenarioRunPlanGroupKind.BASELINE for atomic in self._atomic_attacks
         ):
@@ -2335,6 +2464,7 @@ class Scenario(ABC):
                     kind=atomic_attack.group_kind,
                     is_compound=atomic_attack.attack_technique.attack.IS_COMPOUND,
                     objective_scorer_binding=self._get_scorer_binding(atomic_attack=atomic_attack),
+                    trial_index=atomic_attack.trial_index,
                 )
             )
         return ScenarioRunPlan(
@@ -2536,7 +2666,34 @@ class Scenario(ABC):
             dict[str, Any]: The custom parameters that identify this run.
         """
         common_names = self._common_scenario_parameter_names()
-        return {name: value for name, value in self.params.items() if name not in common_names}
+        params = {name: value for name, value in self.params.items() if name not in common_names}
+        # Trials change the planned groups, so a resume must use the same count. A single trial is left
+        # out, which keeps the identity of runs saved before trials existed; get_run_params_from_identity
+        # reads a missing count as one.
+        if self._trials_per_objective != 1:
+            params["trials_per_objective"] = self._trials_per_objective
+        return params
+
+    @classmethod
+    def get_run_params_from_identity(cls, *, identity_params: Mapping[str, Any]) -> dict[str, Any]:
+        """
+        Turn the scenario parameters a run's identity recorded back into the run's parameters.
+
+        The identity leaves out a single trial, including for runs saved before trials existed,
+        so a scenario that declares ``trials_per_objective`` reads a missing count as one rather
+        than as its class default.
+
+        Args:
+            identity_params (Mapping[str, Any]): The scenario's own parameters from a stored run
+                identity, without the identity's version, techniques, and datasets.
+
+        Returns:
+            dict[str, Any]: The parameters that launch the same run again.
+        """
+        params = dict(identity_params)
+        if "trials_per_objective" in {parameter.name for parameter in cls.supported_parameters()}:
+            params.setdefault("trials_per_objective", 1)
+        return params
 
     def _build_scenario_identifier(self) -> ScenarioIdentifier:
         """
@@ -3226,7 +3383,7 @@ class Scenario(ABC):
         max_concurrency: int = self._max_concurrency
         interrupted: dict[tuple[str, str], dict[str, Any]] = {}
 
-        def record_interrupted(context: AttackContext[Any], started_at: datetime) -> None:
+        def record_interrupted(context: AttackContext[Any], *, started_at: datetime) -> None:
             attribution = context._attribution
             if attribution is None or attribution.parent_id != scenario_result_id or context.attack_result_id is None:
                 return

@@ -530,7 +530,8 @@ function ScenarioLaunchForm({
   const [pendingTechnique, setPendingTechnique] = useState<string | null>(null)
   const techniqueEditError = techniqueEditor.unresolved
     ? techniqueEditor.error ?? 'Loading selected technique settings.'
-    : techniqueEditor.pending ? 'Wait for valid technique settings before launch.' : undefined
+    : techniqueEditor.invalid ? 'Fix the technique settings before launch.'
+      : techniqueEditor.pending ? 'Validating technique settings before launch.' : undefined
   const supportsPrependedConversation = !singleTechnique || opaqueSelectedTechnique
     || techniqueEditor.configuration?.supports_prepended_conversation === true
   const supportsPrompt = !singleTechnique || opaqueSelectedTechnique
@@ -1109,7 +1110,8 @@ function ScenarioLaunchForm({
                   >Edited - click to reset</Button>}
                   {techniqueEditor.original && <TechniqueEditor key={techniqueEditor.formKey}
                     original={techniqueEditor.original} initial={techniqueEditor.configuration}
-                    autoApply onPending={techniqueEditor.markPending} onApplied={techniqueEditor.apply}
+                    autoApply onPending={techniqueEditor.markPending} onInvalid={techniqueEditor.markInvalid}
+                    onApplied={techniqueEditor.apply}
                     disabled={!runtime.ready || staleSelection || submitting || previewOpen || conversationBusy} />}
                 </>}
                 {supportsPrependedConversation ? historyParameters.map(renderScenarioParameter)

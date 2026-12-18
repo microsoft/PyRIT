@@ -4,7 +4,7 @@
 """Tests for the DatasetConfiguration base class and DatasetAttackConfiguration."""
 
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -854,3 +854,22 @@ class TestDatasetConfigurationFilters:
         config.update_filters(filters={"harm_categories": ["cyber"]})
         await config.get_attack_seed_groups_async()
         mock_memory.get_seeds_async.assert_called_with(dataset_name="d1", harm_categories=["cyber"])
+
+
+class _DerivedCompoundDatasetAttackConfiguration(CompoundDatasetAttackConfiguration):
+    pass
+
+
+@pytest.mark.parametrize("config_cls", [CompoundDatasetAttackConfiguration, _DerivedCompoundDatasetAttackConfiguration])
+def test_per_dataset_returns_calling_class(config_cls: type[CompoundDatasetAttackConfiguration]) -> None:
+    with pytest.warns(DeprecationWarning, match="per_dataset"):
+        config = config_cls.per_dataset(dataset_names=["a", "b"])
+
+    assert type(config) is config_cls
+
+
+def test_per_dataset_preserves_subclass_type() -> None:
+    with pytest.warns(DeprecationWarning, match="per_dataset"):
+        config = _DerivedCompoundDatasetAttackConfiguration.per_dataset(dataset_names=["a"])
+
+    assert_type(config, _DerivedCompoundDatasetAttackConfiguration)

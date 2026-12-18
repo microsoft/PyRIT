@@ -24,5 +24,10 @@ export const useTechniqueEditorStyles = makeStyles({
   select: { width: '100%', minWidth: 0, '& select': { width: '100%', minWidth: 0 } },
   section: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalS },
   prompt: { minHeight: '7rem' },
+  adversarialPrompt: { minHeight: '7rem', maxHeight: '30vh' },
+  // Reset keeps its place whether or not Edited shows, so the prompt doesn't move while typing.
+  promptControls: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: tokens.spacingHorizontalS },
+  edited: { color: tokens.colorNeutralForeground3 },
+  templateVariable: { whiteSpace: 'nowrap' },
   action: { ...mobileTouchTargetHeight },
 })

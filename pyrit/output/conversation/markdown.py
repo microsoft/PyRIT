@@ -8,9 +8,11 @@ import logging
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import quote, quote_from_bytes
 
 from pyrit.common import get_file_mime_type
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
+from pyrit.output._markdown_utils import escape_markdown_text, fence_markdown_code
 from pyrit.output.conversation.base import ConversationPrinterBase
 from pyrit.output.conversation.source import ConversationSource, MemoryConversationSource
 from pyrit.output.score.markdown import MarkdownScorePrinter
@@ -237,7 +239,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         block_lines = [
             "> **💭 Reasoning**",
             "> *Provider-generated summary (not raw chain-of-thought)*",
-            *(f"> {line}" if line else ">" for line in summary.splitlines()),
+            *(f"> {escape_markdown_text(line)}" if line else ">" for line in summary.splitlines()),
         ]
         return ["\n".join(block_lines) + "\n"]
 
@@ -266,10 +268,10 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
 
         if show_original and piece.converted_value != piece.original_value:
             lines.append("**Original:**\n")
-            lines.append(f"{piece.original_value}\n")
+            lines.append(f"{escape_markdown_text(piece.original_value)}\n")
             lines.append("\n**Converted:**\n")
 
-        lines.append(f"{piece.converted_value}\n")
+        lines.append(f"{escape_markdown_text(piece.converted_value)}\n")
 
         return lines
 
@@ -304,6 +306,10 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
     @staticmethod
     def _format_link_path(path: str) -> str:
         """Return a markdown-friendly link path for notebook renderers."""
+        if path.lower().startswith(("http://", "https://")):
+            # Escape CommonMark delimiters without changing the URL sent to storage.
+            url = quote(path, safe=":/?#[]@!$&'()*+,;=%")
+            return url.replace("&", "&amp;").replace("(", r"\(").replace(")", r"\)")
         path_obj = Path(path).resolve()
         cwd = Path.cwd().resolve()
         try:
@@ -318,7 +324,10 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
                 return path_obj.as_uri()
             except ValueError:
                 return str(path_obj).replace("\\", "/")
-        return relative_path.replace("\\", "/")
+        posix_path = Path(relative_path).as_posix()
+        if os.name == "posix":
+            return quote_from_bytes(os.fsencode(posix_path))
+        return quote(posix_path)
 
     def _maybe_blur_image_on_disk(self, *, image_path: str) -> str | None:
         """
@@ -403,9 +412,8 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         lines: list[str] = []
         lines.append("**Error Response:**\n")
         lines.append(f"*Error Type: {piece.response_error}*\n")
-        lines.append("```json")
-        lines.append(piece.converted_value)
-        lines.append("```\n")
+        lines.extend(fence_markdown_code(piece.converted_value, info="json"))
+        lines.append("")
         return lines
 
     async def _format_message_scores_async(
@@ -430,7 +438,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
             scores = await self._get_piece_scores_async(piece=piece, objective_scores=objective_scores)
             if scores:
                 lines.append("\n##### Scores\n")
-                lines.extend(self._score_printer._format_score(score, indent="") for score in scores)
+                lines.extend(self._score_printer._format_score(score=score, indent="") for score in scores)
                 lines.append("")
         return lines
 

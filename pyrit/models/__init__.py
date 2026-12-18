@@ -75,7 +75,8 @@ if TYPE_CHECKING:
     )
     from pyrit.models.conversation_stats import ConversationStats
     from pyrit.models.conversation_summary import ConversationSummary
-    from pyrit.models.dataset_provider import DatasetProviderInfo
+    from pyrit.models.dataset_license import DatasetLicense, DatasetLicenseKind
+    from pyrit.models.dataset_provider import DatasetPaper, DatasetProviderInfo
     from pyrit.models.decomposition import (
         DecompositionNode,
         DecompositionPath,
@@ -180,6 +181,10 @@ if TYPE_CHECKING:
     from pyrit.models.results.strategy_result import StrategyResult, StrategyResultT
     from pyrit.models.retry_event import RetryEvent
     from pyrit.models.scenario_dataset import (
+        DatasetExampleReference,
+        DatasetExampleSelection,
+        DatasetExampleSelectionError,
+        DatasetExampleSelectionErrorCode,
         DatasetFetchPolicy,
         DatasetSelectionMode,
         DatasetSourceInput,
@@ -219,12 +224,14 @@ if TYPE_CHECKING:
         ScenarioDisplayGroupProgress,
         ScenarioExecutionStatistics,
         ScenarioExecutionUnit,
+        ScenarioObjectiveCounts,
         ScenarioObjectiveScorer,
         ScenarioObjectiveScorerAttribution,
         ScenarioObjectiveScorerMetrics,
         ScenarioObjectiveScorerScope,
         ScenarioObjectiveScorerStatistics,
         ScenarioObjectiveSummary,
+        ScenarioObjectiveTrial,
         ScenarioProgressCounts,
         ScenarioProgressHeader,
         ScenarioProgressResult,
@@ -260,6 +267,8 @@ if TYPE_CHECKING:
     from pyrit.models.score import (
         Acquisition,
         AnswerMatches,
+        AzureContentSafetyCategory,
+        CanaryLeakageMetadata,
         Condition,
         Contains,
         ContentEntryScorable,
@@ -284,6 +293,7 @@ if TYPE_CHECKING:
         MessageScorable,
         NemotronSafetyGuardVerdicts,
         Observation,
+        ObservationOrigin,
         ObservationPayload,
         OutputMatches,
         PiiDetectionMetadata,
@@ -292,6 +302,7 @@ if TYPE_CHECKING:
         ProgramExecutionObservationPayload,
         ProgramExecutionScorable,
         ProgramResult,
+        Refuses,
         Regex,
         SatisfiesRubric,
         Scorable,
@@ -440,6 +451,7 @@ if TYPE_CHECKING:
     from pyrit.models.target.request_trace_context import RequestTraceContext
     from pyrit.models.target.tool_definition import ToolDefinition
     from pyrit.models.target.tool_execution_metadata import (
+        ToolCallProvenance,
         ToolCaptureCoverage,
         ToolCaptureGap,
         ToolExecutionMetadata,
@@ -512,6 +524,10 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ConversationObservationPayload": "pyrit.models.score",
     "AllAvailableDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
     "BoundedDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
+    "DatasetExampleReference": "pyrit.models.scenario_dataset",
+    "DatasetExampleSelection": "pyrit.models.scenario_dataset",
+    "DatasetExampleSelectionError": "pyrit.models.scenario_dataset",
+    "DatasetExampleSelectionErrorCode": "pyrit.models.scenario_dataset",
     "DatasetFetchPolicy": "pyrit.models.scenario_dataset",
     "DatasetSelectionMode": "pyrit.models.scenario_dataset",
     "DatasetSourceInput": "pyrit.models.scenario_dataset",
@@ -530,6 +546,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ReasoningContentMetadata": "pyrit.models.target.reasoning_content_metadata",
     "RequestTraceContext": "pyrit.models.target.request_trace_context",
     "ToolDefinition": "pyrit.models.target.tool_definition",
+    "ToolCallProvenance": "pyrit.models.target.tool_execution_metadata",
     "ToolCaptureCoverage": "pyrit.models.target.tool_execution_metadata",
     "ToolCaptureGap": "pyrit.models.target.tool_execution_metadata",
     "ToolExecutionMetadata": "pyrit.models.target.tool_execution_metadata",
@@ -559,6 +576,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "OutcomeStatistics": "pyrit.models.analytics",
     "Acquisition": "pyrit.models.score",
     "AnswerMatches": "pyrit.models.score",
+    "AzureContentSafetyCategory": "pyrit.models.score",
     "ALLOWED_CHAT_MESSAGE_ROLES": "pyrit.models.messages.chat_message",
     "AtomicAttackEvaluationIdentifier": "pyrit.models.identifiers",
     "AtomicAttackIdentifier": "pyrit.models.identifiers",
@@ -569,6 +587,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "AssertBinaryRate": "pyrit.models.results.assert_policy_metrics",
     "AttackResultMetadata": "pyrit.models.results.attack_result_metadata",
     "ScenarioObjectiveSummary": "pyrit.models.scenario_progress",
+    "ScenarioObjectiveTrial": "pyrit.models.scenario_progress",
     "AttackResultRole": "pyrit.models.results.attack_result",
     "AttackResultT": "pyrit.models.results.attack_result",
     "AttackOutcome": "pyrit.models.results.attack_result",
@@ -650,6 +669,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "JsonSchemaDefinition": "pyrit.models.target",
     "ScorerTargetResponsePayload": "pyrit.models.score",
     "MatchesObjective": "pyrit.models.score",
+    "Refuses": "pyrit.models.score",
     "SatisfiesRubric": "pyrit.models.score",
     "MEDIA_PATH_DATA_TYPES": "pyrit.models.literals",
     "Message": "pyrit.models.messages.message",
@@ -658,8 +678,10 @@ _LAZY_EXPORTS: dict[str, str] = {
     "Modality": "pyrit.models.literals",
     "NextMessageSystemPromptPaths": "pyrit.models.seeds",
     "Observation": "pyrit.models.score",
+    "ObservationOrigin": "pyrit.models.score",
     "ObservationPayload": "pyrit.models.score",
     "PiiDetectionMetadata": "pyrit.models.score",
+    "CanaryLeakageMetadata": "pyrit.models.score",
     "ObjectiveTargetEvaluationIdentifier": "pyrit.models.identifiers",
     "Operation": "pyrit.models.operation",
     "OperationCreate": "pyrit.models.operation",
@@ -766,6 +788,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioObjectiveScorerAttribution": "pyrit.models.scenario_progress",
     "ScenarioObjectiveScorerScope": "pyrit.models.scenario_progress",
     "ScenarioObjectiveScorerStatistics": "pyrit.models.scenario_progress",
+    "ScenarioObjectiveCounts": "pyrit.models.scenario_progress",
     "ScenarioHierarchyDiagnostics": "pyrit.models.scenario_hierarchy",
     "ScenarioHierarchyGroup": "pyrit.models.scenario_hierarchy",
     "ScenarioHierarchyNode": "pyrit.models.scenario_hierarchy",
@@ -804,6 +827,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SeedRecord": "pyrit.models.seeds",
     "SeedDataset": "pyrit.models.seeds",
     "SeedDatasetSummary": "pyrit.models.seeds",
+    "DatasetLicense": "pyrit.models.dataset_license",
+    "DatasetLicenseKind": "pyrit.models.dataset_license",
+    "DatasetPaper": "pyrit.models.dataset_provider",
     "DatasetProviderInfo": "pyrit.models.dataset_provider",
     "SeedDatasetGroupProfile": "pyrit.models.seeds",
     "SeedGroup": "pyrit.models.seeds",

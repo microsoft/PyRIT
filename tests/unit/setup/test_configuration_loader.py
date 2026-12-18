@@ -1113,6 +1113,23 @@ def test_load_with_overrides_rejects_scenario_config_block():
         config_path.unlink()
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_load_with_overrides_rejects_directory_in_place_of_default_config(tmp_path: pathlib.Path, strict: bool) -> None:
+    config_path = tmp_path / ".pyrit_conf"
+    config_path.mkdir()
+
+    with (
+        mock.patch("pyrit.setup.configuration_loader.DEFAULT_CONFIG_PATH", config_path),
+        pytest.raises(ValueError) as error,
+    ):
+        ConfigurationLoader.load_with_overrides(strict=strict)
+
+    assert str(config_path) in str(error.value)
+    assert "not a regular file" in str(error.value)
+    assert "Docker" in str(error.value)
+    assert "replace it with a file" in str(error.value)
+
+
 def test_load_with_overrides_rejects_scenario_block_in_default_config(tmp_path):
     config_path = tmp_path / ".pyrit_conf"
     config_path.write_text("scenario:\n  name: scam\n", encoding="utf-8")

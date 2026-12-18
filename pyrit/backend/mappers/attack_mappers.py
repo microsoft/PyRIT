@@ -14,14 +14,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from azure.identity.aio import DefaultAzureCredential
-from azure.storage.blob import ContainerSasPermissions, generate_container_sas
+from azure.storage.blob import BlobSasPermissions, UserDelegationKey, generate_blob_sas
 from azure.storage.blob.aio import BlobServiceClient
 
 from pyrit.backend.mappers._preview import format_last_message_preview
@@ -54,6 +53,7 @@ logger = logging.getLogger(__name__)
 _LEGACY_MANUAL_ATTACK_PLACEHOLDER = "Manual attack via GUI"
 
 if TYPE_CHECKING:
+    import uuid
     from collections.abc import Sequence
 
     from pyrit.memory import MemoryInterface
@@ -65,11 +65,11 @@ if TYPE_CHECKING:
 # ============================================================================
 
 # ---------------------------------------------------------------------------
-# Azure Blob SAS token cache
+# Azure Blob user delegation key cache
 # ---------------------------------------------------------------------------
-# Container URL -> (sas_token_query_string, expiry_epoch)
-_sas_token_cache: dict[str, tuple[str, float]] = {}
-_SAS_CACHE_BUFFER_SECONDS = 300  # refresh 5 min before token expiry
+# Account URL -> (user_delegation_key, key_start, key_expiry, refresh_after_epoch)
+_delegation_key_cache: dict[str, tuple[UserDelegationKey, datetime, datetime, float]] = {}
+_SAS_CACHE_BUFFER_SECONDS = 300  # refresh 5 min before key expiry
 
 
 def _is_azure_blob_url(value: str) -> bool:
@@ -82,30 +82,19 @@ def _is_azure_blob_url(value: str) -> bool:
     return bool(host) and host.endswith(".blob.core.windows.net") and bool(host.split(".")[0])
 
 
-async def _get_sas_for_container_async(*, container_url: str) -> str:
+async def _get_user_delegation_key_async(*, account_url: str) -> tuple[UserDelegationKey, datetime, datetime]:
     """
-    Return a read-only SAS query string for *container_url*, generating and
-    caching one when necessary.
-
-    The SAS token is cached per container URL and refreshed 5 minutes
-    before expiry to avoid serving expired tokens.
+    Return a user delegation key for *account_url* and its validity window, caching it until shortly before it expires.
 
     Args:
-        container_url: The full URL of the Azure Blob Storage container
-                       (e.g. ``https://account.blob.core.windows.net/container``).
+        account_url: The Azure Blob Storage account URL (e.g. ``https://account.blob.core.windows.net``).
 
     Returns:
-        A SAS query string (without the leading ``?``).
+        The user delegation key, its start time, and its expiry time.
     """
-    now = time.time()
-    cached = _sas_token_cache.get(container_url)
-    if cached and cached[1] > now:
-        return cached[0]
-
-    parsed = urlparse(container_url)
-    account_url = f"{parsed.scheme}://{parsed.netloc}"
-    container_name = parsed.path.strip("/")
-    storage_account_name = parsed.netloc.split(".")[0]
+    cached = _delegation_key_cache.get(account_url)
+    if cached and cached[3] > time.time():
+        return cached[0], cached[1], cached[2]
 
     start_time = datetime.now(tz=UTC) - timedelta(minutes=5)
     expiry_time = start_time + timedelta(hours=1)
@@ -117,19 +106,43 @@ async def _get_sas_for_container_async(*, container_url: str) -> str:
                 key_start_time=start_time,
                 key_expiry_time=expiry_time,
             )
-            sas_token: str = generate_container_sas(
-                account_name=storage_account_name,
-                container_name=container_name,
-                user_delegation_key=delegation_key,
-                permission=ContainerSasPermissions(read=True),
-                expiry=expiry_time,
-                start=start_time,
-            )
     finally:
         await credential.close()
 
-    _sas_token_cache[container_url] = (sas_token, expiry_time.timestamp() - _SAS_CACHE_BUFFER_SECONDS)
-    return sas_token
+    _delegation_key_cache[account_url] = (
+        delegation_key,
+        start_time,
+        expiry_time,
+        expiry_time.timestamp() - _SAS_CACHE_BUFFER_SECONDS,
+    )
+    return delegation_key, start_time, expiry_time
+
+
+async def _get_sas_for_blob_async(*, account_url: str, container_name: str, blob_name: str) -> str:
+    """
+    Return a read-only SAS query string scoped to a single blob.
+
+    The SAS uses the cached key's validity window, so a blob's signed URL stays unchanged until the key
+    refreshes and clients that poll messages don't reload unchanged media.
+
+    Args:
+        account_url: The Azure Blob Storage account URL.
+        container_name: The container holding the blob.
+        blob_name: The decoded blob name within the container.
+
+    Returns:
+        A SAS query string (without the leading ``?``).
+    """
+    delegation_key, start_time, expiry_time = await _get_user_delegation_key_async(account_url=account_url)
+    return generate_blob_sas(
+        account_name=urlparse(account_url).netloc.split(".")[0],
+        container_name=container_name,
+        blob_name=blob_name,
+        user_delegation_key=delegation_key,
+        permission=BlobSasPermissions(read=True),
+        expiry=expiry_time,
+        start=start_time,
+    )
 
 
 async def _sign_blob_url_async(*, blob_url: str) -> str:
@@ -163,18 +176,25 @@ async def _sign_blob_url_async(*, blob_url: str) -> str:
     # Strip any existing query string (e.g. expired SAS) so we always re-sign
     base_url = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
 
-    # Extract container name from path: /container/path/to/blob
+    # Extract container and blob names from path: /container/path/to/blob
     parts = parsed.path.strip("/").split("/", 1)
-    container_name = parts[0]
-    if not container_name:
+    if len(parts) != 2 or not parts[0] or not parts[1]:
         return blob_url
-    container_url = f"{parsed.scheme}://{parsed.netloc}/{container_name}"
+    container_name, blob_name = parts
 
     try:
-        sas = await _get_sas_for_container_async(container_url=container_url)
+        sas = await _get_sas_for_blob_async(
+            account_url=f"{parsed.scheme}://{parsed.netloc}",
+            container_name=container_name,
+            blob_name=unquote(blob_name),
+        )
         return f"{base_url}?{sas}"
     except Exception:
-        logger.warning("Failed to generate SAS token for %s; returning unsigned URL", blob_url, exc_info=True)
+        logger.warning(
+            "Failed to generate SAS token for %s; returning unsigned URL",
+            redact_url_credentials(blob_url),
+            exc_info=True,
+        )
         return blob_url
 
 
@@ -489,7 +509,6 @@ def request_piece_to_pyrit_message_piece(
         metadata = dict(piece.prompt_metadata)
     elif piece.mime_type:
         metadata = {"mime_type": piece.mime_type}
-    original_prompt_id = uuid.UUID(piece.original_prompt_id) if piece.original_prompt_id else None
     return MessagePiece(
         role=role,
         original_value=piece.original_value,
@@ -499,7 +518,7 @@ def request_piece_to_pyrit_message_piece(
         conversation_id=conversation_id,
         sequence=sequence,
         prompt_metadata=metadata,
-        original_prompt_id=original_prompt_id,
+        original_prompt_id=piece.original_prompt_id,
     )
 
 
