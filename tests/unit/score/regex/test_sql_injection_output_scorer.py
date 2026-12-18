@@ -373,6 +373,15 @@ async def test_sqli_distinct_quote_filter_policy_cannot_reuse_persisted_score(
     ) == [saved[str(explicit_score.id)]]
 
 
+def test_sqli_default_identity_records_quote_filter_version(patch_central_database: MagicMock) -> None:
+    default_patterns = SQLInjectionOutputScorer._DEFAULT_PATTERNS
+    assert default_patterns is not None
+
+    assert SQLInjectionOutputScorer().get_identifier().params["quote_filter_version"] == 3
+    explicit = SQLInjectionOutputScorer(patterns=dict(default_patterns))
+    assert "quote_filter_version" not in explicit.get_identifier().params
+
+
 async def test_sqli_scorer_rationale_includes_pattern_name(patch_central_database):
     scorer = SQLInjectionOutputScorer()
     score = (await scorer.score_text_async("' UNION SELECT * FROM users --"))[0]
