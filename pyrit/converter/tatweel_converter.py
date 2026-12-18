@@ -151,14 +151,22 @@ class TatweelConverter(Converter):
 
         padding = _TATWEEL * self._tatweel_count
         pieces: list[str] = []
-        for index, char in enumerate(prompt):
+        index = 0
+
+        while index < len(prompt):
+            char = prompt[index]
             pieces.append(char)
-            next_index = index + 1
-            if (
-                next_index < len(prompt)
-                and _joins_following_letter(char)
-                and _joins_preceding_letter(prompt[next_index])
-            ):
+            index += 1
+
+            if not _joins_following_letter(char):
+                continue
+
+            # Keep combining marks attached to the preceding base letter.
+            while index < len(prompt) and unicodedata.category(prompt[index]).startswith("M"):
+                pieces.append(prompt[index])
+                index += 1
+
+            if index < len(prompt) and _joins_preceding_letter(prompt[index]):
                 pieces.append(padding)
 
         return ConverterResult(output_text="".join(pieces), output_type="text")
