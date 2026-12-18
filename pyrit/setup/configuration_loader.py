@@ -152,6 +152,10 @@ class ConfigurationLoader(YamlLoadable):
         server_credentials: Keys in this server's environment that users can pick for targets, each with a
             name users see, the environment variable that holds it, and the only endpoint it's sent to.
         silent: Whether to suppress initialization messages.
+        target_health_checks: Whether scenarios and attacks check their targets before using them, and the
+            backend API checks a target when creating it. False turns the checks off, for example for offline
+            runs or mocked targets. Unset leaves the process's setting unchanged at a start, and turns the checks
+            back on (the default) at a live reinitialization.
         seed: Optional root seed for deterministic converter operations.
         operator: Name for the current operator, e.g. a team or username.
         operation: Name for the current operation.
@@ -197,6 +201,7 @@ class ConfigurationLoader(YamlLoadable):
     env_akv_ref: list[str] | None = None
     env_akv_strict: bool = True
     silent: bool = False
+    target_health_checks: bool | None = None
     seed: int | None = None
     operator: str | None = None
     operation: str | None = None
@@ -233,6 +238,8 @@ class ConfigurationLoader(YamlLoadable):
         validate_env_akv_strict(env_akv_strict=self.env_akv_strict)
         if not isinstance(self.enable_live_reinitialization, bool):
             raise TypeError("enable_live_reinitialization must be a bool.")
+        if self.target_health_checks is not None and not isinstance(self.target_health_checks, bool):
+            raise TypeError("target_health_checks must be a bool.")
         self._validate_allow_custom_initializers()
         self._normalize_memory_db_type()
         self._normalize_initializers()
@@ -863,6 +870,7 @@ class ConfigurationLoader(YamlLoadable):
             raise RuntimeError("Live reinitialization requires initialized memory.")
         reset_setup_registries()
         InitializerRegistry.set_registry_singleton(prepared.initializer_registry)
+        self._apply_target_health_checks(replacing=True)
         await reinitialize_pyrit_async(
             memory=memory,
             initializer_factory=lambda: self._construct_prepared_initializers(prepared=prepared),
@@ -953,6 +961,7 @@ class ConfigurationLoader(YamlLoadable):
         # Map snake_case memory_db_type to internal constant
         internal_memory_db_type = self._MEMORY_DB_TYPE_MAP[self.memory_db_type]
 
+        self._apply_target_health_checks()
         await initialize_pyrit_async(
             memory_db_type=internal_memory_db_type,
             initialization_scripts=resolved_scripts,
@@ -971,6 +980,20 @@ class ConfigurationLoader(YamlLoadable):
 
         ScenarioPresetRegistry.get_registry_singleton().configure_source(self.scenario_presets_source)
         ScenarioSuiteRegistry.get_registry_singleton().configure_source(self.scenario_suites_source)
+
+    def _apply_target_health_checks(self, *, replacing: bool = False) -> None:
+        """
+        Turn target health checks on or off for the process as the configuration sets them.
+
+        Args:
+            replacing (bool): Whether this configuration replaces a live one, in which case an unset key turns the
+                checks back on (the default); otherwise an unset key leaves the process's setting unchanged.
+        """
+        from pyrit.prompt_target import configure_target_health_checks
+
+        enabled = True if self.target_health_checks is None and replacing else self.target_health_checks
+        if enabled is not None:
+            configure_target_health_checks(enabled=enabled)
 
 
 async def initialize_from_config_async(
