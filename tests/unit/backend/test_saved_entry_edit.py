@@ -1442,6 +1442,33 @@ async def test_a_saved_file_that_holds_a_credential_is_described_without_its_set
     assert (saved["params"], saved["owner"]) == (_SAVED_CHAT["params"], _SAVED_CHAT["owner"])
 
 
+@pytest.mark.parametrize("running", [False, True])
+async def test_a_saved_file_whose_class_restore_refuses_is_described_without_its_settings(
+    tmp_path: Path, running: bool
+) -> None:
+    if running:
+        _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
+        assert (await _restore(tmp_path)).failures == []
+    # A raw HTTP request can carry a credential, so restore refuses the class whatever the file holds.
+    _write(
+        tmp_path,
+        TARGETS,
+        "saved_chat",
+        {
+            "class_module": "pyrit.prompt_target.http_target.http_target",
+            "class_name": "HTTPTarget",
+            "params": {"http_request": "POST /chat HTTP/1.1\nHost: example.test\nAuthorization: Bearer secret\n\n"},
+        },
+    )
+    content = _file(tmp_path, TARGETS, "saved_chat").read_bytes()
+
+    details = await _read(tmp_path, TARGETS, "saved_chat", running_only=running)
+
+    assert (details.problem, details.recipe) == (RestoreFailureReason.UNSUPPORTED_CLASS, None)
+    assert "secret" not in json.dumps(vars(details))
+    assert details.version == hashlib.sha256(content).hexdigest()
+
+
 async def test_a_cancelled_edit_keeps_the_new_entry_it_finished_saving(tmp_path: Path) -> None:
     await _save_replace(tmp_path)
     instances = ConverterRegistry.get_registry_singleton().instances

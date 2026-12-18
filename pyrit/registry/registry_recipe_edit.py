@@ -88,8 +88,9 @@ async def read_saved_recipe_async(
     """
     Read a saved recipe, or why it can't be used.
 
-    A recipe that holds a credential, or whose class or attack type isn't registered so it can't be checked for one,
-    comes back as a failure with its version, so its settings are never shown but the file can still be replaced.
+    A recipe that holds a credential, whose class restore refuses, or whose class or attack type isn't registered so it
+    can't be checked for one, comes back as a failure with its version, so its settings are never shown but the file
+    can still be replaced.
 
     Args:
         kind (RegistryRecipeKind): The kind of entry.

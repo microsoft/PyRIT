@@ -81,12 +81,13 @@ def check_saved_entry_params(
 
 def check_held_credentials(*, cls: type, parameters: Sequence[Parameter], params: Mapping[str, Any]) -> None:
     """
-    Refuse a recipe that holds a credential, by the checks restore refuses one with.
+    Refuse a recipe that holds a credential, or whose class restore refuses, by the checks restore refuses one with.
 
     A recipe holds one when it has a value for a parameter its class declares as a credential, a value other than the
     one that turns it off for a parameter the class otherwise reads from this server, such as request headers, or an
-    address that can carry one. A value left empty isn't refused here: the recipe holds nothing, though restore still
-    refuses it when the class would use this server's credential instead.
+    address that can carry one. A class that declares why it can't be saved, such as one whose raw request can carry a
+    credential, is refused whatever the recipe holds. A value left empty isn't refused here: the recipe holds nothing,
+    though restore still refuses it when the class would use this server's credential instead.
 
     Args:
         cls (type): The class the recipe builds.
@@ -94,8 +95,9 @@ def check_held_credentials(*, cls: type, parameters: Sequence[Parameter], params
         params (Mapping[str, Any]): The recipe's parameters.
 
     Raises:
-        SavedEntryRefusedError: If the recipe holds a credential.
+        SavedEntryRefusedError: If the class can't be saved, or the recipe holds a credential.
     """
+    _check_class(cls)
     _check_stored_credentials(parameters=parameters, params=params)
     for name, turned_off in get_server_fallback_parameters(cls).items():
         value = params.get(name)

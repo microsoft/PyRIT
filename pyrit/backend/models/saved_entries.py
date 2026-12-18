@@ -24,8 +24,8 @@ class SavedEntryResponse(BaseModel):
     problem: RestoreFailureReason | None = Field(
         None,
         description=(
-            "Why the file can't be used: it can't be read, isn't a valid entry, holds a credential, or names a class "
-            "that isn't registered"
+            "Why the file can't be used: it can't be read, isn't a valid entry, holds a credential, names a class "
+            "restore refuses, or names a class that isn't registered"
         ),
     )
     recipe: ComponentRecipe | TechniqueRecipe | None = Field(

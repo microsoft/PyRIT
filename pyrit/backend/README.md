@@ -345,10 +345,11 @@ save one:
 
 - `GET /api/targets/{id}/recipe`, `GET /api/converters/{id}/recipe`, `GET /api/scorers/{id}/recipe`, and
   `GET /api/techniques/{name}/recipe` - The saved file's `version`, and what it saves (`recipe`), without who saved it.
-  A file that holds a credential, or whose class isn't registered so it can't be checked for one, has no `recipe`, only
-  its `problem` (`unsupported_credential` or `unknown_class`), so its settings are never shown; its `version` still
-  lets PUT replace it. **404** when no running saved entry the caller can see has the name, such as a startup or
-  temporary entry, and **503** when storage can't be read.
+  A file that holds a credential, whose class restore refuses (such as a raw HTTP request, which can carry one), or
+  whose class isn't registered so it can't be checked for one, has no `recipe`, only its `problem`
+  (`unsupported_credential`, `unsupported_class` or `unknown_class`), so its settings are never shown; its `version`
+  still lets PUT replace a file that holds a credential. **404** when no running saved entry the caller can see has the
+  name, such as a startup or temporary entry, and **503** when storage can't be read.
 - `PUT /api/targets/{id}`, `PUT /api/converters/{id}`, `PUT /api/scorers/{id}`, and `PUT /api/techniques/{name}` -
   Replace a saved entry's recipe: send the `recipe` GET returned, changed, as
   `{"expected_version": "<version>", "recipe": {...}}`. The recipe replaces the saved one whole, so a field left out is

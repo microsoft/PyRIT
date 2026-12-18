@@ -374,7 +374,7 @@ class RegistryRecipeRestorer:
 
     def check_held_credentials(self, *, kind: RegistryRecipeKind, recipe: ComponentRecipe | TechniqueRecipe) -> None:
         """
-        Refuse a saved recipe that holds a credential, as restore refuses it, so its settings are never shown.
+        Refuse a saved recipe that holds a credential, or whose class restore refuses, so its settings are never shown.
 
         Which parameters are credentials depends on the class, so a recipe whose class or attack type isn't registered
         can't be checked, and is refused too.
@@ -385,7 +385,7 @@ class RegistryRecipeRestorer:
 
         Raises:
             RecipeRejectedError: If the class or attack type isn't registered.
-            SavedEntryRefusedError: If the recipe holds a credential.
+            SavedEntryRefusedError: If the class can't be saved, or the recipe holds a credential.
         """
         if isinstance(recipe, TechniqueRecipe):
             from pyrit.registry.components.attack_registry import AttackRegistry
