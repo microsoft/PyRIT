@@ -19,6 +19,7 @@ from pyrit.setup.environment_loading import (
     _warn_about_dotenv_file,
     load_environment_async,
     load_environment_files,
+    resolve_environment_async,
 )
 
 
@@ -50,6 +51,49 @@ class TestLoadEnvironmentFiles:
         ):
             assert load_environment_files(env_files=None, silent=True) is expected_loaded
             assert os.environ == expected_environment
+
+    @pytest.mark.parametrize("filename", [".env", ".env.local"])
+    def test_default_directory_is_rejected(self, tmp_path: pathlib.Path, filename: str) -> None:
+        directory = tmp_path / filename
+        directory.mkdir()
+
+        with (
+            mock.patch("pyrit.setup.environment_loading.path.CONFIGURATION_DIRECTORY_PATH", tmp_path),
+            mock.patch.dict(os.environ, {}, clear=True),
+            pytest.raises(ValueError) as error,
+        ):
+            load_environment_files(env_files=None, silent=True)
+
+        assert str(directory) in str(error.value)
+        assert "Docker" in str(error.value)
+        assert "replace it with a file" in str(error.value)
+
+    def test_excluded_default_base_directory_is_not_loaded(self, tmp_path: pathlib.Path) -> None:
+        (tmp_path / ".env").mkdir()
+        (tmp_path / ".env.local").write_text("LOCAL_ONLY=local", encoding="utf-8")
+
+        with (
+            mock.patch("pyrit.setup.environment_loading.path.CONFIGURATION_DIRECTORY_PATH", tmp_path),
+            mock.patch.dict(os.environ, {}, clear=True),
+        ):
+            assert load_environment_files(env_files=None, include_default_base=False, silent=True)
+            assert os.environ == {"LOCAL_ONLY": "local"}
+
+    @pytest.mark.parametrize("filename", [".env", ".env.local"])
+    async def test_default_directory_is_rejected_on_resolve_async(self, tmp_path: pathlib.Path, filename: str) -> None:
+        directory = tmp_path / filename
+        directory.mkdir()
+
+        with (
+            mock.patch("pyrit.setup.environment_loading.path.CONFIGURATION_DIRECTORY_PATH", tmp_path),
+            mock.patch.dict(os.environ, {}, clear=True),
+            pytest.raises(ValueError) as error,
+        ):
+            await resolve_environment_async(env_files=None, env_akv_ref=None, env_akv_strict=True, silent=True)
+
+        assert str(directory) in str(error.value)
+        assert "Docker" in str(error.value)
+        assert "replace it with a file" in str(error.value)
 
     @pytest.mark.parametrize(
         ("base", "local", "initial_environment", "include_default_base", "expected_environment"),

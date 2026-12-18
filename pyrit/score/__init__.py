@@ -84,7 +84,9 @@ if TYPE_CHECKING:
         ProviderTraceResolver,
         SpanAttributeTraceResolver,
     )
+    from pyrit.score.observation.saved_observation_source import SavedObservationSource
     from pyrit.score.observation.trace_client import InMemoryTraceClient, TraceAcquisitionError, TraceClient
+    from pyrit.score.observation.trace_manifest import TraceManifestProcessor
     from pyrit.score.response_handler import (
         CallableResponseHandler,
         CategoryConflictPolicy,
@@ -274,6 +276,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PresidioPiiScorer": "pyrit.score.true_false.presidio_pii_scorer",
     "ProgramExecutionScorer": "pyrit.score.true_false.program_execution_scorer",
     "ProgramExecutionSource": "pyrit.score.observation.program_execution_source",
+    "SavedObservationSource": "pyrit.score.observation.saved_observation_source",
     "OutputMatchesScorer": "pyrit.score.true_false.output_matches_scorer",
     "AnsiEscapeOutputScorer": "pyrit.score.true_false.regex.ansi_escape_output_scorer",
     "AnthraxKeywordScorer": "pyrit.score.true_false.regex.anthrax_keyword_scorer",
@@ -335,6 +338,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "OtelToolCallOrderScorer": "pyrit.score.true_false.otel_tool_call_scorer",
     "TraceAcquisitionError": "pyrit.score.observation.trace_client",
     "TraceClient": "pyrit.score.observation.trace_client",
+    "TraceManifestProcessor": "pyrit.score.observation.trace_manifest",
     "JsonSchemaResponseHandler": "pyrit.score.response_handler",
     "KnownBadSignatureScorer": "pyrit.score.true_false.regex.known_bad_signature_scorer",
     "LocalRefusalClassifierScorer": "pyrit.score.true_false.local_refusal_classifier_scorer",

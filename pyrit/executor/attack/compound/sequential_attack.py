@@ -31,7 +31,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, assert_never
 
 from pydantic import Field
 
-from pyrit.analytics import compute_exhaustive_outcome
 from pyrit.common.utils import to_sha256
 from pyrit.exceptions import PyritException
 from pyrit.executor.attack.core.attack_executor import AttackExecutor
@@ -773,4 +772,10 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             and self._completion_policy is not SequenceCompletionPolicy.EXHAUSTIVE
         ):
             assert_never(self._completion_policy)
-        return compute_exhaustive_outcome(result.outcome for result in results)
+        if any(r.outcome is AttackOutcome.SUCCESS for r in results):
+            return AttackOutcome.SUCCESS
+        if all(r.outcome is AttackOutcome.ERROR for r in results):
+            return AttackOutcome.ERROR
+        if any(r.outcome is AttackOutcome.UNDETERMINED for r in results):
+            return AttackOutcome.UNDETERMINED
+        return AttackOutcome.FAILURE
