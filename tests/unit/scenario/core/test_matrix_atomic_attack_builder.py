@@ -425,6 +425,10 @@ class TestMatrixBaseline:
         )
         assert [a.atomic_attack_name for a in result] == ["tech_ds"]
 
+    def test_a_baseline_requirement_that_adapts_is_rejected(self):
+        with pytest.raises(ValueError, match="never adapts"):
+            _builder(baseline_requirements=SeedGroupRequirements(objective_only=True, try_adapt=True))
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestOmittedRequirements:

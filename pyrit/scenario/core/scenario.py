@@ -286,8 +286,8 @@ class Scenario(ABC):
         ``.github/instructions/scenarios.instructions.md`` for the contract.
 
         Raises:
-            TypeError: If the class body declares both ``TARGET_REQUIREMENTS`` and a ``REQUIREMENTS``
-                with its own objective target requirement.
+            TypeError: If the class declares or inherits a ``TARGET_REQUIREMENTS`` to move and its body
+                declares a ``REQUIREMENTS`` with its own objective target requirement.
         """
         super().__init_subclass__(**kwargs)
         # Local import to avoid a circular dependency at package init time.

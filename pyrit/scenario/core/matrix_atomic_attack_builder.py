@@ -437,6 +437,7 @@ class MatrixAtomicAttackBuilder:
         Raises:
             TypeError: If ``scorer_requirements`` is not ``ScorerRequirements``, or
                 ``baseline_requirements`` is not ``SeedGroupRequirements``.
+            ValueError: If ``baseline_requirements`` sets ``try_adapt``.
         """
         if scorer_requirements is None:
             print_deprecation_message(
@@ -456,6 +457,11 @@ class MatrixAtomicAttackBuilder:
             baseline_requirements = SeedGroupRequirements()
         elif not isinstance(baseline_requirements, SeedGroupRequirements):
             raise TypeError("baseline_requirements must be SeedGroupRequirements.")
+        elif baseline_requirements.try_adapt:
+            raise ValueError(
+                "The baseline sends each group as stored and never adapts it; "
+                "remove try_adapt from baseline_requirements."
+            )
         self._objective_target = objective_target
         self._objective_scorer = objective_scorer
         self._memory_labels = memory_labels or {}
