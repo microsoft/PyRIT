@@ -43,7 +43,7 @@ from pyrit.backend.services.attack_service import AttackObjectiveConflictError
 from pyrit.backend.services.chat_scoring_service import ChatScoringError, get_chat_scoring_service
 from pyrit.backend.services.history_replay import HistoryReplayError
 from pyrit.backend.services.manual_send_scheduler import ManualSendConflictError, ManualSendQueueFullError
-from pyrit.backend.services.media_persistence import MediaAccessDeniedError
+from pyrit.backend.services.media_persistence import InvalidMediaValueError, MediaAccessDeniedError
 from pyrit.backend.services.operation_service import OperationService
 from pyrit.common import print_deprecation_message
 from pyrit.memory.memory_interface import AttackStateConflictError
@@ -328,7 +328,7 @@ async def create_attack(request: CreateAttackRequest) -> CreateAttackResponse:  
         return await service.create_attack_async(request=request)
     except LookupError as e:
         raise FileNotFoundError(str(e)) from e
-    except MediaAccessDeniedError as exc:
+    except (MediaAccessDeniedError, InvalidMediaValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except HistoryReplayError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

@@ -2417,6 +2417,7 @@ class TestPersistBase64Pieces:
         serializers = [MagicMock(value=f"saved-{index}{extension}") for index, extension in enumerate(extensions)]
         for serializer in serializers:
             serializer.save_b64_image_async = AsyncMock()
+            serializer.get_data_filename_async = AsyncMock(return_value=serializer.value)
 
         with patch("pyrit.backend.services.attack_service.data_serializer_factory", side_effect=serializers) as factory:
             await AttackService._persist_base64_pieces_async(pieces=request.pieces)
@@ -2471,6 +2472,7 @@ class TestPersistBase64Pieces:
         )
         serializer = MagicMock(value="saved.png")
         serializer.save_b64_image_async = AsyncMock()
+        serializer.get_data_filename_async = AsyncMock(return_value=serializer.value)
         with patch("pyrit.backend.services.attack_service.data_serializer_factory", return_value=serializer):
             await AttackService._persist_base64_pieces_async(pieces=request.pieces)
 
@@ -2488,8 +2490,10 @@ class TestPersistBase64Pieces:
         before = piece.model_dump()
         original_serializer = MagicMock(value="source.png")
         original_serializer.save_b64_image_async = AsyncMock()
+        original_serializer.get_data_filename_async = AsyncMock(return_value=original_serializer.value)
         converted_serializer = MagicMock()
         converted_serializer.save_b64_image_async = AsyncMock(side_effect=OSError("preview save failed"))
+        converted_serializer.get_data_filename_async = AsyncMock(return_value="preview.png")
         with (
             patch(
                 "pyrit.backend.services.attack_service.data_serializer_factory",
@@ -2530,6 +2534,7 @@ class TestPersistBase64Pieces:
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock()
         mock_serializer.value = "/saved/image.png"
+        mock_serializer.get_data_filename_async = AsyncMock(return_value=mock_serializer.value)
 
         with patch(
             "pyrit.backend.services.attack_service.data_serializer_factory",
@@ -2553,7 +2558,7 @@ class TestPersistBase64Pieces:
                 MessagePieceRequest(data_type="text", original_value="describe this"),
                 MessagePieceRequest(
                     data_type="image_path",
-                    original_value="base64data",
+                    original_value="aW1hZ2U=",
                     mime_type="image/jpeg",
                 ),
             ],
@@ -2564,6 +2569,7 @@ class TestPersistBase64Pieces:
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock()
         mock_serializer.value = "/saved/photo.jpg"
+        mock_serializer.get_data_filename_async = AsyncMock(return_value=mock_serializer.value)
 
         with patch(
             "pyrit.backend.services.attack_service.data_serializer_factory",
@@ -2581,7 +2587,7 @@ class TestPersistBase64Pieces:
             pieces=[
                 MessagePieceRequest(
                     data_type="binary_path",
-                    original_value="base64data",
+                    original_value="aW1hZ2U=",
                 ),
             ],
             send=False,
@@ -2591,6 +2597,7 @@ class TestPersistBase64Pieces:
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock()
         mock_serializer.value = "/saved/file.bin"
+        mock_serializer.get_data_filename_async = AsyncMock(return_value=mock_serializer.value)
 
         with patch(
             "pyrit.backend.services.attack_service.data_serializer_factory",
@@ -2622,6 +2629,7 @@ class TestPersistBase64Pieces:
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock()
         mock_serializer.value = "/saved/image.png"
+        mock_serializer.get_data_filename_async = AsyncMock(return_value=mock_serializer.value)
 
         with patch(
             "pyrit.backend.services.attack_service.data_serializer_factory",
@@ -2650,6 +2658,7 @@ class TestPersistBase64Pieces:
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock()
         mock_serializer.value = "/saved/image.png"
+        mock_serializer.get_data_filename_async = AsyncMock(return_value=mock_serializer.value)
 
         with patch(
             "pyrit.backend.services.attack_service.data_serializer_factory",
@@ -2682,6 +2691,7 @@ class TestPersistBase64Pieces:
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock()
         mock_serializer.value = "/saved/image.png"
+        mock_serializer.get_data_filename_async = AsyncMock(return_value=mock_serializer.value)
 
         with patch(
             "pyrit.backend.services.attack_service.data_serializer_factory",
@@ -2772,7 +2782,7 @@ class TestPersistBase64Pieces:
     async def test_long_base64_audio_does_not_crash(self, attack_service) -> None:
         """Base64 audio data longer than OS path limits should be saved, not crash with OSError."""
         # Simulate a base64-encoded WAV file (>4096 chars, exceeds Linux filename limit of 255)
-        long_b64 = "UklGRiQ" + "A" * 5000  # fake WAV header + padding
+        long_b64 = "UklGRiQ" + "A" * 5001  # fake WAV header + padding
         request = AddMessageRequest(
             role="user",
             pieces=[
@@ -2813,6 +2823,7 @@ class TestPersistBase64Pieces:
         )
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock(side_effect=OSError("save failed"))
+        mock_serializer.get_data_filename_async = AsyncMock(return_value="/saved/image.png")
 
         with (
             patch(

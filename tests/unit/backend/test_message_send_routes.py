@@ -14,6 +14,7 @@ from pyrit.backend.models.common import MAX_IDENTIFIER_LENGTH
 from pyrit.backend.models.message_sends import MessageSendStatus
 from pyrit.backend.services import AttackService
 from pyrit.backend.services.manual_send_scheduler import ManualSendConflictError, ManualSendQueueFullError
+from pyrit.backend.services.media_persistence import InvalidMediaValueError
 from pyrit.backend.services.message_send_service import MessageSendNotFoundError, MessageSendService
 from pyrit.memory.memory_interface import AttackStateConflictError
 
@@ -118,6 +119,7 @@ def test_invalid_fields_are_not_admitted(
         (ValueError("The destination attack does not exist"), 404),
         (LookupError("The destination attack does not exist"), 404),
         (ValueError("Target mismatch"), 400),
+        (InvalidMediaValueError("Invalid image_path value: expected base64 data"), 400),
         (ManualSendConflictError("Conversation busy"), 409),
         (AttackStateConflictError("History changed"), 409),
         (ManualSendQueueFullError("Queue full"), 429),
