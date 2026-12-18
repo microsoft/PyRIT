@@ -14,7 +14,6 @@ from pyrit.models import ContentScorable, MessagePiece, Score, ScoringExpectatio
 from pyrit.score.message_scorable_resolver import _in_hand_content
 from pyrit.score.message_scorer import MessageScorer
 from pyrit.score.observation.execution import _suppress_observation_collection
-from pyrit.score.wrapped_scorer_validation import _get_supported_data_types
 
 if TYPE_CHECKING:
     from pyrit.score.scorer import Scorer
@@ -126,13 +125,13 @@ class AudioTranscriptHelper:
         Initialize the base audio scorer.
 
         Args:
-            text_capable_scorer (Scorer): A scorer capable of processing text that will be used to score
-                the transcribed audio content. A wrapper without its own validator, such as
-                ``TrueFalseInverterScorer``, is accepted when the scorers it wraps support text.
+            text_capable_scorer (Scorer): A text-capable scorer that will be used to score the
+                transcribed audio content. A wrapper without its own validator, such as
+                ``TrueFalseInverterScorer``, is accepted when the scorers it wraps accept loose content.
 
         Raises:
-            ValueError: If text_capable_scorer does not support text, cannot score loose content,
-                or requires stored conversation history.
+            ValueError: If text_capable_scorer requires stored conversation history or cannot
+                score loose content.
         """
         self._validate_text_scorer(text_capable_scorer)
         self.text_scorer = text_capable_scorer
@@ -142,25 +141,14 @@ class AudioTranscriptHelper:
         """
         Validate that a scorer can evaluate a transcript without stored conversation history.
 
+        The audio scorers check the scorer's kind and text support before they build this helper.
+
         Args:
             scorer (Scorer): The scorer to validate.
 
         Raises:
-            ValueError: If the scorer does not support text, cannot score loose content,
-                or requires stored conversation history.
+            ValueError: If the scorer requires stored conversation history or cannot score loose content.
         """
-        supported_data_types = _get_supported_data_types(scorer)
-        if "text" not in supported_data_types:
-            raise ValueError(
-                f"text_capable_scorer must support 'text' data type. "
-                f"{type(scorer).__name__} supports: "
-                f"{sorted(supported_data_types) if supported_data_types else 'no message data types'}."
-            )
-        if not isinstance(scorer, MessageScorer) and ContentScorable not in scorer.get_supported_scorable_types():
-            raise ValueError(
-                f"{type(scorer).__name__} cannot score an audio transcript because it does not accept "
-                "ContentScorable. Use a text scorer, or a wrapper whose scorers all accept loose content."
-            )
         pending: list[Scorer] = [scorer]
         while pending:
             child = pending.pop()
@@ -170,6 +158,11 @@ class AudioTranscriptHelper:
                     "audio transcript. Use a transcript-only text scorer."
                 )
             pending.extend(child._get_child_scorers())
+        if not isinstance(scorer, MessageScorer) and ContentScorable not in scorer.get_supported_scorable_types():
+            raise ValueError(
+                f"{type(scorer).__name__} cannot score an audio transcript because it does not accept "
+                "ContentScorable. Use a text scorer, or a wrapper whose scorers all accept loose content."
+            )
 
     async def _score_audio_async(
         self, *, message_piece: MessagePiece, expectation: ScoringExpectation | None

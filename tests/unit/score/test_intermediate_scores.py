@@ -211,6 +211,43 @@ class TestIntermediateScores:
         content = await sqlite_instance.get_scorable_content_async(content_ids=[intermediate.scorable.content_id])
         assert content[intermediate.scorable.content_id].value == "evidence"
 
+    @pytest.mark.parametrize("role", ["assistant", "user"])
+    @pytest.mark.parametrize("sequential", [False, True])
+    async def test_audio_composite_children_read_transcript_role_async(
+        self, *, sqlite_instance: MemoryInterface, tmp_path: Path, role: ChatMessageRole, sequential: bool
+    ) -> None:
+        audio_path = tmp_path / "audio.wav"
+        audio_path.write_bytes(b"test audio")
+        piece = MessagePiece(
+            role=role,
+            original_value=str(audio_path),
+            original_value_data_type="audio_path",
+            conversation_id=str(uuid.uuid4()),
+        )
+        await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece])
+        assistant_only = SubStringScorer(
+            substring="evidence",
+            validator=ScorerPromptValidator(supported_data_types=["text"], supported_roles=["assistant"]),
+        )
+        user_only = SubStringScorer(
+            substring="absent",
+            validator=ScorerPromptValidator(supported_data_types=["text"], supported_roles=["user"]),
+        )
+        composite = TrueFalseCompositeScorer(
+            aggregator=TrueFalseScoreAggregator.OR, scorers=[assistant_only, user_only], sequential=sequential
+        )
+        scorer = AudioTrueFalseScorer(text_capable_scorer=composite)
+        with patch.object(
+            scorer._audio_helper, "_transcribe_audio_async", new_callable=AsyncMock, return_value="evidence"
+        ):
+            roots = await scorer.score_async(scorable=MessageScorable.from_message(piece.to_message()))
+
+        assert len(roots) == 1
+        assert roots[0].get_value() is (role == "assistant")
+        stored = await sqlite_instance.get_scores_async(score_type="true_false", include_intermediate=True)
+        leaf_scores = [score for score in stored if score.scorer_class_identifier.class_name == "SubStringScorer"]
+        assert len(leaf_scores) == 1
+
     async def test_wrapped_audio_batch_keeps_transcript_roles_isolated_async(
         self, *, sqlite_instance: MemoryInterface, tmp_path: Path
     ) -> None:

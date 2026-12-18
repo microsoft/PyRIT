@@ -21,7 +21,10 @@ from pyrit.score import (
     MessageTrueFalseScorer,
     ScorerPromptValidator,
     SubStringScorer,
+    TrueFalseCompositeScorer,
+    TrueFalseFallbackScorer,
     TrueFalseInverterScorer,
+    TrueFalseScoreAggregator,
     VideoFloatScaleScorer,
     VideoTrueFalseScorer,
 )
@@ -1033,7 +1036,26 @@ def _text_float_scale_scorer() -> MockFloatScaleScorer:
                 "image_capable_scorer": MockTrueFalseScorer(),
                 "audio_scorer": TrueFalseInverterScorer(scorer=MockTrueFalseScorer()),
             },
-            "audio_scorer must support 'audio_path' data type. TrueFalseInverterScorer supports",
+            "audio_path' data type. TrueFalseInverterScorer wraps scorers that do not support it: MockTrueFalseScorer",
+        ),
+        (
+            VideoTrueFalseScorer,
+            lambda: {
+                "image_capable_scorer": TrueFalseCompositeScorer(
+                    aggregator=TrueFalseScoreAggregator.OR,
+                    scorers=[MockTrueFalseScorer(), SubStringScorer(substring="yes")],
+                )
+            },
+            "TrueFalseCompositeScorer wraps scorers that do not support it: SubStringScorer supports \\['text'\\]",
+        ),
+        (
+            VideoTrueFalseScorer,
+            lambda: {
+                "image_capable_scorer": TrueFalseFallbackScorer(
+                    scorer=MockTrueFalseScorer(), fallback_scorer=SubStringScorer(substring="yes")
+                )
+            },
+            "TrueFalseFallbackScorer wraps scorers that do not support it: SubStringScorer supports \\['text'\\]",
         ),
     ],
 )
@@ -1043,18 +1065,21 @@ def test_video_scorer_rejects_wrong_wrapped_scorer(video_scorer_type, kwargs, ma
         video_scorer_type(**kwargs())
 
 
-def test_video_helper_rejects_scorer_without_image_support():
-    with pytest.raises(ValueError, match="image_capable_scorer must support 'image_path' data type"):
-        VideoHelper(image_capable_scorer=SubStringScorer(substring="yes"))
-
-
-def test_video_scorer_accepts_wrappers_without_validator():
-    """A wrapper with no validator of its own is accepted when the scorer it wraps supports the media."""
+@pytest.mark.parametrize(
+    "image_capable_scorer",
+    [
+        lambda: TrueFalseInverterScorer(scorer=MockTrueFalseScorer()),
+        lambda: TrueFalseCompositeScorer(
+            aggregator=TrueFalseScoreAggregator.AND, scorers=[MockTrueFalseScorer(), MockTrueFalseScorer()]
+        ),
+    ],
+)
+def test_video_scorer_accepts_wrappers_whose_scorers_all_read_images(image_capable_scorer):
+    """A wrapper with no validator of its own is accepted when every scorer it wraps supports the media."""
     scorer = VideoTrueFalseScorer(
-        image_capable_scorer=TrueFalseInverterScorer(scorer=MockTrueFalseScorer()),
+        image_capable_scorer=image_capable_scorer(),
         audio_scorer=TrueFalseInverterScorer(scorer=MockAudioTrueFalseScorer()),
     )
-    assert isinstance(scorer._video_helper.image_scorer, TrueFalseInverterScorer)
     assert isinstance(scorer.audio_scorer, TrueFalseInverterScorer)
 
 

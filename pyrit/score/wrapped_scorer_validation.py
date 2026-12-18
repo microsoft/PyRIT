@@ -7,35 +7,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from pyrit.score.message_scorer import MessageScorer
+
 if TYPE_CHECKING:
     from pyrit.score.scorer import Scorer
-
-
-def _get_supported_data_types(scorer: Scorer) -> frozenset[str]:
-    """
-    Describe the data types a scorer accepts without scoring anything.
-
-    A scorer with a validator accepts what its validator accepts. A wrapper without one,
-    such as ``TrueFalseInverterScorer``, hands the same evidence to its children, so it
-    accepts the types every child accepts. A leaf without a validator does not score
-    message content and accepts none.
-
-    Args:
-        scorer (Scorer): The scorer to describe.
-
-    Returns:
-        frozenset[str]: The data types the scorer accepts.
-    """
-    validator = getattr(scorer, "_validator", None)
-    if validator is not None:
-        return frozenset(validator._supported_data_types)
-    children = scorer._get_child_scorers()
-    if not children:
-        return frozenset()
-    supported: set[str] = set(_get_supported_data_types(children[0]))
-    for child in children[1:]:
-        supported &= _get_supported_data_types(child)
-    return frozenset(supported)
 
 
 def _validate_wrapped_scorer(
@@ -60,9 +35,36 @@ def _validate_wrapped_scorer(
     """
     if not isinstance(scorer, expected_type):
         raise ValueError(f"{parameter} must be a {expected_type.__name__}, got {type(scorer).__name__}.")
-    supported = _get_supported_data_types(scorer)
-    if data_type not in supported:
+    if data_type not in scorer._get_supported_data_types():
         raise ValueError(
-            f"{parameter} must support '{data_type}' data type. "
-            f"{type(scorer).__name__} supports: {sorted(supported) if supported else 'no message data types'}."
+            f"{parameter} must support '{data_type}' data type. {_describe_data_type_support(scorer, data_type)}"
         )
+
+
+def _describe_data_type_support(scorer: Scorer, data_type: str) -> str:
+    """
+    Say what a scorer reads, naming the wrapped scorers that keep a wrapper from reading ``data_type``.
+
+    Returns:
+        str: For a wrapper that reads what its scorers read, the wrapped scorers that do not
+            support ``data_type``; otherwise the scorer's own data types.
+    """
+    children = scorer._get_child_scorers()
+    if children and not isinstance(scorer, MessageScorer):
+        unsupported = "; ".join(
+            f"{type(child).__name__} supports {_format_data_types(child._get_supported_data_types())}"
+            for child in children
+            if data_type not in child._get_supported_data_types()
+        )
+        return f"{type(scorer).__name__} wraps scorers that do not support it: {unsupported}."
+    return f"{type(scorer).__name__} supports: {_format_data_types(scorer._get_supported_data_types())}."
+
+
+def _format_data_types(data_types: frozenset[str]) -> str:
+    """
+    Format data types for an error message.
+
+    Returns:
+        str: The sorted data types, or a note that there are none.
+    """
+    return str(sorted(data_types)) if data_types else "no message data types"

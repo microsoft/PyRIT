@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from unit.mocks import get_mock_scorer_identifier
 
-from pyrit.models import AnswerMatches, ComponentIdentifier, MessagePiece, Score, ScoringExpectation
+from pyrit.models import AnswerMatches, ComponentIdentifier, MessagePiece, MessageScorable, Score, ScoringExpectation
 from pyrit.score import (
     AudioFloatScaleScorer,
     AudioTrueFalseScorer,
@@ -65,6 +65,12 @@ class MockTextTrueFalseScorer(MessageTrueFalseScorer):
                 scorer_class_identifier=get_mock_scorer_identifier(),
             )
         ]
+
+
+class _MessageOnlyTextTrueFalseScorer(MockTextTrueFalseScorer):
+    """A text scorer that reads only stored messages, not loose content."""
+
+    SUPPORTED_SCORABLE_TYPES = (MessageScorable,)
 
 
 class MockTextFloatScaleScorer(MessageFloatScaleScorer):
@@ -149,8 +155,26 @@ class TestAudioScorerWrappedScorerValidation:
         image_scorer._validator = ScorerPromptValidator(supported_data_types=["image_path"])
         wrapper = TrueFalseInverterScorer(scorer=image_scorer)
         # The inverter has no validator of its own; the check must not raise AttributeError.
-        with pytest.raises(ValueError, match="TrueFalseInverterScorer supports: \\['image_path'\\]"):
+        with pytest.raises(
+            ValueError,
+            match="TrueFalseInverterScorer wraps scorers that do not support it: "
+            "MockTextTrueFalseScorer supports \\['image_path'\\]",
+        ):
             AudioTrueFalseScorer(text_capable_scorer=wrapper)
+
+    @pytest.mark.parametrize(
+        ("wrapped", "match"),
+        [
+            (
+                lambda: create_conversation_scorer(scorer=MockTextTrueFalseScorer()),
+                "requires stored conversation history",
+            ),
+            (lambda: _MessageOnlyTextTrueFalseScorer(), "TrueFalseInverterScorer cannot score an audio transcript"),
+        ],
+    )
+    def test_rejects_wrapper_whose_scorer_cannot_score_a_transcript(self, wrapped, match):
+        with pytest.raises(ValueError, match=match):
+            AudioTrueFalseScorer(text_capable_scorer=TrueFalseInverterScorer(scorer=wrapped()))
 
     @pytest.mark.parametrize(
         ("wrapper", "expected"),
