@@ -91,25 +91,6 @@ class VideoHelper:
         )
 
     @staticmethod
-    def _validate_audio_scorer(scorer: Scorer) -> None:
-        """
-        Validate that a scorer supports the audio_path data type.
-
-        Args:
-            scorer: The scorer to validate.
-
-        Raises:
-            ValueError: If the scorer does not support audio_path data type.
-        """
-        audio_data_types = _get_supported_data_types(scorer)
-        if "audio_path" not in audio_data_types:
-            raise ValueError(
-                f"audio_scorer must support 'audio_path' data type. "
-                f"{type(scorer).__name__} supports: "
-                f"{sorted(audio_data_types) if audio_data_types else 'no message data types'}."
-            )
-
-    @staticmethod
     def _child_expectation(
         *, scorer: Scorer, expectation: ScoringExpectation | None, template: str | None
     ) -> ScoringExpectation:

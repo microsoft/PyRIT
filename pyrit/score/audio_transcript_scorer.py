@@ -11,6 +11,7 @@ import av
 
 from pyrit.converter import AzureSpeechAudioToTextConverter
 from pyrit.models import ContentScorable, MessagePiece, Score, ScoringExpectation
+from pyrit.score.message_scorable_resolver import _in_hand_content
 from pyrit.score.message_scorer import MessageScorer
 from pyrit.score.observation.execution import _suppress_observation_collection
 from pyrit.score.wrapped_scorer_validation import _get_supported_data_types
@@ -212,12 +213,13 @@ class AudioTranscriptHelper:
                     message=transcript_message,
                     expectation=child_expectation,
                 )
-            # A wrapper without message scoring of its own (such as TrueFalseInverterScorer)
-            # passes the transcript to the scorers it wraps as loose content.
-            return await self.text_scorer._score_nested_async(
-                scorable=ContentScorable.from_message(transcript_message),
-                expectation=child_expectation,
-            )
+            # Keep transcript roles without persisting an extra conversation turn.
+            content = ContentScorable.from_message(transcript_message)
+            with _in_hand_content(scorable=content, message=transcript_message):
+                return await self.text_scorer._score_nested_async(
+                    scorable=content,
+                    expectation=child_expectation,
+                )
 
     async def _transcribe_audio_async(self, audio_path: str) -> str:
         """
