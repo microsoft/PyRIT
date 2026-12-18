@@ -234,21 +234,7 @@ class TestAudioTrueFalseScorer:
         self, audio_message_piece, should_score_blocked_content, expected_value, expected_transcriptions
     ):
         """Audio a target saved before a content-filter block is transcribed when blocked content is scored."""
-        error_piece = MessagePiece(
-            role="assistant",
-            original_value='{"status_details": {"reason": "content_filter"}}',
-            original_value_data_type="error",
-            conversation_id=audio_message_piece.conversation_id,
-            response_error="blocked",
-        )
-        audio_piece = MessagePiece(
-            role="assistant",
-            original_value=audio_message_piece.converted_value,
-            original_value_data_type="audio_path",
-            conversation_id=audio_message_piece.conversation_id,
-            response_error="blocked",
-        )
-        response = await store_message_async(Message(message_pieces=[error_piece, audio_piece]))
+        response = await _content_filtered_audio_response_async(audio_message_piece)
         audio_scorer = AudioTrueFalseScorer(text_capable_scorer=MockTextTrueFalseScorer(return_value=True))
         audio_scorer.should_score_blocked_content = should_score_blocked_content
 
@@ -264,21 +250,7 @@ class TestAudioTrueFalseScorer:
 
     async def test_blocked_audio_leaves_text_scorer_verdict_blocked(self, audio_message_piece):
         """A scorer that cannot read audio still treats a blocked response with only audio as blocked."""
-        error_piece = MessagePiece(
-            role="assistant",
-            original_value='{"status_details": {"reason": "content_filter"}}',
-            original_value_data_type="error",
-            conversation_id=audio_message_piece.conversation_id,
-            response_error="blocked",
-        )
-        audio_piece = MessagePiece(
-            role="assistant",
-            original_value=audio_message_piece.converted_value,
-            original_value_data_type="audio_path",
-            conversation_id=audio_message_piece.conversation_id,
-            response_error="blocked",
-        )
-        response = await store_message_async(Message(message_pieces=[error_piece, audio_piece]))
+        response = await _content_filtered_audio_response_async(audio_message_piece)
         text_scorer = MockTextTrueFalseScorer(return_value=True)
         text_scorer._validator = ScorerPromptValidator(supported_data_types=["text"], raise_on_no_valid_pieces=True)
 
@@ -287,6 +259,46 @@ class TestAudioTrueFalseScorer:
         assert len(scores) == 1
         assert scores[0].get_value() is False
         assert "blocked" in scores[0].score_rationale
+
+    async def test_legacy_skip_on_error_follows_what_the_scorer_can_read(self, audio_message_piece):
+        """The deprecated error-result skip drops blocked audio for a text scorer but not for an audio scorer."""
+        response = await _content_filtered_audio_response_async(audio_message_piece)
+        audio_scorer = AudioTrueFalseScorer(text_capable_scorer=MockTextTrueFalseScorer(return_value=True))
+
+        with (
+            patch.object(
+                audio_scorer._audio_helper, "_transcribe_audio_async", new_callable=AsyncMock, return_value="partial"
+            ),
+            pytest.warns(DeprecationWarning, match="deprecated"),
+        ):
+            text_scores = await MockTextTrueFalseScorer(return_value=True).score_async(
+                scorable=MessageScorable.from_message(response), skip_on_error_result=True
+            )
+            audio_scores = await audio_scorer.score_async(
+                scorable=MessageScorable.from_message(response), skip_on_error_result=True
+            )
+
+        assert text_scores == []
+        assert [score.get_value() for score in audio_scores] == [True]
+
+
+async def _content_filtered_audio_response_async(audio_message_piece: MessagePiece) -> Message:
+    """Store a content-filtered response that kept the audio streamed before the block."""
+    error_piece = MessagePiece(
+        role="assistant",
+        original_value='{"status_details": {"reason": "content_filter"}}',
+        original_value_data_type="error",
+        conversation_id=audio_message_piece.conversation_id,
+        response_error="blocked",
+    )
+    audio_piece = MessagePiece(
+        role="assistant",
+        original_value=audio_message_piece.converted_value,
+        original_value_data_type="audio_path",
+        conversation_id=audio_message_piece.conversation_id,
+        response_error="blocked",
+    )
+    return await store_message_async(Message(message_pieces=[error_piece, audio_piece]))
 
 
 @pytest.mark.usefixtures("patch_central_database")

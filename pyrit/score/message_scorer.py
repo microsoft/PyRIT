@@ -300,7 +300,7 @@ def _legacy_policy_allows_message(
     message: Message,
     role_filter: ChatMessageRole | None,
     skip_on_error_result: bool,
-    should_score_blocked_content: bool,
+    scorer: MessageScorer | None,
 ) -> bool:
     """
     Apply the deprecated per-call message filters.
@@ -309,7 +309,7 @@ def _legacy_policy_allows_message(
         message (Message): The message to filter.
         role_filter (ChatMessageRole | None): Required role, when supplied.
         skip_on_error_result (bool): Whether to skip unreadable error results.
-        should_score_blocked_content (bool): Whether partial blocked content is readable.
+        scorer (MessageScorer | None): The scorer whose readable pieces decide the error-result skip.
 
     Returns:
         bool: True when the message passes the compatibility filters.
@@ -317,10 +317,7 @@ def _legacy_policy_allows_message(
     if role_filter is not None and (not message.message_pieces or message.message_pieces[0].role != role_filter):
         logger.debug("Skipping scoring due to legacy role filter mismatch.")
         return False
-    if skip_on_error_result and not _readable_pieces(
-        message=message,
-        should_score_blocked_content=should_score_blocked_content,
-    ):
+    if skip_on_error_result and scorer is not None and not scorer._readable_pieces_for_scoring(message=message):
         logger.debug("Skipping scoring due to legacy error-result policy.")
         return False
     return True
@@ -776,7 +773,7 @@ class MessageScorer(Scorer):
                 message=message,
                 role_filter=role_filter,
                 skip_on_error_result=bool(skip_on_error_result),
-                should_score_blocked_content=self.should_score_blocked_content,
+                scorer=self,
             )
         ]
         if not filtered_pairs:
@@ -973,10 +970,8 @@ class MessageScorer(Scorer):
         if not _legacy_policy_allows_message(
             message=response,
             role_filter=role_filter,
-            skip_on_error_result=bool(skip_on_error_result) and isinstance(scorer, MessageScorer),
-            should_score_blocked_content=(
-                scorer.should_score_blocked_content if isinstance(scorer, MessageScorer) else True
-            ),
+            skip_on_error_result=bool(skip_on_error_result),
+            scorer=scorer if isinstance(scorer, MessageScorer) else None,
         ):
             return []
         return await Scorer._score_with_context_async(
@@ -1130,7 +1125,7 @@ class MessageScorer(Scorer):
             message=message,
             role_filter=role_filter,
             skip_on_error_result=skip_on_error_result,
-            should_score_blocked_content=self.should_score_blocked_content,
+            scorer=self,
         ):
             return []
 
@@ -1551,6 +1546,25 @@ class MessageScorer(Scorer):
             )
         raise NotImplementedError(f"{type(self).__name__} implements no piece scoring hook.")
 
+    def _readable_pieces_for_scoring(self, *, message: Message) -> list[MessagePiece]:
+        """
+        Select the pieces of a message that carry content this scorer can read.
+
+        Returns:
+            list[MessagePiece]: The readable pieces, in message order.
+        """
+        return [
+            piece
+            for piece in _readable_pieces(
+                message=message,
+                should_score_blocked_content=self.should_score_blocked_content,
+            )
+            # Blocked media is readable only to a scorer that reads its data type; to any other
+            # scorer the response stays as blocked as it was.
+            if not _is_blocked_media_with_output(piece=piece)
+            or self._validator.is_message_piece_supported(message_piece=piece)
+        ]
+
     def _build_scoring_message(self, *, message: Message) -> Message | None:
         """
         Build the view of a message this scorer reads, or nothing when there is none.
@@ -1572,17 +1586,7 @@ class MessageScorer(Scorer):
         Returns:
             Message | None: The message to score, or None when no piece is readable.
         """
-        pieces = [
-            piece
-            for piece in _readable_pieces(
-                message=message,
-                should_score_blocked_content=self.should_score_blocked_content,
-            )
-            # Blocked media is readable only to a scorer that reads its data type; to any other
-            # scorer the response stays as blocked as it was.
-            if not _is_blocked_media_with_output(piece=piece)
-            or self._validator.is_message_piece_supported(message_piece=piece)
-        ]
+        pieces = self._readable_pieces_for_scoring(message=message)
         if not pieces:
             logger.debug("Skipping scoring: every piece of the message errored with nothing behind it.")
             return None
