@@ -285,6 +285,28 @@ class ScenarioTechniqueSummary(BaseModel):
     identifier: ComponentIdentifier | None = None
 
 
+class SeedGroupOutcome(StrEnum):
+    """How a scenario treats a passed seed group that it won't run as given."""
+
+    #: A technique or the baseline can't run the group; the scan still launches.
+    SKIPPED = "skipped"
+    #: A technique sends only the group's objective; the scan still launches.
+    ADAPTED = "adapted"
+    #: The scenario's own seed-group requirements refuse the group; launch fails until it is removed.
+    REJECTED = "rejected"
+
+
+class SeedGroupIssue(BaseModel):
+    """One passed seed group that a technique, the baseline, or the scenario won't run as given."""
+
+    index: int = Field(..., ge=0, description="Position of the group in the passed seed groups")
+    technique: str | None = Field(
+        None, description="Technique name, 'baseline', or None for the scenario's own requirements"
+    )
+    outcome: SeedGroupOutcome
+    reason: str = Field(..., min_length=1)
+
+
 class ScenarioRunSizeEstimate(BaseModel):
     """
     Structured estimate of default planned scenario execution units.
@@ -314,6 +336,13 @@ class ScenarioRunSizeEstimate(BaseModel):
         description="Scenario parameter values used by this estimate, including implicit runtime defaults.",
     )
     note: str | None = Field(default=None, validation_alias=AliasChoices("note", "caveat"))
+    seed_group_issues: list[SeedGroupIssue] = Field(
+        default_factory=list,
+        description=(
+            "Passed seed groups that a technique or the baseline skips or adapts, or that the scenario rejects, "
+            "ordered by position. Empty for named datasets."
+        ),
+    )
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -455,6 +484,19 @@ class ScenarioModuleSummary(BaseModel):
     description: str = Field("", description="One-line summary of the package's scenarios")
 
 
+class ScenarioExactSelection(BaseModel):
+    """Whether a scenario can run an exact list of seed groups in place of its datasets."""
+
+    unsupported_reason: str | None = Field(None, description="Why the scenario can't run an exact list; None if it can")
+    max_seed_groups: int = Field(MAX_ITEMS, ge=1, description="Most seed groups one exact list can hold")
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def supported(self) -> bool:
+        """Whether the scenario can run an exact list."""
+        return self.unsupported_reason is None
+
+
 class RegisteredScenario(BaseModel):
     """Summary of a registered scenario."""
 
@@ -499,6 +541,10 @@ class RegisteredScenario(BaseModel):
     default_datasets: list[str] = Field(..., description="Default dataset names used by the scenario")
     dataset_options: ScenarioDatasetOptions = Field(default_factory=ScenarioDatasetOptions)
     dataset_defaults: ScenarioDatasetSettings = Field(default_factory=ScenarioDatasetSettings)
+    exact_selection: ScenarioExactSelection = Field(
+        default_factory=ScenarioExactSelection,
+        description="Whether the scenario runs an exact list of seed groups (example_selection), and why not",
+    )
     baseline_policy: Literal["enabled", "disabled", "forbidden"] = Field(
         "enabled", description="Whether baseline execution is enabled, disabled, or forbidden"
     )

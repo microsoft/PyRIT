@@ -1307,15 +1307,20 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         """
         Return inline attack groups when built from explicit ``seeds``/``seed_groups``.
 
+        Passed seed groups are converted once, so every call returns the same group objects in the
+        order given.
+
         Returns:
             list[AttackSeedGroup] | None: The inline attack groups, or None when the
                 configuration draws from ``dataset_names``.
         """
         if self._seed_groups is not None:
-            return [
+            groups = [
                 group if isinstance(group, AttackSeedGroup) else AttackSeedGroup(seeds=list(group.seeds))
                 for group in self._seed_groups
             ]
+            self._seed_groups = list[SeedGroup](groups)
+            return groups
         if self._seeds is not None:
             return self._build_attack_groups(list(self._seeds))
         return None

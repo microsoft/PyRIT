@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from pyrit.memory import MemoryInterface
-    from pyrit.scenario import ResolvedDataset, Scenario
+    from pyrit.scenario import ResolvedDataset
 
 # Seed fields an estimate or readiness preview reads from a stored simulated conversation
 # without rebuilding it.
@@ -76,16 +76,6 @@ def selection_conflicts_with_datasets(datasets: ScenarioDatasetRequest | None) -
         bool: True when sources, filters, limits, fetch, or a future field are set.
     """
     return datasets is not None and datasets != ScenarioDatasetRequest()
-
-
-def scenario_accepts_dataset_config(scenario_class: type[Scenario]) -> bool:
-    """
-    Return whether a scenario declares ``dataset_config``.
-
-    Returns:
-        bool: True when the scenario still accepts a dataset configuration argument.
-    """
-    return any(parameter.name == "dataset_config" for parameter in scenario_class.supported_parameters())
 
 
 async def resolve_dataset_example_selection_async(

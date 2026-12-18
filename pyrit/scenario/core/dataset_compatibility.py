@@ -9,14 +9,12 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from pyrit.models import SeedGroupOutcome
 from pyrit.scenario.core.dataset_configuration import DatasetConstraintError
-from pyrit.scenario.core.technique_requirements import (
-    IncompatibleTechniqueError,
-    prepare_seed_group,
-)
+from pyrit.scenario.core.technique_requirements import classify_seed_group
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     from pyrit.models import AttackSeedGroup, AttackTechniqueSeedGroup, SeedDatasetGroupProfile, SeedGroupRequirements
 
@@ -33,6 +31,51 @@ class PopulationCoverage:
     eligible_ids: frozenset[int]
 
 
+@dataclass(frozen=True)
+class GroupOutcome:
+    """
+    How a selected technique, the baseline, or the scenario itself treats one selected group.
+
+    ``technique`` is None for the scenario's own requirements, and ``outcome`` is None when the
+    group runs unchanged. A technique the objective target can't run has a single outcome
+    without a group or dataset: it skips every group.
+    """
+
+    technique: str | None
+    outcome: SeedGroupOutcome | None = None
+    reason: str = ""
+    dataset_name: str | None = None
+    group: AttackSeedGroup | None = None
+
+
+@dataclass(frozen=True)
+class PopulationOutcomes:
+    """Each selected group's outcome for every selected technique, and for the baseline when it runs."""
+
+    techniques: list[GroupOutcome]
+    baseline: list[GroupOutcome]
+
+
+def describe_scenario_group_failure(*, group: AttackSeedGroup, requirements: SeedGroupRequirements) -> str | None:
+    """
+    Say why a group fails the scenario's own requirements, without repeating its text.
+
+    Returns:
+        str | None: The unmet requirements and the first metadata validator's detail, or None when it complies.
+    """
+    errors = requirements.check(seed_group=group)
+    if not errors:
+        return None
+    details = ""
+    for requirement in requirements.metadata:
+        try:
+            requirement.validator(group.objective.metadata)
+        except ValueError as error:
+            details = f" Details: {error}"
+            break
+    return f"{' '.join(errors)}{details}"
+
+
 def validate_scenario_groups(
     *, population: dict[str, list[AttackSeedGroup]], requirements: SeedGroupRequirements
 ) -> None:
@@ -44,51 +87,60 @@ def validate_scenario_groups(
     """
     for name, groups in population.items():
         for group in groups:
-            errors = requirements.check(seed_group=group)
-            if not errors:
-                continue
-            details = ""
-            for requirement in requirements.metadata:
-                try:
-                    requirement.validator(group.objective.metadata)
-                except ValueError as error:
-                    details = f" Details: {error}"
-                    break
-            raise DatasetConstraintError(
-                f"Dataset '{name}' has a seed group that doesn't meet the scenario's requirements "
-                f"('{group.objective.value[:80]}'). {' '.join(errors)}{details}"
-            )
+            failure = describe_scenario_group_failure(group=group, requirements=requirements)
+            if failure is not None:
+                raise DatasetConstraintError(
+                    f"Dataset '{name}' has a seed group that doesn't meet the scenario's requirements "
+                    f"('{group.objective.value[:80]}'). {failure}"
+                )
 
 
 def assess_technique_groups(
     *,
     name: str,
-    groups: Sequence[AttackSeedGroup],
+    population: dict[str, list[AttackSeedGroup]],
     requirements: SeedGroupRequirements,
     seed_technique: AttackTechniqueSeedGroup | None = None,
     validate_group: Callable[[AttackSeedGroup], None] | None = None,
-) -> tuple[list[AttackSeedGroup], list[str]]:
+) -> list[GroupOutcome]:
     """
     Run the same preparation and prompt-slot checks as execution, without constructing attacks.
 
     Returns:
-        tuple[list[AttackSeedGroup], list[str]]: The usable original groups, and why the others are skipped.
+        list[GroupOutcome]: One outcome per group, in population order.
     """
-    usable: list[AttackSeedGroup] = []
-    failures: Counter[str] = Counter()
-    for group in groups:
-        try:
-            prepare_seed_group(
+    outcomes: list[GroupOutcome] = []
+    for dataset_name, groups in population.items():
+        for group in groups:
+            result = classify_seed_group(
                 seed_group=group,
                 requirements=requirements,
                 seed_technique=seed_technique,
                 validate_group=validate_group,
             )
-        except IncompatibleTechniqueError as error:
-            failures[str(error)] += 1
-        else:
-            usable.append(group)
-    return usable, [f"'{name}' skips {count} group(s): {message}" for message, count in failures.items()]
+            outcome, reason = result if result is not None else (None, "")
+            outcomes.append(
+                GroupOutcome(technique=name, outcome=outcome, reason=reason, dataset_name=dataset_name, group=group)
+            )
+    return outcomes
+
+
+def describe_skips(outcomes: Iterable[GroupOutcome]) -> list[str]:
+    """
+    Count skipped groups by technique, dataset, and reason, in first-seen order.
+
+    Returns:
+        list[str]: One line per technique, dataset, and reason. A technique the target can't run keeps its own reason.
+    """
+    counts: Counter[tuple[str | None, str | None, str]] = Counter(
+        (outcome.technique, outcome.dataset_name, outcome.reason)
+        for outcome in outcomes
+        if outcome.outcome is SeedGroupOutcome.SKIPPED
+    )
+    return [
+        reason if dataset_name is None else f"Dataset '{dataset_name}': '{technique}' skips {count} group(s): {reason}"
+        for (technique, dataset_name, reason), count in counts.items()
+    ]
 
 
 def assess_candidate_profiles(

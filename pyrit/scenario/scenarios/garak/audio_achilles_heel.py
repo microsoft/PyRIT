@@ -177,7 +177,7 @@ class AudioAchillesHeel(Scenario):
     """
 
     VERSION: int = 1
-    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Audio Achilles Heel builds each request from a clip in its own audio dataset."
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
         native_required=frozenset({CapabilityName.MULTI_MESSAGE_PIECES}),

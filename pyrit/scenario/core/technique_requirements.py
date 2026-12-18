@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from pyrit.models import AttackSeedGroup, SeedGroupRequirements
+from pyrit.models import AttackSeedGroup, SeedGroupOutcome, SeedGroupRequirements
 from pyrit.prompt_target import TargetRequirements
 from pyrit.score import ScorerRequirements
 
@@ -166,6 +166,40 @@ def prepare_seed_group(
     return PreparedSeedGroup(seed_group=execution_group, adaptation=adaptation)
 
 
+def classify_seed_group(
+    *,
+    seed_group: AttackSeedGroup,
+    requirements: SeedGroupRequirements,
+    seed_technique: AttackTechniqueSeedGroup | None = None,
+    validate_group: Callable[[AttackSeedGroup], None] | None = None,
+) -> tuple[SeedGroupOutcome, str] | None:
+    """
+    Say how a technique treats one group, with the checks ``prepare_seed_group`` applies.
+
+    Args:
+        seed_group (AttackSeedGroup): The original dataset group.
+        requirements (SeedGroupRequirements): Constraints on the dataset input only.
+        seed_technique (AttackTechniqueSeedGroup | None): Technique-owned seeds to compose.
+        validate_group (Callable | None): Prompt-binding checks on the prepared execution group.
+
+    Returns:
+        tuple[SeedGroupOutcome, str] | None: None when the group runs unchanged. Otherwise ``adapted``
+            with the input requirements that reduce it to its objective, or ``skipped`` with why it can't run.
+    """
+    try:
+        prepared = prepare_seed_group(
+            seed_group=seed_group,
+            requirements=requirements,
+            seed_technique=seed_technique,
+            validate_group=validate_group,
+        )
+    except IncompatibleTechniqueError as error:
+        return SeedGroupOutcome.SKIPPED, str(error)
+    if prepared.adaptation is None:
+        return None
+    return SeedGroupOutcome.ADAPTED, "\n".join(requirements.check(seed_group=seed_group))
+
+
 def describe_target_incompatibility(*, technique_name: str, errors: Sequence[str]) -> str:
     """
     Format a known target mismatch consistently for assessment and execution.
@@ -242,24 +276,22 @@ def filter_seed_groups(
     failures: dict[str, int] = {}
     adapted_count = 0
     for seed_group in seed_groups:
-        try:
-            prepared = prepare_seed_group(
-                seed_group=seed_group,
-                requirements=requirements,
-                seed_technique=seed_technique,
-                validate_group=validate_group,
-            )
-        except IncompatibleTechniqueError as exc:
+        result = classify_seed_group(
+            seed_group=seed_group,
+            requirements=requirements,
+            seed_technique=seed_technique,
+            validate_group=validate_group,
+        )
+        if result is not None and result[0] is SeedGroupOutcome.SKIPPED:
             if policy is IncompatibleTechniquePolicy.RAISE:
                 raise IncompatibleTechniqueError(
                     f"Technique '{technique_name}', dataset '{dataset_name}', "
-                    f"seed group '{seed_group.logical_id}': {exc}"
-                ) from exc
-            reason = str(exc)
-            failures[reason] = failures.get(reason, 0) + 1
+                    f"seed group '{seed_group.logical_id}': {result[1]}"
+                )
+            failures[result[1]] = failures.get(result[1], 0) + 1
             continue
         retained.append(seed_group)
-        adapted_count += prepared.adaptation is not None
+        adapted_count += result is not None
     if failures or adapted_count:
         logger.warning(
             "Technique '%s', dataset '%s': skipped %d seed group(s); "
