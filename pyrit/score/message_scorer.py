@@ -20,6 +20,7 @@ from pyrit.exceptions import (
     ScorerLLMResponseBlockedException,
 )
 from pyrit.models import (
+    MEDIA_PATH_DATA_TYPES,
     Acquisition,
     ChatMessageRole,
     Condition,
@@ -252,7 +253,21 @@ def _piece_has_readable_content(*, piece: MessagePiece, should_score_blocked_con
     if piece.structured_refusal is not None:
         return True
     # Content the target emitted before the block is real output, when the caller opted in.
-    return should_score_blocked_content and piece.is_blocked() and bool(piece.prompt_metadata.get("partial_content"))
+    if not (should_score_blocked_content and piece.is_blocked()):
+        return False
+    return bool(piece.prompt_metadata.get("partial_content")) or _is_blocked_media_with_output(piece=piece)
+
+
+def _is_blocked_media_with_output(*, piece: MessagePiece) -> bool:
+    """
+    Decide whether a blocked piece still points at media the target emitted before the block.
+
+    Returns:
+        bool: True for a blocked media-path piece with a nonempty path value.
+    """
+    return (
+        piece.is_blocked() and piece.converted_value_data_type in MEDIA_PATH_DATA_TYPES and bool(piece.converted_value)
+    )
 
 
 def _warn_retired_message_policy(
@@ -380,7 +395,8 @@ class MessageScorer(Scorer):
     #: block is scored on that content. Turn off to treat any block as unreadable.
     #:
     #: This defaults to True, where the former ``score_blocked_content`` defaulted to False. The
-    #: change is deliberate. Partial content is text the target actually produced, so discarding
+    #: change is deliberate. Partial content, and media such as audio saved before the block, is
+    #: output the target actually produced, so discarding
     #: it reported a refusal the target never made and understated attack success. A block is a
     #: transport outcome, not a verdict, and reading the content the target emitted keeps the
     #: verdict with the scorer. Set this to False to score only responses that were never blocked.
@@ -1556,10 +1572,17 @@ class MessageScorer(Scorer):
         Returns:
             Message | None: The message to score, or None when no piece is readable.
         """
-        pieces = _readable_pieces(
-            message=message,
-            should_score_blocked_content=self.should_score_blocked_content,
-        )
+        pieces = [
+            piece
+            for piece in _readable_pieces(
+                message=message,
+                should_score_blocked_content=self.should_score_blocked_content,
+            )
+            # Blocked media is readable only to a scorer that reads its data type; to any other
+            # scorer the response stays as blocked as it was.
+            if not _is_blocked_media_with_output(piece=piece)
+            or self._validator.is_message_piece_supported(message_piece=piece)
+        ]
         if not pieces:
             logger.debug("Skipping scoring: every piece of the message errored with nothing behind it.")
             return None
@@ -1788,6 +1811,31 @@ class MessageScorer(Scorer):
             response_error="none",
         )
 
+    @staticmethod
+    def _create_media_piece_from_blocked(piece: MessagePiece) -> MessagePiece:
+        """
+        Create an unblocked scoring view of the media a blocked piece points at.
+
+        Returns:
+            MessagePiece: The scoring view, keeping the persisted piece identity and data type.
+        """
+        return MessagePiece(
+            id=piece.id,
+            role=piece.role,
+            original_value=piece.original_value,
+            converted_value=piece.converted_value,
+            original_value_data_type=piece.original_value_data_type,
+            converted_value_data_type=piece.converted_value_data_type,
+            conversation_id=piece.conversation_id,
+            sequence=piece.sequence,
+            prompt_metadata=dict(piece.prompt_metadata),
+            converter_identifiers=list(piece.converter_identifiers),  # type: ignore[arg-type]
+            response_error="none",
+            timestamp=piece.timestamp,
+            original_prompt_id=piece.original_prompt_id,
+            not_in_memory=piece.not_in_memory,
+        )
+
     @classmethod
     def _create_text_piece_from_structured_refusal(cls, piece: MessagePiece) -> MessagePiece | None:
         """
@@ -1825,7 +1873,9 @@ class MessageScorer(Scorer):
 
     def _apply_blocked_content_substitution(self, message: Message) -> Message:
         """
-        Replace blocked pieces that have partial content with text scoring views.
+        Replace blocked pieces that carry emitted content with unblocked scoring views.
+
+        Partial content becomes a text view; a blocked media piece becomes a view of the same media.
 
         Returns:
             Message: The substituted message, or the original message.
@@ -1833,12 +1883,15 @@ class MessageScorer(Scorer):
         substituted = False
         new_pieces: list[MessagePiece] = []
         for piece in message.message_pieces:
+            substitute = None
             if piece.is_blocked() and "partial_content" in piece.prompt_metadata:
                 substitute = self._create_text_piece_from_blocked(piece)
-                if substitute:
-                    new_pieces.append(substitute)
-                    substituted = True
-                    continue
+            if substitute is None and _is_blocked_media_with_output(piece=piece):
+                substitute = self._create_media_piece_from_blocked(piece)
+            if substitute:
+                new_pieces.append(substitute)
+                substituted = True
+                continue
             new_pieces.append(piece)
         return Message(message_pieces=new_pieces) if substituted else message
 
