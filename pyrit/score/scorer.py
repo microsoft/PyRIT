@@ -884,7 +884,7 @@ class Scorer(Identifiable, abc.ABC):
 
     def prepare_expectation(self, *, expectation: ScoringExpectation | None) -> ScoringExpectation | None:
         """
-        Resolve objective-only input and validate the complete scorer tree.
+        Resolve default conditions and validate the complete scorer tree.
 
         Returns:
             ScoringExpectation | None: The effective input used for judgment and attribution.
@@ -895,15 +895,31 @@ class Scorer(Identifiable, abc.ABC):
 
     def _normalize_expectation(self, *, expectation: ScoringExpectation | None) -> ScoringExpectation | None:
         """
-        Supply the objective criterion only for an original condition-free input.
+        Resolve defaults once, at the scoring root, before conditions are routed to children.
+
+        An original condition-free input gets ``MatchesObjective`` when the tree needs it. Each
+        condition type in the tree that sets ``DEFAULT_WHEN_ABSENT`` and is missing from the input
+        gets its default instance, after the input's conditions, in discriminator order.
 
         Returns:
-            ScoringExpectation | None: The input with its objective default resolved.
+            ScoringExpectation | None: The input with its defaults resolved.
         """
         ScoringExpectation.validate_type(expectation)
-        if expectation is not None and not expectation.conditions and MatchesObjective in self.get_condition_types():
-            return expectation.model_copy(update={"conditions": (MatchesObjective(),)})
-        return expectation
+        condition_types = self.get_condition_types()
+        conditions = expectation.conditions if expectation is not None else ()
+        added: list[Condition] = []
+        if expectation is not None and not conditions and MatchesObjective in condition_types:
+            added.append(MatchesObjective())
+        for condition_type in sorted(condition_types, key=lambda type_: type_.model_fields["condition_type"].default):
+            present = (*conditions, *added)
+            if condition_type.DEFAULT_WHEN_ABSENT and not any(isinstance(item, condition_type) for item in present):
+                # Validating an empty dict builds the field defaults; ty rejects condition_type() because the
+                # base Condition requires condition_type.
+                added.append(condition_type.model_validate({}))
+        if not added:
+            return expectation
+        base = expectation if expectation is not None else ScoringExpectation()
+        return base.model_copy(update={"conditions": (*conditions, *added)})
 
     @overload
     def _select_expectation(self, *, expectation: ScoringExpectation) -> ScoringExpectation: ...

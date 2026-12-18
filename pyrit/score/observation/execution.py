@@ -13,6 +13,7 @@ from pyrit.models import (
     ContentScorable,
     ConversationObservationPayload,
     ExecutionTraceObservationPayload,
+    FeatureResultsObservationPayload,
     Message,
     MessagePiece,
     MessageScorable,
@@ -45,6 +46,7 @@ _ObservationEvidence: TypeAlias = (
     | ExecutionTraceObservationPayload
     | SurfaceObservationPayload
     | ProgramExecutionObservationPayload
+    | FeatureResultsObservationPayload
     | tuple[MessagePiece, ...]
 )
 
@@ -341,6 +343,7 @@ class _ObservationEvidenceResolver:
                 ExecutionTraceObservationPayload,
                 SurfaceObservationPayload,
                 ProgramExecutionObservationPayload,
+                FeatureResultsObservationPayload,
             ),
         ):
             return payload

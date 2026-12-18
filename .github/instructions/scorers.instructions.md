@@ -78,8 +78,9 @@ Requirements:
   constructor-configured rubric without an objective requirement.
 - Do not override the derived capability API, add plural declarations, or repeat missing/duplicate
   condition checks in leaves. Use shared selection helpers; leaves cannot read sibling conditions.
-- Objective-only defaults are resolved before routing. Do not infer missing conditions from a
-  filtered child input.
+- Defaults are resolved once, at the scoring root, before routing: `MatchesObjective` for a
+  condition-free input with an objective, and the default of each missing condition type that sets
+  `DEFAULT_WHEN_ABSENT`. Do not infer missing conditions from a filtered child input.
 - Objective scoring owns required coverage. Optional auxiliary selection is an orchestration
   policy, not a permissive leaf mode. Generic flat helpers validate each root independently.
 

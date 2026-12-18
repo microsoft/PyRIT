@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from pyrit.models.code_execution import _ProgramExecutionEvent  # noqa: TC001 (runtime-required by Pydantic)
+from pyrit.models.code_execution import (
+    ExecuteCallEvidence,
+    _ProgramExecutionEvent,
+    _StoredRecord,
+)
 from pyrit.models.identifiers.component_identifier import (
     ComponentIdentifier,  # noqa: TC001  (runtime-required by Pydantic field annotations)
 )
@@ -540,13 +544,65 @@ class ProgramExecutionObservationPayload(BaseModel):
         return self
 
 
+class FeatureResultsObservationPayload(_StoredRecord):
+    """
+    The feature results of the program runs made to score one message.
+
+    ``calls`` holds each run whose records were read, in the order the runs started. ``reasons`` says why a
+    run's records are missing, without typed values. A message with no program to run is complete with no calls.
+    Like its records, the payload refuses fields it does not define, except when memory reads a stored row.
+
+    Experimental: its records come from ``pyrit._code_execution``, which may change without a deprecation cycle.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["feature_results"] = "feature_results"
+    schema_version: Literal[1] = 1
+    calls: tuple[ExecuteCallEvidence, ...] = ()
+    reasons: tuple[str, ...] = ()
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def _validate_schema_version(cls, value: Any) -> Any:
+        """
+        Require the exact supported schema version, without numeric coercion.
+
+        Returns:
+            Any: The supported schema version.
+
+        Raises:
+            ValueError: If the version is not exactly the supported integer.
+        """
+        if type(value) is not int or value != 1:
+            raise ValueError("Unsupported feature results payload schema_version; expected 1.")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_calls(self) -> Self:
+        """
+        Keep one record per program run.
+
+        Returns:
+            FeatureResultsObservationPayload: The validated payload.
+
+        Raises:
+            ValueError: If two records name the same code execution.
+        """
+        ids = [call.code_execution_id for call in self.calls]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Feature results must name each code execution once.")
+        return self
+
+
 ObservationPayload = Annotated[
     ScorerTargetResponsePayload
     | ToolEventsObservationPayload
     | ExecutionTraceObservationPayload
     | ConversationObservationPayload
     | SurfaceObservationPayload
-    | ProgramExecutionObservationPayload,
+    | ProgramExecutionObservationPayload
+    | FeatureResultsObservationPayload,
     Field(discriminator="kind"),
 ]
 
@@ -702,6 +758,32 @@ class Observation(BaseModel):
             raise ValueError("Unavailable or failed program acquisition cannot contain events.")
         return self
 
+    @model_validator(mode="after")
+    def _validate_feature_results_acquisition(self) -> Self:
+        """
+        Require acquisition status to agree with the program runs whose records were read.
+
+        Returns:
+            Observation: The validated observation.
+
+        Raises:
+            ValueError: If the anchor is not a message, or the calls and reasons contradict the acquisition.
+        """
+        if not isinstance(self.payload, FeatureResultsObservationPayload):
+            return self
+        if not isinstance(self.scorable, MessageScorable):
+            raise ValueError("Feature results observations require a MessageScorable.")
+        calls, reasons = self.payload.calls, self.payload.reasons
+        if self.acquisition is Acquisition.COMPLETE and reasons:
+            raise ValueError("Complete feature results acquisition cannot hold reasons.")
+        if self.acquisition is Acquisition.PARTIAL and not (calls and reasons):
+            raise ValueError("Partial feature results acquisition requires at least one call and one reason.")
+        if self.acquisition is Acquisition.ERROR and (calls or not reasons):
+            raise ValueError("Failed feature results acquisition requires no calls and at least one reason.")
+        if self.acquisition is Acquisition.UNAVAILABLE:
+            raise ValueError("Feature results acquisition must be complete, partial, or error.")
+        return self
+
     @property
     def response_message_piece_ids(self) -> tuple[uuid.UUID, ...]:
         """The ordered message references retained by this payload."""
@@ -747,6 +829,7 @@ class Observation(BaseModel):
                 ExecutionTraceObservationPayload,
                 SurfaceObservationPayload,
                 ProgramExecutionObservationPayload,
+                FeatureResultsObservationPayload,
             ),
         ):
             return
