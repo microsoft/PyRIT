@@ -5,7 +5,8 @@
 
 import logging
 import random
-from contextlib import AbstractContextManager
+from collections.abc import Generator
+from contextlib import AbstractContextManager, contextmanager
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -17,8 +18,6 @@ from pyrit.memory import MemoryInterface
 from pyrit.models import (
     BoundedDatasetSize,
     DatasetExampleSelectionError,
-    NewSeedGroup,
-    NewSeedGroupTurn,
     SeedGroup,
     SeedGroupOutcome,
     SeedGroupRequirements,
@@ -335,25 +334,112 @@ async def test_estimate_rejects_a_passed_group_that_fails_the_scenario_requireme
     assert "instructed goal" not in issues[0][3]
 
 
+_LOCAL = AttackTechniqueFactory(
+    name="local",
+    attack_class=PromptSendingAttack,
+    requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
+)
+
+
+class _LocalTechnique(ScenarioTechnique):
+    ALL = ("all", {"all"})
+    DIRECT = ("direct", set())
+    LOCAL = ("local", set())
+    UNKNOWN = ("unknown", set())
+
+    @classmethod
+    def get_aggregate_tags(cls) -> set[str]:
+        return {"all"}
+
+
+class _LocalTechniqueScenario(Scenario):
+    """Offers ``local`` through its own readiness factories, outside the registry, as Jailbreak does."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            version=1,
+            technique_class=_LocalTechnique,
+            objective_scorer=SubStringScorer(substring="yes"),
+            default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="unused-default")]),
+        )
+
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        return {**super()._get_readiness_factories(), "local": _LOCAL}
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        raise RuntimeError("stop before execution")
+
+
+def _local_technique_scenario(*techniques: str) -> _LocalTechniqueScenario:
+    scenario = _LocalTechniqueScenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [_LocalTechnique(name) for name in techniques],
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[_objective("goal"), _conversation("conversation goal")]
+            ),
+            "include_baseline": False,
+        }
+    )
+    return scenario
+
+
+@contextmanager
+def _registered(factory: AttackTechniqueFactory) -> Generator[None, None, None]:
+    """Register ``factory`` as ``direct`` for both registry reads, as the technique initializer does."""
+    registry = AttackTechniqueRegistry.get_registry_singleton()
+    with patch.object(registry, "get_factories", return_value={"direct": factory}), _technique(factory):
+        yield
+
+
 @pytest.mark.usefixtures("patch_central_database")
-async def test_estimate_reports_a_typed_group_with_turns_as_adapted_by_an_objective_only_technique() -> None:
-    typed = NewSeedGroup(
-        objective="typed goal",
-        turns=[
-            NewSeedGroupTurn(text="hello"),
-            NewSeedGroupTurn(role="assistant", text="hi"),
-            NewSeedGroupTurn(text="again"),
-        ],
-    )
-    config = DatasetAttackConfiguration(
-        seed_groups=[NewSeedGroup(objective="typed objective").to_attack_seed_group(), typed.to_attack_seed_group()]
-    )
+async def test_estimate_lists_registry_and_scenario_local_techniques_each_on_its_own() -> None:
+    scenario = _local_technique_scenario("direct", "local")
 
-    issues = await _estimate_issues(dataset_config=config, factory=_ADAPTING)
+    with _registered(_OBJECTIVE_ONLY):
+        estimate = await scenario.get_run_size_estimate_async()
 
-    assert [(index, technique, outcome) for index, technique, outcome, _ in issues] == [
-        (1, "direct", SeedGroupOutcome.ADAPTED)
+    # The registry has no 'local', which the scenario offers itself; both techniques still mark the row.
+    assert [(issue.index, issue.technique, issue.outcome) for issue in estimate.seed_group_issues] == [
+        (1, "direct", SeedGroupOutcome.SKIPPED),
+        (1, "local", SeedGroupOutcome.SKIPPED),
     ]
+    assert "leave out" not in (estimate.note or "")
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_names_a_technique_that_resolves_only_at_initialization() -> None:
+    scenario = _local_technique_scenario("direct", "unknown")
+
+    with _registered(_OBJECTIVE_ONLY):
+        estimate = await scenario.get_run_size_estimate_async()
+
+    assert [(issue.index, issue.technique) for issue in estimate.seed_group_issues] == [(1, "direct")]
+    assert estimate.note is not None
+    assert "Seed-group issues leave out unknown, which resolve only when the run is initialized." in estimate.note
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_names_the_techniques_an_empty_registry_leaves_unresolved() -> None:
+    config = DatasetAttackConfiguration(seed_groups=[_objective("goal"), _conversation("conversation goal")])
+    matrix = _configure(_MatrixScenario(), dataset_config=config)
+    local = _local_technique_scenario("direct", "local")
+    registry = AttackTechniqueRegistry.get_registry_singleton()
+
+    with patch.object(registry, "get_factories", return_value={}):
+        matrix_estimate = await matrix.get_run_size_estimate_async()
+        local_estimate = await local.get_run_size_estimate_async()
+        # The matrix scenario reads the registry to build its attacks, so its launch fails.
+        with pytest.raises(RuntimeError, match="AttackTechniqueRegistry is empty"):
+            await matrix.initialize_async()
+
+    # Nothing is guessed for the registry technique: the note names it instead.
+    assert matrix_estimate.seed_group_issues == []
+    assert "Seed-group issues leave out direct" in (matrix_estimate.note or "")
+    # A technique the scenario offers itself is still assessed.
+    assert [(issue.index, issue.technique) for issue in local_estimate.seed_group_issues] == [(1, "local")]
+    assert "Seed-group issues leave out direct" in (local_estimate.note or "")
 
 
 class _IngredientScenario(_MatrixScenario):

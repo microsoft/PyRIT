@@ -421,6 +421,25 @@ async def test_estimate_checks_stored_selections_and_leaves_unstored_ones_to_lau
         await _named(_scenario(groups=_groups()), malformed).get_run_size_estimate_async()
 
 
+@pytest.mark.parametrize(
+    ("techniques", "policy", "expected"),
+    [
+        (("objective_only",), "skip", "No usable selected techniques.*'objective_only' skips 2 group"),
+        (("objective_only", "user_prompt"), "raise", "policy is 'raise'.*'objective_only' skips 2 group"),
+    ],
+    ids=["no_usable_technique", "raise_policy"],
+)
+async def test_estimate_of_a_stored_dataset_fails_as_launch_does_async(
+    techniques: tuple[str, ...], policy: str, expected: str
+) -> None:
+    # Unlike passed seed groups, a stored named dataset isn't reported row by row: its estimate fails.
+    await _store_async(_groups()[1:], dataset_name="cases")
+    scenario = _named(_scenario(groups=_groups(), techniques=techniques, policy=policy), DatasetSource(name="cases"))
+
+    with pytest.raises(ValueError, match=expected):
+        await scenario.get_run_size_estimate_async()
+
+
 async def test_baseline_only_run_without_usable_inputs_says_so_async() -> None:
     # The first group lacks the user prompt the prompt-case baseline needs.
     scenario = _scenario(groups=_groups()[:1])

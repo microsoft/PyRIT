@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from pyrit.models import SeedGroupOutcome
@@ -16,7 +16,13 @@ from pyrit.scenario.core.technique_requirements import classify_seed_group
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
-    from pyrit.models import AttackSeedGroup, AttackTechniqueSeedGroup, SeedDatasetGroupProfile, SeedGroupRequirements
+    from pyrit.models import (
+        AttackSeedGroup,
+        AttackTechniqueSeedGroup,
+        SeedDatasetGroupProfile,
+        SeedGroupIssue,
+        SeedGroupRequirements,
+    )
 
 
 @dataclass(frozen=True)
@@ -56,6 +62,19 @@ class PopulationOutcomes:
     baseline: list[GroupOutcome]
 
 
+@dataclass(frozen=True)
+class SeedGroupIssueReport:
+    """
+    The passed seed groups' issues, and the selected techniques the issues don't cover.
+
+    ``unresolved_techniques`` names selected techniques that resolve only when the run is initialized,
+    so the issues leave out what they do with each group.
+    """
+
+    issues: list[SeedGroupIssue]
+    unresolved_techniques: list[str] = field(default_factory=list)
+
+
 def describe_scenario_group_failure(*, group: AttackSeedGroup, requirements: SeedGroupRequirements) -> str | None:
     """
     Say why a group fails the scenario's own requirements, without repeating its text.
@@ -77,17 +96,24 @@ def describe_scenario_group_failure(*, group: AttackSeedGroup, requirements: See
 
 
 def validate_scenario_groups(
-    *, population: dict[str, list[AttackSeedGroup]], requirements: SeedGroupRequirements
+    *,
+    population: dict[str, list[AttackSeedGroup]],
+    describe_failure: Callable[[AttackSeedGroup], str | None],
 ) -> None:
     """
     Reject malformed scenario data before sampling, regardless of technique policy.
+
+    Args:
+        population (dict[str, list[AttackSeedGroup]]): The selected groups, keyed by dataset.
+        describe_failure (Callable[[AttackSeedGroup], str | None]): The scenario's per-group check,
+            which says why a group fails its contract or returns None.
 
     Raises:
         DatasetConstraintError: Naming the first group that fails the scenario contract, and why.
     """
     for name, groups in population.items():
         for group in groups:
-            failure = describe_scenario_group_failure(group=group, requirements=requirements)
+            failure = describe_failure(group)
             if failure is not None:
                 raise DatasetConstraintError(
                     f"Dataset '{name}' has a seed group that doesn't meet the scenario's requirements "
@@ -118,9 +144,14 @@ def assess_technique_groups(
                 seed_technique=seed_technique,
                 validate_group=validate_group,
             )
-            outcome, reason = result if result is not None else (None, "")
             outcomes.append(
-                GroupOutcome(technique=name, outcome=outcome, reason=reason, dataset_name=dataset_name, group=group)
+                GroupOutcome(
+                    technique=name,
+                    outcome=result.outcome if result is not None else None,
+                    reason=result.reason if result is not None else "",
+                    dataset_name=dataset_name,
+                    group=group,
+                )
             )
     return outcomes
 

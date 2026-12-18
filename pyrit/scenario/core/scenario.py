@@ -101,6 +101,7 @@ from pyrit.scenario.core.dataset_compatibility import (
     GroupOutcome,
     PopulationCoverage,
     PopulationOutcomes,
+    SeedGroupIssueReport,
     assess_candidate_profiles,
     assess_technique_groups,
     describe_scenario_group_failure,
@@ -942,6 +943,8 @@ class Scenario(ABC):
 
         Passed seed groups never fail the estimate for what a technique, the baseline, or the scenario's
         seed-group requirements do with them: each such group is listed in ``seed_group_issues`` by position.
+        The note names any selected technique that resolves only when the run is initialized, since the
+        issues leave it out.
 
         Returns:
             ScenarioRunSizeEstimate: Estimate with dataset defaults, effective settings, and seed-group issues.
@@ -951,7 +954,7 @@ class Scenario(ABC):
                 technique or baseline can use them.
         """
         estimate = await self._get_run_size_estimate_async(target_is_configured=target_is_configured)
-        issues = await self._check_selected_stored_datasets_async()
+        report = await self._check_selected_stored_datasets_async()
         update: dict[str, Any] = {
             "dataset_options": self.get_dataset_options(),
             "dataset_defaults": project_dataset_settings(
@@ -959,9 +962,17 @@ class Scenario(ABC):
             ),
             "effective_datasets": project_dataset_settings(self._dataset_config, required_data=self._required_data),
         }
-        if issues:
-            update["seed_group_issues"] = issues
-            update["note"] = f"{estimate.note or ''} {self._SEED_GROUP_ISSUES_NOTE}".strip()
+        notes: list[str] = []
+        if report is not None and report.issues:
+            update["seed_group_issues"] = report.issues
+            notes.append(self._SEED_GROUP_ISSUES_NOTE)
+        if report is not None and report.unresolved_techniques:
+            notes.append(
+                f"Seed-group issues leave out {', '.join(report.unresolved_techniques)}, "
+                "which resolve only when the run is initialized."
+            )
+        if notes:
+            update["note"] = " ".join([estimate.note or "", *notes]).strip()
         return estimate.model_copy(update=update)
 
     async def _get_run_size_estimate_async(self, *, target_is_configured: bool = False) -> ScenarioRunSizeEstimate:
@@ -1415,7 +1426,7 @@ class Scenario(ABC):
             target=self._objective_target, attack_class=factory.attack_class
         )
 
-    async def _check_selected_stored_datasets_async(self) -> list[SeedGroupIssue] | None:
+    async def _check_selected_stored_datasets_async(self) -> SeedGroupIssueReport | None:
         """
         Check selected contents for an estimate, without fetching providers or calling a model.
 
@@ -1424,7 +1435,7 @@ class Scenario(ABC):
         stored yet, or using unregistered techniques is checked when the run is initialized instead.
 
         Returns:
-            list[SeedGroupIssue] | None: The passed seed groups' issues, or None without passed seed groups.
+            SeedGroupIssueReport | None: The passed seed groups' issues, or None without passed seed groups.
         """
         config = self._dataset_config
         if self._required_data is not None:
@@ -1432,7 +1443,7 @@ class Scenario(ABC):
         passed = config._passed_seed_groups()
         if passed is not None:
             if not passed:
-                return []
+                return SeedGroupIssueReport(issues=[])
             # The population holds the same group objects, so each issue finds its group's position.
             population = await config.get_attack_groups_by_dataset_async(apply_sampling=False)
             return await asyncio.to_thread(self._get_seed_group_issues, passed=passed, population=population)
@@ -1449,38 +1460,39 @@ class Scenario(ABC):
 
     def _get_seed_group_issues(
         self, *, passed: list[AttackSeedGroup], population: dict[str, list[AttackSeedGroup]]
-    ) -> list[SeedGroupIssue]:
+    ) -> SeedGroupIssueReport:
         """
         List each passed group the scenario rejects, or a technique or the baseline skips or adapts.
 
-        A group that fails ``get_dataset_requirements`` is ``rejected`` and not assessed further. The
-        scenario's own population checks of the remaining groups, whether of one group or of all, still
-        raise, without an index. A technique the objective target can't run skips every remaining group.
-        Techniques that can't be resolved yet are left to initialization.
+        A group that fails ``_describe_seed_group_failure`` is ``rejected`` and not assessed further. The
+        scenario's population-wide checks of the remaining groups still raise, without an index. A
+        technique the objective target can't run skips every remaining group. Techniques that resolve
+        only when the run is initialized are named in the report instead of assessed.
 
         Args:
             passed (list[AttackSeedGroup]): The passed seed groups, in the order given.
             population (dict[str, list[AttackSeedGroup]]): The same groups, keyed by dataset.
 
         Returns:
-            list[SeedGroupIssue]: The issues, ordered by the group's position.
+            SeedGroupIssueReport: The issues, ordered by the group's position, and the techniques they leave out.
         """
-        requirements = self.get_dataset_requirements()
         found: list[GroupOutcome] = []
         accepted: dict[str, list[AttackSeedGroup]] = {}
         for name, groups in population.items():
             for group in groups:
-                failure = describe_scenario_group_failure(group=group, requirements=requirements)
+                failure = self._describe_seed_group_failure(group)
                 if failure is None:
                     accepted.setdefault(name, []).append(group)
                 else:
                     found.append(
                         GroupOutcome(technique=None, outcome=SeedGroupOutcome.REJECTED, reason=failure, group=group)
                     )
+        unresolved: list[str] = []
         if accepted:
             self._validate_dataset_population(accepted)
             self._validate_dataset_assessment_population(accepted)
-            found.extend(self._get_accepted_group_outcomes(accepted))
+            factories, unresolved = self._get_assessment_technique_factories()
+            found.extend(self._get_accepted_group_outcomes(accepted, factories=factories))
         positions: dict[int, list[int]] = {}
         for index, group in enumerate(passed):
             positions.setdefault(id(group), []).append(index)
@@ -1490,23 +1502,59 @@ class Scenario(ABC):
             if (outcome := found_outcome.outcome) is not None and found_outcome.group is not None
             for index in positions[id(found_outcome.group)]
         ]
-        return sorted(issues, key=lambda issue: issue.index)
+        return SeedGroupIssueReport(
+            issues=sorted(issues, key=lambda issue: issue.index), unresolved_techniques=unresolved
+        )
 
-    def _get_accepted_group_outcomes(self, population: dict[str, list[AttackSeedGroup]]) -> list[GroupOutcome]:
+    def _get_assessment_technique_factories(self) -> tuple[dict[str, "AttackTechniqueFactory"], list[str]]:
+        """
+        Resolve the selected techniques for a per-group assessment, each on its own.
+
+        The dataset-check factories come first, so scenario overrides apply. When one of them can't be
+        resolved, or the technique registry is empty, each technique is taken from the readiness
+        factories, as readiness does; a technique they lack resolves only when the run is initialized.
+        An empty registry doesn't fail the estimate, since a scenario that builds its own attacks still
+        launches without it; launch reports it when the scenario reads the registry.
+
+        Returns:
+            tuple[dict[str, AttackTechniqueFactory], list[str]]: The resolved factories in selection order,
+                and the names of the techniques left unresolved.
+
+        Raises:
+            RuntimeError: If resolving fails for any reason other than an empty technique registry.
+        """
+        from pyrit.registry import AttackTechniqueRegistry
+
+        try:
+            return self._get_dataset_technique_factories(), []
+        except TechniqueResolutionError:
+            pass
+        except RuntimeError:
+            if AttackTechniqueRegistry.get_registry_singleton().get_factories():
+                raise
+        available = self._get_readiness_factories()
+        names = list(dict.fromkeys(technique.value for technique in self._scenario_techniques))
+        return (
+            {name: available[name] for name in names if name in available},
+            [name for name in names if name not in available],
+        )
+
+    def _get_accepted_group_outcomes(
+        self,
+        population: dict[str, list[AttackSeedGroup]],
+        *,
+        factories: Mapping[str, "AttackTechniqueFactory"],
+    ) -> list[GroupOutcome]:
         """
         Find each technique's and the baseline's outcome for every group, with whole-technique skips per group.
 
-        Techniques the registry can't resolve yet, including those of a scenario that builds its own
-        attacks, are left to initialization; the baseline is still assessed.
+        Args:
+            population (dict[str, list[AttackSeedGroup]]): The groups the scenario accepts, keyed by dataset.
+            factories (Mapping[str, AttackTechniqueFactory]): The selected techniques that could be resolved.
 
         Returns:
             list[GroupOutcome]: One outcome per group and technique or baseline, unchanged groups included.
         """
-        try:
-            factories = self._get_dataset_technique_factories()
-        except (TechniqueResolutionError, RuntimeError):
-            # RuntimeError: the technique registry is empty; launch reports it if the scenario reads it.
-            factories = {}
         outcomes = self._get_dataset_population_outcomes(population, factories=factories)
         every_group = [group for groups in population.values() for group in groups]
         return [
@@ -1726,10 +1774,24 @@ class Scenario(ABC):
     ) -> None:
         """Check scenario-wide invariants of a selection beyond each group's own contract."""
 
+    def _describe_seed_group_failure(self, group: AttackSeedGroup) -> str | None:
+        """
+        Say why one group fails this scenario's own input contract, or None when it complies.
+
+        The estimate marks a passed group that fails as ``rejected`` by its position, and launch fails on
+        it. The default checks ``get_dataset_requirements``. A scenario with a per-group rule those
+        requirements can't express overrides this, so the estimate and launch apply the same rule.
+
+        Args:
+            group (AttackSeedGroup): One selected group.
+
+        Returns:
+            str | None: Why the group fails, without repeating its text, or None when it complies.
+        """
+        return describe_scenario_group_failure(group=group, requirements=self.get_dataset_requirements())
+
     def _validate_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        requirements = self.get_dataset_requirements()
-        if requirements != SeedGroupRequirements():
-            validate_scenario_groups(population=population, requirements=requirements)
+        validate_scenario_groups(population=population, describe_failure=self._describe_seed_group_failure)
 
     def _sample_dataset_population(
         self,

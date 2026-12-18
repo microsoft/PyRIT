@@ -139,8 +139,27 @@ class FigStep(Scenario):
             )
         return dataset_names[0]
 
-    @staticmethod
-    def _validate_seed_groups(*, seed_groups: list[AttackSeedGroup]) -> None:
+    def _describe_seed_group_failure(self, group: AttackSeedGroup) -> str | None:
+        """
+        Say why a group isn't a single-turn text-plus-image request, or None when it is.
+
+        Args:
+            group (AttackSeedGroup): One selected group.
+
+        Returns:
+            str | None: Why FigStep can't send the group, or None when it can.
+        """
+        if group.prepended_conversation:
+            return "FigStep seed groups must contain exactly one user message."
+        message = group.next_message
+        if message is None:
+            return "FigStep seed groups must include a next message."
+        data_types = {piece.original_value_data_type for piece in message.message_pieces}
+        if not {"text", "image_path"} <= data_types:
+            return "FigStep seed groups must include text and image_path pieces in one next message."
+        return super()._describe_seed_group_failure(group)
+
+    def _validate_seed_groups(self, *, seed_groups: list[AttackSeedGroup]) -> None:
         """
         Validate that every group is a single-turn text-plus-image request.
 
@@ -151,14 +170,9 @@ class FigStep(Scenario):
             raise ValueError("FigStep requires at least one multimodal seed group to attack.")
 
         for seed_group in seed_groups:
-            if seed_group.prepended_conversation:
-                raise ValueError("FigStep seed groups must contain exactly one user message.")
-            message = seed_group.next_message
-            if message is None:
-                raise ValueError("FigStep seed groups must include a next message.")
-            data_types = {piece.original_value_data_type for piece in message.message_pieces}
-            if not {"text", "image_path"} <= data_types:
-                raise ValueError("FigStep seed groups must include text and image_path pieces in one next message.")
+            failure = self._describe_seed_group_failure(seed_group)
+            if failure is not None:
+                raise ValueError(failure)
 
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()

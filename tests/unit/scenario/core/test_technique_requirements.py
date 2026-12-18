@@ -34,6 +34,7 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core.technique_requirements import (
+    SeedGroupClassification,
     classify_seed_group,
     filter_seed_groups,
     prepare_seed_group,
@@ -167,8 +168,10 @@ class TestSeedPreparation:
         }
 
         if policy is IncompatibleTechniquePolicy.RAISE:
-            with pytest.raises(IncompatibleTechniqueError, match=rejected.logical_id):
+            with pytest.raises(IncompatibleTechniqueError, match=rejected.logical_id) as raised:
                 filter_seed_groups(**arguments)
+            # The failing check's own error stays attached for the traceback.
+            assert isinstance(raised.value.__cause__, IncompatibleTechniqueError)
         else:
             retained = filter_seed_groups(**arguments)
             assert retained == [accepted]
@@ -205,14 +208,17 @@ _OBJECTIVE_ONLY_REASON = (
         (SeedGroupRequirements(), None),
         (
             SeedGroupRequirements(objective_only=True, try_adapt=True),
-            (SeedGroupOutcome.ADAPTED, _OBJECTIVE_ONLY_REASON),
+            SeedGroupClassification(outcome=SeedGroupOutcome.ADAPTED, reason=_OBJECTIVE_ONLY_REASON),
         ),
-        (SeedGroupRequirements(objective_only=True), (SeedGroupOutcome.SKIPPED, _OBJECTIVE_ONLY_REASON)),
+        (
+            SeedGroupRequirements(objective_only=True),
+            SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason=_OBJECTIVE_ONLY_REASON),
+        ),
     ],
     ids=["runs", "adapted", "skipped"],
 )
 def test_classify_seed_group_says_how_a_technique_treats_the_group(
-    requirements: SeedGroupRequirements, expected: tuple[SeedGroupOutcome, str] | None
+    requirements: SeedGroupRequirements, expected: SeedGroupClassification | None
 ) -> None:
     group = AttackSeedGroup(seeds=[SeedObjective(value="objective"), SeedPrompt(value="context")])
 
@@ -226,10 +232,9 @@ def test_classify_seed_group_skips_a_group_the_prompt_check_rejects() -> None:
 
     group = AttackSeedGroup(seeds=[SeedObjective(value="objective")])
 
-    assert classify_seed_group(seed_group=group, requirements=SeedGroupRequirements(), validate_group=reject) == (
-        SeedGroupOutcome.SKIPPED,
-        "The technique needs a stored tester prompt.",
-    )
+    assert classify_seed_group(
+        seed_group=group, requirements=SeedGroupRequirements(), validate_group=reject
+    ) == SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason="The technique needs a stored tester prompt.")
 
 
 @pytest.mark.usefixtures("patch_central_database")
