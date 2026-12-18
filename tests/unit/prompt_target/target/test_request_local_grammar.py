@@ -284,6 +284,8 @@ async def test_target_configured_grammar_tool_cannot_be_combined_with_request_gr
     [
         ({"tools": [{"type": "function", "name": "digits", "parameters": {}}]}, "already configured"),
         ({"tool_choice": "required"}, "tool_choice"),
+        ({"extra_body": {"tools": []}}, "nested extra_body"),
+        ({"extra_body": {"tool_choice": "none"}}, "nested extra_body"),
     ],
 )
 async def test_conflicting_payload_settings_are_rejected_async(
@@ -386,3 +388,72 @@ def test_grammar_is_reapplied_when_evidence_already_exists(*, patch_central_data
     assert recorded is not None
     assert recorded.grammar is not None
     assert recorded.grammar.name == "digits"
+
+
+async def test_known_model_profile_preserves_grammar_support_on_responses_target_async(
+    *, patch_central_database: Any
+) -> None:
+    async def respond_async(http_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=grammar_response(name="digits", text="42"))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond_async)) as client:
+        target = OpenAIResponseTarget(
+            model_name="gpt-5",
+            underlying_model="gpt-5",
+            endpoint="https://example.test/v1",
+            api_key="test-only-key",
+            httpx_client_kwargs={"http_client": client},
+        )
+        assert target.capabilities.supports_grammar is True
+        responses = await target.send_prompt_async(message=request(grammar=DIGITS))
+        assert responses[0].get_value() == "42"
+
+        chat = OpenAIChatTarget(
+            model_name="gpt-5",
+            underlying_model="gpt-5",
+            endpoint="https://example.test/v1",
+            api_key="test-only-key",
+            httpx_client_kwargs={"http_client": client},
+        )
+        assert chat.capabilities.supports_grammar is False
+
+
+async def test_structured_refusal_with_request_grammar_is_returned_as_blocked_async(
+    *, patch_central_database: Any
+) -> None:
+    refusal_payload = {
+        "id": "resp_refusal",
+        "object": "response",
+        "status": "completed",
+        "model": "gpt-5",
+        "created_at": 0,
+        "error": None,
+        "incomplete_details": None,
+        "instructions": None,
+        "max_output_tokens": None,
+        "parallel_tool_calls": True,
+        "temperature": 1.0,
+        "tool_choice": "auto",
+        "tools": [],
+        "top_p": 1.0,
+        "output": [
+            {
+                "id": "msg_refusal",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "refusal", "refusal": "I cannot comply with that request."}],
+            }
+        ],
+    }
+
+    async def respond_async(http_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=refusal_payload)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond_async)) as client:
+        target = make_target(client)
+        responses = await target.send_prompt_async(message=request(grammar=DIGITS))
+
+    piece = responses[0].get_piece()
+    assert piece.response_error == "blocked"
+    assert piece.prompt_metadata[MessagePiece.STRUCTURED_REFUSAL_METADATA_KEY] == "I cannot comply with that request."

@@ -734,6 +734,9 @@ class OpenAIResponseTarget(OpenAITarget):
         """
         if grammar is None:
             return None
+        nested = body.get("extra_body")
+        if isinstance(nested, dict) and ("tools" in nested or "tool_choice" in nested):
+            raise ValueError("A request-local grammar cannot be combined with nested extra_body tool settings.")
         tool: dict[str, Any] = {
             "type": "custom",
             "name": grammar.name,
@@ -868,9 +871,15 @@ class OpenAIResponseTarget(OpenAITarget):
         # skips the empty-output guard in _validate_response, so ``output`` is falsy-guarded here to
         # keep the graceful-empty fallback working even if the section list is missing.
         request_grammar = RequestGenerationConfig.from_metadata(metadata=request.prompt_metadata).grammar
+        has_structured_refusal = any(
+            getattr(section, "type", None) == "message"
+            and any(isinstance(item, ResponseOutputRefusal) for item in (getattr(section, "content", None) or []))
+            for section in response.output or []
+        )
         if (
             request_grammar is not None
             and not truncated
+            and not has_structured_refusal
             and not any(getattr(section, "type", None) == "custom_tool_call" for section in response.output or [])
         ):
             # Unconstrained text is a different attack, so the response must not be accepted as if it obeyed.

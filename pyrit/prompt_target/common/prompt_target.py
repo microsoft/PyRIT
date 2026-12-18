@@ -1380,6 +1380,11 @@ class PromptTarget(Identifiable):
                                     )
                                     and (supports_file_input or "binary_path" not in combo)
                                 ),
+                                "supports_grammar": (
+                                    known.supports_grammar
+                                    if "supports_grammar" in known.model_fields_set
+                                    else cls._DEFAULT_CONFIGURATION.capabilities.supports_grammar
+                                ),
                                 "input_file_types": (
                                     known.input_file_types
                                     if "input_file_types" in known.model_fields_set
