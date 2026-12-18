@@ -3,6 +3,7 @@
 
 import ast
 import json
+import math
 import os
 import sqlite3
 import tempfile
@@ -222,6 +223,12 @@ def test_check_schema_upgradable_rejects_database_already_at_head() -> None:
         engine.dispose()
 
 
+_LINKED_IDENTIFIER_JSON = text(
+    'SELECT result.id, identifier.identifier_json FROM "AttackResultEntries" AS result '
+    'LEFT JOIN "AtomicAttackIdentifiers" AS identifier ON identifier.hash = result.atomic_attack_identifier_hash'
+)
+
+
 def test_run_schema_migrations_preserves_malformed_legacy_attack_identifier() -> None:
     engine = create_engine("sqlite:///:memory:")
     try:
@@ -251,36 +258,21 @@ def test_run_schema_migrations_preserves_malformed_legacy_attack_identifier() ->
         run_schema_migrations(engine=engine)
 
         with engine.connect() as connection:
-            rows = connection.execute(
-                text(
-                    "SELECT id, atomic_attack_identifier, resolved_atomic_attack_identifier_hash "
-                    'FROM "AttackResultEntries" '
-                    "WHERE id IN (:malformed_id, :scalar_id, :null_id, :array_id)"
-                ),
-                {
-                    "malformed_id": malformed_id,
-                    "scalar_id": scalar_id,
-                    "null_id": null_id,
-                    "array_id": array_id,
-                },
-            ).mappings()
             identifiers = {
-                row["id"]: (
-                    json.loads(value) if isinstance((value := row["atomic_attack_identifier"]), str) else value,
-                    row["resolved_atomic_attack_identifier_hash"],
-                )
-                for row in rows
+                row.id: json.loads(row.identifier_json) if row.identifier_json is not None else None
+                for row in connection.execute(_LINKED_IDENTIFIER_JSON)
             }
             assert identifiers == {
-                malformed_id: ({"__pyrit_legacy_unsupported_identifier__": "not-json"}, None),
-                scalar_id: (123, None),
-                null_id: (None, None),
-                array_id: ([], None),
+                malformed_id: {"__pyrit_legacy_unsupported_identifier__": "not-json"},
+                scalar_id: {"__pyrit_legacy_unsupported_identifier__": "123"},
+                null_id: None,
+                array_id: {"__pyrit_legacy_unsupported_identifier__": "[]"},
             }
         with Session(engine) as session:
             entries = session.scalars(
-                select(AttackResultEntry).where(AttackResultEntry.id.in_([malformed_id, null_id, array_id]))
+                select(AttackResultEntry).where(AttackResultEntry.id.in_([malformed_id, scalar_id, null_id, array_id]))
             ).all()
+            assert len(entries) == 4
             assert all(entry.get_attack_result().atomic_attack_identifier is None for entry in entries)
         check_schema_migrations(engine=engine)
     finally:
@@ -292,7 +284,8 @@ def test_run_schema_migrations_preserves_sqlite_json5_object() -> None:
     engine = create_engine("sqlite:///:memory:")
     try:
         result_id = str(uuid.uuid4())
-        identifier = '{"hash":"abc","t":NaN}'
+        eval_hash = "e" * 64
+        identifier = f'{{"hash":"abc","eval_hash":"{eval_hash}","t":NaN}}'
         with engine.begin() as connection:
             command.upgrade(_make_config(connection=connection), "34a18645c7e9")
             connection.execute(
@@ -309,14 +302,15 @@ def test_run_schema_migrations_preserves_sqlite_json5_object() -> None:
         run_schema_migrations(engine=engine)
 
         with engine.connect() as connection:
-            row = connection.execute(
-                text(
-                    "SELECT atomic_attack_identifier, resolved_atomic_attack_identifier_hash "
-                    'FROM "AttackResultEntries" WHERE id = :id'
-                ),
-                {"id": result_id},
-            ).one()
-            assert tuple(row) == (identifier, "abc")
+            row = connection.execute(_LINKED_IDENTIFIER_JSON).one()
+            # SQLite reads JSON5, so the object is linked like any identifier rather than wrapped as unsupported.
+            stored = json.loads(row.identifier_json)
+            assert "__pyrit_legacy_unsupported_identifier__" not in stored
+            assert math.isnan(stored["t"])
+            # SQLite's one-argument json_valid rejects JSON5, so the hash comes from the parsed value.
+            assert connection.execute(text('SELECT atomic_attack_eval_hash FROM "AttackResultEntries"')).scalar() == (
+                eval_hash
+            )
     finally:
         engine.dispose()
 
@@ -684,6 +678,34 @@ def test_migration_script_metadata():
     assert ab8f2c1a9d07_pre_alembic_release_schema.down_revision is None
     assert ab8f2c1a9d07_pre_alembic_release_schema.branch_labels is None
     assert ab8f2c1a9d07_pre_alembic_release_schema.depends_on is None
+
+
+def _postpones_annotations_for_dataclasses(tree: ast.Module) -> bool:
+    postpones = any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "__future__"
+        and any(alias.name == "annotations" for alias in node.names)
+        for node in tree.body
+    )
+    defines_dataclass = any(
+        isinstance(node, ast.ClassDef)
+        and any("dataclass" in ast.unparse(decorator) for decorator in node.decorator_list)
+        for node in ast.walk(tree)
+    )
+    return postpones and defines_dataclass
+
+
+def test_migrations_do_not_postpone_dataclass_annotations():
+    # Alembic runs revisions without registering them in sys.modules, so on Python 3.11-3.14 a dataclass with
+    # postponed (string) annotations fails to build there.
+    versions = Path(ab8f2c1a9d07_pre_alembic_release_schema.__file__).parent
+    offenders = [
+        path.name
+        for path in sorted(versions.glob("*.py"))
+        if _postpones_annotations_for_dataclasses(ast.parse(path.read_text(encoding="utf-8")))
+    ]
+
+    assert offenders == []
 
 
 def test_migration_downgrade_creates_proper_structure():
@@ -2455,7 +2477,10 @@ def test_identifier_migration_downgrade_drops_link_constraints_and_columns():
 def test_identifier_migrations_do_not_import_domain_models():
     """Frozen identifier migrations operate on retained JSON rather than current domain models."""
     versions_dir = Path(__file__).resolve().parents[3] / "pyrit" / "memory" / "alembic" / "versions"
-    revision_names = ("e5f7a9c1b3d2_add_identifiers_tables.py",)
+    revision_names = (
+        "e5f7a9c1b3d2_add_identifiers_tables.py",
+        "b8e2d4f6a0c3_store_identifiers_only_in_identifier_tables.py",
+    )
 
     for revision_name in revision_names:
         source = (versions_dir / revision_name).read_text(encoding="utf-8")

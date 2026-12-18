@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping, MutableSequence, Seque
 from types import MappingProxyType
 from typing import Any, ClassVar, NoReturn, cast
 
-from pyrit.auth import ensure_async_token_provider
+from pyrit.auth import ensure_async_token_provider, resolve_token_async
 from pyrit.common import print_deprecation_message
 from pyrit.common.constructor_capture import capture_constructor_parameters
 from pyrit.exceptions import (
@@ -66,6 +66,7 @@ from pyrit.prompt_target.common.utils import (
     validate_temperature,
     validate_top_p,
     warn_truncated_response,
+    without_credentials,
 )
 from pyrit.prompt_target.openai.openai_chat_audio_config import OpenAIChatAudioConfig
 
@@ -249,6 +250,10 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
     """
 
     server_fallback_parameters: ClassVar[Mapping[str, str | None]] = MappingProxyType({"api_key": None})
+    # The provider prefix of a model name counts as a destination, like an endpoint.
+    destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"endpoint": True, "model_name": False})
+    # LiteLLM sends OpenAI and OpenAI-compatible routes through the OpenAI SDK, which adds these headers.
+    server_header_variables: ClassVar[tuple[str, ...]] = ("OPENAI_CUSTOM_HEADERS",)
     # A model name's provider prefix chooses where requests and the key go.
     COPY_LOCKED_PARAMETER_NAMES: ClassVar[frozenset[str]] = frozenset(
         {"model_name", "endpoint", "api_key", "headers", "extra_body_parameters"}
@@ -491,7 +496,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
         """
         Build the identifier with LiteLLM-specific behavioral parameters.
 
-        The API key is intentionally excluded.
+        The API key and passthrough credentials are intentionally excluded.
 
         Returns:
             ComponentIdentifier: The identifier for this target instance.
@@ -507,7 +512,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
                 "seed": self._seed,
                 "n": self._n,
                 "stop": self._stop,
-                "extra_body_parameters": self._extra_body_parameters,
+                "extra_body_parameters": without_credentials(self._extra_body_parameters),
                 **self._tool_identifier_params(),
             },
         )
@@ -640,10 +645,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
         if api_key is None or isinstance(api_key, str):
             return api_key
 
-        result = api_key()
-        if isinstance(result, Awaitable):
-            result = await result
-        return result
+        return await resolve_token_async(token_provider=api_key)
 
     async def _build_chat_messages_async(self, conversation: MutableSequence[Message]) -> list[dict[str, Any]]:
         # Text-only conversations use the simpler {"role", "content": str} form, which the widest

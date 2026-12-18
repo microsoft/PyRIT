@@ -6,6 +6,7 @@
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 
+from pyrit.backend.middleware.auth import has_admin_access
 from pyrit.backend.models import (
     CreateScorerRequest,
     ProblemDetail,
@@ -17,13 +18,21 @@ from pyrit.backend.models.scorers import (
     UnregisteredScorer,
 )
 from pyrit.backend.routes.common import (
+    DELETE_ENTRY_RESPONSES,
     NOT_SAVEABLE_PROBLEM_TYPE,
+    ExpectedHash,
+    delete_refusals_as_http,
     not_saveable_response,
     saved_entry_owner_from_request,
 )
 from pyrit.backend.services.scorer_service import get_scorer_service
-from pyrit.models.catalog import ScorerInstance
-from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
+from pyrit.models.catalog import RegistryRecipeKind, ScorerInstance
+from pyrit.registry import (
+    NotSaveableError,
+    SavedEntryConflictError,
+    SavedEntryStorageError,
+    delete_registry_entry_async,
+)
 
 router = APIRouter(prefix="/scorers", tags=["scorers"])
 
@@ -65,6 +74,11 @@ async def list_scorers(
                 "can't be saved as asked but can be created without saving it"
             ),
         },
+        403: {
+            "model": ProblemDetail,
+            "description": "Administrator access is required to send the server's stored credentials to an "
+            "endpoint the caller sets",
+        },
         409: {"model": ProblemDetail, "description": "A scorer to save has the name of a registered or saved scorer"},
         503: {"model": ProblemDetail, "description": "Saved scorers can't be written right now"},
     },
@@ -84,6 +98,7 @@ async def create_scorer(
     try:
         return await get_scorer_service().create_scorer_async(
             request=body,
+            is_admin=has_admin_access(request),
             owner=saved_entry_owner_from_request(request) if body.persist else None,
             recipes_source=getattr(request.app.state, "registry_recipes_source", None),
         )
@@ -123,3 +138,27 @@ async def get_scorer(scorer_registry_name: IdentifierStr) -> ScorerInstance:  # 
             detail=f"Scorer '{scorer_registry_name}' not found",
         )
     return scorer
+
+
+@router.delete("/{scorer_registry_name}", status_code=status.HTTP_204_NO_CONTENT, responses=DELETE_ENTRY_RESPONSES)
+async def delete_scorer(  # pyrit-async-suffix-exempt
+    *, scorer_registry_name: IdentifierStr, request: Request, expected_hash: ExpectedHash = None
+) -> None:
+    """
+    Delete a scorer for everyone, with its saved file if it was saved.
+
+    A startup scorer comes back when the configuration is applied again or the backend restarts.
+
+    Raises:
+        HTTPException: 404 if no scorer you can see has the name, 409 if it changed since it was read or a saved
+            entry names it, or 503 if saved entries can't be read or written.
+    """
+    with delete_refusals_as_http():
+        removed = await delete_registry_entry_async(
+            kind=RegistryRecipeKind.SCORERS,
+            name=scorer_registry_name,
+            expected_hash=expected_hash,
+            source=getattr(request.app.state, "registry_recipes_source", None),
+        )
+    if removed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Scorer '{scorer_registry_name}' not found")
