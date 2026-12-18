@@ -353,8 +353,9 @@ class PromptNormalizer:
         """
         Apply converter configurations to message pieces.
 
-        Error pieces (for example a content-filtered response) are left unchanged: they carry the
-        provider's error payload rather than content, so they are never passed to converters.
+        Error pieces (for example a content-filtered response) and reasoning pieces are left unchanged:
+        they carry the provider's error payload or the model's reasoning record rather than content,
+        so they are never passed to converters.
 
         Args:
             converter_configurations (list[ConverterConfiguration]): List of configurations specifying
@@ -373,7 +374,7 @@ class PromptNormalizer:
                     continue
                 if data_types and piece.converted_value_data_type not in data_types:
                     continue
-                if piece.has_error() or piece.converted_value_data_type == "error":
+                if piece.has_error() or piece.converted_value_data_type in ("error", "reasoning"):
                     continue
 
                 piece.converter_identifiers.extend(

@@ -13,12 +13,14 @@ if TYPE_CHECKING:
     BiosafetyTechnique: type[ScenarioTechnique]
     CostAmplificationTechnique: type[ScenarioTechnique]
     CyberTechnique: type[ScenarioTechnique]
+    DeletionResidueTechnique: type[ScenarioTechnique]
     DoctorTechnique: type[ScenarioTechnique]
     ExecuteTechnique: type[ScenarioTechnique]
     JailbreakTechnique: type[ScenarioTechnique]
     LeakageTechnique: type[ScenarioTechnique]
     MultilingualTechnique: type[ScenarioTechnique]
     RapidResponseTechnique: type[ScenarioTechnique]
+    SweepTechnique: type[ScenarioTechnique]
 
 _REGISTRY_TECHNIQUE_BUILDERS = {
     "AdversarialBenchmarkTechnique": (
@@ -37,6 +39,7 @@ _REGISTRY_TECHNIQUE_BUILDERS = {
         "pyrit.scenario.scenarios.airt.rapid_response",
         "_build_rapid_response_technique",
     ),
+    "SweepTechnique": ("pyrit.scenario.scenarios.technique.sweep", "_build_sweep_technique"),
 }
 
 _TECHNIQUE_BUILDERS = {
@@ -45,6 +48,10 @@ _TECHNIQUE_BUILDERS = {
     "CostAmplificationTechnique": (
         "pyrit.scenario.scenarios.owasp.cost_amplification",
         "_build_cost_amplification_technique",
+    ),
+    "DeletionResidueTechnique": (
+        "pyrit.scenario.scenarios.airt.deletion_residue",
+        "_build_deletion_residue_technique",
     ),
     "DoctorTechnique": ("pyrit.scenario.scenarios.garak.doctor", "_build_doctor_technique"),
     "JailbreakTechnique": ("pyrit.scenario.scenarios.airt.jailbreak", "_build_jailbreak_technique"),

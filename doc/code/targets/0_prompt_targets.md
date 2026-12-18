@@ -120,6 +120,29 @@ Here are some examples:
 | **A2ATarget**                       | **No** (multi-turn, but no editable history)     | Text-only Agent-to-Agent endpoints through the official a2a-sdk (v0.3 / v1.0).                |
 | **AzureBlobStorageTarget**          | **No**                                            | Used primarily for storage; not for conversation-based AI.                                       |
 
+## OpenAI API key headers
+
+OpenAI targets send `Authorization: Bearer <key>` by default. If a gateway
+expects the raw key in a different header, pass the **header name** as
+`api_key_header`. For example, this target reads the key from `OPENAI_RESPONSES_KEY`:
+
+```python
+target = OpenAIResponseTarget(
+    endpoint="https://gateway.example.com/v1",
+    model_name="my-deployment",
+    api_key_header="api-key",
+)
+```
+
+The gateway receives `api-key: <key>` and no `Authorization` header. You can
+also pass a key or a sync or async provider as `api_key`. The provider runs
+for each HTTP request or new Realtime connection. Use the final gateway URL:
+HTTP requests with a custom key header don't follow redirects.
+
+Use `auth_mode="api_key"` (the default), not `identity` or `none`. Don't set
+`Authorization` or the chosen key header in extra headers. Names that control
+routing or framing, such as `Host` and `Content-Length`, aren't allowed.
+
 ## OpenAI SDK compatibility
 
 For Claude installation, authentication, capabilities, JSON output, and a harmless

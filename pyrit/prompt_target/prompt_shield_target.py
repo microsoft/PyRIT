@@ -3,14 +3,15 @@
 
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, assert_never
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, assert_never, cast
 
 from pyrit.auth import (
     get_azure_token_provider,
     get_default_azure_scope,
     is_azure_openai_endpoint,
+    resolve_token_async,
 )
 from pyrit.common import default_values, net_utility, print_deprecation_message
 from pyrit.models import (
@@ -72,7 +73,7 @@ class PromptShieldTarget(PromptTarget):
     environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"endpoint"})
 
     _endpoint: str
-    _api_key: str | Callable[[], str] | None
+    _api_key: str | Callable[[], str | Awaitable[str]] | None
     _api_version: str
     _force_entry_field: PromptShieldEntryField
 
@@ -80,7 +81,7 @@ class PromptShieldTarget(PromptTarget):
         self,
         *,
         endpoint: str | None = None,
-        api_key: str | Callable[[], str] | None = None,
+        api_key: str | Callable[[], str | Awaitable[str]] | None = None,
         auth_mode: AuthMode = "api_key",
         api_version: str | None = "2024-09-01",
         field: PromptShieldEntryField | None = None,
@@ -97,7 +98,7 @@ class PromptShieldTarget(PromptTarget):
                 The API key for accessing the Azure Content Safety service,
                 or a callable that returns an access token. To supply your own
                 token provider, pass one from pyrit.auth
-                (e.g., get_azure_token_provider('https://cognitiveservices.azure.com/.default')).
+                (e.g., ``get_azure_token_provider('https://cognitiveservices.azure.com/.default')``).
                 Defaults to the `API_KEY_ENVIRONMENT_VARIABLE` environment variable. To
                 authenticate with an ambient Azure identity instead, pass ``auth_mode="identity"``.
             auth_mode (AuthMode, Optional): Explicitly selects how to authenticate. ``"identity"``
@@ -231,7 +232,7 @@ class PromptShieldTarget(PromptTarget):
             "Content-Type": "application/json",
         }
 
-        self._add_auth_param_to_headers(headers)
+        await self._add_auth_param_to_headers_async(headers)
 
         params = {
             "api-version": self._api_version,
@@ -340,7 +341,7 @@ class PromptShieldTarget(PromptTarget):
 
         return {"userPrompt": "".join(user_prompt_parts), "documents": documents}
 
-    def _add_auth_param_to_headers(self, headers: dict[str, str]) -> None:
+    async def _add_auth_param_to_headers_async(self, headers: dict[str, str]) -> None:
         """
         Add the API key or token to the headers.
 
@@ -350,7 +351,8 @@ class PromptShieldTarget(PromptTarget):
         if self._api_key:
             # If callable, call it to get the token
             if callable(self._api_key):
-                token = self._api_key()  # type: ignore[ty:call-to-function-with-unknown-signature]
+                token_provider = cast("Callable[[], str | Awaitable[str]]", self._api_key)
+                token = await resolve_token_async(token_provider=token_provider)
                 headers["Authorization"] = f"Bearer {token}"
             else:
                 # String API key

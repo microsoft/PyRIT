@@ -1257,6 +1257,9 @@ class DatasetAttackConfiguration(DatasetConfiguration):
 
     Both run ``validators`` against the full resolved seed set before sampling.
 
+    Inline ``seeds`` and ``seed_groups`` all run, in the order given, unless ``max_total``
+    caps them.
+
     Override ``_build_attack_groups`` to change how raw seeds become attack groups
     (e.g. synthesizing a per-prompt objective). The default regroups by
     ``prompt_group_id`` via ``group_seeds_into_attack_groups``.
@@ -1266,12 +1269,24 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         """Reuse unsampled grouping, child shaping, and population validators."""
         await self.get_attack_groups_by_dataset_async(apply_sampling=False)
 
-    def _default_max_total(self) -> ResolvedDatasetLimit:
-        return 5 if self._seeds is not None or self._seed_groups is not None else "all"
-
     def _default_max_per_dataset(self) -> ResolvedDatasetLimit:
         inline = self._seeds is not None or self._seed_groups is not None
         return 5 if not inline else "all"
+
+    def get_size_budget(self) -> ScenarioDatasetSizeEstimate:
+        """
+        Return the configured selection budget without reading or sampling seeds.
+
+        Inline seed groups are already known, so they count as given, up to ``max_total``.
+
+        Returns:
+            ScenarioDatasetSizeEstimate: The inline group count, or the configured limits for named datasets.
+        """
+        inline = self._inline_attack_groups()
+        if inline is None:
+            return super().get_size_budget()
+        count = len(inline)
+        return BoundedDatasetSize(value=count if self.max_total == "all" else min(count, self.max_total))
 
     def _build_attack_groups(self, seeds: list[Seed[Any]]) -> list[AttackSeedGroup]:
         """
@@ -1373,8 +1388,8 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         """
         Resolve attack groups keyed by dataset name, globally sampled.
 
-        Inline configs resolve under the ``INLINE_DATASET_NAME`` label. Validate the
-        full seed set, apply source limits, then apply ``max_total`` to the union.
+        Inline configs resolve under the ``INLINE_DATASET_NAME`` label. Validate the full
+        seed set, apply source limits, then apply ``max_total`` to the union.
         Survivors retain their source association. A source with no selected groups
         keeps its key with an empty list.
 

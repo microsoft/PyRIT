@@ -220,7 +220,8 @@ class PromptTarget(Identifiable):
     # one), each mapped to whether an empty value takes this server's setting. A saved target sets
     # each one that would, since a server setting can carry a credential, and none can carry a
     # credential itself: a user name or password, a SAS token, a fragment, or a query other than
-    # ``api-version``.
+    # ``api-version``. When a non-administrator sets one through the create-target API, the target
+    # doesn't use this server's ``server_fallback_parameters`` or ``server_header_variables``.
     destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({})
 
     # Environment variables the target's client reads extra headers from, whatever the target's own
