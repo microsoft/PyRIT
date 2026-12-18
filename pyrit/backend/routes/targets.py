@@ -42,6 +42,7 @@ from pyrit.backend.routes.common import (
 )
 from pyrit.backend.services import get_target_service
 from pyrit.backend.services.target_service import CredentialUpdateConflictError
+from pyrit.exceptions import TargetUnhealthyError
 from pyrit.models.catalog import RegistryRecipeKind, TargetInstance
 from pyrit.prompt_target.common.discover_target_capabilities import CapabilityDiscoveryError
 from pyrit.registry import (
@@ -91,6 +92,31 @@ async def detect_capabilities_async(
         raise HTTPException(
             status_code=504, detail="Capability detection timed out; capabilities were not changed."
         ) from exc
+
+
+@router.post(
+    "/{target_registry_name}/check-health",
+    response_model=TargetInstance,
+    responses={
+        404: {"model": ProblemDetail, "description": "Target not found"},
+    },
+)
+async def check_health_async(target_registry_name: IdentifierStr) -> TargetInstance:
+    """
+    Check a registered target with one test request now, and return it with the result.
+
+    The result is the target's ``health``: healthy when the target answered; unhealthy when the provider rejected
+    its credentials, has no such model or deployment, or couldn't be reached; inconclusive otherwise. An unhealthy
+    target is still returned with 200. The request is sent even when health checks are turned off for runs, and can
+    incur charges.
+
+    Returns:
+        TargetInstance: The target with its new health.
+    """
+    target = await get_target_service().check_health_async(target_registry_name=target_registry_name)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Target '{target_registry_name}' not found")
+    return target
 
 
 def _target_upload_directory(request: Request) -> str | None:
@@ -198,8 +224,9 @@ async def check_target_saveability(  # pyrit-async-suffix-exempt
         400: {
             "model": NotSaveableProblemDetail,
             "description": (
-                f"Invalid target type or parameters, or (type {NOT_SAVEABLE_PROBLEM_TYPE}) a target that can't be "
-                "saved as asked but can be created without saving it"
+                "Invalid target type or parameters, a target that a test request shows can't be used, or (type "
+                f"{NOT_SAVEABLE_PROBLEM_TYPE}) a target that can't be saved as asked but can be created without "
+                "saving it"
             ),
         },
         403: {
@@ -229,7 +256,11 @@ async def create_target(
     target is shared unless ``private`` is true or it is built on the caller's private
     targets; supplying credentials doesn't make it private. A private target's credentials
     can be updated later by its creator, a shared target's only when
-    ``allow_credential_updates`` is true.
+    ``allow_credential_updates`` is true. A target to register is first sent one test request,
+    unless health checks are turned off. If the provider rejects its credentials, has no such
+    model or deployment, or can't be reached, the request fails with 400 and nothing is
+    registered or saved, since every request to the target would fail. Otherwise the response
+    reports the result in ``health``.
 
     Returns:
         TargetInstance | UnregisteredTarget | JSONResponse: A named instance or an unregistered descriptor,
@@ -245,6 +276,7 @@ async def create_target(
             owner=saved_entry_owner_from_request(request) if body.persist else None,
             recipes_source=getattr(request.app.state, "registry_recipes_source", None),
             server_credentials=getattr(request.app.state, "server_credentials", ()),
+            check_health=True,
         )
     except NotSaveableError as e:
         return not_saveable_response(error=e, request=request)
@@ -253,6 +285,16 @@ async def create_target(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except SavedEntryStorageError as e:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
+    except TargetUnhealthyError as e:
+        reasons = " ".join(health.reason for _, health in e.unhealthy_targets)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"The target wasn't created, because a test request shows it can't be used. {reasons} If the check "
+                "is wrong, whoever runs the server can turn health checks off with 'target_health_checks: false' in "
+                "its PyRIT configuration."
+            ),
+        ) from e
     except PermissionError as e:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
