@@ -133,6 +133,20 @@ def test_deprecated_target_requirements_move_into_requirements() -> None:
         assert _Legacy.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
 
 
+def test_deprecated_target_requirements_from_a_mixin_listed_first_move_into_requirements() -> None:
+    class _RoleMixin:
+        TARGET_REQUIREMENTS = _SYSTEM_PROMPT
+
+    with pytest.warns(DeprecationWarning, match=r"_Mixed\.TARGET_REQUIREMENTS"):
+
+        class _Mixed(_RoleMixin, Scam):
+            pass
+
+    assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == _Mixed.REQUIREMENTS
+    with pytest.warns(DeprecationWarning, match=r"_Mixed\.TARGET_REQUIREMENTS"):
+        assert _Mixed.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
+
+
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     "read_from",

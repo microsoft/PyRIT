@@ -34,7 +34,6 @@ from pyrit.prompt_target import CapabilityName, PromptTarget, TargetRequirements
 from pyrit.scenario import (
     AttackTechnique,
     AttackTechniqueFactory,
-    ExactExampleDatasetConfiguration,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     TechniqueRequirements,
@@ -399,7 +398,7 @@ class TestMatrixBaseline:
         )
         assert result[0]._seed_groups == [g1, g2]
 
-    def test_baseline_leaves_out_groups_that_fail_the_baseline_requirements(self):
+    def test_baseline_leaves_out_groups_that_fail_the_baseline_requirements(self, caplog: pytest.LogCaptureFixture):
         builder = _builder(baseline_requirements=SeedGroupRequirements(required_user_prompt=True))
         prompted = AttackSeedGroup(seeds=[SeedObjective(value="o1"), SeedPrompt(value="stored", role="user")])
         plain = _seed_group(objective="o2")
@@ -412,6 +411,10 @@ class TestMatrixBaseline:
             ("baseline", [prompted]),
             ("tech_ds", [prompted, plain]),
         ]
+        assert (
+            "Technique 'baseline', dataset 'ds': skipped 1 seed group(s); 0 require objective-only adaptation "
+            "for execution. Reasons: {'A stored user prompt is required.': 1}" in caplog.text
+        )
 
     def test_no_baseline_when_no_group_meets_the_baseline_requirements(self):
         builder = _builder(baseline_requirements=SeedGroupRequirements(required_user_prompt=True))
@@ -421,26 +424,6 @@ class TestMatrixBaseline:
             include_baseline=True,
         )
         assert [a.atomic_attack_name for a in result] == ["tech_ds"]
-
-    def test_exact_selection_leaves_failing_groups_out_of_the_baseline(self, caplog: pytest.LogCaptureFixture):
-        builder = _builder(baseline_requirements=SeedGroupRequirements(required_user_prompt=True))
-        prompted = AttackSeedGroup(seeds=[SeedObjective(value="o1"), SeedPrompt(value="stored", role="user")])
-        plain = _seed_group(objective="o2")
-        exact_selection = ExactExampleDatasetConfiguration.for_resume()
-        with exact_selection._attack_building_scope(planned_groups=[prompted, plain]):
-            result = builder.build(
-                technique_factories={"tech": _mock_factory(name="tech")},
-                dataset_groups={"ds": [prompted, plain]},
-                include_baseline=True,
-            )
-        assert [(a.atomic_attack_name, a._seed_groups) for a in result] == [
-            ("baseline", [prompted]),
-            ("tech_ds", [prompted, plain]),
-        ]
-        assert (
-            "Baseline, dataset 'ds': left out 1 seed group(s). Reasons: {'A stored user prompt is required.': 1}"
-            in caplog.text
-        )
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -10,6 +10,7 @@ AtomicAttack instances sequentially, enabling comprehensive security testing cam
 
 import ast
 import asyncio
+import inspect
 import logging
 import threading
 import uuid
@@ -278,10 +279,11 @@ class Scenario(ABC):
         """
         Enforce the keyword-only constructor contract on subclasses, and move a deprecated target declaration.
 
-        A class body that still declares ``TARGET_REQUIREMENTS`` has it moved into
-        ``REQUIREMENTS.objective_target``, replacing the inherited target requirement. The class
-        attribute is then removed, so reading ``TARGET_REQUIREMENTS`` returns the moved requirement
-        with a warning. See ``.github/instructions/scenarios.instructions.md`` for the contract.
+        A ``TARGET_REQUIREMENTS`` still declared in the class body, or inherited from a non-scenario
+        base listed before the scenario base, is moved into ``REQUIREMENTS.objective_target``,
+        replacing the inherited target requirement. The class then reads ``TARGET_REQUIREMENTS``
+        through the deprecated accessor, which returns the moved requirement with a warning. See
+        ``.github/instructions/scenarios.instructions.md`` for the contract.
 
         Raises:
             TypeError: If the class body declares both ``TARGET_REQUIREMENTS`` and a ``REQUIREMENTS``
@@ -292,7 +294,9 @@ class Scenario(ABC):
         from pyrit.common import enforce_keyword_only_init
 
         enforce_keyword_only_init(cls, base_name="Scenario")
-        if "TARGET_REQUIREMENTS" not in cls.__dict__:
+        # Looked up through the MRO, so a mixin listed before the scenario base is found as PyRIT 1.2 found it.
+        target_requirements = inspect.getattr_static(cls, "TARGET_REQUIREMENTS")
+        if isinstance(target_requirements, _DeprecatedTargetRequirements):
             return
         print_deprecation_message(
             old_item=f"{cls.__name__}.TARGET_REQUIREMENTS",
@@ -305,8 +309,11 @@ class Scenario(ABC):
                 f"{cls.__name__} declares its objective target requirement twice. "
                 "Keep only REQUIREMENTS = ScenarioRequirements(objective_target=...)."
             )
-        cls.REQUIREMENTS = replace(cls.REQUIREMENTS, objective_target=cls.__dict__["TARGET_REQUIREMENTS"])
-        del cls.TARGET_REQUIREMENTS
+        cls.REQUIREMENTS = replace(cls.REQUIREMENTS, objective_target=target_requirements)
+        if "TARGET_REQUIREMENTS" in cls.__dict__:
+            del cls.TARGET_REQUIREMENTS
+        else:
+            cls.TARGET_REQUIREMENTS = _DeprecatedTargetRequirements()
 
     @classmethod
     def _get_additional_scoring_questions(cls) -> Sequence[Path]:

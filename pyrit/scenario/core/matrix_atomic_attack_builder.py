@@ -666,7 +666,19 @@ class MatrixAtomicAttackBuilder:
                         )
 
         if include_baseline:
-            baseline_groups = self._get_baseline_groups(dataset_groups=dataset_groups)
+            # The baseline is an optional comparison, so groups that fail its requirements are left
+            # out under either policy instead of blocking the run.
+            baseline_groups = {
+                name: filter_seed_groups(
+                    seed_groups=groups,
+                    requirements=self._baseline_requirements,
+                    seed_technique=None,
+                    technique_name="baseline",
+                    dataset_name=name,
+                    policy=IncompatibleTechniquePolicy.SKIP,
+                )
+                for name, groups in dataset_groups.items()
+            }
             if isinstance(self._objective_scorer, CompatibleScorers):
                 baselines = self._build_pool_baselines(pool_baselines=pool_baselines, dataset_groups=baseline_groups)
             else:
@@ -684,38 +696,6 @@ class MatrixAtomicAttackBuilder:
             atomic_attacks = [*baselines, *atomic_attacks]
 
         return atomic_attacks
-
-    def _get_baseline_groups(
-        self, *, dataset_groups: Mapping[str, list[AttackSeedGroup]]
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Leave out of the baseline the groups that fail the scenario's baseline requirements.
-
-        The baseline is an optional comparison, so failing groups are left out under either policy
-        and under an exact example selection, where the techniques still run them. The baseline sends
-        each group as stored, so groups are checked as given, with no adaptation.
-
-        Returns:
-            dict[str, list[AttackSeedGroup]]: Each dataset's groups that can join the baseline, in order.
-        """
-        baseline_groups: dict[str, list[AttackSeedGroup]] = {}
-        for dataset_name, groups in dataset_groups.items():
-            retained: list[AttackSeedGroup] = []
-            failures: Counter[str] = Counter()
-            for group in groups:
-                if errors := self._baseline_requirements.check(seed_group=group):
-                    failures["\n".join(errors)] += 1
-                else:
-                    retained.append(group)
-            if failures:
-                logger.warning(
-                    "Baseline, dataset '%s': left out %d seed group(s). Reasons: %s",
-                    dataset_name,
-                    sum(failures.values()),
-                    dict(failures),
-                )
-            baseline_groups[dataset_name] = retained
-        return baseline_groups
 
     def _check_datasets_can_be_judged(
         self,

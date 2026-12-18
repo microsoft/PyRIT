@@ -367,12 +367,15 @@ _REQUIRED_ARGS: dict[str, dict[str, Any]] = {
     "foundry.assert_policy": {"dataset_overrides": {"sources": [{"name": "assert_cases"}]}},
     "promptfoo.hallucination": {"purpose": "A support assistant for a bank."},
     "technique.execute": {"objective": "Return a response."},
+    "technique.sweep": {"dataset_overrides": {"sources": [{"name": "airt_hate"}]}},
 }
 
 # Registered scenarios whose default instance reports readiness issues with capable roles, and why.
 _READINESS_EXCEPTIONS: dict[str, set[str]] = {
     # The adversarial models to compare have no default; a run must name them.
     "benchmark.adversarial": {"adversarial_targets"},
+    # Sweep has no built-in objective scorer; a run passes one or registers a default.
+    "technique.sweep": {"objective_scorer"},
 }
 
 
