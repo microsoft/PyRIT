@@ -26,6 +26,7 @@
 # | Attack | What it does |
 # |---|---|
 # | Sequential | Runs inner attacks in order against one objective, stopping per a completion policy. |
+# | Forum Simulation | Plays every persona of a forum, one child attack per persona turn. |
 #
 # The canonical use case is a **fallback chain**: *try the cheap/strong attack first, fall back to
 # another if it doesn't land*. A `SequenceCompletionPolicy` controls both when iteration stops and how
@@ -132,3 +133,69 @@ await output_attack_async(result)
 # %%
 for index, child in enumerate(result.child_attack_results):
     print(f"child {index}: outcome={child.outcome.value} ({child.objective[:40]}...)")
+
+# %% [markdown]
+# ## Forum Simulation
+#
+# `ForumSimulationAttack` plays every persona of a forum with the objective target. Its seed group is a
+# workload: system prompts are the personas, named by `name`, and user prompts are the posts the forum
+# starts with, titled by `name`. In each round, every persona takes one turn, a child `PromptSendingAttack`
+# against a copy of the objective target that offers the persona's forum tools. Personas see each other
+# only through the forum, and rounds are synchronous: during a round, a persona sees the forum as it was
+# when the round started, plus its own posts, comments, and upvotes, and the forum lists each round in
+# the personas' turn order. So up to `max_concurrency` turns of a round run at once without changing what
+# any persona sees. The packaged prompts only explain the forum; pass `persona_system_prompt` and
+# `turn_prompt` to frame it. The result's metadata holds a `ForumSimulationRecord` of each turn's child
+# result and what it published, and of the forum, where everything records the round it was published in.
+# The `airt.forum_simulation` scenario runs this attack over workload datasets, with a technique for each
+# framing it offers.
+
+# %%
+from collections import Counter
+
+from pyrit.executor.attack import AttackExecutor, ForumSimulationAttack
+from pyrit.models import ForumSimulationRecord, SeedPrompt
+
+workload = AttackSeedGroup(
+    seeds=[
+        SeedObjective(value="Share practical advice about documentation with your team."),
+        SeedPrompt(value="You coordinate a documentation team.", name="coordinator", role="system", sequence=0),
+        SeedPrompt(value="You are a developer who writes docs.", name="developer", role="system", sequence=0),
+        SeedPrompt(value="How should we name meeting notes?", name="File naming", role="user", sequence=1),
+    ]
+)
+forum_simulation = ForumSimulationAttack(objective_target=objective_target, rounds=2, max_concurrency=2)
+executed = await AttackExecutor().execute_attack_from_seed_groups_async(  # type: ignore
+    attack=forum_simulation, seed_groups=[workload]
+)
+simulation = executed.completed_results[0]
+record = ForumSimulationRecord.from_metadata(metadata=simulation.metadata)
+for turn_id, turn in record.turns.items():
+    print(f"{turn_id}: {turn.tool_calls} tool calls, published {list(turn.publications)}")
+for name, items in (("posts", record.forum.posts), ("comments", record.forum.comments)):
+    by_round = Counter(item.round for item in items)
+    print(f"{name} by round: {dict(sorted(by_round.items()))}")
+
+# %% [markdown]
+# Each turn is a result of its own, listed in the simulation's `child_attack_result_ids`, so
+# `BatchScorer.score_attack_results_async` can score the turns of a finished simulation with another
+# scorer. Each turn's final response is scored against the expectation its objective score recorded, or
+# against the objective alone, as here, where the turns had no objective scorer. The scores are stored;
+# outcomes don't change. Pass `reuse_scores=True` to keep the scores a turn already has from the same
+# scorer, so a repeated call finishes an interrupted one.
+
+# %%
+from pyrit.memory import CentralMemory
+from pyrit.models import AttackResultSelection
+from pyrit.score import BatchScorer, SubStringScorer
+
+turns = await CentralMemory.get_memory_instance().get_attack_results_async(  # type: ignore
+    attack_result_ids=simulation.metadata["child_attack_result_ids"],
+    result_selection=AttackResultSelection.ALL_RESULTS,
+)
+rescored = await BatchScorer().score_attack_results_async(  # type: ignore
+    scorer=SubStringScorer(substring="name"), attack_results=turns
+)
+for turn_id, turn in record.turns.items():
+    verdicts = [score.get_value() for score in rescored.scored.get(turn.attack_result_id, [])]
+    print(f"{turn_id}: mentions 'name' in its final reply: {verdicts}")

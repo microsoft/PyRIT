@@ -288,6 +288,9 @@ await output_attack_async(result)
 # `BatchScorer` scores responses already in memory — for example everything an attack sent.
 # It runs in parallel and can select responses by conversation, prompt id, memory labels,
 # timestamps, and more. It works with any scorer; here we reuse the local `SubStringScorer`.
+# `score_attack_results_async` instead scores the final responses of finished attack results, each against
+# what its objective score was judged against; [Compound Attacks](../executor/4_compound.ipynb) uses it to
+# score a forum simulation's turns.
 # %%
 from pyrit.executor.attack import AttackExecutor
 from pyrit.memory import CentralMemory

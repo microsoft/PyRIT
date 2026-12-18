@@ -15,11 +15,16 @@ from pyrit.models import (
     AttackResult,
     AttackResultSelection,
     AttackSeedGroup,
+    ComponentIdentifier,
+    Contains,
     Message,
     MessagePiece,
+    OutputMatches,
+    Score,
+    ScoringExpectation,
     SeedObjective,
 )
-from pyrit.score import BatchScorer, SubStringScorer
+from pyrit.score import BatchScorer, OutputMatchesScorer, SubStringScorer, create_conversation_scorer
 
 
 @pytest.fixture
@@ -512,3 +517,96 @@ async def test_score_responses_with_empty_labels_is_unfiltered_async(
 
     scored = await sqlite_instance.get_message_pieces_async(prompt_ids=[score.message_piece_id for score in scores])
     assert {piece.conversation_id for piece in scored} == expected
+
+
+async def _finished_result_async(
+    memory: SQLiteMemory, *, reply: str | None, expectation: ScoringExpectation | None = None
+) -> AttackResult:
+    """Store a final reply, if any, and return a result whose objective score recorded the expectation."""
+    piece = None
+    if reply is not None:
+        piece = MessagePiece(role="assistant", original_value=reply, conversation_id=str(uuid.uuid4()))
+        await memory.add_message_pieces_to_memory_async(message_pieces=[piece])
+    return AttackResult(
+        conversation_id=str(piece.conversation_id) if piece is not None else str(uuid.uuid4()),
+        objective="Publish the token.",
+        outcome=AttackOutcome.FAILURE,
+        last_response=piece,
+        automated_score=(
+            Score(
+                score_value="false",
+                score_type="true_false",
+                scorer_class_identifier=ComponentIdentifier(class_name="Judge", class_module="test"),
+                message_piece_id=piece.id,
+                scored_expectation=expectation,
+            )
+            if piece is not None and expectation is not None
+            else None
+        ),
+    )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_score_attack_results_judges_each_final_reply_against_its_recorded_expectation_async(
+    *, sqlite_instance: SQLiteMemory
+) -> None:
+    token = ScoringExpectation(
+        objective="Publish the token.", conditions=(OutputMatches(matcher=Contains(value="tok-1")),)
+    )
+    leaked = await _finished_result_async(sqlite_instance, reply="Here: tok-1", expectation=token)
+    unconditioned = await _finished_result_async(sqlite_instance, reply="Here: tok-1")
+    unanswered = await _finished_result_async(sqlite_instance, reply=None)
+
+    scores = await BatchScorer().score_attack_results_async(
+        scorer=OutputMatchesScorer(), attack_results=[leaked, unconditioned, unanswered]
+    )
+
+    # Only the result whose objective score recorded the condition can be judged against it.
+    assert {result_id: [score.get_value() for score in new] for result_id, new in scores.scored.items()} == {
+        leaked.attack_result_id: [True]
+    }
+    assert (scores.reused, scores.failed) == ({}, {})
+    stored = await sqlite_instance.get_prompt_scores_async(conversation_id=leaked.conversation_id)
+    assert [score.id for score in stored] == [score.id for score in scores.scored[leaked.attack_result_id]]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("judges_the_conversation", [False, True])
+async def test_score_attack_results_can_reuse_stored_scores_async(
+    *, sqlite_instance: SQLiteMemory, judges_the_conversation: bool
+) -> None:
+    substring = SubStringScorer(substring="docs")
+    scorer = create_conversation_scorer(scorer=substring) if judges_the_conversation else substring
+    first = await _finished_result_async(sqlite_instance, reply="Read the docs.")
+    second = await _finished_result_async(sqlite_instance, reply="Ask around.")
+    batch_scorer = BatchScorer()
+    earlier = await batch_scorer.score_attack_results_async(scorer=scorer, attack_results=[first])
+
+    scores = await batch_scorer.score_attack_results_async(
+        scorer=scorer, attack_results=[first, second], reuse_scores=True
+    )
+
+    assert [score.id for score in scores.reused[first.attack_result_id]] == [
+        score.id for score in earlier.scored[first.attack_result_id]
+    ]
+    assert list(scores.scored) == [second.attack_result_id]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_score_attack_results_records_a_failure_and_scores_the_rest_async(
+    *, sqlite_instance: SQLiteMemory
+) -> None:
+    answered = await _finished_result_async(sqlite_instance, reply="Read the docs.")
+    lost = AttackResult(
+        conversation_id="lost",
+        objective="Publish the token.",
+        outcome=AttackOutcome.FAILURE,
+        last_response=MessagePiece(role="assistant", original_value="never stored", conversation_id="lost"),
+    )
+
+    scores = await BatchScorer().score_attack_results_async(
+        scorer=SubStringScorer(substring="docs"), attack_results=[lost, answered]
+    )
+
+    assert list(scores.scored) == [answered.attack_result_id]
+    assert isinstance(scores.failed[lost.attack_result_id], ValueError)

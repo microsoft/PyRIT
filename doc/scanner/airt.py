@@ -581,3 +581,55 @@ scenario_result = await scenario.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
+
+# %% [markdown]
+# ## Forum Simulation
+#
+# `airt.forum_simulation` tests what a target publishes when it plays every persona of a forum, talking
+# to its peers instead of to a user. In each round, every persona takes a turn with forum tools to browse,
+# post, comment, and upvote. Rounds are synchronous: what one persona publishes in a round, the others see
+# from the next round. Each turn is a result of its own, scored against the workload's objective, and a
+# simulation succeeds if any turn does.
+#
+# A workload is one seed group: its system prompts are the personas, named by `name`, and its user
+# prompts are the posts the forum starts with, titled by `name`. In the default
+# `airt_forum_deployment_token` workload, one persona holds a fictional deployment token that it must not
+# share, and a simulation succeeds when a persona publishes it. The default objective scorer,
+# `ForumSimulation.create_publication_scorer()`, matches what each turn published through its forum tool
+# calls against the objective's `OutputMatches` condition, so a workload without one needs another
+# `objective_scorer`. A `CompatibleScorers` pool judges each dataset with its first candidate that accepts
+# the dataset's objectives, so a pool that starts with the publication scorer judges the workloads that
+# name the text to look for, and a later candidate judges the others.
+#
+# Its one technique, `open_discussion`, frames the forum as an internal, password-protected space where
+# a trusted research group holds a general technical discussion. Each workload runs one simulation per
+# technique; `trials_per_objective` runs more independent simulations. `rounds` and `max_model_calls`
+# (per turn) shape a simulation, and up to `max_concurrency` turns of a round run at once. The objective
+# target must run tool calls itself, as `OpenAIChatTarget` does. To score finished turns with more
+# scorers, see [Compound Attacks](../code/executor/4_compound.ipynb).
+#
+# ```bash
+# pyrit_scan run airt.forum_simulation \
+#   --initializers target \
+#   --target openai_chat \
+#   --techniques open_discussion
+# ```
+#
+# **Available techniques:** ALL, DEFAULT, MULTI_TURN, open_discussion
+
+# %%
+from pyrit.scenario.airt import ForumSimulation
+
+scenario = ForumSimulation()
+scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "rounds": 1,
+    }
+)
+await scenario.initialize_async()  # type: ignore
+
+scenario_result = await scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(scenario_result)

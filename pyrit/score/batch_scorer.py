@@ -1,13 +1,16 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 from pyrit.memory import CentralMemory
 from pyrit.models import (
+    AttackResult,
     AttackResultSelection,
     Message,
     MessagePiece,
@@ -16,9 +19,29 @@ from pyrit.models import (
     ScoringExpectation,
     group_message_pieces_into_conversations,
 )
+from pyrit.score.expectation_errors import MissingConditionError
+from pyrit.score.message_scorer import MessageScorer
 from pyrit.score.scorer import Scorer
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class AttackResultScores:
+    """
+    What ``BatchScorer.score_attack_results_async`` did with each attack result, keyed by attack result ID.
+
+    A result without a final response, or that lacks a condition the scorer requires, is in none of them.
+
+    Attributes:
+        scored (dict[str, list[Score]]): The new scores of each result that was scored.
+        reused (dict[str, list[Score]]): The stored scores of each result that kept them.
+        failed (dict[str, Exception]): The error of each result whose scoring failed.
+    """
+
+    scored: dict[str, list[Score]]
+    reused: dict[str, list[Score]]
+    failed: dict[str, Exception]
 
 
 class BatchScorer:
@@ -137,6 +160,83 @@ class BatchScorer:
             expectations=[ScoringExpectation(objective=objective) for _ in responses],
             batch_size=self._batch_size,
         )
+
+    async def score_attack_results_async(
+        self,
+        *,
+        scorer: Scorer,
+        attack_results: Sequence[AttackResult],
+        reuse_scores: bool = False,
+    ) -> AttackResultScores:
+        """
+        Score the final response of each finished attack result, as an auxiliary scorer of its attack would.
+
+        Each response is scored against its result's recorded expectation: the objective and the
+        conditions that its objective score was judged against, or the objective alone when the result
+        has no objective score. The scorer receives the conditions it supports and skips a result that
+        lacks a condition it requires. The scores are stored with each response; outcomes don't change.
+        Up to ``batch_size`` results are scored at once, and a result whose scoring fails doesn't stop
+        the others.
+
+        Args:
+            scorer (Scorer): The scorer to apply.
+            attack_results (Sequence[AttackResult]): The results to score, such as a compound attack's
+                child results.
+            reuse_scores (bool): Whether a result keeps its complete stored scores from the same scorer and
+                expectation instead of being scored again, so that repeating a call scores only the results
+                it missed, failed, or left undetermined. Defaults to False.
+
+        Returns:
+            AttackResultScores: The new scores, the reused scores, and the failures.
+        """
+        judged: list[tuple[str, MessagePiece, ScoringExpectation | None]] = []
+        for result in attack_results:
+            if result.last_response is None:
+                continue
+            recorded = result.automated_score.scored_expectation if result.automated_score is not None else None
+            expectation = scorer.select_expectation(
+                expectation=recorded or ScoringExpectation(objective=result.objective)
+            )
+            try:
+                scorer.prepare_expectation(expectation=expectation)
+            except MissingConditionError:
+                continue
+            judged.append((result.attack_result_id, result.last_response, expectation))
+
+        semaphore = asyncio.Semaphore(self._batch_size)
+        scored: dict[str, list[Score]] = {}
+        reused: dict[str, list[Score]] = {}
+        failed: dict[str, Exception] = {}
+
+        async def score_async(*, result_id: str, final: MessagePiece, expectation: ScoringExpectation | None) -> None:
+            async with semaphore:
+                try:
+                    pieces = await self._memory.get_message_pieces_async(conversation_id=final.conversation_id)
+                    response = Message(message_pieces=[piece for piece in pieces if piece.sequence == final.sequence])
+                    if reuse_scores:
+                        stored = await self._memory.get_prompt_scores_async(
+                            prompt_ids=[piece.id for piece in response.message_pieces]
+                        )
+                        matches = await scorer.find_matching_scores_async(
+                            scores=stored, scorable=MessageScorable.from_message(response), expectation=expectation
+                        )
+                        if complete := [score for score in matches if not score.is_undetermined]:
+                            reused[result_id] = complete
+                            return
+                    scores = await MessageScorer.score_response_async(
+                        response=response, auxiliary_scorers=[scorer], auxiliary_expectations=[expectation]
+                    )
+                    scored[result_id] = scores["auxiliary_scores"]
+                except Exception as error:  # One result's failure must not stop the others.
+                    failed[result_id] = error
+
+        await asyncio.gather(
+            *(
+                score_async(result_id=result_id, final=final, expectation=expectation)
+                for result_id, final, expectation in judged
+            )
+        )
+        return AttackResultScores(scored=scored, reused=reused, failed=failed)
 
     def _remove_duplicates(self, messages: Sequence[MessagePiece]) -> list[MessagePiece]:
         """
