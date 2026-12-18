@@ -129,5 +129,13 @@ narrower than the native build in two ways:
   `doc/myst.yml`. `build_scripts.validate_docs` checks them against the checkout
   instead, so a change that moves or deletes a linked file fails before it merges.
 
+It also bounds the build. MyST reads only the status of each external link, so
+each one leaves a connection open, and a build that passed keeps running until
+every one of those servers closes it; on CI that has run into the six-hour job
+limit. MyST writes `_build/logs/myst.build.json` only after a build passes, so
+the script stops a build that wrote it and is still running 30 seconds later and
+counts it as passed. It stops any attempt after three minutes and counts it as a
+failed attempt.
+
 The nightly `docs-links` workflow has no such tolerance. It retries over 45
 minutes and files an issue listing the links that are still unresolved.
