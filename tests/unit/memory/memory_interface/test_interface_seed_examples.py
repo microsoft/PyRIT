@@ -497,7 +497,7 @@ async def test_dataset_seed_examples_match_filters_within_each_dataset(sqlite_in
     assert set(await keys(seed_types=["objective"])) == {("alpha", shared), ("beta", shared)}
 
 
-async def test_dataset_seed_examples_join_each_filter_on_dataset_and_example_on_both_dialects_async(
+async def test_dataset_seed_examples_join_one_pair_list_matching_every_filter_on_both_dialects_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
     await _add(
@@ -527,12 +527,13 @@ async def test_dataset_seed_examples_join_each_filter_on_dataset_and_example_on_
     for dialect in (mssql.dialect(), sqlite.dialect()):
         page = str(statements[1].compile(dialect=dialect, compile_kwargs={"literal_binds": True})).lower()
         page = page.replace("[", '"').replace("]", '"')
-        # SQL Server has no tuple IN, and a per-row EXISTS is quadratic on SQLite, so each filter is one
-        # list of distinct (dataset, example) pairs, read once and joined on both columns.
+        # SQL Server has no tuple IN, and a per-row EXISTS or a join per filter is quadratic on SQLite, so
+        # each filter's (dataset, example) pairs are intersected into one list, joined once on both columns.
         assert '"seedpromptentries".dataset_name = example_member.dataset_name' not in page
-        assert page.count("join (select distinct") == 2
-        assert page.count(".dataset_name = example_member.dataset_name and ") == 2
-        assert '"seedpromptentries".dataset_name in (' in page
+        assert page.count("join (") == 1
+        assert page.count(" intersect ") == 1
+        assert page.count(".dataset_name = example_member.dataset_name and ") == 1
+        assert page.count('"seedpromptentries".dataset_name in (') == 2
         assert "anon_1.dataset_name < " in page and "'beta')" in page
         assert "example_id_key desc, anon_1.dataset_name desc" in page
 
