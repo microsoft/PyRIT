@@ -186,8 +186,8 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
     AZURE_DEVOPS_SCOPE: str = "499b84ac-1321-427f-aa17-267ca6975798/.default"
     REQUEST_TIMEOUT_SECONDS: float = 30.0
     MAX_SINGLE_LINE_LENGTH: int = 255
-    HISTORY_NOTE: str = "Published from CoPyRIT by {requester}. Run {run_id}, finding {finding_id}."
-    UNKNOWN_REQUESTER: str = "a CoPyRIT user"
+    HISTORY_NOTE: str = "Published from PyRIT by {requester}. Run {run_id}, finding {finding_id}."
+    UNKNOWN_REQUESTER: str = "a PyRIT user"
 
     _ITEM_FORMAT = HtmlFindingReportFormat()
 
@@ -663,17 +663,23 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         Raises:
             _RequestFailedError: If the provider fails or returns something that isn't a usable token.
         """
+        token: object = None
+        error_type = ""
         try:
             if self._token_provider is None:
                 from pyrit.auth import get_azure_async_token_provider
 
                 self._token_provider = get_azure_async_token_provider(self.AZURE_DEVOPS_SCOPE)
-            token: object = await asyncio.to_thread(self._token_provider)
+            token = await asyncio.to_thread(self._token_provider)
             if inspect.isawaitable(token):
                 token = await token
         except Exception as exc:
-            logger.warning("Couldn't get an Azure DevOps token for the publishing identity.", exc_info=True)
-            raise _RequestFailedError(kind=_FailureKind.TOKEN) from exc
+            # A credential's message can name the account or tenant, so, as for a transport error, only its type is
+            # logged and kept, and the failure is raised outside this handler, never with the error in its chain.
+            error_type = type(exc).__name__
+        if error_type:
+            logger.warning("Couldn't get an Azure DevOps token for the publishing identity (%s).", error_type)
+            raise _RequestFailedError(kind=_FailureKind.TOKEN, diagnostics={"error": error_type})
         if not isinstance(token, str) or not token:
             logger.warning("The Azure DevOps token provider returned no token.")
             raise _RequestFailedError(kind=_FailureKind.TOKEN)

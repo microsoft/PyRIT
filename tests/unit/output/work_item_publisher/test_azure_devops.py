@@ -53,6 +53,8 @@ CLOCK = "pyrit.output.work_item_publisher.azure_devops.monotonic"
 BASE_CLOCK = "pyrit.output.work_item_publisher.base.monotonic"
 # How long a blocking token provider blocks: far longer than the patched request timeout it must not outlast.
 TEST_BLOCK_SECONDS = 5.0
+# A time limit set only once every request that must succeed has finished, for the request a test expects to time out.
+SHORT_REQUEST_TIMEOUT_SECONDS = 0.01
 OPERATION_ID = UUID(int=1)
 CREATED_AT = datetime(2026, 12, 1, tzinfo=UTC)
 REQUESTER = WorkItemPublishRequester(name="Ada Lovelace", email="ada@example.com")
@@ -613,19 +615,31 @@ async def test_preview_names_a_transport_error_by_its_type_only(
     assert "Illegal header value" not in formatted
 
 
-async def test_preview_reports_a_token_error_and_logs_it(
-    ado: respx.MockRouter, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("asynchronous", [True, False], ids=["async provider", "sync provider"])
+async def test_preview_reports_a_token_error_by_its_type_only(
+    asynchronous: bool, ado: respx.MockRouter, caplog: pytest.LogCaptureFixture
 ) -> None:
-    provider = AsyncMock(side_effect=RuntimeError("No managed identity endpoint."))
+    # A credential's message can name the account or tenant.
+    secret = "No managed identity endpoint for ada@example.com in tenant contoso."
+
+    def fail() -> str:
+        raise RuntimeError(secret)
+
+    provider = AsyncMock(side_effect=RuntimeError(secret)) if asynchronous else fail
 
     with (
-        caplog.at_level(logging.WARNING),
-        pytest.raises(WorkItemPublisherUnavailableError, match="Couldn't get a valid Azure DevOps token"),
+        caplog.at_level(logging.DEBUG, logger="pyrit"),
+        pytest.raises(WorkItemPublisherUnavailableError, match="Couldn't get a valid Azure DevOps token") as raised,
     ):
         await _preview(_publisher(token_provider=provider))
 
     assert not ado.calls
-    assert any(record.exc_info for record in caplog.records)
+    assert raised.value.diagnostics == {"error": "RuntimeError"}
+    assert secret not in "".join(traceback.format_exception(raised.value))
+    [warning] = [record for record in caplog.records if "token" in record.getMessage()]
+    assert warning.getMessage() == "Couldn't get an Azure DevOps token for the publishing identity (RuntimeError)."
+    assert warning.exc_info is None
+    assert secret not in caplog.text
 
 
 async def test_preview_reports_a_token_that_never_arrives(ado: respx.MockRouter) -> None:
@@ -681,10 +695,18 @@ async def test_publish_reports_a_blocking_synchronous_token_before_a_create_as_k
             release.wait(TEST_BLOCK_SECONDS)
         return TOKEN
 
+    publisher = _publisher(token_provider=provider)
+
+    def destination(request: httpx.Request) -> httpx.Response:
+        # Reading the destination is the last request that must succeed; only the create, whose token blocks, gets a
+        # short time limit.
+        publisher.REQUEST_TIMEOUT_SECONDS = SHORT_REQUEST_TIMEOUT_SECONDS
+        return httpx.Response(200, json=_work_item())
+
+    destination_route.mock(side_effect=destination)
     started = time.monotonic()
     try:
-        with patch.object(AzureDevOpsWorkItemPublisher, "REQUEST_TIMEOUT_SECONDS", 0.1):
-            result = await _publish(_publisher(token_provider=provider), _finding())
+        result = await _publish(publisher, _finding())
     finally:
         release.set()
 
@@ -844,8 +866,7 @@ async def test_publish_sends_one_json_patch_document_per_finding(
         "System.IterationPath": "Red Team\\2026",
         "System.AssignedTo": "ada@example.com",
         "System.History": (
-            f"<p>Published from CoPyRIT by Ada Lovelace (ada@example.com). Run {result.run_id}, "
-            f"finding {finding.id}.</p>"
+            f"<p>Published from PyRIT by Ada Lovelace (ada@example.com). Run {result.run_id}, finding {finding.id}.</p>"
         ),
     }
     assert document[-1] == {
@@ -982,8 +1003,8 @@ async def test_publish_without_nesting_links_every_finding_to_the_destination_wi
         (WorkItemPublishRequester(name="Ada", email="ada@example.com"), "Ada (ada@example.com)", "ada@example.com"),
         (WorkItemPublishRequester(name="Ada"), "Ada", None),
         (WorkItemPublishRequester(email=" ada@example.com "), "ada@example.com", "ada@example.com"),
-        (WorkItemPublishRequester(name=" ", email=""), "a CoPyRIT user", None),
-        (None, "a CoPyRIT user", None),
+        (WorkItemPublishRequester(name=" ", email=""), "a PyRIT user", None),
+        (None, "a PyRIT user", None),
     ],
 )
 async def test_publish_assigns_and_names_the_requester(
@@ -999,7 +1020,7 @@ async def test_publish_assigns_and_names_the_requester(
 
     fields = _sent_fields(create_route.calls.last.request)
     assert fields["System.History"] == (
-        f"<p>Published from CoPyRIT by {author}. Run {result.run_id}, finding {finding.id}.</p>"
+        f"<p>Published from PyRIT by {author}. Run {result.run_id}, finding {finding.id}.</p>"
     )
     assert fields.get("System.AssignedTo") == assigned
 
@@ -1012,7 +1033,7 @@ async def test_publish_escapes_the_requester_in_the_history(
     await _publish(_publisher(), _finding(), requested_by=requester)
 
     history = _sent_fields(create_route.calls.last.request)["System.History"]
-    assert history.startswith("<p>Published from CoPyRIT by Ada &lt;script&gt; (ada@example.com).")
+    assert history.startswith("<p>Published from PyRIT by Ada &lt;script&gt; (ada@example.com).")
 
 
 @pytest.mark.parametrize(
@@ -1090,16 +1111,26 @@ async def test_publish_without_a_requester_email_reports_an_assigned_to_400_as_r
 
 
 async def test_publish_reports_a_create_that_times_out_after_sending_as_unknown(
-    destination_route: respx.Route, ado: respx.MockRouter
+    destination_route: respx.Route, ado: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Each request runs under its own asyncio.timeout. Expiring the create's once it has been sent times it out
+    # exactly then, so no request that must succeed races a short time limit.
+    limits: list[asyncio.Timeout] = []
+    real_timeout = asyncio.timeout
+
+    def record(delay: float | None) -> asyncio.Timeout:
+        limits.append(real_timeout(delay))
+        return limits[-1]
+
     async def hang(request: httpx.Request) -> httpx.Response:
+        limits[-1].reschedule(asyncio.get_running_loop().time())
         await asyncio.Event().wait()
         return httpx.Response(200)
 
     ado.post(CREATE_URL, params=API_VERSION).mock(side_effect=hang)
+    monkeypatch.setattr(asyncio, "timeout", record)
 
-    with patch.object(AzureDevOpsWorkItemPublisher, "REQUEST_TIMEOUT_SECONDS", 0.05):
-        result = await _publish(_publisher(), _finding())
+    result = await _publish(_publisher(), _finding())
 
     assert result.failure is not None
     assert result.failure.outcome_unknown
@@ -1144,8 +1175,18 @@ async def test_publish_reports_a_token_failure_at_a_later_create_as_known(
             await asyncio.Event().wait()
         return TOKEN
 
-    with patch.object(AzureDevOpsWorkItemPublisher, "REQUEST_TIMEOUT_SECONDS", 0.05):
-        result = await _publish(_publisher(token_provider=provider), _finding("First"), _finding("Second", minutes=1))
+    publisher = _publisher(token_provider=provider)
+    created = iter([_created(501)])
+
+    def create(request: httpx.Request) -> httpx.Response:
+        # The first create is the last request that must succeed; only the second, whose token fails, gets a short
+        # time limit.
+        publisher.REQUEST_TIMEOUT_SECONDS = SHORT_REQUEST_TIMEOUT_SECONDS
+        return next(created)
+
+    create_route.mock(side_effect=create)
+
+    result = await _publish(publisher, _finding("First"), _finding("Second", minutes=1))
 
     assert [item.title for item in result.created] == ["First"]
     assert result.failure is not None
