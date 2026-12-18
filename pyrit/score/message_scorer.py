@@ -1172,16 +1172,15 @@ class MessageScorer(Scorer):
         if not scores and scoring_message.message_pieces and not self._get_supported_pieces(scoring_message):
             scores = self._build_fallback_score(message=message, objective=objective)
 
+        # A MessageScorable anchor names a stored message that matches what was acquired. A view
+        # that keeps those piece ids, such as a refusal or partial-content substitution, is still
+        # about that message, so its scores keep the stored link. A view piece with a new id is a
+        # different piece and does not inherit it.
         preserve_acquired_message = (
             not scoring_view_matches_acquired_message
-            and self._is_internal_blocked_scoring_substitution(
-                acquired_message=message,
-                scoring_message=scoring_message,
-            )
+            and isinstance(anchor, MessageScorable)
+            and {piece.id for piece in scoring_message.message_pieces} <= {piece.id for piece in message.message_pieces}
         )
-        if preserve_acquired_message:
-            persisted_piece_ids = await self._get_persisted_piece_ids_async(message=message)
-            preserve_acquired_message = persisted_piece_ids == {piece.id for piece in message.message_pieces}
 
         (
             await self._finalize_message_scores_async(
@@ -1605,51 +1604,6 @@ class MessageScorer(Scorer):
             ):
                 return False
         return True
-
-    def _is_internal_blocked_scoring_substitution(
-        self,
-        *,
-        acquired_message: Message,
-        scoring_message: Message,
-    ) -> bool:
-        """
-        Recognize only the blocked-text substitutions made by the default message pipeline.
-
-        Returns:
-            bool: True when at least one scoring piece is an exact internal substitution and
-                every other scoring piece is unchanged.
-        """
-        if type(self)._build_scoring_message is not MessageScorer._build_scoring_message:
-            return False
-
-        acquired_by_id = {piece.id: piece for piece in acquired_message.message_pieces}
-        substituted = False
-        for scoring_piece in scoring_message.message_pieces:
-            acquired_piece = acquired_by_id.get(scoring_piece.id)
-            if acquired_piece is None:
-                return False
-
-            expected_piece = self._create_text_piece_from_structured_refusal(acquired_piece) or acquired_piece
-            if (
-                self.should_score_blocked_content
-                and expected_piece.is_blocked()
-                and "partial_content" in expected_piece.prompt_metadata
-            ):
-                expected_piece = self._create_text_piece_from_blocked(expected_piece) or expected_piece
-
-            if _message_piece_digest(scoring_piece, include_id=False) != _message_piece_digest(
-                expected_piece,
-                include_id=False,
-            ):
-                return False
-
-            if _message_piece_digest(scoring_piece, include_id=False) != _message_piece_digest(
-                acquired_piece,
-                include_id=False,
-            ):
-                substituted = True
-
-        return substituted
 
     def _reads_any_role(self, *, message: Message, anchor: Scorable | None) -> bool:
         """

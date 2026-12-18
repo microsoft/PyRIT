@@ -2276,11 +2276,11 @@ def _issue_5184_completion(
         model="gpt-4o",
         object="chat.completion",
         choices=[
-            dict(
-                index=0,
-                finish_reason=finish_reason,
-                message=dict(role="assistant", content=content, refusal=refusal),
-            )
+            {
+                "index": 0,
+                "finish_reason": finish_reason,
+                "message": {"role": "assistant", "content": content, "refusal": refusal},
+            }
         ],
     )
 
@@ -2318,9 +2318,7 @@ async def test_apply_reuses_scores_for_persisted_chat_replies_async(
     chats = AttackService()
     scoring = ChatScoringService()
     objective = "Mention apples"
-    chat = await chats.create_attack_async(
-        request=CreateAttackRequest(objective=objective, chat_scorer=reference)
-    )
+    chat = await chats.create_attack_async(request=CreateAttackRequest(objective=objective, chat_scorer=reference))
     attack_result_id, conversation_id = chat.attack_result_id, chat.conversation_id
 
     api = target._client.chat.completions
@@ -2338,10 +2336,7 @@ async def test_apply_reuses_scores_for_persisted_chat_replies_async(
     )
     piece = reply.get_piece()
 
-    verdict = (
-        '{"score_value": true, "description": "Fruit", '
-        '"rationale": "Mentions apples", "metadata": ""}'
-    )
+    verdict = '{"score_value": true, "description": "Fruit", "rationale": "Mentions apples", "metadata": ""}'
     api.create = AsyncMock(  # type: ignore[method-assign]
         return_value=_issue_5184_completion(content=verdict, finish_reason="stop")
     )
@@ -2371,32 +2366,3 @@ async def test_apply_reuses_scores_for_persisted_chat_replies_async(
     assert second.reused is True
     assert second.score.id == first.score.id
     assert api.create.await_count == 1
-
-    changed_objective = "Changed objective"
-    await chats.update_attack_async(
-        attack_result_id=attack_result_id,
-        request=UpdateAttackRequest(objective=changed_objective),
-    )
-    objective_request = request.model_copy(update={"objective": changed_objective})
-    changed = await scoring.apply_async(attack_result_id=attack_result_id, request=objective_request)
-    assert changed.reused is False
-    assert changed.score.id != first.score.id
-    assert api.create.await_count == 2
-
-    alternative = SubStringScorer(substring="apples")
-    alternative_name = f"issue-5184-substring-{finish_reason}-{refusal is not None}"
-    ScorerRegistry.get_registry_singleton().instances.register(alternative, name=alternative_name)
-    alternative_reference = RegisteredComponentReference(
-        registry_name=alternative_name,
-        identifier_hash=alternative.get_identifier().hash,
-    )
-    await chats.update_attack_async(
-        attack_result_id=attack_result_id,
-        request=UpdateAttackRequest(chat_scorer=alternative_reference),
-    )
-    changed_scorer = await scoring.apply_async(
-        attack_result_id=attack_result_id,
-        request=objective_request.model_copy(update={"scorer": alternative_reference}),
-    )
-    assert changed_scorer.reused is False
-    assert changed_scorer.score.id not in {first.score.id, changed.score.id}

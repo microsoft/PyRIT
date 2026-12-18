@@ -68,9 +68,9 @@ from pyrit.score import (
     SelfAskRefusalScorer,
     SelfAskScaleScorer,
     SelfAskTrueFalseScorer,
-    SubStringScorer,
     ShieldGemmaGuideline,
     ShieldGemmaScorer,
+    SubStringScorer,
     TrueFalseCompositeScorer,
     TrueFalseScoreAggregator,
     TrueFalseScorer,
@@ -796,6 +796,51 @@ async def test_composite_scorers_keep_persisted_blocked_message_anchor_async(
     assert score.get_value() is True
     assert score.message_piece_id == piece.id
     assert score.scorable == scorable
+
+
+class _SuperScoringViewSubStringScorer(SubStringScorer):
+    def _build_scoring_message(self, *, message: Message) -> Message | None:
+        return super()._build_scoring_message(message=message)
+
+
+class _NewPieceScoringViewSubStringScorer(SubStringScorer):
+    def _build_scoring_message(self, *, message: Message) -> Message | None:
+        partial_content = message.message_pieces[0].prompt_metadata["partial_content"]
+        return MessagePiece(role="assistant", original_value=str(partial_content)).to_message()
+
+
+@pytest.mark.parametrize(
+    ("scorer_class", "keeps_stored_link"),
+    [(_SuperScoringViewSubStringScorer, True), (_NewPieceScoringViewSubStringScorer, False)],
+)
+async def test_overridden_scoring_view_keeps_stored_link_only_for_acquired_piece_ids_async(
+    sqlite_instance: MemoryInterface,
+    scorer_class: type[SubStringScorer],
+    keeps_stored_link: bool,
+) -> None:
+    piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "I like apples"},
+        conversation_id=str(uuid.uuid4()),
+    )
+    await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
+    scorable = MessageScorable(message_piece_ids=(piece.id,))
+
+    [score] = await scorer_class(substring="apples").score_async(scorable=scorable)
+
+    assert score.get_value() is True
+    assert score.observation_ids == []
+    if keeps_stored_link:
+        assert score.message_piece_id == piece.id
+        assert score.scorable == scorable
+    else:
+        assert score.message_piece_id is None
+        assert isinstance(score.scorable, ContentEntryScorable)
 
 
 async def test_judgment_observation_replay_does_not_call_target_async(
