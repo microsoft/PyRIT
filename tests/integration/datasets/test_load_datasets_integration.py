@@ -35,7 +35,7 @@ class TestLoadDatasetsIntegration:
         }
         stored = set(await CentralMemory.get_memory_instance().get_seed_dataset_names_async())
 
-        # LoadDatasets logs and skips a dataset that fails, so check that none was skipped.
+        # LoadDatasets raises if a dataset fails to load; also check that every scenario dataset is stored.
         assert expected, "No registered scenario uses a dataset by default"
         assert not expected - stored, f"Scenario datasets that didn't load: {sorted(expected - stored)}"
         logger.info(f"LoadDatasets loaded {len(stored)} datasets into memory")

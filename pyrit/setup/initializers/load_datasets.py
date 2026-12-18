@@ -29,17 +29,19 @@ class LoadDatasets(PyRITInitializer):
     every registered dataset instead, ``dataset_names`` the named datasets, and ``tags`` the datasets
     whose metadata matches the tags; set at most one of them. Only selected datasets that memory doesn't
     store yet are loaded, unless ``reload`` fetches them again and replaces their stored copies. A
-    dataset that fails to load, for example because its credentials are missing, is logged and skipped
-    so the rest still load.
+    dataset that fails to load, for example because its credentials are missing, raises its error and
+    stops the load. The datasets stored before it stay stored, so the next missing-only load fetches
+    only what is still missing.
 
     Datasets load one at a time, and none is kept after it's stored, so peak memory is one dataset:
     some built-in datasets, including multimedia ones, are very large.
 
     ``background`` starts the load as a task on the running event loop and returns at once, so a
-    long-running server such as ``pyrit_backend`` doesn't wait for it to start. A short-lived process,
-    such as a CLI command, may exit before the load finishes. Built-in datasets are each stored in one
-    transaction, so an interrupted load loses at most the datasets in progress, and the next missing-only
-    load fetches them again. One background load runs per process at a time.
+    long-running server such as ``pyrit_backend`` doesn't wait for it to start. A failure then stops the
+    task and is logged as an error. A short-lived process, such as a CLI command, may exit before the load
+    finishes. Built-in datasets are each stored in one transaction, so an interrupted load loses at most
+    the datasets in progress, and the next missing-only load fetches them again. One background load runs
+    per process at a time.
     """
 
     _SELECTORS: tuple[str, ...] = ("all", "dataset_names", "tags")
@@ -92,7 +94,7 @@ class LoadDatasets(PyRITInitializer):
 
     async def initialize_async(self) -> None:
         """
-        Load the selected datasets, logging and skipping each one that fails.
+        Load the selected datasets, stopping at the first one that fails to load.
 
         With ``background``, the selection is still checked first; then the load starts as a task and this
         returns without waiting for it.
@@ -100,6 +102,8 @@ class LoadDatasets(PyRITInitializer):
         Raises:
             ValueError: If more than one of ``all``, ``dataset_names``, and ``tags`` is set, or a selected
                 dataset has no registered provider. Nothing is fetched then.
+            DatasetFetchError: If a selected dataset's provider fails to fetch it; the error names the dataset.
+                The datasets loaded before it stay stored.
         """
         names = await self._select_dataset_names_async()
         if not names:
@@ -118,7 +122,9 @@ class LoadDatasets(PyRITInitializer):
 
     async def _load_in_background_async(self, *, names: list[str]) -> None:
         """
-        Load the selection as a background task, logging an error instead of raising it.
+        Load the selection as a background task, logging the error that stops it, since startup has returned.
+
+        A dataset that fails to load stops the task like any other error; its message names the dataset.
 
         Args:
             names (list[str]): The selected dataset names.
@@ -133,7 +139,13 @@ class LoadDatasets(PyRITInitializer):
 
     async def _load_selection_async(self, *, names: list[str]) -> None:
         """
-        Load the selected datasets that need loading, then log what was loaded, kept, and skipped.
+        Load the selected datasets that need loading, one at a time; the first failure raises.
+
+        Each dataset goes through ``DatasetConfiguration.prepare_async``, the path the dataset API uses,
+        and nothing here keeps it after it's stored, so memory holds one fetched dataset at a time.
+        ``reload`` fetches each dataset again from its provider without the cache and replaces its stored
+        seeds in one transaction. Every name has a registered provider, so nothing is generated again with
+        model calls.
 
         Args:
             names (list[str]): The selected dataset names.
@@ -141,13 +153,16 @@ class LoadDatasets(PyRITInitializer):
         reload = self.params["reload"]
         stored = set() if reload else set(await CentralMemory.get_memory_instance().get_seed_dataset_names_async())
         to_load = [name for name in names if name not in stored]
-        failed = await self._load_async(
-            names=to_load, fetch=DatasetFetchPolicy.ALWAYS if reload else DatasetFetchPolicy.IF_MISSING
-        )
-        logger.info(
-            f"Dataset loading finished. Loaded: {[name for name in to_load if name not in failed]}. "
-            f"Already stored: {[name for name in names if name in stored]}. Failed: {failed}."
-        )
+        if not to_load:
+            return
+        fetch = DatasetFetchPolicy.ALWAYS if reload else DatasetFetchPolicy.IF_MISSING
+        # The server launcher recognizes a slow startup preload by this progress text.
+        with tqdm(
+            total=len(to_load), desc="Loading datasets - this can take a few minutes", unit="dataset"
+        ) as progress:
+            for name in to_load:
+                await DatasetConfiguration(sources=[DatasetSource(name=name)]).prepare_async(fetch=fetch)
+                progress.update(1)
 
     async def _select_dataset_names_async(self) -> list[str]:
         """
@@ -178,36 +193,6 @@ class LoadDatasets(PyRITInitializer):
         if unknown:
             raise ValueError(f"Datasets {unknown} have no registered provider. Registered datasets: {registered}")
         return list(dict.fromkeys(names))
-
-    async def _load_async(self, *, names: list[str], fetch: DatasetFetchPolicy) -> list[str]:
-        """
-        Load the datasets one at a time, so one failure leaves the others unaffected.
-
-        Each dataset goes through ``DatasetConfiguration.prepare_async``, the path the dataset API uses,
-        and nothing here keeps it after it's stored, so memory holds one fetched dataset at a time.
-        ``ALWAYS`` fetches it again from its provider without the cache and replaces its stored seeds in
-        one transaction. Every name has a registered provider, so nothing is generated again with model calls.
-
-        Args:
-            names (list[str]): Registered dataset names to load.
-            fetch (DatasetFetchPolicy): ``IF_MISSING`` to load missing datasets, ``ALWAYS`` to reload.
-
-        Returns:
-            list[str]: The names that failed to load.
-        """
-        if not names:
-            return []
-        failed: list[str] = []
-        # The server launcher recognizes a slow startup preload by this progress text.
-        with tqdm(total=len(names), desc="Loading datasets - this can take a few minutes", unit="dataset") as progress:
-            for name in names:
-                try:
-                    await DatasetConfiguration(sources=[DatasetSource(name=name)]).prepare_async(fetch=fetch)
-                except Exception as error:
-                    logger.warning(f"Skipping dataset '{name}': {type(error).__name__}: {redact_urls(str(error))}")
-                    failed.append(name)
-                progress.update(1)
-        return failed
 
     @staticmethod
     def _scenario_default_dataset_names() -> list[str]:

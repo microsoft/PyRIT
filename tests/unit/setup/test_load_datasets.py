@@ -22,6 +22,7 @@ from pyrit.memory import MemoryInterface
 from pyrit.models import SeedDataset, SeedObjective
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
+from pyrit.scenario.core import DatasetFetchError
 from pyrit.setup.initializers import LoadDatasets, LoadDefaultDatasets
 from pyrit.setup.initializers.techniques import build_technique_factories
 
@@ -126,7 +127,7 @@ class TestLoadDatasetsSelection:
     """Which datasets load; memory is a real SQLite database and every provider is a fake."""
 
     async def test_default_loads_the_scenario_datasets_not_stored_yet_async(
-        self, *, sqlite_instance: MemoryInterface, caplog: pytest.LogCaptureFixture
+        self, sqlite_instance: MemoryInterface
     ) -> None:
         await sqlite_instance.add_seeds_to_memory_async(
             seeds=[SeedObjective(value="stored copy", dataset_name="stored")], added_by="user"
@@ -134,14 +135,13 @@ class TestLoadDatasetsSelection:
         stored, missing, unused = _provider("stored"), _provider("missing", values=["one", "two"]), _provider("unused")
 
         with _fake_registry([stored, missing, unused], scenario_defaults=("stored", "missing", "stored")):
-            with caplog.at_level("INFO"):
-                await _initializer().initialize_async()
+            await _initializer().initialize_async()
 
         stored.fetch_dataset_async.assert_not_awaited()
         unused.fetch_dataset_async.assert_not_awaited()
+        missing.fetch_dataset_async.assert_awaited_once()
         assert await _stored_values_async(sqlite_instance, dataset_name="stored") == {"stored copy"}
         assert await _stored_values_async(sqlite_instance, dataset_name="missing") == {"one", "two"}
-        assert "Loaded: ['missing']. Already stored: ['stored']. Failed: []." in caplog.text
 
     async def test_all_loads_every_registered_dataset_async(self, sqlite_instance: MemoryInterface) -> None:
         with _fake_registry([_provider("a"), _provider("b"), _provider("c")], scenario_defaults=("a",)):
@@ -208,7 +208,7 @@ class TestLoadDatasetsSelection:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestLoadDatasetsLoading:
-    """Reloading and failure isolation."""
+    """Reloading, failures, and loading one dataset at a time."""
 
     async def test_reload_replaces_stored_copies_from_the_provider_async(
         self, sqlite_instance: MemoryInterface
@@ -235,27 +235,45 @@ class TestLoadDatasetsLoading:
             seeds=[SeedObjective(value="old", dataset_name="d")], added_by="user"
         )
 
-        with _fake_registry([_provider("d", values=["new"], error=ConnectionError("upstream down"))]):
+        with (
+            _fake_registry([_provider("d", values=["new"], error=ConnectionError("upstream down"))]),
+            pytest.raises(DatasetFetchError, match="'d'.*upstream down") as raised,
+        ):
             await _initializer({"dataset_names": ["d"], "reload": True}).initialize_async()
 
+        assert raised.value.dataset_name == "d"
         assert await _stored_values_async(sqlite_instance, dataset_name="d") == {"old"}
 
-    async def test_failed_dataset_is_skipped_and_the_rest_load_async(
-        self, *, sqlite_instance: MemoryInterface, caplog: pytest.LogCaptureFixture
+    async def test_failed_dataset_raises_and_keeps_the_datasets_stored_before_it_async(
+        self, sqlite_instance: MemoryInterface
     ) -> None:
-        gated = _provider("gated", error=PermissionError("401 for https://example.test/data?token=hunter2"))
+        gated = _provider("gated", error=PermissionError("401 gated"))
+        last = _provider("last")
 
-        with _fake_registry(
-            [_provider("first"), gated, _provider("last")], scenario_defaults=("first", "gated", "last")
+        with (
+            _fake_registry([_provider("first"), gated, last], scenario_defaults=("first", "gated", "last")),
+            pytest.raises(DatasetFetchError, match="'gated'.*401 gated") as raised,
         ):
-            with caplog.at_level("INFO"):
-                await _initializer().initialize_async()
+            await _initializer().initialize_async()
 
-        assert sorted(await sqlite_instance.get_seed_dataset_names_async()) == ["first", "last"]
-        assert "Skipping dataset 'gated'" in caplog.text
-        assert "https://example.test/data" in caplog.text
-        assert "hunter2" not in caplog.text
-        assert "Loaded: ['first', 'last']. Already stored: []. Failed: ['gated']." in caplog.text
+        assert raised.value.dataset_name == "gated"
+        last.fetch_dataset_async.assert_not_awaited()
+        assert await sqlite_instance.get_seed_dataset_names_async() == ["first"]
+
+    async def test_next_start_loads_only_what_is_still_missing_async(self, sqlite_instance: MemoryInterface) -> None:
+        first = _provider("first")
+
+        with _fake_registry([first, _provider("gated", error=PermissionError("401 gated"))]):
+            with pytest.raises(DatasetFetchError):
+                await _initializer({"dataset_names": ["first", "gated"]}).initialize_async()
+
+        gated = _provider("gated")
+        with _fake_registry([first, gated]):
+            await _initializer({"dataset_names": ["first", "gated"]}).initialize_async()
+
+        first.fetch_dataset_async.assert_awaited_once()
+        gated.fetch_dataset_async.assert_awaited_once()
+        assert sorted(await sqlite_instance.get_seed_dataset_names_async()) == ["first", "gated"]
 
     async def test_loads_one_dataset_at_a_time_and_keeps_none_async(self, sqlite_instance: MemoryInterface) -> None:
         fetched: list[weakref.ref[SeedObjective]] = []
@@ -349,6 +367,26 @@ class TestLoadDatasetsBackground:
         assert "Background dataset loading stopped before it finished: RuntimeError: database unavailable" in (
             caplog.text
         )
+
+    async def test_failed_dataset_is_logged_as_an_error_with_urls_redacted_async(
+        self, *, sqlite_instance: MemoryInterface, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        gated = _provider("gated", error=PermissionError("401 for https://example.test/data?token=hunter2"))
+
+        with _fake_registry([_provider("first"), gated], scenario_defaults=("first", "gated")):
+            await _initializer({"background": True}).initialize_async()
+            task = LoadDatasets._background_load
+            assert task is not None
+            await task
+
+        assert task.exception() is None
+        errors = [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
+        assert len(errors) == 1
+        assert "DatasetFetchError" in errors[0]
+        assert "'gated'" in errors[0]
+        assert "https://example.test/data" in errors[0]
+        assert "hunter2" not in caplog.text
+        assert await sqlite_instance.get_seed_dataset_names_async() == ["first"]
 
 
 @pytest.mark.usefixtures("patch_central_database")

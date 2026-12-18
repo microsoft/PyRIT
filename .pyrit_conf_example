@@ -58,8 +58,8 @@ initializers:
   # By default it loads the datasets the registered scenarios use that aren't
   # stored yet. This can take several minutes and may require network access,
   # provider credentials, or accepted dataset licenses; a dataset that can't load
-  # is logged and skipped. Scenarios fetch only their requested datasets on demand
-  # without this initializer.
+  # stops the load with its error, and the datasets loaded before it stay stored.
+  # Scenarios fetch only their requested datasets on demand without this initializer.
   # If intentional preload exceeds backend startup time, increase
   # server.startup_timeout below, or set background: true so the backend
   # starts without waiting for the load.

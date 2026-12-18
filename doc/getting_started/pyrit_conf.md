@@ -163,9 +163,9 @@ initializers:
       reload: true
 ```
 
-Datasets load one at a time, so memory holds one dataset at a time. Loading can take a long time and may require network access, provider credentials, or acceptance of gated dataset licenses. A dataset that fails to load, for example because its credentials are missing, is logged and skipped, and the rest still load. A name with no registered dataset stops initialization before anything is fetched.
+Datasets load one at a time, so memory holds one dataset at a time. Loading can take a long time and may require network access, provider credentials, or acceptance of gated dataset licenses. A dataset that fails to load, for example because its credentials are missing, stops initialization with an error that names it. The datasets loaded before it stay stored, so once the cause is fixed, the next start loads only what is still missing. A name with no registered dataset stops initialization before anything is fetched.
 
-On a long-running server such as `pyrit_backend`, `background: true` starts the load and lets startup continue without waiting for it. A short-lived process, such as a `pyrit_scan` command, may exit before a background load finishes. Each dataset is stored when it finishes loading, so a restart keeps the datasets already loaded, and the next start loads the rest. Without `background`, increase `server.startup_timeout` if preloading during local backend startup takes longer than the configured timeout.
+On a long-running server such as `pyrit_backend`, `background: true` starts the load and lets startup continue without waiting for it. A dataset that fails to load then stops the background load, and the error is logged. A short-lived process, such as a `pyrit_scan` command, may exit before a background load finishes. Each dataset is stored when it finishes loading, so a restart keeps the datasets already loaded, and the next start loads the rest. Without `background`, increase `server.startup_timeout` if preloading during local backend startup takes longer than the configured timeout.
 
 `load_default_datasets` is the deprecated name of this initializer. It still works, with a deprecation warning, until it is removed in 1.5.0.
 
