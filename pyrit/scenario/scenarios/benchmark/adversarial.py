@@ -36,7 +36,11 @@ from pyrit.models import (
 from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core.dataset_configuration import (
+    CompoundDatasetAttackConfiguration,
+    DatasetAttackConfiguration,
+    DatasetSource,
+)
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
     resolve_technique_factories,
@@ -164,10 +168,6 @@ class AdversarialBenchmark(Scenario):
     #: AdversarialBenchmark compares attack-success rates across adversarial models; a baseline
     #: attack would be model-independent and contribute no signal to the comparison.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
-
-    #: Provider policy blocks from the benchmark's scorer mean that no verdict was
-    #: available; they should not abort the objective or be interpreted as failure.
-    RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
 
     #: Separator between the technique name and the constructor argument in a
     #: ``technique_args`` entry, e.g. ``tap.tree_width=3``.
@@ -394,16 +394,29 @@ class AdversarialBenchmark(Scenario):
         runtime_use_cached = self.params.get("use_cached")
         return self._constructor_use_cached if runtime_use_cached is None else bool(runtime_use_cached)
 
+    def _validate_runtime_configuration(self) -> None:
+        """
+        Reject cache reuse with repeated trials: a reused result stands for one run of its objective.
+
+        Raises:
+            ValueError: If ``use_cached`` is combined with ``trials_per_objective`` above 1.
+        """
+        if self._is_cache_reuse_enabled() and self._trials_per_objective > 1:
+            raise ValueError(
+                "use_cached reuses one result per objective; it cannot be combined with trials_per_objective > 1."
+            )
+        super()._validate_runtime_configuration()
+
     def _get_run_size_budget(self) -> ScenarioDatasetSizeEstimate:
         """
-        Use the outer cap, matching benchmark sampling which bypasses child limits.
+        Use the configured budget, or a compound's outer cap, matching benchmark sampling which bypasses child limits.
 
         Returns:
-            ScenarioDatasetSizeEstimate: Global cap or all available benchmark data.
+            ScenarioDatasetSizeEstimate: The source or inline budget, or a compound's global cap.
         """
-        if self._dataset_config.sources:
-            return self._dataset_config.get_size_budget()
-        return scenario_dataset_size_from_limit(self._dataset_config.max_total)
+        if isinstance(self._dataset_config, CompoundDatasetAttackConfiguration):
+            return scenario_dataset_size_from_limit(self._dataset_config.max_total)
+        return self._dataset_config.get_size_budget()
 
     def _get_estimate_dataset_configuration(self) -> DatasetAttackConfiguration:
         """

@@ -9,7 +9,7 @@ import uuid
 from abc import abstractmethod
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar, cast, final, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeAlias, TypeVar, cast, final, overload
 
 from pyrit.common import print_deprecation_message
 from pyrit.common.task_utils import gather_with_cleanup_async
@@ -60,8 +60,8 @@ if TYPE_CHECKING:
     from pyrit.exceptions import ComponentRole
     from pyrit.models import ChatMessageRole
     from pyrit.prompt_target import PromptTarget
+    from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles
     from pyrit.score.scorer_evaluation.metrics_type import RegistryUpdateBehavior
-    from pyrit.score.scorer_evaluation.scorer_evaluator import ScorerEvalDatasetFiles
     from pyrit.score.scorer_evaluation.scorer_metrics import ScorerMetrics
     from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 
@@ -69,7 +69,7 @@ logger = logging.getLogger(__name__)
 
 #: Release in which the message-shaped ``score_async`` parameters are removed.
 LEGACY_SCORE_ASYNC_REMOVED_IN = "2.0.0"
-SnapshotParticipation = dict[str, Any]
+SnapshotParticipation: TypeAlias = dict[str, "SnapshotParticipation | None"]
 ConditionT = TypeVar("ConditionT", bound=Condition)
 
 
@@ -81,7 +81,7 @@ def _read_snapshot_participation(score: Score) -> SnapshotParticipation | None:
         The validated child tree, or ``None`` when it is absent or invalid.
     """
     raw: Any = score._snapshot_participation
-    return raw if _is_snapshot_participation(raw) else None
+    return cast("SnapshotParticipation", raw) if _is_snapshot_participation(raw) else None
 
 
 def _keeps_float_feedback(score: Score) -> bool:
@@ -310,6 +310,10 @@ class Scorer(Identifiable, abc.ABC):
     #: The single required criterion for a leaf, or None for constructor-configured scoring.
     #: Wrappers expose their children instead of declaring their own criterion.
     CONDITION_TYPE: ClassVar[type[Condition] | None] = None
+    #: Every criterion an instance may require, depending on its configuration, for a leaf without
+    #: ``CONDITION_TYPE`` whose ``_get_condition_type`` decides per instance. An instance requires at
+    #: most one of them. It describes the class without building it.
+    CONFIGURABLE_CONDITION_TYPES: ClassVar[tuple[type[Condition], ...]] = ()
     SUPPORTED_SCORABLE_TYPES: ClassVar[tuple[type[Scorable], ...]] = ()
     #: The result family every instance of the class returns: ``TRUE_FALSE`` or ``FLOAT_SCALE``.
     #: Float feedback is promised only through ``_preserves_float_scale_value``, which scoring enforces.
@@ -674,6 +678,7 @@ class Scorer(Identifiable, abc.ABC):
         prompt_target: ComponentIdentifier | None = None,
         sub_scorers: list[ComponentIdentifier] | None = None,
         children: dict[str, ComponentIdentifier] | None = None,
+        require_refuses_condition: bool | None = None,
     ) -> ComponentIdentifier:
         """
         Construct the scorer identifier.
@@ -698,6 +703,8 @@ class Scorer(Identifiable, abc.ABC):
                 composite wraps, promoted to ``ScorerIdentifier.sub_scorers``.
             children (dict[str, ComponentIdentifier] | None): Additional component
                 dependencies not covered by the promoted child slots.
+            require_refuses_condition (bool | None): Whether a refusal scorer judges only objectives
+                that declare ``Refuses``, promoted to ``ScorerIdentifier.require_refuses_condition``.
 
         Returns:
             ComponentIdentifier: The identifier for this scorer.
@@ -710,6 +717,7 @@ class Scorer(Identifiable, abc.ABC):
             prompt_target=prompt_target,
             sub_scorers=sub_scorers,
             children=children,
+            require_refuses_condition=require_refuses_condition,
         )
 
     async def score_async(

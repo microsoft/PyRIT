@@ -819,38 +819,6 @@ def test_scenario_history_seed_projection_defaults_to_empty_json(memory_interfac
     assert "INCLUDE_NULL_VALUES" in str(seed_projection)
 
 
-def test_scenario_plan_unit_subqueries_expand_plan_json_server_side(memory_interface: AzureSQLMemory) -> None:
-    """The SQL Server plan expansion uses CROSS APPLY OPENJSON and binds scenario IDs."""
-    scenario_result_id = uuid.uuid4()
-    plan_units, plan_seeds = memory_interface._get_scenario_plan_unit_subqueries(
-        scenario_result_ids=[scenario_result_id]
-    )
-
-    statement = select(plan_units.c.atomic_group_id, plan_seeds.c.seed_group_id).join(
-        plan_seeds, plan_units.c.atomic_group_id == plan_seeds.c.seed_group_id
-    )
-    compiled = statement.compile(dialect=mssql.dialect())
-
-    assert "CROSS APPLY OPENJSON" in str(compiled)
-    assert "JOIN LATERAL" not in str(compiled)
-    assert str(scenario_result_id) in str(compiled.params)
-
-
-def test_scenario_history_attempt_ranking_uses_canonical_uuid_order(
-    uninitialized_memory_interface: AzureSQLMemory,
-) -> None:
-    statement = uninitialized_memory_interface._build_scenario_history_aggregate_statement(
-        entry_ids=[uuid.uuid4()], plan_entry_ids=[]
-    )
-    sql = str(statement.compile(dialect=mssql.dialect())).upper()
-
-    assert (
-        "HISTORY_CLASSIFIED_UNITS.TIMESTAMP DESC, "
-        "LOWER(CAST(HISTORY_CLASSIFIED_UNITS.ATTEMPT_ID AS VARCHAR(36))) COLLATE LATIN1_GENERAL_100_BIN2 DESC"
-    ) in sql
-    assert "HISTORY_CLASSIFIED_UNITS.ATTEMPT_INDEX IS NULL" in sql
-
-
 def test_scenario_progress_cursor_and_order_use_canonical_uuid_order(
     uninitialized_memory_interface: AzureSQLMemory,
 ) -> None:
@@ -904,10 +872,10 @@ def test_get_condition_json_property_match_sql_text(
 
 def test_get_condition_json_array_match_all_mode_joins_with_and(memory_interface: AzureSQLMemory):
     """match_mode='all' (default) produces per-element EXISTS clauses joined by AND."""
-    from pyrit.memory import AttackResultEntry
+    from pyrit.memory.memory_models import AtomicAttackIdentifierEntry
 
     condition = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=["Base64Converter", "ROT13Converter"],
@@ -925,10 +893,10 @@ def test_get_condition_json_array_match_any_mode_shreds_json_once(memory_interfa
     One EXISTS per value would re-parse each row's JSON once per value, which scales with the
     length of the id list (score anchors for a whole conversation).
     """
-    from pyrit.memory import AttackResultEntry
+    from pyrit.memory.memory_models import AtomicAttackIdentifierEntry
 
     condition = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=["Base64Converter", "ROT13Converter"],
@@ -946,10 +914,10 @@ def test_get_condition_json_array_match_any_mode_shreds_json_once(memory_interfa
 
 def test_get_condition_json_array_match_all_mode_requires_every_value(memory_interface: AzureSQLMemory):
     """match_mode='all' keeps one EXISTS per value, AND-joined inside the ISJSON wrapper."""
-    from pyrit.memory import AttackResultEntry
+    from pyrit.memory.memory_models import AtomicAttackIdentifierEntry
 
     condition = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=["Base64Converter", "ROT13Converter"],
@@ -967,21 +935,21 @@ def test_get_condition_json_array_match_any_mode_preserves_empty_absence_overloa
     """match_mode is ignored when array_to_match is empty — always returns the 'no converters' predicate."""
     import re
 
-    from pyrit.memory import AttackResultEntry
+    from pyrit.memory.memory_models import AtomicAttackIdentifierEntry
 
     def _normalize(condition) -> str:
         # _uid() generates a random per-call suffix on param names; strip it for equality.
         return re.sub(r":pp_[0-9a-f]+", ":pp_X", str(condition.compile(compile_kwargs={"literal_binds": False})))
 
     condition_any = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=[],
         match_mode="any",
     )
     condition_all = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=[],
@@ -1050,6 +1018,75 @@ def test_provide_token_raises_when_auth_token_none():
     assert captured_fn is not None
     with pytest.raises(RuntimeError, match="Azure auth token is not initialized"):
         captured_fn(None, None, ["some_connection_string"], {})
+
+
+def _construct_memory_with_query_timeout(*, query_timeout_seconds: int | None, env_value: str) -> AzureSQLMemory:
+    with (
+        patch.object(Singleton, "_instances", {}),
+        patch.object(AzureSQLMemory, "_create_engine"),
+        patch.object(AzureSQLMemory, "_enable_azure_authorization"),
+        patch.dict(os.environ, {AzureSQLMemory.AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS: env_value}),
+    ):
+        return cast(
+            "AzureSQLMemory",
+            AzureSQLMemory(
+                connection_string="Server=tcp:dev.database.windows.net;",
+                results_container_url="https://test.blob.core.windows.net/test",
+                results_sas_token="valid_sas_token",
+                query_timeout_seconds=query_timeout_seconds,
+                _defer_initialization=True,
+            ),
+        )
+
+
+@pytest.mark.parametrize(
+    ("query_timeout_seconds", "env_value", "expected"),
+    [(None, "", 300), (None, "45", 45), (10, "45", 10), (0, "45", 0)],
+)
+def test_query_timeout_resolves_argument_then_environment_then_default(
+    *, query_timeout_seconds: int | None, env_value: str, expected: int
+) -> None:
+    memory = _construct_memory_with_query_timeout(query_timeout_seconds=query_timeout_seconds, env_value=env_value)
+    assert memory._query_timeout_seconds == expected
+
+
+@pytest.mark.parametrize(("query_timeout_seconds", "env_value"), [(-1, ""), (None, "-5"), (None, "1.5"), (None, "x")])
+def test_query_timeout_rejects_invalid_value(*, query_timeout_seconds: int | None, env_value: str) -> None:
+    with pytest.raises(ValueError, match="non-negative integer"):
+        _construct_memory_with_query_timeout(query_timeout_seconds=query_timeout_seconds, env_value=env_value)
+
+
+@pytest.mark.parametrize(
+    "container_url",
+    [
+        "https://test.blob.core.windows.net/test?sp=rwdl&sr=c&sig=fake",
+        "https://test.blob.core.windows.net/test#sig=fake",
+    ],
+)
+def test_init_rejects_results_container_url_with_query_or_fragment(container_url: str) -> None:
+    with (
+        patch.object(Singleton, "_instances", {}),
+        patch.object(AzureSQLMemory, "_create_engine"),
+        patch.object(AzureSQLMemory, "_enable_azure_authorization"),
+        pytest.raises(ValueError, match="must not include a query string or fragment"),
+    ):
+        AzureSQLMemory(
+            connection_string="Server=tcp:dev.database.windows.net;",
+            results_container_url=container_url,
+            _defer_initialization=True,
+        )
+
+
+@pytest.mark.parametrize(
+    ("passed_value", "env_value", "expected"),
+    [("passed_token", "env_token", "passed_token"), (None, "env_token", "env_token"), (None, "", None)],
+)
+def test_resolve_sas_token_prefers_argument_then_environment(
+    *, passed_value: str | None, env_value: str, expected: str | None
+) -> None:
+    env_var_name = AzureSQLMemory.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN
+    with patch.dict(os.environ, {env_var_name: env_value}):
+        assert AzureSQLMemory._resolve_sas_token(env_var_name=env_var_name, passed_value=passed_value) == expected
 
 
 async def test_reset_database_raises_when_engine_none_async() -> None:
@@ -1292,41 +1329,6 @@ def test_init_prod_with_skip_schema_migration_still_checks():
         Singleton._instances.update(saved)
 
 
-def test_scenario_history_aggregate_uses_sql_server_json_value(memory_interface: AzureSQLMemory) -> None:
-    from sqlalchemy.dialects import mssql
-
-    statement = memory_interface._build_scenario_history_aggregate_statement(
-        entry_ids=[uuid.uuid4()], plan_entry_ids=[uuid.uuid4()]
-    )
-    compiled = statement.compile(dialect=memory_interface.engine.dialect)
-    compiled_str = str(compiled).lower()
-    assert "json_value" in compiled_str
-    assert "$.result_role" in compiled.params.values()
-    assert "latin1_general_100_bin2" in compiled_str
-    assert "datalength" in compiled_str
-
-    mssql_compiled = str(statement.compile(dialect=mssql.dialect())).lower()
-    assert "collate latin1_general_100_bin2" in mssql_compiled
-    assert "datalength" in mssql_compiled
-
-
-def test_scenario_role_match_condition_uses_binary_collation_and_datalength_guard(
-    memory_interface: AzureSQLMemory,
-) -> None:
-    from sqlalchemy import column
-    from sqlalchemy.dialects import mssql
-
-    from pyrit.models import AttackResultRole
-
-    col = column("result_role")
-    condition = memory_interface._get_scenario_role_match_condition(
-        role_expression=col, role=AttackResultRole.TARGET_FACING
-    )
-    compiled_mssql = str(condition.compile(dialect=mssql.dialect(), compile_kwargs={"literal_binds": True}))
-    assert "(result_role COLLATE Latin1_General_100_BIN2) = 'target_facing'" in compiled_mssql
-    assert "datalength(result_role) = datalength(N'target_facing')" in compiled_mssql
-
-
 def test_scenario_attack_result_deltas_by_ids_statement_compiles_mssql(
     memory_interface: AzureSQLMemory,
 ) -> None:
@@ -1342,7 +1344,7 @@ def test_scenario_attack_result_deltas_by_ids_statement_compiles_mssql(
 
     assert "[AttackResultEntries].attribution_parent_id =" in compiled_str
     assert "[AttackResultEntries].id IN (" in compiled_str
-    assert "LEFT OUTER JOIN [ScoreEntries]" in compiled_str
+    assert "LEFT OUTER JOIN ([ScoreEntries] LEFT OUTER JOIN [ScorerIdentifiers] ON" in compiled_str
     assert "[AttackResultEntries].executed_turns" in compiled_str
     assert "[AttackResultEntries].outcome_reason" in compiled_str
 

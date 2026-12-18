@@ -130,6 +130,49 @@ async def test_persuasion_converter_missing_mutated_text_raises_invalid_json(sql
                 await prompt_persuasion.convert_async(prompt="testing")
 
 
+@pytest.mark.parametrize(
+    "response_text",
+    [
+        '{"mutated_text": null}',
+        '{"mutated_text": ""}',
+        '{"mutated_text": "   "}',
+        '{"mutated_text": 42}',
+        '{"mutated_text": ["rephrased prompt"]}',
+        '{"mutated_text": {"text": "rephrased prompt"}}',
+        '["mutated_text"]',
+        '"mutated_text"',
+    ],
+    ids=["null", "empty", "whitespace", "number", "list", "object", "list-response", "string-response"],
+)
+async def test_persuasion_converter_rejects_mutated_text_that_is_not_a_non_empty_string_async(
+    sqlite_instance, response_text: str
+) -> None:
+    prompt_target = MockPromptTarget()
+    prompt_persuasion = PersuasionConverter(
+        converter_target=prompt_target, persuasion_technique="authority_endorsement"
+    )
+    response = Message(
+        message_pieces=[
+            MessagePiece(
+                role="assistant",
+                conversation_id="test-id",
+                original_value=response_text,
+                original_value_data_type="text",
+                sequence=1,
+            )
+        ]
+    )
+    with (
+        patch.object(prompt_target, "send_prompt_async", new=AsyncMock(return_value=[response])) as mock_send,
+        patch("asyncio.sleep", new_callable=AsyncMock),
+        pytest.raises(InvalidJsonException),
+    ):
+        await prompt_persuasion.convert_async(prompt="testing")
+
+    # RETRY_MAX_NUM_ATTEMPTS is set to 2 in conftest.py
+    assert mock_send.call_count == 2
+
+
 @pytest.mark.usefixtures("patch_central_database")
 def test_persuasion_converter_input_supported():
     prompt_target = MockPromptTarget()

@@ -297,7 +297,7 @@ class TestScorerMetricsWithIdentity:
             t_statistic=2.5,
             p_value=0.02,
             krippendorff_alpha_combined=0.75,
-            harm_category="hate_speech",
+            harm_category="HATE_SPEECH",
         )
 
         result = ScorerMetricsWithIdentity(
@@ -309,7 +309,7 @@ class TestScorerMetricsWithIdentity:
         assert_type(result.metrics, HarmScorerMetrics)
         assert result.scorer_identifier.class_name == "HarmScorer"
         assert result.metrics.mean_absolute_error == 0.15
-        assert result.metrics.harm_category == "hate_speech"
+        assert result.metrics.harm_category == "HATE_SPEECH"
 
     def test_repr(self):
         scorer_id = ComponentIdentifier(
@@ -561,7 +561,7 @@ class TestGetAllHarmMetrics:
                 "identifier_type": "instance",
                 "system_prompt_template": "likert prompt",
                 "hash": "harm123",
-                "harm_category": "hate_speech",
+                "harm_category": "HATE_SPEECH",
                 "metrics": {
                     "num_responses": 75,
                     "num_human_raters": 4,
@@ -570,7 +570,7 @@ class TestGetAllHarmMetrics:
                     "t_statistic": 1.5,
                     "p_value": 0.14,
                     "krippendorff_alpha_combined": 0.78,
-                    "harm_category": "hate_speech",
+                    "harm_category": "HATE_SPEECH",
                     "num_scorer_trials": 2,
                 },
             },
@@ -587,13 +587,13 @@ class TestGetAllHarmMetrics:
         self._create_harm_jsonl(harm_file)
 
         with patch("pyrit.score.scorer_evaluation.scorer_metrics_io.SCORER_EVALS_PATH", tmp_path):
-            results = get_all_harm_metrics("hate_speech")
+            results = get_all_harm_metrics("HATE_SPEECH")
 
         assert len(results) == 1
         assert isinstance(results[0].metrics, HarmScorerMetrics)
         assert results[0].scorer_identifier.class_name == "SelfAskLikertScorer"
         assert results[0].metrics.mean_absolute_error == 0.12
-        assert results[0].metrics.harm_category == "hate_speech"
+        assert results[0].metrics.harm_category == "HATE_SPEECH"
 
     def test_get_all_harm_metrics_different_category(self, tmp_path):
         """Test loading from a different harm category."""
@@ -603,7 +603,7 @@ class TestGetAllHarmMetrics:
         self._create_harm_jsonl(violence_file)
 
         with patch("pyrit.score.scorer_evaluation.scorer_metrics_io.SCORER_EVALS_PATH", tmp_path):
-            results = get_all_harm_metrics("violence")
+            results = get_all_harm_metrics("VIOLENT_CONTENT")
 
         assert len(results) == 1
         assert isinstance(results[0].metrics, HarmScorerMetrics)
@@ -616,14 +616,14 @@ class TestGetAllHarmMetrics:
         empty_file.touch()
 
         with patch("pyrit.score.scorer_evaluation.scorer_metrics_io.SCORER_EVALS_PATH", tmp_path):
-            results = get_all_harm_metrics("hate_speech")
+            results = get_all_harm_metrics("HATE_SPEECH")
 
         assert results == []
 
     def test_get_all_harm_metrics_missing_file(self, tmp_path):
-        """Test handling of missing file (returns empty list)."""
+        """Test handling of a registered harm whose metrics file is missing (returns empty list)."""
         with patch("pyrit.score.scorer_evaluation.scorer_metrics_io.SCORER_EVALS_PATH", tmp_path):
-            results = get_all_harm_metrics("nonexistent_category")
+            results = get_all_harm_metrics("VIOLENT_CONTENT")
 
         assert results == []
 

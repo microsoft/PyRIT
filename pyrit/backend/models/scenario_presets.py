@@ -9,7 +9,8 @@ live in ``pyrit.models.catalog.scenario_preset`` and are imported from there
 directly. ``PresetIssue`` is re-exported here so that a client of the wire models
 does not have to reach across into the catalog for one field's element type.
 The models here only add wire-level concerns: the storage source, the techniques
-the library resolves a preset to, and the run size attached to a listing.
+and objective scorer the library resolves a preset to, and the run size attached
+to a listing.
 """
 
 from typing import Literal
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from pyrit.backend.models.common import IdentifierStr, ProblemDetail
 from pyrit.models import PresetIssue, PresetTechnique, ScenarioPreset, ScenarioRunSizeEstimate
+from pyrit.models.component_spec import RegisteredComponentReference
 
 __all__ = [
     "PresetIssue",
@@ -64,6 +66,15 @@ class ScenarioPresetResponse(BaseModel):
     issues: list[PresetIssue] = Field(
         default_factory=list,
         description="Advisory problems resolving this preset against the live registry; empty when it is runnable",
+    )
+    objective_scorer: RegisteredComponentReference | None = Field(
+        None,
+        description=(
+            "The preset's named objective scorer bound to this deployment's current registration, as a launch "
+            "would bind it. None when the preset names no scorer, its scenario cannot use one, or the name is "
+            "not registered here. The issues explain a scenario that cannot use one; an unregistered name "
+            "surfaces at launch readiness or launch."
+        ),
     )
     resolved_techniques: list[PresetTechnique] | None = Field(
         None,

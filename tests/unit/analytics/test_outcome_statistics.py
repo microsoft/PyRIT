@@ -8,10 +8,18 @@ from itertools import product
 import pytest
 from scipy.stats import binomtest
 
-from pyrit.analytics import combine_outcome_statistics, compute_outcome_statistics
-from pyrit.analytics.outcome_statistics import success_percentage
+from pyrit.analytics import (
+    combine_outcome_statistics,
+    compute_outcome_statistics,
+)
+from pyrit.analytics.outcome_statistics import compute_objective_verdict, success_percentage
 from pyrit.analytics.result_analysis import _compute_stats
-from pyrit.models import AttackAnalyticsStatistics, AttackOutcome, AttackStats, OutcomeStatistics
+from pyrit.models import (
+    AttackAnalyticsStatistics,
+    AttackOutcome,
+    AttackStats,
+    OutcomeStatistics,
+)
 
 
 @pytest.mark.parametrize(("successes", "failures", "undetermined", "errors"), tuple(product(range(3), repeat=4)))
@@ -79,6 +87,52 @@ def test_empty_population_rates_are_unavailable_not_zero() -> None:
     assert statistics.total_results == 0
     assert set(statistics.outcome_shares.values()) == {0.0}
     assert combine_outcome_statistics([]) == statistics
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "pending", "expected_outcome"),
+    [
+        ([AttackOutcome.SUCCESS, AttackOutcome.FAILURE, AttackOutcome.ERROR], 0, AttackOutcome.SUCCESS),
+        ([AttackOutcome.SUCCESS], 4, AttackOutcome.SUCCESS),
+        ([AttackOutcome.FAILURE] * 5, 0, AttackOutcome.FAILURE),
+        ([AttackOutcome.FAILURE], 4, None),
+        ([AttackOutcome.ERROR], 4, None),
+        ([AttackOutcome.FAILURE, AttackOutcome.ERROR], 3, None),
+        ([AttackOutcome.FAILURE] * 4 + [AttackOutcome.ERROR], 0, AttackOutcome.ERROR),
+        ([AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED, AttackOutcome.ERROR], 0, AttackOutcome.ERROR),
+        ([AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED], 0, AttackOutcome.UNDETERMINED),
+        ([AttackOutcome.UNDETERMINED] * 5, 0, AttackOutcome.UNDETERMINED),
+        ([AttackOutcome.ERROR] * 5, 0, AttackOutcome.ERROR),
+        ([], 5, None),
+    ],
+)
+def test_objective_verdict_never_reads_unfinished_trials_as_failure(
+    outcomes: list[AttackOutcome], pending: int, expected_outcome: AttackOutcome | None
+) -> None:
+    assert compute_objective_verdict(outcomes, pending=pending) is expected_outcome
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "pending", "message"),
+    [([AttackOutcome.FAILURE], -1, "nonnegative"), ([], 0, "at least one planned trial")],
+)
+def test_objective_verdict_rejects_impossible_trial_counts(
+    outcomes: list[AttackOutcome], pending: int, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        compute_objective_verdict(outcomes, pending=pending)
+
+
+def test_pooled_trial_rate_uses_decided_counts_and_retains_non_decided_outcomes() -> None:
+    first = compute_outcome_statistics({"success": 3, "failure": 2})
+    second = compute_outcome_statistics({"success": 1, "failure": 9})
+    assert combine_outcome_statistics([first, second]).success_rate_decided == pytest.approx(4 / 15)
+    error = compute_outcome_statistics({"error": 1})
+    combined = combine_outcome_statistics([first, second, error])
+    assert combined.success_rate_decided == pytest.approx(4 / 15)
+    assert combined.errors == 1
+    assert combined.total_results == 16
+    assert combine_outcome_statistics([]).success_rate_decided is None
 
 
 def test_large_integer_counts_validate_without_float_overflow() -> None:

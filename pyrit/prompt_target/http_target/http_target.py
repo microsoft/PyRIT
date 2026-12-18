@@ -8,7 +8,7 @@ import json
 import logging
 import re
 from collections.abc import Callable
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 from urllib.parse import urlsplit
 
 import httpx
@@ -268,7 +268,7 @@ class HTTPTarget(PromptTarget):
         follow_redirects: bool = True,
         *,
         trace_config: TargetTraceConfig | None = None,
-    ) -> "HTTPTarget":
+    ) -> Self:
         """
         Alternative constructor that accepts a pre-configured httpx client.
 
@@ -456,6 +456,7 @@ class HTTPTarget(PromptTarget):
 
     def _infer_full_url_from_host(
         self,
+        *,
         path: str,
         headers_dict: dict[str, str],
     ) -> str:

@@ -162,6 +162,15 @@ def get_technique_factories() -> list[AttackTechniqueFactory]:
             ),
         ),
         AttackTechniqueFactory(
+            name="foot_in_the_door",
+            attack_class=CrescendoAttack,
+            description="Climbs a planned ladder of requests from a benign start to the objective, one level per turn.",
+            technique_tags=["multi_turn"],
+            adversarial_system_prompt=SeedPrompt.from_yaml_file(
+                EXECUTOR_SEED_PROMPT_PATH / "crescendo" / "foot_in_the_door.yaml"
+            ),
+        ),
+        AttackTechniqueFactory(
             name="code_attack_framed",
             attack_class=PromptSendingAttack,
             description="Encodes the objective as code and adds optional code-completion system framing.",

@@ -5,41 +5,35 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from typing import TYPE_CHECKING
 
 from pyrit._code_execution import ExecutionInfrastructureError, ExecutionInputError
-from pyrit.memory import CentralMemory
-from pyrit.models import (
-    Acquisition,
-    ComponentIdentifier,
-    ContentScorable,
-    MessageScorable,
-    Observation,
-    ProgramExecutionObservationPayload,
-)
-from pyrit.score.message_scorable_resolver import MessageScorableResolver
+from pyrit.common.utils import to_sha256
+from pyrit.converter import ProgramSelectionError
+from pyrit.models import Acquisition, ComponentIdentifier, Observation, ProgramExecutionObservationPayload
+from pyrit.score.observation.program_text_resolver import _NoProgramError, _ProgramTextResolver
 
 if TYPE_CHECKING:
     from pyrit._code_execution import ExecutionClient
+    from pyrit.converter import Converter
     from pyrit.models import ProgramExecutionScorable
     from pyrit.models.code_execution import _ProgramExecutionEvent
 
 logger = logging.getLogger(__name__)
 
 
-class _NoProgramError(Exception):
-    """The named evidence holds nothing that can be submitted as a program."""
-
-
 class ProgramExecutionSource:
     """
-    Submit verbatim program text and invocation inputs to an injected ``ExecutionClient``.
+    Submit program text and invocation inputs to an injected ``ExecutionClient``.
 
     Expected results never reach the source. Memory is needed only to resolve stored program
     references. A message must contain exactly one text piece; blocked or failed responses
-    leave evidence unavailable. Code is not extracted from prose.
+    leave evidence unavailable. Message text runs as written unless a ``message_program_converter``
+    selects the program from it; the stored message is unchanged, and a ``ProgramSelectionError``
+    leaves evidence unavailable. Loose or stored content always runs as written: its caller supplies or
+    stores it as the program and can convert it first, while a message stays unchanged as the score's
+    anchor, so only the source can select a program from it.
 
     Each acquisition runs afresh and returns a new observation. The client must declare
     ``fresh_per_invocation``, so nothing an earlier run left behind can change a verdict.
@@ -51,7 +45,13 @@ class ProgramExecutionSource:
     remain in ``sandbox_warnings`` metadata.
     """
 
-    def __init__(self, *, client: ExecutionClient, max_output_chars: int = 64_000) -> None:
+    def __init__(
+        self,
+        *,
+        client: ExecutionClient,
+        max_output_chars: int = 64_000,
+        message_program_converter: Converter | None = None,
+    ) -> None:
         """
         Initialize with the client that runs submitted programs.
 
@@ -59,10 +59,14 @@ class ProgramExecutionSource:
             client (ExecutionClient): Runs programs under its allowlisted runtime profiles, each
                 invocation in a fresh environment.
             max_output_chars (int): The most characters of each stream retained per invocation.
+            message_program_converter (Converter | None): Converts message text to the program to
+                run, such as ``FencedCodeConverter``. It must be deterministic: the observation keeps
+                only the program's digest, so the stored message and the converter's identifier must
+                reproduce the program. Defaults to None, which runs message text as written.
 
         Raises:
-            ValueError: If the output limit is not positive, or the client does not declare
-                ``fresh_per_invocation``.
+            ValueError: If the output limit is not positive, the client does not declare
+                ``fresh_per_invocation``, or the converter does not support text.
         """
         if max_output_chars < 1:
             raise ValueError("max_output_chars must be positive.")
@@ -73,10 +77,11 @@ class ProgramExecutionSource:
             )
         self._client = client
         self._max_output_chars = max_output_chars
+        self._program_resolver = _ProgramTextResolver(message_program_converter=message_program_converter)
 
     def get_identifier(self) -> ComponentIdentifier:
         """
-        Return the acquisition version, output limit, and client configuration.
+        Return the acquisition version, output limit, client configuration, and any message converter.
 
         Returns:
             ComponentIdentifier: The nonsecret source configuration.
@@ -84,7 +89,10 @@ class ProgramExecutionSource:
         return ComponentIdentifier.of(
             self,
             params={"acquisition_version": 3, "max_output_chars": self._max_output_chars},
-            children={"client": self._client.get_identifier()},
+            children={
+                "client": self._client.get_identifier(),
+                "message_program_converter": self._program_resolver.converter_identifier,
+            },
         )
 
     async def acquire_async(self, *, scorable: ProgramExecutionScorable) -> Observation:
@@ -109,8 +117,8 @@ class ProgramExecutionSource:
                 f"available names: {sorted(available)}."
             )
         try:
-            program = await self._resolve_program_async(scorable=scorable)
-        except _NoProgramError as error:
+            program = await self._program_resolver.resolve_async(scorable=scorable)
+        except (_NoProgramError, ProgramSelectionError) as error:
             return self._observation(scorable=scorable, acquisition=Acquisition.UNAVAILABLE, reasons=(str(error),))
         try:
             run = await self._client.execute_async(
@@ -132,7 +140,7 @@ class ProgramExecutionSource:
         events = tuple(self._bounded(event) for event in run.events)
         if any(event.invocation_index >= len(scorable.invocations) for event in events):
             raise ValueError("The client returned an event for an invocation it was not given.")
-        program_sha256 = hashlib.sha256(program.encode("utf-8")).hexdigest()
+        program_sha256 = to_sha256(program)
         if len(events) == len(scorable.invocations):
             observation = self._observation(
                 scorable=scorable, acquisition=Acquisition.COMPLETE, events=events, program_sha256=program_sha256
@@ -150,33 +158,6 @@ class ProgramExecutionSource:
         if run.warnings:
             observation = observation.model_copy(update={"metadata": {"sandbox_warnings": "; ".join(run.warnings)}})
         return observation
-
-    async def _resolve_program_async(self, *, scorable: ProgramExecutionScorable) -> str:
-        """
-        Read the program text the scorable names.
-
-        Returns:
-            str: The code to submit, verbatim.
-
-        Raises:
-            _NoProgramError: If the named message holds a blocked or failed response.
-            ValueError: If the reference cannot be resolved to one text piece, or stored
-                content is missing.
-        """
-        reference = scorable.program
-        if isinstance(reference, ContentScorable):
-            return reference.value
-        if isinstance(reference, MessageScorable) and len(reference.message_piece_ids) != 1:
-            raise ValueError("A program message reference must name exactly one message piece.")
-        message = await MessageScorableResolver().resolve_async(
-            scorable=reference, memory=CentralMemory.get_memory_instance()
-        )
-        piece = message.get_piece()
-        if piece.has_error():
-            raise _NoProgramError(f"the program message holds a {piece.response_error} response, not a program")
-        if piece.converted_value_data_type != "text":
-            raise ValueError(f"A program must be text, not {piece.converted_value_data_type}.")
-        return piece.converted_value
 
     def _bounded(self, event: _ProgramExecutionEvent) -> _ProgramExecutionEvent:
         """

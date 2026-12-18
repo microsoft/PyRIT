@@ -40,6 +40,8 @@ The `MemoryDatabaseType` is a `Literal` with 3 options: IN_MEMORY, SQLITE, AZURE
 
 ##  Memory Database Type Options
 
+Both SQLite options need Python to link SQLite 3.35.5 or newer, and raise an error naming the found version otherwise.
+
 **IN_MEMORY:** _In-Memory SQLite Database_
    - This option can be preferable if the user does not care about storing conversations or scores in memory beyond the current process. It is used as the default in most of the PyRIT notebooks.
    - **Note**: In in-memory mode, no data is persisted to disk, therefore, all data is lost when the process finishes
@@ -58,3 +60,4 @@ The `MemoryDatabaseType` is a `Literal` with 3 options: IN_MEMORY, SQLITE, AZURE
        long an operation waits for a free connection.
      - Async operations run on a dedicated thread pool with one thread per pooled connection, so lock contention in
        the database cannot exhaust the event loop's default executor.
+   - Async statements that run longer than `AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS` (default 300; `0` disables the limit) are cancelled on the server and raise an error. Synchronous methods and schema migrations are not limited.

@@ -167,8 +167,10 @@ def test_build_harm_category_fetches_harm_metrics():
     ):
         mock_eval_id_cls.return_value = MagicMock(eval_hash="hash")
         mock_find.return_value = None
-        payload = printer.build(scorer_identifier=_scorer_identifier(class_name="HarmScorer"), harm_category="hate")
+        payload = printer.build(
+            scorer_identifier=_scorer_identifier(class_name="HarmScorer"), harm_category="HATE_SPEECH"
+        )
 
-    mock_find.assert_called_once_with(eval_hash="hash", harm_category="hate")
+    mock_find.assert_called_once_with(eval_hash="hash", harm_category="HATE_SPEECH")
     assert payload["class_name"] == "HarmScorer"
     assert payload["metrics"] is None

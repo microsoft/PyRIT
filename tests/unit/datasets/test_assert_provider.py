@@ -29,6 +29,7 @@ from pyrit.models import (
     group_seeds_into_attack_groups,
 )
 from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core import DatasetFetchError
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -205,8 +206,9 @@ class TestAssertProvider:
         configuration = DatasetAttackConfiguration(
             sources=[DatasetSource(name=provider.dataset_name, provider=provider)]
         )
-        with pytest.raises(ValidationError, match="Requested 6 seed groups, received 5"):
+        with pytest.raises(DatasetFetchError, match="Requested 6 seed groups, received 5") as raised:
             await configuration.prepare_async()
+        assert isinstance(raised.value.__cause__, ValidationError)
         assert not await sqlite_instance.get_seeds_async(dataset_name=provider.dataset_name)
 
     async def test_provider_rejects_a_different_request_async(self) -> None:

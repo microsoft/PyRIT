@@ -50,6 +50,8 @@ if TYPE_CHECKING:
         load_seed_dataset_from_yaml,
         load_seed_from_yaml,
         load_seed_prompt_from_yaml_with_required_parameters,
+        read_yaml_dataset_license,
+        read_yaml_dataset_paper,
     )
 
 _LAZY_EXPORTS: dict[str, str] = {
@@ -59,6 +61,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "load_seed_dataset_from_yaml": "pyrit.models.seeds.yaml_seed_loader",
     "load_seed_from_yaml": "pyrit.models.seeds.yaml_seed_loader",
     "load_seed_prompt_from_yaml_with_required_parameters": "pyrit.models.seeds.yaml_seed_loader",
+    "read_yaml_dataset_license": "pyrit.models.seeds.yaml_seed_loader",
+    "read_yaml_dataset_paper": "pyrit.models.seeds.yaml_seed_loader",
     "load_next_message_prompt": "pyrit.models.seeds.seed_simulated_conversation",
     "load_simulated_target_prompt": "pyrit.models.seeds.seed_simulated_conversation",
     "resolve_prompt_source": "pyrit.models.seeds.seed_simulated_conversation",

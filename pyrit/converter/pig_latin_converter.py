@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import string
+import unicodedata
 
 from pyrit.converter.text_selection_strategy import (
     AllWordsSelectionStrategy,
@@ -27,7 +28,9 @@ class PigLatinConverter(WordLevelConverter):
     Ruleset applied to each whitespace-delimited token:
 
     1. Leading and trailing non-letter characters (punctuation, digits, brackets, quotes) are split
-       off and re-attached unchanged. Only the alphabetic core is transformed.
+       off and re-attached unchanged. Only the alphabetic core is transformed. An accented Latin
+       letter (``"é"``, ``"ñ"``) is handled as its base letter and keeps its accent, whether it is
+       written precomposed or as a base letter plus a combining mark: ``"café"`` -> ``"afécay"``.
     2. Consonant-initial words: the leading consonant cluster is moved to the end and ``"ay"`` is
        appended. Example: ``"hello"`` -> ``"ellohay"``, ``"string"`` -> ``"ingstray"``.
     3. Vowel-initial words (first letter in ``a e i o u``): a suffix is appended. The default suffix
@@ -142,10 +145,11 @@ class PigLatinConverter(WordLevelConverter):
         """
         Split a token into leading non-letters, an ASCII-letter core, and trailing non-letters.
 
-        The core runs from the first ASCII letter to the last (interior punctuation included);
-        leading/trailing marks like ``"`` ``(`` ``)`` ``.`` ``,`` are preserved verbatim. This is a
-        single linear scan, avoiding the catastrophic backtracking a lazy/greedy regex exhibits on
-        punctuation-heavy tokens.
+        The core runs from the first ASCII letter to the last (interior punctuation included), plus
+        any combining marks directly after that last letter, so a decomposed accent stays on its
+        letter; leading/trailing marks like ``"`` ``(`` ``)`` ``.`` ``,`` are preserved verbatim.
+        This is a single linear scan, avoiding the catastrophic backtracking a lazy/greedy regex
+        exhibits on punctuation-heavy tokens.
 
         Args:
             word (str): The token to split.
@@ -159,6 +163,9 @@ class PigLatinConverter(WordLevelConverter):
             if char in _ASCII_LETTERS:
                 if first is None:
                     first = index
+                last = index
+            elif last == index - 1 and unicodedata.combining(char):
+                # A combining mark belongs to the letter before it (the accent of a decomposed "é").
                 last = index
         if first is None or last is None:
             return word, "", ""
@@ -174,10 +181,12 @@ class PigLatinConverter(WordLevelConverter):
         Returns:
             str: The Pig Latin token with punctuation and capitalization preserved.
         """
-        prefix, core, suffix = self._split_affixes(word)
+        # Decompose accented Latin letters into an ASCII base letter plus combining marks, so they
+        # take part in the transform with their accents attached, then compose the result again.
+        prefix, core, suffix = self._split_affixes(unicodedata.normalize("NFD", word))
         if not core:
             # Token has no letters (e.g. pure punctuation or digits); leave it unchanged.
             return word
         transformed = self._pig_latin_core(core.lower())
         transformed = self._apply_case(core=core, transformed=transformed)
-        return prefix + transformed + suffix
+        return unicodedata.normalize("NFC", prefix + transformed + suffix)

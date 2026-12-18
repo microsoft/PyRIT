@@ -51,7 +51,7 @@ def _validate_batch_size(batch_size: int) -> None:
         raise ValueError(f"batch_size must be an integer of at least 1, got {batch_size!r}.")
 
 
-def _validate_rate_limit_parameters(prompt_target: PromptTarget | None, batch_size: int) -> None:
+def _validate_rate_limit_parameters(*, prompt_target: PromptTarget | None, batch_size: int) -> None:
     """
     Validate the constraints between Rate Limit (Requests Per Minute) and batch size.
 

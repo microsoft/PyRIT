@@ -12,6 +12,8 @@ interface SeedExamplePageState {
   readonly loading: boolean
   readonly error: ApiError | null
   readonly retry: () => void
+  /** Refetch a row's media link after a signed one expires; resolves to the new URL. */
+  readonly refreshPreviewMedia: (exampleId: string, mediaId: string) => Promise<string | undefined>
 }
 
 interface SeedExampleDetailState {
@@ -24,9 +26,10 @@ interface SeedExampleDetailState {
   readonly refreshDisplayUrls: (memberId: string) => Promise<string | null>
 }
 
-function listRequestKey(selectionKey: string, query: SeedBrowserQuery, generation: string): string {
+function listRequestKey(selectionKey: string, query: SeedBrowserQuery, generation: string, revision: number): string {
   return [
     generation,
+    String(revision),
     selectionKey,
     query.search,
     query.modalities.join('\0'),
@@ -40,15 +43,20 @@ function listRequestKey(selectionKey: string, query: SeedBrowserQuery, generatio
 
 /**
  * Loads one page of logical examples. A missing key, a repeated cursor, or a
- * stale response is not shown. Runtime changes drop the previous page.
+ * stale response is not shown. A new search, filter, or page keeps the current
+ * rows on screen until the next page arrives; a dataset or runtime change drops them. A new
+ * `revision`, counted per saved change, reads the shown page again and keeps its rows meanwhile.
  */
 export function useSeedExamples(
   selectionKey: string,
   query: SeedBrowserQuery,
   generation: string,
+  revision = 0,
 ): SeedExamplePageState {
-  const requestKey = listRequestKey(selectionKey, query, generation)
+  const requestKey = listRequestKey(selectionKey, query, generation, revision)
+  const scope = `${generation}\n${selectionKey}`
   const [activeRequest, setActiveRequest] = useState(requestKey)
+  const [activeScope, setActiveScope] = useState(scope)
   const [page, setPage] = useState<SeedExampleListResponse | null>(null)
   const [loading, setLoading] = useState(selectionKey !== '' && !query.cursorRepeated)
   const [error, setError] = useState<ApiError | null>(null)
@@ -57,9 +65,12 @@ export function useSeedExamples(
 
   if (activeRequest !== requestKey) {
     setActiveRequest(requestKey)
-    setPage(null)
+    setActiveScope(scope)
+    if (activeScope !== scope || query.cursorRepeated) setPage(null)
     setError(null)
     setLoading(selectionKey !== '' && !query.cursorRepeated)
+    // Only a re-read of the shown request is quiet; a new request that fails must not keep the old rows.
+    if (refresh.quiet) setRefresh((current) => ({ ...current, quiet: false }))
   }
 
   useEffect(() => {
@@ -108,7 +119,12 @@ export function useSeedExamples(
     if (!pending.current) setRefresh((current) => ({ version: current.version + 1, quiet: true }))
   }, selectionKey !== '' && !query.cursorRepeated && !loading)
 
-  return { page, loading, error, retry }
+  const refreshPreviewMedia = useCallback(async (exampleId: string, mediaId: string): Promise<string | undefined> => {
+    const detail = await datasetsApi.getSeedExample(exampleId, selectionKey)
+    return detail.members.find((member) => member.id === mediaId)?.value_url ?? undefined
+  }, [selectionKey])
+
+  return { page, loading, error, retry, refreshPreviewMedia }
 }
 
 function detailRequestKey(selectionKey: string, exampleId: string | null, generation: string): string {

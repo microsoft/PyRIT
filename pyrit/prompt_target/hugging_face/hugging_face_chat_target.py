@@ -60,6 +60,7 @@ class HuggingFaceChatTarget(PromptTarget):
     _cached_model: Any = None
     _cached_tokenizer: Any = None
     _cached_model_id: str | None = None
+    _cached_load_options: tuple[Any, ...] | None = None
 
     # Instance attributes populated lazily by ``load_model_and_tokenizer_async``. Typed as
     # ``Any`` because the concrete model class comes from ``transformers`` factory methods
@@ -125,7 +126,9 @@ class HuggingFaceChatTarget(PromptTarget):
                 torch.manual_seed() at construction time. Defaults to None.
             skip_special_tokens (bool): Whether to skip special tokens. Defaults to True.
             trust_remote_code (bool): Whether to trust remote code execution. Defaults to False.
-            device_map (str | None): Device mapping strategy.
+            device_map (str | None): Device mapping strategy passed to ``from_pretrained``. When set,
+                model and input placement follow this mapping rather than ``use_cuda``, including
+                models spread across GPUs or partly offloaded to CPU or disk.
             torch_dtype (Any | None): Torch data type for model weights.
             attn_implementation (str | None): Attention implementation type.
             max_requests_per_minute (int | None): The maximum number of requests per minute. Defaults to None.
@@ -282,9 +285,15 @@ class HuggingFaceChatTarget(PromptTarget):
                 }.items()
                 if value is not None
             }
+            # Options that change the loaded weights or code, so a cached model only serves the same ones.
+            load_options = (self.trust_remote_code, self.device_map, self.torch_dtype, self.attn_implementation)
 
             # Check if the model is already cached
-            if HuggingFaceChatTarget._cache_enabled and HuggingFaceChatTarget._cached_model_id == model_identifier:
+            if (
+                HuggingFaceChatTarget._cache_enabled
+                and HuggingFaceChatTarget._cached_model_id == model_identifier
+                and HuggingFaceChatTarget._cached_load_options == load_options
+            ):
                 logger.info(f"Using cached model and tokenizer for {model_identifier}.")
                 self.model = HuggingFaceChatTarget._cached_model
                 self.tokenizer = HuggingFaceChatTarget._cached_tokenizer
@@ -335,7 +344,10 @@ class HuggingFaceChatTarget(PromptTarget):
 
             # Move the model to the correct device. This can be a slow, blocking operation
             # (e.g., copying weights to a GPU), so it is offloaded to a worker thread as well.
-            self.model = await asyncio.to_thread(self.model.to, self.device)
+            # A device_map has already placed the model, and moving it would undo that placement
+            # (or raise, when some modules are offloaded to CPU or disk).
+            if not self.device_map:
+                self.model = await asyncio.to_thread(self.model.to, self.device)
 
             # Debug prints to check types
             logger.info(f"Model loaded: {type(self.model)}")
@@ -346,6 +358,7 @@ class HuggingFaceChatTarget(PromptTarget):
                 HuggingFaceChatTarget._cached_model = self.model
                 HuggingFaceChatTarget._cached_tokenizer = self.tokenizer
                 HuggingFaceChatTarget._cached_model_id = model_identifier
+                HuggingFaceChatTarget._cached_load_options = load_options
 
             logger.info(f"Model {model_identifier} loaded successfully.")
 
@@ -512,7 +525,8 @@ class HuggingFaceChatTarget(PromptTarget):
             Any: The generated token ids.
         """
         # Ensure model is on the correct device (should already be, but safeguard for device changes)
-        self.model.to(self.device)
+        if not self.device_map:
+            self.model.to(self.device)
         return self.model.generate(**generate_kwargs)
 
     async def _wait_for_model_and_tokenizer_async(self) -> None:
@@ -528,20 +542,29 @@ class HuggingFaceChatTarget(PromptTarget):
         Build a list of chat message dicts from the full normalized conversation.
 
         Includes system, user, and assistant messages from the conversation history
-        so that the model's chat template receives the complete context.
+        so that the model's chat template receives the complete context. A message
+        with several text pieces becomes one chat message with the texts joined by newlines.
 
         Args:
             normalized_conversation (list[Message]): The full normalized conversation.
 
         Returns:
             list[dict[str, str]]: Messages formatted for the chat template.
+
+        Raises:
+            ValueError: If a message contains a piece that is not text.
         """
         messages: list[dict[str, str]] = []
         for msg in normalized_conversation:
-            piece = msg.message_pieces[0]
-            role = piece.api_role
-            content = piece.converted_value or ""
-            messages.append({"role": role, "content": content})
+            for piece in msg.message_pieces:
+                if piece.converted_value_data_type != "text":
+                    raise ValueError(
+                        "HuggingFaceChatTarget only supports text pieces. "
+                        f"Received: {piece.converted_value_data_type}. "
+                        "Its chat template only takes text, so changing custom_configuration won't help."
+                    )
+            content = "\n".join(piece.converted_value or "" for piece in msg.message_pieces)
+            messages.append({"role": msg.api_role, "content": content})
         return messages
 
     def set_random_seed(self, random_seed: int) -> None:
@@ -662,7 +685,7 @@ class HuggingFaceChatTarget(PromptTarget):
             continue_final_message = bool(messages) and messages[-1]["role"] == "assistant"
 
             # Apply the chat template to format and tokenize the messages
-            return cast(
+            inputs = cast(
                 "BatchEncoding",
                 self.tokenizer.apply_chat_template(
                     messages,
@@ -672,7 +695,13 @@ class HuggingFaceChatTarget(PromptTarget):
                     return_tensors=self.tensor_format,
                     return_dict=True,
                 ),
-            ).to(self.device)
+            )
+            if not self.device_map:
+                return inputs.to(self.device)
+            # Meta parameters are offload placeholders; Accelerate hooks place the materialized inputs.
+            if self.model.device.type == "meta":
+                return inputs
+            return inputs.to(self.model.device)
         error_message = (
             "Tokenizer does not have a chat template. "
             "This model is not supported, as we only support instruct models with a chat template."
@@ -702,6 +731,7 @@ class HuggingFaceChatTarget(PromptTarget):
         cls._cached_model = None
         cls._cached_tokenizer = None
         cls._cached_model_id = None
+        cls._cached_load_options = None
         logger.info("Class-level cache disabled and cleared.")
 
     @classmethod

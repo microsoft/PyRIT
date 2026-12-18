@@ -11,7 +11,6 @@ on:
       - "build_scripts/**"
       - "doc/**"
       - "pyrit/**"
-      - "assets/**"
       - "tests/unit/build_scripts/**"
       - "pyproject.toml"
       - "uv.lock"
@@ -29,7 +28,6 @@ on:
       - "build_scripts/**"
       - "doc/**"
       - "pyrit/**"
-      - "assets/**"
       - "tests/unit/build_scripts/**"
       - "pyproject.toml"
       - "uv.lock"
@@ -91,7 +89,7 @@ jobs:
           python-version: "3.13"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.9.17"
           enable-cache: false
@@ -171,7 +169,7 @@ jobs:
 
       - name: Install uv
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # Older release lockfiles do not include uv as a dependency.
           version: "0.9.17"
@@ -219,7 +217,9 @@ jobs:
         # Retries once, then passes with a warning only when every remaining
         # error is a link that answered 429 or 5xx: the server was busy, the link
         # is not known to be broken. docs_links.yml reports links that stay
-        # unresolved.
+        # unresolved. The script stops an attempt after three minutes (each
+        # takes under one); this limit only backs that up.
+        timeout-minutes: 10
         run: uv run --frozen --no-sync python -m build_scripts.check_docs_links --tolerate-busy
 
       - name: Build the static HTML site
@@ -301,7 +301,7 @@ jobs:
           python-version: "3.13"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.9.17"
           enable-cache: false

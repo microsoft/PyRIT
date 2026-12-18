@@ -27,6 +27,7 @@ from pyrit.models import (
     AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
+    ComponentIdentifier,
     ContentScorable,
     Message,
     Score,
@@ -197,6 +198,17 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
         except (ValueError, KeyError) as e:
             raise ValueError(f"Invalid request_template: {e}") from e
 
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the chunked request identifier with the chunk size and total length that set its request count.
+
+        Returns:
+            ComponentIdentifier: The chunked request identifier.
+        """
+        return self._create_identifier(
+            params=self._non_default_params(chunk_size=self._chunk_size, total_length=self._total_length)
+        )
+
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
         """
         Get the attack scoring configuration used by this strategy.
@@ -318,16 +330,16 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
                     send_context=context.prepended_history_send_context,
                 )
 
-            # Store the response
-            if response:
+            # Store the response; a blocked or failed chunk carries an error payload, not chunk content
+            if response.is_error():
+                context.chunk_responses.append("")
+                logger.warning(f"Empty or filtered response for chunk {idx + 1}")
+            else:
                 response_text = response.get_value()
                 context.chunk_responses.append(response_text)
                 logger.info(f"Received chunk {idx + 1}: {response_text[:50]}...")
-                context.last_response = response
-                context.executed_turns += 1
-            else:
-                context.chunk_responses.append("")
-                logger.warning(f"Empty or filtered response for chunk {idx + 1}")
+            context.last_response = response
+            context.executed_turns += 1
 
         # Combine all chunk responses
         combined_value = "\n".join(context.chunk_responses)

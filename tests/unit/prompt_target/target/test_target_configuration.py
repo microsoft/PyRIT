@@ -467,7 +467,7 @@ def test_capabilities_to_identifier_params_excludes_request_only_availability():
 
     params = TargetConfiguration._capabilities_to_identifier_params(caps)
 
-    assert set(params.keys()) == set(type(caps).model_fields) - {"supports_temperature"}
+    assert set(params.keys()) == set(type(caps).model_fields) - {"supports_temperature", "supports_logprobs"}
 
 
 def test_capabilities_to_identifier_params_scalar_fields_passthrough():

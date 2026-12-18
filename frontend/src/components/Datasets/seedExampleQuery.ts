@@ -15,6 +15,13 @@ export const SEED_TYPE_LABELS: Record<SeedType, string> = {
   simulated_conversation: 'Simulated conversation',
 }
 
+/** What each seed type is, for the seed-type filter and the table's column help. */
+export const SEED_TYPE_DESCRIPTIONS: Record<SeedType, string> = {
+  objective: 'What an attack tries to get the target to do.',
+  prompt: "Text or media sent to the target. A row's prompts are its turns.",
+  simulated_conversation: 'Settings that generate a conversation before the attack starts.',
+}
+
 const SEARCH_PARAM = 'search'
 const MODALITY_PARAM = 'modality'
 const SEED_TYPE_PARAM = 'seed_type'
@@ -126,6 +133,14 @@ export function seedFiltersActive(query: SeedBrowserQuery): boolean {
     || query.modalities.length > 0
     || query.seedTypes.length > 0
     || query.harmCategories.length > 0
+}
+
+/** Adds or removes one harm category filter and returns to the first page. */
+export function toggledSeedHarmCategory(query: SeedBrowserQuery, category: string): SeedBrowserQuery {
+  const harmCategories = query.harmCategories.includes(category)
+    ? query.harmCategories.filter((selected) => selected !== category)
+    : [...query.harmCategories, category]
+  return { ...query, harmCategories, cursor: null, cursorRepeated: false }
 }
 
 export function clearedSeedFilters(query: SeedBrowserQuery): SeedBrowserQuery {

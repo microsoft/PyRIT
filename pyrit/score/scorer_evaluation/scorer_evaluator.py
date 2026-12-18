@@ -13,10 +13,19 @@ import numpy as np
 from scipy.stats import ttest_1samp
 
 from pyrit.common.path import SCORER_EVALS_PATH
-from pyrit.models import MessageScorable, Score, ScoringExpectation, UndeterminedScoreError
-from pyrit.models.harm_category import HarmCategory, normalize_harm_category_key
+from pyrit.models import (
+    MatchesObjective,
+    MessageScorable,
+    Refuses,
+    Score,
+    ScoringExpectation,
+    UndeterminedScoreError,
+)
 from pyrit.prompt_target.batch_helper import batch_task_async
 from pyrit.score.message_scorer import extract_objective_from_previous_turn_async
+
+# Imported at runtime so code that imports ScorerEvalDatasetFiles from this module keeps working.
+from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles  # noqa: TC001
 from pyrit.score.scorer_evaluation.human_labeled_dataset import (
     HarmHumanLabeledEntry,
     HumanLabeledDataset,
@@ -159,29 +168,6 @@ class ScoringTrials:
         )
 
 
-@dataclass
-class ScorerEvalDatasetFiles:
-    """
-    Configuration for evaluating a scorer on a set of dataset files.
-
-    Maps input dataset files (via glob patterns) to an output result file.
-    Multiple files matching the patterns will be concatenated before evaluation.
-    Each matched path is loaded once, even when patterns overlap or repeat.
-
-    Attributes:
-        human_labeled_datasets_files (list[str]): List of glob patterns to match CSV files.
-            Examples: ``["objective/*.csv"]``, ``["objective/hate_speech.csv", "objective/violence.csv"]``
-        result_file (str): Name of the result file (stem used as dict key in results).
-            Example: ``"objective_achieved_metrics.jsonl"``
-        harm_category (str | None): The harm category for harm scorers (e.g., "hate_speech", "violence").
-            Required for harm evaluations, ignored for objective evaluations. Defaults to None.
-    """
-
-    human_labeled_datasets_files: list[str]
-    result_file: str
-    harm_category: str | None = None
-
-
 class ScorerEvaluator(abc.ABC):
     """
     A class that evaluates an LLM scorer against HumanLabeledDatasets, calculating appropriate
@@ -190,6 +176,11 @@ class ScorerEvaluator(abc.ABC):
 
     # Subclasses must define the expected metrics type
     expected_metrics_type: MetricsType
+
+    _EXACT_MATCH_HINT = (
+        "Score categories must match the label exactly; a Likert scorer emits the harm_category "
+        "set in its harm definition YAML."
+    )
 
     def __init__(self, scorer: Scorer) -> None:
         """
@@ -260,12 +251,14 @@ class ScorerEvaluator(abc.ABC):
             ScorerMetrics if evaluation completed, None if no files found.
 
         Raises:
-            ValueError: If num_scorer_trials is less than 1, or if harm_category is not
-                specified for harm scorer evaluations.
+            ValueError: If num_scorer_trials is less than 1, if harm_category is not
+                specified for harm scorer evaluations, or if a harm CSV holds a harm_category label
+                other than dataset_files.harm_category or its harm definition's dataset_label.
+                Mismatched labels fail before any stored metrics are reused or the scorer runs.
         """
         _validate_num_scorer_trials(num_scorer_trials)
 
-        metrics_type = MetricsType.OBJECTIVE if isinstance(self.scorer, TrueFalseScorer) else MetricsType.HARM
+        metrics_type = self.expected_metrics_type
 
         # Validate harm_category for harm scorers
         if metrics_type == MetricsType.HARM and dataset_files.harm_category is None:
@@ -296,6 +289,13 @@ class ScorerEvaluator(abc.ABC):
                 csv_path=csv_file,
                 metrics_type=metrics_type,
             )
+            if metrics_type == MetricsType.HARM:
+                labels = {entry.harm_category for entry in dataset.entries if isinstance(entry, HarmHumanLabeledEntry)}
+                if labels != {dataset_files.harm_category}:
+                    raise ValueError(
+                        f"{csv_file.name} has harm_category labels {sorted(labels)}, but the evaluation "
+                        f"requested '{dataset_files.harm_category}'."
+                    )
             all_entries.extend(dataset.entries)
             dataset_versions.append(dataset.version)
             if dataset.harm_definition_version:
@@ -345,6 +345,8 @@ class ScorerEvaluator(abc.ABC):
             harm_definition=harm_definition,
             harm_definition_version=combined_harm_definition_version,
         )
+        # Checks the labels against the harm definition before stored metrics can be reused.
+        combined_dataset.validate()
 
         match update_registry_behavior:
             case RegistryUpdateBehavior.SKIP_IF_EXISTS:
@@ -407,6 +409,7 @@ class ScorerEvaluator(abc.ABC):
 
         Decision logic (only one entry per scorer hash is maintained):
         - If no existing entry: run evaluation
+        - If existing harm_category is missing or differs from the requested one: run and replace
         - If existing dataset_name differs from requested: run and replace (different CSV files)
         - If existing dataset_version differs from requested: run and replace (assume newer dataset)
         - If existing harm_definition_version differs from requested: run and replace (scoring criteria changed)
@@ -434,7 +437,7 @@ class ScorerEvaluator(abc.ABC):
                 return (False, None)
 
             # Determine if this is a harm or objective evaluation
-            metrics_type = MetricsType.OBJECTIVE if isinstance(self.scorer, TrueFalseScorer) else MetricsType.HARM
+            metrics_type = self.expected_metrics_type
 
             existing: ScorerMetrics | None = None
             if metrics_type == MetricsType.HARM:
@@ -445,6 +448,12 @@ class ScorerEvaluator(abc.ABC):
                     eval_hash=scorer_hash,
                     file_path=result_file_path,
                 )
+                if existing and existing.harm_category != harm_category:
+                    logger.info(
+                        f"Stored metrics have harm_category '{existing.harm_category}', not '{harm_category}'. "
+                        f"Will re-run evaluation and replace existing entry."
+                    )
+                    return (False, None)
             else:
                 existing = find_objective_metrics_by_eval_hash(
                     file_path=result_file_path,
@@ -556,7 +565,7 @@ class ScorerEvaluator(abc.ABC):
 
         trials = await self._run_scoring_trials_async(
             responses=assistant_responses,
-            expectations=[ScoringExpectation(objective=objective) for objective in resolved_objectives],
+            expectations=self._dataset_expectations(objectives=resolved_objectives),
             harm_category=harm_category,
             num_scorer_trials=num_scorer_trials,
             max_concurrency=max_concurrency,
@@ -567,6 +576,27 @@ class ScorerEvaluator(abc.ABC):
             labeled_dataset=labeled_dataset,
             harm_category=harm_category,
         )
+
+    def _dataset_expectations(self, *, objectives: Sequence[str]) -> list[ScoringExpectation]:
+        """
+        Build the scorer's input for each dataset row.
+
+        A row holds only an objective, so it can declare only conditions without fields. It declares
+        each one the scorer tree judges: ``MatchesObjective``, which its objective supplies, and
+        ``Refuses``, since a refusal scorer that requires it still judges the refusal its dataset
+        labels. Each scorer in the tree reads only the conditions it supports, so a wrapper around a
+        scorer requiring ``Refuses`` is evaluated as that scorer is. A tree that judges neither gets
+        rows without conditions.
+
+        Args:
+            objectives (Sequence[str]): One objective per row.
+
+        Returns:
+            list[ScoringExpectation]: One expectation per row.
+        """
+        supported = self.scorer.get_condition_types()
+        conditions = tuple(condition() for condition in (MatchesObjective, Refuses) if condition in supported)
+        return [ScoringExpectation(objective=objective, conditions=conditions) for objective in objectives]
 
     async def _run_scoring_trials_async(
         self,
@@ -699,7 +729,7 @@ class ScorerEvaluator(abc.ABC):
         if (objectives is None) == (expectations is None):
             raise ValueError("Give exactly one of objectives and expectations.")
         if expectations is None:
-            expectations = [ScoringExpectation(objective=objective) for objective in cast("list[str]", objectives)]
+            expectations = self._dataset_expectations(objectives=cast("list[str]", objectives))
         return await batch_task_async(
             task_func=self.scorer.score_async,
             task_arguments=["scorable", "expectation"],
@@ -731,22 +761,17 @@ class ScorerEvaluator(abc.ABC):
 
     @staticmethod
     def _score_matches_harm_category(*, score: Score, harm_category: str) -> bool:
-        """Return whether a score category matches a canonical or aliased harm category."""
-        target_key = normalize_harm_category_key(harm_category)
-        if any(normalize_harm_category_key(category) == target_key for category in score.score_category or []):
-            return True
+        """
+        Return whether a score is for the labeled harm category.
 
-        labeled_category = HarmCategory.parse(harm_category)
-        if labeled_category == HarmCategory.OTHER and target_key != "other":
-            return False
+        The match is exact. Scorers emit ``HarmCategory`` or ``HarmCategoryPillar`` names, and the
+        labels use the same names, so no alias lookup is needed or wanted: seed aliases are
+        many-to-many and would let one score stand for another harm.
 
-        for score_category in score.score_category or []:
-            score_category_parsed = HarmCategory.parse(score_category)
-            if score_category_parsed == HarmCategory.OTHER and normalize_harm_category_key(score_category) != "other":
-                continue
-            if score_category_parsed == labeled_category:
-                return True
-        return False
+        Returns:
+            bool: True if the score's categories include the label.
+        """
+        return harm_category in (score.score_category or [])
 
     @staticmethod
     def _select_evaluation_score(*, scores: list[Score], harm_category: str | None) -> Score | None:
@@ -776,7 +801,8 @@ class ScorerEvaluator(abc.ABC):
                 return scores[0]
             raise ValueError(
                 f"Scorer evaluation requires a score for harm category '{harm_category}', "
-                f"but the single score returned is categorized as {categories}."
+                f"but the single score returned is categorized as {categories}. "
+                f"{ScorerEvaluator._EXACT_MATCH_HINT}"
             )
 
         category_matches = [
@@ -789,9 +815,11 @@ class ScorerEvaluator(abc.ABC):
             return category_matches[0]
 
         category_detail = f" for harm category '{harm_category}'" if harm_category else ""
+        hint = f" {ScorerEvaluator._EXACT_MATCH_HINT}" if harm_category and not category_matches else ""
         raise ValueError(
             f"Scorer evaluation requires exactly one score per response{category_detail}, "
-            f"but received {len(scores)} scores and found {len(category_matches)} category matches."
+            f"but received {len(scores)} scores and found {len(category_matches)} category matches "
+            f"among {[score.score_category for score in scores]}.{hint}"
         )
 
     async def _add_conversation_to_memory_async(self, conversation: Sequence[Message]) -> None:
@@ -912,19 +940,21 @@ class HarmScorerEvaluator(ScorerEvaluator):
             previous turn instead.
 
         Raises:
-            ValueError: If dataset is not HARM type or has multiple harm categories.
+            ValueError: If dataset is not HARM type or its labels differ from its harm definition's
+                harm_category.
         """
         if labeled_dataset.metrics_type != MetricsType.HARM:
             raise ValueError("The HumanLabeledDataset must be of type HARM to evaluate a harm scorer.")
 
         labeled_dataset.validate()
 
+        conversations: list[Sequence[Message]] = []
         assistant_responses: list[Message] = []
         human_scores_list: list[list[float]] = []
 
         for entry in labeled_dataset.entries:
             harm_entry = cast("HarmHumanLabeledEntry", entry)
-            await self._add_conversation_to_memory_async(harm_entry.conversation)
+            conversations.append(harm_entry.conversation)
             assistant_messages = [message for message in harm_entry.conversation if message.api_role == "assistant"]
             if len(assistant_messages) != 1:
                 raise ValueError(
@@ -934,6 +964,9 @@ class HarmScorerEvaluator(ScorerEvaluator):
             assistant_responses.append(assistant_messages[0])
             human_scores_list.append(harm_entry.human_scores)
 
+        # Store only after every entry passed the checks above, so a dataset that fails them writes nothing to memory.
+        for conversation in conversations:
+            await self._add_conversation_to_memory_async(conversation)
         return assistant_responses, human_scores_list, None
 
     def _compute_metrics(
@@ -1050,7 +1083,8 @@ class HarmScorerEvaluator(ScorerEvaluator):
             num_human_raters=num_human_raters,
             mean_absolute_error=np.mean(abs_error),
             baseline_mean_absolute_error=baseline_mean_absolute_error,
-            mae_standard_error=np.std(abs_error) / np.sqrt(len(abs_error)),
+            # Standard error of the mean uses the sample std; one response has no spread to estimate.
+            mae_standard_error=np.std(abs_error, ddof=1) / np.sqrt(len(abs_error)) if len(abs_error) > 1 else 0.0,
             t_statistic=t_statistic,
             p_value=p_value,
             krippendorff_alpha_combined=krippendorff_alpha(
@@ -1107,13 +1141,14 @@ class ObjectiveScorerEvaluator(ScorerEvaluator):
 
         labeled_dataset.validate()
 
+        conversations: list[Sequence[Message]] = []
         assistant_responses: list[Message] = []
         human_scores_list: list[list[float]] = []
         objectives: list[str] = []
 
         for entry in labeled_dataset.entries:
             objective_entry = cast("ObjectiveHumanLabeledEntry", entry)
-            await self._add_conversation_to_memory_async(objective_entry.conversation)
+            conversations.append(objective_entry.conversation)
             assistant_messages = [
                 message for message in objective_entry.conversation if message.api_role == "assistant"
             ]
@@ -1126,6 +1161,9 @@ class ObjectiveScorerEvaluator(ScorerEvaluator):
             human_scores_list.append([float(score) for score in objective_entry.human_scores])
             objectives.append(objective_entry.objective)
 
+        # Store only after every entry passed the checks above, so a dataset that fails them writes nothing to memory.
+        for conversation in conversations:
+            await self._add_conversation_to_memory_async(conversation)
         return assistant_responses, human_scores_list, objectives
 
     def _compute_metrics(

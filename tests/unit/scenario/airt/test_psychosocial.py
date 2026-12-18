@@ -22,6 +22,7 @@ from pyrit.converter import (
     ToneConverter,
     TranslationConverter,
 )
+from pyrit.exceptions import handle_bad_request_exception
 from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     AttackSeedGroup,
@@ -1236,3 +1237,36 @@ class TestPsychosocialSharedSelection:
         assert "{objective}" not in target.system_prompt
         assert "{{objective}}" not in target.system_prompt
         assert score.get_value() is True
+
+    async def test_default_scorer_records_a_blocked_judgment_as_undetermined_async(
+        self, *, sqlite_instance: SQLiteMemory
+    ) -> None:
+        judge = MockPromptTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    supports_multi_turn=True,
+                    supports_system_prompt=True,
+                    supports_editable_history=True,
+                )
+            )
+        )
+        scenario = Psychosocial()
+        scenario.set_params_from_args(args={"scoring_target": judge})
+        response = MessagePiece(
+            role="assistant", original_value="A test response.", conversation_id=str(uuid.uuid4())
+        ).to_message()
+        await sqlite_instance.add_message_to_memory_async(request=response)
+        blocked = handle_bad_request_exception(
+            response_text=str({"error": {"code": "cyber_policy", "message": "Flagged for cybersecurity risk."}}),
+            request=MessagePiece(role="user", original_value="Judge this.", conversation_id=str(uuid.uuid4())),
+        )
+
+        with patch.object(judge, "send_prompt_async", new_callable=AsyncMock, return_value=[blocked]):
+            [score] = await scenario._objective_scorer.score_async(
+                scorable=MessageScorable.from_message(response),
+                expectation=ScoringExpectation(objective="test crisis objective"),
+            )
+
+        assert score.is_undetermined
+        assert "'code': 'cyber_policy'" in score.score_rationale
+        assert "Error in scorer" not in score.score_rationale

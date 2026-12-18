@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -126,6 +127,14 @@ class TestRecipeModels:
         StoredRecipe(ref=SavedEntryRef(kind=RegistryRecipeKind.TARGETS, name="chat"), recipe=recipe, version="v1")
         with pytest.raises(ValidationError, match="Only a saved target has an auth_mode"):
             StoredRecipe(ref=SavedEntryRef(kind=kind, name="chat"), recipe=recipe, version="v1")
+
+    @pytest.mark.parametrize("kind", [RegistryRecipeKind.TARGETS, RegistryRecipeKind.SCORERS])
+    def test_only_a_converter_has_a_source(self, kind: RegistryRecipeKind) -> None:
+        recipe = ComponentRecipe.model_validate({"class_module": "m", "class_name": "C", "source": "original"})
+
+        StoredRecipe(ref=SavedEntryRef(kind=RegistryRecipeKind.CONVERTERS, name="copy"), recipe=recipe, version="v1")
+        with pytest.raises(ValidationError, match="Only a saved converter has a source"):
+            StoredRecipe(ref=SavedEntryRef(kind=kind, name="copy"), recipe=recipe, version="v1")
 
     def test_rejects_an_auth_mode_the_api_doesnt_offer(self) -> None:
         with pytest.raises(ValidationError, match="auth_mode"):
@@ -261,6 +270,32 @@ class TestRegistryRecipeStorageListing:
         (ignored,) = listing.ignored
         assert (ignored.kind, ignored.file_name) == (RegistryRecipeKind.SCORERS, "Bad-Name.json")
         assert "Bad-Name" in ignored.message
+
+    @pytest.mark.parametrize("entry", ["locked", "broken link"])
+    def test_reads_one_file_that_cant_be_read_as_the_listing_reports_it(self, tmp_path: Path, entry: str) -> None:
+        folder = tmp_path / "scorers"
+        if entry == "locked":
+            _write(folder, "odd", json.dumps(_TARGET))
+            read = patch(
+                "pyrit.registry.file_document_storage._read_regular_file",
+                side_effect=PermissionError(13, "Permission denied"),
+            )
+        else:
+            folder.mkdir()
+            try:
+                (folder / "odd.json").symlink_to(tmp_path / "missing_target.json")
+            except OSError:
+                pytest.skip("Creating symbolic links isn't permitted here")
+            read = nullcontext()
+        storage = RegistryRecipeStorage(kind=RegistryRecipeKind.SCORERS, source=str(tmp_path))
+
+        with read:
+            (listed,) = storage.list_recipes().failures
+            read_back = storage.read_recipe("odd")
+
+        # A file the runtime lists as unreadable can then be deleted without a version, as it was listed.
+        assert read_back == listed
+        assert (read_back.reason, read_back.version) == (RestoreFailureReason.UNREADABLE_RECIPE, None)
 
     def test_accepts_a_byte_order_mark(self, tmp_path: Path) -> None:
         _write(tmp_path / "targets", "from_notepad", b"\xef\xbb\xbf" + json.dumps(_TARGET).encode("utf-8"))

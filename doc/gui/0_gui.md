@@ -48,7 +48,7 @@ and branch or edit conversations to try another approach. The Clippy helper belo
 when sending is disabled, including for a saved conversation. Browsing does not download providers, create an attack, or send a prompt.
 When you open a dataset from Chat, **Return to Chat** takes you back to the originating draft or saved conversation,
 including unsaved edits, media, and converter work. Unsaved edits still require saving or confirming discard.
-Filters, pagination, and the selected example survive the round trip; paging history stays with its dataset.
+Filters, pagination, and the selected seed group survive the round trip; paging history stays with its dataset.
 While viewing dataset detail, the sidebar's **Datasets** action returns to the catalog with its previous filters.
 Opening Datasets from another workspace does not select an unrelated Chat destination.
 Add an objective and
@@ -78,6 +78,9 @@ Use **New attack** to start a blank draft. The **History** tab
 (`/attack/history`) opens saved attacks in the same conversation viewer. Automated results
 are read-only; **Continue manually** creates a separate manual attack. Export
 a conversation when you need a transcript.
+
+Long message text shows an eight-line preview with a **Show more** or **Show less**
+control. This only changes the display, not the saved conversation, copying, or exports.
 
 Drop files onto the chat or an editable conversation prompt to attach them.
 Converter file fields also accept drops, including **New converter** in the
@@ -142,7 +145,10 @@ it can't use and says so in the Datasets section.
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.
 
-Review the run estimate, then launch the scan. Its run page shows progress,
+Review the run estimate, then launch the scan. **Launch scan** lists anything
+that blocks the launch above the button, each with a link to its field when it
+has one.
+The scan's run page shows progress,
 errors, and results, with links to individual attacks and conversations.
 Expand an attack group or objective to inspect its attempts. Technique, scorer,
 dataset/seed provenance, and scenario settings use inline identity JSON.
@@ -217,14 +223,28 @@ default. Existing chats and runs keep their settings.
 Expand a target, scorer, technique, or converter name to inspect its identity
 JSON. Target identity inspection is independent of expanding composite target
 members; defaults, visibility, and the target's configuration columns remain
-available. Converter inputs and outputs stay visible in the table. Use the small
-red X to remove a converter from the live registry; confirmation is required.
+available. Converter inputs and outputs stay visible in the table.
+
+The delete icon at the end of each row of the Targets, Converters, Scorers, and
+Techniques tables opens one dialog for every origin, which says what deleting it
+does. A saved entry's file is deleted too, so it doesn't come back after a
+restart. An entry from configuration comes back when PyRIT is reinitialized or
+the backend restarts, and until then no saved entry can use its name. A
+temporary one doesn't come back. An entry that a
+saved entry uses isn't deleted until that one is deleted or changed. Runs and
+chats that already use a deleted entry keep using it until they finish. If the
+entry changed since the dialog read it, **Look again** shows the current one. A
+saved entry that couldn't be restored keeps PyRIT from becoming ready; an
+administrator can delete its file from the list on the **Configuration** page,
+then select **Reinitialize PyRIT** or restart the backend.
 
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.
 
 - **New preset** creates a preset with its first scenario, and **Add scenario**
-  adds more. A scenario starts from its defaults or from a saved configuration.
+  adds more. Configure a new scenario's techniques, datasets, limits, and
+  objective scorer, starting from its defaults, or pick a saved configuration.
+  Nothing is saved until you select **Create** or **Add**.
 - **Edit** on a scenario changes it in every preset that uses it, and warns
   first when other presets use it too. **Remove** takes it out of one preset and
   keeps it saved.
@@ -234,11 +254,16 @@ together. Each scenario keeps its own techniques, datasets, and limits.
   preset uses, such as those saved by PyRIT 1.2. Add one to a preset to launch it.
   **Delete** refuses a scenario that a preset uses, or any scenario while a saved
   preset can't be read, and says how to fix it.
+- Each scenario may name its own objective scorer, so the scenarios in one preset
+  can score differently. The launch dialog shows each scenario's scorer, and its
+  scorer override replaces the scorer of every scenario that accepts one. Scanner
+  History names each run's scorer, or shows its recorded identity hash when no
+  registered scorer matches.
 
 The API and storage call a preset a
 [scenario suite](../code/scenarios/4_scenario_suites.ipynb) and each of its
-scenarios a scenario preset. A launch dialog fills in target defaults only for
-fields you haven't changed.
+scenarios a scenario preset; that guide gives the scorer precedence rules. A
+launch dialog fills in target defaults only for fields you haven't changed.
 
 Editing a scenario preserves unchanged parameter values exactly, including commas
 and whitespace inside list entries, empty lists, duplicates, and their order.
@@ -249,8 +274,7 @@ is reinitialized. Give it a registry name of lowercase letters, digits, and
 underscores that starts with a letter; the dialog suggests one from the target
 type and model. Saved targets are kept in `registry_recipes_source`
 (`~/.pyrit/registry_recipes` unless set in your `.pyrit_conf`). To remove a saved
-target, delete its file (`targets/<name>.json`) there, and the file of any saved
-round robin that uses it, then restart the backend. If a startup initializer later
+target, select the delete icon at the end of its row in the Targets table. If a startup initializer later
 registers a target under a saved target's name, the saved one isn't restored and
 the backend isn't ready until that file is renamed or removed and the backend
 restarted. Before that restart, update or remove the file of each saved round
@@ -258,17 +282,45 @@ robin that uses the old name: restore finds its members by name, so it would
 otherwise send to the initializer's target in place of the saved one.
 
 Saved targets can't hold credentials yet, so choose Identity-based or No key
-authentication when the target supports it. A target that needs an API key or
+authentication when the target supports it. When the server lists keys for the
+target type in `server_credentials`, you can also choose **Server credential** and
+pick one by name: the key stays on the server, and the endpoint is set to the only
+address that key is sent to. Choosing another kind of authentication gives back the
+endpoint you typed. A saved target reads the key again each time the backend starts.
+A target that needs an API key or
 another credential value, a type that can't be saved, a round robin that uses a
 Temporary target, or a target that only you can use or that allows credential
 updates is created as **Temporary** instead, and the dialog says why.
 A Temporary target is gone after the backend restarts or is reinitialized.
 
-The Targets table labels each target **Saved**, **From configuration**
-(registered by an initializer at startup), or **Temporary**.
+Expand a target's name in the Targets table to see where it comes from: the
+first line of its identity is `saved_target`, `from_configuration` (registered
+by an initializer at startup), or `temporary_target`. A target's parameters are
+in its identity too.
 
-Converters and techniques added only to the live registry must be recreated
-after a backend restart or reinitialization. Use
+New converters are saved the same way, wherever you add one: **New Converter** in
+the Converters tab, the converter panel in chat, or **New converter** in the
+technique editor. The dialog suggests a name such as `base64_converter`. A
+converter type that needs an uploaded file, a converter with an uploaded file, or
+one that uses a Temporary target is created as **Temporary** instead, and the
+dialog says why.
+**Add to registry** on a converter's changed settings, in chat or in a technique
+edit, saves a copy under a new name that comes back after a restart, rebuilt from the original
+converter with your changes; a copy of a Temporary converter is created as
+**Temporary** instead, and the dialog says why. The Converters and Scorers tables
+show where each entry comes from the same way, such as `saved_converter` or
+`from_configuration`; scorers can be saved through the API.
+
+**New technique** saves the technique the same way. Give it a registry name of
+lowercase letters, digits, and underscores that starts with a letter. A technique
+the backend can't save, such as one that uses a Temporary converter or adversarial
+target, is created as **Temporary** instead, and the dialog says why. Settings changed for a single run
+in Scanner stay with that run. The Techniques table shows where each technique
+comes from the same way, such as `saved_technique`. To remove a saved technique,
+select the delete icon at the end of its row.
+
+Temporary converters and techniques added only to the live registry must be
+recreated after a backend restart or reinitialization. Use
 [initializers](../code/setup/0_setup.md) for repeatable component setup.
 
 Use **Auto-detect capabilities** to select targets and run live checks. Results
@@ -284,13 +336,42 @@ for shared behavior.
 
 ## Datasets
 
-Browse datasets already loaded into backend memory. Open a dataset to inspect
-its examples, search text, or filter by seed type. Supported media can be
-previewed on request. The **Origins** filter lists datasets whose seeds came from
-a given origin, such as local files or a remote provider.
+Browse the datasets in backend memory, and load a provider's dataset from its page. The
+**Origins** filter lists datasets whose seeds came from a given origin, such as local files
+or a remote provider.
 
-Use **Import into Chat** to stage an example directly into Chat without copying
-text or reattaching files:
+Open a dataset to see its description, the paper that introduces it, its source,
+license, modalities, size, authors, and harm categories above its rows. The license shows
+its name and kind, such as **Permissive**, **Non-commercial**, or **Use restrictions**
+when the source adds terms such as research-only use, or **Not declared** when PyRIT
+records none because the source states no license it could confirm; check the terms
+before you use a dataset. Authors name the first author and group; select them to list
+everyone. A loaded dataset also shows when its first seed was added.
+
+Each row is one seed group: its objective, or else its first prompt,
+tagged **Objective** or **Prompt**, with a three-line text preview and any images,
+audio, or video sent with that prompt. **Show more** reveals the full stored text, and the
+row's **>** arrow lists the other prompts stored with it, turn by turn. Search highlights
+its matches and ignores case.
+Filter by seed type, harm category, or modality; selecting a harm
+category under the description filters the rows too. Large category lists offer
+**Show all categories**; selected categories stay visible when collapsed. While a search or another page
+loads, the current rows stay on screen.
+
+A dataset that isn't loaded yet shows what its provider declares, including its license
+and paper but not its authors, which come from stored seeds, and a **Load dataset**
+button that loads it into memory without leaving the page. Scans that use a dataset
+also load it automatically.
+
+Each row's **…** menu copies the full text of a text row, opens **Details** below the
+table, or stages the row in Chat without copying text or reattaching files. **Use in a
+new attack** starts one. **Use in the current conversation** adds to the conversation
+you have open, and **Use in a new conversation** starts another one in the open attack.
+When **Details** shows a row that isn't on the current page, its **Use** button offers
+the same choices. A row with only an objective stages the objective as its prompt.
+
+Staging a row in Chat works as follows:
+
 - **Single prompt or multimodal message**: loads the text and attachments into the
   editable composer.
 - **Multi-turn conversation**: opens the conversation editor with all turns intact,
@@ -298,8 +379,6 @@ text or reattaching files:
   in a user turn, that turn is also visible and editable in the editor. Saving
   stores the preceding history and restores the edited final turn in the prompt box,
   ready for an explicit send.
-- **Import destinations**: choose between starting a new attack, continuing the
-  current conversation, or creating a new conversation within the current attack.
 - **Preserve evidence**: multi-turn imports can extend an unsent conversation in
   place. For a conversation containing sent responses or request traces, choose a
   new conversation or new attack instead. Conflicting system or developer instructions
@@ -309,10 +388,39 @@ text or reattaching files:
 - **No automatic sending**: importing and saving do not make model calls or execute
   tools; edits remain under your control until you explicitly send or save.
 
-Load data through PyRIT; the visible catalog checks for changes each minute. See
-[datasets](../code/datasets/0_dataset.md) for loading options.
+Load datasets without a provider, such as your own files, through PyRIT; see
+[datasets](../code/datasets/0_dataset.md) for loading options. The visible catalog checks
+for changes each minute.
 
 ![Datasets page with stored dataset summaries](images/datasets.png)
+
+### Change a dataset's rows
+
+A named dataset's rows can be changed on its page; the unnamed seeds can't, since a change
+names its dataset. A row's **Edit** button opens a drawer with a card for its objective,
+any simulated conversation, and each turn. Edit text, choose a turn's role, replace or
+remove a turn's image, audio, or video, attach a file to a turn, or remove a card;
+**Add objective** and **Add turn** add to the row. Harm categories apply to every seed in
+the row, and typing one that isn't listed adds it. A simulated conversation's settings
+show but aren't edited here. When PyRIT rejects a value, the drawer says so on that field. PyRIT keeps a
+stored row's objective, and a row stored as one seed without a group can't take more seeds,
+so the drawer disables those changes and says why. A row's last seed goes with **Delete**.
+
+**Add to dataset** opens the drawer for a new row, starting with the harm categories the
+table is filtered by. The new row is marked at the top of the first page, or a notice says
+the filters hide it. Adding to a dataset that isn't loaded creates it with that row, and
+**Load dataset** no longer applies, so load a provider's dataset before adding to it.
+
+**Delete…** in a row's **…** menu, or **Delete** in the drawer, removes the row and its
+attached prompts once you confirm. Deleting a dataset's last row removes the dataset and
+returns to the catalog.
+
+A change names the dataset version it started from. When a teammate changed other rows, or
+other fields of the same row, meanwhile, it saves with their changes kept; when you both
+changed a field, or you removed something they changed, your edits stay in the drawer with
+their version above it, and **Use theirs** or **Keep mine** settles each one. A scan whose
+dataset is set to **Regenerate** gets a fresh copy of a provider's dataset, which replaces its
+stored rows, edits included.
 
 ### Generate datasets
 
@@ -337,7 +445,7 @@ request and targets and estimates the model calls and tokens without calling a t
 can leave the page, cancel, or retry. Retry resumes from the last completed stage,
 including after a backend restart. Generations are stored with the memory's
 results, next to media output. Each completed generation stores a new dataset; to
-change a dataset, choose **Edit & regenerate** and save it under a new name. An ASSERT
+generate one again with other settings, choose **Edit & regenerate** and save it under a new name. An ASSERT
 dataset whose taxonomy was reviewed reuses that taxonomy until you change the policy. When an ASSERT
 dataset is ready, **Run foundry.assert_policy** opens the scanner with it selected.
 To list the datasets you generated, set the catalog's **Origins** filter to
@@ -395,6 +503,14 @@ finding automatically.
 Select an operation in the labels bar to associate new chats and scans with it.
 The operation page brings its findings, linked evidence, and execution history
 together.
+
+If another tab saves a finding while you are editing it, your save is rejected
+and your draft stays open. Copy the edits you want to keep, cancel the dialog,
+refresh the page, and reopen the finding to reconcile them with the latest values.
+API clients must send the finding's returned `version` as `expected_version` in
+each update request. A successful update returns the next version; a stale
+version returns HTTP 409. SDK callers pass it as `expected_version` to
+`update_finding_async`.
 
 A finding can be broken into sub-findings, at any depth, to record a
 decomposition such as a multi-step attack. Use **Add sub-finding** on a

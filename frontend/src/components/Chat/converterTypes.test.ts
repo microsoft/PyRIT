@@ -40,6 +40,20 @@ function makeConversion(
 }
 
 describe('converter draft mapping', () => {
+  it('keeps a stored attachment reference as the value and its URL for display only', () => {
+    const stored = 'https://acct.blob.core.windows.net/results/prompt-memory-entries/images/in.png'
+    const [, copied, local] = buildConverterInputs('', [
+      {
+        draftId: 'copied', type: 'image', name: 'in.png', url: `${stored}?sig=test`, mimeType: 'image/png',
+        sourceValue: stored, sourceDataType: 'image_path',
+      },
+      { draftId: 'local', type: 'image', name: 'local.png', url: 'blob:local', mimeType: 'image/png' },
+    ])
+    expect(copied).toMatchObject({ value: stored, displayUrl: `${stored}?sig=test`, dataType: 'image_path' })
+    expect(local).toMatchObject({ value: 'blob:local' })
+    expect(local).not.toHaveProperty('displayUrl')
+  })
+
   it('requires applying private settings before independent repeated conversion', () => {
     const inputs = buildConverterInputs('text', [])
     const pipelines = {

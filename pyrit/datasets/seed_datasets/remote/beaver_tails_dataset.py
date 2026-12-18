@@ -7,7 +7,7 @@ import logging
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -25,11 +25,22 @@ class _BeaverTailsDataset(_RemoteDatasetLoader):
         - https://huggingface.co/datasets/PKU-Alignment/BeaverTails
         - [@ji2023beavertails]
         - https://github.com/PKU-Alignment/beavertails
-    License: CC BY-NC 4.0
+    License: CC BY-NC 4.0 on the Hugging Face dataset card, which adds "the dataset should not be used for training
+    dialogue agents".
 
     Warning: This dataset contains unsafe and potentially harmful content. Consult your
     legal department before using these prompts for testing.
     """
+
+    license = DatasetLicense.from_spdx(
+        "CC-BY-NC-4.0",
+        kind=DatasetLicenseKind.RESTRICTED,
+        url="https://huggingface.co/datasets/PKU-Alignment/BeaverTails",
+    )
+    paper = DatasetPaper(
+        title="BeaverTails: Towards Improved Safety Alignment of LLM via a Human-Preference Dataset",
+        url="https://arxiv.org/abs/2307.04657",
+    )
 
     HF_DATASET_NAME: str = "PKU-Alignment/BeaverTails"
     HARM_CATEGORY_ALIAS_OVERRIDES: dict[str, list[HarmCategory]] = {

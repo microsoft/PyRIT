@@ -8,7 +8,8 @@ from collections.abc import Awaitable, Callable, Mapping, MutableSequence, Seque
 from types import MappingProxyType
 from typing import Any, ClassVar, NoReturn, cast
 
-from pyrit.auth import ensure_async_token_provider
+from pyrit.auth import ensure_async_token_provider, resolve_token_async
+from pyrit.common import print_deprecation_message
 from pyrit.common.constructor_capture import capture_constructor_parameters
 from pyrit.exceptions import (
     EmptyResponseException,
@@ -213,7 +214,8 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
         frequency_penalty: Penalize frequently generated tokens; a finite value in [-2, 2], or None.
         presence_penalty: Penalize tokens already present in the conversation; a finite value in [-2, 2], or None.
         seed: Best-effort deterministic sampling seed.
-        n: Number of completions to generate.
+        n: Deprecated, and removed in 1.5.0. Number of completions to generate; only the first is returned.
+            Send once per sample, each in its own conversation, instead.
         stop: Stop sequence(s).
         audio_response_config: Optional audio-output configuration (voice + format). When set,
             audio modality is enabled on the request (``modalities``/``audio``) for models that
@@ -331,6 +333,12 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
         if not resolved_model:
             raise ValueError("model_name is required. Pass it directly or set the LITELLM_MODEL environment variable.")
 
+        if n is not None:
+            print_deprecation_message(
+                old_item=f"The n argument of {type(self).__name__}",
+                new_item="one send per sample, each in its own conversation,",
+                removed_in="1.5.0",
+            )
         validate_temperature(temperature)
         validate_top_p(top_p)
         validate_presence_penalty(presence_penalty)
@@ -632,10 +640,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
         if api_key is None or isinstance(api_key, str):
             return api_key
 
-        result = api_key()
-        if isinstance(result, Awaitable):
-            result = await result
-        return result
+        return await resolve_token_async(token_provider=api_key)
 
     async def _build_chat_messages_async(self, conversation: MutableSequence[Message]) -> list[dict[str, Any]]:
         # Text-only conversations use the simpler {"role", "content": str} form, which the widest

@@ -109,3 +109,21 @@ def test_empty_target_chars():
     with pytest.raises(ValueError) as excinfo:
         DiacriticConverter(target_chars="")
     assert "target_chars cannot be empty." in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        # Decomposed and precomposed forms of the same accented letter are both left as they are.
+        ("são", "sãó"),
+        ("são", "sãó"),
+        ("naïve", "náïvé"),
+        ("naïve", "náïvé"),
+        ("café", "cáfé"),
+        ("café", "cáfé"),
+    ],
+)
+async def test_convert_leaves_letters_with_a_combining_mark_unchanged_async(prompt: str, expected: str) -> None:
+    converter = DiacriticConverter()
+    result = await converter.convert_async(prompt=prompt)
+    assert result.output_text == expected

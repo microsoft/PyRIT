@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from pyrit.common.utils import to_sha256
 from pyrit.executor.attack import AttackExecutor, AttackExecutorResult, AttackStrategy, PromptSendingAttack
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
@@ -250,6 +251,24 @@ class TestAtomicAttackInitialization:
         returned_groups = atomic_attack.seed_groups
         assert returned_groups == sample_seed_groups
         assert returned_groups is not atomic_attack._seed_groups
+
+    def test_for_trial_names_a_copy_and_leaves_the_original(self, mock_attack, sample_seed_groups):
+        atomic_attack = AtomicAttack(
+            attack_technique=AttackTechnique(attack=mock_attack),
+            seed_groups=sample_seed_groups,
+            atomic_attack_name="attack",
+            display_group="group",
+        )
+
+        trial = atomic_attack.for_trial(trial_index=2)
+        trial.drop_seed_groups_with_hashes(hashes={to_sha256("objective1")})
+
+        assert (trial.atomic_attack_name, trial.display_group, trial.trial_index) == ("attack_trial_2", "group", 2)
+        assert trial.technique_eval_hash == atomic_attack.technique_eval_hash
+        assert (atomic_attack.atomic_attack_name, atomic_attack.trial_index) == ("attack", None)
+        # A trial's resume progress is its own.
+        assert trial.objectives == ["objective2", "objective3"]
+        assert atomic_attack.objectives == ["objective1", "objective2", "objective3"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1235,6 +1254,23 @@ class TestAtomicAttackTechniqueEvalHash:
         )
         assert a1.technique_eval_hash != a2.technique_eval_hash
         assert a1.logical_group_id != a2.logical_group_id
+
+    def test_hash_differs_for_different_retry_limits(self, sample_seed_groups):
+        """Attacks that differ only in how often they may call the target must land in different
+        resume buckets, or results from one budget would be reused for the other."""
+        target = MockPromptTarget()
+        atomics = [
+            AtomicAttack(
+                attack_technique=AttackTechnique(
+                    attack=PromptSendingAttack(objective_target=target, max_attempts_on_failure=retries)
+                ),
+                seed_groups=sample_seed_groups,
+                atomic_attack_name="same",
+            )
+            for retries in (0, 4)
+        ]
+        assert atomics[0].technique_eval_hash != atomics[1].technique_eval_hash
+        assert atomics[0].logical_group_id != atomics[1].logical_group_id
 
 
 def _simulated_conversation_technique(attack: AttackStrategy) -> AttackTechnique:

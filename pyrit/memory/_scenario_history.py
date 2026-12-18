@@ -20,7 +20,16 @@ from pyrit.memory.analytics_sql import (
     JsonScalar,
     UuidHex,
 )
-from pyrit.memory.memory_models import AttackResultEntry, ConversationEntry, FindingEvidenceEntry, ScenarioResultEntry
+from pyrit.memory.memory_models import (
+    AttackResultEntry,
+    ConversationEntry,
+    FindingEvidenceEntry,
+    ScenarioIdentifierEntry,
+    ScenarioResultEntry,
+    ScorerIdentifierEntry,
+    TargetIdentifierEntry,
+    _linked_identifier_json,
+)
 from pyrit.models import SCENARIO_CONVERSATIONS_METADATA_KEY, ScenarioDatasetPreparation
 
 if TYPE_CHECKING:
@@ -160,8 +169,15 @@ class _ScenarioHistoryQueries:
             ScenarioResultEntry.scenario_name,
             ScenarioResultEntry.scenario_version,
             ScenarioResultEntry.pyrit_version,
-            ScenarioResultEntry.scenario_identifier,
-            ScenarioResultEntry.objective_target_identifier,
+            ScenarioResultEntry.scenario_identifier_hash,
+            ScenarioResultEntry.objective_target_identifier_hash,
+            ScenarioResultEntry.objective_scorer_identifier_hash,
+            ScenarioIdentifierEntry.hash.label("scenario_identifier_row_hash"),
+            TargetIdentifierEntry.hash.label("objective_target_identifier_row_hash"),
+            ScorerIdentifierEntry.hash.label("objective_scorer_identifier_row_hash"),
+            ScenarioIdentifierEntry.identifier_json.label("scenario_identifier"),
+            TargetIdentifierEntry.identifier_json.label("objective_target_identifier"),
+            ScorerIdentifierEntry.identifier_json.label("objective_scorer_identifier"),
             ScenarioResultEntry.scenario_run_state,
             ScenarioResultEntry.labels,
             ScenarioResultEntry.operation_id,
@@ -185,6 +201,22 @@ class _ScenarioHistoryQueries:
                 )
             ),
         )
+        # Each run's identifiers live in their identifier tables; a run that links none reads as empty, and other
+        # links follow _linked_identifier_json's rule.
+        statement = (
+            statement.select_from(ScenarioResultEntry)
+            .outerjoin(
+                ScenarioIdentifierEntry, ScenarioIdentifierEntry.hash == ScenarioResultEntry.scenario_identifier_hash
+            )
+            .outerjoin(
+                TargetIdentifierEntry,
+                TargetIdentifierEntry.hash == ScenarioResultEntry.objective_target_identifier_hash,
+            )
+            .outerjoin(
+                ScorerIdentifierEntry,
+                ScorerIdentifierEntry.hash == ScenarioResultEntry.objective_scorer_identifier_hash,
+            )
+        )
         if conditions:
             statement = statement.where(and_(*conditions))
         statement = statement.order_by(
@@ -201,8 +233,17 @@ class _ScenarioHistoryQueries:
                 scenario_name=row.scenario_name,
                 scenario_version=row.scenario_version,
                 pyrit_version=row.pyrit_version,
-                scenario_identifier=row.scenario_identifier or {},
-                objective_target_identifier=row.objective_target_identifier or {},
+                scenario_identifier=_history_identifier_json(
+                    row=row, link="scenario", table="ScenarioIdentifiers", optional=False
+                )
+                or {},
+                objective_target_identifier=_history_identifier_json(
+                    row=row, link="objective_target", table="TargetIdentifiers", optional=True
+                )
+                or {},
+                objective_scorer_identifier=_history_identifier_json(
+                    row=row, link="objective_scorer", table="ScorerIdentifiers", optional=True
+                ),
                 status=row.scenario_run_state,
                 labels=row.labels or {},
                 operation_id=row.operation_id,
@@ -293,6 +334,36 @@ class _ScenarioHistoryQueries:
             .correlate(ScenarioResultEntry)
             .exists()
         )
+
+
+def _history_identifier_json(*, row: Any, link: str, table: str, optional: bool) -> Any:
+    """
+    Return one history row's joined identifier JSON, refusing a link memory cannot read.
+
+    Args:
+        row (Any): The history row, with ``<link>_identifier_hash``, ``<link>_identifier_row_hash``, and
+            ``<link>_identifier`` columns.
+        link (str): The link's column prefix, such as ``scenario`` or ``objective_target``.
+        table (str): The identifier table the link names.
+        optional (bool): Whether a scenario result allows no identifier for this link.
+
+    Returns:
+        Any: The identifier JSON, or None when the run links no identifier or, where the identifier is
+            optional, links an unreadable legacy identifier.
+
+    Raises:
+        MemoryDataException: If the run links an identifier whose row is missing or has no identifier JSON, or,
+            where the identifier is required, holds an unreadable legacy identifier.
+    """
+    identifier_hash = getattr(row, f"{link}_identifier_hash")
+    return _linked_identifier_json(
+        identifier_hash=identifier_hash,
+        row_found=getattr(row, f"{link}_identifier_row_hash") is not None,
+        identifier_json=getattr(row, f"{link}_identifier"),
+        link=f"Scenario result {row.id} links {link.replace('_', ' ')} identifier {identifier_hash}",
+        table=table,
+        optional=optional,
+    )
 
 
 def _parse_scenario_started_at(*, raw_value: Any) -> datetime | None:

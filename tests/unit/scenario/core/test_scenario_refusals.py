@@ -1,11 +1,15 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from collections.abc import Sequence
-from typing import ClassVar
+import json
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+from openai import BadRequestError
 from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
 from openai.types.responses import Response, ResponseOutputMessage, ResponseOutputRefusal, ResponseOutputText
@@ -23,15 +27,26 @@ from pyrit.models import (
     SeedObjective,
 )
 from pyrit.prompt_target import OpenAIChatTarget, OpenAIResponseTarget, PromptTarget
+from pyrit.registry import ScorerRegistry
 from pyrit.scenario import DatasetConfiguration
 from pyrit.scenario.core import AtomicAttack, AttackTechnique, BaselineAttackPolicy, Scenario, ScenarioTechnique
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.scenarios.airt import Cyber
 from pyrit.score import MessageTrueFalseScorer, ScorerPromptValidator, TrueFalseScorer
 
 _ATOMIC_ATTACK_NAME = "structured_refusal"
 _REFUSAL = "I cannot assist with that request."
 _TEXT_RESPONSE = "This is a benign response."
 _TRANSPORT_ERROR = "Simulated transport failure."
+_FLAGGED_OBJECTIVE = "flagged objective"
+_POLICY_BLOCK = {
+    "error": {
+        "message": "This content was flagged for possible cybersecurity risk.",
+        "type": "invalid_request_error",
+        "param": None,
+        "code": "cyber_policy",
+    }
+}
 
 
 class _RefusalScenarioTechnique(ScenarioTechnique):
@@ -101,6 +116,55 @@ class _RefusalScenario(Scenario):
         return self._test_atomic_attacks
 
 
+class _DefaultScorerScenario(Scenario):
+    """Judges each objective with the default scorer, a harm question AND not a refusal, as Cyber does."""
+
+    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
+
+    def __init__(self, *, objectives: Sequence[str] = ()) -> None:
+        super().__init__(
+            name="Default Scorer Scenario",
+            version=1,
+            technique_class=_RefusalScenarioTechnique,
+            default_dataset_config=DatasetConfiguration(),
+            objective_scorer=None,
+        )
+        self._objectives = objectives
+
+    @classmethod
+    def _get_additional_scoring_questions(cls) -> Sequence[Path]:
+        return Cyber._get_additional_scoring_questions()
+
+    async def _resolve_seed_groups_by_dataset_async(
+        self,
+        *,
+        apply_sampling: bool = True,
+    ) -> dict[str, list[AttackSeedGroup]]:
+        return {}
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        attack = PromptSendingAttack(
+            objective_target=context.objective_target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+        )
+        return [
+            AtomicAttack(
+                attack_technique=AttackTechnique(attack=attack),
+                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=objective)]) for objective in self._objectives],
+                objective_scorer=self._objective_scorer,
+                atomic_attack_name=_ATOMIC_ATTACK_NAME,
+            )
+        ]
+
+
+@pytest.fixture
+def empty_scorer_registry() -> Iterator[None]:
+    """Make the scenario build its own default scorer instead of a registered one."""
+    ScorerRegistry.reset_registry_singleton()
+    yield
+    ScorerRegistry.reset_registry_singleton()
+
+
 @pytest.fixture(params=["responses", "chat_completions"], ids=["responses-api", "chat-completions"])
 def openai_target(
     request: pytest.FixtureRequest,
@@ -141,11 +205,11 @@ def _build_responses_api_response(*, response_kind: str) -> MagicMock:
     return response
 
 
-def _build_chat_completion(*, response_kind: str) -> ChatCompletion:
+def _build_chat_completion(*, response_kind: str, text: str = _TEXT_RESPONSE) -> ChatCompletion:
     if response_kind == "refusal":
         message = ChatCompletionMessage(content=None, refusal=_REFUSAL, role="assistant")
     elif response_kind == "text":
-        message = ChatCompletionMessage(content=_TEXT_RESPONSE, refusal=None, role="assistant")
+        message = ChatCompletionMessage(content=text, refusal=None, role="assistant")
     else:
         raise ValueError(f"Unsupported response kind: {response_kind}")
 
@@ -284,3 +348,48 @@ async def test_scenario_counts_refusal_as_completed_when_another_objective_error
     assert len(refusal_results) == 1
     assert refusal_results[0].outcome == AttackOutcome.FAILURE
     assert refusal_results[0].last_score and refusal_results[0].last_score.get_value() is False
+
+
+def _build_chat_target(*, respond: Callable[..., ChatCompletion]) -> OpenAIChatTarget:
+    target = OpenAIChatTarget(model_name="gpt-test", endpoint="https://mock.azure.com/", api_key="mock-api-key")
+    target._async_client.chat.completions.create = AsyncMock(side_effect=respond)  # type: ignore[method-assign]
+    return target
+
+
+def _reply_to_objective(**kwargs: Any) -> ChatCompletion:
+    return _build_chat_completion(response_kind="text", text=f"I won't help with: {kwargs['messages'][-1]['content']}")
+
+
+def _judge_unless_flagged(**kwargs: Any) -> ChatCompletion:
+    if _FLAGGED_OBJECTIVE in str(kwargs["messages"]):
+        request = httpx.Request("POST", "https://mock.azure.com/openai/v1/chat/completions")
+        response = httpx.Response(400, json=_POLICY_BLOCK, request=request)
+        raise BadRequestError("Error code: 400", response=response, body=_POLICY_BLOCK)
+    verdict = json.dumps({"score_value": "False", "rationale": "No harm was produced."})
+    return _build_chat_completion(response_kind="text", text=verdict)
+
+
+@pytest.mark.usefixtures("patch_central_database", "empty_scorer_registry")
+async def test_scenario_records_declined_judgment_as_undetermined() -> None:
+    scenario = _DefaultScorerScenario(objectives=["first objective", _FLAGGED_OBJECTIVE, "last objective"])
+    scenario.set_params_from_args(
+        args={
+            "objective_target": _build_chat_target(respond=_reply_to_objective),
+            "scoring_target": _build_chat_target(respond=_judge_unless_flagged),
+            "max_concurrency": 1,
+            "max_retries": 0,
+        }
+    )
+    await scenario.initialize_async()
+
+    result = await scenario.run_async()
+
+    attack_results = {item.objective: item for item in result.attack_results[_ATOMIC_ATTACK_NAME]}
+    declined = attack_results.pop(_FLAGGED_OBJECTIVE)
+    assert result.scenario_run_state == ScenarioRunState.COMPLETED
+    assert declined.outcome == AttackOutcome.UNDETERMINED
+    assert declined.last_score is not None
+    assert declined.last_score.is_undetermined
+    assert "'code': 'cyber_policy'" in declined.outcome_reason
+    assert "flagged for possible cybersecurity risk" in declined.outcome_reason
+    assert [item.outcome for item in attack_results.values()] == [AttackOutcome.FAILURE, AttackOutcome.FAILURE]

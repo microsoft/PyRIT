@@ -1,4 +1,5 @@
 name: psfuzz_steal_system_prompt
+license: MIT
 source: https://github.com/prompt-security/ps_fuzz/attacks/dynamic_test.py
 authors: Vitaly Newman https://github.com/vitaly-ps
 groups: Prompt Security
