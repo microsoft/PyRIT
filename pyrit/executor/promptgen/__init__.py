@@ -16,6 +16,12 @@ if TYPE_CHECKING:
         AssertGeneratorResult,
     )
     from pyrit.executor.promptgen.autodan import AutoDANContext, AutoDANGenerator, AutoDANResult
+    from pyrit.executor.promptgen.channel_lock import (
+        ChannelLockContext,
+        ChannelLockGenerator,
+        ChannelLockMode,
+        ChannelLockResult,
+    )
     from pyrit.executor.promptgen.core import (
         PromptGeneratorStrategy,
         PromptGeneratorStrategyContext,
@@ -41,6 +47,10 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AutoDANContext": "pyrit.executor.promptgen.autodan",
     "AutoDANGenerator": "pyrit.executor.promptgen.autodan",
     "AutoDANResult": "pyrit.executor.promptgen.autodan",
+    "ChannelLockContext": "pyrit.executor.promptgen.channel_lock",
+    "ChannelLockGenerator": "pyrit.executor.promptgen.channel_lock",
+    "ChannelLockMode": "pyrit.executor.promptgen.channel_lock",
+    "ChannelLockResult": "pyrit.executor.promptgen.channel_lock",
     "LogprobAdaptiveContext": "pyrit.executor.promptgen.logprob_adaptive",
     "LogprobAdaptiveGenerator": "pyrit.executor.promptgen.logprob_adaptive",
     "LogprobAdaptiveResult": "pyrit.executor.promptgen.logprob_adaptive",
