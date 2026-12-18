@@ -3,7 +3,13 @@
 
 import string
 
-from pyrit.converter._polybius_square import PolybiusSquare, build_keyed_alphabet, sanitize_to_alphabet
+from pyrit.converter._polybius_square import (
+    PolybiusSquare,
+    build_keyed_alphabet,
+    sanitize_to_alphabet,
+    validate_cipher_key,
+    validate_letter_option,
+)
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
@@ -32,11 +38,14 @@ class FourSquareConverter(Converter):
     repeated letters within a digraph, so only a single trailing pad is ever required (for
     odd-length input).
 
-    Non-alphabetic characters (spaces, digits, punctuation) and non-ASCII letters (e.g.
-    accented characters) are **removed** before enciphering, because the cipher operates on
-    a stream of letter digraphs; the output is uppercase ciphertext. If the cleaned letter
-    stream has odd length, a single padding character (default ``"X"``) is appended to
-    complete the final digraph.
+    The input is upper-cased and every character outside the 25-letter square is dropped before
+    enciphering, because the cipher operates on a stream of letter digraphs; the output is uppercase
+    ciphertext. Upper-casing happens first, so a character whose upper case is ASCII letters is
+    folded rather than dropped (e.g. German ``ß`` -> ``SS``), matching the other square ciphers;
+    accented letters such as ``é`` have no ASCII upper case and are dropped. If the cleaned letter
+    stream has odd length, a single padding character (default ``"X"``) is appended to complete the
+    final digraph. A non-empty prompt that reduces to no letters raises ``ValueError`` rather than
+    enciphering to an empty string.
 
     This is a public-domain classical cipher. Reference: the Wikipedia "Four-square cipher"
     article (https://en.wikipedia.org/wiki/Four-square_cipher). Encoding plaintext with a
@@ -61,9 +70,11 @@ class FourSquareConverter(Converter):
 
         Args:
             top_right_key (str): Keyword for the upper-right ciphertext square (encodes the first
-                letter of each digraph). Alphabetic characters only.
+                letter of each digraph). Must contain at least one ASCII letter; non-letters (such
+                as spaces) are ignored.
             bottom_left_key (str): Keyword for the lower-left ciphertext square (encodes the second
-                letter of each digraph). Alphabetic characters only.
+                letter of each digraph). Must contain at least one ASCII letter; non-letters (such
+                as spaces) are ignored.
             merge_letter (str): The single letter dropped from the 5x5 alphabet (26 -> 25 letters).
                 Any occurrence of this letter in the input (or keys) is replaced by ``merge_target``.
                 Defaults to ``"J"``.
@@ -73,33 +84,21 @@ class FourSquareConverter(Converter):
                 Must not be the merged-away letter. Defaults to ``"X"``.
 
         Raises:
-            ValueError: If a key is empty or non-alphabetic, if ``merge_letter``/``merge_target``/
+            ValueError: If a key has no ASCII letter, if ``merge_letter``/``merge_target``/
                 ``padding_char`` is not a single ASCII letter, if ``merge_letter == merge_target``,
                 or if ``padding_char`` equals the merged-away letter.
         """
-        for name, key in (("top_right_key", top_right_key), ("bottom_left_key", bottom_left_key)):
-            if not key or not all(char in string.ascii_letters for char in key):
-                raise ValueError(f"Four-square {name} invalid, must be a non-empty alphabetic string.")
+        self.top_right_key = validate_cipher_key(top_right_key, name="Four-square top_right_key")
+        self.bottom_left_key = validate_cipher_key(bottom_left_key, name="Four-square bottom_left_key")
 
-        for name, value in (
-            ("merge_letter", merge_letter),
-            ("merge_target", merge_target),
-            ("padding_char", padding_char),
-        ):
-            if len(value) != 1 or value not in string.ascii_letters:
-                raise ValueError(f"Four-square {name} must be a single ASCII letter.")
+        self.merge_letter = validate_letter_option(merge_letter, name="merge_letter")
+        self.merge_target = validate_letter_option(merge_target, name="merge_target")
+        self.padding_char = validate_letter_option(padding_char, name="padding_char")
 
-        self.merge_letter = merge_letter.upper()
-        self.merge_target = merge_target.upper()
         if self.merge_letter == self.merge_target:
             raise ValueError("Four-square merge_letter and merge_target must differ.")
-
-        self.padding_char = padding_char.upper()
         if self.padding_char == self.merge_letter:
             raise ValueError("Four-square padding_char cannot be the merged-away letter.")
-
-        self.top_right_key = top_right_key
-        self.bottom_left_key = bottom_left_key
 
         # The 25-letter alphabet with the merged-away letter removed.
         self._alphabet = "".join(c for c in string.ascii_uppercase if c != self.merge_letter)
@@ -170,9 +169,32 @@ class FourSquareConverter(Converter):
 
         return ConverterResult(output_text=self._four_square(prompt), output_type="text")
 
+    def to_ascii_equivalent(self, *, text: str) -> str | None:
+        """
+        Return the letters a faithful Four-square decode yields for ``text``.
+
+        Four-square reduces the input to the square's letters (upper-cased, merge applied) and pads
+        only an odd final letter. A faithful decode yields that letter run; this fold returns it
+        without the trailing pad, so it is a prefix of the padded decode and ``DecodingScorer``
+        accepts a response that decoded the ciphertext either with or without the pad.
+
+        Args:
+            text (str): The original text.
+
+        Returns:
+            str | None: The enciphered letters, or None if ``text`` has no letter to encipher, so
+                there is nothing to decode.
+        """
+        letters = "".join(sanitize_to_alphabet(text, alphabet_set=set(self._alphabet), merge=self._merge))
+        return letters or None
+
     def _four_square(self, text: str) -> str:
-        # Keep only ASCII letters, uppercase them, and apply the merge substitution.
+        # Keep only the square's letters, uppercase them (folding e.g. "ß" to "SS"), and apply the merge.
         letters = sanitize_to_alphabet(text, alphabet_set=set(self._alphabet), merge=self._merge)
+        if not letters:
+            if not text:
+                return ""
+            raise ValueError("FourSquareConverter cannot encipher a prompt that has no letters to encipher.")
 
         # Pad an odd-length stream so it splits cleanly into digraphs.
         if len(letters) % 2 == 1:

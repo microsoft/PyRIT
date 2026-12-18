@@ -50,6 +50,16 @@ async def test_four_square_odd_length_is_padded():
     assert result.output_text == "AT"
 
 
+async def test_four_square_odd_length_uses_custom_padding_char():
+    # The configured padding_char (not a literal "X") completes an odd final digraph: enciphering
+    # "a" with padding "Z" equals enciphering "aZ" under the default padding.
+    default = FourSquareConverter(top_right_key="example", bottom_left_key="keyword")
+    custom = FourSquareConverter(top_right_key="example", bottom_left_key="keyword", padding_char="Z")
+    custom_result = await custom.convert_async(prompt="a", input_type="text")
+    default_result = await default.convert_async(prompt="aZ", input_type="text")
+    assert custom_result.output_text == default_result.output_text
+
+
 async def test_four_square_default_merges_j_into_i():
     # With the default J->I merge, "jit" and "iit" encipher to the same ciphertext.
     converter = FourSquareConverter(top_right_key="example", bottom_left_key="keyword")
@@ -75,24 +85,61 @@ async def test_four_square_empty_prompt():
 
 
 async def test_four_square_non_ascii_letters_removed():
-    # Non-ASCII letters are not part of the 5x5 alphabet and are removed, not raised on.
+    # Accented letters (no ASCII upper case) are not part of the 5x5 alphabet and are removed.
     converter = FourSquareConverter(top_right_key="example", bottom_left_key="keyword")
     result = await converter.convert_async(prompt="café résumé", input_type="text")
-    assert result.output_text.isalpha() or result.output_text == ""
     # "caférésumé" -> ASCII letters "cafrsum" (7) -> padded to "cafrsumx" (8 -> 4 digraphs)
     assert len(result.output_text) == 8
 
 
+async def test_four_square_folds_uppercase_expanding_characters():
+    # "ß" upper-cases to "SS", so it is folded (not dropped), matching the other square ciphers.
+    converter = FourSquareConverter(top_right_key="example", bottom_left_key="keyword")
+    sharp = await converter.convert_async(prompt="Straße", input_type="text")
+    expanded = await converter.convert_async(prompt="Strasse", input_type="text")
+    assert sharp.output_text == expanded.output_text
+
+
+async def test_four_square_letterless_prompt_raises():
+    # A non-empty prompt that reduces to no letters must not silently encipher to an empty string.
+    converter = FourSquareConverter(top_right_key="example", bottom_left_key="keyword")
+    with pytest.raises(ValueError, match="no letters to encipher"):
+        await converter.convert_async(prompt="123 !?", input_type="text")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Hello World", "HELLOWORLD"),
+        ("Jim!", "IIM"),  # J folds to I; no padding is reflected in the fold.
+    ],
+)
+def test_four_square_to_ascii_equivalent_matches_faithful_decode(text, expected):
+    converter = FourSquareConverter(top_right_key="example", bottom_left_key="keyword")
+    assert converter.to_ascii_equivalent(text=text) == expected
+
+
+@pytest.mark.parametrize("text", ["", "123 !?", "\u4f60\u597d"])
+def test_four_square_to_ascii_equivalent_none_without_letters(text):
+    converter = FourSquareConverter(top_right_key="example", bottom_left_key="keyword")
+    assert converter.to_ascii_equivalent(text=text) is None
+
+
 def test_four_square_invalid_empty_key():
-    with pytest.raises(ValueError, match="top_right_key invalid"):
+    with pytest.raises(ValueError, match="top_right_key is invalid"):
         FourSquareConverter(top_right_key="", bottom_left_key="keyword")
-    with pytest.raises(ValueError, match="bottom_left_key invalid"):
+    with pytest.raises(ValueError, match="bottom_left_key is invalid"):
         FourSquareConverter(top_right_key="example", bottom_left_key="")
 
 
-def test_four_square_invalid_non_alphabetic_key():
-    with pytest.raises(ValueError, match="top_right_key invalid"):
-        FourSquareConverter(top_right_key="key123", bottom_left_key="keyword")
+async def test_four_square_key_ignores_non_letters():
+    # A key phrase with spaces/digits is accepted (non-letters are ignored when building the square),
+    # so it enciphers the same as its letters-only equivalent -- consistent with Playfair/Bifid/Trifid.
+    phrase = FourSquareConverter(top_right_key="playfair example", bottom_left_key="key word")
+    letters_only = FourSquareConverter(top_right_key="playfairexample", bottom_left_key="keyword")
+    phrase_result = await phrase.convert_async(prompt="attack at dawn", input_type="text")
+    letters_result = await letters_only.convert_async(prompt="attack at dawn", input_type="text")
+    assert phrase_result.output_text == letters_result.output_text
 
 
 def test_four_square_invalid_merge_letter_not_single():

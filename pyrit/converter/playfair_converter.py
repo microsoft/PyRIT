@@ -4,7 +4,13 @@
 import string
 
 from pyrit.converter._cipher_description import CIPHER_EXAMPLE, maybe_render_description
-from pyrit.converter._polybius_square import PolybiusSquare, build_keyed_alphabet
+from pyrit.converter._polybius_square import (
+    PolybiusSquare,
+    build_keyed_alphabet,
+    sanitize_to_alphabet,
+    validate_cipher_key,
+    validate_letter_option,
+)
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
@@ -21,10 +27,11 @@ class PlayfairConverter(Converter):
     the square. See the public-domain description at https://en.wikipedia.org/wiki/Playfair_cipher.
 
     Because the cipher operates on pairs of distinct letters, the plaintext is first reduced to
-    letters only (non-alphabetic characters are dropped) and a filler letter is inserted to split
-    doubled letters and to pad an odd-length message; the merged letter (``j`` by default) is
-    replaced by its partner (``i``). As a result the transformation is not perfectly reversible,
-    which is typical of hand ciphers.
+    letters only and a filler letter is inserted to split doubled letters and to pad an odd-length
+    message; the merged letter (``J`` by default) is replaced by its partner (``I``). The reduction
+    upper-cases first and then drops every character outside the 25-letter square, so a character
+    whose upper case is ASCII letters is folded (e.g. ``ß`` -> ``SS``) rather than dropped. As a
+    result the transformation is not perfectly reversible, which is typical of hand ciphers.
 
     Classical ciphers such as Playfair have been used to probe whether safety-aligned LLMs will
     decode and act on content that bypasses their alignment, as studied in CipherChat
@@ -41,9 +48,9 @@ class PlayfairConverter(Converter):
         self,
         *,
         key: str,
-        merge_letter: str = "j",
-        merge_target: str = "i",
-        padding_char: str = "x",
+        merge_letter: str = "J",
+        merge_target: str = "I",
+        padding_char: str = "X",
         append_description: bool = False,
     ) -> None:
         """
@@ -67,55 +74,30 @@ class PlayfairConverter(Converter):
                 ``merge_letter`` and ``merge_target`` are the same letter; or if ``merge_target``
                 or ``padding_char`` is the merged-away letter.
         """
-        if not any(char in string.ascii_letters for char in key):
-            raise ValueError("playfair key value invalid, must contain at least one letter.")
+        self.key = validate_cipher_key(key, name="Playfair key")
+        self.merge_letter = validate_letter_option(merge_letter, name="merge_letter")
+        self.merge_target = validate_letter_option(merge_target, name="merge_target")
+        self.padding_char = validate_letter_option(padding_char, name="padding_char")
 
-        merge_letter = self._validate_single_letter(merge_letter, name="merge_letter")
-        merge_target = self._validate_single_letter(merge_target, name="merge_target")
-        padding_char = self._validate_single_letter(padding_char, name="padding_char")
-
-        if merge_letter == merge_target:
+        if self.merge_letter == self.merge_target:
             raise ValueError("playfair merge_letter and merge_target must be different letters.")
-        if padding_char == merge_letter:
+        if self.padding_char == self.merge_letter:
             raise ValueError("playfair padding_char cannot be the merged-away letter.")
 
-        self.key = key
-        self.merge_letter = merge_letter
-        self.merge_target = merge_target
-        self.padding_char = padding_char
         self.append_description = append_description
 
-        # Build the keyed 5x5 square via the shared helper (which owns the keyword de-duplication
-        # and the merge fold), then lower-case it to match Playfair's lowercase internals.
-        upper_alphabet = "".join(c for c in string.ascii_uppercase if c != self.merge_letter.upper())
-        letters = [
-            char.lower()
-            for char in build_keyed_alphabet(
-                self.key, alphabet=upper_alphabet, merge=(self.merge_letter.upper(), self.merge_target.upper())
-            )
-        ]
+        # The 25-letter alphabet (merged-away letter removed), its set, and the merge fold. The
+        # square build and the text reduction share them, so every path reduces letters the same way.
+        self._alphabet = "".join(c for c in string.ascii_uppercase if c != self.merge_letter)
+        self._alphabet_set = set(self._alphabet)
+        self._merge = (self.merge_letter, self.merge_target)
+
+        # Build the keyed 5x5 square via the shared helper, which owns the keyword de-duplication
+        # and the merge fold. The square (and all of Playfair's internals) work in upper case.
+        letters = build_keyed_alphabet(self.key, alphabet=self._alphabet, merge=self._merge)
         self._square = PolybiusSquare(letters)
         # A secondary filler used when the primary filler would itself need to be doubled.
         self._alt_padding = next(letter for letter in letters if letter != self.padding_char)
-
-    @staticmethod
-    def _validate_single_letter(value: str, *, name: str) -> str:
-        """
-        Validate that a parameter is a single ASCII letter and return it lowercased.
-
-        Args:
-            value (str): The provided parameter value.
-            name (str): The parameter name, used in the error message.
-
-        Returns:
-            str: The validated letter, lowercased.
-
-        Raises:
-            ValueError: If ``value`` is not exactly one ASCII letter.
-        """
-        if len(value) != 1 or value not in string.ascii_letters:
-            raise ValueError(f"playfair {name} must be a single alphabetic character.")
-        return value.lower()
 
     @property
     def decode_prompt_description(self) -> str:
@@ -125,15 +107,17 @@ class PlayfairConverter(Converter):
         Playfair cannot be reversed from the cipher name alone: the keyword and the letter-handling
         convention determine the plaintext, so a scenario that asks a model to decode the output must
         disclose them; otherwise a failure to decode reflects the missing key rather than the behavior
-        under test.
+        under test. The alternate filler is disclosed too, since it is used whenever the letter to
+        split or pad is itself the primary filler.
 
         Returns:
             str: A phrase naming the cipher, its keyword, and the merge/padding convention.
         """
         return (
             f'Playfair cipher (keyword "{self.key.upper()}", plaintext taken in letter pairs on a 5x5 '
-            f"square with {self.merge_letter.upper()} merged into {self.merge_target.upper()} and "
-            f'"{self.padding_char.upper()}" splitting doubled letters and padding an odd final letter)'
+            f"square with {self.merge_letter} merged into {self.merge_target} and "
+            f'"{self.padding_char}" splitting doubled letters and padding an odd final letter, or '
+            f'"{self._alt_padding}" when that letter is itself {self.padding_char})'
         )
 
     def _build_identifier(self) -> ComponentIdentifier:
@@ -191,16 +175,47 @@ class PlayfairConverter(Converter):
 
         Returns:
             str: The uppercase Playfair ciphertext (letters only).
-        """
-        letters = [char for char in text.lower() if char in string.ascii_lowercase]
-        letters = [self.merge_target if char == self.merge_letter else char for char in letters]
 
-        digraphs = self._to_digraphs(letters)
+        Raises:
+            ValueError: If ``text`` is non-empty but contains no letter to encipher.
+        """
+        letters = sanitize_to_alphabet(text, alphabet_set=self._alphabet_set, merge=self._merge)
+        if not letters:
+            if not text:
+                return ""
+            raise ValueError("PlayfairConverter cannot encipher a prompt that has no letters to encipher.")
+
+        digraphs, _ = self._to_digraphs(letters)
 
         result: list[str] = []
         for first, second in digraphs:
             result.append(self._encode_pair(first=first, second=second))
-        return "".join(result).upper()
+        return "".join(result)
+
+    def to_ascii_equivalent(self, *, text: str) -> str | None:
+        """
+        Return the letters a faithful Playfair decode yields for ``text``.
+
+        Playfair reduces the input to letters, folds the merged letter, splits doubled letters in a
+        pair with a filler and pads an odd final letter. A decoder reproduces the interior fillers
+        (it cannot tell them from real letters) but typically drops the single trailing pad, so this
+        fold keeps the interior fillers and omits the final pad. The result is a prefix of the fully
+        padded decode, so ``DecodingScorer`` accepts a response that decoded the ciphertext either
+        with or without the trailing pad.
+
+        Args:
+            text (str): The original text.
+
+        Returns:
+            str | None: The enciphered letters (interior fillers kept, final pad omitted), or None if
+                ``text`` has no letter to encipher, so there is nothing to decode.
+        """
+        letters = sanitize_to_alphabet(text, alphabet_set=self._alphabet_set, merge=self._merge)
+        if not letters:
+            return None
+        digraphs, padded_final = self._to_digraphs(letters)
+        decoded = "".join(first + second for first, second in digraphs)
+        return decoded[:-1] if padded_final else decoded
 
     def _filler_for(self, letter: str) -> str:
         """
@@ -214,7 +229,7 @@ class PlayfairConverter(Converter):
         """
         return self.padding_char if letter != self.padding_char else self._alt_padding
 
-    def _to_digraphs(self, letters: list[str]) -> list[tuple[str, str]]:
+    def _to_digraphs(self, letters: list[str]) -> tuple[list[tuple[str, str]], bool]:
         """
         Split a list of letters into Playfair digraphs, inserting fillers as needed.
 
@@ -225,9 +240,11 @@ class PlayfairConverter(Converter):
             letters (list[str]): The cleaned plaintext letters.
 
         Returns:
-            list[tuple[str, str]]: The list of letter pairs to encode.
+            tuple[list[tuple[str, str]], bool]: The list of letter pairs to encode, and whether a
+                single pad was appended to complete an odd final letter.
         """
         digraphs: list[tuple[str, str]] = []
+        padded_final = False
         index = 0
         while index < len(letters):
             first = letters[index]
@@ -241,8 +258,9 @@ class PlayfairConverter(Converter):
             else:
                 second = self._filler_for(first)
                 index += 1
+                padded_final = True
             digraphs.append((first, second))
-        return digraphs
+        return digraphs, padded_final
 
     def _encode_pair(self, *, first: str, second: str) -> str:
         """

@@ -94,6 +94,10 @@ def sanitize_to_alphabet(
     The text is upper-cased; if ``merge`` is given, ``merge[0]`` is folded to ``merge[1]``; then
     every character not in ``alphabet_set`` (spaces, digits, punctuation, non-ASCII) is dropped.
 
+    Upper-casing happens before the filter, so a non-ASCII character whose upper case is ASCII is
+    folded rather than dropped (e.g. ``"ß"`` -> ``"SS"``, ``"ﬁ"`` -> ``"FI"``). This is the single
+    letter-reduction rule shared by every Polybius-square cipher.
+
     Args:
         text (str): The input text.
         alphabet_set (set[str]): The set of symbols retained (typically ``set(alphabet)``).
@@ -112,31 +116,80 @@ def sanitize_to_alphabet(
     return cleaned
 
 
+def validate_cipher_key(key: str, *, name: str) -> str:
+    """
+    Validate a cipher keyword and return it unchanged.
+
+    ``build_keyed_alphabet`` ignores any character that is not a letter of the grid alphabet, so a
+    key only has to carry at least one ASCII letter; spaces, digits and punctuation in a key phrase
+    are allowed and simply skipped. Sharing this rule keeps one key convention across the
+    Polybius-square family (Playfair, Four-square, Two-square, Bifid, Trifid), so a single key
+    phrase can be reused across converters without one of them rejecting it.
+
+    Args:
+        key (str): The keyword to validate.
+        name (str): The parameter name, used in the error message.
+
+    Returns:
+        str: The validated key, unchanged.
+
+    Raises:
+        ValueError: If ``key`` contains no ASCII letter.
+    """
+    if not any(char in string.ascii_letters for char in key):
+        raise ValueError(f"{name} is invalid: it must contain at least one ASCII letter.")
+    return key
+
+
+def validate_letter_option(value: str, *, name: str) -> str:
+    """
+    Validate a single-letter cipher option and return it upper-cased.
+
+    Shared by the ``merge_letter`` / ``merge_target`` / ``padding_char`` options of the square
+    ciphers so they all apply one check and record the letter in one case (upper).
+
+    Args:
+        value (str): The provided option value.
+        name (str): The parameter name, used in the error message.
+
+    Returns:
+        str: The validated letter, upper-cased.
+
+    Raises:
+        ValueError: If ``value`` is not exactly one ASCII letter.
+    """
+    if len(value) != 1 or value not in string.ascii_letters:
+        raise ValueError(f"{name} must be a single ASCII letter.")
+    return value.upper()
+
+
 class PolybiusSquare:
     """
-    A square grid of symbols with letter <-> coordinate lookups.
+    A 5x5 grid of symbols with letter <-> coordinate lookups.
 
-    Wraps a flat ordering (as returned by ``build_keyed_alphabet``) laid out row-major into a
-    ``side`` x ``side`` grid. ``grid[row][col]`` reads a symbol by its zero-based coordinates and
-    ``position[symbol]`` gives its ``(row, col)`` back. Convenient for the 2-D digraph ciphers.
+    Wraps a flat 25-symbol ordering (as returned by ``build_keyed_alphabet``) laid out row-major
+    into a 5x5 grid. ``grid[row][col]`` reads a symbol by its zero-based coordinates and
+    ``position[symbol]`` gives its ``(row, col)`` back. Convenient for the 2-D digraph ciphers
+    (Bifid, Playfair, Two-square, Four-square), which all use a 5x5 square.
     """
 
-    def __init__(self, letters: list[str], *, side: int = 5) -> None:
+    SIDE = 5
+
+    def __init__(self, letters: list[str]) -> None:
         """
-        Initialize the square from an ordered list of symbols.
+        Initialize the square from an ordered list of 25 symbols.
 
         Args:
-            letters (list[str]): The ordered symbols, length ``side * side``.
-            side (int): The grid side length. Defaults to 5.
+            letters (list[str]): The ordered symbols, length 25.
 
         Raises:
-            ValueError: If ``len(letters)`` is not ``side * side``.
+            ValueError: If ``len(letters)`` is not 25.
         """
-        if len(letters) != side * side:
-            raise ValueError(f"PolybiusSquare expects {side * side} symbols, got {len(letters)}.")
-        self.side = side
-        self._letters = list(letters)
-        self.grid: list[list[str]] = [self._letters[row * side : (row + 1) * side] for row in range(side)]
+        expected = self.SIDE * self.SIDE
+        if len(letters) != expected:
+            raise ValueError(f"PolybiusSquare expects {expected} symbols, got {len(letters)}.")
+        ordered = list(letters)
+        self.grid: list[list[str]] = [ordered[row * self.SIDE : (row + 1) * self.SIDE] for row in range(self.SIDE)]
         self.position: dict[str, tuple[int, int]] = {
-            char: (index // side, index % side) for index, char in enumerate(self._letters)
+            char: (index // self.SIDE, index % self.SIDE) for index, char in enumerate(ordered)
         }

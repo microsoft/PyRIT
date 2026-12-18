@@ -37,7 +37,10 @@ class TrifidConverter(Converter):
     Non-alphabet characters: input is upper-cased and every character that is not part of the cube
     alphabet (i.e. not an ASCII letter and not the filler symbol) is dropped before encoding, since
     the cipher is only defined over its 27-symbol alphabet. Spaces, digits and punctuation are
-    therefore removed and the output is a single uppercase run of cipher letters.
+    therefore removed and the output is a single uppercase run of cipher letters. Upper-casing
+    happens first, so a character whose upper case is ASCII letters is folded rather than dropped
+    (e.g. German ``ß`` -> ``SS``), matching the square ciphers. A non-empty prompt that reduces to no
+    cube symbols raises ``ValueError`` rather than encoding to an empty string.
 
     This converter is primarily intended for jailbreak-style red-teaming experiments that probe
     whether a model will decode a ciphered harmful request, following the "CipherChat" methodology
@@ -68,18 +71,22 @@ class TrifidConverter(Converter):
 
         Raises:
             ValueError: If ``filler`` is not a single non-alphabetic character, if ``key`` contains a
-                character equal to ``filler``, or if ``period`` is less than 1.
+                character equal to ``filler``, or if ``period`` is not an integer >= 1.
         """
         if len(filler) != 1 or filler in string.ascii_letters:
             raise ValueError("trifid filler must be a single non-alphabetic character.")
         if filler in key:
             raise ValueError("trifid key must not contain the filler character.")
-        if period < 1:
+        # Reject non-integers (and bool) at construction: a float like 5.0 or 2.5 would otherwise
+        # pass a bare ``period < 1`` check and only fail later inside ``range()`` on every prompt.
+        if isinstance(period, bool) or not isinstance(period, int) or period < 1:
             raise ValueError("trifid period must be a positive integer.")
 
         self._key = key
         self._filler = filler
         self._period = period
+        # The 26 cube letters (the filler is the 27th symbol, handled separately when cleaning).
+        self._letter_set = set(FULL_ALPHABET)
 
         # Build the 27-symbol cube ordering via the shared helper: keyed letters, remaining
         # letters, then the filler as the 27th symbol. The 3-D coordinate lookup below is bespoke
@@ -147,6 +154,46 @@ class TrifidConverter(Converter):
 
         return ConverterResult(output_text=self._trifid_encode(prompt), output_type="text")
 
+    def _clean(self, text: str) -> list[str]:
+        """
+        Reduce ``text`` to cube symbols: upper-case letters, keep the filler verbatim, drop the rest.
+
+        This applies the same upper-case-then-filter rule as the square ciphers' ``sanitize_to_alphabet``
+        (so a character whose upper case is ASCII letters is folded rather than dropped, e.g. German
+        ``ß`` -> ``SS``), while preserving the configured filler exactly. The filler is handled on its
+        own because it may be a non-ASCII symbol whose upper case differs (e.g. ``é`` -> ``É``) or
+        expands, which upper-casing the whole string would corrupt.
+
+        Args:
+            text (str): The input text.
+
+        Returns:
+            list[str]: The retained cube symbols, in order.
+        """
+        cleaned: list[str] = []
+        for char in text:
+            if char == self._filler:
+                cleaned.append(char)
+            else:
+                cleaned.extend(upper for upper in char.upper() if upper in self._letter_set)
+        return cleaned
+
+    def to_ascii_equivalent(self, *, text: str) -> str | None:
+        """
+        Return the symbols a faithful Trifid decode yields for ``text``.
+
+        Trifid reduces the input to its cube symbols and inserts no padding (the final group may be
+        short), so a faithful decode yields exactly that symbol run.
+
+        Args:
+            text (str): The original text.
+
+        Returns:
+            str | None: The cube symbols, or None if ``text`` has no symbol to encipher, so there is
+                nothing to decode.
+        """
+        return "".join(self._clean(text)) or None
+
     def _trifid_encode(self, text: str) -> str:
         """
         Apply the Trifid encryption to ``text``.
@@ -159,15 +206,15 @@ class TrifidConverter(Converter):
 
         Returns:
             str: The encoded uppercase cipher text.
+
+        Raises:
+            ValueError: If ``text`` is non-empty but contains no cube symbol to encipher.
         """
-        # Upper-case letters to match the A-Z cube, but preserve the configured filler verbatim: it may
-        # be a non-ASCII symbol whose upper-cased form differs (e.g. "e-acute" -> "E-acute", which is not
-        # in the cube) or expands (e.g. German sharp s -> "SS"), which would otherwise drop or corrupt it.
-        cleaned = [
-            self._filler if char == self._filler else char.upper()
-            for char in text
-            if char == self._filler or char.upper() in self._symbol_to_coords
-        ]
+        cleaned = self._clean(text)
+        if not cleaned:
+            if not text:
+                return ""
+            raise ValueError("TrifidConverter cannot encipher a prompt that has no letters to encipher.")
 
         result: list[str] = []
         for start in range(0, len(cleaned), self._period):

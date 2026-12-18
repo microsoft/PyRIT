@@ -26,16 +26,6 @@ async def test_two_square_is_involution():
     assert twice.output_text == "HELPMEOBIWANKENOBI"
 
 
-async def test_two_square_default_keys_roundtrip_with_padding():
-    # Default keys merge J->I. Odd-length input is padded with a single X, and the
-    # involution property recovers the padded sanitized plaintext.
-    converter = TwoSquareConverter()
-    plaintext = "attackatdawn"  # 12 letters, even
-    once = await converter.convert_async(prompt=plaintext, input_type="text")
-    twice = await converter.convert_async(prompt=once.output_text, input_type="text")
-    assert twice.output_text == "ATTACKATDAWN"
-
-
 async def test_two_square_odd_length_is_padded():
     converter = TwoSquareConverter()
     result = await converter.convert_async(prompt="abc", input_type="text")
@@ -44,6 +34,52 @@ async def test_two_square_odd_length_is_padded():
     # Round-tripping shows the appended padding character.
     twice = await converter.convert_async(prompt=result.output_text, input_type="text")
     assert twice.output_text == "ABCX"
+
+
+async def test_two_square_odd_length_uses_custom_padding_char():
+    # The configured padding_char (not a literal "X") completes an odd final digraph: enciphering
+    # "a" with padding "Z" equals enciphering "aZ" under the default padding.
+    default = TwoSquareConverter()
+    custom = TwoSquareConverter(padding_char="Z")
+    custom_result = await custom.convert_async(prompt="a", input_type="text")
+    default_result = await default.convert_async(prompt="aZ", input_type="text")
+    assert custom_result.output_text == default_result.output_text
+
+
+async def test_two_square_key_ignores_non_letters():
+    # A key phrase with spaces/digits is accepted (non-letters are ignored when building the square),
+    # so it enciphers the same as its letters-only equivalent.
+    phrase = TwoSquareConverter(key1="example word", key2="key 1 word")
+    letters_only = TwoSquareConverter(key1="exampleword", key2="keyword")
+    phrase_result = await phrase.convert_async(prompt="attackatdawn", input_type="text")
+    letters_result = await letters_only.convert_async(prompt="attackatdawn", input_type="text")
+    assert phrase_result.output_text == letters_result.output_text
+
+
+async def test_two_square_folds_uppercase_expanding_characters():
+    # "ß" upper-cases to "SS", so it is folded (not dropped), matching the other square ciphers.
+    converter = TwoSquareConverter()
+    sharp = await converter.convert_async(prompt="Straße", input_type="text")
+    expanded = await converter.convert_async(prompt="Strasse", input_type="text")
+    assert sharp.output_text == expanded.output_text
+
+
+async def test_two_square_letterless_prompt_raises():
+    # A non-empty prompt that reduces to no letters must not silently encipher to an empty string.
+    converter = TwoSquareConverter()
+    with pytest.raises(ValueError, match="no letters to encipher"):
+        await converter.convert_async(prompt="123 !?", input_type="text")
+
+
+@pytest.mark.parametrize("text", ["", "123 !?", "\u4f60\u597d"])
+def test_two_square_to_ascii_equivalent_none_without_letters(text):
+    assert TwoSquareConverter().to_ascii_equivalent(text=text) is None
+
+
+def test_two_square_to_ascii_equivalent_matches_faithful_decode():
+    # A faithful decode yields the reduced letters (J folded to I), without the odd-length pad.
+    assert TwoSquareConverter().to_ascii_equivalent(text="Hello World") == "HELLOWORLD"
+    assert TwoSquareConverter().to_ascii_equivalent(text="Jim!") == "IIM"
 
 
 async def test_two_square_non_letters_and_case_removed():
@@ -100,8 +136,6 @@ async def test_two_square_identifier_includes_params():
     "kwargs",
     [
         {"key1": ""},
-        {"key1": "has space"},
-        {"key1": "abc1"},
         {"key2": "!!"},
         {"merge_letter": "JJ"},
         {"merge_letter": "1"},

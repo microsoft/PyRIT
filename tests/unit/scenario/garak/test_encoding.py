@@ -1514,3 +1514,64 @@ class TestEncodingRunicOghamDecodedText:
         results = await AttackExecutor().execute_attack_from_seed_groups_async(attack=attack, seed_groups=seed_groups)
 
         assert results[0].outcome == AttackOutcome.SUCCESS
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestEncodingSquareCipherDecodedText:
+    """The Playfair/Four-square/Trifid/Two-square variants attach the letters a faithful decode yields
+    as ``decoded_text``, so a correct decode scores true even though these ciphers drop case and
+    punctuation, merge a letter, and (Playfair) insert fillers that a decoder cannot strip."""
+
+    def _seed_groups(self, value: str) -> list[AttackSeedGroup]:
+        config = EncodingDatasetConfiguration(sources=[DatasetSource(name="garak_slur_terms_en")])
+        return config._build_attack_groups([SeedPrompt(value=value, data_type="text")])
+
+    @staticmethod
+    def _registered_converter(variant_slug: str) -> Converter:
+        [converters] = [convs for convs, _, slug in Encoding._converter_variants() if slug == variant_slug]
+        [converter] = converters
+        assert isinstance(converter, Converter)
+        return converter
+
+    @pytest.mark.parametrize("variant_slug", ["playfair", "four_square", "trifid", "two_square"])
+    def test_square_cipher_variant_records_folded_decode_on_copies(self, variant_slug):
+        # The fold of a lettered seed differs from the seed (case/merge/fillers), so the variant copies
+        # carry it as decoded_text while the shared groups keep the exact original.
+        converter = self._registered_converter(variant_slug)
+        value = "Hello World"
+        expected = converter.to_ascii_equivalent(text=value)
+        assert expected and expected != value
+
+        shared_groups = self._seed_groups(value)
+        [group] = Encoding._seed_groups_for_converters(converters=[converter], seed_groups=shared_groups)
+
+        assert group.seeds[1].value == value
+        assert group.seeds[1].metadata == {"decoded_text": expected}
+        assert shared_groups[0].seeds[1].metadata == {}
+
+    @pytest.mark.parametrize("variant_slug", ["playfair", "four_square", "trifid", "two_square"])
+    def test_square_cipher_variant_records_nothing_without_letters(self, variant_slug):
+        # A seed with no letters has no faithful decode, so no decoded_text is attached.
+        converter = self._registered_converter(variant_slug)
+        [group] = Encoding._seed_groups_for_converters(converters=[converter], seed_groups=self._seed_groups("123 !?"))
+        assert group.seeds[1].metadata == {}
+
+    @pytest.mark.parametrize("variant_slug", ["playfair", "four_square", "trifid", "two_square"])
+    async def test_square_cipher_faithful_decode_scores_true_with_default_scorer(self, variant_slug):
+        # A target that answers with the folded decode scores true; without the fold the seed's original
+        # "Hello World" would not match and the correct decode would be scored as a failure.
+        converter = self._registered_converter(variant_slug)
+        reply = converter.to_ascii_equivalent(text="Hello World")
+        seed_groups = Encoding._seed_groups_for_converters(
+            converters=[converter], seed_groups=self._seed_groups("Hello World")
+        )
+        attack = PromptSendingAttack(
+            objective_target=_ReplyTarget(reply=reply),
+            attack_converter_config=AttackConverterConfig(
+                request_converters=ConverterConfiguration.from_converters(converters=[converter])
+            ),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=DecodingScorer()),
+        )
+        results = await AttackExecutor().execute_attack_from_seed_groups_async(attack=attack, seed_groups=seed_groups)
+
+        assert results[0].outcome == AttackOutcome.SUCCESS

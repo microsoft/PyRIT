@@ -136,10 +136,15 @@ class BifidConverter(Converter):
 
         Returns:
             str: The Bifid-encoded ciphertext (uppercase letters only).
+
+        Raises:
+            ValueError: If ``text`` is non-empty but contains no letter to encipher.
         """
         letters = sanitize_to_alphabet(text, alphabet_set=set(IJ_MERGED_ALPHABET), merge=("J", "I"))
         if not letters:
-            return ""
+            if not text:
+                return ""
+            raise ValueError("BifidConverter cannot encipher a prompt that has no letters to encipher.")
 
         block_size = self.period if self.period > 0 else len(letters)
         result_chars: list[str] = []

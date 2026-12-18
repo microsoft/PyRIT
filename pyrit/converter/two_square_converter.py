@@ -1,13 +1,13 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import string
-
 from pyrit.converter._polybius_square import (
     FULL_ALPHABET,
     PolybiusSquare,
     build_keyed_alphabet,
     sanitize_to_alphabet,
+    validate_cipher_key,
+    validate_letter_option,
 )
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
@@ -32,12 +32,15 @@ class TwoSquareConverter(Converter):
 
     Because a 5x5 square holds only 25 cells, one letter of the alphabet is merged into another.
     By convention ``J`` is merged into ``I`` (both ``merge_letter`` and ``merge_target`` are
-    configurable), so every occurrence of ``J`` in the key or plaintext is treated as ``I``.
-    Non-letter characters (spaces, digits, punctuation) and any non-ASCII characters are removed
-    before enciphering; the output is uppercase letters only. Unlike Playfair, repeated letters in a
-    digraph need no special treatment, so no filler is inserted between them. If the sanitized text
-    has an odd number of letters, a single ``padding_char`` (default ``X``) is appended to complete
-    the final digraph.
+    configurable), so every occurrence of ``J`` in the key or plaintext is treated as ``I``. The
+    input is upper-cased and every character outside the reduced alphabet is dropped before
+    enciphering; the output is uppercase letters only. Upper-casing happens first, so a character
+    whose upper case is ASCII letters is folded rather than dropped (e.g. ``ß`` -> ``SS``), matching
+    the other square ciphers; accented letters such as ``é`` have no ASCII upper case and are
+    dropped. Unlike Playfair, repeated letters in a digraph need no special treatment, so no filler
+    is inserted between them. If the sanitized text has an odd number of letters, a single
+    ``padding_char`` (default ``X``) is appended to complete the final digraph. A non-empty prompt
+    that reduces to no letters raises ``ValueError`` rather than enciphering to an empty string.
 
     Worked example (Wikipedia, vertical variant, omitting ``Q`` instead of merging ``I``/``J``):
     ``key1="example"``, ``key2="keyword"``, ``merge_letter="Q"``. The plaintext
@@ -66,8 +69,10 @@ class TwoSquareConverter(Converter):
         Initialize the converter with two keys and letter-handling options.
 
         Args:
-            key1 (str): Keyword used to build the top 5x5 square. Alphabetic characters only.
-            key2 (str): Keyword used to build the bottom 5x5 square. Alphabetic characters only.
+            key1 (str): Keyword used to build the top 5x5 square. Must contain at least one ASCII
+                letter; non-letters (such as spaces) are ignored.
+            key2 (str): Keyword used to build the bottom 5x5 square. Must contain at least one ASCII
+                letter; non-letters (such as spaces) are ignored.
             merge_letter (str): The single letter that is dropped from the 25-cell alphabet and
                 treated as ``merge_target`` wherever it appears. Defaults to ``"J"``.
             merge_target (str): The single letter that ``merge_letter`` collapses into. Must differ
@@ -76,12 +81,12 @@ class TwoSquareConverter(Converter):
                 length. Must be part of the reduced alphabet. Defaults to ``"X"``.
 
         Raises:
-            ValueError: If a key is empty or non-alphabetic, if ``merge_letter``/``merge_target``/
+            ValueError: If a key has no ASCII letter, if ``merge_letter``/``merge_target``/
                 ``padding_char`` are not single letters, if ``merge_letter == merge_target``, or if
                 ``merge_target``/``padding_char`` is not present in the reduced alphabet.
         """
-        self.merge_letter = self._validate_single_letter(merge_letter, name="merge_letter")
-        self.merge_target = self._validate_single_letter(merge_target, name="merge_target")
+        self.merge_letter = validate_letter_option(merge_letter, name="merge_letter")
+        self.merge_target = validate_letter_option(merge_target, name="merge_target")
         if self.merge_letter == self.merge_target:
             raise ValueError("merge_letter and merge_target must be different letters.")
 
@@ -93,31 +98,43 @@ class TwoSquareConverter(Converter):
         if self.merge_target not in self._alphabet_set:
             raise ValueError("merge_target must be a letter that remains in the reduced alphabet.")
 
-        self.padding_char = self._validate_single_letter(padding_char, name="padding_char")
+        self.padding_char = validate_letter_option(padding_char, name="padding_char")
         if self.padding_char not in self._alphabet_set:
             raise ValueError("padding_char must be a letter that remains in the reduced alphabet.")
 
-        self.key1 = self._validate_key(key1, name="key1")
-        self.key2 = self._validate_key(key2, name="key2")
+        self.key1 = validate_cipher_key(key1, name="key1")
+        self.key2 = validate_cipher_key(key2, name="key2")
 
         # The vertical variant stacks two keyed squares: the first digraph letter is looked up in
         # the top square (key1), the second in the bottom square (key2).
         self._top = PolybiusSquare(build_keyed_alphabet(self.key1, alphabet=self._alphabet, merge=self._merge))
         self._bottom = PolybiusSquare(build_keyed_alphabet(self.key2, alphabet=self._alphabet, merge=self._merge))
 
-    @staticmethod
-    def _validate_single_letter(value: str, *, name: str) -> str:
-        if not isinstance(value, str) or len(value) != 1 or value not in string.ascii_letters:
-            raise ValueError(f"{name} must be a single ASCII letter.")
-        return value.upper()
+    def to_ascii_equivalent(self, *, text: str) -> str | None:
+        """
+        Return the letters a faithful Two-square decode yields for ``text``.
 
-    def _validate_key(self, key: str, *, name: str) -> str:
-        if not key or not all(char in string.ascii_letters for char in key):
-            raise ValueError(f"{name} value invalid, must be a non-empty alphabetic string.")
-        return key
+        Two-square reduces the input to the square's letters (upper-cased, merge applied) and pads
+        only an odd final letter. A faithful decode yields that letter run; this fold returns it
+        without the trailing pad, so it is a prefix of the padded decode and ``DecodingScorer``
+        accepts a response that decoded the ciphertext either with or without the pad.
+
+        Args:
+            text (str): The original text.
+
+        Returns:
+            str | None: The enciphered letters, or None if ``text`` has no letter to encipher, so
+                there is nothing to decode.
+        """
+        letters = "".join(sanitize_to_alphabet(text, alphabet_set=self._alphabet_set, merge=self._merge))
+        return letters or None
 
     def _two_square(self, text: str) -> str:
         letters = sanitize_to_alphabet(text, alphabet_set=self._alphabet_set, merge=self._merge)
+        if not letters:
+            if not text:
+                return ""
+            raise ValueError("TwoSquareConverter cannot encipher a prompt that has no letters to encipher.")
         if len(letters) % 2 == 1:
             letters.append(self.padding_char)
 
