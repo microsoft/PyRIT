@@ -177,9 +177,10 @@ so nothing runs without the saved target.
 #### Target health
 
 A target registered through `POST /api/targets` (`register` true) is first sent one test request, when its class
-takes test requests, and the response reports the result in `health`. An unhealthy target is still registered or
-saved, and runs that use it stop until it's fixed. Saved targets restored at startup and targets from configuration
-aren't checked then.
+takes test requests. If the provider rejects its credentials, has no such model or deployment, or can't be reached,
+the request fails with 400 and the reason, and nothing is registered or saved, since every request to the target
+would fail. Any other result, such as a rate limit, doesn't refuse the target, and the response reports it in
+`health`. Saved targets restored at startup and targets from configuration aren't checked then.
 
 Target responses report in `health` what PyRIT last observed about whether the target can be used, for its current
 credentials, or `null`. Every request through the target, or through a chat copy of it, records it `healthy` when the

@@ -5,12 +5,11 @@ import {
   Button,
   Link,
   MessageBar,
-  MessageBarActions,
   MessageBarBody,
   Spinner,
   useRestoreFocusTarget,
 } from '@fluentui/react-components'
-import { AddRegular, DismissRegular } from '@fluentui/react-icons'
+import { AddRegular } from '@fluentui/react-icons'
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { useRuntime } from '@/hooks/useRuntime'
 import type { TargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
@@ -60,8 +59,6 @@ export default function TargetConfig({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
-  // A target the backend registered although its check found it can't be used, so the warning outlives the dialog.
-  const [unhealthyCreated, setUnhealthyCreated] = useState<TargetInstance | null>(null)
   const detecting = detection.running
   const detectionRef = useRef(detection)
   useEffect(() => { detectionRef.current = detection }, [detection])
@@ -128,9 +125,8 @@ export default function TargetConfig({
     fetchTargets()
   }, [fetchTargets])
 
-  const handleTargetCreated = useCallback((created: TargetInstance) => {
+  const handleTargetCreated = useCallback(() => {
     setDialogOpen(false)
-    setUnhealthyCreated(created.health?.status === 'unhealthy' ? created : null)
     fetchTargets()
   }, [fetchTargets])
 
@@ -161,26 +157,6 @@ export default function TargetConfig({
           </Button>
         </div>
       </div>
-
-      {unhealthyCreated?.health && (
-        <MessageBar intent="warning" className={styles.createdWarning}>
-          <MessageBarBody>
-            Created {unhealthyCreated.target_registry_name}, but a test request shows it can&apos;t be used:{' '}
-            {unhealthyCreated.health.reason}
-          </MessageBarBody>
-          <MessageBarActions
-            containerAction={(
-              <Button
-                className={styles.touchTarget}
-                appearance="transparent"
-                icon={<DismissRegular />}
-                aria-label="Dismiss"
-                onClick={() => setUnhealthyCreated(null)}
-              />
-            )}
-          />
-        </MessageBar>
-      )}
 
       {loading && (
         <div className={styles.loadingState}>

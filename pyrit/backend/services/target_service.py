@@ -58,7 +58,7 @@ from pyrit.prompt_target import (
     RoundRobinTarget,
     check_target_health_async,
     discover_target_capabilities_async,
-    target_health_checks_enabled,
+    ensure_targets_healthy_async,
 )
 from pyrit.prompt_target.common.discover_target_capabilities import (
     DEFAULT_TEST_ASSETS,
@@ -635,8 +635,9 @@ class TargetService:
         target is registered, so a failed request leaves no registered target.
         With ``persist``, the target is saved so it is restored at every start;
         otherwise it is Temporary. With ``check_health``, the target is first sent
-        one test request, unless health checks are off, and the result, unhealthy
-        or not, is reported in the registered target's ``health``.
+        one test request, unless health checks are off, and one that can't be used
+        is refused, since every request to it would fail; any other result is
+        reported in the registered target's ``health``.
 
         Args:
             request: The create target request with type, params, and auth_mode.
@@ -670,6 +671,8 @@ class TargetService:
             NotSaveableError: If a target to save would hold or use a credential, or uses a Temporary target.
             SavedEntryConflictError: If a target to save has the name of a registered or saved target.
             SavedEntryStorageError: If a target to save can't be written to storage.
+            TargetUnhealthyError: With ``check_health``, if the provider rejects the target's credentials, has no
+                such model or deployment, or can't be reached. Nothing is registered or saved.
         """
         if request.private and not request.register_instance:
             raise ValueError("A private target must be registered; set register=true.")
@@ -739,8 +742,8 @@ class TargetService:
                 requested_private=request.private,
                 private_references=private_references,
             )
-            # The test request goes out only once the request is otherwise valid. The target records the result, so
-            # the response reports it in ``health``.
+            # The test request goes out only once the request is otherwise valid, and before anything is saved or
+            # registered. The target records the result, so the response reports it in ``health``.
             if request.persist:
                 if check_health:
                     await _check_new_target_health_async(target_obj)
@@ -1196,9 +1199,14 @@ class CredentialUpdateConflictError(ValueError):
 
 
 async def _check_new_target_health_async(target: PromptTarget) -> None:
-    """Send a new target one test request, unless health checks are off; the target records the result."""
-    if target_health_checks_enabled():
-        await check_target_health_async(target=target)
+    """
+    Send a new target one test request, unless health checks are off, and refuse it if it can't be used.
+
+    Raises:
+        TargetUnhealthyError: If the provider rejects the target's credentials, has no such model or deployment, or
+            can't be reached.
+    """
+    await ensure_targets_healthy_async(targets=[target])
 
 
 @lru_cache(maxsize=1)

@@ -378,7 +378,7 @@ If `true`, suppresses print statements during initialization. Useful for non-int
 
 ### `target_health_checks`
 
-Whether scenarios and attacks check their targets before using them, and the backend API checks a target when creating it (see [target health checks](../code/targets/0_prompt_targets.md#target-health-checks)). Set `false` for offline runs, mocked targets, or tests that count requests. Checks are on by default. Omitted, a start keeps the process's current setting, and a live reinitialization turns the checks back on.
+Whether scenarios and attacks check their targets before using them, and the backend API checks a target before creating it, refusing one that can't be used (see [target health checks](../code/targets/0_prompt_targets.md#target-health-checks)). Set `false` for offline runs, mocked targets, or tests that count requests. Checks are on by default. Omitted, a start keeps the process's current setting, and a live reinitialization turns the checks back on.
 
 ### `server`
 

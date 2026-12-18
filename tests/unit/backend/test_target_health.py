@@ -19,6 +19,7 @@ from pyrit.backend.mappers import target_object_to_instance
 from pyrit.backend.models import CreateTargetRequest
 from pyrit.backend.routes.targets import router
 from pyrit.backend.services import TargetService
+from pyrit.exceptions import TargetUnhealthyError
 from pyrit.models import Message, TargetHealthProblem, TargetHealthStatus
 from pyrit.models.catalog import TargetInstance
 from pyrit.prompt_target import check_target_health_async
@@ -74,20 +75,18 @@ def _post_target(service: TargetService, *, target_type: str) -> tuple[int, dict
 @pytest.mark.usefixtures("target_health_checks_on")
 class TestRegistrationHealth:
     @pytest.mark.parametrize("persist", [False, True], ids=["temporary", "saved"])
-    async def test_unhealthy_target_is_registered_and_saved_with_its_health(
+    async def test_unhealthy_target_is_refused_without_registering_or_saving_it(
         self, service: TargetService, tmp_path: Path, persist: bool
     ) -> None:
         request = CreateTargetRequest(name="rejected", type="_RejectingTarget", persist=persist)
 
-        created = await service.create_target_async(request=request, recipes_source=str(tmp_path), check_health=True)
+        with pytest.raises(TargetUnhealthyError, match="HTTP 401") as error:
+            await service.create_target_async(request=request, recipes_source=str(tmp_path), check_health=True)
 
-        assert isinstance(created, TargetInstance)
-        assert created.health is not None
-        assert created.health.status is TargetHealthStatus.UNHEALTHY
-        assert created.health.problem is TargetHealthProblem.CREDENTIALS_REJECTED
-        assert "HTTP 401" in created.health.reason
-        assert service.get_target_object(target_registry_name="rejected") is not None
-        assert (tmp_path / "targets").exists() is persist
+        [(_, health)] = error.value.unhealthy_targets
+        assert health.problem is TargetHealthProblem.CREDENTIALS_REJECTED
+        assert service.get_target_object(target_registry_name="rejected") is None
+        assert not (tmp_path / "targets").exists()
 
     @pytest.mark.parametrize(
         ("target_type", "status"),
@@ -109,12 +108,12 @@ class TestRegistrationHealth:
         request = CreateTargetRequest(name="rejected", type="_RejectingTarget", allow_credential_updates=True)
 
         with (
-            patch("pyrit.backend.services.target_service.check_target_health_async") as check_health,
+            patch("pyrit.backend.services.target_service.ensure_targets_healthy_async") as ensure_healthy,
             pytest.raises(ValueError, match="can't update its credentials"),
         ):
             await service.create_target_async(request=request, check_health=True)
 
-        check_health.assert_not_awaited()
+        ensure_healthy.assert_not_awaited()
 
     async def test_target_is_not_checked_unless_asked(self, service: TargetService) -> None:
         created = await service.create_target_async(
@@ -127,16 +126,19 @@ class TestRegistrationHealth:
         assert isinstance(target, _AnsweringTarget)
         assert target.prompt_sent == []
 
-    @pytest.mark.parametrize(
-        ("target_type", "status"), [("_AnsweringTarget", "healthy"), ("_RejectingTarget", "unhealthy")]
-    )
-    def test_create_route_creates_the_target_and_reports_its_health(
-        self, service: TargetService, target_type: str, status: str
-    ) -> None:
-        status_code, body = _post_target(service, target_type=target_type)
+    def test_create_route_refuses_an_unhealthy_target_with_the_reason(self, service: TargetService) -> None:
+        status_code, body = _post_target(service, target_type="_RejectingTarget")
+
+        assert status_code == 400
+        assert "wasn't created" in body["detail"]
+        assert "HTTP 401" in body["detail"]
+        assert service.get_target_object(target_registry_name="created") is None
+
+    def test_create_route_reports_the_health_of_a_created_target(self, service: TargetService) -> None:
+        status_code, body = _post_target(service, target_type="_AnsweringTarget")
 
         assert status_code == 201
-        assert body["health"]["status"] == status
+        assert body["health"]["status"] == "healthy"
         assert service.get_target_object(target_registry_name="created") is not None
 
     async def test_custom_target_is_sent_no_test_request(self, service: TargetService) -> None:
@@ -153,16 +155,13 @@ class TestRegistrationHealth:
 
 @pytest.mark.usefixtures("target_health_checks_on")
 class TestPrivateTargetHealth:
-    async def test_private_target_that_cant_be_used_is_registered_with_its_health(self, service: TargetService) -> None:
+    async def test_private_target_that_cant_be_used_is_refused(self, service: TargetService) -> None:
         request = CreateTargetRequest(name="mine", type="_RejectingTarget", private=True)
 
         with caller_principal_scope("alice"):
-            created = await service.create_target_async(request=request, check_health=True)
-            assert service.get_target_object(target_registry_name="mine") is not None
-
-        assert isinstance(created, TargetInstance)
-        assert created.health is not None
-        assert created.health.problem is TargetHealthProblem.CREDENTIALS_REJECTED
+            with pytest.raises(TargetUnhealthyError, match="HTTP 401"):
+                await service.create_target_async(request=request, check_health=True)
+            assert service.get_target_object(target_registry_name="mine") is None
 
     async def test_only_the_owner_can_check_a_private_target(self, service: TargetService) -> None:
         with caller_principal_scope("alice"):
