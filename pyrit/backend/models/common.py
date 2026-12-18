@@ -14,7 +14,7 @@ from uuid import UUID
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from pydantic.main import IncEx
 
-from pyrit.models import DatasetExampleSelectionErrorCode
+from pyrit.models import DatasetExampleProblem, DatasetExampleSelectionErrorCode
 from pyrit.models.request_limits import (
     MAX_IDENTIFIER_LENGTH,
     MAX_ITEMS,
@@ -179,6 +179,13 @@ class DatasetExampleSelectionProblemDetail(ProblemDetail):
     code: DatasetExampleSelectionErrorCode = Field(..., description="Stable selection error code")
     selection_key: str | None = Field(None, description="Browse key of the offending reference, when there is one")
     example_id: UUID | None = Field(None, description="Example id of the offending reference, when there is one")
+    problems: list[DatasetExampleProblem] | None = Field(
+        None,
+        description=(
+            "Every offending entry by its position in example_selection.examples, when the error is about entries; "
+            "code, selection_key, and example_id describe the first"
+        ),
+    )
 
 
 class NotSaveableProblemDetail(ProblemDetail):

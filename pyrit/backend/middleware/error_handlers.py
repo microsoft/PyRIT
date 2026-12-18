@@ -61,14 +61,16 @@ def register_error_handlers(app: FastAPI) -> None:
         Return exact-selection failures with their stable code as structured data.
 
         Registered for the specific class, so it wins over the ``ValueError`` handler by MRO.
-        A changed stored example (``stale``) is 409; every other code is 400. ``detail`` keeps
-        the ``<code>: ...`` message, and ``code``, ``selection_key``, and ``example_id`` carry
-        the same information as fields clients can branch on without parsing it.
+        Changed or deleted stored examples (``stale``, ``missing``) are 409; every other code is
+        400. ``detail`` keeps the ``<code>: ...`` message, and ``code``, ``selection_key``, and
+        ``example_id`` carry the first problem as fields clients can branch on without parsing it.
+        ``problems`` lists every offending entry by position.
 
         Returns:
             JSONResponse: An RFC 7807 problem with the selection error's code and reference.
         """
-        status_code = status.HTTP_409_CONFLICT if exc.code == "stale" else status.HTTP_400_BAD_REQUEST
+        changed = exc.code in ("stale", "missing")
+        status_code = status.HTTP_409_CONFLICT if changed else status.HTTP_400_BAD_REQUEST
         problem = DatasetExampleSelectionProblemDetail(
             type="/errors/dataset-example-selection",
             title="Dataset example selection failed",
@@ -78,6 +80,7 @@ def register_error_handlers(app: FastAPI) -> None:
             code=exc.code,
             selection_key=exc.selection_key,
             example_id=exc.example_id,
+            problems=exc.problems or None,
         )
         return JSONResponse(
             status_code=status_code,

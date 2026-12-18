@@ -17,6 +17,7 @@ from pyrit.models import (
     ScenarioDatasetSizeEstimate,
     ScenarioDatasetSummary,
     ScenarioDefaultRunSizeEstimate,
+    ScenarioExactSelection,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateCondition,
@@ -26,7 +27,7 @@ from pyrit.models import (
     SeedGroupIssue,
     SeedGroupOutcome,
 )
-from pyrit.models.catalog import RunScenarioRequest, ScenarioExactSelection
+from pyrit.models.catalog import RunScenarioRequest
 
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])

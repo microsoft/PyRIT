@@ -12,7 +12,7 @@ import logging
 import ntpath
 import posixpath
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from fnmatch import translate
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
@@ -30,6 +30,8 @@ from pyrit.backend.models.datasets import (
     SeedExampleDetailResponse,
     SeedExampleListResponse,
     SeedExampleSummary,
+    SeedGroupSearchItem,
+    SeedGroupSearchResponse,
     SeedMemberView,
     SeedPreviewMedia,
 )
@@ -317,6 +319,94 @@ class DatasetService:
         return SeedExampleListResponse(
             items=items,
             version=version,
+            pagination=PaginationInfo(
+                limit=limit, has_more=next_after is not None, next_cursor=next_cursor, prev_cursor=cursor
+            ),
+            total=total,
+        )
+
+    async def search_seed_groups_async(
+        self,
+        *,
+        selection_keys: Mapping[str, str],
+        cursor_scope: str,
+        limit: int,
+        cursor: str | None = None,
+        search: str | None = None,
+        data_types: Sequence[PromptDataType] | None = None,
+        harm_categories: Sequence[str] | None = None,
+        seed_types: Sequence[SeedType] | None = None,
+    ) -> SeedGroupSearchResponse:
+        """
+        List one page of the stored seed groups of several named datasets together, newest first.
+
+        Rows are summarized as ``list_seed_examples_async`` summarizes them. A seed group stored in two
+        datasets is two rows, and every filter must be matched within one row's dataset.
+
+        Args:
+            selection_keys (Mapping[str, str]): The ``selection_key`` of each dataset to search, by name.
+            cursor_scope (str): What else a cursor is valid only for, such as the scenario searched for.
+            limit (int): The maximum number of seed groups to return.
+            cursor (str | None): The ``next_cursor`` of the previous page.
+            search (str | None): Literal text that the value of a text prompt or objective must contain,
+                ignoring case.
+            data_types (Sequence[PromptDataType] | None): Match groups with a member of any of these data types.
+            harm_categories (Sequence[str] | None): Match groups with a member in any of these harm categories.
+            seed_types (Sequence[SeedType] | None): Match groups with a member of any of these seed types.
+
+        Returns:
+            SeedGroupSearchResponse: The page without issue marks, its pagination data, and the number of
+                matching seed groups.
+
+        Raises:
+            ValueError: If the cursor is not valid for these datasets and filters.
+        """
+        validate_text_search(value=search, pattern=None)
+        fingerprint = fingerprint_filters(
+            filters={
+                "scope": cursor_scope,
+                "dataset_names": sorted(selection_keys),
+                "data_types": data_types or None,
+                "harm_categories": [category.lower() for category in harm_categories] if harm_categories else None,
+                "seed_types": seed_types or None,
+                "search": search or None,
+            }
+        )
+        after = decode_keyset_cursor(cursor=cursor, fingerprint=fingerprint)
+        if cursor and after is None:
+            raise ValueError("The cursor is not valid for these datasets and filters")
+        if not selection_keys:
+            empty = PaginationInfo(limit=limit, has_more=False, next_cursor=None, prev_cursor=cursor)
+            return SeedGroupSearchResponse(items=[], pagination=empty, total=0)
+        examples, total, next_after = await self._memory.get_dataset_seed_examples_async(
+            dataset_names=list(selection_keys),
+            limit=limit,
+            after=after,
+            data_types=data_types,
+            harm_categories=harm_categories,
+            seed_types=seed_types,
+            value_search=search,
+        )
+        items = []
+        for (name, example_id), seeds in examples.items():
+            summary = await self._summarize_async(
+                selection_key=selection_keys[name], example_id=example_id, seeds=seeds
+            )
+            items.append(
+                SeedGroupSearchItem(**summary.model_dump(), dataset_name=name, selection_key=selection_keys[name])
+            )
+        next_cursor = (
+            encode_keyset_cursor(
+                timestamp=next_after.timestamp,
+                identifier=next_after.identifier,
+                fingerprint=fingerprint,
+                name=next_after.name,
+            )
+            if next_after
+            else None
+        )
+        return SeedGroupSearchResponse(
+            items=items,
             pagination=PaginationInfo(
                 limit=limit, has_more=next_after is not None, next_cursor=next_cursor, prev_cursor=cursor
             ),

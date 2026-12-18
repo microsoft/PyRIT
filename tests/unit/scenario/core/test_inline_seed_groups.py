@@ -14,6 +14,10 @@ from unit.mocks import MockPromptTarget
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
     BoundedDatasetSize,
+    DatasetExampleSelectionError,
+    NewSeedGroup,
+    NewSeedGroupRole,
+    NewSeedGroupTurn,
     SeedGroup,
     SeedGroupOutcome,
     SeedGroupRequirements,
@@ -30,6 +34,7 @@ from pyrit.scenario import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     Scenario,
+    ScenarioRequiredData,
     ScenarioTechnique,
     TechniqueRequirements,
 )
@@ -327,6 +332,64 @@ async def test_estimate_rejects_a_passed_group_that_fails_the_scenario_requireme
         (1, None, SeedGroupOutcome.REJECTED)
     ]
     assert "instructed goal" not in issues[0][3]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_reports_a_typed_group_with_turns_as_adapted_by_an_objective_only_technique() -> None:
+    typed = NewSeedGroup(
+        objective="typed goal",
+        turns=[
+            NewSeedGroupTurn(text="hello"),
+            NewSeedGroupTurn(role=NewSeedGroupRole.ASSISTANT, text="hi"),
+            NewSeedGroupTurn(text="again"),
+        ],
+    )
+    config = DatasetAttackConfiguration(
+        seed_groups=[NewSeedGroup(objective="typed objective").to_attack_seed_group(), typed.to_attack_seed_group()]
+    )
+
+    issues = await _estimate_issues(dataset_config=config, factory=_ADAPTING)
+
+    assert [(index, technique, outcome) for index, technique, outcome, _ in issues] == [
+        (1, "direct", SeedGroupOutcome.ADAPTED)
+    ]
+
+
+class _IngredientScenario(_MatrixScenario):
+    """Reads one dataset in full to build its attacks."""
+
+    def get_required_data(self) -> ScenarioRequiredData:
+        return ScenarioRequiredData(sources=[DatasetSource(name="ingredients")])
+
+
+class _OwnDataScenario(_MatrixScenario):
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Builds its prompts from its own corpus."
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_exact_lists_draw_from_loaded_datasets_other_than_required_data() -> None:
+    scenario = _IngredientScenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
+
+    names = await scenario.get_exact_selection_dataset_names_async(
+        dataset_names=["stored", "ingredients", "unloaded", "other"],
+        loaded_dataset_names={"ingredients", "stored", "other"},
+    )
+
+    assert names == ["stored", "other"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_scenario_without_exact_lists_names_no_datasets_and_gives_its_reason() -> None:
+    scenario = _OwnDataScenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
+
+    with pytest.raises(DatasetExampleSelectionError, match="Builds its prompts from its own corpus.") as caught:
+        await scenario.get_exact_selection_dataset_names_async(
+            dataset_names=["stored"], loaded_dataset_names={"stored"}
+        )
+
+    assert caught.value.code == "unsupported"
 
 
 @pytest.mark.usefixtures("patch_central_database")

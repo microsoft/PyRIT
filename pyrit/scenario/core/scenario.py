@@ -44,6 +44,7 @@ from pyrit.models import (
     BoundedDatasetSize,
     ComponentIdentifier,
     ComponentType,
+    DatasetExampleSelectionError,
     DatasetFetchPolicy,
     DatasetLimitInput,
     DatasetLimitState,
@@ -1501,7 +1502,7 @@ class Scenario(ABC):
             list[GroupOutcome]: One outcome per group and technique or baseline, unchanged groups included.
         """
         try:
-            factories: Mapping[str, AttackTechniqueFactory] = self._get_dataset_technique_factories()
+            factories = self._get_dataset_technique_factories()
         except (TechniqueResolutionError, RuntimeError):
             # RuntimeError: the technique registry is empty; launch reports it if the scenario reads it.
             factories = {}
@@ -1573,6 +1574,35 @@ class Scenario(ABC):
                 continue
             compatible.append(name)
         return compatible
+
+    async def get_exact_selection_dataset_names_async(
+        self, *, dataset_names: Sequence[str], loaded_dataset_names: Collection[str]
+    ) -> list[str]:
+        """
+        Return the stored datasets an exact seed-group list for this scenario can draw from.
+
+        These are the loaded datasets ``get_compatible_dataset_names_async`` returns, without the
+        ingredient datasets the scenario reads in full as required data.
+
+        Args:
+            dataset_names (Sequence[str]): Named catalog datasets, in the order to return them.
+            loaded_dataset_names (Collection[str]): The catalog datasets whose seeds are stored.
+
+        Returns:
+            list[str]: The dataset names, in input order.
+
+        Raises:
+            DatasetExampleSelectionError: ``unsupported``, with the scenario's reason, if it doesn't
+                run exact seed-group lists.
+        """
+        unsupported_reason = self.get_exact_selection_unsupported_reason()
+        if unsupported_reason is not None:
+            raise DatasetExampleSelectionError(code="unsupported", detail=unsupported_reason)
+        compatible = await self.get_compatible_dataset_names_async(
+            dataset_names=dataset_names, loaded_dataset_names=loaded_dataset_names
+        )
+        required = set(self._required_data.dataset_names) if self._required_data is not None else set()
+        return [name for name in compatible if name in loaded_dataset_names and name not in required]
 
     def _get_permitted_dataset_names(self) -> set[str] | None:
         """Return source restrictions including required ingredients, or None for a general catalog."""
