@@ -6,7 +6,7 @@
 from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import Annotated, Any, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 from uuid import UUID
 
 from pydantic import (
@@ -21,12 +21,14 @@ from pydantic import (
 )
 
 from pyrit.models.dataset_limit import normalize_dataset_limit
-from pyrit.models.literals import ChatMessageRole, PromptDataType
 from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, MAX_TEXT_LENGTH
 from pyrit.models.seeds.attack_seed_group import AttackSeedGroup
 from pyrit.models.seeds.seed_objective import SeedObjective
 from pyrit.models.seeds.seed_origin import SeedOrigin
 from pyrit.models.seeds.seed_prompt import SeedPrompt
+
+if TYPE_CHECKING:
+    from pyrit.models.literals import PromptDataType
 
 # Matches the browse ``selection_key`` query limit (``MAX_CURSOR_LENGTH``).
 MAX_SELECTION_KEY_LENGTH = 1_024
@@ -214,38 +216,12 @@ class DatasetExampleReference(BaseModel):
     fingerprint: str = Field(pattern=_FINGERPRINT_PATTERN)
 
 
-class NewSeedGroupRole(StrEnum):
-    """Who speaks a turn of a typed seed group."""
-
-    USER = "user"
-    ASSISTANT = "assistant"
-    SYSTEM = "system"
-
-
-class NewSeedGroupMediaType(StrEnum):
-    """The kind of file a typed seed group turn carries."""
-
-    IMAGE_PATH = "image_path"
-    AUDIO_PATH = "audio_path"
-
-
-_TURN_ROLES: dict[NewSeedGroupRole, ChatMessageRole] = {
-    NewSeedGroupRole.USER: "user",
-    NewSeedGroupRole.ASSISTANT: "assistant",
-    NewSeedGroupRole.SYSTEM: "system",
-}
-_MEDIA_DATA_TYPES: dict[NewSeedGroupMediaType, PromptDataType] = {
-    NewSeedGroupMediaType.IMAGE_PATH: "image_path",
-    NewSeedGroupMediaType.AUDIO_PATH: "audio_path",
-}
-
-
 class NewSeedGroupMedia(BaseModel):
     """One image or audio file in a typed turn, by reference rather than by content."""
 
     model_config = ConfigDict(extra="forbid")
 
-    data_type: NewSeedGroupMediaType
+    data_type: Literal["image_path", "audio_path"]
     value: str = Field(
         min_length=1,
         max_length=_MAX_MEDIA_VALUE_LENGTH,
@@ -270,18 +246,13 @@ class NewSeedGroupMedia(BaseModel):
             "inline base64 and data URIs are not accepted."
         )
 
-    @property
-    def prompt_data_type(self) -> PromptDataType:
-        """The prompt data type a seed for this media carries."""
-        return _MEDIA_DATA_TYPES[self.data_type]
-
 
 class NewSeedGroupTurn(BaseModel):
     """One turn of a typed seed group: text, media, or both."""
 
     model_config = ConfigDict(extra="forbid")
 
-    role: NewSeedGroupRole = NewSeedGroupRole.USER
+    role: Literal["user", "assistant", "system"] = "user"
     text: str | None = Field(None, max_length=MAX_TEXT_LENGTH)
     media: list[NewSeedGroupMedia] = Field(default_factory=list, max_length=MAX_ITEMS)
 
@@ -304,12 +275,12 @@ class NewSeedGroupTurn(BaseModel):
         contents: list[tuple[str, PromptDataType]] = []
         if self.text and self.text.strip():
             contents.append((self.text, "text"))
-        contents.extend((media.value, media.prompt_data_type) for media in self.media)
+        contents.extend((media.value, media.data_type) for media in self.media)
         return [
             SeedPrompt(
                 value=value,
                 data_type=data_type,
-                role=_TURN_ROLES[self.role],
+                role=self.role,
                 sequence=sequence,
                 origin=SeedOrigin.USER,
                 is_jinja_template=False,

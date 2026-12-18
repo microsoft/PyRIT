@@ -241,12 +241,15 @@ can't (for example, a scenario that builds its prompts from its own corpus), and
 
 Find stored seed groups with
 `POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. It searches every
-loaded dataset the scenario can draw from (its compatible datasets, without the ones it
-reads in full as required data), or the `dataset_names` you send from those. It takes
-the estimate's scan settings (`techniques`, `technique_override`, `include_baseline`,
-targets, `scenario_params`, `objective_scorer`) and the filters `search`, `seed_types`,
-`harm_categories`, and `data_types`, newest first, paged with `limit` and `cursor`.
-Each item is a seed-example summary with its `dataset_name`, `selection_key`, and
+loaded dataset the scenario can draw from (the ones its dataset options permit, without
+the ones it reads in full as required data), or the `dataset_names` you send from those.
+A dataset isn't left out because some of its rows don't fit the scenario; those rows are
+marked. It takes the estimate's scan settings (`techniques`, `technique_override`,
+`include_baseline`, targets, `scenario_params`, `objective_scorer`) and the filters
+`search`, `seed_types`, `harm_categories`, and `data_types`, newest first, paged with
+`limit` and `cursor`. The response's `dataset_names` lists the datasets searched, in
+catalog order, so a search without `dataset_names` names every dataset you can pick
+from. Each item is a seed-example summary with its `dataset_name`, `selection_key`, and
 `fingerprint`. Rows are marked, not hidden: `seed_group_issues` gives the issues the
 estimate of an exact list of the page's rows reports under the same settings, by position
 in `items`, so `total` and paging stay exact. A row that can't be built into a seed group

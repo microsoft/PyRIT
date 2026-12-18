@@ -7,14 +7,13 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pyrit.backend.services.dataset_example_fingerprint import (
     dataset_example_fingerprint,
     parse_dataset_selection_key,
 )
-from pyrit.backend.services.media_persistence import persist_media_value_async
+from pyrit.backend.services.media_persistence import persist_media_value_async, validate_local_media_path_async
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     STAGED_UPLOAD_PREFIX,
@@ -248,19 +247,22 @@ async def _persist_group_media_async(*, group: NewSeedGroup, index: int, created
 
 async def _stored_media_value_async(*, media: NewSeedGroupMedia, index: int, created_paths: list[str]) -> str:
     value = media.value
-    is_reference = value.startswith(STAGED_UPLOAD_PREFIX) or value.lower().startswith(("http://", "https://"))
-    # Media persistence reads any other value that isn't a file as base64, so a missing file must stop here.
-    if not is_reference and not await asyncio.to_thread(Path(value).is_file):
+    try:
+        if value.startswith(STAGED_UPLOAD_PREFIX) or value.lower().startswith(("http://", "https://")):
+            result = await persist_media_value_async(
+                value=value, data_type=media.data_type, mime_type=media.mime_type, created_paths=created_paths
+            )
+            return result.value
+        # Any other value is a stored path. Media persistence would read a value that isn't a file as
+        # base64, so check it here: containment first, so a launch can't learn what exists outside storage.
+        path = await validate_local_media_path_async(path=value)
+    except ValueError as exc:
+        raise DatasetExampleSelectionError(code="media_unavailable", index=index, detail=str(exc)) from exc
+    if not await asyncio.to_thread(path.is_file):
         raise DatasetExampleSelectionError(
             code="media_unavailable", index=index, detail="A media file this seed group uses no longer exists."
         )
-    try:
-        result = await persist_media_value_async(
-            value=value, data_type=media.prompt_data_type, mime_type=media.mime_type, created_paths=created_paths
-        )
-    except ValueError as exc:
-        raise DatasetExampleSelectionError(code="media_unavailable", index=index, detail=str(exc)) from exc
-    return result.value
+    return str(path)
 
 
 def selected_examples_dataset_configuration(

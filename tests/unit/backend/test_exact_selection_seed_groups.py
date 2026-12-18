@@ -3,6 +3,7 @@
 
 """Exact lists of stored and typed seed groups: row issues, listed problems, launch media, and search."""
 
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -26,8 +27,8 @@ from pyrit.models import (
     DatasetExampleSelectionError,
     NewSeedGroup,
     NewSeedGroupMedia,
-    NewSeedGroupMediaType,
     NewSeedGroupTurn,
+    ScenarioResult,
     Seed,
     SeedGroupRequirements,
     SeedObjective,
@@ -277,7 +278,7 @@ async def test_launch_names_the_typed_row_whose_upload_expired(client: AsyncClie
 
 
 def _image_group(objective: str, value: str, *, mime_type: str | None = None) -> NewSeedGroup:
-    media = NewSeedGroupMedia(data_type=NewSeedGroupMediaType.IMAGE_PATH, value=value, mime_type=mime_type)
+    media = NewSeedGroupMedia(data_type="image_path", value=value, mime_type=mime_type)
     return NewSeedGroup(objective=objective, turns=[NewSeedGroupTurn(text="look", media=[media])])
 
 
@@ -346,6 +347,56 @@ async def test_launch_saves_typed_media_and_a_rerun_keeps_the_stored_file(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_a_saved_typed_media_run_restores_for_rerun_and_resumes_without_new_media(
+    sqlite_instance: MemoryInterface, tmp_path: Path
+) -> None:
+    registry = _run_registry()
+    with patch.object(staged_media_store, "_directory", tmp_path / "uploads"):
+        upload = await staged_media_store.stage_async(PNG)
+        await _prepare_async(
+            registry=registry,
+            selection=DatasetExampleSelection(examples=[_image_group("image goal", upload, mime_type="image/png")]),
+        )
+    (path,) = _saved_media_values(registry)
+    stored = MagicMock(spec=ScenarioResult)
+    stored.id = uuid4()
+    # The saved launch request goes through JSON, as the stored run's metadata does.
+    saved = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"][_LAUNCH_REQUEST_METADATA_KEY]
+    stored.metadata = {_LAUNCH_REQUEST_METADATA_KEY: json.loads(json.dumps(saved))}
+    stored.scenario_identifier = MagicMock(techniques=["direct"], datasets=None, params={})
+    stored.labels = {}
+    stored.operation_id = None
+    files = _media_files(sqlite_instance)
+    service = ScenarioRunService()
+    resume_registry = _run_registry()
+
+    with (
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=resume_registry),
+        patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
+        patch.object(type(service._configuration_resolver), "resolve_target", return_value=MockPromptTarget()),
+        patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
+        patch.object(service, "_validate_rerun_references"),
+        patch.object(staged_media_store, "read_async", side_effect=AssertionError("no upload is read again")),
+    ):
+        rerun = await service.get_launch_configuration_async(str(stored.id))
+        await service._prepare_run_async(
+            request=RunScenarioRequest(
+                scenario_name=SCENARIO_NAME, target_name="target", scenario_result_id=str(stored.id)
+            )
+        )
+
+    # A rerun launches the stored file; resume runs the stored seed groups, writing and reading no media.
+    assert rerun is not None
+    assert rerun.example_selection is not None
+    (group,) = rerun.example_selection.examples
+    assert isinstance(group, NewSeedGroup)
+    assert [media.value for media in group.turns[0].media] == [path]
+    assert resume_registry.create_and_initialize_async.call_args.kwargs["dataset_config"]._inline_attack_groups() == []
+    assert _media_files(sqlite_instance) == files
+    assert Path(path).read_bytes() == PNG
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_a_failed_launch_removes_the_media_it_saved_and_keeps_stored_files(
     sqlite_instance: MemoryInterface, managed_media_path: Path, tmp_path: Path
 ) -> None:
@@ -370,12 +421,20 @@ async def test_a_failed_launch_removes_the_media_it_saved_and_keeps_stored_files
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("location", ["gone", "outside"])
+@pytest.mark.parametrize(
+    ("location", "detail"),
+    [
+        ("gone", "no longer exists"),
+        # An outside path is refused the same way whether or not it exists, so a launch can't probe the server.
+        ("outside_existing", "outside the allowed results directory"),
+        ("outside_missing", "outside the allowed results directory"),
+    ],
+)
 async def test_launch_names_the_typed_row_whose_stored_file_it_cannot_use(
-    sqlite_instance: MemoryInterface, managed_media_path: Path, tmp_path: Path, location: str
+    sqlite_instance: MemoryInterface, managed_media_path: Path, tmp_path: Path, location: str, detail: str
 ) -> None:
     path = managed_media_path.with_name("gone.png") if location == "gone" else tmp_path / "outside.png"
-    if location == "outside":
+    if location == "outside_existing":
         path.write_bytes(PNG)
     registry = _run_registry()
     selection = DatasetExampleSelection(examples=[NewSeedGroup(objective="goal"), _image_group("image", str(path))])
@@ -385,6 +444,7 @@ async def test_launch_names_the_typed_row_whose_stored_file_it_cannot_use(
 
     assert caught.value.code == "media_unavailable"
     assert [(problem.index, problem.code) for problem in caught.value.problems] == [(1, "media_unavailable")]
+    assert detail in str(caught.value)
     assert str(path) not in str(caught.value)
     registry.create_and_initialize_async.assert_not_called()
 
@@ -423,6 +483,8 @@ async def test_search_pages_across_the_scenarios_loaded_datasets(
             break
 
     assert whole["total"] == 4
+    # The searched datasets are the loaded ones the scenario can draw from; the provider-only one isn't loaded.
+    assert all(page["dataset_names"] == [FIRST, SECOND] for page in [whole, *pages])
     assert sorted(_found(whole)) == [
         (FIRST, "first conversation"),
         (FIRST, "first goal"),
@@ -462,6 +524,7 @@ async def test_search_filters_rows_and_keeps_their_issue_marks(
     payload = response.json()
     assert sorted(_found(payload)) == expected
     assert payload["total"] == len(expected)
+    assert payload["dataset_names"] == filters.get("dataset_names", [FIRST, SECOND])
     marked = [payload["items"][issue["index"]]["preview"] for issue in payload["seed_group_issues"]]
     assert sorted(marked) == sorted(objective for _, objective in expected if "conversation" in objective)
 

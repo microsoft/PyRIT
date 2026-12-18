@@ -42,6 +42,7 @@ from pyrit.backend.models import (
 )
 from pyrit.backend.services.dataset_example_selection import persist_selection_media_async
 from pyrit.backend.services.live_attack_reader import LiveAttack
+from pyrit.backend.services.media_persistence import remove_created_media_async
 from pyrit.backend.services.pagination import (
     decode_keyset_cursor,
     encode_keyset_cursor,
@@ -1139,20 +1140,13 @@ class ScenarioRunService:
                 )
         except BaseException:
             # The run is stored only when initialization succeeds, so nothing refers to these files yet.
-            await self._remove_launch_media_async(paths=created_paths)
+            # A cleanup failure is logged; the launch's own error is the one reported.
+            try:
+                await remove_created_media_async(memory=self._memory, paths=created_paths)
+            except Exception:
+                logger.exception("Failed to remove media written for a launch that didn't start")
             raise
         return _PreparedRun(scenario=scenario, adversarial_target=adversarial_target)
-
-    async def _remove_launch_media_async(self, *, paths: list[str]) -> None:
-        """Remove the media files a failed launch wrote, keeping the launch's own error."""
-        storage = self._memory.results_storage_io
-        for path in paths:
-            try:
-                if storage is None:
-                    raise RuntimeError("Results storage is not configured.")
-                await storage.delete_file_async(path)
-            except Exception:
-                logger.exception("Failed to remove media written for a launch that didn't start: %s", path)
 
     async def _example_selection_for_run_async(self, *, request: RunScenarioRequest) -> DatasetExampleSelection | None:
         """

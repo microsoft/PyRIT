@@ -287,6 +287,13 @@ class SeedGroupSearchResponse(BaseModel):
     items: list[SeedGroupSearchItem]
     pagination: PaginationInfo
     total: int = Field(..., description="Number of seed groups that match the filters")
+    dataset_names: list[str] = Field(
+        ...,
+        description=(
+            "The datasets searched, in catalog order: the requested ones, or else every loaded dataset "
+            "an exact list for the scenario can draw from under these scan settings"
+        ),
+    )
     seed_group_issues: list[SeedGroupIssue] = Field(
         default_factory=list,
         description=(

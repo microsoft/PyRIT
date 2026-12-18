@@ -7,16 +7,17 @@ import logging
 import random
 from contextlib import AbstractContextManager
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import PromptSendingAttack
+from pyrit.memory import MemoryInterface
 from pyrit.models import (
     BoundedDatasetSize,
     DatasetExampleSelectionError,
     NewSeedGroup,
-    NewSeedGroupRole,
     NewSeedGroupTurn,
     SeedGroup,
     SeedGroupOutcome,
@@ -340,7 +341,7 @@ async def test_estimate_reports_a_typed_group_with_turns_as_adapted_by_an_object
         objective="typed goal",
         turns=[
             NewSeedGroupTurn(text="hello"),
-            NewSeedGroupTurn(role=NewSeedGroupRole.ASSISTANT, text="hi"),
+            NewSeedGroupTurn(role="assistant", text="hi"),
             NewSeedGroupTurn(text="again"),
         ],
     )
@@ -377,6 +378,36 @@ async def test_exact_lists_draw_from_loaded_datasets_other_than_required_data() 
     )
 
     assert names == ["stored", "other"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_exact_lists_draw_from_a_loaded_dataset_holding_rows_the_scenario_rejects(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    group_id = uuid4()
+    instructed = [
+        SeedObjective(value="instructed goal", dataset_name="instructed", prompt_group_id=group_id),
+        SeedPrompt(
+            value="instructions", role="system", sequence=0, dataset_name="instructed", prompt_group_id=group_id
+        ),
+    ]
+    await sqlite_instance.add_seeds_to_memory_async(seeds=instructed, added_by="test")
+    scenario = _UserPromptsOnlyScenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
+
+    compatible = await scenario.get_compatible_dataset_names_async(
+        dataset_names=["instructed"], loaded_dataset_names={"instructed"}
+    )
+    with patch.object(
+        DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", side_effect=AssertionError("not read")
+    ):
+        names = await scenario.get_exact_selection_dataset_names_async(
+            dataset_names=["instructed", "unloaded"], loaded_dataset_names={"instructed"}
+        )
+
+    # A named run can't use the dataset; an exact list can still pick its other rows, and the rejected row is marked.
+    assert compatible == []
+    assert names == ["instructed"]
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -1429,10 +1429,11 @@ class Scenario(ABC):
         config = self._dataset_config
         if self._required_data is not None:
             return None
-        if config._seed_groups is not None:
-            passed = config._inline_attack_groups() or []
+        passed = config._passed_seed_groups()
+        if passed is not None:
             if not passed:
                 return []
+            # The population holds the same group objects, so each issue finds its group's position.
             population = await config.get_attack_groups_by_dataset_async(apply_sampling=False)
             return await asyncio.to_thread(self._get_seed_group_issues, passed=passed, population=population)
         if self.get_dataset_requirements() == SeedGroupRequirements():
@@ -1453,9 +1454,9 @@ class Scenario(ABC):
         List each passed group the scenario rejects, or a technique or the baseline skips or adapts.
 
         A group that fails ``get_dataset_requirements`` is ``rejected`` and not assessed further. The
-        scenario's checks of the remaining selection as a whole still raise. A technique the objective
-        target can't run skips every remaining group. Techniques that can't be resolved yet are left
-        to initialization.
+        scenario's own population checks of the remaining groups, whether of one group or of all, still
+        raise, without an index. A technique the objective target can't run skips every remaining group.
+        Techniques that can't be resolved yet are left to initialization.
 
         Args:
             passed (list[AttackSeedGroup]): The passed seed groups, in the order given.
@@ -1581,8 +1582,10 @@ class Scenario(ABC):
         """
         Return the stored datasets an exact seed-group list for this scenario can draw from.
 
-        These are the loaded datasets ``get_compatible_dataset_names_async`` returns, without the
-        ingredient datasets the scenario reads in full as required data.
+        These are the loaded datasets the scenario's dataset options permit, without the ingredient
+        datasets it reads in full as required data. Their contents aren't read: an exact list is
+        judged row by row, so a row the scenario can't run is marked when its list is estimated
+        rather than hidden by leaving out its dataset.
 
         Args:
             dataset_names (Sequence[str]): Named catalog datasets, in the order to return them.
@@ -1594,15 +1597,21 @@ class Scenario(ABC):
         Raises:
             DatasetExampleSelectionError: ``unsupported``, with the scenario's reason, if it doesn't
                 run exact seed-group lists.
+            ValueError: If the scenario's parameters are invalid.
         """
         unsupported_reason = self.get_exact_selection_unsupported_reason()
         if unsupported_reason is not None:
             raise DatasetExampleSelectionError(code="unsupported", detail=unsupported_reason)
-        compatible = await self.get_compatible_dataset_names_async(
-            dataset_names=dataset_names, loaded_dataset_names=loaded_dataset_names
+        await asyncio.to_thread(
+            self._resolve_runtime_configuration, require_objective_target=False, require_minimum_selection=False
         )
+        allowed = self._get_permitted_dataset_names()
         required = set(self._required_data.dataset_names) if self._required_data is not None else set()
-        return [name for name in compatible if name in loaded_dataset_names and name not in required]
+        return [
+            name
+            for name in dataset_names
+            if (allowed is None or name in allowed) and name in loaded_dataset_names and name not in required
+        ]
 
     def _get_permitted_dataset_names(self) -> set[str] | None:
         """Return source restrictions including required ingredients, or None for a general catalog."""

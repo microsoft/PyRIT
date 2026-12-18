@@ -60,7 +60,7 @@ from pyrit.backend.services.chat_scoring_service import ConversationScoring, get
 from pyrit.backend.services.component_lifecycle import release_component_async
 from pyrit.backend.services.history_replay import validate_history_replay
 from pyrit.backend.services.live_attack_reader import LiveAttackLookup
-from pyrit.backend.services.media_persistence import persist_message_pieces_async
+from pyrit.backend.services.media_persistence import persist_message_pieces_async, remove_created_media_async
 from pyrit.backend.services.message_send_service import (
     MessageSendService,
     get_message_send_service,
@@ -1175,17 +1175,7 @@ class AttackService:
 
     async def _cleanup_saved_media_async(self, paths: list[str]) -> None:
         """Remove only files created for a failed or duplicate save attempt."""
-        if not paths:
-            return
-        storage = self._memory.results_storage_io
-        if storage is None:
-            raise RuntimeError("Storage is not configured for draft media cleanup")
-        for path in paths:
-            try:
-                await storage.delete_file_async(path)
-            except Exception:
-                logger.exception("Failed to clean media created for an unsaved conversation: %s", path)
-                raise
+        await remove_created_media_async(memory=self._memory, paths=paths)
 
     async def _saved_conversation_response_async(
         self, *, attack_result_id: str, conversation_id: str

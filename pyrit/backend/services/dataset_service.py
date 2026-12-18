@@ -355,8 +355,8 @@ class DatasetService:
             seed_types (Sequence[SeedType] | None): Match groups with a member of any of these seed types.
 
         Returns:
-            SeedGroupSearchResponse: The page without issue marks, its pagination data, and the number of
-                matching seed groups.
+            SeedGroupSearchResponse: The page without issue marks, its pagination data, the number of
+                matching seed groups, and the datasets searched in ``selection_keys`` order.
 
         Raises:
             ValueError: If the cursor is not valid for these datasets and filters.
@@ -377,7 +377,7 @@ class DatasetService:
             raise ValueError("The cursor is not valid for these datasets and filters")
         if not selection_keys:
             empty = PaginationInfo(limit=limit, has_more=False, next_cursor=None, prev_cursor=cursor)
-            return SeedGroupSearchResponse(items=[], pagination=empty, total=0)
+            return SeedGroupSearchResponse(items=[], pagination=empty, total=0, dataset_names=[])
         examples, total, next_after = await self._memory.get_dataset_seed_examples_async(
             dataset_names=list(selection_keys),
             limit=limit,
@@ -411,6 +411,7 @@ class DatasetService:
                 limit=limit, has_more=next_after is not None, next_cursor=next_cursor, prev_cursor=cursor
             ),
             total=total,
+            dataset_names=list(selection_keys),
         )
 
     async def get_seed_example_async(
