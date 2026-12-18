@@ -211,6 +211,7 @@ jobs:
           uv run --frozen --no-sync python -m build_scripts.gen_api_md
 
       - name: Check documentation links
+        timeout-minutes: 20
         # The latest slot contains main or the tested PR merge. Frozen release
         # docs retain their historical build tolerance.
         if: steps.cache.outputs.cache-hit != 'true' && matrix.slug == 'latest'
