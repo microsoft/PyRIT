@@ -22,6 +22,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.score import (
+    FloatScaleFallbackScorer,
     FloatScaleScorer,
     FloatScaleThresholdScorer,
     MessageFloatScaleScorer,
@@ -669,11 +670,28 @@ async def test_replay_accepts_one_supported_piece_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("wrap_replay_scorer", "error_match"),
+    [
+        (lambda leaf: leaf, "independent judgments: 2"),
+        (
+            lambda leaf: FloatScaleFallbackScorer(
+                scorer=leaf, fallback_scorer=_scale_scorer(target=_judge_target(responses=[]))
+            ),
+            "the wrapped scorer cannot report which pieces it judges independently",
+        ),
+    ],
+    ids=["message_scorer", "fallback_scorer"],
+)
 async def test_replay_rejects_one_of_two_independent_judgments_async(
     sqlite_instance: MemoryInterface,
+    wrap_replay_scorer: Callable[[SelfAskScaleScorer], FloatScaleScorer],
+    error_match: str,
 ) -> None:
     target = _judge_target(responses=[_rating(2), _rating(8)])
-    scorer = FloatScaleThresholdScorer(scorer=_scale_scorer(target=target), threshold=0.5)
+    leaf = _scale_scorer(target=target)
+    scorer = FloatScaleThresholdScorer(scorer=leaf, threshold=0.5)
+    replay_scorer = FloatScaleThresholdScorer(scorer=wrap_replay_scorer(leaf), threshold=0.5)
     conversation_id = str(uuid.uuid4())
     pieces = [
         MessagePiece(role="assistant", original_value=value, conversation_id=conversation_id, sequence=0)
@@ -688,8 +706,8 @@ async def test_replay_rejects_one_of_two_independent_judgments_async(
     observations = await sqlite_instance.get_observations_async(observation_ids=live.observation_ids)
     assert len(observations) == 2
     for observation in observations:
-        with pytest.raises(NonReplayableObservationError, match=rf"{observation.id}.*independent judgments: 2"):
-            await scorer.score_observation_async(observation=observation, expectation=_REPLAY_EXPECTATION)
+        with pytest.raises(NonReplayableObservationError, match=rf"{observation.id}.*{error_match}"):
+            await replay_scorer.score_observation_async(observation=observation, expectation=_REPLAY_EXPECTATION)
 
     stored = await sqlite_instance.get_scores_async(score_type="true_false")
     matches = await scorer.find_matching_scores_async(scores=stored, scorable=scorable, expectation=_REPLAY_EXPECTATION)
