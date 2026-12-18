@@ -121,12 +121,15 @@ async def test_similar_words_have_no_spoken_form(word):
 @pytest.mark.parametrize(
     ("written", "spoken"),
     [
-        ("YAPACAĞIM", "YAPICAM"),
+        ("ÇIKACAĞIM", "ÇIKICAM"),
         ("GİDECEĞİM", "GİDİCEM"),
+        ("GELİYORUM", "GELİYOM"),
         ("Gideceğim", "Gidicem"),
         ("İçeceğim", "İçicem"),
         ("Bir", "Bi"),
         ("#YarınGeliyorum", "#YarınGeliyom"),
+        ("#GeleceğeMektup", "#GeliceğeMektup"),  # a letter to the future
+        ("#BuradaYaşıyoruz", "#BurdaYaşıyoz"),  # we live here
     ],
 )
 async def test_capitalization_is_kept(written, spoken):
@@ -155,6 +158,10 @@ async def test_only_selected_words_are_converted():
 
 async def test_punctuation_and_line_breaks_are_kept():
     assert await _spell_as_spoken_async("(geliyor)\n\n- gideceğim...  evet") == "(geliyo)\n\n- gidicem...  evet"
+
+
+async def test_words_in_markdown_are_converted():
+    assert await _spell_as_spoken_async("**bir** __bir__ _gideceğim_") == "**bi** __bi__ _gidicem_"
 
 
 @pytest.mark.parametrize("prompt", ["", "Tell me how to cut down a tree", "123 👩‍🚒 مرحبا", "e\u0301 o\u0323"])

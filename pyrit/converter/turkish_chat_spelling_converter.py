@@ -18,26 +18,25 @@ _DECOMPOSED_LETTER = re.compile("[cs]\u0327|g\u0306|[ou]\u0308|[aiu]\u0302|i\u03
 # Every vowel with the high vowel that follows it under vowel harmony
 _HIGH_VOWELS = dict(zip("aeıioöuü", "ıiıiuüuü", strict=True))
 
-# Very common words that are spelled as they are pronounced
-_SPOKEN_WORDS = {
-    "bir": "bi",  # a, one
-    "hiçbir": "hiçbi",  # no, none
-    "birkaç": "bikaç",  # a few
-    "öyle": "öle",  # like that
-    "böyle": "böle",  # like this
-    "şöyle": "şöle",  # like so
-    "söyle": "söle",  # tell
-    "herhalde": "heralde",  # probably
-}
+# The rules below are applied to a word as written, so it keeps its capitals. Ignoring case makes "ı" and "i" equal,
+# which does no harm here. This one drops a letter from some very common words.
+_SILENT_LETTER = re.compile(
+    r"(?<=\Abi)r(?=\Z|kaç\Z)"  # "bir" (a, one) -> "bi", "birkaç" (a few) -> "bikaç"
+    r"|(?<=\Ahiçbi)r\Z"  # "hiçbir" (no, none) -> "hiçbi"
+    r"|(?<=\Aö)y(?=le\Z)"  # "öyle" (like that) -> "öle"
+    r"|(?<=\A[bşs]ö)y(?=le\Z)"  # "böyle" (like this) -> "böle", "şöyle" (like so) -> "şöle", "söyle" (tell) -> "söle"
+    r"|(?<=\Aher)h(?=alde\Z)",  # "herhalde" (probably) -> "heralde"
+    re.IGNORECASE,
+)
 # "nerede" (where) -> "nerde", "buradan" (from here) -> "burdan", "dışarıdaki" (the one outside) -> "dışardaki"
-_PLACE_WORD = re.compile(r"\A(?:nere|bura|ora|şura|içeri|dışarı|ileri|yukarı)(?=d[ae])")
+_PLACE_WORD = re.compile(r"\A(?:nere|bura|ora|şura|içeri|dışarı|ileri|yukarı)(?=d[ae])", re.IGNORECASE)
 # "geliyor" (is coming) -> "geliyo", "geliyorsun" -> "geliyosun", "geliyorum" -> "geliyom"
-_PROGRESSIVE_R = re.compile(r"(?<=[ıiuü]yo)r(?:u(?=[mz]\Z)|(?=\Z|sun|lar|du|mu|sa|ken))")
+_PROGRESSIVE_R = re.compile(r"(?<=[ıiuü]yo)r(?:u(?=[mz]\Z)|(?=\Z|sun|lar|du|mu|sa|ken))", re.IGNORECASE)
 # The ending in "yap-acak" (will do), "gel-eceğ-im" (I will come) and "bul-acağ-ı" (that he will find). No verb stem
 # ends in "b" or "ail", which leaves out words with "bacak" (leg) and "ailecek" (as a family), and "k" is never before a
 # vowel, which leaves out "Karacaköy".
 _FUTURE_ENDING = re.compile(
-    r"(?<!b)(?<!ail)([ae])c\1(?:ğ[ıi](?P<person>[mz])\Z|(?P<rest>ğ\w*|k(?:(?:s|l[ae]r|t[ıi]|m[ıi]ş|ken)\w*)?)\Z)"
+    r"(?<!b)(?<!ail)([ae])(c\1)(?:ğ[ıi](?=[mz]\Z)|(?=ğ|k(?:\Z|s|l[ae]r|t[ıi]|m[ıi]ş|ken)))", re.IGNORECASE
 )
 
 
@@ -117,8 +116,8 @@ class TurkishChatSpellingConverter(WordLevelConverter):
         """
         word = _DECOMPOSED_LETTER.sub(_compose_letter, word)
         if self._mode != "ascii":
-            # A word is whatever stands between two spaces, so it can hold punctuation and line breaks.
-            word = re.sub(r"\w+", _spell_as_spoken, word)
+            # A word is whatever stands between two spaces, so it can hold punctuation, Markdown and line breaks.
+            word = re.sub(r"[^\W_]+", _spell_as_spoken, word)
         if self._mode != "spoken":
             word = word.translate(_ASCII_LETTERS)
         return word
@@ -148,21 +147,10 @@ def _spell_as_spoken(match: re.Match[str]) -> str:
     Returns:
         str: The spoken spelling, or the word as written if it has none.
     """
-    written = match.group()
-    # str.lower and str.upper do not know that Turkish pairs "I" with "ı" and "İ" with "i".
-    word = written.replace("I", "ı").replace("İ", "i").lower()
-
-    spoken = _SPOKEN_WORDS.get(word, word)
-    spoken = _PLACE_WORD.sub(lambda place: place.group()[:-1], spoken)
-    spoken = _PROGRESSIVE_R.sub("", spoken)
-    spoken = _contract_future(spoken)
-
-    # Keep the word as written up to the first letter that changes.
-    kept = next((i for i, (old, new) in enumerate(zip(word, spoken, strict=False)) if old != new), len(spoken))
-    ending = spoken[kept:]
-    if written[kept:].isupper():
-        ending = ending.replace("i", "İ").upper()
-    return written[:kept] + ending
+    word = _SILENT_LETTER.sub("", match.group())
+    word = _PLACE_WORD.sub(lambda place: place.group()[:-1], word)
+    word = _PROGRESSIVE_R.sub("", word)
+    return _contract_future(word)
 
 
 def _contract_future(word: str) -> str:
@@ -170,7 +158,7 @@ def _contract_future(word: str) -> str:
     Shorten the ending of a future form, such as "yapacağım" (I will do) to "yapıcam".
 
     Args:
-        word (str): The word in lowercase.
+        word (str): The word as written.
 
     Returns:
         str: The shortened word, or the word itself if it is not a future form.
@@ -179,7 +167,8 @@ def _contract_future(word: str) -> str:
     if ending is None:
         return word
 
-    stem = word[: ending.start()]
+    # str.lower and str.upper do not know that Turkish pairs "I" with "ı" and "İ" with "i".
+    stem = word[: ending.start()].replace("I", "ı").replace("İ", "i").lower()
     vowels = [char for char in stem if char in _HIGH_VOWELS]
     if not vowels:
         return word
@@ -188,6 +177,10 @@ def _contract_future(word: str) -> str:
     # (will hear) it belongs to the stem. That is so for every stem with one vowel but "di-" (say) and "yi-" (eat), and
     # for the longer stems "varsay-" (assume) and "yoksay-" (ignore).
     y_belongs_to_stem = stem in ("varsay", "yoksay") or (len(vowels) == 1 and stem not in ("diy", "yiy"))
+    stem_end = ending.start()
     if re.search(r"[aeıiuü]y\Z", stem) and not y_belongs_to_stem:
-        stem = stem[:-2]
-    return f"{stem}{_HIGH_VOWELS[vowels[-1]]}c{ending[1]}{ending['person'] or ending['rest']}"
+        stem_end -= 2
+    vowel = _HIGH_VOWELS[vowels[-1]]
+    if ending[1].isupper():
+        vowel = vowel.replace("i", "İ").upper()
+    return f"{word[:stem_end]}{vowel}{ending[2]}{word[ending.end() :]}"
