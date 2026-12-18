@@ -351,39 +351,6 @@ still missing from memory after the load also returns 502. The GUI's dataset pag
 dataset**. [Browse stored seeds](../../doc/code/datasets/0_dataset.md#browse-stored-seeds) describes the counts and
 row previews the dataset page shows.
 
-`POST /api/datasets/loads` takes the same body and does the same missing-only load in the background. It returns 202
-with a `load_id` and a `Location` to poll, or 200 with `already_present` if memory already stores the dataset. An
-invalid selection key or a name without a registered provider, even a stored upload, returns 400 and starts nothing.
-Requests for a dataset that is already loading return the running load. `GET /api/datasets/loads/{load_id}` never
-starts or retries a load.
-
-| `status` | Meaning |
-|---|---|
-| `queued` | Waiting for one of the four concurrent loads to finish |
-| `fetching` | Downloading from the provider, or waiting for a scan that writes the same dataset |
-| `storing` | Writing to memory |
-| `loaded` | Finished; the rows are readable through `GET /api/datasets/seeds` |
-| `already_present` | Memory already stores seeds under this name, which were kept; they can be another variant |
-| `failed` | See `error.code` and `error.message` |
-
-`error.code` is `missing_configuration` (an environment variable the provider requires isn't set), `access_denied`
-(the source rejected the credentials, or the account has no access, for example to a gated dataset), `fetch_failed`,
-`invalid_data`, `storage_failed`, `interrupted`, or `unexpected`. The message leaves out the provider's own text,
-which can contain credentials. This service's log entry has the whole error chain, with the load's `load_id`. Before
-logging, it hides the values of the provider's required environment variables and the user names, queries, and SAS
-signatures of URLs. Other secrets in an error's text, such as a token from another variable, aren't recognized. A
-dataset loader can still log its own errors.
-
-A failed load can be started again. Storing isn't always one transaction, so a load that fails while storing can leave
-part of a dataset. That load, and later `already_present` results for the dataset, then have
-`possibly_incomplete: true`: loading again keeps the stored part, so delete the dataset first. Deleting it through
-`DELETE /api/datasets?selection_key=...` clears the flag. Loads live only in the
-backend process, which keeps the 100 that finished last. After a restart or a live configuration apply, earlier IDs
-return 404 and partial loads are no longer flagged; `GET /api/datasets` shows what is stored. A live apply is
-refused as busy while a load is running. Shutdown lets storing finish. It interrupts a fetch, but waits until the
-provider can't write files anymore, which can take a whole download. With blob storage, a provider that isn't text-only
-finishes its whole fetch first.
-
 The scan-level `datasets.fetch` is `if_missing` (the GUI's **Cached**) or `always` (**Regenerate**). Under `always`,
 a new run generates each stored dataset that has no configured or registered provider again from its recorded
 generation, through the library's `get_recorded_generation_providers_async`. It uses the name's most recently

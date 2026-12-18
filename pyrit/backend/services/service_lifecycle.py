@@ -8,7 +8,6 @@ import asyncio
 from pyrit.backend.services.analytics_service import close_analytics_service_async, get_analytics_service
 from pyrit.backend.services.attack_service import get_attack_service
 from pyrit.backend.services.converter_service import get_converter_service
-from pyrit.backend.services.dataset_load_service import reset_dataset_load_service_async
 from pyrit.backend.services.dataset_service import get_dataset_service
 from pyrit.backend.services.initializer_service import get_initializer_service
 from pyrit.backend.services.manual_send_scheduler import get_manual_send_scheduler
@@ -72,7 +71,6 @@ async def _close_cached_services_async() -> None:
             await reset_scenario_suite_execution_service_async()
             await reset_scenario_run_service_async()
             await reset_prompt_generation_service_async()
-            await reset_dataset_load_service_async()
         finally:
             for factory in (
                 get_attack_service,

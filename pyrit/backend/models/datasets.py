@@ -12,7 +12,6 @@ listing available datasets and browsing their stored seed examples.
 import os
 from dataclasses import dataclass
 from datetime import datetime
-from enum import StrEnum
 from typing import Any, Literal, Self
 from uuid import UUID
 
@@ -94,59 +93,6 @@ class DatasetLoadRequest(BaseModel):
     selection_key: str = Field(
         ..., max_length=MAX_CURSOR_LENGTH, description="The selection_key of a named dataset from GET /datasets"
     )
-
-
-class DatasetLoadStatus(StrEnum):
-    """
-    Where a background dataset load is.
-
-    ``LOADED``, ``ALREADY_PRESENT``, and ``FAILED`` are final.
-    """
-
-    QUEUED = "queued"
-    FETCHING = "fetching"
-    STORING = "storing"
-    LOADED = "loaded"
-    ALREADY_PRESENT = "already_present"
-    FAILED = "failed"
-
-
-class DatasetLoadErrorCode(StrEnum):
-    """Why a background dataset load failed."""
-
-    MISSING_CONFIGURATION = "missing_configuration"
-    ACCESS_DENIED = "access_denied"
-    FETCH_FAILED = "fetch_failed"
-    INVALID_DATA = "invalid_data"
-    STORAGE_FAILED = "storage_failed"
-    INTERRUPTED = "interrupted"
-    UNEXPECTED = "unexpected"
-
-
-class DatasetLoadError(BaseModel):
-    """A failed load's reason, without the provider's own text, which can contain credentials."""
-
-    code: DatasetLoadErrorCode
-    message: str
-
-
-class DatasetLoadResponse(BaseModel):
-    """A background dataset load, kept only by the backend process that runs it."""
-
-    load_id: UUID
-    selection_key: str
-    dataset_name: str
-    status: DatasetLoadStatus
-    possibly_incomplete: bool = Field(
-        False,
-        description=(
-            "Whether this load, or an earlier one in this backend process, failed while storing and may have left "
-            "only part of the dataset in memory. Loading again keeps that part; delete the dataset first to reload it"
-        ),
-    )
-    error: DatasetLoadError | None = Field(None, description="Set only when the status is failed")
-    created_at: datetime
-    finished_at: datetime | None = None
 
 
 @dataclass(frozen=True)

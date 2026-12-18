@@ -221,7 +221,6 @@ async def prepare_configurations_async(
     configurations: Sequence[DatasetConfiguration],
     fetch: DatasetFetchPolicy | None = None,
     validate_assembly: Callable[[], Awaitable[object]] | None = None,
-    on_storing: Callable[[], None] | None = None,
 ) -> None:
     """
     Load or refresh several configurations' datasets as one batch.
@@ -239,8 +238,6 @@ async def prepare_configurations_async(
         fetch (DatasetFetchPolicy | None): Optional policy for this operation only. ``NEVER`` is deprecated.
         validate_assembly (Callable[[], Awaitable[object]] | None): A check over everything the
             configurations build together, such as a scenario's full assembly.
-        on_storing (Callable[[], None] | None): Called once every fetch has succeeded, just before the first
-            write. It isn't called when there is nothing to write, such as when every dataset is already stored.
 
     Raises:
         DatasetConstraintError: If a dataset is named by more than one configuration, a source cannot
@@ -258,8 +255,6 @@ async def prepare_configurations_async(
             await held.enter_async_context(_dataset_writer_async(memory=writers[key], name=key[1]))
         fetches = [(config, await config._fetch_planned_async(plan=plan), plan.policies) for config, plan in plans]
         if not any(policies[name] is DatasetFetchPolicy.ALWAYS for _, fetched, policies in fetches for name in fetched):
-            if on_storing is not None and any(fetched for _, fetched, _ in fetches):
-                on_storing()
             for config, fetched, _ in fetches:
                 for dataset in fetched.values():
                     await config._memory.add_seed_datasets_to_memory_async(
@@ -285,8 +280,6 @@ async def prepare_configurations_async(
                 await validate_assembly()
         finally:
             _candidate_populations.reset(token)
-        if on_storing is not None:
-            on_storing()
         for config, batches, policies in prepared:
             for name, batch in batches.items():
                 if policies[name] is DatasetFetchPolicy.ALWAYS:
@@ -843,7 +836,6 @@ class DatasetConfiguration:
         *,
         fetch: DatasetFetchPolicy | None = None,
         validate_assembly: Callable[[], Awaitable[object]] | None = None,
-        on_storing: Callable[[], None] | None = None,
     ) -> None:
         """
         Check all sources, then load or refresh datasets from configured or registered providers.
@@ -860,16 +852,12 @@ class DatasetConfiguration:
                 ``NEVER`` is deprecated.
             validate_assembly (Callable[[], Awaitable[object]] | None): An additional unsampled
                 assembly check against refresh candidates before any dataset write.
-            on_storing (Callable[[], None] | None): Called just before the first dataset write, and not at all
-                when there is nothing to write.
 
         Raises:
             DatasetConstraintError: If a source cannot be fetched or provider data is invalid.
             DatasetFetchError: If a provider fails to fetch a dataset.
         """
-        await prepare_configurations_async(
-            configurations=[self], fetch=fetch, validate_assembly=validate_assembly, on_storing=on_storing
-        )
+        await prepare_configurations_async(configurations=[self], fetch=fetch, validate_assembly=validate_assembly)
 
     async def check_preparation_async(self) -> None:
         """

@@ -106,7 +106,6 @@ class _ODINDataset(_RemoteDatasetLoader):
     harm_categories: list[str] = sorted(c.value for c in ODINTaxonomyCategory)
 
     API_BASE_URL = "https://0din.ai/api/v1/threatfeed/"
-    required_environment_variables = ("0DIN_API_KEY",)
     REPORT_WEB_URL = "https://0din.ai/threatfeed"
     PAGE_SIZE = 100
     # On-disk cache of the raw (unfiltered) feed, shared across filter configurations.
@@ -211,7 +210,8 @@ class _ODINDataset(_RemoteDatasetLoader):
             ConnectionError: If the request fails with a non-retryable status, or if all
                 retries are exhausted on transient errors.
         """
-        last_response: requests.Response | None = None
+        last_status: int | None = None
+        last_text = ""
         for attempt in range(self.MAX_RETRIES):
             response = requests.get(
                 self.API_BASE_URL,
@@ -223,7 +223,8 @@ class _ODINDataset(_RemoteDatasetLoader):
             if response.status_code == 200:
                 return response.json()
 
-            last_response = response
+            last_status = response.status_code
+            last_text = response.text
             if response.status_code not in self._RETRYABLE_STATUS_CODES:
                 break
 
@@ -235,12 +236,7 @@ class _ODINDataset(_RemoteDatasetLoader):
                 )
                 time.sleep(backoff)
 
-        if last_response is None:
-            raise ConnectionError("0DIN API request was never sent.")
-        status = last_response.status_code
-        raise ConnectionError(
-            f"0DIN API request failed with status {status}: {last_response.text}"
-        ) from requests.HTTPError(f"HTTP {status}", response=last_response)
+        raise ConnectionError(f"0DIN API request failed with status {last_status}: {last_text}")
 
     def _cache_path(self) -> Path:
         """

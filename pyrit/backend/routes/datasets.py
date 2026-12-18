@@ -28,15 +28,12 @@ from pyrit.backend.models.common import (
 from pyrit.backend.models.datasets import (
     DatasetDeletionResponse,
     DatasetLoadRequest,
-    DatasetLoadResponse,
-    DatasetLoadStatus,
     DatasetMutationResponse,
     DatasetUploadResponse,
     SeedExampleDetailResponse,
     SeedExampleListResponse,
 )
 from pyrit.backend.services import get_dataset_service
-from pyrit.backend.services.dataset_load_service import get_dataset_load_service
 from pyrit.backend.services.dataset_upload_service import upload_dataset_async
 from pyrit.models import PromptDataType, SeedType
 
@@ -211,45 +208,6 @@ async def load_dataset_async(request: DatasetLoadRequest) -> DatasetInfo:
         DatasetInfo: The dataset with its stored facts.
     """
     return await get_dataset_service().load_dataset_async(selection_key=request.selection_key)
-
-
-@router.post(
-    "/loads",
-    response_model=DatasetLoadResponse,
-    status_code=202,
-    responses={
-        200: {"model": DatasetLoadResponse, "description": "Memory already stores the dataset; nothing was started"},
-        400: {"model": ProblemDetail, "description": "Invalid selection key, or no registered provider for it"},
-        503: {"model": ProblemDetail, "description": "The backend is shutting down"},
-    },
-)
-async def start_dataset_load_async(*, request: DatasetLoadRequest, response: Response) -> DatasetLoadResponse:
-    """
-    Start loading one missing dataset in the background, or return the load already running for it.
-
-    Returns:
-        DatasetLoadResponse: The load, whose status is at the Location header.
-    """
-    load = await get_dataset_load_service().start_async(selection_key=request.selection_key)
-    if load.status is DatasetLoadStatus.ALREADY_PRESENT:
-        response.status_code = 200
-    response.headers["Location"] = f"/api/datasets/loads/{load.load_id}"
-    return load
-
-
-@router.get(
-    "/loads/{load_id}",
-    response_model=DatasetLoadResponse,
-    responses={404: {"model": ProblemDetail, "description": "This backend process has no load with this ID"}},
-)
-async def get_dataset_load_async(load_id: UUID) -> DatasetLoadResponse:
-    """
-    Read a background load's status without starting or retrying anything.
-
-    Returns:
-        DatasetLoadResponse: The load's current status.
-    """
-    return get_dataset_load_service().get(load_id)
 
 
 @router.get(

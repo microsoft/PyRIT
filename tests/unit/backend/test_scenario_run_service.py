@@ -2184,9 +2184,7 @@ class TestScenarioRunServiceStartRun:
         mock_ir = mock_all_registries["initializer_registry"]
         mock_init_instance = mock_ir.create_and_configure.return_value
 
-        response = await service.start_run_async(
-            request=_make_request(initializers=["target", "load_default_datasets"])
-        )
+        response = await service.start_run_async(request=_make_request(initializers=["target", "load_datasets"]))
 
         assert response.status == ScenarioRunState.IN_PROGRESS
         assert mock_init_instance.initialize_async.await_count == 2

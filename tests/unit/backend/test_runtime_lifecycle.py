@@ -27,7 +27,6 @@ from pyrit.backend.middleware.runtime import RuntimeAdmissionMiddleware
 from pyrit.backend.routes import configuration, health, targets
 from pyrit.backend.services import ScenarioRunService, get_converter_service, get_target_service
 from pyrit.backend.services.configuration_file_service import ConfigurationFileService
-from pyrit.backend.services.dataset_load_service import DatasetLoadService
 from pyrit.backend.services.manual_send_scheduler import get_manual_send_scheduler
 from pyrit.backend.services.prompt_generation_service import PromptGenerationService
 from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
@@ -456,25 +455,6 @@ async def test_active_prompt_generation_rejects_apply_without_mutating(runtime: 
     assert runtime.outcome == "busy"
     assert runtime.state == "ready"
     lifecycle_module.close_services_async.assert_not_awaited()
-
-
-async def test_active_dataset_load_rejects_apply_without_mutating_async(runtime: RuntimeLifecycle) -> None:
-    service = MagicMock(spec=DatasetLoadService)
-    service.has_active_work.return_value = True
-    with patch.object(lifecycle_module, "peek_dataset_load_service", return_value=service):
-        await apply_async(runtime)
-
-    assert runtime.outcome == "busy"
-    assert runtime.state == "ready"
-    lifecycle_module.close_services_async.assert_not_awaited()
-
-
-async def test_shutdown_stops_admitting_dataset_loads_async(runtime: RuntimeLifecycle) -> None:
-    service = MagicMock(spec=DatasetLoadService)
-    with patch.object(lifecycle_module, "peek_dataset_load_service", return_value=service):
-        await runtime.shutdown_async()
-
-    service.stop_admission.assert_called_once_with()
 
 
 @pytest.mark.parametrize("count", [1, 3])

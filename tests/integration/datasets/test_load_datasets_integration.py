@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 
 """
-Integration test for the LoadDefaultDatasets initializer.
+Integration test for the LoadDatasets initializer.
 
 Runs the full pipeline: discovers scenario default datasets, fetches them
 from real remote sources, and stores them in in-memory CentralMemory.
@@ -11,20 +11,20 @@ from real remote sources, and stores them in in-memory CentralMemory.
 import logging
 
 from pyrit.memory import CentralMemory
-from pyrit.setup.initializers import LoadDefaultDatasets, TechniqueInitializer
+from pyrit.setup.initializers import LoadDatasets, TechniqueInitializer
 
 logger = logging.getLogger(__name__)
 
 
-class TestLoadDefaultDatasetsIntegration:
-    """Integration test that LoadDefaultDatasets loads real datasets into memory."""
+class TestLoadDatasetsIntegration:
+    """Integration test that LoadDatasets loads real datasets into memory."""
 
     async def test_initialize_loads_datasets_into_memory(self, sqlite_instance):
         """
-        Verify that LoadDefaultDatasets.initialize_async() successfully fetches
+        Verify that LoadDatasets.initialize_async() successfully fetches
         real datasets and stores them in CentralMemory.
         """
-        initializer = LoadDefaultDatasets()
+        initializer = LoadDatasets()
         await TechniqueInitializer().initialize_async()
         await initializer.initialize_async()
 
@@ -32,4 +32,4 @@ class TestLoadDefaultDatasetsIntegration:
         dataset_names = await memory.get_seed_dataset_names_async()
 
         assert len(dataset_names) > 0, "No datasets were loaded into memory"
-        logger.info(f"LoadDefaultDatasets loaded {len(dataset_names)} datasets into memory")
+        logger.info(f"LoadDatasets loaded {len(dataset_names)} datasets into memory")

@@ -186,7 +186,7 @@ class _PromptIntelDataset(_RemoteDatasetLoader):
                 if response.status_code != 200:
                     raise ConnectionError(
                         f"PromptIntel API request failed with status {response.status_code}: {response.text}"
-                    ) from requests.HTTPError(f"HTTP {response.status_code}", response=response)
+                    )
 
                 body = response.json()
                 data = body.get("data", [])

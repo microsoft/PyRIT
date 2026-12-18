@@ -138,21 +138,36 @@ initializers:
   - name: technique
 ```
 
-#### Optional Full Dataset Preload
+#### Optional Dataset Preload
 
-`load_default_datasets` is not required for `pyrit_scan`. Scenario `DatasetAttackConfiguration` objects fetch only their requested datasets from registered providers on demand, then add them to memory.
+`load_datasets` is not required for `pyrit_scan`. Scenario `DatasetAttackConfiguration` objects fetch only their requested datasets from registered providers on demand, then add them to memory.
 
-Use `load_default_datasets` only when you intentionally want to preload every registered dataset—for example, to warm a shared cache or prepare an offline environment:
+Use `load_datasets` only when you intentionally want to preload datasets—for example, to warm a shared cache, prepare an offline environment, or have a deployment load its datasets when it starts:
 
 ```yaml
 initializers:
   - name: target
   - name: scorer
   - name: technique
-  - name: load_default_datasets
+  - name: load_datasets
 ```
 
-Full preload can take several minutes and may require network access, provider credentials, or acceptance of gated dataset licenses. When preloading during local backend startup, increase `server.startup_timeout` if the configured timeout is not long enough.
+With no arguments, `load_datasets` loads the datasets the registered scenarios use by default. To choose others, set one of `all` (every registered dataset), `dataset_names` (the named datasets), or `tags` (datasets whose metadata matches the tags); setting more than one is an error. Only selected datasets that memory doesn't store yet are loaded; `reload: true` fetches them again and replaces their stored copies:
+
+```yaml
+initializers:
+  - name: load_datasets
+    args:
+      dataset_names:
+        - harmbench
+      reload: true
+```
+
+Datasets load one at a time, so memory holds one dataset at a time. Loading can take a long time and may require network access, provider credentials, or acceptance of gated dataset licenses. A dataset that fails to load, for example because its credentials are missing, is logged and skipped, and the rest still load. A name with no registered dataset stops initialization before anything is fetched.
+
+On a long-running server such as `pyrit_backend`, `background: true` starts the load and lets startup continue without waiting for it. A short-lived process, such as a `pyrit_scan` command, may exit before a background load finishes. Each dataset is stored when it finishes loading, so a restart keeps the datasets already loaded, and the next start loads the rest. Without `background`, increase `server.startup_timeout` if preloading during local backend startup takes longer than the configured timeout.
+
+`load_default_datasets` is the deprecated name of this initializer. It still works, with a deprecation warning, until it is removed in 1.5.0.
 
 #### Optional Scenario Suites
 
@@ -517,10 +532,10 @@ initializers:
   - name: converter
   - name: scorer
   - name: technique
-  # Optional full preload/cache warming; scenarios fetch requested datasets on demand.
-  # Full preload can take several minutes and may require network access,
+  # Optional preload/cache warming; scenarios fetch requested datasets on demand.
+  # Preloading can take several minutes and may require network access,
   # provider credentials, accepted dataset licenses, and a larger startup_timeout.
-  # - name: load_default_datasets
+  # - name: load_datasets
 
 # Custom initialization scripts (optional)
 # Omit or set to null for no scripts; [] to explicitly load nothing

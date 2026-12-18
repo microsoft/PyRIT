@@ -670,28 +670,6 @@ async def test_preparations_naming_shared_datasets_in_opposite_orders_both_finis
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_preparation_signals_storing_only_before_a_write_async(sqlite_instance: MemoryInterface) -> None:
-    events: list[str] = []
-    add_async = sqlite_instance.add_seed_datasets_to_memory_async
-
-    async def record_add_async(**kwargs: Any) -> None:
-        events.append("write")
-        await add_async(**kwargs)
-
-    provider = MagicMock(spec=SeedDatasetProvider)
-    provider.dataset_name = "signalled"
-    provider.fetch_dataset_async = AsyncMock(side_effect=lambda **_: dataset("signalled", 1))
-    config = DatasetConfiguration(sources=[DatasetSource(name="signalled", provider=provider)])
-    with patch.object(sqlite_instance, "add_seed_datasets_to_memory_async", side_effect=record_add_async):
-        await config.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING, on_storing=lambda: events.append("signal"))
-        await config.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING, on_storing=lambda: events.append("signal"))
-    assert events == ["signal", "write"]
-
-    await config.prepare_async(fetch=DatasetFetchPolicy.ALWAYS, on_storing=lambda: events.append("refresh"))
-    assert events == ["signal", "write", "refresh"]
-
-
-@pytest.mark.usefixtures("patch_central_database")
 async def test_insert_failure_rolls_back_complete_dataset(
     *, sqlite_instance: SQLiteMemory, configured_provider: bool
 ) -> None:
