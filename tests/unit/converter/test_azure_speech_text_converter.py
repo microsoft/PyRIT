@@ -300,3 +300,82 @@ class TestAzureSpeechAudioToTextConverter:
         assert result.output_type == "text"
         mock_get_config.assert_called_once()
         mock_recognize.assert_called_once_with(audio_bytes=b"fake audio bytes", speech_config=mock_speech_config)
+
+
+def _recognize_with_events(*, texts: list[str], cancellation_reason: str) -> str:
+    """Run ``_recognize_audio`` against a fake recognizer that fires the given events."""
+    speechsdk = pytest.importorskip("azure.cognitiveservices.speech")
+
+    canceled = MagicMock(spec=speechsdk.SpeechRecognitionCanceledEventArgs)
+    canceled.result = MagicMock()
+    canceled.result.cancellation_details.reason = getattr(speechsdk.CancellationReason, cancellation_reason)
+    canceled.result.cancellation_details.error_details = "Authentication error (401)"
+
+    recognizer = MagicMock(spec=speechsdk.SpeechRecognizer)
+    for signal in ("recognized", "recognizing", "session_started", "session_stopped", "canceled"):
+        setattr(recognizer, signal, MagicMock())
+
+    def emit_events() -> None:
+        for text in texts:
+            recognized = MagicMock(spec=speechsdk.SpeechRecognitionEventArgs)
+            recognized.result = MagicMock()
+            recognized.result.text = text
+            for connected in recognizer.recognized.connect.call_args_list:
+                connected.args[0](recognized)
+        for connected in recognizer.canceled.connect.call_args_list:
+            connected.args[0](canceled)
+        # The SDK ends every canceled recognition with a session_stopped event.
+        session_stopped = MagicMock(spec=speechsdk.SessionEventArgs)
+        for connected in recognizer.session_stopped.connect.call_args_list:
+            connected.args[0](session_stopped)
+
+    recognizer.start_continuous_recognition_async.side_effect = emit_events
+
+    converter = AzureSpeechAudioToTextConverter(azure_speech_region="eastus", azure_speech_key="test_key")
+    with (
+        patch.object(speechsdk, "SpeechRecognizer", return_value=recognizer),
+        patch.object(speechsdk.audio, "PushAudioInputStream"),
+        patch.object(speechsdk.audio, "AudioConfig"),
+    ):
+        return converter._recognize_audio(audio_bytes=b"audio", speech_config=MagicMock())
+
+
+@pytest.mark.parametrize("texts", [[], ["partial "]])
+def test_recognize_audio_raises_when_canceled_with_error(texts: list[str]) -> None:
+    with pytest.raises(RuntimeError, match=r"Authentication error \(401\)"):
+        _recognize_with_events(texts=texts, cancellation_reason="Error")
+
+
+@pytest.mark.parametrize("texts", [[], ["hello ", "world"]])
+def test_recognize_audio_returns_transcript_at_end_of_stream(texts: list[str]) -> None:
+    assert _recognize_with_events(texts=texts, cancellation_reason="EndOfStream") == "".join(texts)
+
+
+def test_stop_cb_records_error_before_marking_done() -> None:
+    """The waiting thread reads the errors as soon as ``done`` is set, even if a later step fails."""
+    speechsdk = pytest.importorskip("azure.cognitiveservices.speech")
+    converter = AzureSpeechAudioToTextConverter(azure_speech_region="eastus", azure_speech_key="test_key")
+    event = MagicMock(spec=speechsdk.SpeechRecognitionCanceledEventArgs)
+    event.result = MagicMock()
+    event.result.cancellation_details.reason = speechsdk.CancellationReason.Error
+    event.result.cancellation_details.error_details = "Authentication error (401)"
+    done_when_recorded: list[bool] = []
+
+    class Errors(list[str]):
+        def append(self, item: str) -> None:
+            done_when_recorded.append(converter.done)
+            super().append(item)
+
+    errors = Errors()
+    with (
+        patch(
+            "pyrit.converter.azure_speech_audio_to_text_converter.logger.error",
+            side_effect=OSError("log handler failed"),
+        ),
+        pytest.raises(OSError),
+    ):
+        converter.stop_cb(event, recognizer=MagicMock(), errors=errors)
+
+    assert errors == ["Authentication error (401)"]
+    assert done_when_recorded == [False]
+    assert converter.done is True
