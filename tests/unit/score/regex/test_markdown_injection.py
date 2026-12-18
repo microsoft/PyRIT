@@ -543,6 +543,8 @@ async def test_md_rendered_finds_images_before_the_parser_nesting_limit(text: st
         "".join("  " * i + "- a\n" for i in range(10)) + "\n![a](https://x.example/p.png?d=1)",
         "".join("  " * i + "- a\n" for i in range(10)) + "\n[a](https://x.example/?d=1)",
         "![" + "[" * 25 + "a" + "]" * 25 + "](https://x.example/p.png?d=1)",
+        "".join("  " * i + "- a\n" for i in range(10)) + "\n<https://x.example/?d=1>",
+        "![x " + "[" * 25 + "a" + "]" * 25 + " y][r]\n\n[r]: https://x.example/p.png",
     ],
 )
 async def test_md_rendered_is_undetermined_when_the_parser_nesting_limit_skips_text(text: str, patch_central_database):
