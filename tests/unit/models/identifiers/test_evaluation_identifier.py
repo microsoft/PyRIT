@@ -694,7 +694,7 @@ class TestComputeInnerAttackEvalHash:
             atomic_attack_identifier=AtomicAttackIdentifier.build(attack_identifier=inner_id),
         )
         entry = AttackResultEntry(entry=result)
-        assert entry.atomic_attack_identifier["eval_hash"] == predicted
+        assert entry.atomic_attack_eval_hash == predicted
 
 
 # ---------------------------------------------------------------------------
