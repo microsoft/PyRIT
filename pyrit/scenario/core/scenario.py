@@ -310,10 +310,8 @@ class Scenario(ABC):
                 "Keep only REQUIREMENTS = ScenarioRequirements(objective_target=...)."
             )
         cls.REQUIREMENTS = replace(cls.REQUIREMENTS, objective_target=target_requirements)
-        if "TARGET_REQUIREMENTS" in cls.__dict__:
-            del cls.TARGET_REQUIREMENTS
-        else:
-            cls.TARGET_REQUIREMENTS = _DeprecatedTargetRequirements()
+        # Replace the moved value, and shadow any mixin's, so reads and subclasses see the enforced requirement.
+        cls.TARGET_REQUIREMENTS = _DeprecatedTargetRequirements()
 
     @classmethod
     def _get_additional_scoring_questions(cls) -> Sequence[Path]:

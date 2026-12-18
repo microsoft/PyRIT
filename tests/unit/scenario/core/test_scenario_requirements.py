@@ -3,6 +3,7 @@
 
 """The scenario's one requirements declaration, its run-dependent reader, and the deprecated target attribute."""
 
+import warnings
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from typing import Any
@@ -127,8 +128,8 @@ def test_deprecated_target_requirements_move_into_requirements() -> None:
     assert [warning.filename for warning in defined] == [__file__]
     assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == _Legacy.REQUIREMENTS
     assert ScenarioRequirements() == Scam.REQUIREMENTS
-    # The moved value leaves the class, so a read reports the requirement that is enforced.
-    assert "TARGET_REQUIREMENTS" not in vars(_Legacy)
+    # The deprecated accessor replaces the moved value, so a read reports the requirement that is enforced.
+    assert not isinstance(vars(_Legacy)["TARGET_REQUIREMENTS"], TargetRequirements)
     with pytest.warns(DeprecationWarning, match=r"_Legacy\.TARGET_REQUIREMENTS"):
         assert _Legacy.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
 
@@ -145,6 +146,28 @@ def test_deprecated_target_requirements_from_a_mixin_listed_first_move_into_requ
     assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == _Mixed.REQUIREMENTS
     with pytest.warns(DeprecationWarning, match=r"_Mixed\.TARGET_REQUIREMENTS"):
         assert _Mixed.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
+
+
+def test_a_class_body_target_requirement_wins_over_a_mixin_listed_first_in_subclasses_too() -> None:
+    class _RoleMixin:
+        TARGET_REQUIREMENTS = TargetRequirements(native_required=frozenset({CapabilityName.MULTI_TURN}))
+
+    with pytest.warns(DeprecationWarning, match=r"_BodyAndMixin\.TARGET_REQUIREMENTS"):
+
+        class _BodyAndMixin(_RoleMixin, Scam):
+            TARGET_REQUIREMENTS = _SYSTEM_PROMPT
+
+    # The subclass declares nothing, so it inherits the moved requirement without a definition warning.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+
+        class _Subclass(_BodyAndMixin):
+            pass
+
+    for owner in (_BodyAndMixin, _Subclass):
+        assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == owner.REQUIREMENTS
+        with pytest.warns(DeprecationWarning, match=rf"{owner.__name__}\.TARGET_REQUIREMENTS"):
+            assert owner.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
 
 
 @pytest.mark.usefixtures("patch_central_database")
