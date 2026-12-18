@@ -19,6 +19,7 @@ from urllib.parse import ParseResult, parse_qs, unquote, urlparse
 from pyrit.backend.models import DEFAULT_MEDIA_EXTENSIONS
 from pyrit.backend.services.staged_media import staged_media_store
 from pyrit.common import get_file_extension
+from pyrit.common.azure_storage import has_sas_signature
 from pyrit.memory import AzureBlobStorageIO, CentralMemory, data_serializer_factory
 from pyrit.models import MEDIA_PATH_DATA_TYPES
 
@@ -258,11 +259,16 @@ async def _classify_media_value_async(
 
     Raises:
         InvalidMediaValueError: If the value to save is not valid base64.
+        ValueError: If a media reference has no path, or local results storage would keep a SAS-signed URL.
     """
     if value.lower().startswith(("http://", "https://")):
         container_url = results_container_url()
+        if container_url:
+            value = validate_blob_media_url(url=value, container_url=container_url)
+        elif has_sas_signature(value):
+            raise ValueError("Media URLs with a SAS token can't be stored. Upload the media file instead.")
         return MediaPersistenceResult(
-            value=validate_blob_media_url(url=value, container_url=container_url) if container_url else value,
+            value=value,
             origin=MediaOrigin.REMOTE_URL,
             persisted=False,
             resolved=True,
@@ -339,7 +345,8 @@ async def persist_media_value_async(
     Local paths and ``/api/media`` references must be in a media subdirectory
     of the configured results directory, as required by ``GET /api/media``.
     When results are stored in Azure Blob Storage, HTTP(S) URLs must name a file
-    in a media subdirectory of the results container.
+    in a media subdirectory of the results container. Otherwise, HTTP(S) URLs
+    carrying a SAS signature are rejected, since the stored value would hold the credential.
 
     Any other value must be base64 data or a ``;base64`` data URI.
 
@@ -349,6 +356,7 @@ async def persist_media_value_async(
     Raises:
         InvalidMediaValueError: If the value to save is not valid base64, for
             example a path to a file that doesn't exist.
+        ValueError: If a media reference has no path, or local results storage would keep a SAS-signed URL.
     """
     media = await _classify_media_value_async(
         value=value,
@@ -405,6 +413,7 @@ async def validate_message_pieces_async(*, pieces: Sequence[MessagePieceRequest]
     Raises:
         InvalidMediaValueError: If a value to save is not valid base64.
         MediaAccessDeniedError: If a path or URL is outside the allowed storage.
+        ValueError: If a media reference has no path, or local results storage would keep a SAS-signed URL.
     """
     for piece in pieces:
         converted_type = piece.converted_value_data_type or piece.data_type

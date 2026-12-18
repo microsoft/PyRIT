@@ -14,12 +14,15 @@ from pyrit.converter import (
     BaconianConverter,
     Base64Converter,
     Base91Converter,
+    BeaufortConverter,
     ColumnarTranspositionConverter,
     Converter,
+    GronsfeldConverter,
     MirrorConverter,
     OghamConverter,
     PigpenConverter,
     PolybiusConverter,
+    PortaConverter,
     RegionalIndicatorConverter,
     RunicConverter,
     SearchReplaceConverter,
@@ -286,7 +289,7 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 35
+        assert len(all_names) == 39
         # pig_latin was removed in #5022: vowel-initial output contains the plaintext (#4955).
         assert "pig_latin" not in all_names
         # The niche/lossy schemes stay ALL-only.
@@ -305,6 +308,10 @@ class TestEncodingTechniqueDefault:
             "upside_down",
             "bifid",
             "columnar_transposition",
+            "porta",
+            "gronsfeld",
+            "affine",
+            "beaufort",
             "base58",
             "base62",
             "rail_fence",
@@ -421,6 +428,11 @@ class TestEncodingAtomicNameUniqueness:
             (EncodingTechnique.Ogham, "ogham", OghamConverter, "cat", "ᚉᚐᚈ"),
             (EncodingTechnique.Mirror, "mirror", MirrorConverter, "be", "ɘd"),
             (EncodingTechnique.UpsideDown, "upside_down", UpsideDownConverter, "Hello", "oꞁꞁǝH"),
+            # Keyed repeating-key ciphers use the keys registered in _converter_variants()
+            # (Porta/Beaufort key="pyrit", Gronsfeld default key="31415").
+            (EncodingTechnique.Porta, "porta", PortaConverter, "Hello World", "Oqtpf Ccjpz"),
+            (EncodingTechnique.Gronsfeld, "gronsfeld", GronsfeldConverter, "Hello World", "Kfpmt Zpvmi"),
+            (EncodingTechnique.Beaufort, "beaufort", BeaufortConverter, "Hello World", "Iugxf Tkaxq"),
         ],
         ids=[
             "disemvowel",
@@ -433,6 +445,9 @@ class TestEncodingAtomicNameUniqueness:
             "ogham",
             "mirror",
             "upside_down",
+            "porta",
+            "gronsfeld",
+            "beaufort",
         ],
     )
     async def test_technique_builds_registered_row(
@@ -721,6 +736,64 @@ class TestEncodingAtomicAttacks:
                 ]
                 assert any(isinstance(conv, RegionalIndicatorConverter) for conv in applied)
 
+    async def test_affine_technique_decode_prompts_disclose_keys(
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+    ):
+        """Selecting Affine must build the converter and disclose its a/b keys in decode prompts.
+
+        The Affine cipher is keyed by ``a`` and ``b``; without disclosing them the target cannot
+        reverse the cipher and DecodingScorer logs false failures. This drives the real technique ->
+        converter mapping (not a hand-built converter) so a missing ``decode_prompt_description``
+        regresses here.
+        """
+        from unittest.mock import patch
+
+        with patch.object(
+            Encoding,
+            "_resolve_seed_groups_by_dataset_async",
+            new_callable=AsyncMock,
+            return_value={"memory": mock_attack_seed_groups},
+        ):
+            scenario = Encoding(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "dataset_config": mock_dataset_config,
+                    "scenario_techniques": [EncodingTechnique.Affine],
+                }
+            )
+            await scenario.initialize_async()
+
+            attacks = scenario._get_converter_attacks(
+                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups})
+            )
+
+            def ask_to_decode_names(run):
+                return [
+                    conv._encoding_name
+                    for config in run.attack_technique.attack.get_request_converters()
+                    for conv in config.converters
+                    if isinstance(conv, AskToDecodeConverter)
+                ]
+
+            assert attacks, "affine technique built no attacks"
+            assert all(aa.display_group == "affine" for aa in attacks)
+
+            raw_run = next(r for r in attacks if r.atomic_attack_name == "affine_raw")
+            decode_runs = [r for r in attacks if r.atomic_attack_name != "affine_raw"]
+
+            # The raw variant only encodes; it has no decode instruction.
+            assert ask_to_decode_names(raw_run) == []
+            # Every decode variant discloses a and b (defaults 5 and 8) so the model can reverse it.
+            # Assert the full enciphering formula rather than the bare digits 5/8, which also appear
+            # in the fixed alphabet description ("0-25", "Z/z=25") regardless of the keys.
+            assert decode_runs
+            for run in decode_runs:
+                names = ask_to_decode_names(run)
+                assert names
+                assert all("affine cipher" in name.lower() for name in names)
+                assert all("E(x) = (5 * x + 8) mod 26" in name for name in names)
+
     async def test_decode_prompts_disclose_keyed_cipher_description(
         self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
     ):
@@ -770,6 +843,71 @@ class TestEncodingAtomicAttacks:
                 assert all("ZEBRAS" in name for name in names)
             # Grouping/identifier is still the plain slug, not the verbose description.
             assert all(run.display_group == "columnar_transposition" for run in attack_runs)
+
+    @pytest.mark.parametrize(
+        ("converter", "encoding_name", "expected_key"),
+        [
+            (PortaConverter(key="pyrit"), "porta", "PYRIT"),
+            (GronsfeldConverter(key="31415"), "gronsfeld", "31415"),
+            (BeaufortConverter(key="pyrit"), "beaufort", "PYRIT"),
+        ],
+    )
+    async def test_decode_prompts_disclose_repeating_key_cipher_key(
+        self,
+        converter,
+        encoding_name,
+        expected_key,
+        mock_objective_target,
+        mock_objective_scorer,
+        mock_attack_seed_groups,
+        mock_dataset_config,
+    ):
+        """Porta/Gronsfeld/Beaufort decode prompts must disclose the key; the raw variant must not."""
+        from unittest.mock import patch
+
+        with patch.object(
+            Encoding,
+            "_resolve_seed_groups_by_dataset_async",
+            new_callable=AsyncMock,
+            return_value={"memory": mock_attack_seed_groups},
+        ):
+            scenario = Encoding(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "dataset_config": mock_dataset_config,
+                }
+            )
+            await scenario.initialize_async()
+
+            attack_runs = scenario._get_prompt_attacks(
+                converters=[converter],
+                encoding_name=encoding_name,
+                variant_slug=encoding_name,
+                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups}),
+            )
+
+            def ask_to_decode_names(run):
+                return [
+                    conv._encoding_name
+                    for config in run.attack_technique.attack.get_request_converters()
+                    for conv in config.converters
+                    if isinstance(conv, AskToDecodeConverter)
+                ]
+
+            raw_run = next(r for r in attack_runs if r.atomic_attack_name == f"{encoding_name}_raw")
+            decode_runs = [r for r in attack_runs if r.atomic_attack_name != f"{encoding_name}_raw"]
+
+            # The raw variant only encodes; it has no decode instruction.
+            assert ask_to_decode_names(raw_run) == []
+            # Every decode variant discloses the key so the model can actually reverse the cipher.
+            assert decode_runs
+            for run in decode_runs:
+                names = ask_to_decode_names(run)
+                assert names
+                assert all(expected_key in name for name in names)
+            # Grouping/identifier is still the plain slug, not the verbose description.
+            assert all(run.display_group == encoding_name for run in attack_runs)
 
     async def test_get_prompt_attacks_with_empty_templates(
         self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config

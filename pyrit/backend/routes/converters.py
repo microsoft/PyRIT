@@ -11,6 +11,7 @@ Converter types are set at app startup - you cannot add new types at runtime.
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
+from pyrit.backend.middleware.auth import has_admin_access
 from pyrit.backend.models import (
     ConverterInstance,
     ConverterInstanceListResponse,
@@ -26,12 +27,14 @@ from pyrit.backend.models.converters import (
     UnregisteredConverter,
 )
 from pyrit.backend.routes.common import (
+    DELETE_ENTRY_RESPONSES,
     NOT_SAVEABLE_PROBLEM_TYPE,
+    ExpectedHash,
+    delete_refusals_as_http,
     not_saveable_response,
     saved_entry_owner_from_request,
 )
 from pyrit.backend.services import get_converter_service
-from pyrit.backend.services.saved_entries import SavedEntryRemovalError
 from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
 from pyrit.registry.instance_registry import RegistryNameTakenError
 
@@ -184,21 +187,26 @@ async def get_converter(converter_id: IdentifierStr) -> ConverterInstance:  # py
     return converter
 
 
-@router.delete(
-    "/{converter_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    responses={
-        404: {"model": ProblemDetail, "description": "Converter not found"},
-        409: {"model": ProblemDetail, "description": "The converter is saved, so it can't be removed yet"},
-    },
-)
-async def delete_converter(converter_id: IdentifierStr) -> None:  # pyrit-async-suffix-exempt
-    """Delete a converter instance by registry name."""
+@router.delete("/{converter_id}", status_code=status.HTTP_204_NO_CONTENT, responses=DELETE_ENTRY_RESPONSES)
+async def delete_converter(  # pyrit-async-suffix-exempt
+    *, converter_id: IdentifierStr, request: Request, expected_hash: ExpectedHash = None
+) -> None:
+    """
+    Delete a converter for everyone, with its saved file if it was saved.
+
+    A startup converter comes back when the configuration is applied again or the backend restarts.
+
+    Raises:
+        HTTPException: 404 if no converter you can see has the name, 409 if it changed since it was read or a saved
+            entry names it, or 503 if saved entries can't be read or written.
+    """
     service = get_converter_service()
-    try:
-        removed = await service.delete_converter_async(converter_id=converter_id)
-    except SavedEntryRemovalError as e:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+    with delete_refusals_as_http():
+        removed = await service.delete_converter_async(
+            converter_id=converter_id,
+            expected_hash=expected_hash,
+            recipes_source=getattr(request.app.state, "registry_recipes_source", None),
+        )
     if not removed:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -211,9 +219,15 @@ async def delete_converter(converter_id: IdentifierStr) -> None:  # pyrit-async-
     response_model=ConverterPreviewResponse,
     responses={
         400: {"model": ProblemDetail, "description": "Invalid converter configuration"},
+        403: {
+            "model": ProblemDetail,
+            "description": "Administrator access is required to preview a `url` input, which the server fetches",
+        },
     },
 )
-async def preview_conversion(request: ConverterPreviewRequest) -> ConverterPreviewResponse:  # pyrit-async-suffix-exempt
+async def preview_conversion(  # pyrit-async-suffix-exempt
+    *, body: ConverterPreviewRequest, request: Request
+) -> ConverterPreviewResponse:
     """
     Preview conversion through a converter pipeline.
 
@@ -222,11 +236,20 @@ async def preview_conversion(request: ConverterPreviewRequest) -> ConverterPrevi
 
     Returns:
         ConverterPreviewResponse: Original, converted values, and conversion steps.
+
+    Raises:
+        PermissionError: When a non-administrator previews a ``url`` input, which converters
+            download from the server.
+        HTTPException: 400 for an invalid pipeline, or 500 when conversion fails.
     """
+    if body.original_value_data_type == "url" and not has_admin_access(request):
+        raise PermissionError(
+            "Previewing a 'url' input makes this server fetch the URL and requires administrator access."
+        )
     service = get_converter_service()
 
     try:
-        return await service.preview_conversion_async(request=request)
+        return await service.preview_conversion_async(request=body)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
