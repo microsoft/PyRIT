@@ -497,10 +497,12 @@ async def test_dataset_seed_examples_match_filters_within_each_dataset(sqlite_in
     assert set(await keys(seed_types=["objective"])) == {("alpha", shared), ("beta", shared)}
 
 
-async def test_dataset_seed_examples_correlate_filters_with_exists_on_both_dialects_async(
+async def test_dataset_seed_examples_join_each_filter_on_dataset_and_example_on_both_dialects_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
-    await _add(sqlite_instance, SeedPrompt(value="prompt", dataset_name="alpha", date_added=T0))
+    await _add(
+        sqlite_instance, SeedPrompt(value="prompt", dataset_name="alpha", harm_categories=["violence"], date_added=T0)
+    )
     statements: list[Select[Any]] = []
 
     def capture(_connection: Any, statement: Any, *_args: Any) -> None:
@@ -510,23 +512,27 @@ async def test_dataset_seed_examples_correlate_filters_with_exists_on_both_diale
     engine = sqlite_instance._get_async_engine().sync_engine
     event.listen(engine, "before_execute", capture)
     try:
-        await sqlite_instance.get_dataset_seed_examples_async(
+        examples, _, _ = await sqlite_instance.get_dataset_seed_examples_async(
             dataset_names=["alpha", "beta"],
             limit=1,
             seed_types=["prompt"],
+            harm_categories=["violence"],
             after=DecodedKeysetCursor(timestamp=T0, identifier="ffffffff-ffff-ffff-ffff-ffffffffffff", name="beta"),
         )
     finally:
         event.remove(engine, "before_execute", capture)
 
+    assert [key[0] for key in examples] == ["alpha"]
     assert len(statements) == 3
     for dialect in (mssql.dialect(), sqlite.dialect()):
         page = str(statements[1].compile(dialect=dialect, compile_kwargs={"literal_binds": True})).lower()
-        # SQL Server has no tuple IN, so filters match (dataset, example) pairs with a correlated EXISTS.
-        assert "exists (select" in page
-        assert '"seedpromptentries".dataset_name = example_member.dataset_name' in page.replace("[", '"').replace(
-            "]", '"'
-        )
+        page = page.replace("[", '"').replace("]", '"')
+        # SQL Server has no tuple IN, and a per-row EXISTS is quadratic on SQLite, so each filter is one
+        # list of distinct (dataset, example) pairs, read once and joined on both columns.
+        assert '"seedpromptentries".dataset_name = example_member.dataset_name' not in page
+        assert page.count("join (select distinct") == 2
+        assert page.count(".dataset_name = example_member.dataset_name and ") == 2
+        assert '"seedpromptentries".dataset_name in (' in page
         assert "anon_1.dataset_name < " in page and "'beta')" in page
         assert "example_id_key desc, anon_1.dataset_name desc" in page
 

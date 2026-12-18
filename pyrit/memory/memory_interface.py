@@ -7326,22 +7326,79 @@ class MemoryInterface(abc.ABC):
         seed_types: Sequence[SeedType] | None,
         value_search: str | None,
         value_pattern: str | None = None,
-        correlate_to: Any | None = None,
     ) -> list[Any]:
         """
         Build one logical-example membership condition for each active filter.
 
         Each filter matches when any member of the example matches it, so different members can
-        satisfy different filters. The subqueries use the unaliased table because the
+        satisfy different filters. The IN subqueries use the unaliased table because the
         dialect JSON array match emits SQL text that references the table name.
-
-        With ``correlate_to``, an alias of the table that the outer query reads, each condition
-        matches members of the same dataset and logical example through a correlated EXISTS
-        (SQL Server has no tuple IN), so a filter matched in one dataset doesn't admit the same
-        example in another. Without it, ``scope`` is one dataset and the conditions match example IDs.
 
         Returns:
             list[Any]: SQLAlchemy conditions to combine with AND.
+        """
+        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        return [
+            logical_id.in_(select(logical_id).where(scope, condition).correlate(None))
+            for condition in self._seed_member_conditions(
+                data_types=data_types,
+                harm_categories=harm_categories,
+                seed_types=seed_types,
+                value_search=value_search,
+                value_pattern=value_pattern,
+            )
+        ]
+
+    def _dataset_seed_example_matches(
+        self,
+        *,
+        dataset_names: Sequence[str],
+        data_types: Sequence[PromptDataType] | None,
+        harm_categories: Sequence[str] | None,
+        seed_types: Sequence[SeedType] | None,
+        value_search: str | None,
+    ) -> list[Any]:
+        """
+        Build, for each active filter, the distinct (dataset, logical example) pairs with a member that matches it.
+
+        Joining a page query to each pair list on both columns requires every filter to be matched in the
+        example's own dataset, so a filter matched in one dataset doesn't admit the same example in another.
+        A join needs no tuple IN, which SQL Server lacks, and each list is read once rather than per row.
+        The subqueries use the unaliased table because the dialect JSON array match emits SQL text that
+        references the table name.
+
+        Returns:
+            list[Any]: Subqueries with ``dataset_name`` and ``example_id`` columns, one per active filter.
+        """
+        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        return [
+            select(SeedEntry.dataset_name.label("dataset_name"), logical_id.label("example_id"))
+            .where(SeedEntry.dataset_name.in_(list(dataset_names)), condition)
+            .distinct()
+            .subquery()
+            for condition in self._seed_member_conditions(
+                data_types=data_types,
+                harm_categories=harm_categories,
+                seed_types=seed_types,
+                value_search=value_search,
+                value_pattern=None,
+            )
+        ]
+
+    def _seed_member_conditions(
+        self,
+        *,
+        data_types: Sequence[PromptDataType] | None,
+        harm_categories: Sequence[str] | None,
+        seed_types: Sequence[SeedType] | None,
+        value_search: str | None,
+        value_pattern: str | None,
+    ) -> list[Any]:
+        """
+        Build one condition on a single stored seed for each active filter.
+
+        Returns:
+            list[Any]: SQLAlchemy conditions on the unaliased seed table.
         """
         member_conditions: list[Any] = []
         if data_types:
@@ -7372,20 +7429,7 @@ class MemoryInterface(abc.ABC):
                     ),
                 )
             )
-
-        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-        if correlate_to is None:
-            return [
-                logical_id.in_(select(logical_id).where(scope, condition).correlate(None))
-                for condition in member_conditions
-            ]
-        outer_logical_id = func.coalesce(correlate_to.prompt_group_id, correlate_to.id)
-        return [
-            exists()
-            .where(SeedEntry.dataset_name == correlate_to.dataset_name, logical_id == outer_logical_id, condition)
-            .correlate(correlate_to)
-            for condition in member_conditions
-        ]
+        return member_conditions
 
     @staticmethod
     def _get_seed_example_seeds(
@@ -7461,7 +7505,6 @@ class MemoryInterface(abc.ABC):
         harm_categories: Sequence[str] | None,
         seed_types: Sequence[SeedType] | None,
         value_search: str | None,
-        value_pattern: str | None,
     ) -> tuple[dict[tuple[str, uuid.UUID], list[SeedRecord]], int, DecodedKeysetCursor | None]:
         """
         Read one keyset page of complete logical seed examples across several named datasets.
@@ -7472,19 +7515,21 @@ class MemoryInterface(abc.ABC):
             that match the filters, and the sort key of the last example when more examples follow.
         """
         member = aliased(SeedEntry, name="example_member")
-        scope = member.dataset_name.in_(list(dataset_names))
-        filters = self._seed_example_filters(
-            scope=scope,
+        matches = self._dataset_seed_example_matches(
+            dataset_names=dataset_names,
             data_types=data_types,
             harm_categories=harm_categories,
             seed_types=seed_types,
             value_search=value_search,
-            value_pattern=value_pattern,
-            correlate_to=member,
         )
         with closing(self._get_session()) as session:
             rows, total, next_after = self._read_seed_example_page(
-                session=session, member=member, scope=scope, filters=filters, limit=limit, after=after, by_dataset=True
+                session=session,
+                member=member,
+                scope=member.dataset_name.in_(list(dataset_names)),
+                matches=matches,
+                limit=limit,
+                after=after,
             )
             seeds = self._get_dataset_seed_example_seeds(
                 session=session, keys=[(row["dataset_name"], row["example_id"]) for row in rows]
@@ -7497,40 +7542,42 @@ class MemoryInterface(abc.ABC):
         session: Session,
         member: Any,
         scope: "ColumnElement[bool]",
-        filters: Sequence[Any],
         limit: int,
         after: DecodedKeysetCursor | None,
-        by_dataset: bool = False,
+        filters: Sequence[Any] = (),
+        matches: Sequence[Any] | None = None,
     ) -> tuple[list[Any], int, DecodedKeysetCursor | None]:
         """
         Read the keys of one page of logical examples, newest first.
 
         Examples are ordered by their earliest ``date_added``, then by canonical textual example ID,
-        both descending. With ``by_dataset``, an example is one logical ID within one dataset, and the
-        dataset name, also descending, breaks the last tie.
+        both descending. With ``matches``, the pair lists from ``_dataset_seed_example_matches``, an
+        example is one logical ID within one dataset, it must appear in every list, and the dataset
+        name, also descending, breaks the last tie.
 
         Returns:
             tuple[list[Any], int, DecodedKeysetCursor | None]: The page's rows (``example_id`` and, with
-            ``by_dataset``, ``dataset_name``), the number of matching examples, and the sort key of the
+            ``matches``, ``dataset_name``), the number of matching examples, and the sort key of the
             last row when more rows follow.
 
         Raises:
             ValueError: If a multi-dataset page continues from a cursor without a dataset name.
         """
+        by_dataset = matches is not None
         logical_id = func.coalesce(member.prompt_group_id, member.id)
         logical_id_key = func.lower(sql_cast(logical_id, String(36)))
         dataset_keys = [member.dataset_name] if by_dataset else []
-        grouped = (
-            select(
-                *[key.label("dataset_name") for key in dataset_keys],
-                logical_id.label("example_id"),
-                logical_id_key.label("example_id_key"),
-                func.min(member.date_added).label("first_added"),
+        examples = select(
+            *[key.label("dataset_name") for key in dataset_keys],
+            logical_id.label("example_id"),
+            logical_id_key.label("example_id_key"),
+            func.min(member.date_added).label("first_added"),
+        ).select_from(member)
+        for match in matches or ():
+            examples = examples.join(
+                match, and_(match.c.dataset_name == member.dataset_name, match.c.example_id == logical_id)
             )
-            .where(scope, *filters)
-            .group_by(*dataset_keys, logical_id, logical_id_key)
-            .subquery()
-        )
+        grouped = examples.where(scope, *filters).group_by(*dataset_keys, logical_id, logical_id_key).subquery()
         page = select(grouped)
         if after is not None:
             anchor_id = str(uuid.UUID(after.identifier))
@@ -12987,7 +13034,6 @@ class MemoryInterface(abc.ABC):
         harm_categories: Sequence[str] | None = None,
         seed_types: Sequence[SeedType] | None = None,
         value_search: str | None = None,
-        value_pattern: str | None = None,
     ) -> tuple[dict[tuple[str, uuid.UUID], list[SeedRecord]], int, DecodedKeysetCursor | None]:
         """
         Read one page of complete logical seed examples from several named datasets together.
@@ -13006,7 +13052,6 @@ class MemoryInterface(abc.ABC):
             seed_types: Match seeds with any of these seed types.
             value_search: Match text prompts and objectives whose stored value contains this literal
                 text, ignoring case. Simulated-conversation configurations are not searched.
-            value_pattern: Full case-insensitive LIKE pattern instead of value_search.
 
         Returns:
             tuple[dict[tuple[str, uuid.UUID], list[SeedRecord]], int, DecodedKeysetCursor | None]: The stored
@@ -13028,7 +13073,6 @@ class MemoryInterface(abc.ABC):
             harm_categories=harm_categories,
             seed_types=seed_types,
             value_search=value_search,
-            value_pattern=value_pattern,
         )
 
     async def get_newest_objective_examples_async(
