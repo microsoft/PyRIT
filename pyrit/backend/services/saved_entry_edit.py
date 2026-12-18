@@ -25,7 +25,7 @@ from pyrit.registry.registry_recipe_restore import RecipeRejectedError
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pyrit.models.catalog import ServerCredential
+    from pyrit.models.catalog import ComponentRecipe, ServerCredential
 
 
 class SavedEntryNotFoundError(LookupError):
@@ -103,8 +103,8 @@ async def update_saved_entry_async(
             caller can see is running.
         RegistryEntryChangedError: If the file changed since it was read, including while the new settings were built.
         SavedEntryUnusableError: If the file can't be read, isn't a valid entry, or was saved by a newer PyRIT.
-        SavedEntryEditError: If the recipe isn't one of the kind, or changes the class or attack type, the converter a
-            copy copies, or who saved the entry.
+        SavedEntryEditError: If the recipe isn't one of the kind or has a field only another kind has, or changes the
+            class or attack type, the converter a copy copies, or who saved the entry.
         NotSaveableError: If the new settings can't be saved, as for a new entry.
         SavedEntryConflictError: If the new settings conflict with another entry, as for a new entry; with
             ``running_only``, the entry isn't saved; the entries the recipe names would lead back to it; or a saved
@@ -114,11 +114,7 @@ async def update_saved_entry_async(
         ValueError: If the new settings aren't valid, as for a new entry, or the converter a saved copy copies isn't
             registered.
     """
-    if (kind is RegistryRecipeKind.TECHNIQUES) != isinstance(request.recipe, TechniqueRecipe):
-        raise SavedEntryEditError(
-            f"A saved {_singular(kind)}'s recipe needs "
-            + ("a type." if kind is RegistryRecipeKind.TECHNIQUES else "a class_module and a class_name.")
-        )
+    _refuse_recipe_of_another_kind(kind=kind, recipe=request.recipe)
     if not await check_saved_entry_changeable_async(
         kind=kind,
         name=name,
@@ -146,6 +142,31 @@ async def update_saved_entry_async(
     return SavedEntryUpdateResponse(
         **_describe(kind=kind, name=name, stored=written.stored).model_dump(), running=written.running
     )
+
+
+def _refuse_recipe_of_another_kind(*, kind: RegistryRecipeKind, recipe: ComponentRecipe | TechniqueRecipe) -> None:
+    """
+    Refuse a recipe that a saved entry of the kind can't have, before anything is built.
+
+    Raises:
+        SavedEntryEditError: If a technique's recipe isn't a technique's, or another kind's isn't a component's, or
+            the recipe has an ``auth_mode`` or a ``server_credential`` without being a target's, or a ``source``
+            without being a converter's.
+    """
+    singular = _singular(kind)
+    if (kind is RegistryRecipeKind.TECHNIQUES) != isinstance(recipe, TechniqueRecipe):
+        needs = "a type" if kind is RegistryRecipeKind.TECHNIQUES else "a class_module and a class_name"
+        raise SavedEntryEditError(f"A saved {singular}'s recipe needs {needs}.")
+    if isinstance(recipe, TechniqueRecipe):
+        return
+    if recipe.auth_mode is not None and kind is not RegistryRecipeKind.TARGETS:
+        raise SavedEntryEditError(f"A saved {singular}'s recipe can't have an auth_mode; only a saved target has one.")
+    if recipe.server_credential is not None and kind is not RegistryRecipeKind.TARGETS:
+        raise SavedEntryEditError(
+            f"A saved {singular}'s recipe can't have a server_credential; only a saved target has one."
+        )
+    if recipe.source is not None and kind is not RegistryRecipeKind.CONVERTERS:
+        raise SavedEntryEditError(f"A saved {singular}'s recipe can't have a source; only a saved converter has one.")
 
 
 def _describe(*, kind: RegistryRecipeKind, name: str, stored: StoredRecipe | RestoreFailure) -> SavedEntryResponse:
