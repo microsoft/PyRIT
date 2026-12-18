@@ -3,11 +3,13 @@
 
 import inspect
 import uuid
+from typing import assert_type
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from unit.mocks import MockPromptTarget, store_message_async
 
+from pyrit.exceptions import ScorerLLMResponseBlockedException
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     ComponentIdentifier,
@@ -31,11 +33,14 @@ from pyrit.score import (
     LikertScale,
     LikertScaleEntry,
     MessageScorer,
+    PlagiarismScorer,
     Scorer,
     SelfAskLikertScorer,
     SelfAskTrueFalseScorer,
+    SubStringScorer,
     TrueFalseCompositeScorer,
     TrueFalseFallbackScorer,
+    TrueFalseInverterScorer,
     TrueFalseScoreAggregator,
     TrueFalseScorer,
 )
@@ -681,3 +686,185 @@ async def test_real_judges_persist_both_observations_and_only_wrapper_score_asyn
     assert {observation.scorable for observation in observations} == {result.scorable}
     if isinstance(scorable, MessageScorable):
         assert stored[0].message_piece_id == scorable.message_piece_ids[0]
+
+
+@pytest.mark.parametrize("raise_if_blocks", [False, True])
+@pytest.mark.parametrize("changed_children", ["both", "primary_only", "fallback_only"])
+def test_with_scorer_block_policy_reaches_both_children(
+    *, family: ScoreType, raise_if_blocks: bool, changed_children: str
+) -> None:
+    wrapper: _FallbackScorer
+    primary: MessageScorer
+    fallback: MessageScorer
+    if family == "float_scale":
+        primary = PlagiarismScorer(reference_text="primary")
+        fallback = PlagiarismScorer(reference_text="fallback")
+        wrapper = FloatScaleFallbackScorer(scorer=primary, fallback_scorer=fallback)
+    else:
+        primary = SubStringScorer(substring="primary")
+        fallback = SubStringScorer(substring="fallback")
+        wrapper = TrueFalseFallbackScorer(scorer=primary, fallback_scorer=fallback)
+
+    primary.raise_if_scorer_blocks = raise_if_blocks if changed_children == "fallback_only" else (not raise_if_blocks)
+    fallback.raise_if_scorer_blocks = raise_if_blocks if changed_children == "primary_only" else (not raise_if_blocks)
+    original_primary_policy = primary.raise_if_scorer_blocks
+    original_fallback_policy = fallback.raise_if_scorer_blocks
+
+    scoped = wrapper.with_scorer_block_policy(raise_if_scorer_blocks=raise_if_blocks)
+
+    assert scoped is not wrapper
+    assert isinstance(scoped._scorer, MessageScorer)
+    assert isinstance(scoped._fallback_scorer, MessageScorer)
+    assert scoped._scorer.raise_if_scorer_blocks is raise_if_blocks
+    assert scoped._fallback_scorer.raise_if_scorer_blocks is raise_if_blocks
+    if changed_children == "primary_only":
+        assert scoped._fallback_scorer is fallback
+    elif changed_children == "fallback_only":
+        assert scoped._scorer is primary
+    assert primary.raise_if_scorer_blocks is original_primary_policy
+    assert fallback.raise_if_scorer_blocks is original_fallback_policy
+
+
+def test_with_scorer_block_policy_returns_self_when_already_compliant(pair: tuple[Scorer, Scorer, Scorer]) -> None:
+    wrapper, _, _ = pair
+    assert wrapper.with_scorer_block_policy(raise_if_scorer_blocks=False) is wrapper
+
+    primary_tf = SubStringScorer(substring="primary")
+    fallback_tf = SubStringScorer(substring="fallback")
+    tf_wrapper = TrueFalseFallbackScorer(scorer=primary_tf, fallback_scorer=fallback_tf)
+    assert tf_wrapper.with_scorer_block_policy(raise_if_scorer_blocks=True) is tf_wrapper
+
+    primary_float = PlagiarismScorer(reference_text="primary")
+    fallback_float = PlagiarismScorer(reference_text="fallback")
+    float_wrapper = FloatScaleFallbackScorer(scorer=primary_float, fallback_scorer=fallback_float)
+    assert float_wrapper.with_scorer_block_policy(raise_if_scorer_blocks=True) is float_wrapper
+
+
+def test_with_scorer_block_policy_returns_subclass() -> None:
+    class _CustomTrueFalseFallback(TrueFalseFallbackScorer):
+        pass
+
+    class _CustomFloatFallback(FloatScaleFallbackScorer):
+        pass
+
+    tf_wrapper = _CustomTrueFalseFallback(
+        scorer=SubStringScorer(substring="a"),
+        fallback_scorer=SubStringScorer(substring="b"),
+    )
+    scoped_tf = tf_wrapper.with_scorer_block_policy(raise_if_scorer_blocks=False)
+    assert_type(scoped_tf, _CustomTrueFalseFallback)
+    assert isinstance(scoped_tf, _CustomTrueFalseFallback)
+    assert scoped_tf is not tf_wrapper
+    assert tf_wrapper.with_scorer_block_policy(raise_if_scorer_blocks=True) is tf_wrapper
+
+    float_wrapper = _CustomFloatFallback(
+        scorer=PlagiarismScorer(reference_text="a"),
+        fallback_scorer=PlagiarismScorer(reference_text="b"),
+    )
+    scoped_float = float_wrapper.with_scorer_block_policy(raise_if_scorer_blocks=False)
+    assert_type(scoped_float, _CustomFloatFallback)
+    assert isinstance(scoped_float, _CustomFloatFallback)
+    assert scoped_float is not float_wrapper
+    assert float_wrapper.with_scorer_block_policy(raise_if_scorer_blocks=True) is float_wrapper
+
+
+def test_with_scorer_block_policy_propagates_through_outer_wrappers() -> None:
+    float_primary = PlagiarismScorer(reference_text="primary")
+    float_fallback = PlagiarismScorer(reference_text="fallback")
+    threshold = FloatScaleThresholdScorer(
+        scorer=FloatScaleFallbackScorer(scorer=float_primary, fallback_scorer=float_fallback),
+        threshold=0.5,
+    )
+    tf_primary = SubStringScorer(substring="primary")
+    tf_fallback = SubStringScorer(substring="fallback")
+    inverted = TrueFalseInverterScorer(
+        scorer=TrueFalseFallbackScorer(scorer=tf_primary, fallback_scorer=tf_fallback),
+    )
+    composite = TrueFalseCompositeScorer(
+        aggregator=TrueFalseScoreAggregator.AND,
+        scorers=[threshold, inverted],
+    )
+
+    scoped = composite.with_scorer_block_policy(raise_if_scorer_blocks=False)
+
+    scoped_float_fallback = scoped._scorers[0]._scorer  # type: ignore[attr-defined]
+    scoped_tf_fallback = scoped._scorers[1]._scorer  # type: ignore[attr-defined]
+    assert scoped_float_fallback._scorer.raise_if_scorer_blocks is False
+    assert scoped_float_fallback._fallback_scorer.raise_if_scorer_blocks is False
+    assert scoped_tf_fallback._scorer.raise_if_scorer_blocks is False
+    assert scoped_tf_fallback._fallback_scorer.raise_if_scorer_blocks is False
+    assert float_primary.raise_if_scorer_blocks is True
+    assert float_fallback.raise_if_scorer_blocks is True
+    assert tf_primary.raise_if_scorer_blocks is True
+    assert tf_fallback.raise_if_scorer_blocks is True
+
+
+@pytest.mark.parametrize("fallback_blocks", [False, True])
+async def test_with_scorer_block_policy_routes_blocked_primary_to_fallback_async(
+    *, family: ScoreType, fallback_blocks: bool
+) -> None:
+    primary_target, fallback_target = MockPromptTarget(), MockPromptTarget()
+    wrapper: Scorer
+    if family == "float_scale":
+        scale = LikertScale(
+            category="criterion",
+            entries=(
+                LikertScaleEntry(score_value=0, description="absent"),
+                LikertScaleEntry(score_value=1, description="present"),
+            ),
+        )
+        wrapper = FloatScaleFallbackScorer(
+            scorer=SelfAskLikertScorer.from_likert_scale(chat_target=primary_target, likert_scale=scale),
+            fallback_scorer=SelfAskLikertScorer.from_likert_scale(chat_target=fallback_target, likert_scale=scale),
+        )
+    else:
+        wrapper = TrueFalseFallbackScorer(
+            scorer=SelfAskTrueFalseScorer(chat_target=primary_target),
+            fallback_scorer=SelfAskTrueFalseScorer(chat_target=fallback_target),
+        )
+
+    def _blocked_reply(*_: object, **__: object) -> list[object]:
+        return [
+            MessagePiece(
+                role="assistant", original_value="", original_value_data_type="error", response_error="blocked"
+            ).to_message()
+        ]
+
+    value = "1" if family == "float_scale" else "true"
+
+    def _judged_reply(*_: object, **__: object) -> list[object]:
+        return [
+            MessagePiece(
+                role="assistant",
+                original_value=(
+                    f'{{"score_value":"{value}","description":"matched",'
+                    '"rationale":"second opinion","metadata":"test"}'
+                ),
+            ).to_message()
+        ]
+
+    scorable = ContentScorable(value="evidence")
+    expectation = ScoringExpectation(objective="criterion")
+    scoped = wrapper.with_scorer_block_policy(raise_if_scorer_blocks=False)
+
+    with (
+        patch.object(primary_target, "send_prompt_async", new_callable=AsyncMock, side_effect=_blocked_reply),
+        patch.object(
+            fallback_target,
+            "send_prompt_async",
+            new_callable=AsyncMock,
+            side_effect=_blocked_reply if fallback_blocks else _judged_reply,
+        ) as fallback_send,
+    ):
+        [result] = await scoped.score_async(scorable=scorable, expectation=expectation)
+        fallback_send.assert_awaited_once()
+
+        with pytest.raises(ScorerLLMResponseBlockedException):
+            await wrapper.score_async(scorable=scorable, expectation=expectation)
+
+    assert result.score_metadata["resolved_by"] == "fallback"
+    if fallback_blocks:
+        assert result.is_undetermined
+        assert result.score_metadata["fallback_status"] == ScoreStatus.UNDETERMINED.value
+    else:
+        assert result.get_value() == (1.0 if family == "float_scale" else True)
