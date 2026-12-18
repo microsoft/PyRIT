@@ -36,7 +36,11 @@ from pyrit.models import (
 from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core.dataset_configuration import (
+    CompoundDatasetAttackConfiguration,
+    DatasetAttackConfiguration,
+    DatasetSource,
+)
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
     resolve_technique_factories,
@@ -405,14 +409,14 @@ class AdversarialBenchmark(Scenario):
 
     def _get_run_size_budget(self) -> ScenarioDatasetSizeEstimate:
         """
-        Use the outer cap, matching benchmark sampling which bypasses child limits.
+        Use the configured budget, or a compound's outer cap, matching benchmark sampling which bypasses child limits.
 
         Returns:
-            ScenarioDatasetSizeEstimate: Global cap or all available benchmark data.
+            ScenarioDatasetSizeEstimate: The source or inline budget, or a compound's global cap.
         """
-        if self._dataset_config.sources:
-            return self._dataset_config.get_size_budget()
-        return scenario_dataset_size_from_limit(self._dataset_config.max_total)
+        if isinstance(self._dataset_config, CompoundDatasetAttackConfiguration):
+            return scenario_dataset_size_from_limit(self._dataset_config.max_total)
+        return self._dataset_config.get_size_budget()
 
     def _get_estimate_dataset_configuration(self) -> DatasetAttackConfiguration:
         """

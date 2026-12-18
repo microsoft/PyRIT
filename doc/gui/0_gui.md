@@ -145,7 +145,10 @@ it can't use and says so in the Datasets section.
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.
 
-Review the run estimate, then launch the scan. Its run page shows progress,
+Review the run estimate, then launch the scan. **Launch scan** lists anything
+that blocks the launch above the button, each with a link to its field when it
+has one.
+The scan's run page shows progress,
 errors, and results, with links to individual attacks and conversations.
 Expand an attack group or objective to inspect its attempts. Technique, scorer,
 dataset/seed provenance, and scenario settings use inline identity JSON.
