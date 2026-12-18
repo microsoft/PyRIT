@@ -389,6 +389,51 @@ def test_refuse_temporary_references_refuses_a_kind_that_saved_entries_cant_use(
     )
 
 
+_TONE_RECIPE = ComponentRecipe(
+    class_module="pyrit.converter.tone_converter",
+    class_name="ToneConverter",
+    params={"converter_target": "saved_chat", "tone": "formal"},
+)
+
+
+async def test_save_then_register_async_refuses_a_recipe_naming_an_entry_deleted_after_it_was_checked(
+    tmp_path: Path,
+) -> None:
+    register = MagicMock()
+
+    with pytest.raises(SavedEntryConflictError) as refusal:
+        await save_then_register_async(
+            kind=RegistryRecipeKind.CONVERTERS,
+            name="formal_tone",
+            recipe=_TONE_RECIPE,
+            register=register,
+            source=str(tmp_path),
+        )
+
+    assert str(refusal.value) == "Target 'saved_chat' was deleted while this was being saved, so it can't be saved now."
+    assert refusal.value.field is None
+    register.assert_not_called()
+    assert not (tmp_path / "converters" / "formal_tone.json").exists()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_save_then_register_async_refuses_a_recipe_naming_a_temporary_entry_that_took_a_deleted_ones_name(
+    tmp_path: Path,
+) -> None:
+    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="saved_chat")
+
+    with pytest.raises(SavedEntryConflictError):
+        await save_then_register_async(
+            kind=RegistryRecipeKind.CONVERTERS,
+            name="formal_tone",
+            recipe=_TONE_RECIPE,
+            register=MagicMock(),
+            source=str(tmp_path),
+        )
+
+    assert not (tmp_path / "converters" / "formal_tone.json").exists()
+
+
 class _RegionAttack(PromptSendingAttack):
     """An attack that reads its region from this server's environment when it's left empty."""
 
