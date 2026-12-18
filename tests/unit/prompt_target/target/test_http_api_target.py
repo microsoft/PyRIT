@@ -535,6 +535,40 @@ async def test_httpx_api_target_identifier_matches_captured_request_url(patch_ce
     assert targets[0].get_identifier().hash != targets[1].get_identifier().hash
 
 
+@pytest.mark.parametrize("http2", [True, False])
+async def test_httpx_api_target_rejects_http2_with_client_async(patch_central_database, http2: bool) -> None:
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ValueError, match="Cannot combine http2 with a pre-configured client"):
+            HTTPXAPITarget(http_url="https://example.test/invoke", client=client, http2=http2)
+
+
+async def test_send_prompt_async_uses_caller_supplied_client(patch_central_database):
+    """A pre-configured client sends the request, keeping its base URL and default headers."""
+    captured_requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_requests.append(request)
+        return httpx.Response(200, text="from the caller's client")
+
+    async with httpx.AsyncClient(
+        base_url="https://example.test/alpha",
+        headers={"X-Team": "red"},
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        target = HTTPXAPITarget(http_url="invoke", method="GET", client=client)
+        message = Message(message_pieces=[MessagePiece(role="user", original_value="mock")])
+
+        response = await target.send_prompt_async(message=message)
+        # A second send shows the target left the caller's client open.
+        await target.send_prompt_async(message=message)
+        assert not client.is_closed
+
+    assert response[0].get_value() == "from the caller's client"
+    assert [str(request.url) for request in captured_requests] == ["https://example.test/alpha/invoke"] * 2
+    assert captured_requests[0].headers["X-Team"] == "red"
+    assert target.get_identifier().endpoint == "https://example.test/alpha/invoke"
+
+
 def test_httpx_api_target_identifier_redacts_credentials(patch_central_database):
     url_with_creds = "https://user:fake-password@example.test/api?api_key=fake-token&model=gpt-4&version=1"
     target = HTTPXAPITarget(http_url=url_with_creds, method="POST")
