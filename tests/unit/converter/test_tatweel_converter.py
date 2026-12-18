@@ -100,7 +100,7 @@ async def test_input_type_not_supported_raises():
         await TatweelConverter().convert_async(prompt=ALEF + BEH, input_type="image")
 
 
-async def test_inserts_tatweel_after_combining_marks():
+async def test_inserts_tatweel_after_combining_marks_async() -> None:
     import unicodedata
 
     converter = TatweelConverter()
