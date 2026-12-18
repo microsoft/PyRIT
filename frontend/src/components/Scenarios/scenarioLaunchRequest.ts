@@ -1,5 +1,7 @@
+import { exampleSelectionProblem } from '@/components/Datasets/seedExampleSelection'
 import { buildParametersFromForm, type ParameterFormValue } from '@/components/Parameters/parameterForm'
 import type {
+  DatasetExampleSelection,
   Parameter,
   RegisteredComponentReference,
   RegisteredScenario,
@@ -98,6 +100,17 @@ export function omittedLinkedDatasetsMessage(names: readonly string[]): string {
     : `The linked datasets ${labels} aren't stored datasets this scenario can use, so they weren't selected.`
 }
 
+/** Why exact examples and dataset settings can't launch together, as the backend's `conflicting_mode` says. */
+export const EXACT_SELECTION_DATASET_CONFLICT = 'Selected examples replace dataset sources, limits, filters, and loading. '
+  + 'Clear the dataset settings, or use datasets instead of the selected examples.'
+
+/** What the form shows instead of the dataset table while exact examples replace the datasets. */
+export function exactSelectionSummary(count: number): string {
+  const examples = count === 1 ? 'the 1 example' : `the ${count} examples`
+  return `This scan runs ${examples} selected for the saved run, exactly as shown. `
+    + "Dataset sources, limits, filters, and loading don't apply."
+}
+
 /**
  * The scenario-specific parameters the launch form and the preset editor render, without the
  * common ones. Both forms share this one filter so a field hidden from one stays hidden from the other.
@@ -137,6 +150,11 @@ export interface ScenarioLaunchInput {
   presetScenarioParams?: Record<string, unknown>
   datasetEdits: ScenarioDatasetRequest
   datasetError: string | null
+  /**
+   * Exact stored examples, such as a saved run's. Sent as is in place of the dataset edits, so the estimate
+   * and the launch name the same examples and fingerprints; the server reports unsupported scenarios.
+   */
+  exampleSelection?: DatasetExampleSelection | null | undefined
   /** Why the linked dataset names can't launch; see `linkedDatasetProblem`. */
   linkedDatasetError?: string | null
   /** Save the run first and load its datasets while it starts, so Launch doesn't wait for providers. */
@@ -173,6 +191,7 @@ export function buildEstimateRequest({
   presetScenarioParams = {},
   datasetEdits,
   datasetError,
+  exampleSelection,
   includeBaseline,
   techniqueOverride,
   techniqueEditError,
@@ -216,7 +235,13 @@ export function buildEstimateRequest({
   }
 
   const supportsDatasets = supportsParameter(scenario, 'dataset_config')
-  if (supportsDatasets && datasetError) return { ok: false, error: datasetError }
+  if (exampleSelection) {
+    const selectionError = exampleSelectionProblem(exampleSelection)
+    if (selectionError) return { ok: false, error: selectionError }
+    if (Object.keys(datasetEdits).length > 0) return { ok: false, error: EXACT_SELECTION_DATASET_CONFLICT }
+  } else if (supportsDatasets && datasetError) {
+    return { ok: false, error: datasetError }
+  }
   const request: ScenarioRunSizeEstimateRequest = {}
   if (scoringTargetName) request.scoring_target_name = scoringTargetName
   if (objectiveScorer) request.objective_scorer = objectiveScorer
@@ -233,7 +258,9 @@ export function buildEstimateRequest({
   if (scenario.uses_default_adversarial_target && adversarialTargetName) {
     request.adversarial_target_name = adversarialTargetName
   }
-  if (supportsDatasets && Object.keys(datasetEdits).length > 0) {
+  if (exampleSelection) {
+    request.example_selection = exampleSelection
+  } else if (supportsDatasets && Object.keys(datasetEdits).length > 0) {
     request.datasets = datasetEdits
   }
   const sentPresetParams = Object.fromEntries(Object.entries(presetScenarioParams).filter(
@@ -286,7 +313,8 @@ export function buildRunRequest(input: ScenarioLaunchInput): BuildRunRequestResu
     scenario_name: input.scenario.scenario_name,
     ...estimateResult.request,
   }
-  if (input.prepareDatasetsInBackground) request.prepare_in_background = true
+  // Exact examples are already stored, so there is nothing to load in the background.
+  if (input.prepareDatasetsInBackground && !request.example_selection) request.prepare_in_background = true
   if (input.operationId) request.operation_id = input.operationId
   if (supportsParameter(input.scenario, 'max_concurrency')) {
     request.max_concurrency = input.maxConcurrency

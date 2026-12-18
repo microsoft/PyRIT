@@ -1,6 +1,6 @@
 import type { AxiosError } from 'axios'
 
-import type { Operation } from '@/types'
+import type { DatasetExampleSelectionErrorCode, Operation } from '@/types'
 
 export function conflictingOperation(cause: unknown): Operation | null {
   if (!isAxiosError(cause) || cause.response?.status !== 409) return null
@@ -175,6 +175,26 @@ export function notSaveableReason(error: ApiError): string | null {
   const data: unknown = error.raw.response?.data
   if (typeof data !== 'object' || data === null || !('not_saveable_reason' in data)) return null
   return typeof data.not_saveable_reason === 'string' ? data.not_saveable_reason : null
+}
+
+const EXAMPLE_SELECTION_ERROR_CODES: ReadonlySet<string> = new Set<DatasetExampleSelectionErrorCode>([
+  'invalid_key', 'duplicate', 'missing', 'stale', 'conflicting_mode', 'unsupported',
+])
+
+function isExampleSelectionErrorCode(code: string): code is DatasetExampleSelectionErrorCode {
+  return EXAMPLE_SELECTION_ERROR_CODES.has(code)
+}
+
+/**
+ * The stable code of a problem about an exact example selection: 409 for a changed example, 400 for the rest.
+ * Null for any other error, including a 422 for an oversized list, which carries no selection code.
+ */
+export function exampleSelectionErrorCode(error: ApiError): DatasetExampleSelectionErrorCode | null {
+  if ((error.status !== 400 && error.status !== 409) || !isAxiosError(error.raw)) return null
+  const data: unknown = error.raw.response?.data
+  if (typeof data !== 'object' || data === null || !('code' in data)) return null
+  const code = data.code
+  return typeof code === 'string' && isExampleSelectionErrorCode(code) ? code : null
 }
 
 /** Problem type the backend gives a scenario delete it refused because presets use the scenario. */

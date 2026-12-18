@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { mapScenarioRunEstimate } from '@/components/Scenarios/scenarioRunEstimateAdapter'
 import { scenariosApi } from '@/services/api'
-import { apiErrorMessage, toApiError } from '@/services/errors'
+import { apiErrorMessage, exampleSelectionErrorCode, toApiError } from '@/services/errors'
 import type {
   ScenarioDatasetSettings,
   ScenarioRunEstimateResult,
@@ -21,7 +21,14 @@ type SuccessfulEstimateResult = Extract<ScenarioRunEstimateResult, { status: 'av
 /** The backend answer for one request key. */
 export type EstimateRequestState =
   | { status: 'resolved', requestKey: string, result: ScenarioRunEstimateResult, datasetSettings?: ScenarioDatasetSettings | undefined }
-  | { status: 'error', requestKey: string, error: string, httpStatus: number | null }
+  | {
+    status: 'error'
+    requestKey: string
+    error: string
+    httpStatus: number | null
+    /** Whether the server rejected the exact example selection, including a 409 for a changed example. */
+    selectionRejected?: boolean
+  }
 
 interface UseScenarioRunEstimateInput {
   scenarioName: string
@@ -47,8 +54,10 @@ export interface ScenarioRunEstimate {
 }
 
 function isRejection(state: EstimateRequestState | null): state is Extract<EstimateRequestState, { status: 'error' }> {
-  // A 400 or 422 rejects the configuration itself; the backend is working.
-  return state?.status === 'error' && (state.httpStatus === 400 || state.httpStatus === 422)
+  // A 400 or 422 rejects the configuration itself; the backend is working. So does a 409 for a selected example
+  // that changed after it was shown: only choosing the examples again fixes it, so that run can't launch.
+  return state?.status === 'error'
+    && (state.httpStatus === 400 || state.httpStatus === 422 || state.selectionRejected === true)
 }
 
 /**
@@ -98,7 +107,13 @@ export function useScenarioRunEstimate({
         .catch((err: unknown) => {
           if (isStale()) return
           const error = toApiError(err)
-          setRequestState({ status: 'error', requestKey, error: apiErrorMessage(error), httpStatus: error.status })
+          setRequestState({
+            status: 'error',
+            requestKey,
+            error: apiErrorMessage(error),
+            httpStatus: error.status,
+            selectionRejected: exampleSelectionErrorCode(error) !== null,
+          })
           if (request.datasets && (error.status === 400 || error.status === 422)) {
             const defaultRequest = { ...request }
             delete defaultRequest.datasets
@@ -152,7 +167,9 @@ function estimateState({
     return current.result
   }
   if (current?.status === 'error') {
-    return lastGoodEstimate
+    // A rejected exact selection isn't a refresh failure: the last estimate counted examples that can't run
+    // as shown, and keeping it would hide the rejection and how to recover behind "Previous estimate".
+    return lastGoodEstimate && current.selectionRejected !== true
       ? {
           status: 'stale',
           estimate: lastGoodEstimate.estimate,

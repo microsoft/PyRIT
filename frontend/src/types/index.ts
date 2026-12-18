@@ -1867,6 +1867,29 @@ export interface ScenarioDatasetRequest {
   filters?: Record<string, string[]> | null
 }
 
+/** One stored example, pinned to the membership and content its browse response showed. */
+export interface DatasetExampleReference {
+  /** The browse `selection_key` the example was listed under. */
+  selection_key: string
+  example_id: string
+  /** The browse response's lowercase SHA-256, sent back unchanged. */
+  fingerprint: string
+}
+
+/** Exact stored examples that replace a scenario's named datasets in an estimate and a launch. */
+export interface DatasetExampleSelection {
+  examples: DatasetExampleReference[]
+}
+
+/** The stable `code` of an RFC 7807 problem about an exact example selection. */
+export type DatasetExampleSelectionErrorCode =
+  | 'invalid_key'
+  | 'duplicate'
+  | 'missing'
+  | 'stale'
+  | 'conflicting_mode'
+  | 'unsupported'
+
 export interface ScenarioDatasetOptions {
   mode: 'any' | 'subset' | 'fixed'
   allowed_names: string[]
@@ -2217,6 +2240,8 @@ export interface RunScenarioRequest {
   max_dataset_size?: number | 'all' | 'default' | '' | null
   dataset_filters?: Record<string, string[]> | null
   datasets?: ScenarioDatasetRequest
+  /** Exact stored examples; can't be combined with `datasets` or the deprecated dataset fields. */
+  example_selection?: DatasetExampleSelection | null
   max_concurrency?: number
   max_retries?: number
   include_baseline?: boolean | null
@@ -2286,6 +2311,8 @@ export interface ScenarioRunSizeEstimateRequest {
   max_dataset_size?: number | 'all' | 'default' | '' | null
   dataset_filters?: Record<string, string[]> | null
   datasets?: ScenarioDatasetRequest
+  /** Exact stored examples; can't be combined with `datasets` or the deprecated dataset fields. */
+  example_selection?: DatasetExampleSelection | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
 }

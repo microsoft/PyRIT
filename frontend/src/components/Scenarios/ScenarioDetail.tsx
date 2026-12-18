@@ -28,6 +28,7 @@ import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import ConversationEditor, { type ConversationEditorHandle } from '@/components/Chat/ConversationEditor'
+import SelectedExamplesList from '@/components/Datasets/SelectedExamplesList'
 import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import TargetSelect from '@/components/Config/TargetSelect'
 import TechniqueEditor from '@/components/Techniques/TechniqueEditor'
@@ -95,6 +96,7 @@ import {
   buildEstimateRequest,
   buildRunRequest,
   CONVERSATION_PARAMETER_NAMES,
+  exactSelectionSummary,
   acceptsAnyNamedDataset,
   MAX_MAX_CONCURRENCY,
   MAX_MAX_RETRIES,
@@ -498,6 +500,7 @@ function ScenarioLaunchForm({
     baselineChecked,
     datasetEdits,
     datasetError,
+    exampleSelection,
     maxConcurrency,
     maxRetries,
     scenarioParamValues,
@@ -577,6 +580,7 @@ function ScenarioLaunchForm({
     presetScenarioParams,
     datasetEdits,
     datasetError,
+    exampleSelection,
     linkedDatasetError,
     maxConcurrency,
     maxRetries,
@@ -589,6 +593,7 @@ function ScenarioLaunchForm({
     datasetEdits,
     datasetError,
     dynamicParameters,
+    exampleSelection,
     isBaselineForbidden,
     labels,
     maxConcurrency,
@@ -663,11 +668,15 @@ function ScenarioLaunchForm({
     () => buildRunRequest({ ...launchInput, prepareDatasetsInBackground }),
     [launchInput, prepareDatasetsInBackground],
   )
-  const selectedDatasetNames = (datasetEdits.sources ?? datasetDefaults.sources).map((source) => source.name)
+  // Exact examples replace the named datasets, so none are loaded, refreshed, or required meanwhile.
+  const selectedDatasetNames = exampleSelection
+    ? []
+    : (datasetEdits.sources ?? datasetDefaults.sources).map((source) => source.name)
   // The server enforces the scenario's declared minimum. Launch scan presents it on the required picker in the
   // library's wording; the estimate's own rejection can be about another field, so it stays in the run estimate.
   const minimumDatasets = scenario.dataset_options?.min_selected ?? 0
   const datasetPickerShown = supportsDatasets && datasetOptions.supports_overrides && datasetOptions.mode !== 'fixed'
+    && !exampleSelection
   const datasetSelectionMessage = datasetPickerShown && selectedDatasetNames.length < minimumDatasets
     ? minimumSelectionMessage(minimumDatasets)
     : null
@@ -1126,7 +1135,7 @@ function ScenarioLaunchForm({
               </section>
             )}
 
-            {(supportsDatasets || datasetDefaults.sources.length > 0) && (
+            {(supportsDatasets || datasetDefaults.sources.length > 0 || exampleSelection) && (
             <section className={styles.section} aria-labelledby="datasets-section-title">
               <div className={styles.sectionHeader}>
                 <Text id="datasets-section-title" as="h2" aria-label="Datasets" size={400} weight="semibold">
@@ -1145,7 +1154,16 @@ function ScenarioLaunchForm({
                   <MessageBarBody>{omittedLinkedDatasetsMessage(omittedLinkedNames)}</MessageBarBody>
                 </MessageBar>
               )}
-              <ScenarioDatasetTable
+              {exampleSelection ? (
+                <MessageBar intent="info" data-testid="exact-example-selection">
+                  <MessageBarBody>
+                    {exactSelectionSummary(exampleSelection.examples.length)}
+                    <SelectedExamplesList selection={exampleSelection} />
+                    <Button className={styles.touchTarget} type="button" disabled={submitting}
+                      onClick={() => dispatch({ type: 'clearExampleSelection' })}>Use datasets instead</Button>
+                  </MessageBarBody>
+                </MessageBar>
+              ) : <ScenarioDatasetTable
                 request={datasetEdits} defaults={datasetDefaults} effective={effectiveDatasets}
                 options={supportsDatasets ? datasetOptions : { ...datasetOptions, mode: 'fixed', supports_overrides: false }}
                 datasets={datasetMetadata.items} disabled={submitting}
@@ -1155,7 +1173,7 @@ function ScenarioLaunchForm({
                 compatibleOnly={compatibleDatasetsOnly}
                 required={datasetRequired} selectionError={datasetSelectionError} pickerRef={datasetPickerRef}
                 onReload={datasetMetadata.reload} onChange={setDatasetEdits} onValidationChange={setDatasetError}
-              />
+              />}
             </section>
             )}
 
@@ -1294,7 +1312,8 @@ function ScenarioLaunchForm({
               names: supportsTechniques ? selectedTechniques : [],
             } : null}
             techniqueOverride={techniqueEditor.override}
-            datasets={supportsDatasets ? {
+            selectedExamples={exampleSelection ?? null}
+            datasets={supportsDatasets && !exampleSelection ? {
               names: previewDatasets.length > 0 ? previewDatasets : scenario.default_datasets,
               custom: previewDatasets.length > 0,
               sizeLabel: datasetSizeLabel,

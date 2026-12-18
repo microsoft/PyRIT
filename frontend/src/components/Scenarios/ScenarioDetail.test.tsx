@@ -644,6 +644,100 @@ describe('ScenarioDetail', () => {
     expect(mockStartRun.mock.calls[0][0].datasets).toEqual(sent)
   })
 
+  describe('a rerun of an exact example selection', () => {
+    const exampleSelection = {
+      examples: [
+        { selection_key: 'dataset:named:harmbench', example_id: '00000000-0000-0000-0000-000000000001', fingerprint: 'a'.repeat(64) },
+        { selection_key: 'dataset:named:harmbench', example_id: '00000000-0000-0000-0000-000000000002', fingerprint: 'b'.repeat(64) },
+      ],
+    }
+    const initialRun = {
+      scenario_name: 'foundry.red_team_agent', target_name: 'target-a', techniques: ['crescendo'], example_selection: exampleSelection,
+    }
+
+    it('estimates, previews, and launches the saved examples instead of the datasets', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+
+      expect(await screen.findByTestId('exact-example-selection')).toHaveTextContent('This scan runs the 2 examples selected')
+      expect(within(screen.getByTestId('exact-example-selection')).getByRole('list', { name: 'Selected examples' }))
+        .toHaveTextContent('harmbench · 00000000-0000-0000-0000-000000000001')
+      expect(screen.queryByRole('radio', { name: 'Cached' })).not.toBeInTheDocument()
+      await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1].example_selection).toEqual(exampleSelection))
+      expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('datasets')
+      const dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('2 selected examples')).toBeInTheDocument()
+      // The preview names each selected example by its dataset and stored id, not only how many there are.
+      expect(within(dialog).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+        'harmbench · 00000000-0000-0000-0000-000000000001',
+        'harmbench · 00000000-0000-0000-0000-000000000002',
+      ])
+      expect(within(dialog).queryByText('Dataset filters')).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
+
+      expect(mockStartRun.mock.calls[0][0].example_selection).toEqual(mockEstimateRun.mock.calls.at(-1)?.[1].example_selection)
+      expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('datasets')
+      expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('prepare_in_background')
+      expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
+    })
+
+    it('does not launch examples that changed after they were shown', async () => {
+      const user = userEvent.setup()
+      mockEstimateRun.mockRejectedValue({
+        isAxiosError: true,
+        response: {
+          status: 409,
+          data: {
+            type: '/errors/dataset-example-selection', title: 'Conflict', status: 409, code: 'stale',
+            detail: 'The stored example changed. Refresh the dataset or choose the example again.',
+          },
+        },
+      })
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+
+      const dialog = await openRunPreview(user)
+      expect(await within(dialog).findByText(/The stored example changed/)).toBeInTheDocument()
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('shows why launch is blocked when a selected example goes stale after a successful estimate', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await screen.findByTestId('exact-example-selection')
+      await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
+
+      mockEstimateRun.mockRejectedValue({
+        isAxiosError: true,
+        response: {
+          status: 409,
+          data: {
+            type: '/errors/dataset-example-selection', title: 'Conflict', status: 409, code: 'stale',
+            detail: 'The stored example changed. Refresh the dataset or choose the example again.',
+          },
+        },
+      })
+      await user.click(screen.getByRole('checkbox', { name: 'baseline', exact: true }))
+
+      const dialog = await openRunPreview(user)
+      expect(await within(dialog).findByText(/The stored example changed/)).toBeInTheDocument()
+      expect(within(dialog).queryByText('Previous estimate')).not.toBeInTheDocument()
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('returns to the datasets only when asked', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+
+      await user.click(await screen.findByRole('button', { name: 'Use datasets instead' }))
+
+      expect(screen.queryByTestId('exact-example-selection')).not.toBeInTheDocument()
+      await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('example_selection'))
+    })
+  })
+
   it('preserves a saved scoring target without adding a launch-form control', async () => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent', {

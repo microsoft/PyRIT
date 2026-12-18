@@ -13,7 +13,8 @@ import {
 } from '@fluentui/react-components'
 
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
-import type { Parameter, ScenarioRunEstimateState, TechniqueOverride } from '@/types'
+import SelectedExamplesList from '@/components/Datasets/SelectedExamplesList'
+import type { DatasetExampleSelection, Parameter, ScenarioRunEstimateState, TechniqueOverride } from '@/types'
 
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import { ScenarioRunEstimateDetails } from './ScenarioRunEstimate'
@@ -57,6 +58,8 @@ interface ScenarioRunPreviewDialogProps {
   techniques: { baseline: boolean, names: string[] } | null
   techniqueOverride?: TechniqueOverride | undefined
   datasets: DatasetSelectionPreview | null
+  /** The exact examples that replace the datasets, or null when the run uses named datasets. */
+  selectedExamples?: DatasetExampleSelection | null
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
   /** Preset parameters sent verbatim that have no rendered field, already formatted. */
@@ -78,6 +81,7 @@ export default function ScenarioRunPreviewDialog({
   techniques,
   techniqueOverride,
   datasets,
+  selectedExamples = null,
   dynamicParameters,
   scenarioParamValues,
   carriedParameters = [],
@@ -143,6 +147,22 @@ export default function ScenarioRunPreviewDialog({
                 <dt>Run-local technique edits</dt>
                 <dd><Text>The registered {techniqueOverride.source_name} stays unchanged.</Text>
                   <pre className={styles.techniquePreview} aria-label="Technique edit preview">{JSON.stringify(techniqueOverride.changes, null, 2)}</pre>
+                </dd>
+              </div>}
+              {selectedExamples !== null && <div className={styles.previewGroup}>
+                <dt>Datasets</dt>
+                <dd>
+                  <div className={styles.previewStack}>
+                    <Text>
+                      {selectedExamples.examples.length === 1
+                        ? '1 selected example'
+                        : `${selectedExamples.examples.length} selected examples`}
+                    </Text>
+                    <SelectedExamplesList selection={selectedExamples} />
+                    <Text size={200} className={styles.hint}>
+                      Exact selection - runs these examples as shown, without dataset limits or filters
+                    </Text>
+                  </div>
                 </dd>
               </div>}
               {datasets && <>
