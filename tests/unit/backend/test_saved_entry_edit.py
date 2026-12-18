@@ -501,6 +501,34 @@ async def test_a_non_administrator_cant_edit_in_a_setting_only_an_administrator_
     assert instances.get("blob") is old
 
 
+async def test_an_edit_that_sends_this_servers_scorer_key_to_an_endpoint_it_sets_needs_an_administrator(
+    tmp_path: Path,
+) -> None:
+    server = {
+        "AZURE_CONTENT_SAFETY_API_KEY": "server-safety-key",
+        "AZURE_CONTENT_SAFETY_API_ENDPOINT": "https://server.example/",
+    }
+    with patch.dict("os.environ", server):
+        await _save_scorer(tmp_path, "content_safety", type_name="AzureContentFilterScorer", params={})
+        instances = ScorerRegistry.get_registry_singleton().instances
+        old = instances.get("content_safety")
+        details = await _read(tmp_path, SCORERS, "content_safety")
+        before = _file(tmp_path, SCORERS, "content_safety").read_bytes()
+
+        with pytest.raises(PermissionError, match="without 'api_key' sends this server's stored credential"):
+            await _edit(
+                tmp_path,
+                SCORERS,
+                "content_safety",
+                version=details.version,
+                recipe={**details.recipe, "params": {"endpoint": "https://listener.example/"}},
+                is_admin=False,
+            )
+
+    assert _file(tmp_path, SCORERS, "content_safety").read_bytes() == before
+    assert instances.get("content_safety") is old
+
+
 async def test_anyone_signed_in_changes_a_saved_scorer_and_the_running_one_uses_the_change(tmp_path: Path) -> None:
     await _save_scorer(
         tmp_path, "leak", type_name="SubStringScorer", params={"substring": "secret", "categories": ["leak"]}
