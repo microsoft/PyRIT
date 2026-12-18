@@ -131,18 +131,17 @@ class InMemoryTraceClient:
         """
         Withdraw completion because a new span started in a trace already declared complete.
 
-        The trace stays incomplete, since its earlier snapshot may have been scored without that span.
+        This applies even when no span of the trace is retained yet. The trace stays incomplete,
+        since its earlier snapshot may have been scored without that span.
 
         Returns:
             bool: Whether the trace is retained in this capture.
         """
         with self._lock:
-            if trace_id not in self._trace_keys:
-                return False
             if trace_id in self._complete:
                 del self._complete[trace_id]
                 self._late.add(trace_id)
-            return True
+            return trace_id in self._trace_keys
 
     def mark_complete(self, *, trace_ids: Sequence[str]) -> None:
         """
@@ -180,6 +179,8 @@ class InMemoryTraceClient:
             if trace_id is None:
                 self._capture_failed = True
                 self._complete.clear()
+                # Eviction never reaches a trace without spans, so drop its withdrawn completion here.
+                self._late.intersection_update(trace_id for trace_id, keys in self._trace_keys.items() if keys)
                 return
             if trace_id in self._evicted:
                 return
