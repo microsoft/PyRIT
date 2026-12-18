@@ -3,16 +3,61 @@
 
 """Shared route helpers."""
 
-from fastapi import Request, status
+from collections.abc import Generator
+from contextlib import contextmanager
+from typing import Annotated, Any
+
+from fastapi import HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 
 from pyrit.backend.middleware.auth import AuthenticatedUser
-from pyrit.backend.models.common import NotSaveableProblemDetail, validate_label_filter
+from pyrit.backend.models import ProblemDetail
+from pyrit.backend.models.common import ENTRY_CHANGED_PROBLEM_TYPE, NotSaveableProblemDetail, validate_label_filter
 from pyrit.models.catalog import SavedEntryOwner
-from pyrit.registry import NotSaveableError
+from pyrit.registry import NotSaveableError, RegistryEntryInUseError, SavedEntryStorageError
 
 # Problem type for an entry that can't be saved as asked but can still be created without saving it.
 NOT_SAVEABLE_PROBLEM_TYPE = "/errors/not-saveable"
+
+ExpectedHash = Annotated[
+    str | None,
+    Query(
+        min_length=1,
+        max_length=128,
+        description="The entry's identifier hash as you read it, so an entry that changed since isn't deleted",
+    ),
+]
+
+DELETE_ENTRY_RESPONSES: dict[int | str, dict[str, Any]] = {
+    404: {"model": ProblemDetail, "description": "No entry you can see has the name"},
+    409: {
+        "model": ProblemDetail,
+        "description": f"It changed since it was read (type {ENTRY_CHANGED_PROBLEM_TYPE}), or another saved entry "
+        "names it",
+    },
+    503: {"model": ProblemDetail, "description": "Saved entries can't be read or written right now"},
+}
+
+
+@contextmanager
+def delete_refusals_as_http() -> Generator[None, None, None]:
+    """
+    Turn a refused delete into the HTTP error the delete routes answer with.
+
+    An entry that changed since it was read is left to the app's handler, which answers with a typed 409.
+
+    Yields:
+        None: While the delete runs.
+
+    Raises:
+        HTTPException: 409 if another saved entry names the entry, 503 if saved entries can't be read or written.
+    """
+    try:
+        yield
+    except RegistryEntryInUseError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+    except SavedEntryStorageError as error:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
 
 
 def parse_label_query_params(label_params: list[str] | None) -> dict[str, list[str]] | None:

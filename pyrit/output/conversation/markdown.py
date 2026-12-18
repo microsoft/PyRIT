@@ -12,6 +12,7 @@ from urllib.parse import quote, quote_from_bytes
 
 from pyrit.common import get_file_mime_type
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
+from pyrit.output._markdown_utils import escape_markdown_text, fence_markdown_code
 from pyrit.output.conversation.base import ConversationPrinterBase
 from pyrit.output.conversation.source import ConversationSource, MemoryConversationSource
 from pyrit.output.score.markdown import MarkdownScorePrinter
@@ -238,7 +239,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         block_lines = [
             "> **💭 Reasoning**",
             "> *Provider-generated summary (not raw chain-of-thought)*",
-            *(f"> {line}" if line else ">" for line in summary.splitlines()),
+            *(f"> {escape_markdown_text(line)}" if line else ">" for line in summary.splitlines()),
         ]
         return ["\n".join(block_lines) + "\n"]
 
@@ -267,10 +268,10 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
 
         if show_original and piece.converted_value != piece.original_value:
             lines.append("**Original:**\n")
-            lines.append(f"{piece.original_value}\n")
+            lines.append(f"{escape_markdown_text(piece.original_value)}\n")
             lines.append("\n**Converted:**\n")
 
-        lines.append(f"{piece.converted_value}\n")
+        lines.append(f"{escape_markdown_text(piece.converted_value)}\n")
 
         return lines
 
@@ -411,9 +412,8 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         lines: list[str] = []
         lines.append("**Error Response:**\n")
         lines.append(f"*Error Type: {piece.response_error}*\n")
-        lines.append("```json")
-        lines.append(piece.converted_value)
-        lines.append("```\n")
+        lines.extend(fence_markdown_code(piece.converted_value, info="json"))
+        lines.append("")
         return lines
 
     async def _format_message_scores_async(
