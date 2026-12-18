@@ -1619,12 +1619,18 @@ class MessageScorer(Scorer):
             return True
         return any(self._validator.is_role_supported(message_piece=piece) for piece in message.message_pieces)
 
-    async def _get_supported_piece_ids_async(self, *, scorable: MessageScorable) -> list[uuid.UUID]:
+    async def _get_judged_piece_ids_async(self, *, scorable: MessageScorable) -> list[uuid.UUID]:
         """
-        Apply the live message filters without calling the judge.
+        Identify the pieces judged independently without calling the judge.
+
+        By default, each supported piece gets a separate judgment. Scorers that combine
+        pieces must return only the IDs they use to anchor their judgments.
+
+        Args:
+            scorable (MessageScorable): The stored message to resolve and filter as in live scoring.
 
         Returns:
-            list[uuid.UUID]: IDs of the readable pieces supported by this scorer.
+            list[uuid.UUID]: One piece ID per independent judgment.
         """
         message = await self._message_resolver.resolve_async(scorable=scorable, memory=self._memory)
         scoring_message = self._build_scoring_message(message=message)

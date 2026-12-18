@@ -32,8 +32,9 @@ from pyrit.score.system_prompt import _render_system_prompt_template
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from uuid import UUID
 
-    from pyrit.models import Observation, UnvalidatedScore
+    from pyrit.models import MessageScorable, Observation, UnvalidatedScore
     from pyrit.score.observation.execution import _ObservationEvidence
 
 _DEFAULT_PROMPT_PATH = SCORER_SEED_PROMPT_PATH / "nemotron_safety_guard" / "nemotron_safety_guard_prompt.yaml"
@@ -295,6 +296,11 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
             )
         )
         return await self._score_piece_with_expectation_async(piece, expectation=expectation)
+
+    async def _get_judged_piece_ids_async(self, *, scorable: MessageScorable) -> list[UUID]:
+        """Return only the first supported piece ID, where ``_score_async`` anchors the joined response."""
+        supported_ids = await super()._get_judged_piece_ids_async(scorable=scorable)
+        return supported_ids[:1]
 
     async def _score_piece_with_expectation_async(
         self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None

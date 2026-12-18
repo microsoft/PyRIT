@@ -669,7 +669,7 @@ async def test_replay_accepts_one_supported_piece_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_replay_rejects_a_single_judgment_for_two_supported_pieces_async(
+async def test_replay_rejects_one_of_two_independent_judgments_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
     target = _judge_target(responses=[_rating(2), _rating(8)])
@@ -688,7 +688,7 @@ async def test_replay_rejects_a_single_judgment_for_two_supported_pieces_async(
     observations = await sqlite_instance.get_observations_async(observation_ids=live.observation_ids)
     assert len(observations) == 2
     for observation in observations:
-        with pytest.raises(NonReplayableObservationError, match="multi-piece message"):
+        with pytest.raises(NonReplayableObservationError, match=rf"{observation.id}.*independent judgments: 2"):
             await scorer.score_observation_async(observation=observation, expectation=_REPLAY_EXPECTATION)
 
     stored = await sqlite_instance.get_scores_async(score_type="true_false")

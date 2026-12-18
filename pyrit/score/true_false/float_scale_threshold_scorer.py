@@ -55,8 +55,8 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
     """
     A scorer that applies a threshold to a float scale score to make it a true/false score.
 
-    For a multi-piece message, ``score_observation_async`` requires a judgment
-    of the sole piece supported by the wrapped scorer.
+    For a multi-piece message, ``score_observation_async`` requires one judgment covering
+    all inputs to the threshold. The wrapped scorer can judge several pieces together.
     """
 
     ORIGINAL_FLOAT_VALUE_KEY: str = ORIGINAL_FLOAT_VALUE_KEY
@@ -219,16 +219,22 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
             return evidence
 
         # The resolved evidence is the judge's response, not the message it judged.
-        if isinstance(self._scorer, MessageScorer):
-            try:
-                supported_ids = await self._scorer._get_supported_piece_ids_async(scorable=scorable)
-            except ValueError as error:
-                raise NonReplayableObservationError(str(error)) from error
-            if supported_ids == [observation.scored_message_piece_id]:
-                return evidence
-        raise NonReplayableObservationError(
-            "A single judgment must cover the only supported piece of a multi-piece message."
-        )
+        if not isinstance(self._scorer, MessageScorer):
+            raise NonReplayableObservationError(
+                f"Cannot replay observation {observation.id}: the wrapped scorer cannot report "
+                "which pieces it judges independently."
+            )
+        try:
+            judged_ids = await self._scorer._get_judged_piece_ids_async(scorable=scorable)
+        except ValueError as error:
+            raise NonReplayableObservationError(f"Cannot replay observation {observation.id}: {error}") from error
+        if judged_ids != [observation.scored_message_piece_id]:
+            raise NonReplayableObservationError(
+                f"Observation {observation.id} cannot replay this multi-piece message. The wrapped scorer must "
+                f"make a single judgment anchored on piece {observation.scored_message_piece_id} "
+                f"(independent judgments: {len(judged_ids)})."
+            )
+        return evidence
 
     def _score_observation(
         self, *, observation: Observation, evidence: _ObservationEvidence, expectation: ScoringExpectation | None
