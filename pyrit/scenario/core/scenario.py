@@ -295,7 +295,7 @@ class Scenario(ABC):
 
         enforce_keyword_only_init(cls, base_name="Scenario")
         # Looked up through the MRO, so a mixin listed before the scenario base is found as PyRIT 1.2 found it.
-        target_requirements = inspect.getattr_static(cls, "TARGET_REQUIREMENTS")
+        target_requirements: Any = inspect.getattr_static(cls, "TARGET_REQUIREMENTS")
         if isinstance(target_requirements, _DeprecatedTargetRequirements):
             return
         print_deprecation_message(
