@@ -247,8 +247,9 @@ async def _send_health_probe_async(*, target: PromptTarget) -> TargetHealth:
 
     The request uses a new conversation, released afterwards, and keeps the target's configured tools out of the
     request, as capability probes do. PyRIT's own retries are capped at one attempt, so the probe is one request.
-    A probe that takes longer than ``HEALTH_PROBE_TIMEOUT_SECONDS`` is inconclusive. The outcome is classified, and
-    so observed, when the target answers, before the conversation is released.
+    A probe whose answer takes longer than ``HEALTH_PROBE_TIMEOUT_SECONDS``, after the target's request pacing, is
+    inconclusive. The outcome is classified, and so observed, when the target answers, before the conversation is
+    released.
 
     Args:
         target (PromptTarget): The target to probe.
@@ -273,7 +274,10 @@ async def _send_health_probe_async(*, target: PromptTarget) -> TargetHealth:
         role="user", original_value=target.capability_probe_text, conversation_id=conversation_id
     ).to_message()
     timeout_s = HEALTH_PROBE_TIMEOUT_SECONDS
-    deadline = asyncio.timeout(timeout_s)
+    # A target paced to a few requests a minute waits before each one; that wait isn't the target being slow.
+    rpm = target._max_requests_per_minute
+    pacing_s = 60 / rpm if rpm and rpm > 0 else 0.0
+    deadline = asyncio.timeout(timeout_s + pacing_s)
     secrets = target._credential_values()
     try:
         with (

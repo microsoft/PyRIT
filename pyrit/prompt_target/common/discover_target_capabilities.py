@@ -55,6 +55,7 @@ from typing import Protocol
 
 from pyrit.common import get_file_mime_type
 from pyrit.common.attack_result_scope import get_current_attack_result_id
+from pyrit.common.azure_storage import redact_urls
 from pyrit.common.path import DATASETS_PATH
 from pyrit.models import (
     JSON_SCHEMA_METADATA_KEY,
@@ -180,7 +181,8 @@ def _redact_secrets(text: str, *, secrets: Sequence[str]) -> str:
     Error messages can quote what a request sent, such as a header value an HTTP client refused, and the
     quoted value may be escaped (a key ending in a newline appears as ``key\\n``), so each value is also
     matched without surrounding whitespace. A value is replaced only where it stands as a whole token, so a short
-    header value such as ``1`` leaves a number such as ``128000`` alone.
+    header value such as ``1`` leaves a number such as ``128000`` alone. URLs lose their query, user name, and
+    fragment, since a key sent in a URL is quoted there percent-encoded.
 
     Args:
         text (str): The text to redact.
@@ -193,7 +195,7 @@ def _redact_secrets(text: str, *, secrets: Sequence[str]) -> str:
     variants |= {form.encode("unicode_escape").decode("ascii") for form in variants}
     for variant in sorted(variants, key=len, reverse=True):
         text = re.sub(rf"(?<!{_TOKEN_BEFORE}){re.escape(variant)}(?!{_TOKEN_AFTER})", "[REDACTED]", text)
-    return text
+    return redact_urls(text)
 
 
 def _describe_error(error: BaseException, *, secrets: Sequence[str] = ()) -> str:

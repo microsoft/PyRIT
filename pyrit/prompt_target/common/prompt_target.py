@@ -56,6 +56,9 @@ logger = logging.getLogger(__name__)
 
 # Provider status codes that mean the target's credentials were rejected.
 _CREDENTIAL_REJECTION_STATUS_CODES = frozenset({401, 403})
+# The status that shows on a real request that the credentials were rejected. A 403 can also be a content-safety
+# gateway or firewall refusing a flagged prompt, so after a 403 a test request decides.
+_REQUEST_REJECTION_STATUS_CODE = 401
 # Reply errors that still show the target answered: a content filter block or a truncated reply.
 _ANSWERED_RESPONSE_ERRORS: frozenset[str] = frozenset({"none", "blocked", "empty"})
 # Numbers what requests and health checks observe about targets in the order it happens, so a check can tell what
@@ -65,7 +68,7 @@ _health_events = itertools.count(1)
 
 def _credential_rejection(error: BaseException) -> tuple[BaseException, int] | None:
     """
-    Find the provider's rejection of the target's credentials, if that's why a send failed.
+    Find the provider's rejection of the target's credentials, if that's why a real request failed.
 
     OpenAI SDK errors (``AuthenticationError``, ``PermissionDeniedError``), LiteLLM's errors, and
     PyRIT exceptions carry the provider's ``status_code``; ``httpx.HTTPStatusError`` keeps it on its
@@ -76,8 +79,8 @@ def _credential_rejection(error: BaseException) -> tuple[BaseException, int] | N
         error (BaseException): The error a send raised.
 
     Returns:
-        tuple[BaseException, int] | None: The error, or the one it was raised from, with status 401 or 403, and
-            that status; otherwise None.
+        tuple[BaseException, int] | None: The error, or the one it was raised from, with status 401, and that
+            status; otherwise None.
     """
     seen: set[int] = set()
     current: BaseException | None = error
@@ -86,7 +89,7 @@ def _credential_rejection(error: BaseException) -> tuple[BaseException, int] | N
         status_code = getattr(current, "status_code", None) or getattr(
             getattr(current, "response", None), "status_code", None
         )
-        if isinstance(status_code, int) and status_code in _CREDENTIAL_REJECTION_STATUS_CODES:
+        if isinstance(status_code, int) and status_code == _REQUEST_REJECTION_STATUS_CODE:
             return current, status_code
         current = current.__cause__ or current.__context__
     return None
@@ -743,9 +746,11 @@ class PromptTarget(Identifiable):
         """
         Send, and record what the outcome shows about whether the target can be used.
 
-        An answer records the target healthy, and a provider authentication failure (401 or 403) records it
-        unhealthy. Other failures, which can be transient or specific to the request, leave the health unchanged but
-        note that a request failed after it. Requests for older credentials record nothing.
+        An answer records the target healthy, and a provider authentication failure (401) records it unhealthy.
+        Other failures, which can be transient or specific to the request, leave the health unchanged but note that
+        a request failed after it, so a check after a failed run sends a test request. A 403 is one of them, since a
+        content-safety gateway or firewall also answers a flagged prompt with 403. Requests for older credentials
+        record nothing.
 
         Args:
             normalized_conversation (list[Message]): The normalized conversation to send.
@@ -833,8 +838,9 @@ class PromptTarget(Identifiable):
 
         A request through the target, or through a copy built from it with the same model, endpoint, and
         credentials such as a chat's temperature override, records it healthy when the target answers, and unhealthy
-        when the provider rejects the credentials (HTTP 401 or 403). A health check's test request records its own
-        result (see ``check_target_health_async``). The newest observation wins. Changing the credentials forgets it.
+        when the provider rejects the credentials (HTTP 401). A health check's test request records its own result,
+        and a 403 to it also counts as rejected credentials (see ``check_target_health_async``). The newest
+        observation wins. Changing the credentials forgets it.
         """
         return self._health_owner()._health
 

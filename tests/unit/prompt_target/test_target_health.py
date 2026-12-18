@@ -326,6 +326,16 @@ class TestCheckTargetHealth:
         assert health.status_code == 429
         assert len(target.conversation_ids) == 1
 
+    async def test_request_pacing_isnt_counted_against_the_probe_deadline(self) -> None:
+        target = _ProbedTarget()
+        # Paced to 120 requests a minute, the target waits half a second before each request.
+        target._max_requests_per_minute = 120
+
+        with patch.object(target_health, "HEALTH_PROBE_TIMEOUT_SECONDS", 0.25):
+            health = await check_target_health_async(target=target)
+
+        assert health.status is TargetHealthStatus.HEALTHY
+
     async def test_probe_without_an_answer_before_its_deadline_is_inconclusive(self) -> None:
         target = _HeldTarget()
 
@@ -395,6 +405,21 @@ class TestCheckTargetHealth:
         assert "LocalProtocolError: Illegal header value" in health.reason
         assert "secret-key" not in health.reason
         assert "secret-key" not in caplog.text
+
+    async def test_reason_leaves_out_a_key_sent_in_the_url(self) -> None:
+        url = "https://api.example.test/v1/chat/completions?api-key=secret%2Fkey&api-version=1"
+        request = httpx.Request("POST", url)
+        # httpx quotes the full URL, percent-encoded, in the error's first line.
+        error = httpx.HTTPStatusError(
+            f"Server error '500 Internal Server Error' for url '{url}'",
+            request=request,
+            response=httpx.Response(500, request=request),
+        )
+
+        health = await check_target_health_async(target=_ProbedTarget(error=error))
+
+        assert "https://api.example.test/v1/chat/completions" in health.reason
+        assert "secret" not in health.reason
 
     @pytest.mark.parametrize(
         ("header_value", "message"),
@@ -471,6 +496,30 @@ class TestRecordedHealth:
             TargetHealthSource.REQUEST,
         )
         assert target.conversation_ids == ["attack"]
+
+    @pytest.mark.parametrize(
+        ("probe_error", "unhealthy"), [(None, False), (_status_error(openai.PermissionDeniedError, 403), True)]
+    )
+    async def test_a_403_on_a_request_is_left_to_a_test_request(
+        self, probe_error: Exception | None, unhealthy: bool
+    ) -> None:
+        # A content-safety gateway answers a flagged prompt with 403; the test prompt shows whether the key works.
+        target = _ProbedTarget()
+        await _send_async(target)
+        run_start = health_checkpoint()
+        target.error = _status_error(openai.PermissionDeniedError, 403)
+        with pytest.raises(openai.PermissionDeniedError):
+            await _send_async(target)
+        target.error = probe_error
+
+        if unhealthy:
+            with pytest.raises(TargetUnhealthyError, match="HTTP 403"):
+                await ensure_targets_healthy_async(targets=[target], observed_since=run_start)
+        else:
+            await ensure_targets_healthy_async(targets=[target], observed_since=run_start)
+
+        assert target.conversation_ids[:2] == ["attack", "attack"]
+        assert len(target.conversation_ids) == 3
 
     async def test_zero_max_age_probes_again(self) -> None:
         target = _ProbedTarget()

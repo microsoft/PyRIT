@@ -65,7 +65,6 @@ def _credentials_rejected(target: _FailingTarget) -> bool:
     "error",
     [
         _status_error(openai.AuthenticationError, 401),
-        _status_error(openai.PermissionDeniedError, 403),
         PyritException(status_code=401, message="Authentication failed"),
         _translated_auth_error(),
     ],
@@ -118,15 +117,28 @@ def _http_status_error(status_code: int) -> httpx.HTTPStatusError:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("status_code", [401, 403])
-async def test_an_http_status_error_from_the_provider_marks_credentials_rejected(status_code: int) -> None:
+async def test_an_http_status_error_from_the_provider_marks_credentials_rejected() -> None:
     target = _FailingTarget()
 
-    await _send_async(target, _http_status_error(status_code))
+    await _send_async(target, _http_status_error(401))
 
     assert _credentials_rejected(target)
     assert target.health is not None
-    assert target.health.status_code == status_code
+    assert target.health.status_code == 401
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "error", [_status_error(openai.PermissionDeniedError, 403), _http_status_error(403)], ids=["openai", "httpx"]
+)
+async def test_a_403_leaves_the_health_unchanged(error: Exception) -> None:
+    # A content-safety gateway or firewall also answers a flagged prompt with 403, so a test request decides.
+    target = _FailingTarget()
+    await _send_async(target, None)
+
+    await _send_async(target, error)
+
+    assert _status(target) is TargetHealthStatus.HEALTHY
 
 
 @pytest.mark.usefixtures("patch_central_database")

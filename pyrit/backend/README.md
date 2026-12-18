@@ -184,8 +184,10 @@ would fail. Any other result, such as a rate limit, doesn't refuse the target, a
 
 Target responses report in `health` what PyRIT last observed about whether the target can be used, for its current
 credentials, or `null`. Every request through the target, or through a chat copy of it, records it `healthy` when the
-target answers, and `unhealthy` when the provider rejects the credentials (HTTP 401 or 403); other failures leave
-`health` unchanged. A test request records its own result. `health` has a `status` (`healthy`, `unhealthy`, or
+target answers, and `unhealthy` when the provider rejects the credentials (HTTP 401); other failures leave
+`health` unchanged, including a 403, which a content-safety gateway or firewall also sends for a flagged prompt, so
+the check after a failed run sends a test request to decide. A test request records its own result, and a 403 to it
+counts as rejected credentials. `health` has a `status` (`healthy`, `unhealthy`, or
 `inconclusive`), a `problem` when it's unhealthy (`credentials_rejected`, `not_found` for a missing model or
 deployment, or `unreachable`; `null` otherwise, and for a round robin whose inner targets are unhealthy for different
 reasons), a one-sentence `reason`, the provider's `status_code` when there was one, its `source` (`request` or
