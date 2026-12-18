@@ -33,6 +33,7 @@ import {
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import ModalityIcons from '@/components/Modality/ModalityIcons'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
+import DeleteEntryButton from '@/components/Registry/DeleteEntryButton'
 import RegistryIdentityRow from '@/components/Registry/RegistryIdentityRow'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import type { TargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
@@ -65,6 +66,8 @@ interface TargetTableProps {
   targets: TargetInstance[]
   defaultAdversarialTarget: TargetInstance | null
   onSetDefaultAdversarialTarget: (target: TargetInstance | null) => void
+  /** Called after a target is deleted, so the list can be loaded again and focus moved off its row. */
+  onTargetDeleted?: () => void
   detection: TargetCapabilityDetection
 }
 
@@ -280,6 +283,7 @@ export default function TargetTable({
   targets,
   defaultAdversarialTarget,
   onSetDefaultAdversarialTarget,
+  onTargetDeleted,
   detection,
 }: TargetTableProps) {
   const styles = useTargetTableStyles()
@@ -610,17 +614,30 @@ export default function TargetTable({
                   </TableCell>
                   <CapabilityCells target={target} />
                   <TableCell className={actionCellClassName}>
-                    <Button
-                      className={styles.rowAction}
-                      appearance="subtle"
-                      size="small"
-                      icon={hidden ? <EyeRegular /> : <EyeOffRegular />}
-                      onClick={() => setTargetHidden(target, !hidden)}
-                      aria-label={`${hidden ? 'Show' : 'Hide'} ${target.target_registry_name}`}
-                      data-testid={`toggle-target-visibility-${target.target_registry_name}`}
-                    >
-                      {hidden ? 'Show' : 'Hide'}
-                    </Button>
+                    <div className={styles.rowActions}>
+                      <Tooltip
+                        content={hidden ? 'Show this target in your list again' : 'Hide this target from your list'}
+                        relationship="description"
+                      >
+                        <Button
+                          className={styles.rowAction}
+                          appearance="subtle"
+                          size="small"
+                          icon={hidden ? <EyeRegular /> : <EyeOffRegular />}
+                          onClick={() => setTargetHidden(target, !hidden)}
+                          aria-label={`${hidden ? 'Show' : 'Hide'} ${target.target_registry_name}`}
+                          data-testid={`toggle-target-visibility-${target.target_registry_name}`}
+                        />
+                      </Tooltip>
+                      {target.origin && onTargetDeleted && (
+                        <DeleteEntryButton
+                          kind="targets"
+                          name={target.target_registry_name}
+                          iconOnly
+                          onDeleted={onTargetDeleted}
+                        />
+                      )}
+                    </div>
                   </TableCell>
                   {detectionVisible && (
                     <TableCell className={styles.detectionCell}>
