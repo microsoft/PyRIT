@@ -98,3 +98,17 @@ def test_invalid_tatweel_count_raises(count):
 async def test_input_type_not_supported_raises():
     with pytest.raises(ValueError):
         await TatweelConverter().convert_async(prompt=ALEF + BEH, input_type="image")
+
+
+async def test_inserts_tatweel_after_combining_marks():
+    import unicodedata
+
+    converter = TatweelConverter()
+    # Decomposed yeh hamza (U+064A U+0654) in NFD should normalize to NFC output
+    nfc_result = await converter.convert_async(prompt=unicodedata.normalize("NFC", "بئر"))
+    nfd_result = await converter.convert_async(prompt=unicodedata.normalize("NFD", "بئر"))
+    assert unicodedata.normalize("NFC", nfd_result.output_text) == nfc_result.output_text
+
+    # Harakat (fatha U+064E) after a dual-joining letter should be followed by tatweel
+    fatha_result = await converter.convert_async(prompt="ب\u064eت")
+    assert fatha_result.output_text == "ب\u064e" + TATWEEL + "ت"
