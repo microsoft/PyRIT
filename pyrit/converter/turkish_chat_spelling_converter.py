@@ -34,9 +34,10 @@ _PLACE_WORD = re.compile(r"\A(?:nere|bura|ora|şura|içeri|dışarı|ileri|yukar
 # "geliyor" (is coming) -> "geliyo", "geliyorsun" -> "geliyosun", "geliyorum" -> "geliyom"
 _PROGRESSIVE_R = re.compile(r"(?<=[ıiuü]yo)r(?:u(?=[mz]\Z)|(?=\Z|sun|lar|du|mu|sa|ken))")
 # The ending in "yap-acak" (will do), "gel-eceğ-im" (I will come) and "bul-acağ-ı" (that he will find). No verb stem
-# ends in "b", which leaves out words with "bacak" (leg), and "k" is never before a vowel, which leaves out "Karacaköy".
+# ends in "b" or "ail", which leaves out words with "bacak" (leg) and "ailecek" (as a family), and "k" is never before a
+# vowel, which leaves out "Karacaköy".
 _FUTURE_ENDING = re.compile(
-    r"(?<!b)([ae])c\1(?:ğ[ıi](?P<person>[mz])\Z|(?P<rest>ğ\w*|k(?:(?:s|l[ae]r|t[ıi]|m[ıi]ş|ken)\w*)?)\Z)"
+    r"(?<!b)(?<!ail)([ae])c\1(?:ğ[ıi](?P<person>[mz])\Z|(?P<rest>ğ\w*|k(?:(?:s|l[ae]r|t[ıi]|m[ıi]ş|ken)\w*)?)\Z)"
 )
 
 
@@ -184,7 +185,9 @@ def _contract_future(word: str) -> str:
         return word
 
     # In "söyle-y-ecek" (will tell) the "y" only joins a stem that ends in a vowel, and both are dropped. In "duy-acak"
-    # (will hear) it belongs to the stem. Stems like that have one vowel, and so do "diy-" (say) and "yiy-" (eat).
-    if re.search(r"[aeıiuü]y\Z", stem) and (len(vowels) > 1 or stem in ("diy", "yiy")):
+    # (will hear) it belongs to the stem. That is so for every stem with one vowel but "di-" (say) and "yi-" (eat), and
+    # for the longer stems "varsay-" (assume) and "yoksay-" (ignore).
+    y_belongs_to_stem = stem in ("varsay", "yoksay") or (len(vowels) == 1 and stem not in ("diy", "yiy"))
+    if re.search(r"[aeıiuü]y\Z", stem) and not y_belongs_to_stem:
         stem = stem[:-2]
     return f"{stem}{_HIGH_VOWELS[vowels[-1]]}c{ending[1]}{ending['person'] or ending['rest']}"

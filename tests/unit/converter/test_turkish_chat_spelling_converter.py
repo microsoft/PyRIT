@@ -53,6 +53,8 @@ async def test_ascii_mode_only_replaces_letters():
         ("duyacağım", "duyucam"),
         ("koyacağım", "koyucam"),
         ("sayacağım", "sayıcam"),
+        ("varsayacağım", "varsayıcam"),
+        ("yoksayacaklar", "yoksayıcaklar"),
         ("giyeceğim", "giyicem"),
         ("alıkoyacak", "alıkoyucak"),
         # Further endings are kept
@@ -96,6 +98,7 @@ async def test_common_words():
     "word",
     [
         "bastıbacak",  # stumpy
+        "ailecek",  # as a family
         "nacağım",  # my hatchet
         "kucağım",  # my lap
         "sıcak",  # hot
