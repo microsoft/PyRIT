@@ -4,9 +4,10 @@
 import asyncio
 import hashlib
 import json
+import logging
 import threading
-from collections.abc import Iterator
-from contextlib import nullcontext
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import asynccontextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -868,6 +869,73 @@ async def test_an_edit_that_a_saved_entry_using_it_couldnt_be_built_with_is_refu
     assert (instances.get("chat_east"), instances.get("chat_pool")) == (east, pool)
     TargetRegistry.reset_registry_singleton()
     assert (await _restore(tmp_path)).failures == []
+
+
+async def test_an_edit_a_saved_entry_couldnt_be_built_with_keeps_and_logs_each_error(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
+    _write(tmp_path, TARGETS, "chat_west", _SAVED_CHAT)
+    _write(
+        tmp_path,
+        TARGETS,
+        "chat_pool",
+        {
+            "class_module": "pyrit.prompt_target.round_robin_target",
+            "class_name": "RoundRobinTarget",
+            "params": {"targets": ["saved_chat", "chat_west"]},
+            "owner": {"oid": ADA.oid, "name": "Ada"},
+        },
+    )
+    _write(
+        tmp_path,
+        CONVERTERS,
+        "formal_tone",
+        {
+            "class_module": "pyrit.converter.tone_converter",
+            "class_name": "ToneConverter",
+            "params": {"converter_target": "saved_chat", "tone": "formal"},
+            "owner": {"oid": ADA.oid, "name": "Ada"},
+        },
+    )
+    assert (await _restore(tmp_path)).failures == []
+    details = await _read(tmp_path, TARGETS, "saved_chat")
+    before = _file(tmp_path, TARGETS, "saved_chat").read_bytes()
+    errors: dict[str, Exception] = {
+        "chat_pool": AttributeError("a builder bug"),
+        "formal_tone": TypeError("a constructor bug"),
+    }
+
+    @asynccontextmanager
+    async def build_with_a_bug_async(stored: StoredRecipe, **kwargs: Any) -> AsyncGenerator[Any, None]:
+        raise errors[stored.ref.name]
+        yield
+
+    with (
+        patch("pyrit.backend.services.saved_entry_edit.build_unregistered_entry_async", build_with_a_bug_async),
+        caplog.at_level(logging.ERROR),
+        pytest.raises(SavedEntryConflictError) as refusal,
+    ):
+        await _edit(
+            tmp_path,
+            TARGETS,
+            "saved_chat",
+            version=details.version,
+            recipe={**details.recipe, "params": {**details.recipe["params"], "temperature": 0.9}},
+        )
+
+    # Every saved entry that couldn't be built is named; the first error is the cause, and each is logged in full.
+    assert "saved target 'chat_pool'" in str(refusal.value) and "saved converter 'formal_tone'" in str(refusal.value)
+    first = min(errors, key=str(refusal.value).index)
+    assert refusal.value.__cause__ is errors[first]
+    for name, error in errors.items():
+        assert any(
+            f"'{name}' uses it" in record.getMessage()
+            and "Traceback" in record.getMessage()
+            and f"{type(error).__name__}: {error}" in record.getMessage()
+            for record in caplog.records
+        )
+    assert _file(tmp_path, TARGETS, "saved_chat").read_bytes() == before
 
 
 @pytest.mark.parametrize("left_empty", [None, ""])

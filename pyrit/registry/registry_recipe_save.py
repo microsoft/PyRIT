@@ -957,14 +957,21 @@ async def _refuse_unbuildable_dependents_async(
                 name=stored.ref.name, instance=built, metadata={SAVED_ENTRY_METADATA_KEY: stored.ref.kind.value}
             )
     if refused:
+        singular = kind.value.removesuffix("s")
+        for ref, error in refused:
+            _log_failure(
+                summary=f"Saved {singular} '{name}' can't change this way: saved "
+                f"{ref.kind.value.removesuffix('s')} '{ref.name}' uses it and couldn't be built with the new settings.",
+                cause=error,
+            )
         users = " and ".join(f"saved {ref.kind.value.removesuffix('s')} '{ref.name}'" for ref, _ in refused)
         reason = safe_failure_text(redact_urls(str(refused[0][1])).strip() or type(refused[0][1]).__name__)
         verb = "uses" if len(refused) == 1 else "use"
         raise SavedEntryConflictError(
-            f"Saved {kind.value.removesuffix('s')} '{name}' can't change this way: {users} {verb} it and couldn't "
+            f"Saved {singular} '{name}' can't change this way: {users} {verb} it and couldn't "
             f"be built with the new settings ({reason}).",
             field=None,
-        )
+        ) from refused[0][1]
 
 
 def _refuse_startup_clash(
