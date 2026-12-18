@@ -7,6 +7,7 @@ Unit tests for the LoadDatasets initializer and its deprecated LoadDefaultDatase
 
 import asyncio
 import gc
+import re
 import weakref
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
@@ -358,13 +359,23 @@ class TestLoadDefaultDatasets:
         assert issubclass(LoadDefaultDatasets, LoadDatasets)
         assert LoadDefaultDatasets.supported_parameters() == LoadDatasets.supported_parameters()
 
-    async def test_warns_and_loads_the_scenario_datasets_async(self, sqlite_instance: MemoryInterface) -> None:
+    async def test_warns_and_loads_the_scenario_datasets_async(
+        self, *, sqlite_instance: MemoryInterface, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        message = (
+            "LoadDefaultDatasets (load_default_datasets) is deprecated and will be removed in 1.5.0. "
+            "Use LoadDatasets (load_datasets) instead."
+        )
         with (
             _fake_registry([_provider("a"), _provider("b"), _provider("c")], scenario_defaults=("a", "b")),
-            pytest.warns(DeprecationWarning, match=r"load_default_datasets.*Use LoadDatasets \(load_datasets\)"),
+            pytest.warns(DeprecationWarning, match=re.escape(message)),
+            caplog.at_level("WARNING", logger="pyrit.setup.initializers.load_default_datasets"),
         ):
             await _initializer(cls=LoadDefaultDatasets).initialize_async()
 
+        # Default filters hide the DeprecationWarning in servers and notebooks, so the same text is logged.
+        alias_logs = [record for record in caplog.records if record.name.endswith("load_default_datasets")]
+        assert [(record.levelname, record.getMessage()) for record in alias_logs] == [("WARNING", message)]
         assert sorted(await sqlite_instance.get_seed_dataset_names_async()) == ["a", "b"]
 
     async def test_tags_still_select_datasets_async(self, sqlite_instance: MemoryInterface) -> None:

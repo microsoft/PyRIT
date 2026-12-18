@@ -1007,6 +1007,7 @@ async def test_start_async_timeout_suggests_on_demand_fetching_during_dataset_pr
     assert "remove load_datasets (formerly load_default_datasets)" in message
     assert "on-demand fetching" in message
     assert "intentional preload" in message
+    assert "set background: true on load_datasets" in message
     assert "larger server.startup_timeout" in message
 
 
