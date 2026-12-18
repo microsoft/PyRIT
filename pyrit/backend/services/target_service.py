@@ -17,6 +17,7 @@ so every lookup here sees only the targets the caller in scope may use.
 
 import asyncio
 import logging
+import os
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import lru_cache
@@ -56,7 +57,9 @@ from pyrit.prompt_target import (
     GitHubCopilotTarget,
     PromptTarget,
     RoundRobinTarget,
+    check_target_health_async,
     discover_target_capabilities_async,
+    ensure_targets_healthy_async,
 )
 from pyrit.prompt_target.common.discover_target_capabilities import (
     DEFAULT_TEST_ASSETS,
@@ -408,14 +411,19 @@ class TargetService:
             list[Parameter]: Parameters projected for dynamic form generation.
         """
         target_cls = self._registry.get_class(target_type)
-        return [
-            parameter.model_copy(update={"default": REQUIRED_VALUE})
-            if parameter.name in target_cls.environment_backed_parameters
-            else parameter
-            for parameter in parameters
-            if parameter.name != target_cls.upload_directory_parameter
-            and parameter.is_allowed_external_input(allowed_path_params=target_cls.caller_path_parameters)
-        ]
+        projected: list[Parameter] = []
+        for parameter in parameters:
+            if parameter.name == target_cls.upload_directory_parameter or not parameter.is_allowed_external_input(
+                allowed_path_params=target_cls.caller_path_parameters
+            ):
+                continue
+            if parameter.name in target_cls.environment_backed_parameters:
+                parameter = parameter.model_copy(update={"default": REQUIRED_VALUE})
+            if parameter.name == target_cls.request_headers_parameter:
+                # Mask the form field without treating the saved recipe's empty "{}" as a credential.
+                parameter = parameter.model_copy(update={"sensitive": True})
+            projected.append(parameter)
+        return projected
 
     async def list_target_types_async(
         self, *, upload_directory: str | None = None, server_credentials: Sequence[ServerCredential] = ()
@@ -598,6 +606,7 @@ class TargetService:
         owner: SavedEntryOwner | None = None,
         recipes_source: str | None = None,
         server_credentials: Sequence[ServerCredential] = (),
+        check_health: bool = False,
     ) -> TargetInstance | UnregisteredTarget:
         """
         Create a new target instance from API request.
@@ -621,12 +630,18 @@ class TargetService:
         through its ``server_credential_parameter`` (such as an ambient managed
         identity), is built only for an administrator. Any user can pick a server
         credential an administrator listed, whose key is only sent to its endpoint.
+        For a non-administrator, a target sent to an endpoint they set doesn't take
+        a key or headers from this server's environment: an empty key is refused and
+        empty headers are turned off.
         A target is shared unless
         ``request.private`` is true, and one built on the caller's private targets
         (such as a composite) is always private. The response is built before the
         target is registered, so a failed request leaves no registered target.
         With ``persist``, the target is saved so it is restored at every start;
-        otherwise it is Temporary.
+        otherwise it is Temporary. With ``check_health``, the target is first sent
+        one test request, unless health checks are off, and one that can't be used
+        is refused, since every request to it would fail; any other result is
+        reported in the registered target's ``health``.
 
         Args:
             request: The create target request with type, params, and auth_mode.
@@ -637,6 +652,8 @@ class TargetService:
             owner: The signed-in user, recorded on a saved target, or None when sign-in is off.
             recipes_source: Where saved entries are stored, or None for the default folder.
             server_credentials: The server credentials an administrator lets users pick.
+            check_health: Whether to health check a target before registering it. Restoring saved targets at
+                startup leaves this off, so a start doesn't send requests to every saved target.
 
         Returns:
             TargetInstance with the new target's details.
@@ -654,10 +671,13 @@ class TargetService:
                 the registry / target classes.
             PermissionError: If a non-administrator enables a target's model code execution, or
                 creates a target that would fall back to this server's own credentials through
-                ``server_credential_parameter``, or a private target is requested without a signed-in caller.
+                ``server_credential_parameter`` or send them to an endpoint the caller sets, or a private
+                target is requested without a signed-in caller.
             NotSaveableError: If a target to save would hold or use a credential, or uses a Temporary target.
             SavedEntryConflictError: If a target to save has the name of a registered or saved target.
             SavedEntryStorageError: If a target to save can't be written to storage.
+            TargetUnhealthyError: With ``check_health``, if the provider rejects the target's credentials, has no
+                such model or deployment, or can't be reached. Nothing is registered or saved.
         """
         if request.private and not request.register_instance:
             raise ValueError("A private target must be registered; set register=true.")
@@ -727,7 +747,11 @@ class TargetService:
                 requested_private=request.private,
                 private_references=private_references,
             )
+            # The test request goes out only once the request is otherwise valid, and before anything is saved or
+            # registered. The target records the result, so the response reports it in ``health``.
             if request.persist:
+                if check_health:
+                    await _check_new_target_health_async(target_obj)
                 return await self._save_and_register_async(
                     name=target_registry_name,
                     type_name=request.type,
@@ -746,6 +770,8 @@ class TargetService:
                 private=bool(creator.get(PRIVATE_METADATA_KEY)),
             )
             metadata = {**creator, **credential_update_metadata(allowed=allowed)}
+            if check_health:
+                await _check_new_target_health_async(target_obj)
             entry = RegistryEntry(name=target_registry_name, instance=target_obj, metadata=metadata)
             target = self._build_instance_from_entry(entry, origin=RegistryEntryOrigin.TEMPORARY)
             self._registry.instances.register(target_obj, name=target_registry_name, metadata=entry.metadata)
@@ -753,6 +779,27 @@ class TargetService:
         except Exception:
             await release_component_async(target_obj)
             raise
+
+    async def check_health_async(self, *, target_registry_name: str) -> TargetInstance | None:
+        """
+        Check a registered target with a test request now, and return it with the result.
+
+        The request is sent even when health checks are turned off for runs, since the caller asked for it.
+        Concurrent checks of the same target share one request.
+
+        Args:
+            target_registry_name: The registry name of the target.
+
+        Returns:
+            TargetInstance | None: The target with its new ``health``, or None if the caller can't see a target by
+                that name.
+        """
+        entry = self._registry.instances.get_entry(target_registry_name)
+        if entry is None:
+            return None
+        # A target that can't be probed records nothing, so the check's own result is what answers.
+        health = await check_target_health_async(target=entry.instance, max_age_seconds=0)
+        return self._build_instance_from_entry(entry).model_copy(update={"health": health})
 
     async def check_saveability_async(
         self,
@@ -932,6 +979,11 @@ class TargetService:
         self._enforce_server_credential_permission(
             target_type=request.type, params=permission_params, is_admin=is_admin
         )
+        # A copy keeps its source's endpoint and credentials, so only a new target can choose where they go.
+        if source is None:
+            self._enforce_server_fallback_permission(
+                request=request, target_cls=target_cls, params=params, is_admin=is_admin
+            )
         return target_cls, params
 
     async def update_credentials_async(
@@ -1151,9 +1203,81 @@ class TargetService:
                 f"own '{parameter_name}', or ask an administrator."
             )
 
+    @staticmethod
+    def _enforce_server_fallback_permission(
+        *,
+        request: TargetParametersRequest,
+        target_cls: type[PromptTarget],
+        params: dict[str, Any],
+        is_admin: bool,
+    ) -> None:
+        """
+        Keep this server's credentials away from a destination a non-administrator chooses.
+
+        A target sent to a destination the caller sets (``destination_parameters``) would otherwise take
+        credentials from this server: an empty ``server_fallback_parameters`` value read from the environment,
+        or headers its client reads from ``server_header_variables``. For a non-administrator, a fallback with
+        a value that turns it off is set to that value, and any other is refused. A server credential an
+        administrator listed is only sent to its endpoint, so the parameter it fills isn't a fallback.
+
+        Args:
+            request (TargetParametersRequest): The create request, for its type, auth mode, and server credential.
+            target_cls (type[PromptTarget]): The target class.
+            params (dict[str, Any]): Constructor parameters after auth-mode normalization, updated in place.
+            is_admin (bool): Whether the caller may send this server's credentials to a destination they choose.
+
+        Raises:
+            PermissionError: If a non-administrator sets a destination and the target would send a credential
+                from this server there.
+        """
+        if is_admin or not any(_has_value(params.get(name)) for name in target_cls.destination_parameters):
+            return
+        for variable in target_cls.server_header_variables:
+            if os.environ.get(variable):
+                raise PermissionError(
+                    f"This server sets {variable}, which '{request.type}' sends with every request, so creating "
+                    "it with a destination you choose requires administrator access."
+                )
+        if request.auth_mode == "none":
+            return
+        listed = target_cls.listed_credential_parameters
+        provided = listed[0] if listed is not None and request.server_credential is not None else None
+        for name, turned_off in target_cls.server_fallback_parameters.items():
+            if name == provided or _has_value(params.get(name)):
+                continue
+            if turned_off is not None:
+                params[name] = turned_off
+            elif request.auth_mode != "identity":
+                raise PermissionError(
+                    f"Creating '{request.type}' without '{name}' sends this server's stored credential to the "
+                    f"destination you choose and requires administrator access. Supply your own '{name}', pick a "
+                    "server credential, or ask an administrator."
+                )
+
+
+def _has_value(value: object) -> bool:
+    """
+    Return whether a parameter value is set, as the credential resolvers read it.
+
+    Returns:
+        bool: True unless the value is falsy, such as None, ``False``, ``0``, or ``{}``, or a blank string.
+    """
+    return bool(value.strip()) if isinstance(value, str) else bool(value)
+
 
 class CredentialUpdateConflictError(ValueError):
     """A credential update refused because the target isn't the one the caller expected."""
+
+
+async def _check_new_target_health_async(target: PromptTarget) -> None:
+    """
+    Send a new target one test request, unless health checks are off, and refuse it if it can't be used.
+
+    Raises:
+        TargetUnhealthyError: If the provider rejects the target's credentials, has no such model or deployment, or
+            can't be reached.
+    """
+    await ensure_targets_healthy_async(targets=[target])
 
 
 @lru_cache(maxsize=1)

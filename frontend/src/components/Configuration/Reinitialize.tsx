@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   Button,
@@ -10,6 +10,7 @@ import {
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { configurationApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
+import { fluentRef } from '@/utils/fluentRef'
 import type { RuntimeStatus } from '@/types'
 
 import { useReinitializeStyles } from './Reinitialize.styles'
@@ -29,6 +30,15 @@ export default function Reinitialize({
   liveReinitializationEnabled,
 }: ReinitializeProps) {
   const styles = useReinitializeStyles()
+  const sectionRef = useRef<HTMLElement>(null)
+  const reinitializeRef = useRef<HTMLButtonElement>(null)
+  // Once no listed entry is left to delete, Reinitialize PyRIT finishes recovering, so the keyboard goes there, or to
+  // this section while Reinitialize can't be used yet.
+  const focusAfterLastDelete = useCallback(() => {
+    const reinitialize = reinitializeRef.current
+    if (reinitialize && !reinitialize.disabled) reinitialize.focus()
+    else sectionRef.current?.focus()
+  }, [])
   const [status, setStatus] = useState<RuntimeStatus | null>(null)
   const [pollError, setPollError] = useState<string | null>(null)
   const [applyError, setApplyError] = useState<string | null>(null)
@@ -80,7 +90,7 @@ export default function Reinitialize({
     || status?.outcome === 'invalid-configuration'
 
   return (
-    <section aria-label="Reinitialize PyRIT" className={styles.root}>
+    <section ref={sectionRef} tabIndex={-1} aria-label="Reinitialize PyRIT" className={styles.root}>
       {status && (showRuntimeStatus || statusIsError || !status.enabled) && (
         // Multiline, since a status message such as a restore failure can be long and change after the bar lays out.
         <MessageBar intent={statusIsError ? 'error' : 'info'} layout="multiline">
@@ -91,7 +101,7 @@ export default function Reinitialize({
         </MessageBar>
       )}
       {status?.restore_failures && status.restore_failures.length > 0 && (
-        <RestoreFailures failures={status.restore_failures} />
+        <RestoreFailures failures={status.restore_failures} onLastDeleted={focusAfterLastDelete} />
       )}
       {pollError && <MessageBar intent="error"><MessageBarBody>{pollError}</MessageBarBody></MessageBar>}
       {applyError && <MessageBar intent="error"><MessageBarBody>{applyError}</MessageBarBody></MessageBar>}
@@ -100,6 +110,7 @@ export default function Reinitialize({
         <Text>Set <code>enable_live_reinitialization: true</code> in the saved configuration to enable this action.</Text>
       )}
       <Button
+        ref={fluentRef(reinitializeRef)}
         disabled={
           !status?.enabled
           || status.applying

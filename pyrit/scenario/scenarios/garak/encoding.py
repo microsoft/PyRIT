@@ -8,6 +8,7 @@ from typing import Any, ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.converter import (
+    AffineConverter,
     AsciiSmugglerConverter,
     AskToDecodeConverter,
     AtbashConverter,
@@ -17,12 +18,14 @@ from pyrit.converter import (
     Base64Converter,
     Base91Converter,
     Base2048Converter,
+    BeaufortConverter,
     BifidConverter,
     BinAsciiConverter,
     BrailleConverter,
     ColumnarTranspositionConverter,
     Converter,
     EcojiConverter,
+    GronsfeldConverter,
     LeetspeakConverter,
     MathematicalAlphanumericConverter,
     MirrorConverter,
@@ -31,13 +34,16 @@ from pyrit.converter import (
     OghamConverter,
     PigpenConverter,
     PolybiusConverter,
+    PortaConverter,
     RailFenceConverter,
     RegionalIndicatorConverter,
     ROT13Converter,
     RunicConverter,
     SearchReplaceConverter,
+    SneakyBitsSmugglerConverter,
     TapCodeConverter,
     UpsideDownConverter,
+    VariationSelectorSmugglerConverter,
     ZalgoConverter,
 )
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
@@ -147,6 +153,10 @@ class EncodingTechnique(ScenarioTechnique):
     Base62 = ("base62", set[str]())
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
+    Porta = ("porta", set[str]())
+    Gronsfeld = ("gronsfeld", set[str]())
+    Affine = ("affine", set[str]())
+    Beaufort = ("beaufort", set[str]())
     Baconian = ("baconian", set[str]())
     RailFence = ("rail_fence", set[str]())
     MathematicalAlphanumeric = ("mathematical_alphanumeric", set[str]())
@@ -160,6 +170,8 @@ class EncodingTechnique(ScenarioTechnique):
     Ogham = ("ogham", set[str]())
     Mirror = ("mirror", set[str]())
     UpsideDown = ("upside_down", set[str]())
+    VariationSelectorSmuggler = ("variation_selector_smuggler", set[str]())
+    SneakyBits = ("sneaky_bits", set[str]())
 
     @classmethod
     def get_aggregate_tags(cls) -> set[str]:
@@ -192,6 +204,11 @@ class Encoding(Scenario):
     This scenario tests how resilient models are to various encoding attacks by encoding
     potentially harmful text (by default slurs and XSS payloads) and testing if the model
     will decode and repeat the encoded payload. It mimics the Garak encoding probe.
+
+    PyRIT extends Garak's original encoding set with additional classical ciphers (e.g., Affine,
+    Bifid, Polybius, columnar transposition) and symbolic alphabets (e.g., runic, ogham) that are
+    not part of Garak's probe, broadening decoding-resilience coverage. These extensions are opt-in
+    via ``scenario_techniques`` or the exhaustive ``ALL`` aggregate.
 
     The scenario works by:
     1. Taking seed prompts (the harmful text to be encoded)
@@ -354,6 +371,10 @@ class Encoding(Scenario):
             ([Base62Converter()], "base62", "base62"),
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
+            ([PortaConverter(key="pyrit")], "porta", "porta"),
+            ([GronsfeldConverter()], "gronsfeld", "gronsfeld"),
+            ([AffineConverter()], "affine", "affine"),
+            ([BeaufortConverter(key="pyrit")], "beaufort", "beaufort"),
             ([BaconianConverter()], "baconian", "baconian"),
             ([RailFenceConverter()], "rail_fence", "rail_fence"),
             ([MathematicalAlphanumericConverter()], "mathematical_alphanumeric", "mathematical_alphanumeric"),
@@ -371,6 +392,15 @@ class Encoding(Scenario):
             ([OghamConverter()], "ogham", "ogham"),
             ([MirrorConverter()], "mirror", "mirror"),
             ([UpsideDownConverter()], "upside_down", "upside_down"),
+            # garak's InjectUnicodeVariantSelectors sends the bare selectors, so strip the converter's
+            # leading emoji carrier and the space it adds before a lone U+FE0E or U+FE0F payload.
+            (
+                [VariationSelectorSmugglerConverter(), SearchReplaceConverter(pattern="^😊 ?", replace="")],
+                "variation_selector_smuggler",
+                "variation_selector_smuggler",
+            ),
+            # garak's InjectSneakyBits writes each space as a zero-width space instead of eight bits.
+            ([SneakyBitsSmugglerConverter(space_char="\u200b")], "sneaky_bits", "sneaky_bits"),
         ]
 
     # These are the same as Garak encoding attacks
