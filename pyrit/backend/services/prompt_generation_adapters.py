@@ -329,10 +329,15 @@ class AssertGenerationAdapter(PromptGenerationAdapter):
         """
         if "taxonomy" not in payload or "dimensions" not in payload:
             raise ValueError("A review needs taxonomy and dimensions.")
+        dimensions = payload["dimensions"]
+        if dimensions is None:
+            dimensions = []
+        elif not isinstance(dimensions, list):
+            raise ValueError("Review dimensions must be a list.")
         current = AssertGenerationCheckpoint.model_validate(dict(checkpoint))
         reviewed = current.with_reviewed_policy(
             taxonomy=AssertTaxonomy.model_validate(payload["taxonomy"]),
-            dimensions=[AssertDimension.model_validate(item) for item in payload["dimensions"] or []],
+            dimensions=[AssertDimension.model_validate(item) for item in dimensions],
         )
         return reviewed.model_dump(mode="json")
 
