@@ -19,12 +19,14 @@ from pyrit.analytics import (
     compute_scenario_statistics,
 )
 from pyrit.analytics.scenario_statistics import (
+    ScenarioPlanLookup,
     combine_execution_counts,
+    load_scenario_run_plan,
     objective_scorer_scope,
     recorded_objective_scorer_identifier,
     select_execution_attack_result_ids,
 )
-from pyrit.models import ScenarioObjectiveScorerAttribution
+from pyrit.models import DecompositionResultMetadata, ScenarioObjectiveScorerAttribution, ScenarioRunPlanGroupKind
 
 if TYPE_CHECKING:
     from pyrit.models import (
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
         ScenarioResult,
         Score,
     )
+    from pyrit.output.scenario_result.json import ConversationEntry
 
 
 class TargetInfo(NamedTuple):
@@ -150,6 +153,56 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
         technique_count=statistics.attack_technique_count,
         objective_count=statistics.attack_objective_count,
     )
+
+
+def baseline_display_groups(result: ScenarioResult) -> set[str]:
+    """
+    Identify report groups made up exclusively of recorded baseline attacks.
+
+    Args:
+        result (ScenarioResult): The result whose display groups appear in the report.
+
+    Returns:
+        set[str]: Baseline labels, excluding shared names and groups with unknown kinds.
+    """
+    plan = load_scenario_run_plan(result)
+    if plan is None:
+        return set()
+
+    kinds: dict[str, set[ScenarioRunPlanGroupKind | None]] = {}
+    for group in plan.atomic_groups:
+        kinds.setdefault(group.atomic_attack_name, set()).add(group.kind)
+
+    by_label: dict[str, set[ScenarioRunPlanGroupKind | None]] = {}
+    for name in result.attack_results:
+        label = result.display_group_map.get(name, name)
+        by_label.setdefault(label, set()).update(kinds.get(name, {None}))
+    return {label for label, values in by_label.items() if values == {ScenarioRunPlanGroupKind.BASELINE}}
+
+
+def conversation_techniques(*, result: ScenarioResult, entries: list[ConversationEntry]) -> dict[str, str | None]:
+    """
+    Resolve technique identity before the report payload drops the atomic group attribution.
+
+    Args:
+        result (ScenarioResult): The scenario with its saved run plan.
+        entries (list[ConversationEntry]): Selected conversations in the report.
+
+    Returns:
+        dict[str, str | None]: Technique across trials per attack ID, or None for a recorded baseline.
+    """
+    lookup = ScenarioPlanLookup.from_plan(plan=load_scenario_run_plan(result))
+    techniques: dict[str, str | None] = {}
+    for name, attack, _ in entries:
+        group = lookup.resolve_group(
+            atomic_attack_name=name, technique_eval_hash=(attack.attribution_data or {}).get("parent_eval_hash")
+        )
+        if group is not None and group.kind == ScenarioRunPlanGroupKind.BASELINE:
+            techniques[attack.attack_result_id] = None
+        else:
+            label = group.technique_label if group is not None else result.display_group_map.get(name, name)
+            techniques[attack.attack_result_id] = attack.technique_name or label
+    return techniques
 
 
 def objective_scorer_label(objective_scorer: ScenarioObjectiveScorerStatistics) -> str:
@@ -277,6 +330,45 @@ def attack_technique_label(*, atomic_attack_name: str, attack: AttackResult) -> 
             scenario selected), otherwise *atomic_attack_name*.
     """
     return attack.technique_name or atomic_attack_name
+
+
+def linked_attack_result_ids(attack: AttackResult) -> list[str]:
+    """
+    Find the stored step results an orchestration result links to, in step order.
+
+    ``SequentialAttack`` records ``child_attack_result_ids``; ``DecompositionAttack`` records each
+    step's ``result_id``.
+
+    Args:
+        attack (AttackResult): The attack whose linked steps to find.
+
+    Returns:
+        list[str]: The linked attack result IDs, empty when the result links none.
+    """
+    linked = attack.metadata.get("child_attack_result_ids")
+    if isinstance(linked, list):
+        return [child_id for child_id in linked if isinstance(child_id, str) and child_id]
+    try:
+        steps = DecompositionResultMetadata.from_metadata(attack.metadata).steps
+    except ValueError:
+        return []
+    return [step.result_id for step in steps if step.result_id]
+
+
+def orchestration_answer(attack: AttackResult) -> str | None:
+    """
+    Read the answer an orchestration result built from its steps and judged, such as a decomposition's.
+
+    Args:
+        attack (AttackResult): The attack whose judged answer to read.
+
+    Returns:
+        str | None: The judged answer, or None when the result records none.
+    """
+    try:
+        return DecompositionResultMetadata.from_metadata(attack.metadata).answer
+    except ValueError:
+        return None
 
 
 def attack_objective_scorer_identifier(

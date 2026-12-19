@@ -13,6 +13,8 @@ from pyrit.models import (
     AttackOutcome,
     AttackResult,
     ComponentIdentifier,
+    DecompositionResultMetadata,
+    DecompositionStepRecord,
     Message,
     MessagePiece,
     ScenarioResult,
@@ -815,3 +817,41 @@ async def test_output_scenario_full_async_html_writes_report(scenario_result, tm
     assert "objective: not achieved" in html
     assert "auxiliary: refused" not in html
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_output_scenario_full_async_nests_linked_step_conversations(sqlite_instance, tmp_path):
+    steps = [
+        await _seed_attack_async(sqlite_instance, objective="step <one>", response="reply one"),
+        await _seed_attack_async(sqlite_instance, objective="step two", response="reply two"),
+    ]
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=steps)
+    decomposition = AttackResult(
+        conversation_id="",
+        objective="root objective",
+        outcome=AttackOutcome.SUCCESS,
+        metadata=DecompositionResultMetadata(
+            answer="combined <answer>",
+            steps=(
+                DecompositionStepRecord(result_id=steps[1].attack_result_id, status="answered"),
+                DecompositionStepRecord(result_id="never-stored", status="no_reply"),
+                DecompositionStepRecord(result_id=steps[0].attack_result_id, status="answered"),
+            ),
+        ).to_metadata(),
+    )
+    result = make_scenario_result(attack_results={"decomposition": [decomposition]})
+    path = tmp_path / "report.html"
+
+    await output_scenario_full_async(result, format="html", sink=FileSink(path=path))
+    await output_scenario_full_async(result, sink=FileSink(path=tmp_path / "report.json"))
+
+    html = path.read_text(encoding="utf-8")
+    transcript = html.split('<details class="attack">')[1]
+    assert transcript.count('<details class="step">') == 2
+    assert transcript.index("Step 1") < transcript.index("step two") < transcript.index("Step 2")
+    assert transcript.index("Step 2") < transcript.index("step &lt;one&gt;") < transcript.index("reply one")
+    assert "Judged answer" in transcript and "combined &lt;answer&gt;" in transcript
+    conversation = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))["conversations"][0]
+    assert conversation["answer"] == "combined <answer>"
+    assert [step["objective"] for step in conversation["steps"]] == ["step two", "step <one>"]
+    assert [_piece_scores(step) for step in conversation["steps"]] == [[[], []], [[], []]]
