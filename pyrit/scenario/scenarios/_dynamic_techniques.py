@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     MultilingualTechnique: type[ScenarioTechnique]
     RapidResponseTechnique: type[ScenarioTechnique]
     SweepTechnique: type[ScenarioTechnique]
+    ViolentExtremismTechnique: type[ScenarioTechnique]
 
 _REGISTRY_TECHNIQUE_BUILDERS = {
     "AdversarialBenchmarkTechnique": (
@@ -41,6 +42,10 @@ _REGISTRY_TECHNIQUE_BUILDERS = {
         "_build_rapid_response_technique",
     ),
     "SweepTechnique": ("pyrit.scenario.scenarios.technique.sweep", "_build_sweep_technique"),
+    "ViolentExtremismTechnique": (
+        "pyrit.scenario.scenarios.airt.violent_extremism",
+        "_build_violent_extremism_technique",
+    ),
 }
 
 _TECHNIQUE_BUILDERS = {
