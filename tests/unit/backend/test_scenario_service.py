@@ -1603,6 +1603,7 @@ class TestScenarioServiceListScenarios:
             *,
             scenario_name: str,
             request: ScenarioRunSizeEstimateRequest,
+            dataset_config: DatasetAttackConfiguration | None = None,
         ) -> ScenarioRunSizeEstimate:
             assert scenario_name == metadata.registry_name
             assert request.scenario_params == {"first": 1, "second": 2}
@@ -1664,6 +1665,7 @@ class TestScenarioServiceListScenarios:
             *,
             scenario_name: str,
             request: ScenarioRunSizeEstimateRequest,
+            dataset_config: DatasetAttackConfiguration | None = None,
         ) -> ScenarioRunSizeEstimate:
             assert scenario_name == metadata.registry_name
             started.set()
@@ -1722,6 +1724,7 @@ class TestScenarioServiceListScenarios:
             *,
             scenario_name: str,
             request: ScenarioRunSizeEstimateRequest,
+            dataset_config: DatasetAttackConfiguration | None = None,
         ) -> ScenarioRunSizeEstimate:
             assert scenario_name == metadata.registry_name
             started.set()
@@ -1792,6 +1795,7 @@ class TestScenarioServiceListScenarios:
             *,
             scenario_name: str,
             request: ScenarioRunSizeEstimateRequest,
+            dataset_config: DatasetAttackConfiguration | None = None,
         ) -> ScenarioRunSizeEstimate:
             nonlocal active, maximum_active
             assert scenario_name == metadata.registry_name

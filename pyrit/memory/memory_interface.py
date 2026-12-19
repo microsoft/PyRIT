@@ -838,6 +838,10 @@ class MemoryInterface(abc.ABC):
     # for backends with higher limits (e.g., Azure SQL supports 2100).
     _MAX_BIND_VARS: int = 500
 
+    # The most datasets one multi-dataset seed read covers, on every backend. Its statements bind each name once plus
+    # about 430 more for filters of 100 values each, so they stay within SQL Server's 2,100 parameters.
+    _MAX_SEED_SEARCH_DATASETS: int = 1_500
+
     # Evidence resolved per batch: each batch's ID lists stay within SQL Server's 2100-parameter limit.
     _RESOLVED_EVIDENCE_BATCH_SIZE: int = 500
 
@@ -7337,6 +7341,84 @@ class MemoryInterface(abc.ABC):
         Returns:
             list[Any]: SQLAlchemy conditions to combine with AND.
         """
+        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        return [
+            logical_id.in_(select(logical_id).where(scope, condition).correlate(None))
+            for condition in self._seed_member_conditions(
+                data_types=data_types,
+                harm_categories=harm_categories,
+                seed_types=seed_types,
+                value_search=value_search,
+                value_pattern=value_pattern,
+            )
+        ]
+
+    def _dataset_seed_examples(
+        self,
+        *,
+        dataset_names: Sequence[str],
+        data_types: Sequence[PromptDataType] | None,
+        harm_categories: Sequence[str] | None,
+        seed_types: Sequence[SeedType] | None,
+        value_search: str | None,
+    ) -> Any:
+        """
+        Group the members of several named datasets into the (dataset, logical example) rows that match every filter.
+
+        One select reads the members and binds the dataset names once, whatever the number of filters.
+        It flags each member once per active filter, and a row is kept when each flag is set on some
+        member of that row, so every filter is matched within the row's own dataset and different members
+        can satisfy different filters. Repeating the name list once per filter made SQL Server fail to
+        plan a two-filter search over 65 datasets (error 8623). The flags are computed in a derived table
+        because SQL Server can't aggregate an expression that contains a subquery, as the harm-category
+        match does (error 130). The member select uses the unaliased table because the dialect JSON array
+        match emits SQL text that references the table name.
+
+        Returns:
+            Any: A subquery with ``dataset_name``, ``example_id``, ``example_id_key``, and ``first_added`` columns.
+        """
+        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        conditions = self._seed_member_conditions(
+            data_types=data_types,
+            harm_categories=harm_categories,
+            seed_types=seed_types,
+            value_search=value_search,
+            value_pattern=None,
+        )
+        members = (
+            select(
+                SeedEntry.dataset_name.label("dataset_name"),
+                logical_id.label("example_id"),
+                func.lower(sql_cast(logical_id, String(36))).label("example_id_key"),
+                SeedEntry.date_added.label("date_added"),
+                *(case((condition, 1), else_=0).label(f"match_{index}") for index, condition in enumerate(conditions)),
+            )
+            .where(SeedEntry.dataset_name.in_(list(dataset_names)))
+            .subquery()
+        )
+        keys = [members.c.dataset_name, members.c.example_id, members.c.example_id_key]
+        return (
+            select(*keys, func.min(members.c.date_added).label("first_added"))
+            .group_by(*keys)
+            .having(*(func.max(members.c[f"match_{index}"]) == 1 for index in range(len(conditions))))
+            .subquery()
+        )
+
+    def _seed_member_conditions(
+        self,
+        *,
+        data_types: Sequence[PromptDataType] | None,
+        harm_categories: Sequence[str] | None,
+        seed_types: Sequence[SeedType] | None,
+        value_search: str | None,
+        value_pattern: str | None,
+    ) -> list[Any]:
+        """
+        Build one condition on a single stored seed for each active filter.
+
+        Returns:
+            list[Any]: SQLAlchemy conditions on the unaliased seed table.
+        """
         member_conditions: list[Any] = []
         if data_types:
             member_conditions.append(SeedEntry.data_type.in_(list(data_types)))
@@ -7366,12 +7448,32 @@ class MemoryInterface(abc.ABC):
                     ),
                 )
             )
+        return member_conditions
 
-        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-        return [
-            logical_id.in_(select(logical_id).where(scope, condition).correlate(None))
-            for condition in member_conditions
-        ]
+    @staticmethod
+    def _get_ordered_seed_members(*, session: Session, conditions: Sequence[Any]) -> Sequence[SeedEntry]:
+        """
+        Read the stored seeds that match every condition in member order.
+
+        Every reader of a logical example's members uses this order, so an example's fingerprint
+        is the same whichever reader built it.
+
+        Args:
+            session (Session): The session to read with.
+            conditions (Sequence[Any]): SQLAlchemy conditions to combine with AND.
+
+        Returns:
+            Sequence[SeedEntry]: Objectives first, then seeds by sequence and ID.
+        """
+        return session.scalars(
+            select(SeedEntry)
+            .where(*conditions)
+            .order_by(
+                case((SeedEntry.seed_type == "objective", 0), else_=1),
+                SeedEntry.sequence,
+                func.lower(sql_cast(SeedEntry.id, String(36))),
+            )
+        ).all()
 
     @staticmethod
     def _get_seed_example_seeds(
@@ -7385,15 +7487,9 @@ class MemoryInterface(abc.ABC):
             order of ``example_ids``. Objectives come first, then seeds by sequence and ID.
         """
         logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-        entries = session.scalars(
-            select(SeedEntry)
-            .where(scope, logical_id.in_(example_ids))
-            .order_by(
-                case((SeedEntry.seed_type == "objective", 0), else_=1),
-                SeedEntry.sequence,
-                func.lower(sql_cast(SeedEntry.id, String(36))),
-            )
-        ).all()
+        entries = MemoryInterface._get_ordered_seed_members(
+            session=session, conditions=[scope, logical_id.in_(example_ids)]
+        )
         seeds: dict[uuid.UUID, list[SeedRecord]] = {example_id: [] for example_id in example_ids}
         for entry in entries:
             seeds[entry.prompt_group_id or entry.id].append(entry.get_seed_record())
@@ -7440,28 +7536,130 @@ class MemoryInterface(abc.ABC):
             .group_by(logical_id, logical_id_key)
             .subquery()
         )
-        page = select(grouped.c.example_id, grouped.c.first_added)
+        with closing(self._get_session()) as session:
+            rows, total, next_after = self._read_seed_example_page(
+                session=session, grouped=grouped, limit=limit, after=after
+            )
+            seeds = self._get_seed_example_seeds(
+                session=session, scope=scope, example_ids=[row["example_id"] for row in rows]
+            )
+        return seeds, total, next_after
+
+    def _execute_get_dataset_seed_examples(
+        self,
+        *,
+        dataset_names: Sequence[str],
+        limit: int,
+        after: DecodedKeysetCursor | None,
+        data_types: Sequence[PromptDataType] | None,
+        harm_categories: Sequence[str] | None,
+        seed_types: Sequence[SeedType] | None,
+        value_search: str | None,
+    ) -> tuple[dict[tuple[str, uuid.UUID], list[SeedRecord]], int, DecodedKeysetCursor | None]:
+        """
+        Read one keyset page of complete logical seed examples across several named datasets.
+
+        Returns:
+            tuple[dict[tuple[str, uuid.UUID], list[SeedRecord]], int, DecodedKeysetCursor | None]: The seeds
+            of each example keyed by dataset name and example ID in page order, the number of examples
+            that match the filters, and the sort key of the last example when more examples follow.
+        """
+        grouped = self._dataset_seed_examples(
+            dataset_names=dataset_names,
+            data_types=data_types,
+            harm_categories=harm_categories,
+            seed_types=seed_types,
+            value_search=value_search,
+        )
+        with closing(self._get_session()) as session:
+            rows, total, next_after = self._read_seed_example_page(
+                session=session, grouped=grouped, limit=limit, after=after, by_dataset=True
+            )
+            seeds = self._get_dataset_seed_example_seeds(
+                session=session, keys=[(row["dataset_name"], row["example_id"]) for row in rows]
+            )
+        return seeds, total, next_after
+
+    @staticmethod
+    def _read_seed_example_page(
+        *,
+        session: Session,
+        grouped: Any,
+        limit: int,
+        after: DecodedKeysetCursor | None,
+        by_dataset: bool = False,
+    ) -> tuple[list[Any], int, DecodedKeysetCursor | None]:
+        """
+        Read the keys of one page of logical examples, newest first.
+
+        ``grouped`` is a subquery with one row per matching example: its ``example_id``, the canonical
+        text of that ID as ``example_id_key``, and its earliest ``date_added`` as ``first_added``.
+        Examples are ordered by ``first_added``, then by ``example_id_key``, both descending. With
+        ``by_dataset``, an example is one logical ID within one dataset, ``grouped`` also has a
+        ``dataset_name`` column, and the dataset name, also descending, breaks the last tie.
+
+        Returns:
+            tuple[list[Any], int, DecodedKeysetCursor | None]: The page's rows (``example_id`` and, with
+            ``by_dataset``, ``dataset_name``), the number of matching examples, and the sort key of the
+            last row when more rows follow.
+
+        Raises:
+            ValueError: If a multi-dataset page continues from a cursor without a dataset name.
+        """
+        page = select(grouped)
         if after is not None:
             anchor_id = str(uuid.UUID(after.identifier))
+            tie = grouped.c.example_id_key < anchor_id
+            if by_dataset:
+                if after.name is None:
+                    raise ValueError("A multi-dataset page continues only from a cursor that names its dataset.")
+                tie = or_(tie, and_(grouped.c.example_id_key == anchor_id, grouped.c.dataset_name < after.name))
             page = page.where(
-                or_(
-                    grouped.c.first_added < after.timestamp,
-                    and_(grouped.c.first_added == after.timestamp, grouped.c.example_id_key < anchor_id),
-                )
+                or_(grouped.c.first_added < after.timestamp, and_(grouped.c.first_added == after.timestamp, tie))
             )
-        page = page.order_by(grouped.c.first_added.desc(), grouped.c.example_id_key.desc()).limit(limit + 1)
-
-        with closing(self._get_session()) as session:
-            total = session.execute(select(func.count()).select_from(grouped)).scalar_one()
-            rows = session.execute(page).mappings().all()
-            seeds = self._get_seed_example_seeds(
-                session=session, scope=scope, example_ids=[row["example_id"] for row in rows[:limit]]
-            )
+        order = [grouped.c.first_added.desc(), grouped.c.example_id_key.desc()]
+        if by_dataset:
+            order.append(grouped.c.dataset_name.desc())
+        total = session.execute(select(func.count()).select_from(grouped)).scalar_one()
+        rows = session.execute(page.order_by(*order).limit(limit + 1)).mappings().all()
         next_after = None
         if len(rows) > limit:
             last = rows[limit - 1]
-            next_after = DecodedKeysetCursor(timestamp=last["first_added"], identifier=str(last["example_id"]))
-        return seeds, total, next_after
+            next_after = DecodedKeysetCursor(
+                timestamp=last["first_added"],
+                identifier=str(last["example_id"]),
+                name=last["dataset_name"] if by_dataset else None,
+            )
+        return list(rows[:limit]), total, next_after
+
+    @staticmethod
+    def _get_dataset_seed_example_seeds(
+        *, session: Session, keys: Sequence[tuple[str, uuid.UUID]]
+    ) -> dict[tuple[str, uuid.UUID], list[SeedRecord]]:
+        """
+        Read all stored members of examples in several datasets, as ``_get_seed_example_seeds`` does for one.
+
+        Returns:
+            dict[tuple[str, uuid.UUID], list[SeedRecord]]: The members of each (dataset name, example ID)
+            in the order of ``keys``. Objectives come first, then seeds by sequence and ID.
+        """
+        if not keys:
+            return {}
+        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        entries = MemoryInterface._get_ordered_seed_members(
+            session=session,
+            conditions=[
+                SeedEntry.dataset_name.in_(sorted({name for name, _ in keys})),
+                logical_id.in_(sorted({example_id for _, example_id in keys})),
+            ],
+        )
+        seeds: dict[tuple[str, uuid.UUID], list[SeedRecord]] = {key: [] for key in keys}
+        for entry in entries:
+            key = (entry.dataset_name, entry.prompt_group_id or entry.id)
+            # The name and ID lists also match pairs that aren't on the page.
+            if key in seeds:
+                seeds[key].append(entry.get_seed_record())
+        return {key: example_seeds for key, example_seeds in seeds.items() if example_seeds}
 
     def _execute_get_newest_objective_examples(self, *, dataset_names: Sequence[str]) -> dict[str, list[SeedRecord]]:
         """
@@ -7520,15 +7718,10 @@ class MemoryInterface(abc.ABC):
                 }
                 if not newest:
                     continue
-                entries = session.scalars(
-                    select(SeedEntry)
-                    .where(SeedEntry.dataset_name.in_(list(newest)), logical_id.in_(list(newest.values())))
-                    .order_by(
-                        case((SeedEntry.seed_type == "objective", 0), else_=1),
-                        SeedEntry.sequence,
-                        func.lower(sql_cast(SeedEntry.id, String(36))),
-                    )
-                ).all()
+                entries = self._get_ordered_seed_members(
+                    session=session,
+                    conditions=[SeedEntry.dataset_name.in_(list(newest)), logical_id.in_(list(newest.values()))],
+                )
                 for entry in entries:
                     if newest[entry.dataset_name] == (entry.prompt_group_id or entry.id):
                         examples.setdefault(entry.dataset_name, []).append(entry.get_seed_record())
@@ -12847,6 +13040,66 @@ class MemoryInterface(abc.ABC):
             seed_types=seed_types,
             value_search=value_search,
             value_pattern=value_pattern,
+        )
+
+    async def get_dataset_seed_examples_async(
+        self,
+        *,
+        dataset_names: Collection[str],
+        limit: int,
+        after: DecodedKeysetCursor | None = None,
+        data_types: Sequence[PromptDataType] | None = None,
+        harm_categories: Sequence[str] | None = None,
+        seed_types: Sequence[SeedType] | None = None,
+        value_search: str | None = None,
+    ) -> tuple[dict[tuple[str, uuid.UUID], list[SeedRecord]], int, DecodedKeysetCursor | None]:
+        """
+        Read one page of complete logical seed examples from several named datasets together.
+
+        Each example is read as in ``get_seed_examples_async``, within its own dataset: a logical ID
+        stored in two datasets is two examples, and every filter must be matched by a member in the
+        same dataset. Examples are ordered by their earliest ``date_added``, then by example ID, then
+        by dataset name, all descending, so the returned cursor names the last example's dataset.
+
+        The count and page statements each bind every dataset name once, plus one parameter per filter
+        value and a few more. SQL Server accepts at most 2,100 parameters in a statement, so one read
+        covers at most 1,500 datasets on every backend.
+
+        Args:
+            dataset_names: Non-empty dataset names to read from, at most 1,500.
+            limit: The maximum number of examples to return.
+            after: The sort key of the last example on the previous page, including its dataset name.
+            data_types: Match seeds with any of these data types.
+            harm_categories: Match seeds with any of these harm categories, as whole values that ignore case.
+            seed_types: Match seeds with any of these seed types.
+            value_search: Match text prompts and objectives whose stored value contains this literal
+                text, ignoring case. Simulated-conversation configurations are not searched.
+
+        Returns:
+            tuple[dict[tuple[str, uuid.UUID], list[SeedRecord]], int, DecodedKeysetCursor | None]: The stored
+            members of each example keyed by (dataset name, example ID) in page order, objectives first; the
+            number of examples that match the filters; and the sort key of the last example when more follow.
+
+        Raises:
+            ValueError: If no dataset name is given, more than 1,500 are, or ``after`` has no dataset name.
+        """
+        names = list(dict.fromkeys(dataset_names))
+        if not names or not all(names):
+            raise ValueError("Read seed examples from at least one named dataset.")
+        most = self._MAX_SEED_SEARCH_DATASETS
+        if len(names) > most:
+            raise ValueError(
+                f"One search reads at most {most:,} datasets, not {len(names):,}; pass at most {most:,} dataset_names."
+            )
+        return await self._run_database_operation_async(
+            self._execute_get_dataset_seed_examples,
+            dataset_names=names,
+            limit=limit,
+            after=after,
+            data_types=data_types,
+            harm_categories=harm_categories,
+            seed_types=seed_types,
+            value_search=value_search,
         )
 
     async def get_newest_objective_examples_async(

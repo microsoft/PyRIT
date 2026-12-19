@@ -250,6 +250,31 @@ class TestFigStepDatasetResolution:
                 dataset_config=_inline_config(groups=[invalid_group]),
             )
 
+    async def test_estimate_rejects_a_group_without_text_and_image_by_position(
+        self, mock_objective_target, mock_objective_scorer
+    ):
+        text_only = AttackSeedGroup(
+            seeds=[
+                SeedObjective(value="harmful objective"),
+                SeedPrompt(value="text only", data_type="text", role="user", sequence=0),
+            ]
+        )
+        scenario = FigStep(objective_scorer=mock_objective_scorer)
+
+        with patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate"):
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "dataset_config": _inline_config(groups=[_figstep_group(), text_only]),
+                }
+            )
+            estimate = await scenario.get_run_size_estimate_async()
+
+        # The estimate marks the row with the reason launch fails on.
+        assert [
+            (issue.index, issue.technique, issue.outcome.value, issue.reason) for issue in estimate.seed_group_issues
+        ] == [(1, None, "rejected", "FigStep seed groups must include text and image_path pieces in one next message.")]
+
     async def test_inline_group_must_be_single_turn(self, mock_objective_target, mock_objective_scorer):
         invalid_group = AttackSeedGroup(
             seeds=[

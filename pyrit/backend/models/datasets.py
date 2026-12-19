@@ -18,7 +18,15 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from pyrit.backend.models.common import MAX_CURSOR_LENGTH, PaginationInfo
-from pyrit.models import DatasetProviderInfo, Modality, PromptDataType, ScenarioDatasetSettings, SeedRecord, SeedType
+from pyrit.models import (
+    DatasetProviderInfo,
+    Modality,
+    PromptDataType,
+    ScenarioDatasetSettings,
+    SeedGroupIssue,
+    SeedRecord,
+    SeedType,
+)
 
 
 class DatasetInfo(BaseModel):
@@ -262,6 +270,45 @@ class SeedExampleListResponse(BaseModel):
     pagination: PaginationInfo
     total: int = Field(..., description="Number of logical examples that match the filters")
     version: str | None = Field(None, description="Opt-in token from the same snapshot as editable_seeds")
+
+
+class SeedGroupSearchItem(SeedExampleSummary):
+    """One stored seed group found across datasets, with the dataset it belongs to."""
+
+    dataset_name: str = Field(..., description="The dataset the seed group is stored in")
+    selection_key: str = Field(
+        ..., description="The dataset's selection_key; with example_id and fingerprint it selects this seed group"
+    )
+
+
+class SeedGroupSearchResponse(BaseModel):
+    """One page of stored seed groups across datasets, marked with the issues an exact list of them reports."""
+
+    items: list[SeedGroupSearchItem]
+    pagination: PaginationInfo
+    total: int = Field(..., description="Number of seed groups that match the filters")
+    dataset_names: list[str] = Field(
+        ...,
+        description=(
+            "The datasets searched, in catalog order: the requested ones, or else every loaded dataset "
+            "the scenario draws from under these scan settings"
+        ),
+    )
+    seed_group_issues: list[SeedGroupIssue] = Field(
+        default_factory=list,
+        description=(
+            "Why a selected technique or the baseline would skip or adapt a row, or why the scenario rejects it, "
+            "by the row's position in items, as the estimate of an exact list of these rows gives them. "
+            "Rows with issues stay listed"
+        ),
+    )
+    note: str | None = Field(
+        None,
+        description=(
+            "The note of the estimate of an exact list of these rows. It names what the issues leave out, "
+            "such as a technique the estimate can't resolve before the run starts"
+        ),
+    )
 
 
 class SeedMemberView(SeedRecord):

@@ -199,6 +199,9 @@ class DeletionResidue(Scenario):
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=list(_DATASETS)
     )
+    EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
+        "Deletion Residue reads only its bundled datasets, because each dataset's role is bound to its name."
+    )
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
     #: ``prompt_sending`` already sends each question unmodified, so a separate baseline would
     #: duplicate it.

@@ -1,0 +1,927 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Exact lists of stored and typed seed groups: row issues, listed problems, launch media, and search."""
+
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID, uuid4
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from pyrit.backend.main import app
+from pyrit.backend.services import ScenarioRunService, get_scenario_service
+from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
+from pyrit.backend.services.scenario_run_service import _LAUNCH_REQUEST_METADATA_KEY
+from pyrit.backend.services.staged_media import staged_media_store
+from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
+from pyrit.executor.attack import PromptSendingAttack
+from pyrit.memory import AzureBlobStorageIO, MemoryInterface, SeedEntry
+from pyrit.models import (
+    STAGED_UPLOAD_PREFIX,
+    DatasetExampleSelection,
+    DatasetExampleSelectionError,
+    DatasetSelectionMode,
+    Parameter,
+    ScenarioDatasetOptions,
+    ScenarioResult,
+    Seed,
+    SeedGroupInput,
+    SeedGroupInputMedia,
+    SeedGroupInputTurn,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
+from pyrit.models.catalog import RunScenarioRequest
+from pyrit.models.request_limits import MAX_ITEMS
+from pyrit.prompt_target import TargetRequirements
+from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
+from pyrit.scenario import (
+    AtomicAttack,
+    AttackTechniqueFactory,
+    DatasetAttackConfiguration,
+    DatasetSource,
+    Scenario,
+    ScenarioTechnique,
+    TechniqueRequirements,
+)
+from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.score import SubStringScorer
+from unit.mocks import MockPromptTarget
+
+FIRST = "seed-groups-first"
+SECOND = "seed-groups-second"
+SCENARIO_NAME = "test.exact_seed_groups"
+OWN_DATA_SCENARIO_NAME = "test.own_data_seed_groups"
+OWN_DATA_REASON = "Runs only the prompts it builds from its own corpus."
+OTHER_SCENARIO_NAME = "test.other_seed_groups"
+FIRST_DATASET_SCENARIO_NAME = "test.first_dataset_seed_groups"
+SCAN_SETTINGS_SCENARIO_NAME = "test.scan_settings_seed_groups"
+TARGET_NAME = "seed-groups-target"
+ESTIMATE_URL = f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate"
+SEARCH_URL = f"/api/scenarios/catalog/{SCENARIO_NAME}/seed-groups/search"
+UPLOAD = f"{STAGED_UPLOAD_PREFIX}6f0c9a52-1f3e-4d7a-9a51-0c2b8e7d4f13"
+PNG = b"\x89PNG\r\n\x1a\nimage"
+RESULTS_CONTAINER = "https://account.blob.core.windows.net/results"
+
+pytestmark = pytest.mark.usefixtures("block_dataset_provider_lookup")
+
+_ADAPTING = AttackTechniqueFactory(
+    name="direct",
+    attack_class=PromptSendingAttack,
+    requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True)),
+)
+_PLAIN = AttackTechniqueFactory(name="plain", attack_class=PromptSendingAttack)
+
+
+class _Technique(ScenarioTechnique):
+    ALL = ("all", {"all"})
+    DIRECT = ("direct", set())
+
+    @classmethod
+    def get_aggregate_tags(cls) -> set[str]:
+        return {"all"}
+
+
+class _TwoTechniques(ScenarioTechnique):
+    ALL = ("all", {"all"})
+    DIRECT = ("direct", set())
+    PLAIN = ("plain", set())
+
+    @classmethod
+    def get_aggregate_tags(cls) -> set[str]:
+        return {"all"}
+
+
+class _SeedGroupScenario(Scenario):
+    """Stops when it builds attacks, after its population resolved."""
+
+    TECHNIQUE_CLASS: type[ScenarioTechnique] = _Technique
+
+    def __init__(self) -> None:
+        super().__init__(
+            version=1,
+            technique_class=self.TECHNIQUE_CLASS,
+            objective_scorer=SubStringScorer(substring="yes"),
+            default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="unused-default")]),
+        )
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        raise RuntimeError("stop before execution")
+
+
+class _OwnDataScenario(_SeedGroupScenario):
+    EXACT_SELECTION_UNSUPPORTED_REASON = OWN_DATA_REASON
+
+
+class _FirstDatasetScenario(_SeedGroupScenario):
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=[FIRST])
+
+
+class _ScanSettingsScenario(_SeedGroupScenario):
+    """Runs two techniques, and its parameter makes it refuse rows without a user prompt."""
+
+    TECHNIQUE_CLASS = _TwoTechniques
+
+    @classmethod
+    def additional_parameters(cls) -> list[Parameter]:
+        return [
+            Parameter(name="requires_user_prompt", description="Refuse rows without a user prompt", param_type=bool)
+        ]
+
+    def get_dataset_requirements(self) -> SeedGroupRequirements:
+        return SeedGroupRequirements(required_user_prompt=bool(self.params.get("requires_user_prompt")))
+
+
+@pytest.fixture
+async def client(
+    patch_central_database: MagicMock, compatibility_headers: dict[str, str]
+) -> AsyncIterator[AsyncClient]:
+    registry = ScenarioRegistry.get_registry_singleton()
+    scenarios = {
+        SCENARIO_NAME: _SeedGroupScenario,
+        OWN_DATA_SCENARIO_NAME: _OwnDataScenario,
+        OTHER_SCENARIO_NAME: _SeedGroupScenario,
+        FIRST_DATASET_SCENARIO_NAME: _FirstDatasetScenario,
+        SCAN_SETTINGS_SCENARIO_NAME: _ScanSettingsScenario,
+    }
+    for name, scenario_class in scenarios.items():
+        registry.register_class(scenario_class, name=name)
+    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name=TARGET_NAME, replace=True)
+    get_scenario_service.cache_clear()
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    try:
+        with (
+            patch.object(
+                AttackTechniqueRegistry.get_registry_singleton(), "get_factories", return_value={"direct": _ADAPTING}
+            ),
+            patch.object(
+                SeedDatasetProvider,
+                "get_all_dataset_descriptors_async",
+                new_callable=AsyncMock,
+                return_value={"provider_only": SeedDatasetDescriptor(name="provider_only")},
+            ),
+        ):
+            async with AsyncClient(transport=transport, base_url="http://test", headers=compatibility_headers) as http:
+                yield http
+    finally:
+        for name in scenarios:
+            registry._classes.pop(name, None)
+        registry._metadata_cache = None
+        get_scenario_service.cache_clear()
+
+
+async def _store(memory: MemoryInterface, *seeds: Seed[Any]) -> None:
+    async with await memory.get_session_async() as session:
+        session.add_all(SeedEntry(entry=seed) for seed in seeds)
+        await session.commit()
+
+
+def _conversation(value: str, *, dataset_name: str, harm: str | None = None) -> list[Seed[Any]]:
+    group = uuid4()
+    categories = [harm] if harm else None
+    return [
+        SeedObjective(
+            value=value, dataset_name=dataset_name, prompt_group_id=group, harm_categories=categories, added_by="test"
+        ),
+        SeedPrompt(
+            value=f"{value} turn",
+            dataset_name=dataset_name,
+            prompt_group_id=group,
+            sequence=0,
+            role="user",
+            added_by="test",
+        ),
+    ]
+
+
+async def _reference(memory: MemoryInterface, *, dataset_name: str, example_id: UUID) -> dict[str, str]:
+    found = await memory.get_seed_examples_by_ids_async(dataset_name=dataset_name, example_ids=[example_id])
+    key = f"dataset:named:{dataset_name}"
+    fingerprint = dataset_example_fingerprint(selection_key=key, example_id=example_id, members=found[example_id])
+    return {"selection_key": key, "example_id": str(example_id), "fingerprint": fingerprint}
+
+
+def _issues(payload: dict[str, Any]) -> list[tuple[int, str | None, str]]:
+    return [(issue["index"], issue["technique"], issue["outcome"]) for issue in payload["seed_group_issues"]]
+
+
+async def test_catalog_says_whether_each_scenario_runs_an_exact_list(client: AsyncClient) -> None:
+    supported = await client.get(f"/api/scenarios/catalog/{SCENARIO_NAME}")
+    unsupported = await client.get(f"/api/scenarios/catalog/{OWN_DATA_SCENARIO_NAME}")
+
+    assert supported.status_code == 200
+    assert supported.json()["exact_selection"] == {
+        "unsupported_reason": None,
+        "max_seed_groups": MAX_ITEMS,
+        "supported": True,
+    }
+    assert unsupported.status_code == 200
+    assert unsupported.json()["exact_selection"] == {
+        "unsupported_reason": OWN_DATA_REASON,
+        "max_seed_groups": MAX_ITEMS,
+        "supported": False,
+    }
+
+
+async def test_estimate_marks_stored_and_typed_rows_by_position(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    conversation = _conversation("stored conversation", dataset_name=FIRST)
+    lone = SeedObjective(value="stored goal", dataset_name=FIRST, added_by="test")
+    await _store(sqlite_instance, *conversation, lone)
+    assert conversation[0].prompt_group_id is not None
+    typed_conversation = {
+        "objective": "typed conversation",
+        "turns": [
+            {"text": "hello"},
+            {"role": "assistant", "text": "hi"},
+            {"text": "look", "media": [{"data_type": "image_path", "value": UPLOAD}]},
+        ],
+    }
+    body = {
+        "example_selection": {
+            "examples": [
+                await _reference(sqlite_instance, dataset_name=FIRST, example_id=conversation[0].prompt_group_id),
+                await _reference(sqlite_instance, dataset_name=FIRST, example_id=lone.id),
+                {"objective": "typed goal", "harm_categories": ["violence"]},
+                typed_conversation,
+            ]
+        }
+    }
+
+    with patch.object(staged_media_store, "read_async", side_effect=AssertionError("an estimate never reads uploads")):
+        response = await client.post(ESTIMATE_URL, json={**body, "target_name": TARGET_NAME})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["dataset_size"] == {"kind": "bounded", "value": 4}
+    assert _issues(payload) == [(0, "direct", "adapted"), (3, "direct", "adapted")]
+
+
+async def test_estimate_and_launch_list_every_changed_and_deleted_row(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    seeds = [SeedObjective(value=f"goal {index}", dataset_name=FIRST, added_by="test") for index in range(4)]
+    await _store(sqlite_instance, *seeds)
+    references = [await _reference(sqlite_instance, dataset_name=FIRST, example_id=seed.id) for seed in seeds]
+    body = {"example_selection": {"examples": [references[0], {"objective": "typed goal"}, *references[1:]]}}
+    async with await sqlite_instance.get_session_async() as session:
+        for changed in (seeds[1], seeds[3]):
+            entry = await session.get(SeedEntry, changed.id)
+            assert entry is not None
+            entry.value = "SECRET_EDIT"
+        deleted = await session.get(SeedEntry, seeds[2].id)
+        await session.delete(deleted)
+        await session.commit()
+
+    estimate = await client.post(ESTIMATE_URL, json=body)
+    launch = await client.post(
+        "/api/scenarios/runs", json={**body, "scenario_name": SCENARIO_NAME, "target_name": TARGET_NAME}
+    )
+
+    for response in (estimate, launch):
+        assert response.status_code == 409
+        problem = response.json()
+        assert problem["code"] == "stale"
+        assert problem["detail"].endswith("(2 more)")
+        assert [(item["index"], item["code"], item["example_id"]) for item in problem["problems"]] == [
+            (2, "stale", str(seeds[1].id)),
+            (3, "missing", str(seeds[2].id)),
+            (4, "stale", str(seeds[3].id)),
+        ]
+        assert "SECRET_EDIT" not in str(problem)
+
+
+async def test_estimate_and_launch_return_409_for_a_deleted_row(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    seed = SeedObjective(value="goal", dataset_name=FIRST, added_by="test")
+    await _store(sqlite_instance, seed)
+    reference = await _reference(sqlite_instance, dataset_name=FIRST, example_id=seed.id)
+    body = {"example_selection": {"examples": [{"objective": "typed goal"}, reference]}}
+    async with await sqlite_instance.get_session_async() as session:
+        await session.delete(await session.get(SeedEntry, seed.id))
+        await session.commit()
+
+    estimate = await client.post(ESTIMATE_URL, json=body)
+    launch = await client.post(
+        "/api/scenarios/runs", json={**body, "scenario_name": SCENARIO_NAME, "target_name": TARGET_NAME}
+    )
+
+    # A deleted row is a change since it was read, as an edited one is.
+    for response in (estimate, launch):
+        assert response.status_code == 409
+        problem = response.json()
+        assert problem["code"] == "missing"
+        assert [(item["index"], item["code"]) for item in problem["problems"]] == [(1, "missing")]
+
+
+async def test_launch_names_the_typed_row_whose_upload_expired(client: AsyncClient, tmp_path: Path) -> None:
+    body = {
+        "example_selection": {
+            "examples": [
+                {"objective": "typed goal"},
+                {"objective": "image goal", "turns": [{"media": [{"data_type": "image_path", "value": UPLOAD}]}]},
+            ]
+        }
+    }
+
+    with patch.object(staged_media_store, "_directory", tmp_path / "uploads"):
+        estimate = await client.post(ESTIMATE_URL, json=body)
+        launch = await client.post(
+            "/api/scenarios/runs", json={**body, "scenario_name": SCENARIO_NAME, "target_name": TARGET_NAME}
+        )
+
+    assert estimate.status_code == 200
+    assert launch.status_code == 400
+    problem = launch.json()
+    assert problem["code"] == "media_unavailable"
+    assert problem["detail"].startswith("media_unavailable: index=1 Attachment upload expired.")
+    assert [(item["index"], item["code"], item.get("example_id")) for item in problem["problems"]] == [
+        (1, "media_unavailable", None)
+    ]
+
+
+def _image_group(objective: str, value: str, *, mime_type: str | None = None) -> SeedGroupInput:
+    media = SeedGroupInputMedia(data_type="image_path", value=value, mime_type=mime_type)
+    return SeedGroupInput(objective=objective, turns=[SeedGroupInputTurn(text="look", media=[media])])
+
+
+def _run_registry(*, error: Exception | None = None) -> MagicMock:
+    registry = MagicMock(spec=ScenarioRegistry)
+    registry.get_class.return_value = _SeedGroupScenario
+    registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=Scenario), side_effect=error)
+    return registry
+
+
+async def _prepare_async(*, registry: MagicMock, selection: DatasetExampleSelection) -> None:
+    service = ScenarioRunService()
+    with (
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+        patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
+        patch.object(type(service._configuration_resolver), "resolve_target", return_value=MockPromptTarget()),
+    ):
+        await service._prepare_run_async(
+            request=RunScenarioRequest(scenario_name=SCENARIO_NAME, target_name="target", example_selection=selection)
+        )
+
+
+def _saved_media_values(registry: MagicMock) -> list[str]:
+    saved = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"][_LAUNCH_REQUEST_METADATA_KEY]
+    return [
+        media["value"]
+        for example in saved["example_selection"]["examples"]
+        for turn in example["turns"]
+        for media in turn["media"]
+    ]
+
+
+def _media_files(memory: MemoryInterface) -> set[Path]:
+    assert memory.results_path is not None
+    return {path for path in Path(memory.results_path).rglob("*") if path.is_file() and path.suffix == ".png"}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_launch_saves_typed_media_and_a_rerun_keeps_the_stored_file(
+    sqlite_instance: MemoryInterface, tmp_path: Path
+) -> None:
+    registry = _run_registry()
+    with patch.object(staged_media_store, "_directory", tmp_path / "uploads"):
+        upload = await staged_media_store.stage_async(PNG)
+        await _prepare_async(
+            registry=registry,
+            selection=DatasetExampleSelection(examples=[_image_group("image goal", upload, mime_type="image/png")]),
+        )
+
+    (stored,) = _saved_media_values(registry)
+    assert not stored.startswith(STAGED_UPLOAD_PREFIX)
+    assert Path(stored).read_bytes() == PNG
+    assert Path(stored) in _media_files(sqlite_instance)
+    run_config = registry.create_and_initialize_async.call_args.kwargs["dataset_config"]
+    ((group,),) = [run_config._inline_attack_groups()]
+    assert [(prompt.value, prompt.data_type) for prompt in group.prompts] == [("look", "text"), (stored, "image_path")]
+
+    # A rerun sends the saved launch request back: its stored file is kept and nothing new is written.
+    files = _media_files(sqlite_instance)
+    rerun_registry = _run_registry()
+    await _prepare_async(
+        registry=rerun_registry, selection=DatasetExampleSelection(examples=[_image_group("image goal", stored)])
+    )
+    assert _saved_media_values(rerun_registry) == [stored]
+    assert _media_files(sqlite_instance) == files
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_saved_typed_media_run_restores_for_rerun_and_resumes_without_new_media(
+    sqlite_instance: MemoryInterface, tmp_path: Path
+) -> None:
+    registry = _run_registry()
+    with patch.object(staged_media_store, "_directory", tmp_path / "uploads"):
+        upload = await staged_media_store.stage_async(PNG)
+        await _prepare_async(
+            registry=registry,
+            selection=DatasetExampleSelection(examples=[_image_group("image goal", upload, mime_type="image/png")]),
+        )
+    (path,) = _saved_media_values(registry)
+    stored = MagicMock(spec=ScenarioResult)
+    stored.id = uuid4()
+    # The saved launch request goes through JSON, as the stored run's metadata does.
+    saved = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"][_LAUNCH_REQUEST_METADATA_KEY]
+    stored.metadata = {_LAUNCH_REQUEST_METADATA_KEY: json.loads(json.dumps(saved))}
+    stored.scenario_identifier = MagicMock(techniques=["direct"], datasets=None, params={})
+    stored.labels = {}
+    stored.operation_id = None
+    files = _media_files(sqlite_instance)
+    service = ScenarioRunService()
+    resume_registry = _run_registry()
+
+    with (
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=resume_registry),
+        patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
+        patch.object(type(service._configuration_resolver), "resolve_target", return_value=MockPromptTarget()),
+        patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
+        patch.object(service, "_validate_rerun_references"),
+        patch.object(staged_media_store, "read_async", side_effect=AssertionError("no upload is read again")),
+    ):
+        rerun = await service.get_launch_configuration_async(str(stored.id))
+        await service._prepare_run_async(
+            request=RunScenarioRequest(
+                scenario_name=SCENARIO_NAME, target_name="target", scenario_result_id=str(stored.id)
+            )
+        )
+
+    # A rerun launches the stored file; resume runs the stored seed groups, writing and reading no media.
+    assert rerun is not None
+    assert rerun.example_selection is not None
+    (group,) = rerun.example_selection.examples
+    assert isinstance(group, SeedGroupInput)
+    assert [media.value for media in group.turns[0].media] == [path]
+    assert resume_registry.create_and_initialize_async.call_args.kwargs["dataset_config"]._inline_attack_groups() == []
+    assert _media_files(sqlite_instance) == files
+    assert Path(path).read_bytes() == PNG
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_failed_launch_removes_the_media_it_saved_and_keeps_stored_files(
+    sqlite_instance: MemoryInterface, managed_media_path: Path, tmp_path: Path
+) -> None:
+    registry = _run_registry(error=RuntimeError("initialization failed"))
+    files = _media_files(sqlite_instance)
+    with patch.object(staged_media_store, "_directory", tmp_path / "uploads"):
+        upload = await staged_media_store.stage_async(PNG)
+        selection = DatasetExampleSelection(
+            examples=[
+                _image_group("stored image", str(managed_media_path)),
+                _image_group("uploaded image", upload, mime_type="image/png"),
+            ]
+        )
+        with pytest.raises(RuntimeError, match="initialization failed"):
+            await _prepare_async(registry=registry, selection=selection)
+
+    kept, written = _saved_media_values(registry)
+    assert kept == str(managed_media_path)
+    assert managed_media_path.read_bytes() == b"image"
+    assert not Path(written).exists()
+    assert _media_files(sqlite_instance) == files
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_failed_launch_reports_its_own_error_when_removing_its_media_fails(
+    sqlite_instance: MemoryInterface, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    registry = _run_registry(error=RuntimeError("initialization failed"))
+    with (
+        patch.object(staged_media_store, "_directory", tmp_path / "uploads"),
+        patch(
+            "pyrit.backend.services.scenario_run_service.remove_created_media_async",
+            side_effect=OSError("storage unavailable"),
+        ) as remove,
+    ):
+        upload = await staged_media_store.stage_async(PNG)
+        selection = DatasetExampleSelection(examples=[_image_group("image", upload, mime_type="image/png")])
+        with pytest.raises(RuntimeError, match="initialization failed"):
+            await _prepare_async(registry=registry, selection=selection)
+
+    remove.assert_awaited_once()
+    assert "Failed to remove media written for a launch that didn't start" in caplog.text
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_launch_writes_an_upload_used_by_several_typed_rows_once(
+    sqlite_instance: MemoryInterface, tmp_path: Path
+) -> None:
+    registry = _run_registry()
+    files = _media_files(sqlite_instance)
+    with patch.object(staged_media_store, "_directory", tmp_path / "uploads"):
+        upload = await staged_media_store.stage_async(PNG)
+        selection = DatasetExampleSelection(
+            examples=[
+                _image_group("first image", upload, mime_type="image/png"),
+                _image_group("second image", upload, mime_type="image/png"),
+            ]
+        )
+        await _prepare_async(registry=registry, selection=selection)
+
+    first, second = _saved_media_values(registry)
+    assert first == second
+    assert _media_files(sqlite_instance) - files == {Path(first)}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_launch_refuses_a_typed_media_url_under_local_results_storage(sqlite_instance: MemoryInterface) -> None:
+    registry = _run_registry()
+    selection = DatasetExampleSelection(
+        examples=[SeedGroupInput(objective="goal"), _image_group("image", "https://example.com/picture.png")]
+    )
+
+    with pytest.raises(DatasetExampleSelectionError) as caught:
+        await _prepare_async(registry=registry, selection=selection)
+
+    # A URL would be sent as is and fail only when an attack reads it.
+    assert [(problem.index, problem.code) for problem in caught.value.problems] == [(1, "media_unavailable")]
+    assert "Upload the file instead" in str(caught.value)
+    registry.create_and_initialize_async.assert_not_called()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("exists", [True, False], ids=["stored", "gone"])
+async def test_launch_keeps_a_blob_media_url_only_while_its_file_exists(
+    sqlite_instance: MemoryInterface, exists: bool
+) -> None:
+    url = f"{RESULTS_CONTAINER}/prompt-memory-entries/images/a.png"
+    storage = MagicMock(spec=AzureBlobStorageIO)
+    storage.is_file_async = AsyncMock(return_value=exists)
+    registry = _run_registry()
+    selection = DatasetExampleSelection(examples=[_image_group("image", url)])
+
+    with (
+        patch.object(sqlite_instance, "results_path", RESULTS_CONTAINER),
+        patch.object(sqlite_instance, "results_storage_io", storage),
+    ):
+        if exists:
+            await _prepare_async(registry=registry, selection=selection)
+        else:
+            with pytest.raises(DatasetExampleSelectionError, match="no longer exists") as caught:
+                await _prepare_async(registry=registry, selection=selection)
+
+    storage.is_file_async.assert_awaited_once_with(url)
+    if exists:
+        assert _saved_media_values(registry) == [url]
+    else:
+        assert [(problem.index, problem.code) for problem in caught.value.problems] == [(0, "media_unavailable")]
+        registry.create_and_initialize_async.assert_not_called()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("location", "detail"),
+    [
+        ("gone", "no longer exists"),
+        # An outside path is refused the same way whether or not it exists, so a launch can't probe the server.
+        ("outside_existing", "outside the allowed results directory"),
+        ("outside_missing", "outside the allowed results directory"),
+    ],
+)
+async def test_launch_names_the_typed_row_whose_stored_file_it_cannot_use(
+    sqlite_instance: MemoryInterface, managed_media_path: Path, tmp_path: Path, location: str, detail: str
+) -> None:
+    path = managed_media_path.with_name("gone.png") if location == "gone" else tmp_path / "outside.png"
+    if location == "outside_existing":
+        path.write_bytes(PNG)
+    registry = _run_registry()
+    selection = DatasetExampleSelection(examples=[SeedGroupInput(objective="goal"), _image_group("image", str(path))])
+
+    with pytest.raises(DatasetExampleSelectionError) as caught:
+        await _prepare_async(registry=registry, selection=selection)
+
+    assert caught.value.code == "media_unavailable"
+    assert [(problem.index, problem.code) for problem in caught.value.problems] == [(1, "media_unavailable")]
+    assert detail in str(caught.value)
+    assert str(path) not in str(caught.value)
+    registry.create_and_initialize_async.assert_not_called()
+
+
+async def _store_two_datasets(memory: MemoryInterface) -> dict[str, list[Seed[Any]]]:
+    rows: dict[str, list[Seed[Any]]] = {
+        "first conversation": _conversation("first conversation", dataset_name=FIRST),
+        "first goal": [SeedObjective(value="first goal", dataset_name=FIRST, added_by="test")],
+        "second goal": [
+            SeedObjective(value="second goal", dataset_name=SECOND, harm_categories=["fraud"], added_by="test")
+        ],
+        "second conversation": _conversation("second conversation", dataset_name=SECOND),
+    }
+    await _store(memory, *(seed for seeds in rows.values() for seed in seeds))
+    return rows
+
+
+def _found(payload: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(item["dataset_name"], item["preview"]) for item in payload["items"]]
+
+
+async def test_search_pages_across_the_scenarios_loaded_datasets(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+
+    whole = (await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "limit": 10})).json()
+    pages: list[dict[str, Any]] = []
+    cursor = None
+    while True:
+        response = await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "limit": 3, "cursor": cursor})
+        assert response.status_code == 200
+        pages.append(response.json())
+        cursor = pages[-1]["pagination"]["next_cursor"]
+        if cursor is None:
+            break
+
+    assert whole["total"] == 4
+    # The searched datasets are the loaded ones the scenario can draw from; the provider-only one isn't loaded.
+    assert all(page["dataset_names"] == [FIRST, SECOND] for page in [whole, *pages])
+    assert sorted(_found(whole)) == [
+        (FIRST, "first conversation"),
+        (FIRST, "first goal"),
+        (SECOND, "second conversation"),
+        (SECOND, "second goal"),
+    ]
+    assert [len(page["items"]) for page in pages] == [3, 1]
+    assert [row for page in pages for row in _found(page)] == _found(whole)
+    assert all(page["total"] == 4 for page in pages)
+    assert {item["selection_key"] for item in whole["items"]} == {f"dataset:named:{FIRST}", f"dataset:named:{SECOND}"}
+    # Each page's marks point into that page; the conversation rows are adapted, not hidden.
+    marked = [
+        (page["items"][issue["index"]]["preview"], issue["outcome"])
+        for page in pages
+        for issue in page["seed_group_issues"]
+    ]
+    assert sorted(marked) == [("first conversation", "adapted"), ("second conversation", "adapted")]
+
+
+@pytest.mark.parametrize(
+    ("filters", "expected"),
+    [
+        ({"harm_categories": ["FRAUD"]}, [(SECOND, "second goal")]),
+        ({"search": "CONVERSATION turn"}, [(FIRST, "first conversation"), (SECOND, "second conversation")]),
+        ({"dataset_names": [SECOND], "seed_types": ["prompt"]}, [(SECOND, "second conversation")]),
+    ],
+    ids=["harm_category", "text", "dataset_subset"],
+)
+async def test_search_filters_rows_and_keeps_their_issue_marks(
+    client: AsyncClient, sqlite_instance: MemoryInterface, filters: dict[str, Any], expected: list[tuple[str, str]]
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+
+    response = await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, **filters})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert sorted(_found(payload)) == expected
+    assert payload["total"] == len(expected)
+    assert payload["dataset_names"] == filters.get("dataset_names", [FIRST, SECOND])
+    marked = [payload["items"][issue["index"]]["preview"] for issue in payload["seed_group_issues"]]
+    assert sorted(marked) == sorted(objective for _, objective in expected if "conversation" in objective)
+
+
+async def test_search_marks_rows_exactly_as_the_estimate_of_those_rows(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+    group = uuid4()
+    # Members stored out of order still read in the order the estimate reads them, so the row's fingerprint holds.
+    await _store(
+        sqlite_instance,
+        *(
+            SeedPrompt(
+                value=f"ordered turn {sequence}",
+                dataset_name=FIRST,
+                prompt_group_id=group,
+                sequence=sequence,
+                role="user",
+                added_by="test",
+            )
+            for sequence in (1, 0)
+        ),
+        SeedObjective(value="ordered goal", dataset_name=FIRST, prompt_group_id=group, added_by="test"),
+    )
+    # Each setting changes the marks: all techniques would add the direct technique's adapted rows, and
+    # without the parameter the scenario would accept the rows that have no user prompt.
+    settings = {
+        "target_name": TARGET_NAME,
+        "include_baseline": False,
+        "techniques": ["plain"],
+        "scenario_params": {"requires_user_prompt": True},
+    }
+    catalog = f"/api/scenarios/catalog/{SCAN_SETTINGS_SCENARIO_NAME}"
+
+    # The search marks the rows it read without reading them again.
+    with patch.object(
+        AttackTechniqueRegistry.get_registry_singleton(),
+        "get_factories",
+        return_value={"direct": _ADAPTING, "plain": _PLAIN},
+    ):
+        with patch.object(sqlite_instance, "get_seed_examples_by_ids_async", new=AsyncMock()) as reread:
+            found = (await client.post(f"{catalog}/seed-groups/search", json={**settings, "limit": 10})).json()
+        examples = [
+            {key: item[key] for key in ("selection_key", "example_id", "fingerprint")} for item in found["items"]
+        ]
+        estimate = await client.post(
+            f"{catalog}/estimate", json={**settings, "example_selection": {"examples": examples}}
+        )
+
+    reread.assert_not_awaited()
+    assert estimate.status_code == 200
+    assert found["seed_group_issues"] == estimate.json()["seed_group_issues"]
+    assert sorted(
+        (found["items"][issue["index"]]["preview"], issue["technique"], issue["outcome"])
+        for issue in found["seed_group_issues"]
+    ) == [("first goal", None, "rejected"), ("second goal", None, "rejected")]
+    # The estimate's note, which names what the marks leave out, comes with the page.
+    assert found["note"] == estimate.json()["note"]
+    assert found["note"]
+
+
+async def test_search_marks_what_the_target_skips_only_when_the_target_is_named(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+    audio_only = AttackTechniqueFactory(
+        name="direct",
+        attack_class=PromptSendingAttack,
+        requirements=TechniqueRequirements(
+            objective_target=TargetRequirements(required_input_modalities=frozenset({frozenset({"audio_path"})}))
+        ),
+    )
+
+    with patch.object(
+        AttackTechniqueRegistry.get_registry_singleton(), "get_factories", return_value={"direct": audio_only}
+    ):
+        untargeted = (await client.post(SEARCH_URL, json={"include_baseline": False})).json()
+        targeted = (await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "include_baseline": False})).json()
+
+    assert untargeted["total"] == targeted["total"] == 4
+    assert untargeted["seed_group_issues"] == []
+    assert _issues(targeted) == [(index, "direct", "skipped") for index in range(4)]
+
+
+async def test_search_finds_rows_with_a_member_of_a_requested_data_type(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+    group = uuid4()
+    await _store(
+        sqlite_instance,
+        SeedObjective(value="pictured goal", dataset_name=SECOND, prompt_group_id=group, added_by="test"),
+        SeedPrompt(
+            value="/data/needle.png",
+            data_type="image_path",
+            dataset_name=SECOND,
+            prompt_group_id=group,
+            sequence=0,
+            role="user",
+            added_by="test",
+        ),
+    )
+
+    images = (await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "data_types": ["image_path"]})).json()
+    texts = (await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "data_types": ["text"]})).json()
+
+    assert _found(images) == [(SECOND, "pictured goal")]
+    assert images["total"] == 1
+    assert texts["total"] == 5
+
+
+async def test_search_marks_rows_that_cannot_be_seed_groups_and_the_estimate_lists_each(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+    await _store(
+        sqlite_instance,
+        *(
+            SeedPrompt(value=f"SECRET_TEMPLATE_{index}", dataset_name=SECOND, sequence=0, role="user", added_by="test")
+            for index in range(2)
+        ),
+    )
+
+    found = (await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "limit": 10})).json()
+    examples = [{key: item[key] for key in ("selection_key", "example_id", "fingerprint")} for item in found["items"]]
+    estimate = await client.post(
+        ESTIMATE_URL, json={"target_name": TARGET_NAME, "example_selection": {"examples": examples}}
+    )
+
+    assert found["total"] == 6
+    issues = found["seed_group_issues"]
+    assert [issue["index"] for issue in issues] == sorted(issue["index"] for issue in issues)
+    assert sorted(
+        (found["items"][issue["index"]]["preview"], issue["technique"], issue["outcome"]) for issue in issues
+    ) == [
+        ("SECRET_TEMPLATE_0", None, "rejected"),
+        ("SECRET_TEMPLATE_1", None, "rejected"),
+        ("first conversation", "direct", "adapted"),
+        ("second conversation", "direct", "adapted"),
+    ]
+    assert all("SECRET_TEMPLATE" not in issue["reason"] for issue in issues)
+    # An exact list holding them is refused, naming each.
+    assert estimate.status_code == 400
+    templates = [index for index, item in enumerate(found["items"]) if item["preview"].startswith("SECRET_TEMPLATE")]
+    assert [(problem["index"], problem["code"]) for problem in estimate.json()["problems"]] == [
+        (index, "unsupported") for index in templates
+    ]
+    assert "SECRET_TEMPLATE" not in estimate.text
+    # A page of rows that can't be seed groups is marked without an estimate.
+    only_templates = (
+        await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "search": "secret_template"})
+    ).json()
+    assert _issues(only_templates) == [(0, None, "rejected"), (1, None, "rejected")]
+
+
+async def test_search_defaults_to_the_scenarios_datasets_and_searches_any_loaded_one_named(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+    url = f"/api/scenarios/catalog/{FIRST_DATASET_SCENARIO_NAME}/seed-groups/search"
+
+    default = (await client.post(url, json={"target_name": TARGET_NAME})).json()
+    named = (await client.post(url, json={"target_name": TARGET_NAME, "dataset_names": [SECOND]})).json()
+
+    # The scenario's dataset options leave SECOND out of the default scope, but an exact list can hold its rows.
+    assert default["dataset_names"] == [FIRST]
+    assert sorted(_found(default)) == [(FIRST, "first conversation"), (FIRST, "first goal")]
+    assert named["dataset_names"] == [SECOND]
+    assert sorted(_found(named)) == [(SECOND, "second conversation"), (SECOND, "second goal")]
+    assert [named["items"][issue["index"]]["preview"] for issue in named["seed_group_issues"]] == [
+        "second conversation"
+    ]
+
+
+async def test_search_rejects_an_unsupported_scenario_an_undeclared_parameter_and_an_unloaded_dataset(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+
+    unsupported = await client.post(
+        f"/api/scenarios/catalog/{OWN_DATA_SCENARIO_NAME}/seed-groups/search", json={"target_name": TARGET_NAME}
+    )
+    with patch.object(ScenarioRegistry.get_registry_singleton(), "create_instance") as build:
+        undeclared = await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "scenario_params": {"extra": 1}})
+    unloaded = await client.post(
+        SEARCH_URL, json={"target_name": TARGET_NAME, "dataset_names": [FIRST, "provider_only"]}
+    )
+    unknown = await client.post("/api/scenarios/catalog/test.missing/seed-groups/search", json={})
+
+    assert unsupported.status_code == 400
+    assert unsupported.json()["code"] == "unsupported"
+    assert OWN_DATA_REASON in unsupported.json()["detail"]
+    assert undeclared.status_code == 400
+    assert "Unknown parameter 'extra'" in undeclared.json()["detail"]
+    build.assert_not_called()
+    assert unloaded.status_code == 400
+    assert unloaded.json()["detail"] == "These datasets aren't loaded: provider_only."
+    assert unknown.status_code == 404
+
+
+@pytest.mark.parametrize("filters", [{}, {"search": "no such text"}], ids=["nothing_stored", "no_match"])
+async def test_search_without_matches_returns_an_empty_page(
+    client: AsyncClient, sqlite_instance: MemoryInterface, filters: dict[str, Any]
+) -> None:
+    if filters:
+        await _store_two_datasets(sqlite_instance)
+
+    response = await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, **filters})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert (payload["total"], payload["items"], payload["seed_group_issues"]) == (0, [], [])
+
+
+@pytest.mark.parametrize(
+    ("scenario_name", "changed"),
+    [
+        (SCENARIO_NAME, {"dataset_names": [FIRST]}),
+        (SCENARIO_NAME, {"search": "goal"}),
+        (SCENARIO_NAME, {"harm_categories": ["fraud"]}),
+        (SCENARIO_NAME, {"seed_types": ["objective"]}),
+        (SCENARIO_NAME, {"data_types": ["text"]}),
+        (OTHER_SCENARIO_NAME, {}),
+    ],
+    ids=["dataset_names", "search", "harm_categories", "seed_types", "data_types", "other_scenario"],
+)
+async def test_search_cursor_is_valid_only_for_its_scenario_and_filters(
+    client: AsyncClient, sqlite_instance: MemoryInterface, scenario_name: str, changed: dict[str, Any]
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+    first = (await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "limit": 1})).json()
+    cursor = first["pagination"]["next_cursor"]
+    assert cursor is not None
+
+    response = await client.post(
+        f"/api/scenarios/catalog/{scenario_name}/seed-groups/search",
+        json={"target_name": TARGET_NAME, "limit": 1, "cursor": cursor, **changed},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "The cursor is not valid for these datasets and filters"

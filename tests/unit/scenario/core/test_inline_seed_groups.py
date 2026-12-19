@@ -5,14 +5,28 @@
 
 import logging
 import random
-from contextlib import AbstractContextManager
+from collections.abc import Generator
+from contextlib import AbstractContextManager, contextmanager
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.models import BoundedDatasetSize, SeedGroup, SeedGroupRequirements, SeedObjective, SeedPrompt
+from pyrit.memory import MemoryInterface
+from pyrit.models import (
+    BoundedDatasetSize,
+    DatasetExampleSelectionError,
+    DatasetSelectionMode,
+    ScenarioDatasetOptions,
+    SeedGroup,
+    SeedGroupOutcome,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
+from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AtomicAttack,
@@ -22,6 +36,7 @@ from pyrit.scenario import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     Scenario,
+    ScenarioRequiredData,
     ScenarioTechnique,
     TechniqueRequirements,
 )
@@ -237,6 +252,280 @@ async def test_scenario_with_dataset_requirements_excludes_an_inline_group_no_te
 
     assert _planned(scenario) == [[("goal", 0)]]
     assert "Dataset 'inline': excluding 1 group(s) that no selected technique or baseline can use" in caplog.text
+
+
+async def _estimate_issues(
+    *,
+    dataset_config: DatasetAttackConfiguration,
+    factory: AttackTechniqueFactory,
+    policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP,
+    scenario_class: type[_MatrixScenario] = _MatrixScenario,
+) -> list[tuple[int, str | None, SeedGroupOutcome, str]]:
+    scenario = _configure(scenario_class(), dataset_config=dataset_config, policy=policy)
+    with _technique(factory):
+        estimate = await scenario.get_run_size_estimate_async()
+    return [(issue.index, issue.technique, issue.outcome, issue.reason) for issue in estimate.seed_group_issues]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("factory", "outcome"),
+    [(_ADAPTING, SeedGroupOutcome.ADAPTED), (_OBJECTIVE_ONLY, SeedGroupOutcome.SKIPPED)],
+    ids=["adapted", "skipped"],
+)
+async def test_estimate_lists_each_passed_group_a_technique_adapts_or_skips_by_position(
+    factory: AttackTechniqueFactory, outcome: SeedGroupOutcome
+) -> None:
+    config = DatasetAttackConfiguration(
+        seed_groups=[_objective("goal"), _conversation("first conversation"), _conversation("second conversation")]
+    )
+
+    issues = await _estimate_issues(dataset_config=config, factory=factory)
+
+    reason = "Technique accepts only an objective; dataset prompts and simulated conversations are not accepted."
+    assert issues == [(1, "direct", outcome, reason), (2, "direct", outcome, reason)]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_lists_skipped_groups_under_the_raise_policy_that_launch_rejects() -> None:
+    config = DatasetAttackConfiguration(seed_groups=[_objective("goal"), _conversation("conversation goal")])
+
+    issues = await _estimate_issues(
+        dataset_config=config, factory=_OBJECTIVE_ONLY, policy=IncompatibleTechniquePolicy.RAISE
+    )
+
+    assert [(index, outcome) for index, _, outcome, _ in issues] == [(1, SeedGroupOutcome.SKIPPED)]
+    with pytest.raises(IncompatibleTechniqueError, match="'direct'"):
+        await _initialize(dataset_config=config, factory=_OBJECTIVE_ONLY, policy=IncompatibleTechniquePolicy.RAISE)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_marks_every_passed_group_a_target_skip_applies_to() -> None:
+    audio_only = AttackTechniqueFactory(
+        name="direct",
+        attack_class=PromptSendingAttack,
+        requirements=TechniqueRequirements(
+            objective_target=TargetRequirements(required_input_modalities=frozenset({frozenset({"audio_path"})}))
+        ),
+    )
+    config = DatasetAttackConfiguration(seed_groups=[_objective("goal"), _conversation("conversation goal")])
+
+    issues = await _estimate_issues(dataset_config=config, factory=audio_only)
+
+    assert [(index, technique, outcome) for index, technique, outcome, _ in issues] == [
+        (0, "direct", SeedGroupOutcome.SKIPPED),
+        (1, "direct", SeedGroupOutcome.SKIPPED),
+    ]
+    assert all(
+        reason.startswith("Technique 'direct' is incompatible with the objective target") for *_, reason in issues
+    )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_rejects_a_passed_group_that_fails_the_scenario_requirements_without_raising() -> None:
+    system = SeedPrompt(value="stored instructions", role="system", sequence=0)
+    config = DatasetAttackConfiguration(
+        seed_groups=[_objective("goal"), SeedGroup(seeds=[SeedObjective(value="instructed goal"), system])]
+    )
+
+    issues = await _estimate_issues(dataset_config=config, factory=_DIRECT, scenario_class=_UserPromptsOnlyScenario)
+
+    assert [(index, technique, outcome) for index, technique, outcome, _ in issues] == [
+        (1, None, SeedGroupOutcome.REJECTED)
+    ]
+    assert "instructed goal" not in issues[0][3]
+
+
+_LOCAL = AttackTechniqueFactory(
+    name="local",
+    attack_class=PromptSendingAttack,
+    requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
+)
+
+
+class _LocalTechnique(ScenarioTechnique):
+    ALL = ("all", {"all"})
+    DIRECT = ("direct", set())
+    LOCAL = ("local", set())
+    UNKNOWN = ("unknown", set())
+
+    @classmethod
+    def get_aggregate_tags(cls) -> set[str]:
+        return {"all"}
+
+
+class _LocalTechniqueScenario(Scenario):
+    """Offers ``local`` through its own readiness factories, outside the registry, as Jailbreak does."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            version=1,
+            technique_class=_LocalTechnique,
+            objective_scorer=SubStringScorer(substring="yes"),
+            default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="unused-default")]),
+        )
+
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        return {**super()._get_readiness_factories(), "local": _LOCAL}
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        raise RuntimeError("stop before execution")
+
+
+def _local_technique_scenario(*techniques: str) -> _LocalTechniqueScenario:
+    scenario = _LocalTechniqueScenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [_LocalTechnique(name) for name in techniques],
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[_objective("goal"), _conversation("conversation goal")]
+            ),
+            "include_baseline": False,
+        }
+    )
+    return scenario
+
+
+@contextmanager
+def _registered(factory: AttackTechniqueFactory) -> Generator[None, None, None]:
+    """Register ``factory`` as ``direct`` for both registry reads, as the technique initializer does."""
+    registry = AttackTechniqueRegistry.get_registry_singleton()
+    with patch.object(registry, "get_factories", return_value={"direct": factory}), _technique(factory):
+        yield
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_lists_registry_and_scenario_local_techniques_each_on_its_own() -> None:
+    scenario = _local_technique_scenario("direct", "local")
+
+    with _registered(_OBJECTIVE_ONLY):
+        estimate = await scenario.get_run_size_estimate_async()
+
+    # The registry has no 'local', which the scenario offers itself; both techniques still mark the row.
+    assert [(issue.index, issue.technique, issue.outcome) for issue in estimate.seed_group_issues] == [
+        (1, "direct", SeedGroupOutcome.SKIPPED),
+        (1, "local", SeedGroupOutcome.SKIPPED),
+    ]
+    assert "leave out" not in (estimate.note or "")
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_names_a_technique_it_cannot_resolve_before_initialization() -> None:
+    scenario = _local_technique_scenario("direct", "unknown")
+
+    with _registered(_OBJECTIVE_ONLY):
+        estimate = await scenario.get_run_size_estimate_async()
+
+    assert [(issue.index, issue.technique) for issue in estimate.seed_group_issues] == [(1, "direct")]
+    assert estimate.note is not None
+    assert (
+        "Seed-group issues leave out unknown, which the estimate can't resolve before the run is initialized."
+        in estimate.note
+    )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_names_the_techniques_an_empty_registry_leaves_unresolved() -> None:
+    config = DatasetAttackConfiguration(seed_groups=[_objective("goal"), _conversation("conversation goal")])
+    matrix = _configure(_MatrixScenario(), dataset_config=config)
+    local = _local_technique_scenario("direct", "local")
+    registry = AttackTechniqueRegistry.get_registry_singleton()
+
+    with patch.object(registry, "get_factories", return_value={}):
+        matrix_estimate = await matrix.get_run_size_estimate_async()
+        local_estimate = await local.get_run_size_estimate_async()
+        # The matrix scenario reads the registry to build its attacks, so its launch fails.
+        with pytest.raises(RuntimeError, match="AttackTechniqueRegistry is empty"):
+            await matrix.initialize_async()
+
+    # Nothing is guessed for the registry technique: the note names it instead.
+    assert matrix_estimate.seed_group_issues == []
+    assert "Seed-group issues leave out direct" in (matrix_estimate.note or "")
+    # A technique the scenario offers itself is still assessed.
+    assert [(issue.index, issue.technique) for issue in local_estimate.seed_group_issues] == [(1, "local")]
+    assert "Seed-group issues leave out direct" in (local_estimate.note or "")
+
+
+class _IngredientScenario(_MatrixScenario):
+    """Reads one dataset in full to build its attacks, and runs only some other datasets."""
+
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=["stored", "unloaded"])
+
+    def get_required_data(self) -> ScenarioRequiredData:
+        return ScenarioRequiredData(sources=[DatasetSource(name="ingredients")])
+
+
+class _OwnDataScenario(_MatrixScenario):
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Builds its prompts from its own corpus."
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_exact_lists_search_loaded_permitted_datasets_other_than_required_data_by_default() -> None:
+    scenario = _IngredientScenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
+
+    names = await scenario.get_exact_selection_dataset_names_async(
+        dataset_names=["stored", "ingredients", "unloaded", "other"],
+        loaded_dataset_names={"ingredients", "stored", "other"},
+    )
+
+    # "other" is loaded, but the scenario's dataset options don't permit it.
+    assert names == ["stored"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_exact_lists_draw_from_a_loaded_dataset_holding_rows_the_scenario_rejects(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    group_id = uuid4()
+    instructed = [
+        SeedObjective(value="instructed goal", dataset_name="instructed", prompt_group_id=group_id),
+        SeedPrompt(
+            value="instructions", role="system", sequence=0, dataset_name="instructed", prompt_group_id=group_id
+        ),
+    ]
+    await sqlite_instance.add_seeds_to_memory_async(seeds=instructed, added_by="test")
+    scenario = _UserPromptsOnlyScenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
+
+    compatible = await scenario.get_compatible_dataset_names_async(
+        dataset_names=["instructed"], loaded_dataset_names={"instructed"}
+    )
+    with patch.object(
+        DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", side_effect=AssertionError("not read")
+    ):
+        names = await scenario.get_exact_selection_dataset_names_async(
+            dataset_names=["instructed", "unloaded"], loaded_dataset_names={"instructed"}
+        )
+
+    # A named run can't use the dataset; an exact list can still pick its other rows, and the rejected row is marked.
+    assert compatible == []
+    assert names == ["instructed"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_scenario_without_exact_lists_names_no_datasets_and_gives_its_reason() -> None:
+    scenario = _OwnDataScenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
+
+    with pytest.raises(DatasetExampleSelectionError, match="Builds its prompts from its own corpus.") as caught:
+        await scenario.get_exact_selection_dataset_names_async(
+            dataset_names=["stored"], loaded_dataset_names={"stored"}
+        )
+
+    assert caught.value.code == "unsupported"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_of_named_datasets_lists_no_seed_group_issues() -> None:
+    scenario = _MatrixScenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
+
+    with _technique(_OBJECTIVE_ONLY):
+        estimate = await scenario.get_run_size_estimate_async()
+
+    assert estimate.seed_group_issues == []
 
 
 @pytest.mark.usefixtures("patch_central_database")

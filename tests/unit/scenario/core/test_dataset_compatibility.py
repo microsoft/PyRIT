@@ -27,6 +27,7 @@ from pyrit.models import (
     ScenarioDatasetOptions,
     SeedDataset,
     SeedDatasetGroupProfile,
+    SeedGroupOutcome,
     SeedGroupRequirements,
     SeedMetadataRequirement,
     SeedObjective,
@@ -216,9 +217,12 @@ async def test_skip_policy_failure_names_the_target_requirement_async() -> None:
     target.apply_capabilities(capabilities=target.capabilities.model_copy(update={"supports_multi_turn": False}))
     # Prompt-case delivery fits this target, so readiness passes; only the stored conversation case can't run.
     assert not [issue for issue in scenario.get_readiness().issues if issue.role == "objective_target"]
+    # The estimate marks the passed group; launch fails because no selected technique can run it.
+    estimate = await scenario.get_run_size_estimate_async()
+    [issue] = [issue for issue in estimate.seed_group_issues if issue.technique == "assert_package"]
+    assert (issue.index, issue.outcome) == (0, SeedGroupOutcome.SKIPPED)
+    assert "'assert_package' is incompatible with the objective target" in issue.reason
     expected = r"No usable selected techniques\..*'assert_package' is incompatible with the objective target"
-    with pytest.raises(ValueError, match=expected):
-        await scenario.get_run_size_estimate_async()
     with pytest.raises(ValueError, match=expected):
         await scenario.initialize_async()
 
@@ -236,10 +240,13 @@ async def test_imported_groups_and_disjoint_techniques_are_assessed_independentl
 @pytest.mark.parametrize("baseline", [False, True])
 async def test_zero_usable_selected_techniques_is_not_rescued_by_baseline_async(baseline: bool) -> None:
     scenario = _scenario(groups=_groups()[1:], techniques=("objective_only",), baseline=baseline)
-    # Skip-policy failures still say why the technique skipped each group.
+    # The estimate lists each skipped group; launch says why the technique skipped them.
+    estimate = await scenario.get_run_size_estimate_async()
+    assert [(issue.index, issue.technique) for issue in estimate.seed_group_issues] == [
+        (0, "objective_only"),
+        (1, "objective_only"),
+    ]
     expected = "No usable selected techniques.*'objective_only' skips 2 group"
-    with pytest.raises(ValueError, match=expected):
-        await scenario.get_run_size_estimate_async()
     with pytest.raises(ValueError, match=expected):
         await scenario.initialize_async()
 
@@ -248,10 +255,13 @@ async def test_strict_metadata_validation_precedes_sampling_and_cannot_be_bypass
     groups = [*_groups(), AttackSeedGroup(seeds=[SeedObjective(value="plain objective"), SeedPrompt(value="prompt")])]
     scenario = _scenario(groups=groups, cap=1)
     with patch("pyrit.scenario.core.dataset_configuration.random.sample") as sample:
-        # The error names the failing group and keeps the validator's detail.
-        with pytest.raises(ValueError, match="'plain objective'.*ASSERT generation metadata.*Details: "):
-            await scenario.get_run_size_estimate_async()
-        with pytest.raises(ValueError, match="ASSERT generation metadata"):
+        # The estimate rejects the passed group by position and keeps the validator's detail.
+        estimate = await scenario.get_run_size_estimate_async()
+        [rejected] = [issue for issue in estimate.seed_group_issues if issue.outcome is SeedGroupOutcome.REJECTED]
+        assert (rejected.index, rejected.technique) == (3, None)
+        assert "ASSERT generation metadata" in rejected.reason
+        assert "Details: " in rejected.reason
+        with pytest.raises(ValueError, match="'plain objective'.*ASSERT generation metadata"):
             await scenario.initialize_async()
     sample.assert_not_called()
 
@@ -259,11 +269,14 @@ async def test_strict_metadata_validation_precedes_sampling_and_cannot_be_bypass
 @pytest.mark.parametrize("policy", ["skip", "raise"])
 async def test_each_selected_technique_follows_skip_or_raise_async(policy: str) -> None:
     scenario = _scenario(groups=_groups(), policy=policy)
+    # The estimate lists the same skipped groups under either policy; only launch applies RAISE.
+    estimate = await scenario.get_run_size_estimate_async()
+    skipped = {(issue.technique, issue.index) for issue in estimate.seed_group_issues}
+    assert {("user_prompt", 0), ("objective_only", 1), ("objective_only", 2)} <= skipped
     if policy == "skip":
-        await scenario.get_run_size_estimate_async()
         return
     with pytest.raises(ValueError, match="policy is 'raise'") as error:
-        await scenario.get_run_size_estimate_async()
+        await scenario.initialize_async()
     assert "'user_prompt' skips 1 group" in str(error.value)
     assert "'objective_only' skips 2 group" in str(error.value)
     assert "'baseline'" not in str(error.value)
@@ -408,14 +421,33 @@ async def test_estimate_checks_stored_selections_and_leaves_unstored_ones_to_lau
         await _named(_scenario(groups=_groups()), malformed).get_run_size_estimate_async()
 
 
+@pytest.mark.parametrize(
+    ("techniques", "policy", "expected"),
+    [
+        (("objective_only",), "skip", "No usable selected techniques.*'objective_only' skips 2 group"),
+        (("objective_only", "user_prompt"), "raise", "policy is 'raise'.*'objective_only' skips 2 group"),
+    ],
+    ids=["no_usable_technique", "raise_policy"],
+)
+async def test_estimate_of_a_stored_dataset_fails_as_launch_does_async(
+    techniques: tuple[str, ...], policy: str, expected: str
+) -> None:
+    # Unlike passed seed groups, a stored named dataset isn't reported row by row: its estimate fails.
+    await _store_async(_groups()[1:], dataset_name="cases")
+    scenario = _named(_scenario(groups=_groups(), techniques=techniques, policy=policy), DatasetSource(name="cases"))
+
+    with pytest.raises(ValueError, match=expected):
+        await scenario.get_run_size_estimate_async()
+
+
 async def test_baseline_only_run_without_usable_inputs_says_so_async() -> None:
     # The first group lacks the user prompt the prompt-case baseline needs.
     scenario = _scenario(groups=_groups()[:1])
     expected = "No selected technique or baseline has usable inputs.*'baseline' skips 1 group"
     # A scenario whose technique hook resolves no techniques runs only its baseline.
     with patch.object(AssertPolicy, "_resolve_scenario_techniques", return_value=[]):
-        with pytest.raises(ValueError, match=expected):
-            await scenario.get_run_size_estimate_async()
+        estimate = await scenario.get_run_size_estimate_async()
+        assert [(issue.index, issue.technique) for issue in estimate.seed_group_issues] == [(0, "baseline")]
         with pytest.raises(ValueError, match=expected):
             await scenario.initialize_async()
 
@@ -597,8 +629,10 @@ def test_candidate_hints_never_run_a_schema_validator() -> None:
 async def test_key_presence_is_not_validated_policy_metadata_async() -> None:
     groups = _groups()
     groups[1].objective.metadata = {"assert_generation": {"taxonomy": {}}}
-    with pytest.raises(ValueError, match="ASSERT generation metadata"):
-        await _scenario(groups=groups).get_run_size_estimate_async()
+    estimate = await _scenario(groups=groups).get_run_size_estimate_async()
+    [rejected] = [issue for issue in estimate.seed_group_issues if issue.outcome is SeedGroupOutcome.REJECTED]
+    assert rejected.index == 1
+    assert "ASSERT generation metadata" in rejected.reason
 
 
 async def _store_listing_async(name: str, *, include_adversarial_prompt: bool = True) -> None:

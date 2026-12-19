@@ -73,3 +73,61 @@ async def test_seed_examples_on_azure_sql(azuresql_instance: AzureSQLMemory):
         async with await azuresql_instance.get_session_async() as session:
             await session.execute(delete(SeedEntry).where(SeedEntry.added_by == test_id))
             await session.commit()
+
+
+@pytest.mark.run_only_if_all_tests
+async def test_dataset_seed_examples_on_azure_sql(azuresql_instance: AzureSQLMemory):
+    test_id = str(uuid4())
+    alpha, beta = f"2748-alpha-{test_id}", f"2748-beta-{test_id}"
+    shared, newest, oldest = uuid4(), uuid4(), uuid4()
+    base_time = datetime(2024, 1, 1, tzinfo=UTC)
+    seeds = [
+        SeedPrompt(value="newest", dataset_name=alpha, id=newest, date_added=base_time + timedelta(3)),
+        # One logical ID in two datasets: equal dates and IDs, told apart by the dataset name.
+        SeedObjective(
+            value="objective",
+            dataset_name=alpha,
+            prompt_group_id=shared,
+            harm_categories=["Violence"],
+            date_added=base_time + timedelta(2),
+        ),
+        SeedPrompt(value="say hello", dataset_name=alpha, prompt_group_id=shared, date_added=base_time + timedelta(2)),
+        SeedObjective(
+            value="objective", dataset_name=beta, prompt_group_id=shared, date_added=base_time + timedelta(2)
+        ),
+        SeedPrompt(value="say goodbye", dataset_name=beta, prompt_group_id=shared, date_added=base_time + timedelta(2)),
+        SeedPrompt(value="oldest", dataset_name=beta, id=oldest, date_added=base_time),
+    ]
+    await azuresql_instance.add_seeds_to_memory_async(seeds=seeds, added_by=test_id)
+
+    async def keys(names: list[str] | None = None, **filters) -> list:
+        examples, _, _ = await azuresql_instance.get_dataset_seed_examples_async(
+            dataset_names=names or [alpha, beta], limit=100, **filters
+        )
+        return list(examples)
+
+    try:
+        assert await keys() == [(alpha, newest), (beta, shared), (alpha, shared), (beta, oldest)]
+        assert await keys(harm_categories=["VIOLENCE"]) == [(alpha, shared)]
+        assert await keys(value_search="goodbye") == [(beta, shared)]
+        assert await keys(harm_categories=["violence"], value_search="goodbye") == []
+        # SQL Server once failed to plan multi-filter searches over long name lists (error 8623).
+        padded = [alpha, beta, *(f"2748-unused-{test_id}-{i}" for i in range(98))]
+        assert await keys(padded, seed_types=["objective"], data_types=["text"]) == [(beta, shared), (alpha, shared)]
+
+        first, total, after = await azuresql_instance.get_dataset_seed_examples_async(
+            dataset_names=[alpha, beta], limit=2
+        )
+        rest, _, last = await azuresql_instance.get_dataset_seed_examples_async(
+            dataset_names=[alpha, beta], limit=100, after=after
+        )
+        assert total == 4
+        assert after is not None
+        assert (after.identifier, after.name) == (str(shared), beta)
+        assert [*first, *rest] == await keys()
+        assert [seed.value for seed in rest[(alpha, shared)]] == ["objective", "say hello"]
+        assert last is None
+    finally:
+        async with await azuresql_instance.get_session_async() as session:
+            await session.execute(delete(SeedEntry).where(SeedEntry.added_by == test_id))
+            await session.commit()

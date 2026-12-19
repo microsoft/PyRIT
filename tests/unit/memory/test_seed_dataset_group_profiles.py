@@ -22,7 +22,7 @@ from pyrit.models import (
     SeedPrompt,
     group_seeds_into_attack_groups,
 )
-from pyrit.scenario.core.dataset_compatibility import assess_candidate_profiles, validate_scenario_groups
+from pyrit.scenario.core.dataset_compatibility import assess_candidate_profiles, describe_scenario_group_failure
 from unit.assert_mocks import make_assert_config, make_assert_result
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
@@ -131,7 +131,7 @@ async def test_group_profiles_separate_standalone_seed_and_explicit_group_namesp
     assert assess_candidate_profiles(profiles=profiles, requirements=requirements) == []
     hydrated = group_seeds_into_attack_groups(stored)
     assert len(hydrated) == 2
-    validate_scenario_groups(population={"collision": hydrated}, requirements=requirements)
+    assert all(describe_scenario_group_failure(group=group, requirements=requirements) is None for group in hydrated)
 
 
 @pytest.mark.parametrize(

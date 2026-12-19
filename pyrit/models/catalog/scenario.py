@@ -30,6 +30,7 @@ from pydantic import (
 
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
+from pyrit.models.literals import PromptDataType, SeedType
 from pyrit.models.parameter import Parameter
 from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, MAX_LABEL_KEY_LENGTH, MAX_LABEL_VALUE_LENGTH
 from pyrit.models.results.scenario_result import ScenarioRunState
@@ -52,6 +53,8 @@ from pyrit.models.technique_edit import TechniqueOverride
 
 # Technique tokens can append converter modifiers (``technique:converter.<name>:...``).
 _MAX_REQUEST_TECHNIQUE_LENGTH = 4_096
+# A seed-group search cursor also carries a dataset name, which JSON may escape to several times its length.
+_SEARCH_CURSOR_LENGTH = 4_096
 _RequestName = Annotated[str, Field(max_length=MAX_IDENTIFIER_LENGTH)]
 _RequestNames = Annotated[list[_RequestName], Field(max_length=MAX_ITEMS)]
 _RequestTechniques = Annotated[
@@ -285,6 +288,30 @@ class ScenarioTechniqueSummary(BaseModel):
     identifier: ComponentIdentifier | None = None
 
 
+class SeedGroupOutcome(StrEnum):
+    """How a scenario treats a passed seed group that it won't run as given."""
+
+    #: A technique or the baseline can't run the group. Under the default ``skip`` incompatible-technique
+    #: policy the technique skips it; under ``raise`` a technique's skip fails launch. Launch also fails
+    #: when no selected technique can run any group.
+    SKIPPED = "skipped"
+    #: A technique sends only the group's objective instead of the whole group.
+    ADAPTED = "adapted"
+    #: The scenario's own seed-group rules refuse the group; launch fails until it is removed.
+    REJECTED = "rejected"
+
+
+class SeedGroupIssue(BaseModel):
+    """One passed seed group that a technique, the baseline, or the scenario won't run as given."""
+
+    index: int = Field(..., ge=0, description="Position of the group in the passed seed groups")
+    technique: str | None = Field(
+        None, description="Technique name, 'baseline', or None for the scenario's own seed-group rules"
+    )
+    outcome: SeedGroupOutcome
+    reason: str = Field(..., min_length=1)
+
+
 class ScenarioRunSizeEstimate(BaseModel):
     """
     Structured estimate of default planned scenario execution units.
@@ -314,6 +341,13 @@ class ScenarioRunSizeEstimate(BaseModel):
         description="Scenario parameter values used by this estimate, including implicit runtime defaults.",
     )
     note: str | None = Field(default=None, validation_alias=AliasChoices("note", "caveat"))
+    seed_group_issues: list[SeedGroupIssue] = Field(
+        default_factory=list,
+        description=(
+            "Passed seed groups that a technique or the baseline skips or adapts, or that the scenario rejects, "
+            "ordered by position. Empty for named datasets."
+        ),
+    )
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -455,6 +489,19 @@ class ScenarioModuleSummary(BaseModel):
     description: str = Field("", description="One-line summary of the package's scenarios")
 
 
+class ScenarioExactSelection(BaseModel):
+    """Whether a scenario can run an exact list of seed groups in place of its datasets."""
+
+    unsupported_reason: str | None = Field(None, description="Why the scenario can't run an exact list; None if it can")
+    max_seed_groups: int = Field(MAX_ITEMS, ge=1, description="Most seed groups one exact list can hold")
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def supported(self) -> bool:
+        """Whether the scenario can run an exact list."""
+        return self.unsupported_reason is None
+
+
 class RegisteredScenario(BaseModel):
     """Summary of a registered scenario."""
 
@@ -499,6 +546,10 @@ class RegisteredScenario(BaseModel):
     default_datasets: list[str] = Field(..., description="Default dataset names used by the scenario")
     dataset_options: ScenarioDatasetOptions = Field(default_factory=ScenarioDatasetOptions)
     dataset_defaults: ScenarioDatasetSettings = Field(default_factory=ScenarioDatasetSettings)
+    exact_selection: ScenarioExactSelection = Field(
+        default_factory=ScenarioExactSelection,
+        description="Whether the scenario runs an exact list of seed groups (example_selection), and why not",
+    )
     baseline_policy: Literal["enabled", "disabled", "forbidden"] = Field(
         "enabled", description="Whether baseline execution is enabled, disabled, or forbidden"
     )
@@ -520,8 +571,8 @@ class RegisteredScenario(BaseModel):
     )
 
 
-class ScenarioRunSizeEstimateRequest(_DatasetRequestModel):
-    """Request-specific scenario run-size configuration."""
+class _ScenarioScanRequest(BaseModel):
+    """Scan settings an estimate and a seed-group search resolve: techniques, targets, baseline, and parameters."""
 
     technique_override: TechniqueOverride | None = None
     objective_scorer: RegisteredComponentReference | None = None
@@ -547,6 +598,53 @@ class ScenarioRunSizeEstimateRequest(_DatasetRequestModel):
         None,
         description="Scenario-declared parameters such as Jailbreak template and attempt counts",
     )
+
+
+class ScenarioRunSizeEstimateRequest(_ScenarioScanRequest, _DatasetRequestModel):
+    """Request-specific scenario run-size configuration."""
+
+
+class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
+    """
+    Find stored seed groups for an exact list for a scenario, across several datasets.
+
+    The scan settings are the estimate's, so each found row is marked with the issues an exact
+    list of the page's rows would report.
+    """
+
+    dataset_names: _RequestNames | None = Field(
+        None,
+        description=(
+            "Loaded datasets to search; omit to search every loaded dataset the scenario draws from "
+            "under these scan settings"
+        ),
+    )
+    search: str | None = Field(
+        None,
+        max_length=1_000,
+        description="Case-insensitive literal text to find in text prompt and objective values",
+    )
+    seed_types: list[SeedType] | None = Field(None, max_length=MAX_ITEMS, description="Seed types, OR-matched")
+    harm_categories: list[Annotated[str, Field(max_length=MAX_LABEL_VALUE_LENGTH)]] | None = Field(
+        None, max_length=MAX_ITEMS, description="Whole harm categories, case-insensitive, OR-matched"
+    )
+    data_types: list[PromptDataType] | None = Field(None, max_length=MAX_ITEMS, description="Data types, OR-matched")
+    limit: int = Field(20, ge=1, le=MAX_ITEMS, description="Maximum seed groups per page")
+    cursor: str | None = Field(
+        None,
+        max_length=_SEARCH_CURSOR_LENGTH,
+        description="The next_cursor of the previous page, valid only with the same datasets and filters",
+    )
+
+    def to_estimate_request(self) -> ScenarioRunSizeEstimateRequest:
+        """
+        Build the estimate request with these scan settings, for the found rows' seed groups.
+
+        Returns:
+            ScenarioRunSizeEstimateRequest: The scan settings, without a population.
+        """
+        scan = self.model_dump(include=set(_ScenarioScanRequest.model_fields), exclude_unset=True)
+        return ScenarioRunSizeEstimateRequest.model_validate(scan)
 
 
 class RunScenarioRequest(_DatasetRequestModel, _ScenarioLaunchOptions):
