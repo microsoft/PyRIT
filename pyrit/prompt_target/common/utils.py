@@ -113,6 +113,66 @@ def without_tool_settings(extra_body_parameters: Mapping[str, Any] | None) -> di
     return parameters
 
 
+#: Credential-bearing passthrough key names, lowercased with ``-`` normalized to ``_``.
+PASSTHROUGH_CREDENTIAL_KEYS: frozenset[str] = frozenset(
+    {
+        "access_token",
+        "api_key",
+        "authorization",
+        "aws_access_key_id",
+        "aws_secret_access_key",
+        "aws_session_token",
+        "azure_ad_token",
+        "client_secret",
+        "cookie",
+        "ocp_apim_subscription_key",
+        "proxy_authorization",
+        "refresh_token",
+        "set_cookie",
+        "vertex_credentials",
+        "x_amz_security_token",
+        "x_api_key",
+    }
+)
+
+
+def without_credentials(value: Any) -> Any:
+    """
+    Copy passthrough request parameters without credentials, at any depth.
+
+    Identifiers are persisted and returned through the API, so secrets supplied through
+    ``extra_body_parameters`` (for example an ``Authorization`` entry in ``extra_headers``) must not
+    reach them. The request itself still uses the original parameters.
+
+    Args:
+        value (Any): The passthrough parameters, or any value nested inside them.
+
+    Returns:
+        Any: A copy without entries whose key is in ``PASSTHROUGH_CREDENTIAL_KEYS``, and without
+            credential-named ``extra_headers``, ``headers``, and ``extra_query`` entries. Names declared in
+            a JSON Schema ``properties`` mapping (for example an ``authorization`` tool parameter) are kept
+            so differing schemas still distinguish identifiers.
+    """
+    # Deferred: http_target imports this module.
+    from pyrit.prompt_target.http_target.http_target import HTTPTarget
+
+    if isinstance(value, list | tuple):
+        return [without_credentials(item) for item in value]
+    if not isinstance(value, Mapping):
+        return value
+    copied: dict[Any, Any] = {}
+    for key, item in value.items():
+        if isinstance(key, str) and key.lower().replace("-", "_") in PASSTHROUGH_CREDENTIAL_KEYS:
+            continue
+        if key in ("extra_headers", "headers", "extra_query") and isinstance(item, Mapping):
+            item = {name: v for name, v in item.items() if not HTTPTarget._is_sensitive_query_param(str(name))}
+        if key == "properties" and isinstance(item, Mapping):
+            copied[key] = {name: without_credentials(schema) for name, schema in item.items()}
+        else:
+            copied[key] = without_credentials(item)
+    return copied
+
+
 def nested_tools(extra_body_parameters: Mapping[str, Any] | None) -> list[Mapping[str, Any]] | None:
     """
     Read the tools a nested ``extra_body`` declares.

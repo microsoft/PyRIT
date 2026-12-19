@@ -486,7 +486,9 @@ def _pyrit_strategies(base: type = TextSelectionStrategy) -> set[type]:
     found: set[type] = set()
     for subclass in base.__subclasses__():
         if subclass.__module__.startswith("pyrit."):
-            found |= _pyrit_strategies(subclass) | (set() if inspect.isabstract(subclass) else {subclass})
+            found |= _pyrit_strategies(subclass)
+            if not inspect.isabstract(subclass):
+                found.add(subclass)
     return found
 
 

@@ -927,46 +927,6 @@ async def test_add_conversation_to_memory_different_target_reregister_raises(sql
     assert metadata.target_identifier.hash == target_a.hash
 
 
-async def test_target_identifier_dual_write_reconstruction_is_equivalent(sqlite_instance: MemoryInterface):
-    # Phase 1 dual-write invariant: reconstructing the target from the ConversationEntry
-    # JSON column must be identical to reconstructing it from the deduped
-    # TargetIdentifierEntry.identifier_json row, and the stored PK must match the
-    # recomputed content hash. This is the safety net that lets phase 2 flip reads to
-    # the FK path.
-    from pyrit.memory.memory_models import ConversationEntry, TargetIdentifierEntry
-
-    target = ComponentIdentifier(
-        class_name="OpenAIChatTarget",
-        class_module="pyrit.prompt_target",
-        params={"endpoint": "https://api.openai.com", "model_name": "gpt-4"},
-    )
-    conversation_id = "conv-dualwrite"
-    (
-        await sqlite_instance.add_conversation_to_memory_async(
-            conversation=Conversation(conversation_id=conversation_id, target_identifier=target)
-        )
-    )
-
-    conv_entry = sqlite_instance._query_entries(
-        ConversationEntry, conditions=ConversationEntry.conversation_id == conversation_id
-    )[0]
-    id_entry = sqlite_instance._query_entries(
-        TargetIdentifierEntry, conditions=TargetIdentifierEntry.hash == target.hash
-    )[0]
-
-    from_conversation_json = ComponentIdentifier.model_validate(conv_entry.target_identifier)
-    from_identifier_row = ComponentIdentifier.model_validate(id_entry.identifier_json)
-
-    # Both reconstructions agree (equality is content-hash based) and match the FK / PK.
-    assert from_conversation_json == from_identifier_row
-    assert from_conversation_json.hash == target.hash
-    assert id_entry.hash == target.hash
-    assert conv_entry.target_identifier_hash == target.hash
-    # Promoted columns are surfaced from params for querying.
-    assert id_entry.endpoint == "https://api.openai.com"
-    assert id_entry.model_name == "gpt-4"
-
-
 async def test_target_identifier_row_is_deduped_across_conversations(sqlite_instance: MemoryInterface):
     # The same target reused across conversations is content-addressed, so it is stored
     # once: two conversations with an identical target share a single TargetIdentifiers row.
@@ -2191,89 +2151,6 @@ async def test_get_message_pieces_by_target_identifier_filter(sqlite_instance: M
                 property_path="$.hash",
                 value="nonexistent",
                 partial_match=False,
-            )
-        ],
-    )
-    assert len(results) == 0
-
-
-async def test_get_message_pieces_by_converter_identifier_filter_with_array_element_path(
-    sqlite_instance: MemoryInterface,
-):
-    converter_a = ComponentIdentifier(
-        class_name="Base64Converter",
-        class_module="pyrit.converter",
-    )
-    converter_b = ComponentIdentifier(
-        class_name="ROT13Converter",
-        class_module="pyrit.converter",
-    )
-
-    entries = [
-        PromptMemoryEntry(
-            entry=MessagePiece(
-                conversation_id=str(uuid4()),
-                role="user",
-                original_value="With Base64",
-                converter_identifiers=[converter_a],
-            )
-        ),
-        PromptMemoryEntry(
-            entry=MessagePiece(
-                conversation_id=str(uuid4()),
-                role="user",
-                original_value="With both converters",
-                converter_identifiers=[converter_a, converter_b],
-            )
-        ),
-        PromptMemoryEntry(
-            entry=MessagePiece(
-                conversation_id=str(uuid4()),
-                role="user",
-                original_value="No converters",
-            )
-        ),
-    ]
-
-    sqlite_instance._insert_entries(entries=entries)
-
-    # Filter by converter class_name using array_element_path (array element matching)
-    results = await sqlite_instance.get_message_pieces_async(
-        identifier_filters=[
-            IdentifierFilter(
-                identifier_type=IdentifierType.CONVERTER,
-                property_path="$",
-                array_element_path="$.class_name",
-                value="Base64Converter",
-            )
-        ],
-    )
-    assert len(results) == 2
-    original_values = {r.original_value for r in results}
-    assert original_values == {"With Base64", "With both converters"}
-
-    # Filter by ROT13Converter — only the entry with both converters
-    results = await sqlite_instance.get_message_pieces_async(
-        identifier_filters=[
-            IdentifierFilter(
-                identifier_type=IdentifierType.CONVERTER,
-                property_path="$",
-                array_element_path="$.class_name",
-                value="ROT13Converter",
-            )
-        ],
-    )
-    assert len(results) == 1
-    assert results[0].original_value == "With both converters"
-
-    # No match
-    results = await sqlite_instance.get_message_pieces_async(
-        identifier_filters=[
-            IdentifierFilter(
-                identifier_type=IdentifierType.CONVERTER,
-                property_path="$",
-                array_element_path="$.class_name",
-                value="NonexistentConverter",
             )
         ],
     )

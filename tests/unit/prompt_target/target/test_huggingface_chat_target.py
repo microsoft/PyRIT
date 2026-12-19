@@ -480,6 +480,80 @@ async def test_model_device_safeguard_runs_before_generation_off_loop() -> None:
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
 @pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize("use_cuda", [False, True])
+async def test_model_placed_by_device_map_is_not_moved_async(
+    *, use_cuda: bool, mock_transformers: tuple[MagicMock, MagicMock]
+) -> None:
+    """A device_map has already placed the model, possibly across GPUs or partly offloaded to
+    CPU or disk. Moving it to a single device undoes that, and transformers raises for a model
+    with offloaded modules, so neither loading nor generation may move it."""
+    loaded_model = mock_transformers[1].return_value
+    loaded_model.to.side_effect = RuntimeError("You can't move a model that has some modules offloaded to cpu or disk.")
+
+    with patch("torch.cuda.is_available", return_value=use_cuda):
+        target = HuggingFaceChatTarget(model_id="test_model", use_cuda=use_cuda, device_map="auto")
+        await target.load_model_and_tokenizer_async()
+        assert target.model is loaded_model
+        response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    assert response[0].get_piece().original_value == "Assistant's response"
+    loaded_model.to.assert_not_called()
+    loaded_model.generate.assert_called_once()
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize("use_cuda", [False, True])
+async def test_model_without_device_map_is_moved_on_load_async(
+    *, use_cuda: bool, mock_transformers: tuple[MagicMock, MagicMock]
+) -> None:
+    loaded_model = mock_transformers[1].return_value
+
+    with patch("torch.cuda.is_available", return_value=use_cuda):
+        target = HuggingFaceChatTarget(model_id="test_model", use_cuda=use_cuda, device_map=None)
+        await target.load_model_and_tokenizer_async()
+
+    loaded_model.to.assert_called_once()
+    assert loaded_model.to.call_args.args[0] == target.device
+    assert target.model is loaded_model.to.return_value
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "fresh_model_cache")
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize(
+    ("device_map", "model_device", "use_cuda"),
+    [(None, "cpu", False), ("cpu", "cpu", True), ("auto", "cuda:1", False), ("auto", "meta", True)],
+)
+async def test_inputs_follow_model_placement_async(
+    *, device_map: str | None, model_device: str, use_cuda: bool, cached: bool
+) -> None:
+    import torch
+
+    with patch("torch.cuda.is_available", return_value=use_cuda):
+        target = HuggingFaceChatTarget(model_id="test_model", use_cuda=use_cuda, device_map=device_map)
+        await target.load_model_and_tokenizer_async()
+        target.model.device = torch.device(model_device)
+        if cached:
+            original_model = target.model
+            target = HuggingFaceChatTarget(model_id="test_model", use_cuda=use_cuda, device_map=device_map)
+            await target.load_model_and_tokenizer_async()
+            assert target.model is original_model
+
+        inputs = target.tokenizer.apply_chat_template.return_value
+        response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    assert response[0].get_piece().original_value == "Assistant's response"
+    if model_device == "meta":
+        inputs.to.assert_not_called()
+    else:
+        inputs.to.assert_called_once()
+        expected_device = torch.device(model_device) if device_map else target.device
+        assert inputs.to.call_args.args[0] == expected_device
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
 async def test_generation_does_not_occupy_default_executor(
     generation_submissions: tuple[list[Future[Any]], asyncio.Event],
 ) -> None:
