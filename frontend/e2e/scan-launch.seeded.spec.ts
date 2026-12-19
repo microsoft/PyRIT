@@ -61,7 +61,7 @@ for (const width of [1280, 390]) {
     const target = page.getByTestId('scenario-target-select')
     if (await target.inputValue() === '') {
       await page.getByTestId('launch-scenario-btn').click()
-      await expect(page.getByRole('alert').filter({ hasText: 'Select a target.' })).toBeVisible()
+      await expect(page.getByTestId('launch-problems')).toContainText('Select a target.')
     }
     await target.selectOption('browser_offline')
     await page.getByRole('region', { name: 'Objective', exact: true }).scrollIntoViewIfNeeded()

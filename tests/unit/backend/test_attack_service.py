@@ -3031,14 +3031,16 @@ class TestCreateRelatedConversation:
                         select(ConversationEntry).where(ConversationEntry.conversation_id == branch.conversation_id)
                     )
                 ).all()
-            expected_rows.append((branch.conversation_id, rows[0].pyrit_version, rows[0].target_identifier))
+            expected_rows.append(
+                (branch.conversation_id, rows[0].pyrit_version, rows[0].get_target_identifier().model_dump())
+            )
             pieces = await sqlite_instance.get_message_pieces_async(conversation_id=branch.conversation_id)
             assert [piece.original_prompt_id for piece in pieces] == [original.id]
             source_id = branch.conversation_id
 
         async with await sqlite_instance.get_session_async() as session:
             rows = (await session.scalars(select(ConversationEntry))).all()
-        assert {row.conversation_id: (row.pyrit_version, row.target_identifier) for row in rows} == {
+        assert {row.conversation_id: (row.pyrit_version, row.get_target_identifier().model_dump()) for row in rows} == {
             conversation_id: (version, identifier) for conversation_id, version, identifier in expected_rows
         }
         assert all(row.target_identifier_hash == target.hash for row in rows)

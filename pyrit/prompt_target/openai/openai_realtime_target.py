@@ -9,8 +9,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, Omit
 
+from pyrit.auth.openai_auth import OPENAI_KEY_PLACEHOLDER
 from pyrit.common import forward_init_parameters
 from pyrit.exceptions import (
     pyrit_target_retry,
@@ -32,7 +33,7 @@ from pyrit.prompt_target.openai._openai_realtime_event_router import (
 from pyrit.prompt_target.openai._openai_realtime_streaming_session import (
     _OpenAIRealtimeStreamingSession,
 )
-from pyrit.prompt_target.openai.openai_target import OpenAITarget
+from pyrit.prompt_target.openai.openai_target import OpenAITarget, _api_key_headers_async
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -379,7 +380,7 @@ class RealtimeTarget(OpenAITarget):
 
             self._realtime_client = AsyncOpenAI(
                 websocket_base_url=websocket_base_url,
-                api_key=self._api_key,
+                api_key=OPENAI_KEY_PLACEHOLDER if self._api_key_header is not None else self._api_key,
             )
 
         return self._realtime_client
@@ -626,7 +627,10 @@ class RealtimeTarget(OpenAITarget):
         logger.info(f"Connecting to Realtime API: {self._endpoint} (conversation_id={conversation_id})")
 
         client = self._get_openai_client()
-        connection = await client.realtime.connect(model=self._model_name, extra_headers=self._headers).__aenter__()
+        headers: dict[str, str | Omit] = dict(self._headers)
+        if self._api_key_header is not None:
+            headers.update(await _api_key_headers_async(name=self._api_key_header, api_key=self._api_key))
+        connection = await client.realtime.connect(model=self._model_name, extra_headers=headers).__aenter__()
 
         logger.info("Successfully connected to AzureOpenAI Realtime API")
         return connection

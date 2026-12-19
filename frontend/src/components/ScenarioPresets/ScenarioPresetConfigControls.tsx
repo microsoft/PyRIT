@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useMemo, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useState } from 'react'
 
 import { MessageBar, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
 
@@ -7,7 +7,9 @@ import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
 import DatasetActions from '@/components/Scenarios/DatasetActions'
 import ScenarioDatasetTable from '@/components/Scenarios/ScenarioDatasetTable'
 import ScenarioTechniqueSelector from '@/components/Scenarios/ScenarioTechniqueSelector'
-import { scenarioDatasetDefaults, scenarioDatasetOptions } from '@/components/Scenarios/datasetPresentation'
+import {
+  type DatasetSettingProblem, scenarioDatasetDefaults, scenarioDatasetOptions,
+} from '@/components/Scenarios/datasetPresentation'
 import {
   uniqueTechniqueOptions,
   type ScenarioConfigFields,
@@ -41,6 +43,7 @@ interface ScenarioPresetConfigControlsProps {
   disabled: boolean
   onChange: (patch: Partial<ScenarioConfigFormState>) => void
   onScenarioParamChange: (parameterName: string, value: ParameterFormValue) => void
+  /** The first dataset setting that can't be used; the preset forms show one validation message at a time. */
   onDatasetValidationChange: (error: string | null) => void
   /** False inside a dialog: Generate datasets opens another page, which would drop the dialog's edits. */
   offerGenerateDatasets?: boolean
@@ -77,6 +80,10 @@ export default function ScenarioPresetConfigControls({
     [datasetProjection, scenario],
   )
   const dynamicParameters = useMemo(() => scenarioDynamicParameters(scenario), [scenario])
+  const reportDatasetProblems = useCallback(
+    (problems: DatasetSettingProblem[]) => onDatasetValidationChange(problems[0]?.message ?? null),
+    [onDatasetValidationChange],
+  )
   const techniqueOptions = useMemo(() => uniqueTechniqueOptions(scenario).techniques, [scenario])
 
   const scenarioName = scenario.scenario_name
@@ -156,7 +163,7 @@ export default function ScenarioPresetConfigControls({
             compatibleOnly={usesCompatibleDatasetPicker(scenario)}
             onReload={datasetMetadata.reload}
             onChange={(datasets) => onChange({ datasets })}
-            onValidationChange={onDatasetValidationChange}
+            onValidationChange={reportDatasetProblems}
           />
           <DatasetActions
             scenarioName={scenarioName}
