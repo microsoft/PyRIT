@@ -386,7 +386,7 @@ def test_get_attack_result_label_condition_multiple_labels(uninitialized_memory_
 def test_get_message_pieces_memory_label_conditions_single_label(uninitialized_memory_interface: AzureSQLMemory):
     """Test that _get_message_pieces_memory_label_conditions builds a valid condition."""
     conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"operation": "test_op"}
+        memory_labels={"campaign": "test_op"}
     )
     assert len(conditions) == 1
     compiled = str(conditions[0].compile(compile_kwargs={"literal_binds": False}))
@@ -399,20 +399,34 @@ def test_get_message_pieces_memory_label_conditions_uses_attack_result_labels(
 ):
     """Test that only AttackResultEntry labels are queried."""
     conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"operation": "test_op", "operator": "roakey"}
+        memory_labels={"campaign": "test_op", "team": "red"}
     )
     compiled = str(conditions[0].compile(compile_kwargs={"literal_binds": False}))
     assert 'JSON_VALUE("AttackResultEntries".labels' in compiled
     assert 'JSON_VALUE("PromptMemoryEntries".labels' not in compiled
 
 
+def test_get_message_pieces_memory_label_conditions_match_attribution_columns(
+    uninitialized_memory_interface: AzureSQLMemory,
+) -> None:
+    """Operator and operation are stored in their own columns, so they are not looked up in the labels JSON."""
+    conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
+        memory_labels={"operation": "test_op", "operator": "roakey"}
+    )
+    compiled = conditions[0].compile()
+    assert "JSON_VALUE" not in str(compiled)
+    assert '"AttackResultEntries".operation' in str(compiled)
+    assert '"AttackResultEntries".operator' in str(compiled)
+    assert sorted(compiled.params.values()) == ["roakey", "test_op"]
+
+
 def test_get_message_pieces_memory_label_conditions_bind_params(uninitialized_memory_interface: AzureSQLMemory):
     """Test that bind parameters are created for AttackResultEntry labels."""
     conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"operation": "test_op"}
+        memory_labels={"campaign": "test_op"}
     )
     params = conditions[0].compile().params
-    assert params == {"are_ml_path_0": '$."operation"', "are_ml_0": "test_op"}
+    assert params == {"are_ml_path_0": '$."campaign"', "are_ml_0": "test_op"}
 
 
 def test_label_conditions_bind_whole_keys_with_dot_or_hyphen(uninitialized_memory_interface: AzureSQLMemory):

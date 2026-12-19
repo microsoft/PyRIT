@@ -43,6 +43,7 @@ from pyrit.memory.memory_models import (
 from pyrit.memory.memory_session import MemorySession
 from pyrit.memory.storage import DiskStorageIO, StorageIO
 from pyrit.models import ConversationStats
+from pyrit.models.results.attack_result import ATTRIBUTION_FIELDS
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -451,6 +452,10 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         per_key_are_conditions = []
         label_entries = func.json_each(AttackResultEntry.labels).table_valued("key", "value")
         for key, value in memory_labels.items():
+            if key in ATTRIBUTION_FIELDS:
+                # Attack results store operator and operation in their own columns, not in labels.
+                per_key_are_conditions.append(getattr(AttackResultEntry, key) == str(value))
+                continue
             per_key_are_conditions.append(
                 select(1)
                 .select_from(label_entries)
@@ -462,7 +467,6 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
             exists().where(
                 and_(
                     AttackResultEntry.conversation_id == PromptMemoryEntry.conversation_id,
-                    AttackResultEntry.labels.isnot(None),
                     *per_key_are_conditions,
                 )
             )

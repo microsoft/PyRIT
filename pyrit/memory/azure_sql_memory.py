@@ -46,6 +46,7 @@ from pyrit.memory.memory_models import (
 from pyrit.memory.memory_session import MemorySession
 from pyrit.memory.storage import AzureBlobStorageIO
 from pyrit.models import ConversationStats
+from pyrit.models.results.attack_result import ATTRIBUTION_FIELDS
 
 if TYPE_CHECKING:
     import uuid
@@ -480,23 +481,37 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         """
         are_label_parts: list[str] = []
         are_bindparams: dict[str, str] = {}
+        # Attack results store operator and operation in their own columns, not in labels.
+        attribution_conditions = [
+            getattr(AttackResultEntry, key) == str(value)
+            for key, value in memory_labels.items()
+            if key in ATTRIBUTION_FIELDS
+        ]
 
         for key_index, (key, value) in enumerate(memory_labels.items()):
+            if key in ATTRIBUTION_FIELDS:
+                continue
             path_param = f"are_ml_path_{key_index}"
             are_param = f"are_ml_{key_index}"
             are_label_parts.append(f'JSON_VALUE("AttackResultEntries".labels, :{path_param}) = :{are_param}')
             are_bindparams[path_param] = f'$."{key}"'
             are_bindparams[are_param] = str(value)
 
-        combined_are = " AND ".join(are_label_parts)
-        are_match = exists().where(
-            and_(
-                AttackResultEntry.conversation_id == PromptMemoryEntry.conversation_id,
+        json_label_conditions: list[ColumnElement[bool]] = []
+        if are_label_parts:
+            combined_are = " AND ".join(are_label_parts)
+            json_label_conditions = [
                 AttackResultEntry.labels.isnot(None),
                 cast(
                     "ColumnElement[bool]",
                     text(f'ISJSON("AttackResultEntries".labels) = 1 AND {combined_are}').bindparams(**are_bindparams),
                 ),
+            ]
+        are_match = exists().where(
+            and_(
+                AttackResultEntry.conversation_id == PromptMemoryEntry.conversation_id,
+                *json_label_conditions,
+                *attribution_conditions,
             )
         )
 
