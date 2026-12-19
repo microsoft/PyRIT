@@ -39,7 +39,39 @@ async def test_acrostic_round_trip():
     assert decoded.lower() == message.lower()
 
 
-@pytest.mark.parametrize("message", ["a1 b!", "—␠", "a\tb\nc\u2003", "café", "Straße", "ﬃ", "ⅰⓐ"])
+@pytest.mark.parametrize(
+    "prompt, expected_lines",
+    [
+        # A decomposed é (e + U+0301) keeps its accent on the E line instead of a line of its own.
+        ("cafe\u0301", ["Cloud", "Apple", "Forest", "E\u0301ngine"]),
+        # Uppercasing ǰ (U+01F0) gives J + U+030C; the caron stays on the J line.
+        ("\u01f0", ["J\u030cungle"]),
+        # An emoji ZWJ sequence is one line, not one line per code point.
+        ("\U0001f468\u200d\U0001f469\u200d\U0001f467", ["\U0001f468\u200d\U0001f469\u200d\U0001f467"]),
+    ],
+)
+async def test_acrostic_keeps_grapheme_clusters_on_one_line(prompt: str, expected_lines: list[str]):
+    converter = AcrosticConverter()
+    result = await converter.convert_async(prompt=prompt, input_type="text")
+    assert result.output_text.split("\n\n", 1)[1].splitlines() == expected_lines
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "a1 b!",
+        "—␠",
+        "a\tb\nc\u2003",
+        "café",
+        "Straße",
+        "ﬃ",
+        "ⅰⓐ",
+        "cafe\u0301 noe\u0308l",
+        "a\r\nb",
+        "\U0001f468\u200d\U0001f469\u200d\U0001f467!",
+        "—\u0301",
+    ],
+)
 async def test_acrostic_round_trip_preserves_mixed_characters(message: str):
     converter = AcrosticConverter()
     result = await converter.convert_async(prompt=message, input_type="text")
