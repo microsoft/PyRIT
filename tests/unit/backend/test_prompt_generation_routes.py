@@ -218,3 +218,13 @@ def test_batch_create_returns_records(client: TestClient, service: MagicMock) ->
         ("suite_a", GROUP_ID, "Suite")
     ]
     assert client.post("/api/prompt-generations/batch", json={**body, "items": []}).status_code == 422
+
+
+def test_review_maps_value_error_to_400(client: TestClient, service: MagicMock) -> None:
+    service.save_review_async = AsyncMock(side_effect=ValueError("Review dimensions must be a list."))
+    response = client.put(
+        f"/api/prompt-generations/{GENERATION_ID}/review",
+        json={"payload": {"taxonomy": {}, "dimensions": 123}},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Review dimensions must be a list."
