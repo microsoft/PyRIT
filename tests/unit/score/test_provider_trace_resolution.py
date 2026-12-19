@@ -27,6 +27,7 @@ from pyrit.score import (
     InMemoryTraceClient,
     MappingProviderTraceResolver,
     OtelExecutionTraceSource,
+    OtelToolAttemptStatusScorer,
     OtelToolCallOrderScorer,
     OtelToolCallScorer,
     OtelTraceSource,
@@ -445,7 +446,7 @@ async def test_tool_call_scorer_uses_provider_identity_without_w3c(
     client.close()
 
 
-@pytest.mark.parametrize("scorer_class", [OtelToolCallScorer, OtelToolCallOrderScorer])
+@pytest.mark.parametrize("scorer_class", [OtelToolCallScorer, OtelToolCallOrderScorer, OtelToolAttemptStatusScorer])
 def test_scorer_identity_changes_only_when_a_resolver_is_set(scorer_class: type) -> None:
     client = InMemoryTraceClient()
     source = OtelTraceSource(trace_client=client)

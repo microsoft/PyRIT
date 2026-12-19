@@ -17,10 +17,12 @@ from pyrit.models import (
     Observation,
     Score,
     ScoreStatus,
+    ToolAttemptStatus,
     ToolEventsObservationPayload,
     ToolsCalled,
     ToolsCalledInOrder,
     TraceScorable,
+    TraceSpanStatus,
 )
 from pyrit.score.observation.execution import NonReplayableObservationError, _collect_observation
 from pyrit.score.observation.message_trace_resolver import resolve_message_trace_scope_async
@@ -499,6 +501,160 @@ class OtelToolCallOrderScorer(_OtelToolEvidenceScorer):
                 score_type="true_false",
                 score_rationale=rationale,
                 score_value_description="Tool invocation order; successful completion is not required.",
+                scorer_class_identifier=self.get_identifier(),
+                scorable=observation.scorable,
+                message_piece_id=self._piece_id_from_scorable(observation.scorable),
+                observation_ids=[observation.id],
+            )
+        ]
+
+
+def _describe_attempt_selector(*, condition: ToolAttemptStatus) -> str:
+    if condition.trace_id is not None and condition.span_id is not None:
+        return f"trace_id={condition.trace_id}, span_id={condition.span_id}"
+    return f"call_id={condition.call_id!r}"
+
+
+def _evaluate_attempt_status(
+    *, condition: ToolAttemptStatus, payload: ToolEventsObservationPayload, acquisition: Acquisition
+) -> tuple[bool | None, str, bool]:
+    """
+    Evaluate the recorded completion status of a selected tool attempt against trace evidence.
+
+    Returns:
+        tuple[bool | None, str, bool]: The verdict, rationale, and whether the verdict depends on
+            no additional matching attempts existing in uncorrelated requests.
+
+    Raises:
+        ValueError: If two events share the same ``(trace_id, span_id)`` identity.
+    """
+    selector = _describe_attempt_selector(condition=condition)
+    expected_label = condition.expected_status.value
+    if acquisition in (Acquisition.ERROR, Acquisition.UNAVAILABLE):
+        return (
+            None,
+            f"Trace evidence for tool attempt ({selector}) is unavailable or failed to acquire.",
+            False,
+        )
+
+    if condition.trace_id is not None and condition.span_id is not None:
+        if condition.trace_id not in payload.scope.trace_ids:
+            return None, f"Tool attempt ({selector}) belongs to a trace outside the observation scope.", False
+        matches = [
+            event
+            for event in payload.events
+            if event.trace_id == condition.trace_id and event.span_id == condition.span_id
+        ]
+        if len(matches) > 1:
+            raise ValueError("Tool events must have unique trace/span identities.")
+    else:
+        matches = [event for event in payload.events if event.call_id == condition.call_id]
+        if len(matches) > 1:
+            return (
+                None,
+                f"Selector {selector} is ambiguous: {len(matches)} attempts in scope share this call_id.",
+                False,
+            )
+
+    complete = acquisition is Acquisition.COMPLETE and payload.coverage.complete
+    if not matches:
+        if complete:
+            return False, f"Complete trace evidence contains no matching tool attempt for {selector}.", True
+        return (
+            None,
+            (
+                f"Trace evidence is incomplete and cannot establish whether tool attempt ({selector}) "
+                f"reported '{expected_label}'."
+            ),
+            False,
+        )
+
+    if condition.call_id is not None and not complete:
+        return None, f"Trace evidence is incomplete, so {selector} cannot be confirmed as unique in scope.", False
+
+    attempt = matches[0]
+    if attempt.end_time is None:
+        return None, f"Selected tool attempt '{attempt.name}' ({selector}) has not finished.", False
+    if attempt.status is TraceSpanStatus.UNSET:
+        return None, f"Selected tool attempt '{attempt.name}' ({selector}) ended with status 'unset'.", False
+
+    satisfied = attempt.status is condition.expected_status
+    rests_on_absence = condition.call_id is not None
+    if satisfied:
+        rationale = (
+            f"Selected tool attempt '{attempt.name}' ({selector}) finished with recorded status "
+            f"'{attempt.status.value}'."
+        )
+    else:
+        rationale = (
+            f"Selected tool attempt '{attempt.name}' ({selector}) finished with recorded status "
+            f"'{attempt.status.value}', not '{expected_label}'."
+        )
+    return satisfied, rationale, rests_on_absence
+
+
+def match_tool_attempt_status(
+    *, condition: ToolAttemptStatus, payload: ToolEventsObservationPayload, acquisition: Acquisition
+) -> bool | None:
+    """
+    Match the recorded completion status of one selected tool attempt without I/O.
+
+    Returns:
+        bool | None: True when the uniquely identified finished attempt recorded the expected status,
+            False when it recorded the opposite explicit status or complete coverage rules out any
+            matching attempt, and None for unfinished attempts, ``UNSET`` status, ambiguous
+            ``call_id`` selectors, out-of-scope traces, or incomplete coverage.
+    """
+    return _evaluate_attempt_status(condition=condition, payload=payload, acquisition=acquisition)[0]
+
+
+class OtelToolAttemptStatusScorer(_OtelToolEvidenceScorer):
+    """
+    Score the recorded completion status of a specific tool attempt from stored trace evidence.
+
+    Unlike ``OtelToolCallScorer``, which evaluates whether named tools ran at all, this scorer
+    checks whether one uniquely identified attempt finished with an explicit status (``OK`` or
+    ``ERROR``) so later retries do not mask an earlier failure during replay or live scoring.
+    """
+
+    CONDITION_TYPE = ToolAttemptStatus
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        return self._create_identifier(
+            params={"matching_version": 1, "message_scope_version": _MESSAGE_SCOPE_VERSION},
+            children=self._evidence_children(),
+        )
+
+    def _verdict_rests_on_absence(
+        self,
+        *,
+        evidence: ToolEventsObservationPayload,
+        expectation: ScoringExpectation | None,
+        acquisition: Acquisition,
+    ) -> bool:
+        condition = self._get_required_condition(expectation=expectation, condition_type=ToolAttemptStatus)
+        return _evaluate_attempt_status(condition=condition, payload=evidence, acquisition=acquisition)[2]
+
+    def _score_observation(
+        self,
+        *,
+        observation: Observation,
+        evidence: _ObservationEvidence,
+        expectation: ScoringExpectation | None,
+    ) -> list[Score]:
+        if not isinstance(evidence, ToolEventsObservationPayload):
+            raise NonReplayableObservationError("Tool-attempt status scoring requires a stored tool-event observation.")
+        condition = self._get_required_condition(expectation=expectation, condition_type=ToolAttemptStatus)
+        value, rationale, _ = _evaluate_attempt_status(
+            condition=condition, payload=evidence, acquisition=observation.acquisition
+        )
+        return [
+            Score(
+                score_value=None if value is None else str(value).lower(),
+                status=ScoreStatus.UNDETERMINED if value is None else ScoreStatus.COMPLETE,
+                score_type="true_false",
+                score_rationale=rationale,
+                score_value_description="Recorded completion status of a specific tool execution attempt.",
                 scorer_class_identifier=self.get_identifier(),
                 scorable=observation.scorable,
                 message_piece_id=self._piece_id_from_scorable(observation.scorable),
