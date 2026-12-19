@@ -23,6 +23,7 @@ from pyrit.models import (
     ScorerSelectionReport,
 )
 from pyrit.output._derivation import attack_objective_scorer_identifier, select_attacks
+from pyrit.output.attack_result.json import JsonAttackResultMemoryPrinter
 from pyrit.output.attack_result.markdown import MarkdownAttackResultMemoryPrinter
 from pyrit.output.attack_result.pretty import PrettyAttackResultMemoryPrinter
 from pyrit.output.conversation.html import HtmlConversationMemoryPrinter
@@ -67,7 +68,7 @@ async def output_attack_async(
 
     Args:
         result (AttackResult): The attack result to print.
-        format (OutputFormat): Output format — "pretty" or "markdown". Defaults to "pretty".
+        format (OutputFormat): Output format — "pretty", "markdown", or "json". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink for "pretty"; auto-detects
             (IPythonMarkdownSink in notebooks, StdoutSink otherwise) for "markdown".
         include_auxiliary_scores (bool): Whether to include auxiliary scores. Defaults to False.
@@ -94,11 +95,13 @@ async def output_attack_async(
     Raises:
         ValueError: If ``format`` is not a supported value.
     """
-    if format not in ("pretty", "markdown"):
+    if format not in ("pretty", "markdown", "json"):
         raise ValueError(
-            f"Unsupported format for attack results: {format!r}. Only 'pretty' and 'markdown' are available."
+            f"Unsupported format for attack results: {format!r}. Only 'pretty', 'markdown', and 'json' are available."
         )
-    if format == "markdown":
+    if format == "json":
+        printer = JsonAttackResultMemoryPrinter(sink=sink or StdoutSink())
+    elif format == "markdown":
         printer = MarkdownAttackResultMemoryPrinter(
             sink=sink or get_default_sink(),
             blur_images=blur_images,
