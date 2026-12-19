@@ -74,6 +74,26 @@ async def test_colloquial_custom_substitutions(input_text, custom_substitutions,
     assert result.output_text == expected_output
 
 
+async def test_colloquial_custom_substitutions_uppercase_key_async() -> None:
+    converter = ColloquialWordswapConverter(deterministic=True, custom_substitutions={"Mother": ["mak"]})
+    result = await converter.convert_async(prompt="Mother and mother")
+    assert result.output_text == "mak and mak"
+
+
+@pytest.mark.parametrize(
+    "custom_substitutions,match",
+    [
+        ({"thank you": ["terima kasih"]}, "single word"),
+        ({"mother": ["mama"], "Mother": ["mak"]}, "more than one key"),
+    ],
+)
+def test_colloquial_custom_substitutions_unmatchable_keys(
+    custom_substitutions: dict[str, list[str]], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        ColloquialWordswapConverter(custom_substitutions=custom_substitutions)
+
+
 # Test for non-default wordswap YAML paths
 @pytest.mark.parametrize(
     "input_text,wordswap_path,expected_output",
