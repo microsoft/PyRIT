@@ -863,6 +863,29 @@ class PromptTarget(Identifiable):
         owner._health = health
         owner._health_event = next(_health_events)
 
+    def _recorded_health_without_test_request(self) -> TargetHealth | None:
+        """
+        Get what requests through this target showed, for a health check that couldn't send it a test request.
+
+        ``check_target_health_async`` answers with it instead of a check that couldn't tell. It's judged as a run
+        judges health after a failed attempt: unhealthy health stands however old, and other health until a request
+        through the target fails after it. Composite targets override this to combine their inner targets'.
+
+        Returns:
+            TargetHealth | None: The recorded health while it stands, or None when none stands or when this target's
+                checks send test requests, whose results answer instead.
+        """
+        if self._SUPPORTS_HEALTH_PROBE:
+            return None
+        # Local import to avoid a circular dependency: the health check module imports this one.
+        from pyrit.prompt_target.common.target_health import _recorded_health_stands
+
+        owner = self._health_owner()
+        health = owner._health
+        if health is None or not _recorded_health_stands(target=owner, health=health):
+            return None
+        return health
+
     @property
     def supports_credential_updates(self) -> bool:
         """Whether ``update_credentials`` can replace this target's API key or request headers in place."""

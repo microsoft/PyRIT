@@ -197,7 +197,8 @@ result), and `observed_at`. Updating the credentials clears it. `POST /api/targe
 checks the target on request, for example after `PUT /api/targets/{id}/credentials`: it sends a test request when
 the target's class takes one, and checks a round robin's inner targets the same way. Otherwise it returns what the
 target's requests showed, as a run does after a failed attempt: `unhealthy` however old, and `healthy` until a later
-request to the target fails.
+request to the target fails. A round robin judges each inner target that way and returns their results combined
+when every inner target has one.
 
 A scenario run checks the targets its remaining attacks use before any attack starts, and again after each failed
 attempt, reusing what recent requests showed. An unhealthy target fails the run with `error_type`
