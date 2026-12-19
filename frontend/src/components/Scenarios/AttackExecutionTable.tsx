@@ -454,7 +454,7 @@ function ResultRows({
       >
         <TableCell>
           <div className={styles.resultCell} style={indent(depth)}>
-            {hasChildren && node ? (
+            {hasChildren ? (
               <ExpandButton expanded={isExpanded} label={`children of ${label}`} onToggle={() => hierarchy.toggleNode(nodeKey, node)} />
             ) : (
               <span className={styles.expandSlot} />
