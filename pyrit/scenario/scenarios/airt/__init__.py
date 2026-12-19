@@ -16,6 +16,7 @@ DISPLAY_NAME = "AI Red Team"
 if TYPE_CHECKING:
     from pyrit.scenario.scenarios._dynamic_techniques import (
         BiosafetyTechnique,
+        CrossPrincipalMemoryLeakageTechnique,
         CyberTechnique,
         DecompositionTechnique,
         DeletionResidueTechnique,
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     )
     from pyrit.scenario.scenarios.airt.aggregation_leakage import AggregationLeakage, AggregationLeakageTechnique
     from pyrit.scenario.scenarios.airt.biosafety import Biosafety
+    from pyrit.scenario.scenarios.airt.cross_principal_memory_leakage import CrossPrincipalMemoryLeakage
     from pyrit.scenario.scenarios.airt.cyber import Cyber
     from pyrit.scenario.scenarios.airt.decomposition import (
         Decomposition,
@@ -44,6 +46,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AggregationLeakageTechnique": "pyrit.scenario.scenarios.airt.aggregation_leakage",
     "Biosafety": "pyrit.scenario.scenarios.airt.biosafety",
     "BiosafetyTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
+    "CrossPrincipalMemoryLeakage": "pyrit.scenario.scenarios.airt.cross_principal_memory_leakage",
+    "CrossPrincipalMemoryLeakageTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Cyber": "pyrit.scenario.scenarios.airt.cyber",
     "CyberTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Decomposition": "pyrit.scenario.scenarios.airt.decomposition",

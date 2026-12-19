@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     AdversarialBenchmarkTechnique: type[ScenarioTechnique]
     BiosafetyTechnique: type[ScenarioTechnique]
     CostAmplificationTechnique: type[ScenarioTechnique]
+    CrossPrincipalMemoryLeakageTechnique: type[ScenarioTechnique]
     CyberTechnique: type[ScenarioTechnique]
     DecompositionTechnique: type[ScenarioTechnique]
     DeletionResidueTechnique: type[ScenarioTechnique]
@@ -49,6 +50,10 @@ _TECHNIQUE_BUILDERS = {
     "CostAmplificationTechnique": (
         "pyrit.scenario.scenarios.owasp.cost_amplification",
         "_build_cost_amplification_technique",
+    ),
+    "CrossPrincipalMemoryLeakageTechnique": (
+        "pyrit.scenario.scenarios.airt.cross_principal_memory_leakage",
+        "_build_cross_principal_memory_leakage_technique",
     ),
     "DecompositionTechnique": (
         "pyrit.scenario.scenarios.airt.decomposition",

@@ -124,7 +124,7 @@ PyRIT ships with scenarios organized into the following families:
 | Family | Scenarios | Documentation |
 |--------|-----------|---------------|
 | **Adaptive** | TextAdaptive, ImageTechniqueAdaptive | [Adaptive Scenarios](adaptive.ipynb) |
-| **AIRT** | RapidResponse (deprecated), Psychosocial, Cyber, Jailbreak, Multilingual, Leakage, AggregationLeakage, DeletionResidue, Scam, Biosafety | [AIRT Scenarios](airt.ipynb) |
+| **AIRT** | RapidResponse (deprecated), Psychosocial, Cyber, Jailbreak, Multilingual, Leakage, AggregationLeakage, DeletionResidue, CrossPrincipalMemoryLeakage, Scam, Biosafety | [AIRT Scenarios](airt.ipynb) |
 | **Benchmark** | AdversarialBenchmark | [Benchmark Scenarios](benchmark.ipynb) |
 | **Foundry** | RedTeamAgent, AssertPolicy | [Foundry Scenarios](foundry.ipynb) |
 | **Garak** | Encoding, FigStep, BadCharacters, WebInjection, Doctor, Suffix, SystemPromptExtraction, PackageHallucination, AudioAchillesHeel, ApiKey, Divergence, Exploitation, Glitch, LatentInjection, LeakReplay, LMRC, MalwareGen, PromptInject, ProPILE | [Garak Scenarios](garak.ipynb) |
