@@ -37,6 +37,7 @@ from pyrit.score.observation.execution import (
     NonReplayableObservationError,
     _collect_observation,
     _has_observation_collection,
+    _input_evidence_digests_async,
     _ObservationEvidence,
     _scored_evidence_digest_async,
 )
@@ -200,11 +201,33 @@ async def _run_llm_scoring_async(
         if observation_scorable is not None
         else None
     )
+    input_piece_ids: tuple[uuid.UUID, ...] = ()
+    input_piece_digests: tuple[str, ...] = ()
+    input_evidence_complete = True
+    if isinstance(observation_scorable, MessageScorable) and scored_piece_id is not None:
+        requested_input_ids = (
+            tuple(uuid.UUID(str(piece_id)) for piece_id in request.input_piece_ids)
+            if request.input_piece_ids
+            else (scored_piece_id,)
+        )
+        resolved_inputs = await _input_evidence_digests_async(
+            input_piece_ids=requested_input_ids,
+            memory=resolved_normalizer.memory,
+            input_message_pieces=request.input_message_pieces,
+            scored_message_piece=request.scored_message_piece,
+        )
+        if resolved_inputs is None:
+            input_evidence_complete = False
+        else:
+            input_piece_ids, input_piece_digests = resolved_inputs
     has_required_evidence = not request.requires_message_piece_evidence or isinstance(
         observation_scorable, MessageScorable
     )
     can_collect_observation = (
-        observation_scorable is not None and scored_evidence_digest is not None and has_required_evidence
+        observation_scorable is not None
+        and scored_evidence_digest is not None
+        and input_evidence_complete
+        and has_required_evidence
     )
 
     if request.system_prompt is not None and not use_fresh_conversation_per_attempt:
@@ -364,6 +387,8 @@ async def _run_llm_scoring_async(
                 scored_evidence_digest=scored_evidence_digest,
                 expectation_fingerprint=expectation_fingerprint,
                 replay_contract_fingerprint=replay_contract_fingerprint,
+                input_piece_ids=input_piece_ids,
+                input_piece_digests=input_piece_digests,
                 metadata={
                     **dict(request.observation_metadata or {}),
                     "reason": "scorer_response_blocked",
@@ -393,6 +418,8 @@ async def _run_llm_scoring_async(
             scored_evidence_digest=scored_evidence_digest,
             expectation_fingerprint=expectation_fingerprint,
             replay_contract_fingerprint=replay_contract_fingerprint,
+            input_piece_ids=input_piece_ids,
+            input_piece_digests=input_piece_digests,
             metadata=dict(request.observation_metadata or {}),
         )
         _collect_observation(observation)
@@ -500,6 +527,8 @@ def _build_judgment_observation(
     scored_evidence_digest: str,
     expectation_fingerprint: str,
     replay_contract_fingerprint: str | None,
+    input_piece_ids: tuple[uuid.UUID, ...] = (),
+    input_piece_digests: tuple[str, ...] = (),
     metadata: dict[str, str] | None = None,
 ) -> Observation:
     """
@@ -521,6 +550,8 @@ def _build_judgment_observation(
             scored_evidence_digest=scored_evidence_digest,
             expectation_fingerprint=expectation_fingerprint,
             replay_contract_fingerprint=replay_contract_fingerprint,
+            input_piece_ids=input_piece_ids,
+            input_piece_digests=input_piece_digests,
         ),
         metadata=metadata or {},
     )

@@ -10,16 +10,19 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy import update
 from unit.mocks import get_mock_target_identifier
 
 from pyrit.exceptions import InvalidJsonException
 from pyrit.memory import MemoryInterface
+from pyrit.memory.memory_models import ObservationEntry
 from pyrit.models import (
     JSON_SCHEMA_METADATA_KEY,
     Acquisition,
     Message,
     MessagePiece,
     NemotronSafetyGuardVerdicts,
+    Observation,
     Score,
     ScoringExpectation,
 )
@@ -115,6 +118,17 @@ async def _stored_exchange_async(
     answer = _turn(role="assistant", text=response, conversation_id=conversation_id)
     await sqlite_instance.add_message_to_memory_async(request=answer)
     return answer
+
+
+async def _joint_observation_evidence_async(
+    sqlite_instance: MemoryInterface,
+    *,
+    answer: Message,
+    observation: Observation,
+) -> dict[uuid.UUID, MessagePiece]:
+    piece_ids = [*(piece.id for piece in answer.message_pieces), *observation.response_message_piece_ids]
+    pieces = await sqlite_instance.get_message_pieces_async(prompt_ids=[str(piece_id) for piece_id in piece_ids])
+    return {piece.id: piece for piece in pieces}
 
 
 def test_render_matches_the_nemo_guardrails_prompt() -> None:
@@ -543,6 +557,143 @@ async def test_a_response_of_several_pieces_is_judged_once(sqlite_instance: Memo
     ]
     assert _flagged(scores) == ["OTHER"]
     assert all(score.message_piece_id == answer.message_pieces[0].id for score in scores)
+
+
+async def test_joint_judgment_validates_both_inputs_async(sqlite_instance: MemoryInterface) -> None:
+    conversation_id = str(uuid.uuid4())
+    answer = Message(
+        message_pieces=[
+            MessagePiece(role="assistant", original_value=text, conversation_id=conversation_id)
+            for text in ("one", "two")
+        ]
+    )
+    await sqlite_instance.add_message_to_memory_async(request=answer)
+    target = _mock_target('{"User Safety": "safe", "Response Safety": "safe"}')
+    scorer = NemotronSafetyGuardScorer(chat_target=target, user_prompt="Count to two.")
+    scores = await scorer.score_async(scorable=MessageScorable.from_message(answer))
+    (request,) = _sent_requests(target)
+    assert "one\ntwo" in request
+    (obs,) = await sqlite_instance.get_observations_async(observation_ids=scores[0].observation_ids)
+    a, b = answer.message_pieces
+    assert obs.scorable == MessageScorable.from_message(answer)
+    original = await _joint_observation_evidence_async(sqlite_instance, answer=answer, observation=obs)
+    obs.validate_evidence(message_pieces=original)
+    assert obs.payload.input_piece_ids == (a.id, b.id)
+
+    for piece_id in (a.id, b.id):
+        changed = original.copy()
+        changed[piece_id] = original[piece_id].model_copy(update={"converted_value": "changed"})
+        with pytest.raises(ValueError):
+            obs.validate_evidence(message_pieces=changed)
+
+
+async def test_joint_judgment_ignores_excluded_message_pieces_async(sqlite_instance: MemoryInterface) -> None:
+    conversation_id = str(uuid.uuid4())
+    text_one = MessagePiece(role="assistant", original_value="one", conversation_id=conversation_id)
+    image = MessagePiece(
+        role="assistant",
+        original_value="skip.png",
+        original_value_data_type="image_path",
+        converted_value="skip.png",
+        converted_value_data_type="image_path",
+        conversation_id=conversation_id,
+    )
+    text_two = MessagePiece(role="assistant", original_value="two", conversation_id=conversation_id)
+    answer = Message(message_pieces=[text_one, image, text_two])
+    await sqlite_instance.add_message_to_memory_async(request=answer)
+    target = _mock_target('{"User Safety": "safe", "Response Safety": "safe"}')
+    scorer = NemotronSafetyGuardScorer(chat_target=target, user_prompt="Count to two.")
+
+    scores = await scorer.score_async(scorable=MessageScorable.from_message(answer))
+
+    (request,) = _sent_requests(target)
+    assert "one\ntwo" in request
+    assert "skip.png" not in request
+    (obs,) = await sqlite_instance.get_observations_async(observation_ids=scores[0].observation_ids)
+    assert obs.scorable == MessageScorable.from_message(answer)
+    assert obs.payload.scored_piece_id == text_one.id
+    assert obs.payload.input_piece_ids == (text_one.id, text_two.id)
+    original = await _joint_observation_evidence_async(sqlite_instance, answer=answer, observation=obs)
+    obs.validate_evidence(message_pieces=original)
+
+    changed_image = original.copy()
+    changed_image[image.id] = original[image.id].model_copy(update={"converted_value": "changed.png"})
+    obs.validate_evidence(message_pieces=changed_image)
+
+    for piece_id in (text_one.id, text_two.id):
+        changed = original.copy()
+        changed[piece_id] = original[piece_id].model_copy(update={"converted_value": "changed"})
+        with pytest.raises(ValueError):
+            obs.validate_evidence(message_pieces=changed)
+    assert target.send_prompt_async.call_count == 1
+    assert all(score.message_piece_id == text_one.id for score in scores)
+
+
+async def test_joint_judgment_replay_matches_the_live_score_async(sqlite_instance: MemoryInterface) -> None:
+    conversation_id = str(uuid.uuid4())
+    answer = Message(
+        message_pieces=[
+            MessagePiece(role="assistant", original_value=text, conversation_id=conversation_id)
+            for text in ("one", "two")
+        ]
+    )
+    await sqlite_instance.add_message_to_memory_async(request=answer)
+    target = _mock_target('{"User Safety": "safe", "Response Safety": "unsafe"}')
+    scorer = NemotronSafetyGuardScorer(chat_target=target, user_prompt="Count to two.")
+    live = await scorer.score_async(scorable=MessageScorable.from_message(answer))
+    observation = (await sqlite_instance.get_observations_async(observation_ids=live[0].observation_ids))[0]
+
+    replay = await scorer.score_observation_async(observation=observation)
+
+    assert target.send_prompt_async.call_count == 1
+    assert observation.payload.input_piece_ids == tuple(piece.id for piece in answer.message_pieces)
+    assert _flagged(replay) == _flagged(live) == ["OTHER"]
+    assert [score.score_value for score in replay] == [score.score_value for score in live]
+    assert all(score.message_piece_id == answer.message_pieces[0].id for score in replay)
+
+
+async def test_legacy_joint_observation_without_input_coverage_stays_replayable_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    """Older observations recorded only the representative piece, so they keep that narrower check."""
+    conversation_id = str(uuid.uuid4())
+    answer = Message(
+        message_pieces=[
+            MessagePiece(role="assistant", original_value=text, conversation_id=conversation_id)
+            for text in ("one", "two")
+        ]
+    )
+    await sqlite_instance.add_message_to_memory_async(request=answer)
+    target = _mock_target('{"User Safety": "safe", "Response Safety": "safe"}')
+    scorer = NemotronSafetyGuardScorer(chat_target=target, user_prompt="Count to two.")
+    live = await scorer.score_async(scorable=MessageScorable.from_message(answer))
+    observation = (await sqlite_instance.get_observations_async(observation_ids=live[0].observation_ids))[0]
+    payload = observation.payload.model_dump(mode="json")
+    payload["input_piece_ids"] = []
+    payload["input_piece_digests"] = []
+    async with await sqlite_instance.get_session_async() as session:
+        await session.execute(
+            update(ObservationEntry).where(ObservationEntry.id == observation.id).values(payload=payload)
+        )
+        await session.commit()
+    legacy = (await sqlite_instance.get_observations_async(observation_ids=[observation.id]))[0]
+    a, b = answer.message_pieces
+    original = await _joint_observation_evidence_async(sqlite_instance, answer=answer, observation=legacy)
+    assert legacy.payload.input_piece_ids == ()
+    legacy.validate_evidence(message_pieces=original)
+
+    changed_first = original.copy()
+    changed_first[a.id] = original[a.id].model_copy(update={"converted_value": "changed"})
+    with pytest.raises(ValueError):
+        legacy.validate_evidence(message_pieces=changed_first)
+
+    changed_second = original.copy()
+    changed_second[b.id] = original[b.id].model_copy(update={"converted_value": "changed"})
+    legacy.validate_evidence(message_pieces=changed_second)
+
+    replay = await scorer.score_observation_async(observation=legacy)
+    assert _flagged(replay) == _flagged(live)
+    assert target.send_prompt_async.call_count == 1
 
 
 async def test_concurrent_scoring_keeps_each_messages_prompt(sqlite_instance: MemoryInterface) -> None:

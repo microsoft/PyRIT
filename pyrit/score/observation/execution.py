@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, TypeAlias
 
 from pyrit.models import (
+    MEDIA_PATH_DATA_TYPES,
     ContentEntryScorable,
     ContentScorable,
     ConversationObservationPayload,
@@ -24,7 +25,7 @@ from pyrit.models import (
     SurfaceObservationPayload,
     ToolEventsObservationPayload,
 )
-from pyrit.models.score.observation import _resolved_scored_evidence_digest
+from pyrit.models.score.observation import _message_piece_digest, _resolved_scored_evidence_digest
 
 if TYPE_CHECKING:
     from pyrit.memory import MemoryInterface
@@ -79,6 +80,41 @@ async def _scored_evidence_digest_async(
         )
     except ValueError as error:
         raise NonReplayableObservationError(str(error)) from error
+
+
+async def _input_evidence_digests_async(
+    *,
+    input_piece_ids: Sequence[uuid.UUID],
+    memory: MemoryInterface,
+    input_message_pieces: Sequence[MessagePiece] | None = None,
+    scored_message_piece: MessagePiece | None = None,
+) -> tuple[tuple[uuid.UUID, ...], tuple[str, ...]] | None:
+    """
+    Resolve and hash every message piece that contributed to one judgment.
+
+    Returns:
+        tuple[tuple[uuid.UUID, ...], tuple[str, ...]] | None: Ordered input IDs and digests, or
+            None when any contributing piece is media and capture remains deferred.
+
+    Raises:
+        NonReplayableObservationError: If a contributing piece is missing.
+    """
+    provided = {piece.id: piece for piece in input_message_pieces or ()}
+    if scored_message_piece is not None:
+        provided.setdefault(scored_message_piece.id, scored_message_piece)
+    missing_ids = [piece_id for piece_id in input_piece_ids if piece_id not in provided]
+    if missing_ids:
+        loaded = await memory.get_message_pieces_async(prompt_ids=list(missing_ids))
+        provided.update({piece.id: piece for piece in loaded})
+    digests: list[str] = []
+    for piece_id in input_piece_ids:
+        piece = provided.get(piece_id)
+        if piece is None:
+            raise NonReplayableObservationError(f"Scored message piece {piece_id} is missing.")
+        if piece.converted_value_data_type in MEDIA_PATH_DATA_TYPES:
+            return None
+        digests.append(_message_piece_digest(piece, include_id=False))
+    return tuple(input_piece_ids), tuple(digests)
 
 
 async def _load_content_evidence_async(
@@ -297,6 +333,23 @@ def _get_current_scored_message_piece(*, scored_piece_id: uuid.UUID) -> MessageP
     if message is None:
         return None
     return next((piece for piece in message.message_pieces if piece.id == scored_piece_id), None)
+
+
+def _get_current_input_message_pieces(*, piece_ids: Sequence[uuid.UUID]) -> tuple[MessagePiece, ...] | None:
+    """
+    Return the prepared message pieces that contributed to the active judgment.
+
+    Returns:
+        tuple[MessagePiece, ...] | None: The matching prepared pieces in ``piece_ids`` order, or
+            None when the scoring message is unavailable or does not hold every named piece.
+    """
+    message = _CURRENT_SCORING_MESSAGE.get()
+    if message is None:
+        return None
+    pieces_by_id = {piece.id: piece for piece in message.message_pieces}
+    if any(piece_id not in pieces_by_id for piece_id in piece_ids):
+        return None
+    return tuple(pieces_by_id[piece_id] for piece_id in piece_ids)
 
 
 def _merge_observation_ids(*, scores: Sequence[Score]) -> list[uuid.UUID]:

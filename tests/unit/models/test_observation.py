@@ -197,6 +197,50 @@ def test_scorer_target_response_observation_accepts_supported_acquisition(acquis
         Observation.model_validate(serialized)
 
 
+def test_legacy_payload_without_input_coverage_still_loads(
+    response_observation: tuple[Observation, MessagePiece, MessagePiece],
+) -> None:
+    observation, scored, response = response_observation
+    serialized = observation.payload.model_dump(mode="json")
+    serialized.pop("input_piece_ids")
+    serialized.pop("input_piece_digests")
+
+    restored = ScorerTargetResponsePayload.model_validate(serialized)
+
+    assert restored.input_piece_ids == ()
+    assert restored.input_piece_digests == ()
+    observation.validate_evidence(message_pieces={scored.id: scored, response.id: response})
+
+
+def test_joint_input_coverage_validates_every_contributing_piece() -> None:
+    first = MessagePiece(role="assistant", original_value="one")
+    second = MessagePiece(role="assistant", original_value="two")
+    response = MessagePiece(role="assistant", original_value="scorer response")
+    first_digest = _message_piece_digest(first, include_id=False)
+    observation = Observation(
+        source_identifier=_identifier(),
+        acquisition=Acquisition.COMPLETE,
+        scorable=MessageScorable(message_piece_ids=(first.id, second.id)),
+        payload=ScorerTargetResponsePayload(
+            scored_piece_id=first.id,
+            message_piece_ids=(response.id,),
+            message_piece_digests=(_response_piece_digest(response, include_id=True),),
+            scored_evidence_digest=first_digest,
+            expectation_fingerprint="a" * 64,
+            input_piece_ids=(first.id, second.id),
+            input_piece_digests=(first_digest, _message_piece_digest(second, include_id=False)),
+        ),
+    )
+    pieces = {first.id: first, second.id: second, response.id: response}
+
+    assert observation.evidence_message_piece_ids == (response.id, first.id, second.id)
+    observation.validate_evidence(message_pieces=pieces)
+
+    changed_second = {**pieces, second.id: second.model_copy(update={"converted_value": "changed"})}
+    with pytest.raises(ValueError, match="modified scored input pieces"):
+        observation.validate_evidence(message_pieces=changed_second)
+
+
 def test_scorer_target_response_payload_requires_one_digest_per_message_piece() -> None:
     piece_id = uuid.uuid4()
 

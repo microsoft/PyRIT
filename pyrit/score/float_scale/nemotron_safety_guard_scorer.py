@@ -31,6 +31,7 @@ from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.system_prompt import _render_system_prompt_template
 
 if TYPE_CHECKING:
+    import uuid
     from collections.abc import Sequence
 
     from pyrit.models import Observation, UnvalidatedScore
@@ -268,7 +269,9 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
         Judge the response once, with the text of every supported piece.
 
         Several text pieces are joined into one scoring view of the first piece, so the guard sees
-        the whole response and the message gets one score per reported harm category.
+        the whole response and the message gets one score per reported harm category. The
+        observation records every joined piece as a contributing input. Pieces the validator
+        excludes, such as non-text pieces that share the message, are not recorded as inputs.
 
         Args:
             message (Message): The message to score.
@@ -294,13 +297,28 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
                 response_error=pieces[0].response_error,
             )
         )
-        return await self._score_piece_with_expectation_async(piece, expectation=expectation)
+        return await self._score_piece_with_expectation_async(
+            piece,
+            expectation=expectation,
+            input_piece_ids=tuple(part.id for part in pieces),
+        )
 
     async def _score_piece_with_expectation_async(
-        self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
+        self,
+        message_piece: MessagePiece,
+        *,
+        expectation: ScoringExpectation | None,
+        input_piece_ids: Sequence[uuid.UUID] | None = None,
     ) -> list[Score]:
         """
         Judge a response against its user prompt.
+
+        Args:
+            message_piece (MessagePiece): The scoring view of the response. For a joint judgment
+                this is the first supported piece, with the joined text as its converted value.
+            expectation (ScoringExpectation | None): Complete criteria retained on the score.
+            input_piece_ids (Sequence[uuid.UUID] | None): Pieces whose text was joined into this
+                judgment. Defaults to the scoring view's own piece.
 
         Returns:
             list[Score]: The response's scores, one per reported harm category.
@@ -334,6 +352,7 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
                     scorer_identifier=self.get_identifier(),
                     judgment_replay_identifier=self._get_judgment_replay_identifier(),
                     category=self.SCORE_CATEGORY,
+                    input_piece_ids=tuple(input_piece_ids) if input_piece_ids is not None else (message_piece.id,),
                 )
             ),
         )
