@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.text_selection_strategy import WordSelectionStrategy
 from pyrit.converter.word_level_converter import WordLevelConverter
 from pyrit.models import ComponentIdentifier
@@ -11,6 +12,8 @@ class FirstLetterConverter(WordLevelConverter):
     """
     Replaces each word of the prompt with its first letter (or digit).
     Whitespace and words that do not contain any letter or digit are ignored.
+    The first letter is a whole grapheme cluster, so a letter carrying a combining
+    mark (such as ``A`` + U+030A) keeps its mark.
     """
 
     def __init__(
@@ -53,8 +56,7 @@ class FirstLetterConverter(WordLevelConverter):
         Returns:
             str: The converted word.
         """
-        stripped_word = "".join(filter(str.isalnum, word))
-        return stripped_word[:1]
+        return next((cluster for cluster in graphemes(word) if cluster[0].isalnum()), "")
 
     def join_words(self, words: list[str]) -> str:
         """
