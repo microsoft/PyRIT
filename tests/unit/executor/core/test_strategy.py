@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import logging
 from dataclasses import dataclass
 from typing import Generic, TypeVar, assert_type
 
@@ -195,6 +196,75 @@ class TestStrategyExecutionContext:
             await strategy.execute_with_context_async(context=MockContext())
 
         assert exc_info.value.__cause__ is original_error
+
+    async def test_teardown_observer_failure_is_logged(self, caplog: pytest.LogCaptureFixture):
+        """Best-effort observer failures are logged instead of disappearing."""
+        strategy = MockStrategy(event_handler=RaisingEventHandler(event=StrategyEvent.ON_POST_TEARDOWN))
+
+        with caplog.at_level(logging.ERROR):
+            result = await strategy.execute_with_context_async(context=MockContext())
+
+        assert result == "success"
+        assert "on_post_teardown observer failed" in caplog.text
+        assert "RaisingEventHandler" in caplog.text
+
+    @pytest.mark.parametrize("event", [StrategyEvent.ON_PRE_VALIDATE, StrategyEvent.ON_POST_VALIDATE])
+    async def test_validation_observer_failure_fails_validation(self, event: StrategyEvent):
+        """A validation observer failure surfaces as a validation error."""
+        strategy = MockStrategy(event_handler=RaisingEventHandler(event=event))
+
+        with pytest.raises(ValueError, match="Strategy context validation failed") as exc_info:
+            await strategy.execute_with_context_async(context=MockContext())
+
+        assert isinstance(exc_info.value.__cause__, RuntimeError)
+        assert str(exc_info.value.__cause__) == f"{event.value} observer failed"
+        assert strategy.teardown_calls == 0
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            StrategyEvent.ON_PRE_SETUP,
+            StrategyEvent.ON_POST_SETUP,
+            StrategyEvent.ON_PRE_EXECUTE,
+            StrategyEvent.ON_POST_EXECUTE,
+        ],
+    )
+    async def test_execution_observer_failure_fails_execution(self, event: StrategyEvent):
+        """An execution observer failure fails the run, and teardown still happens."""
+        strategy = MockStrategy(event_handler=RaisingEventHandler(event=event))
+
+        with pytest.raises(RuntimeError, match=f"{event.value} observer failed") as exc_info:
+            await strategy.execute_with_context_async(context=MockContext())
+
+        assert str(exc_info.value.__cause__) == f"{event.value} observer failed"
+        assert strategy.teardown_calls == 1
+
+    async def test_every_observer_runs_and_all_failures_are_raised(self):
+        """All observers run, and several failures are raised together."""
+        calls: list[str] = []
+
+        class FirstFailingHandler(StrategyEventHandler[MockContext, str]):
+            async def on_event_async(self, event_data: StrategyEventData[MockContext, str]) -> None:
+                if event_data.event is StrategyEvent.ON_PRE_VALIDATE:
+                    calls.append("first")
+                    raise RuntimeError("first failed")
+
+        class SecondFailingHandler(StrategyEventHandler[MockContext, str]):
+            async def on_event_async(self, event_data: StrategyEventData[MockContext, str]) -> None:
+                if event_data.event is StrategyEvent.ON_PRE_VALIDATE:
+                    calls.append("second")
+                    raise KeyError("second failed")
+
+        strategy = MockStrategy(event_handler=FirstFailingHandler())
+        strategy._register_event_handler(SecondFailingHandler())
+
+        with pytest.raises(ValueError, match="Strategy context validation failed") as exc_info:
+            await strategy.execute_with_context_async(context=MockContext())
+
+        group = exc_info.value.__cause__
+        assert isinstance(group, ExceptionGroup)
+        assert {type(error) for error in group.exceptions} == {RuntimeError, KeyError}
+        assert sorted(calls) == ["first", "second"]
 
     async def test_execute_with_context_extracts_root_cause(self):
         """Test that chained exceptions show root cause in error message."""
