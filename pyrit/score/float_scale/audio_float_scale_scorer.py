@@ -36,7 +36,7 @@ class AudioFloatScaleScorer(MessageFloatScaleScorer):
 
         Raises:
             ValueError: If text_capable_scorer is not a FloatScaleScorer, does not support text,
-                or requires stored conversation history.
+                requires stored conversation history, or cannot score loose content.
         """
         _validate_wrapped_scorer(
             text_capable_scorer, parameter="text_capable_scorer", expected_type=FloatScaleScorer, data_type="text"

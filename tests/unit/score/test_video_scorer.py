@@ -1057,6 +1057,18 @@ def _text_float_scale_scorer() -> MockFloatScaleScorer:
             },
             "TrueFalseFallbackScorer wraps scorers that do not support it: SubStringScorer supports \\['text'\\]",
         ),
+        (
+            VideoTrueFalseScorer,
+            lambda: {
+                "image_capable_scorer": TrueFalseInverterScorer(
+                    scorer=TrueFalseCompositeScorer(
+                        aggregator=TrueFalseScoreAggregator.OR,
+                        scorers=[MockTrueFalseScorer(), SubStringScorer(substring="yes")],
+                    )
+                )
+            },
+            "TrueFalseInverterScorer wraps scorers that do not support it: SubStringScorer supports \\['text'\\]",
+        ),
     ],
 )
 def test_video_scorer_rejects_wrong_wrapped_scorer(video_scorer_type, kwargs, match):
