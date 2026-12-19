@@ -24,7 +24,11 @@ def _committed_table_names() -> set[str]:
     for cell in notebook["cells"]:
         if cell["cell_type"] != "code" or "get_scorer_info()" not in "".join(cell["source"]):
             continue
-        text = "".join("".join(output.get("text", [])) for output in cell.get("outputs", []))
+        text = "".join(
+            "".join(output.get("text", []))
+            for output in cell.get("outputs", [])
+            if output.get("output_type") == "stream" and output.get("name") == "stdout"
+        )
         lines = text.splitlines()
         # The first line is the header; the first column holds the scorer name.
         return {line.split()[0] for line in lines[1:] if line.strip()}
