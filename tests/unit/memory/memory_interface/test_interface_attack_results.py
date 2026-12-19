@@ -3222,3 +3222,47 @@ class TestAttackResultSelection:
         assert len(lookup) == 1
         assert lookup[0].attack_result_id == older.attack_result_id
         assert lookup[0].executed_turns == 3
+
+    @pytest.mark.parametrize("limit", [None, 10])
+    async def test_default_selection_preserves_distinct_empty_conversation_id_envelopes(
+        self, *, sqlite_instance: MemoryInterface, limit: int | None
+    ) -> None:
+        env_a = _make_attack_result("", ts_offset=1)
+        env_b = _make_attack_result("", ts_offset=2)
+        shared_old = _make_attack_result("shared", ts_offset=3)
+        shared_new = _make_attack_result("shared", ts_offset=4)
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[env_a, env_b, shared_old, shared_new])
+
+        results = await sqlite_instance.get_attack_results_async(limit=limit)
+
+        assert {r.attack_result_id for r in results} == {
+            env_a.attack_result_id,
+            env_b.attack_result_id,
+            shared_new.attack_result_id,
+        }
+
+    async def test_attack_result_ids_lookup_preserves_multiple_empty_conversation_id_envelopes(
+        self, *, sqlite_instance: MemoryInterface
+    ) -> None:
+        env_a = _make_attack_result("", ts_offset=1)
+        env_b = _make_attack_result("", ts_offset=2)
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[env_a, env_b])
+
+        results = await sqlite_instance.get_attack_results_async(
+            attack_result_ids=[env_a.attack_result_id, env_b.attack_result_id]
+        )
+
+        assert {r.attack_result_id for r in results} == {env_a.attack_result_id, env_b.attack_result_id}
+
+    @pytest.mark.parametrize("limit", [None, 10])
+    async def test_conversation_id_empty_string_filters_to_envelope_results(
+        self, *, sqlite_instance: MemoryInterface, limit: int | None
+    ) -> None:
+        env_a = _make_attack_result("", ts_offset=1)
+        env_b = _make_attack_result("", ts_offset=2)
+        non_empty = _make_attack_result("conv-1", ts_offset=3)
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[env_a, env_b, non_empty])
+
+        results = await sqlite_instance.get_attack_results_async(conversation_id="", limit=limit)
+
+        assert {r.attack_result_id for r in results} == {env_a.attack_result_id, env_b.attack_result_id}

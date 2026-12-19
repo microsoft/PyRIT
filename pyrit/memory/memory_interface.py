@@ -8639,7 +8639,7 @@ class MemoryInterface(abc.ABC):
             list[Any]: SQLAlchemy conditions for populated scalar filters.
         """
         conditions: list[Any] = []
-        if query.conversation_id:
+        if query.conversation_id is not None:
             conditions.append(AttackResultEntry.conversation_id == query.conversation_id)
         validate_text_search(value=query.objective, pattern=query.objective_pattern)
         if query.objective or query.objective_pattern is not None:
@@ -8938,6 +8938,7 @@ class MemoryInterface(abc.ABC):
                 .select_from(newer)
                 .where(
                     and_(
+                        AttackResultEntry.conversation_id != "",
                         newer.c.conversation_id == AttackResultEntry.conversation_id,
                         or_(
                             newer.c.timestamp > AttackResultEntry.timestamp,
@@ -8989,13 +8990,16 @@ class MemoryInterface(abc.ABC):
         Returns:
             list[AttackResult]: Deduplicated attack results.
         """
-        seen: dict[str, AttackResultEntry] = {}
+        seen: dict[tuple[str, str], AttackResultEntry] = {}
         for entry in entries:
-            prev = seen.get(entry.conversation_id)
+            # Empty conversation_id marks conversationless envelopes (e.g. SequentialAttack)
+            # and must not collapse distinct attack results into one shared bucket.
+            key = ("conv", entry.conversation_id) if entry.conversation_id else ("id", str(entry.id))
+            prev = seen.get(key)
             # Timestamp ties break by the greater id, the same rule the
             # paginated SQL anti-join applies, so both paths keep one row.
             if prev is None or (entry.timestamp, str(entry.id)) > (prev.timestamp, str(prev.id)):
-                seen[entry.conversation_id] = entry
+                seen[key] = entry
         return [entry.get_attack_result() for entry in seen.values()]
 
     def _execute_get_unique_attack_labels(
