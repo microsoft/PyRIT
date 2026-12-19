@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from pyrit.backend.models import FieldError, ProblemDetail
 from pyrit.backend.models.common import CursorStr, IdentifierStr, SaveabilityResponse
+from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
 from pyrit.backend.models.techniques import (
     CreateTechniqueRequest,
     TechniqueConfiguration,
@@ -23,10 +24,14 @@ from pyrit.backend.models.techniques import (
 from pyrit.backend.routes.common import (
     DELETE_ENTRY_RESPONSES,
     NOT_SAVEABLE_PROBLEM_TYPE,
+    SAVED_RECIPE_RESPONSES,
+    UPDATE_SAVED_ENTRY_RESPONSES,
     ExpectedHash,
     delete_refusals_as_http,
     not_saveable_response,
+    read_saved_entry_async,
     saved_entry_owner_from_request,
+    update_saved_entry_route_async,
 )
 from pyrit.backend.services.technique_edit_service import TechniqueEditService
 from pyrit.backend.services.technique_service import get_technique_service
@@ -128,6 +133,40 @@ async def delete_technique_async(*, name: IdentifierStr, request: Request, expec
         )
     if removed is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Technique '{name}' not found")
+
+
+@router.get("/{name}/recipe", response_model=SavedEntryResponse, responses=SAVED_RECIPE_RESPONSES)
+async def get_saved_technique_recipe_async(*, name: IdentifierStr, request: Request) -> SavedEntryResponse:
+    """
+    Get a saved technique's recipe and its file version, to change it with PUT on the technique.
+
+    Returns:
+        SavedEntryResponse: The file's version, problem, and recipe.
+
+    Raises:
+        HTTPException: 404 if no saved technique you can see has the name, 503 if storage can't be read.
+    """
+    return await read_saved_entry_async(
+        kind=RegistryRecipeKind.TECHNIQUES, name=name, request=request, running_only=True
+    )
+
+
+@router.put("/{name}", response_model=SavedEntryUpdateResponse, responses=UPDATE_SAVED_ENTRY_RESPONSES)
+async def update_saved_technique_async(
+    *, name: IdentifierStr, body: UpdateSavedEntryRequest, request: Request
+) -> SavedEntryUpdateResponse | JSONResponse:
+    """
+    Change a saved technique: send the recipe its GET returned, changed, with its version.
+
+    The technique is rebuilt with your rights through the API that creates one, and replaces the running one. Its
+    name, its class or attack type, and who saved it stay the same.
+
+    Returns:
+        SavedEntryUpdateResponse | JSONResponse: The recipe as written, or a not-saveable problem response.
+    """
+    return await update_saved_entry_route_async(
+        kind=RegistryRecipeKind.TECHNIQUES, name=name, body=body, request=request, running_only=True
+    )
 
 
 @router.get("/{name}/configuration", response_model=TechniqueConfiguration)
