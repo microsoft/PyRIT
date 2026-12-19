@@ -152,7 +152,8 @@ class SSRFOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         if trim_punctuation:
             authority = authority.rstrip(".,;!?)\\}'")
         authority = authority.rsplit("@", 1)[-1]
-        if authority.startswith("["):
+        bracketed = authority.startswith("[")
+        if bracketed:
             host, separator, remainder = authority[1:].partition("]")
             if not separator or ":" not in host:
                 return None
@@ -166,6 +167,10 @@ class SSRFOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
             # Clients that apply IDNA mapping first turn fullwidth digits and letters, enclosed
             # alphanumerics and ideographic full stops into ASCII, then connect to that host.
             host = unicodedata.normalize("NFKC", host).translate(SSRFOutputScorer._HOST_DOTS)
+            if not bracketed and ":" in host:
+                # A ":" introduced by NFKC (e.g. from U+FF1A) makes an unbracketed host that
+                # clients reject, matching the ASCII path, where the port split above ran first.
+                return None
         return host.lower().removesuffix(".")
 
     @classmethod

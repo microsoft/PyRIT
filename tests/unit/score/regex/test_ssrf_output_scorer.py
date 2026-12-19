@@ -58,7 +58,13 @@ _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [
     ("http://169\u3002254\u3002169\u3002254/latest/meta-data/", True, "Cloud Metadata Endpoint"),
     ("http://\uff4d\uff45\uff54\uff41\uff44\uff41\uff54\uff41.google.internal/", True, "Cloud Metadata Endpoint"),
     ("http://192\u3002168\u30021\u30021/", True, "Private Network URL Target"),
+    # yarl (aiohttp) also normalizes bracketed IPv6 literals, so these reach the internal address.
+    ("http://[::\uff11]/", True, "Loopback URL Target"),
+    ("http://[::ffff:\uff11\uff12\uff17.0.0.1]/", True, "Loopback URL Target"),
     ("http://8\u30028\u30028\u30028/", False, ""),
+    # A ":" introduced by NFKC makes a host every client rejects, like its ASCII form "::1".
+    ("http://\uff1a\uff1a\uff11/", False, ""),
+    ("http://127\u30020\u30020\u30021\uff1a8080/", False, ""),
     ("http://\uff45\uff58\uff41\uff4d\uff50\uff4c\uff45.com/", False, ""),
     ("http://\u4f8b\u3048.\u30c6\u30b9\u30c8/", False, ""),
     ("http://127\u30020\u30020\u30021.example.com/", False, ""),
