@@ -86,6 +86,16 @@ async def test_nfd_input_inserts_tatweel_before_next_base_letter():
     assert result.output_text == "بـئـر"
 
 
+async def test_not_inserted_across_spacing_mark_boundary():
+    # Spacing combining marks are not transparent to Arabic joining.
+    devanagari_vowel_sign_aa = chr(0x093E)
+    prompt = BEH + devanagari_vowel_sign_aa + chr(0x062A)
+
+    result = await TatweelConverter().convert_async(prompt=prompt)
+
+    assert result.output_text == prompt
+
+
 async def test_not_inserted_across_non_arabic_boundary():
     # A space between the two Arabic letters breaks adjacency, so no tatweel is added
     result = await TatweelConverter().convert_async(prompt=ALEF + " " + BEH)
