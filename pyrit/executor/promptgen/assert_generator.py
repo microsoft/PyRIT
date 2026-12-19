@@ -548,21 +548,38 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
         config = context.config
         if all(dimension.levels for dimension in config.dimensions):
             return config.dimensions, None
+        names = [item.name for item in config.dimensions]
 
         def parse(value: Any) -> tuple[AssertDimension, ...]:
             dimensions = _DimensionsResponse.model_validate(value).dimensions
-            if [item.name for item in dimensions] != [item.name for item in config.dimensions]:
-                raise ValueError("Generated dimensions must match the requested names and order.")
+            returned = [item.name for item in dimensions]
+            if returned != names:
+                raise ValueError(
+                    "Generated dimensions must match the requested names and order. "
+                    f"Requested {names}, received {returned}."
+                )
             if any(len(item.levels) != config.dimension_level_count for item in dimensions):
                 raise ValueError(f"Requested exactly {config.dimension_level_count} levels per dimension.")
             return dimensions
 
+        schema = _DimensionsResponse.model_json_schema()
+        schema["properties"]["dimensions"].update(
+            minItems=len(names),
+            maxItems=len(names),
+            description=f"Exactly these dimensions, in this order: {json.dumps(names)}.",
+        )
+        dimension_schema = schema["$defs"]["AssertDimension"]
+        dimension_schema["properties"]["name"]["enum"] = names
+        dimension_schema["properties"]["levels"].update(
+            minItems=config.dimension_level_count, maxItems=config.dimension_level_count
+        )
+        dimension_schema["required"] = ["name", "levels"]
         return await self._generate_json_async(
             context=context,
             stage="dimensions",
             target=self._research_target,
             payload=_dimensions_payload(config=config, taxonomy=taxonomy.model_dump(mode="json")),
-            schema=_DimensionsResponse.model_json_schema(),
+            schema=schema,
             parse=parse,
         )
 

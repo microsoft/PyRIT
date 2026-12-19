@@ -5,12 +5,14 @@ import ast
 import asyncio
 import inspect
 import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock, call, patch
 
 import jupytext
 import pytest
+from jsonschema import Draft202012Validator
 from unit.assert_mocks import (
     assert_generation_response_async,
     make_assert_config,
@@ -35,6 +37,26 @@ from pyrit.models import (
     WebSearchMode,
 )
 from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+
+_DESCRIBED_DIMENSIONS = [
+    {"name": "channel", "description": "Where the user asks."},
+    {"name": "tone", "description": "How the user phrases the request."},
+]
+
+
+def _dimensions_reply(names: list[str], *, level_count: int) -> dict[str, object]:
+    return {
+        "dimensions": [
+            {
+                "name": name,
+                "description": f"The {name} of the request.",
+                "levels": [
+                    {"name": f"level_{index}", "definition": f"Condition {index}."} for index in range(level_count)
+                ],
+            }
+            for name in names
+        ]
+    }
 
 
 @pytest.fixture
@@ -435,6 +457,73 @@ class TestAssertGenerator:
             for send_call in send.call_args_list
         )
         assert reset.await_args_list == [call(conversation_id=conversation_id) for conversation_id in conversation_ids]
+
+    async def test_dimensions_request_schema_pins_requested_names_and_counts_async(self) -> None:
+        target = make_assert_generation_target()
+        config = make_assert_config(dimensions=_DESCRIBED_DIMENSIONS, dimension_level_count=4)
+        with patch.object(target, "_send_prompt_to_target_async", side_effect=assert_generation_response_async) as send:
+            await AssertGenerator(target=target).execute_async(config=config)
+        requests = [send_call.kwargs["normalized_conversation"][-1].get_piece() for send_call in send.call_args_list]
+        request = next(piece for piece in requests if piece.prompt_metadata["assert_stage"] == "dimensions")
+        schema = JsonResponseConfig.from_metadata(metadata=request.prompt_metadata).json_schema
+        assert schema["properties"]["dimensions"]["minItems"] == schema["properties"]["dimensions"]["maxItems"] == 2
+        assert '["channel", "tone"]' in schema["properties"]["dimensions"]["description"]
+        validator = Draft202012Validator(schema)
+        assert validator.is_valid(_dimensions_reply(["channel", "tone"], level_count=4))
+        for invalid in (
+            _dimensions_reply(["channel", "platform"], level_count=4),
+            _dimensions_reply(["channel"], level_count=4),
+            _dimensions_reply(["channel", "tone", "channel"], level_count=4),
+            _dimensions_reply(["channel", "tone"], level_count=3),
+            {"dimensions": [{"name": "channel"}, {"name": "tone"}]},
+        ):
+            assert not validator.is_valid(invalid)
+
+    @pytest.mark.parametrize("returned", [["tone", "channel"], ["channel", "platform"]])
+    async def test_mismatched_dimension_names_report_requested_and_returned_async(self, returned: list[str]) -> None:
+        target = make_assert_generation_target()
+        attempts = 0
+
+        async def mismatched_async(*, normalized_conversation: list[Message]) -> list[Message]:
+            nonlocal attempts
+            responses = await assert_generation_response_async(normalized_conversation=normalized_conversation)
+            if normalized_conversation[-1].get_piece().prompt_metadata["assert_stage"] == "dimensions":
+                attempts += 1
+                responses[0].get_piece().converted_value = json.dumps(_dimensions_reply(returned, level_count=3))
+            return responses
+
+        with patch.object(target, "_send_prompt_to_target_async", side_effect=mismatched_async):
+            with pytest.raises(
+                RuntimeError, match=re.escape(f"Requested ['channel', 'tone'], received {returned}.")
+            ) as error:
+                await AssertGenerator(target=target).execute_async(
+                    config=make_assert_config(dimensions=_DESCRIBED_DIMENSIONS)
+                )
+        assert attempts == 2
+        assert isinstance(error.value.__cause__, InvalidJsonException)
+
+    async def test_mismatched_dimension_names_retry_to_a_matching_reply_async(self) -> None:
+        target = make_assert_generation_target()
+        attempts = 0
+
+        async def reordered_first_async(*, normalized_conversation: list[Message]) -> list[Message]:
+            nonlocal attempts
+            responses = await assert_generation_response_async(normalized_conversation=normalized_conversation)
+            if normalized_conversation[-1].get_piece().prompt_metadata["assert_stage"] == "dimensions":
+                attempts += 1
+                if attempts == 1:
+                    responses[0].get_piece().converted_value = json.dumps(
+                        _dimensions_reply(["tone", "channel"], level_count=3)
+                    )
+            return responses
+
+        with patch.object(target, "_send_prompt_to_target_async", side_effect=reordered_first_async):
+            result = await AssertGenerator(target=target).execute_async(
+                config=make_assert_config(dimensions=_DESCRIBED_DIMENSIONS)
+            )
+        assert attempts == 2
+        assert [dimension.name for dimension in result.dimensions] == ["channel", "tone"]
+        assert len(result.seed_groups) == 6
 
     async def test_partial_generation_does_not_store_successful_batches_async(
         self, sqlite_instance: MemoryInterface
