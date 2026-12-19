@@ -203,7 +203,7 @@ export function scenarioPresetInUse(error: ApiError): ScenarioPresetInUse | null
 /** Respect a server-directed cooldown before a user retries a busy read. */
 export function retryAfterMilliseconds(error: unknown): number {
   if (!isAxiosError(error) || error.response?.status !== 503) return 0
-  const header: unknown = error.response.headers?.['retry-after']
+  const header: unknown = error.response.headers['retry-after']
   if (typeof header !== 'string' && typeof header !== 'number') return 0
   const seconds = Number(header)
   if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000

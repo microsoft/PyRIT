@@ -71,7 +71,7 @@ function ToolPieceEditor({ piece, disabled, onChange }: Pick<DraftPieceEditorPro
           <Field key={field} label={field}>
             <Textarea
               disabled={disabled}
-              value={typeof value === 'string' ? value : JSON.stringify(value) ?? ''}
+              value={value === undefined ? '' : typeof value === 'string' ? value : JSON.stringify(value)}
               onChange={(_event, changed) => update(JSON.stringify(container === nested
                 ? { ...data, function: { ...nested, [key]: changed.value } }
                 : { ...data, [key]: changed.value }))}

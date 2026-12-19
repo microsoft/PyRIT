@@ -2443,6 +2443,7 @@ def _try_instantiate_converter(converter_name: str):
         "VigenereConverter": {"key": "testvalue"},
         "PortaConverter": {"key": "testvalue"},
         "ColumnarTranspositionConverter": {"key": "testvalue"},
+        "FourSquareConverter": {"top_right_key": "testvalue", "bottom_left_key": "keyword"},
         "GridCompositeConverter": {"innocuous_images": ["a.png", "b.png", "c.png"]},
         "FencedCodeConverter": {"languages": ["python"]},
     }

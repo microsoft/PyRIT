@@ -182,6 +182,7 @@ function RowMenu({
   const copy = (): void => {
     if (!copyable) return
     const clipboard = navigator.clipboard
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- navigator.clipboard is unavailable in insecure contexts and older browsers despite the lib type
     if (!clipboard?.writeText) {
       toast("Couldn't copy the text.", 'error')
       return
@@ -343,7 +344,7 @@ function SeedRow({
 
   const main = detail.detail ? rowMainMember(detail.detail.members, item.preview_seed_id) : null
   const fullText = expanded && item.preview_truncated && main?.data_type === 'text'
-  const text = fullText && main ? main.value : item.preview
+  const text = fullText ? main.value : item.preview
   const loadingFullText = expanded && item.preview_truncated && !detail.detail && detail.error == null && !detail.notFound
   const mediaIds = new Set(item.preview_media.map((media) => media.id))
   const showText = item.preview_seed_id == null || !mediaIds.has(item.preview_seed_id)
