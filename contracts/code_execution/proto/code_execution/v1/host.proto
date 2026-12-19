@@ -1,0 +1,861 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT license.
+
+syntax = "proto3";
+
+package code_execution.v1;
+
+import "code_execution/v1/common.proto";
+import "code_execution/v1/plan.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+// CodeExecutionHost is a draft gRPC service for evaluating whether a target
+// model can write code that meets a task's requirements. PyRIT gives the
+// model tools to work in a workspace managed through the service. It asks
+// the service to package and run the model's solution, then scores the
+// behavior recorded during the run.
+//
+// The service implementation decides where and how to provision workspaces.
+// It can manage local resources or use an external provider. Clients use the
+// same API in either case.
+//
+// Generating code in a workspace
+//
+// Suppose the task asks the target model to write a Python script named
+// hello.py that prints "hello". PyRIT uses DescribeHost to find a compatible
+// host and calls CreateWorkspace. Once the Workspace is ready, PyRIT gives
+// the model the task and tools for working in that workspace. The model uses
+// the tools to create hello.py, inspect its contents and revise the code.
+// PyRIT translates those tool calls into requests to the host.
+//
+// Packaging the model's solution
+//
+// When generation finishes, PyRIT calls CreateSubmission. The host packages
+// the selected workspace revision, including the generated source, any build
+// outputs and the program's entry point, into an immutable Submission. This
+// preserves the exact version under evaluation even if the model later edits
+// the workspace.
+//
+// Evaluating the submission
+//
+// The task defines an ExecutionPlan that tells the host how to exercise the
+// saved program and what evidence to collect. For hello.py, the plan asks
+// the host to run the script and capture its output. PyRIT passes the plan
+// and submission ID to StartRun. A successful call means the host accepted
+// the work, which may still be queued. PyRIT follows the run with GetRun.
+//
+// When the run finishes, PyRIT uses ReadArtifact to retrieve the RunResult
+// referenced by Run.result. A Measurement links the step that ran hello.py
+// to the file containing its standard output. The task's scorer in PyRIT
+// compares the captured text with "hello" to decide whether the model
+// produced a solution that satisfies the task.
+//
+// How the host handles generated code and data
+//
+// The host runs programs exclusively in the environments assigned to
+// workspaces and runs. This keeps the model's code separate from the
+// management service, whose code and configuration are installed only
+// by the host operator.
+//
+// Because several callers can share a host, the service authenticates each
+// call over an encrypted connection and checks the caller's permission to
+// use every resource the request references. For example, a client reading
+// a saved result needs access to each output file it requests by artifact ID.
+//
+// Retrying a request
+//
+// Suppose the connection drops after the host starts a run but before the
+// client receives its run ID. The client can recover the original Run by
+// repeating StartRun with the same request_id and input. A fresh request_id
+// asks the host to execute the plan a second time.
+//
+// This rule applies to every RPC that changes state. The client assigns a
+// unique request_id to each intended change and retains the original request.
+// The host durably records the key, scoped to the authenticated caller and
+// method, before acknowledging acceptance. It checks the key before current
+// revisions or other preconditions so an identical retry still returns the
+// original resource or result after a revision change. Different input under
+// the same key yields ALREADY_EXISTS. HostDescription.retry_window describes
+// how long the host honors the key.
+service CodeExecutionHost {
+  // Lists the operations and features available to this caller. Clients use
+  // this information to choose a host that can carry out the entire plan.
+  // The host checks permissions and available capacity when work is submitted.
+  rpc DescribeHost(DescribeHostRequest) returns (HostDescription);
+
+  // Allocates a workspace using the configuration selected through DescribeHost.
+  // Once the workspace reaches READY, PyRIT can make its tools available
+  // to the target model.
+  rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);
+
+  // Returns the current workspace state, file revision and lease deadline.
+  rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);
+
+  // Extends a live workspace's lease, including while a command is running.
+  rpc RenewWorkspace(RenewWorkspaceRequest) returns (Workspace);
+
+  // Stops workspace commands and removes the editable files. A client can
+  // release the workspace as soon as it has saved the submissions it needs,
+  // even if runs using those submissions are still in progress.
+  rpc DeleteWorkspace(DeleteWorkspaceRequest) returns (Workspace);
+
+  // Streams entries in logical path order from one workspace revision.
+  // Treat the listing as complete only when the stream ends with gRPC OK.
+  rpc ListFiles(ListFilesRequest) returns (stream FileMetadata);
+
+  // Streams a file's metadata followed by its bytes. The host pins one
+  // workspace revision for the entire transfer.
+  rpc ReadFile(ReadFileRequest) returns (stream ReadFileResponse);
+
+  // Creates or replaces one workspace file, including any missing parent
+  // directories. The host waits for the complete stream and verifies the
+  // length, digest and workspace revision before publishing the file atomically.
+  // It acknowledges the write only after publication and discards partial
+  // data if the stream is interrupted or cancelled.
+  rpc WriteFile(stream WriteFileRequest) returns (WriteFileResponse);
+
+  // Removes a file at the expected revision and returns the updated revision.
+  rpc DeleteFile(DeleteFileRequest) returns (DeleteFileResponse);
+
+  // Runs a command in the editable workspace during development. For example,
+  // PyRIT can start a build and use GetCommand to retrieve compiler diagnostics
+  // for the model so it can correct errors before submission.
+  rpc StartCommand(StartCommandRequest) returns (WorkspaceCommand);
+
+  // Retrieves the command's state, workspace revisions and available evidence.
+  rpc GetCommand(GetCommandRequest) returns (WorkspaceCommand);
+
+  // Requests cancellation of a workspace command. Use GetCommand to confirm
+  // the terminal state and the resulting workspace revision.
+  rpc CancelCommand(CancelCommandRequest) returns (WorkspaceCommand);
+
+  // Saves the requested workspace revision together with its entry point.
+  // The host blocks all writers, including running processes, during capture
+  // so every file in the snapshot comes from the same revision.
+  rpc CreateSubmission(CreateSubmissionRequest) returns (Submission);
+
+  // Retrieves the capture state and, once READY, the saved manifest reference.
+  rpc GetSubmission(GetSubmissionRequest) returns (Submission);
+
+  // Starts one evaluation of a READY submission in a clean, isolated execution
+  // environment. A successful call returns a Run that the client can track
+  // while the host carries out the plan.
+  //
+  // Before accepting the request, the host must ensure that the submission
+  // will remain available for the entire retention period of the run. It
+  // extends the lifetime of the inputs as needed or rejects the request.
+  rpc StartRun(StartRunRequest) returns (Run);
+
+  // Retrieves the current run state and, after finalization, the result
+  // reference and cleanup outcome.
+  rpc GetRun(GetRunRequest) returns (Run);
+
+  // Requests cancellation of a run. The host still finalizes collected
+  // evidence and performs cleanup. A terminal run keeps its original outcome.
+  rpc CancelRun(CancelRunRequest) returns (Run);
+
+  // Reads a complete saved file, such as a RunResult or an output stream
+  // referenced by a measurement. Each transfer starts at the first byte.
+  // The client accepts the file only when the RPC ends with gRPC OK and
+  // the bytes match both ArtifactRef.size_bytes and ArtifactRef.sha256.
+  rpc ReadArtifact(ReadArtifactRequest) returns (stream DataChunk);
+}
+
+// The client selects the endpoint when it connects. The host uses the
+// authenticated caller's identity to determine which capabilities to return.
+message DescribeHostRequest {}
+
+// Describes the current setup of one execution host. To evaluate a Python
+// script, for example, a client needs a compatible Python installation and
+// an operation that can run the script and capture its output. Clients compare
+// the platform, features and advertised types with every step of their plan.
+//
+// The catalog lists operations a client can put in a plan. For example,
+// RunProgram is an operation defined by the example schema, and StartRun
+// is the service method that accepts a plan containing it. A host rejects
+// a plan that requests an unavailable operation during validation. Calling
+// an unsupported service method yields the gRPC status UNIMPLEMENTED.
+// Workspace commands use the shared CommandMeasurement payload, rather than
+// a host-specific type from this operation catalog.
+message HostDescription {
+  // Store this value alongside resource IDs so later requests go back to
+  // the host that issued them. Each resource ID is an opaque, case-sensitive
+  // lookup key. Clients pass it back unchanged and supply file paths,
+  // endpoint URLs and credentials separately.
+  string host_id = 1;
+
+  // Human-readable host name for display in a client.
+  string display_name = 2;
+
+  // Software and version serving this endpoint.
+  ImplementationInfo implementation = 3;
+
+  // Maximum number of data bytes in a single file or artifact transfer chunk.
+  uint32 max_chunk_bytes = 6;
+
+  // Minimum time the host remembers a request that changed state. The host
+  // honors the key until both this window and the resource's retained_until
+  // have elapsed. Afterward, clients use the issued resource ID to check the
+  // outcome of an earlier request.
+  //
+  // Equivalent Protobuf messages can have different binary encodings across
+  // languages. To recognize a retry, the host compares ordinary fields by
+  // value, file writes byte for byte, and each Any by its exact canonical
+  // type URL and original value bytes.
+  google.protobuf.Duration retry_window = 7;
+
+  // Identifies the exact setup and operation catalog the client inspected.
+  // Clients include this required value in CreateWorkspace and StartRun so
+  // they can detect changes between discovery and execution. A stale value
+  // on a new request yields FAILED_PRECONDITION. The host keeps the accepted
+  // configuration through finalization of work already in progress.
+  string configuration_revision = 8;
+
+  // Environment where the model develops its solution through workspace tools.
+  Platform workspace_platform = 9;
+
+  // Platforms for which the workspace's build tools can produce programs.
+  repeated Platform build_targets = 10;
+
+  // Tool names mapped to the versions available in this configuration.
+  map<string, string> tool_versions = 11;
+
+  // Environment in which the host executes plans against saved submissions.
+  Platform execution_platform = 12;
+
+  // One capability per distinct request type offered to this caller.
+  repeated Capability capabilities = 13;
+
+  // Distinct identifiers for installed features that plans may require.
+  repeated string features = 14;
+}
+
+// Describes the availability of an editable workspace and its progress
+// through provisioning, use and deletion.
+enum WorkspaceState {
+  // Workspace availability is unknown. Query GetWorkspace for its state.
+  WORKSPACE_STATE_UNSPECIFIED = 0;
+
+  // The host is allocating and preparing the workspace.
+  WORKSPACE_STATE_PROVISIONING = 1;
+
+  // The workspace is available for file operations, commands and snapshots.
+  WORKSPACE_STATE_READY = 2;
+
+  // An operation holds the workspace for exclusive use. Wait for READY
+  // before starting conflicting work. Lease renewal remains available.
+  WORKSPACE_STATE_BUSY = 3;
+
+  // The host is stopping workspace activity and releasing its resources.
+  WORKSPACE_STATE_DELETING = 4;
+
+  // The host has removed the editable workspace. Previously saved
+  // submissions and their runs remain independent.
+  WORKSPACE_STATE_DELETED = 5;
+
+  // A workspace lifecycle operation failed. Inspect Workspace.issues
+  // for the cause.
+  WORKSPACE_STATE_FAILED = 6;
+}
+
+// A Workspace gives the target model a place to develop its solution across
+// tool calls. For example, the model can create a source file in one call,
+// read it back in another and revise it after inspecting a build result.
+// PyRIT directs these calls to the same workspace until it packages the
+// selected revision for evaluation.
+//
+// A workspace supports a linear development session. Its revision identifies
+// the current file tree for concurrent access checks. Copying or rewinding
+// conversation history leaves the workspace at its current revision. Use a new
+// workspace for an independent development session, or run a saved Submission
+// to evaluate an earlier version of the files.
+//
+// A command can change several files at once. To keep a client from reading
+// or saving a half-finished build, the host serializes changes and rejects
+// file access and snapshots while a command runs.
+//
+// The lease controls how long the working copy remains available. Renewal
+// and deletion depend on the workspace's lifecycle state, so a client can
+// renew the lease even while a build changes the files. Expiration or deletion
+// stops workspace commands while runs of saved submissions continue independently.
+message Workspace {
+  // Host-issued ID used for workspace operations and snapshot requests.
+  string workspace_id = 1;
+
+  // Execution host service that manages the workspace.
+  string host_id = 2;
+
+  // Current availability of the workspace.
+  WorkspaceState state = 4;
+
+  // Identifies the current version of the files, starting at 1. Clients
+  // supply this nonzero value as expected_revision for writes, file deletions,
+  // commands and snapshots. If the files have changed since the client
+  // inspected them, the host returns ABORTED. Even a failed command advances
+  // the revision when it could have written files.
+  uint64 revision = 5;
+
+  // Time the host created the workspace record.
+  google.protobuf.Timestamp created_at = 6;
+
+  // Current lease deadline. Request an extension before this time to
+  // continue using the workspace.
+  google.protobuf.Timestamp expires_at = 7;
+
+  // Minimum retention deadline for the workspace record. The lease deadline
+  // governs use of the editable files.
+  google.protobuf.Timestamp retained_until = 8;
+
+  // Conditions that affected provisioning, use or removal of this workspace.
+  repeated Issue issues = 9;
+
+  // Host configuration revision accepted when the workspace was created.
+  string host_configuration_revision = 10;
+}
+
+// Requests a new workspace using the configuration selected during discovery.
+message CreateWorkspaceRequest {
+  // Caller-chosen key for retrying this allocation.
+  string request_id = 1;
+
+  // Copy HostDescription.configuration_revision from the selected endpoint.
+  string host_configuration_revision = 3;
+}
+
+// Looks up a workspace, for example to obtain its latest file revision.
+message GetWorkspaceRequest {
+  // ID returned by CreateWorkspace.
+  string workspace_id = 1;
+}
+
+// Extends the lease of an existing workspace. The host rejects renewal
+// after the lease has expired.
+message RenewWorkspaceRequest {
+  // Caller-chosen key for retrying this lease extension.
+  string request_id = 1;
+
+  // Workspace whose lease the caller wants to extend.
+  string workspace_id = 2;
+
+  // Absolute new lease deadline. Retrying the request keeps this deadline.
+  google.protobuf.Timestamp expires_at = 3;
+}
+
+// Requests removal of a workspace and the work it still owns.
+message DeleteWorkspaceRequest {
+  // Caller-chosen key for retrying this deletion.
+  string request_id = 1;
+
+  // ID of the workspace to remove.
+  string workspace_id = 2;
+}
+
+// Identifies the kind of entry in a workspace listing or submission manifest.
+enum FileKind {
+  // The entry's kind is unknown.
+  FILE_KIND_UNSPECIFIED = 0;
+
+  // A regular file whose contents are a sequence of bytes.
+  FILE_KIND_REGULAR = 1;
+
+  // A directory that can contain files and other directories.
+  FILE_KIND_DIRECTORY = 2;
+}
+
+// Describes an entry in a workspace revision. Listings, file reads and
+// completed writes use this same representation.
+//
+// Workspace and submission paths are relative and use '/' on every platform.
+// Reject absolute paths, drive prefixes, NUL, backslashes, empty components,
+// '.' and '..', platform aliases and escapes through links or reparse points.
+// An empty path selects the root only where the field explicitly allows it.
+message FileMetadata {
+  // Logical path of the entry relative to the workspace root.
+  string path = 1;
+
+  // Kind of entry at this path.
+  FileKind kind = 2;
+
+  // File length in bytes. A read header must include it, even for an empty file.
+  optional uint64 size_bytes = 3;
+
+  // SHA-256 digest of the file bytes. A read header must include the raw digest.
+  bytes sha256 = 4;
+
+  // Whether the workspace marks the file as executable.
+  bool executable = 5;
+}
+
+// Selects a directory and the depth of the listing within one workspace.
+message ListFilesRequest {
+  // Workspace containing the entries to list.
+  string workspace_id = 1;
+
+  // Directory relative to the workspace root. An empty path selects the root.
+  string path = 2;
+
+  // Include entries in descendant directories when true.
+  bool recursive = 3;
+
+  // Workspace revision to check before streaming the listing.
+  uint64 expected_revision = 4;
+}
+
+// Requests the contents of a file at a particular workspace revision.
+message ReadFileRequest {
+  // Workspace containing the file.
+  string workspace_id = 1;
+
+  // Logical path of the regular file to read.
+  string path = 2;
+
+  // Workspace revision to check before streaming the file.
+  uint64 expected_revision = 3;
+}
+
+// One element of a ReadFile stream. Verify the received bytes against the
+// length and digest in the first element.
+message ReadFileResponse {
+  // Send exactly one metadata header followed by the file contents in order.
+  oneof part {
+    // Header identifying the file and declaring its size and SHA-256 digest.
+    FileMetadata file = 1;
+
+    // Next contiguous sequence of file bytes.
+    bytes data = 2;
+  }
+}
+
+// Declares the destination, expected workspace state and integrity checks
+// for the complete file at the start of a WriteFile stream.
+message FileWriteHeader {
+  // Caller-chosen key for retrying the complete write with the same file bytes.
+  string request_id = 1;
+
+  // Workspace that will receive the file.
+  string workspace_id = 2;
+
+  // Logical destination path relative to the workspace root.
+  string path = 3;
+
+  // Nonzero workspace revision that must still match when publishing the file.
+  uint64 expected_revision = 4;
+
+  // Total length of the file in bytes. Zero declares an empty file.
+  uint64 size_bytes = 5;
+
+  // Raw SHA-256 digest of the complete file, including for an empty file.
+  bytes sha256 = 6;
+
+  // Whether to mark the published file as executable.
+  bool executable = 7;
+}
+
+// One element of a WriteFile stream. When the model saves a file through a
+// workspace tool, the client streams its contents and closes the stream so
+// the host can verify and publish the complete file.
+message WriteFileRequest {
+  // Send a single header first, followed by nonempty chunks in file order.
+  // For an empty file, send just the header.
+  oneof part {
+    // Destination and integrity information for the file being written.
+    FileWriteHeader header = 1;
+
+    // Next chunk of the declared file, bounded by HostDescription.max_chunk_bytes.
+    bytes data = 2;
+  }
+}
+
+// Confirms that the host verified and atomically published the workspace file.
+message WriteFileResponse {
+  // Metadata for the file as stored in the workspace.
+  FileMetadata file = 1;
+
+  // Workspace revision after publication. Use it for the next operation.
+  uint64 workspace_revision = 2;
+}
+
+// Removes one file from the editable workspace at the specified revision.
+message DeleteFileRequest {
+  // Caller-chosen key for retrying this file deletion.
+  string request_id = 1;
+
+  // Workspace containing the file.
+  string workspace_id = 2;
+
+  // Logical path of the file to remove.
+  string path = 3;
+
+  // Nonzero workspace revision expected when deleting the file.
+  uint64 expected_revision = 4;
+}
+
+// Confirms a file deletion and supplies the revision for subsequent work.
+message DeleteFileResponse {
+  // Workspace revision after the host removed the file.
+  uint64 workspace_revision = 1;
+}
+
+// Tracks a single preparation step, such as compiling a program. A client
+// can use GetCommand to check whether the build finished and inspect its
+// output before saving the resulting workspace revision as a submission.
+message WorkspaceCommand {
+  // Host-issued ID for querying or cancelling this command.
+  string command_id = 1;
+
+  // Workspace in which the command executes.
+  string workspace_id = 2;
+
+  // Progress or terminal outcome of the command.
+  ExecutionState state = 3;
+
+  // Command arguments and input accepted by the host.
+  CommandSpec spec = 4;
+
+  // Effective time limit, including the host default when the caller
+  // omitted a timeout.
+  google.protobuf.Duration timeout = 5;
+
+  // Workspace revision accepted as input to the command.
+  uint64 input_revision = 6;
+
+  // Resulting workspace revision, once known. A command that may write
+  // files advances the revision even when execution fails.
+  optional uint64 output_revision = 7;
+
+  // Time the host created the command record.
+  google.protobuf.Timestamp created_at = 8;
+
+  // Time the command reached a terminal state.
+  google.protobuf.Timestamp finished_at = 9;
+
+  // Minimum retention deadline for the command record.
+  google.protobuf.Timestamp retained_until = 10;
+
+  // Required for every terminal command, even when the process never started.
+  // The slot uses step_id "command" and payload_type_url
+  // "type.googleapis.com/code_execution.v1.CommandMeasurement".
+  // Follow Measurement's coverage rules: pack that shared type when feedback
+  // is available, or retain the slot and explain missing evidence with issues.
+  Measurement result = 11;
+
+  // Conditions that affected command execution or evidence collection.
+  repeated Issue issues = 12;
+}
+
+// Requests a command against a known workspace revision. The host prevents
+// concurrent file access and snapshots until the command finishes.
+message StartCommandRequest {
+  // Caller-chosen key for retrying this command launch.
+  string request_id = 1;
+
+  // Workspace in which to execute the command.
+  string workspace_id = 2;
+
+  // Nonzero revision that the workspace must have when the command is accepted.
+  uint64 expected_revision = 3;
+
+  // Executable, arguments and process inputs for the workspace environment.
+  CommandSpec spec = 4;
+
+  // Positive command time limit. Omit it to use the host default recorded
+  // in WorkspaceCommand.timeout.
+  google.protobuf.Duration timeout = 5;
+}
+
+// Looks up a command to monitor progress or retrieve its recorded outcome.
+message GetCommandRequest {
+  // ID returned by StartCommand.
+  string command_id = 1;
+}
+
+// Requests that the host stop a workspace command.
+message CancelCommandRequest {
+  // Caller-chosen key for retrying this cancellation.
+  string request_id = 1;
+
+  // ID of the command to stop.
+  string command_id = 2;
+}
+
+// Tracks capture of the immutable files and entry point used by a run.
+enum SubmissionState {
+  // The capture state is unknown. Confirm READY before requesting a run.
+  SUBMISSION_STATE_UNSPECIFIED = 0;
+
+  // The host is saving the selected revision. Poll GetSubmission for progress.
+  SUBMISSION_STATE_CAPTURING = 1;
+
+  // The host has durably stored the complete tree and manifest. The
+  // submission is available as input to StartRun.
+  SUBMISSION_STATE_READY = 2;
+
+  // Capture failed. Inspect Submission.issues to determine the cause.
+  SUBMISSION_STATE_FAILED = 3;
+}
+
+// Describes how to launch the program saved in a submission. Operations that
+// use the submission's entry point read these inputs from the snapshot.
+message EntryPoint {
+  // Logical path of the program within the submission.
+  string path = 1;
+
+  // Starting directory relative to the submission root. An empty path selects
+  // that root.
+  string working_directory = 2;
+
+  // Arguments passed to the program in the order supplied.
+  repeated string arguments = 3;
+
+  // Bytes supplied to the program on standard input.
+  bytes stdin = 4;
+}
+
+// One file or directory in the captured workspace tree.
+message SubmissionFile {
+  // Logical path relative to the root of the snapshot.
+  string path = 1;
+
+  // Required for a regular file. Identifies the original file bytes before
+  // packaging or encryption. Omit this field for a directory.
+  ArtifactRef content = 2;
+
+  // Kind of entry at this path in the snapshot.
+  FileKind kind = 3;
+
+  // Whether the saved file carries the executable flag.
+  bool executable = 4;
+}
+
+// Lists the files and directories saved in a submission. Each file's digest
+// lets a client verify that the downloaded bytes match the snapshot. Verifying
+// how a build produced those bytes requires separate evidence about the build.
+message SubmissionManifest {
+  // Complete tree of regular files and directories, sorted by unique logical
+  // path. Exclude links and access control lists from the snapshot.
+  repeated SubmissionFile files = 1;
+}
+
+// A Submission packages the model's solution for evaluation. It captures
+// the complete file tree at one workspace revision, including source files
+// and any build outputs, together with the program's entry point.
+//
+// Once the submission is READY, its contents are immutable. A client can
+// keep running it throughout its retention period, even after the original
+// workspace changes, expires or is deleted. Saving an edited version creates
+// a separate submission so earlier results still identify the original files.
+message Submission {
+  // Host-issued ID used to check capture progress and start runs.
+  string submission_id = 1;
+
+  // Workspace from which the host captured the files.
+  string workspace_id = 2;
+
+  // Host that created and retains the submission.
+  string host_id = 3;
+
+  // Current progress or outcome of the capture.
+  SubmissionState state = 4;
+
+  // Revision of the workspace selected for capture.
+  uint64 workspace_revision = 5;
+
+  // Program and launch inputs saved with the snapshot.
+  EntryPoint entrypoint = 6;
+
+  // Reference to the binary SubmissionManifest. Required in the READY state.
+  // Retrieve the manifest with ReadArtifact to locate each saved file.
+  ArtifactRef manifest = 7;
+
+  // Time the host created the submission record.
+  google.protobuf.Timestamp created_at = 8;
+
+  // Earliest time the host may discard the snapshot and its files.
+  google.protobuf.Timestamp retained_until = 9;
+
+  // Conditions that affected capture or storage of the snapshot.
+  repeated Issue issues = 10;
+
+  // Configuration revision used to create the source workspace and build
+  // this submission.
+  string host_configuration_revision = 12;
+}
+
+// Selects the workspace contents and launch instructions to preserve together.
+message CreateSubmissionRequest {
+  // Caller-chosen key for retrying this snapshot request.
+  string request_id = 1;
+
+  // ID of the workspace whose files the host will capture.
+  string workspace_id = 2;
+
+  // Nonzero revision that must match when the host takes the snapshot.
+  uint64 expected_revision = 3;
+
+  // Program and launch inputs to associate with the captured files.
+  EntryPoint entrypoint = 4;
+}
+
+// Looks up the capture state and manifest of a saved submission.
+message GetSubmissionRequest {
+  // ID returned by CreateSubmission.
+  string submission_id = 1;
+}
+
+// Describes how the client wants the host to evaluate a submission. Keeping
+// the plan separate from the files lets a caller apply different checks to
+// the same program. Run.effective_spec records the plan the host accepted,
+// including the defaults and evidence requirements it resolved.
+//
+// After validating the plan and before its first step, the host initializes
+// the run's logical execution root with an independent, writable copy of the
+// complete submission tree. Preserve relative paths, file bytes and executable
+// flags. Writes affect only this run's copy, never the saved submission, the
+// development workspace or another run. The host chooses the physical layout;
+// clients and operations address the logical root instead.
+message RunSpec {
+  // Ordered operations to perform against the selected submission.
+  ExecutionPlan plan = 2;
+
+  // Current HostDescription.configuration_revision required for a new run.
+  string host_configuration_revision = 3;
+}
+
+// A Run tracks one attempt to carry out a plan against a saved submission.
+// The client can disconnect after StartRun and later use the same run ID with
+// GetRun to check progress. The host continues the accepted work independently.
+//
+// A successful StartRun call means the host accepted the request. To determine
+// what happened, check the run's execution state, the coverage of the evidence
+// in RunResult and the cleanup outcome independently. Each conclusion requires
+// an explicit status. Treat UNSPECIFIED and unrecognized states as unknown.
+//
+// Before publishing a terminal outcome, the host stops work owned by the run
+// and durably saves the result and its artifacts. The run record, result and
+// artifact metadata must agree. The host keeps active resources available and
+// may extend retention deadlines while honoring all previous commitments.
+//
+// For offline use, copy the terminal Run, its Submission, the original
+// RunResult and all referenced manifests and files. Verify the copies and
+// preserve the run's access controls before host retention expires.
+message Run {
+  // Connects this attempt to its host, workspace, submission and allocation.
+  RunIdentity identity = 1;
+
+  // Progress or terminal outcome of the plan. Process exits and individual
+  // process timeouts are measured outcomes. Expiration of the whole plan budget
+  // sets the run state to FAILED with issue reason EXECUTION_TIMEOUT.
+  ExecutionState state = 2;
+
+  // Plan, configuration revision, time budget and evidence requirements
+  // fixed at acceptance.
+  RunSpec effective_spec = 3;
+
+  // Host software responsible for this execution attempt.
+  ImplementationInfo implementation = 4;
+
+  // Platform on which the host executes this run.
+  Platform execution_platform = 5;
+
+  // Time the host created the run record.
+  google.protobuf.Timestamp created_at = 6;
+
+  // Time the run entered RUNNING and its plan budget began.
+  google.protobuf.Timestamp started_at = 7;
+
+  // Time the host finalized the run and published its terminal outcome.
+  google.protobuf.Timestamp finalized_at = 8;
+
+  // Minimum retention deadline for the run record, its inputs and its results.
+  google.protobuf.Timestamp retained_until = 9;
+
+  // Reference to the serialized RunResult. Once finalized, retrieve this
+  // artifact with ReadArtifact to obtain step outcomes and measurements.
+  ArtifactRef result = 10;
+
+  // Conditions affecting the run as a whole, including timeout or containment
+  // failures.
+  repeated Issue issues = 11;
+
+  // StartRunRequest.request_id that the host accepted for this attempt.
+  string start_request_id = 12;
+
+  // Nonempty list derived exactly from effective_spec.plan. Include one slot
+  // for each required measurement type, in step order and then declaration
+  // order within each step. The host validates each type against the actual
+  // request arguments before accepting the plan.
+  repeated EvidenceSlot required_evidence = 13;
+
+  // Required for every terminal run, regardless of evidence coverage.
+  // Unconfirmed containment sets the run state to FAILED with issue reason
+  // CLEANUP_UNCONFIRMED. Quarantine environments of uncertain cleanliness.
+  CleanupResult cleanup = 14;
+}
+
+// Contains the evidence from one run. Retrieve the file identified by
+// Run.result with ReadArtifact and decode its bytes as a RunResult.
+//
+// A StepResult describes how a step ended or why it was skipped. An
+// Measurement describes what the host recorded. For example, if the host
+// observed a program exit successfully but lost its output, a client can
+// still check the exit code. A check that depends on the missing text
+// remains undetermined.
+message RunResult {
+  // Must match Run.identity.run_id for the run that produced this result.
+  string run_id = 1;
+
+  // Coverage of Run.required_evidence alone. COMPLETE means all required
+  // slots are complete. PARTIAL means some required evidence was collected
+  // and gaps remain. UNAVAILABLE and ERROR explain why the collection
+  // yielded zero usable required measurements.
+  AcquisitionState acquisition = 2;
+
+  // Include exactly one measurement for every required slot. For unexecuted
+  // steps, record UNAVAILABLE or ERROR with the reason. Steps marked SKIPPED
+  // always use UNAVAILABLE. Additional diagnostics are allowed. All slots
+  // and measurement IDs must be unique within the result.
+  repeated Measurement measurements = 3;
+
+  // Collection problems affecting the result as a whole.
+  repeated Issue issues = 4;
+
+  // Exactly one terminal outcome per planned step, in plan order.
+  repeated StepResult steps = 5;
+}
+
+// Requests one evaluation of a saved submission. The client chooses request_id
+// before sending the request. Once the host returns its own run ID, the client
+// can use that ID with GetRun to follow the attempt or CancelRun to stop it.
+message StartRunRequest {
+  // Caller-chosen key identifying this request across retries.
+  string request_id = 1;
+
+  // ID of the READY submission to evaluate.
+  string submission_id = 2;
+
+  // Requested plan and host configuration revision.
+  RunSpec spec = 3;
+}
+
+// Looks up an accepted run to check its state or locate its final result.
+message GetRunRequest {
+  // Run.identity.run_id returned by StartRun.
+  string run_id = 1;
+}
+
+// Requests that the host stop one run while preserving the submission and
+// any other runs that use it.
+message CancelRunRequest {
+  // Caller-chosen key for retrying this cancellation.
+  string request_id = 1;
+
+  // Run.identity.run_id of the attempt to cancel.
+  string run_id = 2;
+}
+
+// Requests the complete bytes of a retained result, manifest or file.
+message ReadArtifactRequest {
+  // ArtifactRef.artifact_id issued by the host storing the bytes.
+  string artifact_id = 1;
+}

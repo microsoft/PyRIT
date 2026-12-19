@@ -400,6 +400,7 @@ def test_sdist_wheel_install_without_git(source, monkeypatch):
     assert {path.name for path in (extracted / "build_scripts").iterdir()} == {
         "__init__.py",
         "build_backend.py",
+        "code_execution_contract.py",
         "prepare_package.py",
         "stamp_compatibility.py",
     }
