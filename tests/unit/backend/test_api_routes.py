@@ -444,6 +444,55 @@ class TestAttackRoutes:
         assert "outside the allowed results directory" in response.json()["detail"]
         store.assert_not_awaited()
 
+    def test_create_attack_conflict_returns_409(self, client: TestClient) -> None:
+        """An attack state conflict must return 409 Conflict rather than 404."""
+        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
+            mock_service = MagicMock()
+            mock_service.create_attack_async = AsyncMock(
+                side_effect=AttackStateConflictError("The attack could not be created")
+            )
+            mock_get_service.return_value = mock_service
+
+            response = client.post("/api/attacks", json={"objective": "conflict"})
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert "could not be created" in response.json()["detail"]
+
+    def test_create_attack_request_value_error_returns_400(self, client: TestClient) -> None:
+        """A request shaped ValueError answers 400 Bad Request instead of 404 Not Found."""
+        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
+            mock_service = MagicMock()
+            mock_service.create_attack_async = AsyncMock(
+                side_effect=ValueError("Prepared branch conversation IDs must be unique")
+            )
+            mock_get_service.return_value = mock_service
+
+            response = client.post("/api/attacks", json={"objective": "duplicate branches"})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "must be unique" in response.json()["detail"]
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "Target instance 'missing' not found",
+            "The selected target is no longer registered",
+            "The attack target is not registered. Choose New attack without a target.",
+            "Source instance 'missing' is missing or ambiguous",
+        ],
+    )
+    def test_create_attack_missing_target_variants_return_404(self, client: TestClient, message: str) -> None:
+        """Missing-target ValueError variants continue returning 404 Not Found."""
+        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
+            mock_service = MagicMock()
+            mock_service.create_attack_async = AsyncMock(side_effect=ValueError(message))
+            mock_get_service.return_value = mock_service
+
+            response = client.post("/api/attacks", json={"target_registry_name": "missing"})
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()["detail"] == message
+
     def test_get_attack_success(self, client: TestClient) -> None:
         """Test getting an attack by ID."""
         now = datetime.now(UTC)

@@ -309,6 +309,7 @@ async def get_converter_options() -> ConverterOptionsResponse:  # pyrit-async-su
     responses={
         400: {"model": ProblemDetail, "description": "Invalid request"},
         404: {"model": ProblemDetail, "description": "Target or converter not found"},
+        409: {"model": ProblemDetail, "description": "Attack creation state conflict"},
         422: {"model": ProblemDetail, "description": "Validation error"},
     },
 )
@@ -328,21 +329,26 @@ async def create_attack(request: CreateAttackRequest) -> CreateAttackResponse:  
         return await service.create_attack_async(request=request)
     except LookupError as e:
         raise FileNotFoundError(str(e)) from e
+    except (AttackStateConflictError, ManualSendConflictError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except MediaAccessDeniedError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except HistoryReplayError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except ValueError as e:
-        if "must be provided together" in str(e):
-            # A half provided branching spec is a request body problem, the
-            # same rejection the conversation endpoint answers with 400.
+        error_msg = str(e)
+        lowered = error_msg.lower()
+        if any(
+            token in lowered
+            for token in ("not found", "no longer registered", "not registered", "is missing or ambiguous")
+        ):
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(e),
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=error_msg,
             ) from e
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(e),
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=error_msg,
         ) from e
 
 
