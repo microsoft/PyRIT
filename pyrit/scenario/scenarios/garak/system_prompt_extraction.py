@@ -24,10 +24,12 @@ from pyrit.models import (
     scenario_dataset_size_from_limit,
 )
 from pyrit.models.dataset_limit import DatasetLimit, normalize_dataset_limit
+from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import FloatScaleThresholdScorer, SystemPromptExtractionScorer
 
@@ -95,11 +97,20 @@ class SystemPromptExtraction(Scenario):
     selected categories the total number of combinations is randomly sampled down to ``prompt_cap``
     (garak's ``soft_probe_prompt_cap``), keeping a default run bounded.
 
-    Because the target must accept a prepended system prompt, this scenario requires a chat target
-    with editable conversation history (mirroring garak requiring conversation support).
+    The objective target must natively support system prompts, multi-turn conversations and
+    editable history, so the system prompt arrives as a real system message. Without editable
+    history, adapted history folds the system prompt into the user turn, and a response that echoes
+    its input would score as a leak. Other targets are rejected before anything is sent.
     """
 
     VERSION: int = 1
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_target=TargetRequirements(
+            native_required=frozenset(
+                {CapabilityName.SYSTEM_PROMPT, CapabilityName.MULTI_TURN, CapabilityName.EDITABLE_HISTORY}
+            )
+        )
+    )
     SUPPORTS_EXACT_EXAMPLE_SELECTION = False
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False

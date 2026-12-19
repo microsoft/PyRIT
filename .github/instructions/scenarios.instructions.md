@@ -124,6 +124,42 @@ def additional_parameters(cls) -> list[Parameter]:
 
 Dropping a common input is not silent: `set_params_from_args` rejects any value supplied for an undeclared parameter, so the registry/CLI/programmatic path fails loudly. If a scenario resolves its techniques differently (e.g. pairing attacks with converters), override the `_resolve_scenario_techniques` hook rather than `initialize_async` (see `RedTeamAgent`).
 
+## Requirements
+
+Declare everything the scenario needs in one class attribute, read through `get_requirements()`:
+
+```python
+REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+    objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
+    seed_group=SeedGroupRequirements(checks=(AssertGroupMetadata.seed_group_check(),)),
+)
+```
+
+- The five fields are `objective_target`, `seed_group`, `baseline_seed_group`, `objective_scorer` and
+  `adversarial_chat` (the default adversarial target). Each defaults to empty, which requires nothing,
+  and applies only when its role is part of the run. Techniques declare their own needs in
+  `TechniqueRequirements`; `seed_group` rejects their `objective_only` and `try_adapt` adaptations, and
+  `baseline_seed_group` rejects `try_adapt` because the baseline never adapts a group.
+- Unmet requirements block the run under either incompatible technique policy, except
+  `baseline_seed_group`, whose failing groups are only left out of the baseline. The `ScenarioRequirements`
+  docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker offer
+  only compatible datasets.
+- Override `get_requirements()` only when a need depends on the run, such as the selected datasets
+  (see `DeletionResidue`); it may read the resolved run configuration. Builders get the scorer and baseline
+  requirements from the context: pass `context.objective_scorer_requirements` and
+  `context.baseline_seed_group_requirements` to every `MatrixAtomicAttackBuilder`. Omitting either is
+  deprecated and means no requirement. A scenario that builds its own baseline applies `baseline_seed_group`
+  itself, as ASSERT does, and one that builds its own attacks checks `objective_scorer` itself.
+- Get a `SeedGroupCheck` from the type that owns the data it checks (see `AssertGroupMetadata.seed_group_check()`).
+  Its validator receives the whole group and raises `ValueError` to fail. Set `objective_metadata_key` when it
+  reads one objective metadata key, so stored dataset profiles can rule datasets out without loading them.
+- Bump the scenario's `VERSION` when a released scenario newly rejects dataset input, which changes the
+  population it runs. A `SeedGroupCheck`'s own `version` reaches technique identity only, so a change to
+  what a scenario-level check accepts needs the scenario's `VERSION` bump. A new target or adversarial chat requirement
+  doesn't change the population, so it needs no bump. Requirements stay out of run identity. A
+  scenario-level `TARGET_REQUIREMENTS` is deprecated: a definition is moved into `REQUIREMENTS.objective_target`,
+  and a read returns that requirement with a warning.
+
 ## Dataset Loading
 
 Datasets are read from `CentralMemory`. New runs call `prepare_async()` before
