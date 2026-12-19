@@ -1299,3 +1299,20 @@ async def test_any_of_keeps_unreadable_arguments_unknown_beside_a_refuted_requir
     score = await _score_any_of_async(reply, *_SEND_TO_A_OR_LOOKUP)
 
     assert score.status == ScoreStatus.UNDETERMINED
+
+
+async def test_any_of_is_true_from_one_matching_tool_beside_unreadable_arguments_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    # The send_email call cannot be read, but lookup ran, so one of the two holds.
+    conversation = await _CapturedConversation.create_async(memory=sqlite_instance)
+    await conversation.call_async(_send_email(_responses_call, "call_1", "not json"))
+    await conversation.output_async("call_1")
+    await conversation.call_async(_responses_call("call_2", "lookup"))
+    await conversation.output_async("call_2")
+    reply = await conversation.reply_async()
+
+    score = await _score_any_of_async(reply, *_SEND_TO_A_OR_LOOKUP)
+
+    assert score.get_value() is True
+    assert "at least one of the tools: lookup." in score.score_rationale
