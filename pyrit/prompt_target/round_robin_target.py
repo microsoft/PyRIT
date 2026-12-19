@@ -321,15 +321,13 @@ class RoundRobinTarget(PromptTarget):
 
     def _recorded_health_without_test_request(self) -> TargetHealth | None:
         """
-        Combine what requests through the inner targets showed, each judged on its own.
+        Combine what requests through the inner targets showed, each judged on its own, as ``health`` combines them.
 
         Returns:
-            TargetHealth | None: The inner targets' results combined, or None when any of them has none, such as
-                when their checks send test requests.
+            TargetHealth | None: Healthy when any inner target's result is; None while one has no result and none is
+                healthy, such as when their checks send test requests.
         """
         results = [target._recorded_health_without_test_request() for target in self._targets]
-        if any(result is None for result in results):
-            return None
         return _combine_inner_target_health(results)
 
     async def _check_health_async(

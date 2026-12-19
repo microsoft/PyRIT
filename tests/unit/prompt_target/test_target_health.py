@@ -1045,6 +1045,16 @@ class TestRoundRobinHealth:
         )
         assert all(child.conversation_ids == ["attack"] for child in children)
 
+    async def test_check_of_a_round_robin_is_healthy_when_one_inner_target_answered(self) -> None:
+        # Requests fall back across inner targets, so one that answered is enough, as the round robin's health says.
+        round_robin = RoundRobinTarget(targets=[_UnprobedTarget(), _UnprobedTarget()])
+        await _send_async(round_robin)
+
+        health = await check_target_health_async(target=round_robin, max_age_seconds=0)
+
+        assert health.status is TargetHealthStatus.HEALTHY
+        assert health == round_robin.health
+
     async def test_check_of_a_round_robin_doubts_an_inner_answer_after_a_failed_request(self) -> None:
         # The inner target is also used on its own, as a registered target can be.
         children = [_UnprobedTarget(), _UnprobedTarget()]

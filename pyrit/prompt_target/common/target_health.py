@@ -120,8 +120,8 @@ async def check_target_health_async(*, target: PromptTarget, max_age_seconds: fl
     class takes test requests, and concurrent checks of the same target share it; a round robin checks each inner
     target this way. A target whose class isn't sent test requests answers with what was recorded, as a run judges
     it after a failed attempt: unhealthy health however old, and other health until a request through the target
-    fails after it. A round robin of such targets judges each inner target that way, and answers with their results
-    combined when every one of them has one. Changing the target's credentials forgets its health.
+    fails after it. A round robin of such targets judges each inner target that way and combines the results as its
+    ``health`` does, so it's healthy when any inner target is. Changing the target's credentials forgets its health.
 
     Args:
         target (PromptTarget): The target to check.
