@@ -2,6 +2,8 @@
 # Licensed under the MIT license.
 
 import asyncio
+import socket
+from collections.abc import AsyncIterator
 from io import BytesIO
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,8 +11,8 @@ import aiohttp
 import pytest
 from PIL import Image
 
-from pyrit.converter import ImageCompressionConverter
-from pyrit.converter._image_url_downloader import _download_image_from_url_async
+from pyrit.converter import ImageCompressionConverter, _image_url_downloader
+from pyrit.converter._image_url_downloader import _create_public_socket, _download_image_from_url_async
 from pyrit.converter.base_image_to_image_converter import BaseImageToImageConverter
 
 
@@ -43,19 +45,31 @@ def _mock_download_session() -> tuple[MagicMock, MagicMock, MagicMock]:
     return client_session, session, response
 
 
+def _set_body(response: MagicMock, *chunks: bytes | BaseException) -> None:
+    async def _iter_chunks() -> AsyncIterator[bytes]:
+        for chunk in chunks:
+            if isinstance(chunk, BaseException):
+                raise chunk
+            yield chunk
+
+    response.content.iter_chunked = MagicMock(side_effect=lambda _size: _iter_chunks())
+
+
 async def test_download_image_from_url_async_returns_response_bytes():
     """The shared downloader returns raw response bytes after checking the status."""
     url = "https://example.com/image.png"
     client_session, session, response = _mock_download_session()
-    response.read = AsyncMock(return_value=b"image bytes")
+    _set_body(response, b"image ", b"bytes")
 
-    with patch("pyrit.converter._image_url_downloader.aiohttp.ClientSession", return_value=client_session):
+    with patch(
+        "pyrit.converter._image_url_downloader.aiohttp.ClientSession", return_value=client_session
+    ) as session_cls:
         result = await _download_image_from_url_async(url)
 
     assert result == b"image bytes"
+    assert session_cls.call_args.kwargs["timeout"] is _image_url_downloader._DOWNLOAD_TIMEOUT
     session.get.assert_called_once_with(url)
     response.raise_for_status.assert_called_once_with()
-    response.read.assert_awaited_once_with()
 
 
 async def test_download_image_from_url_async_wraps_non_success_response():
@@ -76,10 +90,13 @@ async def test_download_image_from_url_async_wraps_non_success_response():
     assert exc_info.value.__cause__ is error
 
 
-async def test_download_image_from_url_async_wraps_connection_error():
-    """Connection failures retain the existing RuntimeError contract."""
+@pytest.mark.parametrize(
+    "error",
+    [aiohttp.ClientConnectionError("connection failed"), TimeoutError()],
+)
+async def test_download_image_from_url_async_wraps_connection_error(error: Exception):
+    """Connection failures and timeouts retain the existing RuntimeError contract."""
     url = "https://example.com/image.png"
-    error = aiohttp.ClientConnectionError("connection failed")
     client_session, session, _ = _mock_download_session()
     session.get.return_value.__aenter__.side_effect = error
 
@@ -100,7 +117,7 @@ async def test_download_image_from_url_async_wraps_client_error_while_reading_bo
     url = "https://example.com/image.png"
     error = aiohttp.ClientPayloadError("body read failed")
     client_session, _, response = _mock_download_session()
-    response.read = AsyncMock(side_effect=error)
+    _set_body(response, error)
 
     with (
         patch("pyrit.converter._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
@@ -118,7 +135,7 @@ async def test_download_image_from_url_async_propagates_non_client_body_error():
     url = "https://example.com/image.png"
     error = ValueError("body read failed")
     client_session, _, response = _mock_download_session()
-    response.read = AsyncMock(side_effect=error)
+    _set_body(response, error)
 
     with (
         patch("pyrit.converter._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
@@ -132,13 +149,58 @@ async def test_download_image_from_url_async_propagates_non_client_body_error():
 async def test_download_image_from_url_async_propagates_cancellation():
     """Cancellation is not caught by the aiohttp error wrapper."""
     client_session, _, response = _mock_download_session()
-    response.read = AsyncMock(side_effect=asyncio.CancelledError())
+    _set_body(response, asyncio.CancelledError())
 
     with (
         patch("pyrit.converter._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
         pytest.raises(asyncio.CancelledError),
     ):
         await _download_image_from_url_async("https://example.com/image.png")
+
+
+async def test_download_image_from_url_async_rejects_oversized_body():
+    """Downloads stop once the streamed body exceeds the size limit."""
+    client_session, _, response = _mock_download_session()
+    _set_body(response, b"1234", b"5678", b"never read")
+
+    with (
+        patch("pyrit.converter._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
+        patch.object(_image_url_downloader, "_MAX_IMAGE_BYTES", 6),
+        pytest.raises(RuntimeError, match="exceeds the 6 byte limit"),
+    ):
+        await _download_image_from_url_async("https://example.com/image.png")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:9/image.png",
+        "http://[::1]:9/image.png",
+        "http://[::ffff:127.0.0.1]:9/image.png",
+        "http://10.0.0.1/image.png",
+        "http://192.168.1.1/image.png",
+        "http://169.254.169.254/image.png",
+        "http://0.0.0.0:9/image.png",
+        "http://[fec0::1]:9/image.png",
+        "http://[4000::1]:9/image.png",
+        "http://[64:ff9b::7f00:1]:9/image.png",
+        "http://[64:ff9b::a00:1]:9/image.png",
+    ],
+)
+async def test_download_image_from_url_async_refuses_non_public_addresses(url: str):
+    """Non-public destinations are refused before any connection is attempted."""
+    with pytest.raises(RuntimeError, match="non-public address"):
+        await _download_image_from_url_async(url)
+
+
+@pytest.mark.parametrize(
+    ("family", "address"),
+    [(socket.AF_INET, "8.8.8.8"), (socket.AF_INET6, "64:ff9b::808:808")],
+)
+def test_create_public_socket_allows_public_address(family: socket.AddressFamily, address: str):
+    """Publicly routable destinations, including NAT64 to a public IPv4, get a socket."""
+    sock = _create_public_socket((family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (address, 443)))
+    sock.close()
 
 
 async def test_base_image_converter_url_reader_delegates_to_shared_downloader():

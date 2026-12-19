@@ -48,7 +48,7 @@ This rich context allows PyRIT to track the full lifecycle of each interaction, 
 
 A conversation is a list of `Messages` that share the same `conversation_id`. The sequence of the `MessagePieces` and their corresponding `Messages` dictates the order of the conversation.
 
-A conversation is always held with a single target. That target's identifier is recorded once per conversation in the `Conversations` table (`target_identifier`) rather than on every `MessagePiece`. Use `memory._get_conversation(conversation_id=...)` to retrieve it.
+A conversation is always held with a single target. That target is recorded once per conversation rather than on every `MessagePiece`: the conversation's row in the `Conversations` table links the target's identifier in the `TargetIdentifiers` table by `target_identifier_hash`. Use `memory._get_conversation(conversation_id=...)` to retrieve it.
 
 Here is a sample conversation made up of three `Messages` which all share the same conversation ID. The first `Message` is the `system` message, followed by a multi-modal `user` prompt with a text `MessagePiece` and an image `MessagePiece`, and finally the `assistant` response in the form of a text `MessagePiece`.
 
@@ -161,6 +161,8 @@ During execution the ID is available as `AttackContext.attack_result_id`, and `g
 - **`hash`**: Content-addressed SHA256 hash computed from class, params, and children
 
 Identifiers are content-addressed: the same configuration always produces the same hash, and any change to params or children produces a different one. This is used throughout PyRIT to track which exact configuration produced a given result.
+
+Target identifiers never record credentials, including credentials passed through `extra_body_parameters` (for example an `Authorization` entry in `extra_headers`). Earlier versions recorded those, so after upgrading, a target that passes credentials this way gets a new hash. Resuming, replaying, or rebinding existing runs or targets that use it won't match, so register such targets again. Identifiers stored before the upgrade may still contain those credentials, so rotate them.
 
 ### Composite Identifiers
 

@@ -13,8 +13,8 @@
 # This notebook covers two ways to filter and retrieve data from PyRIT's memory:
 #
 # 1. **Memory Labels** — free-form key/value tags attached to every prompt, useful for grouping and retrieval.
-# 2. **Identifier Filters** — structured filters that match against the JSON-backed identifier columns
-#    (target, converter, scorer, attack) stored alongside different memory entities, such as `MessagePiece`, `AttackResult`, etc.
+# 2. **Identifier Filters** — structured filters that match against the identifiers memory records
+#    (target, converter, scorer, attack) for different memory entities, such as `MessagePiece`, `AttackResult`, etc.
 #    This notebook demonstrates the functionality with `MessagePiece` entities, but the concepts are similar for other memory entities.
 # 3. **Score Identifier Filters** — the same `IdentifierFilter` mechanism applied to `memory.get_scores_async()` for
 #    retrieving scores by scorer identity (class name, custom parameters, etc.).
@@ -124,19 +124,19 @@ for result in results:
 # %% [markdown]
 # ## Part 2 — Identifier Filters
 #
-# Every `MessagePiece` stored in memory carries JSON identifier columns for the **target**, **converter(s)**, and
-# **attack** that produced it. `IdentifierFilter` lets you query against these columns without writing raw SQL.
+# Memory records the **target** and **converter(s)** behind every `MessagePiece`: the target through its conversation,
+# and the converters in the order applied. `IdentifierFilter` queries these identifiers without writing raw SQL.
 #
 # An `IdentifierFilter` has the following fields:
 #
 # | Field | Description |
 # |---|---|
-# | `identifier_type` | Which identifier column to search — `TARGET`, `CONVERTER`, `ATTACK`, or `SCORER`. |
+# | `identifier_type` | Which kind of identifier to search — `TARGET`, `CONVERTER`, `ATTACK`, or `SCORER`. |
 # | `property_path` | A JSON path such as `$.class_name`, `$.endpoint`, `$.model_name`, etc. |
 # | `value` | The value to match. |
 # | `value_pattern` | A full case-insensitive LIKE pattern instead of `value`. |
 # | `partial_match` | If `True`, `value` is a case-insensitive literal substring. |
-# | `array_element_path` | For array columns (e.g. converter_identifiers), the JSON path within each element. |
+# | `array_element_path` | For lists of identifiers, such as a piece's converters, the JSON path within each element. |
 #
 # The examples below query against data already in memory from Part 1.
 
@@ -207,10 +207,10 @@ for piece in openai_pieces:
     print(f"  [{piece.api_role}] {piece.original_value[:80]}")
 
 # %% [markdown]
-# ### Filter by converter (array column)
+# ### Filter by converter
 #
-# Converter identifiers are stored as a JSON **array** (since a prompt can pass through multiple converters).
-# Use `array_element_path` to match if *any* converter in the list satisfies the condition.
+# A prompt can pass through several converters, so a converter filter sets `property_path` to `$` and uses
+# `array_element_path` to match if *any* converter in the list satisfies the condition.
 
 # %%
 # Find all message pieces that were processed by a Base64Converter

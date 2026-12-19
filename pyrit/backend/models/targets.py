@@ -153,7 +153,7 @@ class CreateTargetRequest(TargetParametersRequest, RegistrationRequest):
         description=(
             "Save the target so it comes back after the backend restarts or is reinitialized (true), or keep it "
             "only until then (false). A saved target needs a name of lowercase letters, digits, and underscores, "
-            "and can't hold or use a key: it authenticates with Microsoft Entra ID ('identity') or needs no key."
+            "and can't hold a key: it uses a listed server credential, Microsoft Entra ID ('identity') or no key."
         ),
     )
     source: SourceInstanceSpec | None = None
@@ -254,8 +254,8 @@ class UpdateTargetCredentialsRequest(BaseModel):
         max_length=MAX_ITEMS,
         description=(
             "Request headers to set, each replacing any header of the same name (case-insensitive), wherever the "
-            "target was configured with it. Any header that carries credentials can be set, such as Authorization, "
-            "x-api-key, or Cookie (the whole cookie string). Values are never returned."
+            "target was configured with it. With api_key_header, update api_key instead of setting the selected "
+            "header or Authorization. Values are never returned."
         ),
     )
     private: bool | None = Field(

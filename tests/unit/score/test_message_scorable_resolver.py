@@ -9,6 +9,7 @@ import pytest
 from pyrit.memory import MemoryInterface
 from pyrit.models import ContentEntryScorable, ContentScorable, Message, MessagePiece, MessageScorable, Score
 from pyrit.score import MessageScorableResolver
+from pyrit.score.message_scorable_resolver import _AssistantContentMessageResolver, _in_hand_content
 
 
 def _stored_message(value: str = "stored response") -> Message:
@@ -97,6 +98,29 @@ async def test_resolver_adapts_content_to_ephemeral_message():
     assert piece.converted_value == "loose text"
     assert piece.role == "user"
     assert piece.not_in_memory is True
+
+
+@pytest.mark.parametrize(
+    ("resolver_type", "default_role"),
+    [(MessageScorableResolver, "user"), (_AssistantContentMessageResolver, "assistant")],
+)
+async def test_resolver_keeps_bound_message_only_for_exact_content(
+    resolver_type: type[MessageScorableResolver], default_role: str
+) -> None:
+    message = MessagePiece(role="system", original_value="transcript").to_message()
+    content = ContentScorable.from_message(message)
+    resolver = resolver_type()
+    memory = MagicMock(spec=MemoryInterface)
+
+    with _in_hand_content(scorable=content, message=message):
+        bound = await resolver.resolve_async(scorable=content, memory=memory)
+        unrelated = await resolver.resolve_async(scorable=content.model_copy(), memory=memory)
+
+    unbound = await resolver.resolve_async(scorable=content, memory=memory)
+    assert bound is message
+    assert bound.get_piece().role == "system"
+    assert unrelated.get_piece().role == default_role
+    assert unbound.get_piece().role == default_role
 
 
 async def test_resolver_reads_persisted_content_reference(sqlite_instance: MemoryInterface):
