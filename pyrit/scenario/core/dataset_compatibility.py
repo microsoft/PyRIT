@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -23,6 +24,8 @@ if TYPE_CHECKING:
         SeedGroupIssue,
         SeedGroupRequirements,
     )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -84,19 +87,10 @@ def describe_scenario_group_failure(*, group: AttackSeedGroup, requirements: See
     Say why a group fails the scenario's own requirements, without repeating its text.
 
     Returns:
-        str | None: The unmet requirements and the first metadata validator's detail, or None when it complies.
+        str | None: The unmet requirements, each named check with its detail, or None when it complies.
     """
     errors = requirements.check(seed_group=group)
-    if not errors:
-        return None
-    details = ""
-    for requirement in requirements.metadata:
-        try:
-            requirement.validator(group.objective.metadata)
-        except ValueError as error:
-            details = f" Details: {error}"
-            break
-    return f"{' '.join(errors)}{details}"
+    return " ".join(errors) if errors else None
 
 
 def validate_scenario_groups(
@@ -184,16 +178,33 @@ def assess_candidate_profiles(
     """
     Use stored structure only to rule a dataset out; it never proves the contents valid.
 
+    Only seed group checks that name an objective metadata key can rule a dataset out here.
+
     Returns:
         list[str]: Why the dataset can't comply, or nothing when its contents still need checking.
     """
+    keyed_checks = [check for check in requirements.checks if check.objective_metadata_key is not None]
     failures: Counter[str] = Counter()
     for profile in profiles:
-        if requirements.metadata and not profile.single_objective:
+        if keyed_checks and not profile.single_objective:
+            logger.debug(
+                "Checks %s rule out stored groups of dataset '%s': not every group has exactly one objective.",
+                ", ".join(repr(check.name) for check in keyed_checks),
+                profile.dataset_name,
+            )
             failures["Each attack seed group needs exactly one objective."] += profile.group_count
-        for requirement in requirements.metadata:
-            if requirement.key not in profile.metadata_keys:
-                failures[f"Requires valid {requirement.description} ({requirement.name})."] += profile.group_count
+        for check in keyed_checks:
+            key = check.objective_metadata_key
+            if key in profile.metadata_keys:
+                continue
+            logger.debug(
+                "Check '%s' rules out stored groups of dataset '%s': their objectives have no '%s' metadata.",
+                check.name,
+                profile.dataset_name,
+                key,
+            )
+            reason = f"Requires valid {check.description} ({check.name}): the objective has no '{key}' metadata."
+            failures[reason] += profile.group_count
         if requirements.required_user_prompt and not profile.has_user_prompt:
             failures["A stored user prompt is required."] += profile.group_count
         if requirements.objective_only and not requirements.try_adapt and not profile.single_seed:

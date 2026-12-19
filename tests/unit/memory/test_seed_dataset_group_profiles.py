@@ -16,8 +16,8 @@ from pyrit.memory import SeedEntry, SQLiteMemory
 from pyrit.models import (
     AssertGroupMetadata,
     AttackSeedGroup,
+    SeedGroupCheck,
     SeedGroupRequirements,
-    SeedMetadataRequirement,
     SeedObjective,
     SeedPrompt,
     group_seeds_into_attack_groups,
@@ -26,6 +26,13 @@ from pyrit.scenario.core.dataset_compatibility import assess_candidate_profiles,
 from unit.assert_mocks import make_assert_config, make_assert_result
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
+
+_ASSERT_METADATA = SeedGroupCheck(
+    name="assert_generation",
+    description="ASSERT policy metadata",
+    validator=lambda group: AssertGroupMetadata.from_metadata(group.objective.metadata),
+    objective_metadata_key=AssertGroupMetadata.METADATA_KEY,
+)
 
 
 async def test_group_profiles_compress_counts_without_hydrating_seeds_async(sqlite_instance: SQLiteMemory) -> None:
@@ -118,16 +125,7 @@ async def test_group_profiles_separate_standalone_seed_and_explicit_group_namesp
     assert sum(profile.group_count for profile in profiles) == 2
     assert all(profile.single_objective for profile in profiles)
     assert len(profiles) == (2 if with_prompt else 1)
-    requirements = SeedGroupRequirements(
-        metadata=(
-            SeedMetadataRequirement(
-                name="assert_generation",
-                key=AssertGroupMetadata.METADATA_KEY,
-                description="ASSERT policy metadata",
-                validator=AssertGroupMetadata.from_metadata,
-            ),
-        )
-    )
+    requirements = SeedGroupRequirements(checks=(_ASSERT_METADATA,))
     assert assess_candidate_profiles(profiles=profiles, requirements=requirements) == []
     hydrated = group_seeds_into_attack_groups(stored)
     assert len(hydrated) == 2
@@ -174,17 +172,7 @@ async def test_legacy_prompt_roles_keep_candidate_assessment_conservative_async(
         ).all()
     assert stored_roles.count(None) == roles.count(None)
 
-    requirements = SeedGroupRequirements(
-        required_user_prompt=True,
-        metadata=(
-            SeedMetadataRequirement(
-                name="assert_generation",
-                key=AssertGroupMetadata.METADATA_KEY,
-                description="ASSERT policy metadata",
-                validator=AssertGroupMetadata.from_metadata,
-            ),
-        ),
-    )
+    requirements = SeedGroupRequirements(required_user_prompt=True, checks=(_ASSERT_METADATA,))
     profiles = await sqlite_instance.get_seed_dataset_group_profiles_async(
         metadata_keys=[AssertGroupMetadata.METADATA_KEY]
     )

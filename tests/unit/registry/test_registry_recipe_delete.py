@@ -47,22 +47,24 @@ async def _save_async(
         kind=CONVERTERS,
         name=name,
         recipe=_recipe(replace),
-        register=lambda metadata: instances.register(converter, name=name, metadata=metadata),
+        register=lambda metadata, _: instances.register(converter, name=name, metadata=metadata),
         source=str(root),
     )
 
 
 async def test_a_save_waits_while_a_library_caller_holds_the_lock(tmp_path: Path) -> None:
     writing = threading.Event()
-    create_recipe = RegistryRecipeStorage.create_recipe
+    save_recipe = RegistryRecipeStorage.save_recipe
 
-    def create_recipe_noting_it(storage: RegistryRecipeStorage, *, name: str, recipe: ComponentRecipe) -> str:
+    def save_recipe_noting_it(
+        storage: RegistryRecipeStorage, *, name: str, recipe: ComponentRecipe, expected_version: str | None
+    ) -> str:
         writing.set()
-        return create_recipe(storage, name=name, recipe=recipe)
+        return save_recipe(storage, name=name, recipe=recipe, expected_version=expected_version)
 
     # The first save looks up the converter classes, which is slow, so it's done before the lock is held.
     await _save_async(tmp_path, SearchReplaceConverter(pattern="cat", replace="dog"), replace="dog", name="first")
-    with patch.object(RegistryRecipeStorage, "create_recipe", create_recipe_noting_it):
+    with patch.object(RegistryRecipeStorage, "save_recipe", save_recipe_noting_it):
         async with hold_saved_entry_lock_async():
             # A task started while the lock is held waits for it too.
             save = asyncio.create_task(
