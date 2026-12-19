@@ -15,8 +15,8 @@ from pyrit.models import (
     MessagePiece,
     Score,
 )
+from pyrit.output import FileSink
 from pyrit.output.attack_result.html import HtmlAttackResultMemoryPrinter, HtmlAttackResultPrinter
-from pyrit.output.sink import FileSink
 
 
 class _StubAttackResultHtmlPrinter(HtmlAttackResultPrinter):
