@@ -38,7 +38,7 @@ from pyrit.scenario import (
 from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
 from pyrit.scenario.core.scenario import ObjectiveScorerRequirementError
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive
-from pyrit.scenario.scenarios.airt import Biosafety, DeletionResidue, Multilingual
+from pyrit.scenario.scenarios.airt import Biosafety, Decomposition, DeletionResidue, Multilingual
 from pyrit.scenario.scenarios.airt.deletion_residue import (
     DELETION_RESIDUE_KEEPS_DATASET,
     DELETION_RESIDUE_KEEPS_EVALUATION,
@@ -254,6 +254,22 @@ def test_multilingual_readiness_checks_its_chat_against_chat_requirements(editab
     assert roles == (set() if editable_history else {"adversarial_target"})
 
 
+@pytest.mark.parametrize("native_system_prompt", [True, False])
+def test_decomposition_readiness_checks_its_planner_against_decomposition_requirements(
+    native_system_prompt: bool,
+) -> None:
+    chat = _target(
+        TargetCapabilities(
+            supports_multi_turn=True, supports_editable_history=True, supports_system_prompt=native_system_prompt
+        )
+    )
+    scenario = Decomposition(objective_scorer=_scorer())
+    scenario.set_params_from_args(args={"objective_target": _target(), **_REQUIRED_ARGS["airt.decomposition"]})
+    with override_default_adversarial_target(chat):
+        roles = _issue_roles(scenario)
+    assert roles == (set() if native_system_prompt else {"adversarial_target"})
+
+
 async def _store_async(name: str, groups: list[AttackSeedGroup]) -> None:
     seeds = [seed for group in groups for seed in group.seeds]
     for seed in seeds:
@@ -364,6 +380,7 @@ async def test_deletion_residue_keeps_only_run_rejects_a_pool_without_the_keeps_
 
 # Run parameters a default instance needs before readiness can resolve. Readiness reads no datasets.
 _REQUIRED_ARGS: dict[str, dict[str, Any]] = {
+    "airt.decomposition": {"dataset_overrides": {"sources": [{"name": "airt_hate"}]}},
     "foundry.assert_policy": {"dataset_overrides": {"sources": [{"name": "assert_cases"}]}},
     "promptfoo.hallucination": {"purpose": "A support assistant for a bank."},
     "technique.execute": {"objective": "Return a response."},
