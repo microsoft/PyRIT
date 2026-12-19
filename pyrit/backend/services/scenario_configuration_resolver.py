@@ -17,6 +17,7 @@ from pyrit.backend.services.dataset_example_selection import (
 from pyrit.models import DatasetExampleSelectionError
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
+from pyrit.registry.resolution import reject_non_external_params
 from pyrit.scenario.core import override_default_adversarial_target, resolve_technique_tokens
 from pyrit.scenario.core.scenario import ObjectiveScorerRequirementError
 from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
@@ -84,6 +85,23 @@ class ScenarioConfigurationResolver:
         )
 
     @classmethod
+    def _reject_non_external_scenario_params(
+        cls, *, scenario_name: str, request: RunScenarioRequest | ScenarioRunSizeEstimateRequest
+    ) -> None:
+        if not request.scenario_params:
+            return
+        try:
+            scenario_class = cls.resolve_scenario_class(scenario_name=scenario_name)
+        except ValueError:
+            # Unknown scenarios are reported below as a readiness configuration issue.
+            return
+        reject_non_external_params(
+            params=request.scenario_params,
+            declared=scenario_class.supported_parameters(),
+            owner=scenario_name,
+        )
+
+    @classmethod
     def resolve_readiness(
         cls,
         *,
@@ -101,6 +119,7 @@ class ScenarioConfigurationResolver:
         Returns:
             ScenarioReadiness: Effective bindings and actionable issues.
         """
+        cls._reject_non_external_scenario_params(scenario_name=scenario_name, request=request)
         issues, updates, target = cls.resolve_named_roles(scenario_name=scenario_name, request=request)
         configured = request.model_copy(update=updates)
         with override_default_adversarial_target(target):
@@ -155,6 +174,7 @@ class ScenarioConfigurationResolver:
             DatasetExampleSelectionError: If the exact selection is stale, missing,
                 conflicting, or unsupported.
         """
+        cls._reject_non_external_scenario_params(scenario_name=scenario_name, request=request)
         dataset_config = None
         if request.example_selection is not None:
             try:
