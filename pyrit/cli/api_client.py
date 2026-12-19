@@ -300,9 +300,9 @@ class PyRITApiClient:
         """
         Check now whether a registered target can be used.
 
-        When the target's class takes a test request, the server first waits out the target's request pacing, a
-        minute for a target paced to one request a minute, and gives up on the answer after its own deadline. So,
-        like polling a scenario run, this uses ``read=None`` rather than the configured read timeout.
+        When the check sends a test request, the server first waits out the target's request pacing, a minute for a
+        target paced to one request a minute, and gives up on the answer after its own deadline. So, like polling a
+        scenario run, this uses ``read=None`` rather than the configured read timeout.
 
         Returns:
             TargetInstance | None: The target with the check's result in ``health``, or ``None`` if it is not

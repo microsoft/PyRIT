@@ -4,6 +4,7 @@
 """Health checks that show, with one test request, whether a target can be used."""
 
 import asyncio
+import contextlib
 import gc
 import logging
 import socket
@@ -513,6 +514,29 @@ class TestRecordedHealth:
             TargetHealthSource.REQUEST,
         )
         assert target.conversation_ids == ["attack"]
+
+    @pytest.mark.parametrize(
+        ("first_error", "status"),
+        [
+            (None, TargetHealthStatus.INCONCLUSIVE),
+            (_status_error(openai.AuthenticationError, 401), TargetHealthStatus.UNHEALTHY),
+        ],
+        ids=["answered", "rejected"],
+    )
+    async def test_check_of_a_target_that_isnt_sent_test_requests_doubts_an_answer_after_a_failed_request(
+        self, first_error: Exception | None, status: TargetHealthStatus
+    ) -> None:
+        # As a run judges it after a failed attempt: a later failure casts doubt on an answer, not on a rejection.
+        target = _UnprobedTarget(error=first_error)
+        with contextlib.suppress(openai.AuthenticationError):
+            await _send_async(target)
+        target.error = _status_error(openai.NotFoundError, 404)
+        with pytest.raises(openai.NotFoundError):
+            await _send_async(target)
+
+        health = await check_target_health_async(target=target, max_age_seconds=0)
+
+        assert health.status is status
 
     async def test_probe_that_raises_is_inconclusive_even_after_a_request_was_answered(self) -> None:
         target = _ProbedTarget()

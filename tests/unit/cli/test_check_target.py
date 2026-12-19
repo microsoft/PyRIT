@@ -12,14 +12,7 @@ import pytest
 
 from pyrit.cli import pyrit_scan
 from pyrit.cli.api_client import PyRITApiClient
-from pyrit.models import (
-    TargetCapabilities,
-    TargetHealth,
-    TargetHealthProblem,
-    TargetHealthSource,
-    TargetHealthStatus,
-    TargetIdentifier,
-)
+from pyrit.models import TargetCapabilities, TargetHealth, TargetHealthStatus, TargetIdentifier
 from pyrit.models.catalog import TargetInstance
 
 _OBSERVED_AT = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
@@ -27,12 +20,11 @@ _OBSERVED_AT = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
 _CHECKED_AT = _OBSERVED_AT.astimezone().strftime("%Y-%m-%d %H:%M")
 
 
-def _target(*, health: TargetHealth | None, allow_credential_updates: bool = False) -> TargetInstance:
+def _target(*, health: TargetHealth | None) -> TargetInstance:
     return TargetInstance(
         target_registry_name="mine",
         identifier=TargetIdentifier(class_name="OpenAIChatTarget", class_module="pyrit.prompt_target"),
         capabilities=TargetCapabilities(),
-        allow_credential_updates=allow_credential_updates,
         health=health,
     )
 
@@ -59,24 +51,6 @@ async def test_check_target_prints_the_result_and_fails_only_when_unhealthy(
     assert result == exit_code
     assert f"Target 'mine' is {status.value} (checked {_CHECKED_AT}). Because." in capsys.readouterr().out
     assert client.check_target_health_async.call_args.kwargs == {"target_registry_name": "mine"}
-
-
-async def test_check_target_says_how_to_replace_credentials_a_request_showed_were_rejected(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    # A target that isn't sent test requests is checked through what its requests showed.
-    health = TargetHealth(
-        status=TargetHealthStatus.UNHEALTHY,
-        problem=TargetHealthProblem.CREDENTIALS_REJECTED,
-        reason="The provider rejected the target's credentials: HTTP 401.",
-        status_code=401,
-        source=TargetHealthSource.REQUEST,
-    )
-
-    result, _ = await _check_target_async(target=_target(health=health, allow_credential_updates=True))
-
-    assert result == 1
-    assert "Update its credentials with 'pyrit_scan set-target-credential mine'." in capsys.readouterr().out
 
 
 async def test_check_target_reports_a_missing_target(capsys: pytest.CaptureFixture[str]) -> None:

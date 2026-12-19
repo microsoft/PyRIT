@@ -103,7 +103,8 @@ async def check_health_async(target_registry_name: IdentifierStr) -> TargetInsta
     The result is the target's ``health``: healthy when the target answered; unhealthy when the provider rejected
     its credentials, has no such model or deployment, or couldn't be reached; inconclusive otherwise. An unhealthy
     target is still returned with 200. A target whose class takes test requests is sent one, even when health checks
-    are turned off for runs, and it can incur charges. Any other target is checked through what its requests showed.
+    are turned off for runs, and it can incur charges. A round robin is checked through its inner targets, each sent
+    one when its class takes them. Any other target is checked through what its requests showed.
 
     Returns:
         TargetInstance: The target with the check's result in its health.

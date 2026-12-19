@@ -117,9 +117,11 @@ async def check_target_health_async(*, target: PromptTarget, max_age_seconds: fl
 
     The target's health (``PromptTarget.health``) is recorded by every request through it, and by every check that
     sends a test request. When it's unknown or older than ``max_age_seconds``, the check sends one if the target's
-    class takes test requests, and concurrent checks of the same target share it. A target whose class isn't sent
-    test requests answers with its recorded health, however old, when it has one; so does a round robin, whose
-    health combines its inner targets'. Changing the target's credentials forgets its health.
+    class takes test requests, and concurrent checks of the same target share it; a round robin checks each inner
+    target this way. A target whose class isn't sent test requests answers with what was recorded, as a run judges
+    it after a failed attempt: unhealthy health however old, and other health until a request through the target
+    fails after it. So does a round robin, whose health combines its inner targets'. Changing the target's
+    credentials forgets its health.
 
     Args:
         target (PromptTarget): The target to check.
@@ -134,7 +136,12 @@ async def check_target_health_async(*, target: PromptTarget, max_age_seconds: fl
     recorded = target.health
     # A target that isn't sent test requests is known only through what was recorded, which outweighs a check that
     # sent nothing. A probe-capable target's failed check stays the answer, rather than older health.
-    if health.source is None and not target._SUPPORTS_HEALTH_PROBE and recorded is not None:
+    if (
+        health.source is None
+        and not target._SUPPORTS_HEALTH_PROBE
+        and recorded is not None
+        and _recorded_health_stands(target=target, health=recorded)
+    ):
         return recorded
     return health
 
@@ -438,6 +445,22 @@ def _error_chain(error: BaseException) -> list[BaseException]:
         if linked is not None:
             pending.append(linked)
     return chain
+
+
+def _recorded_health_stands(*, target: PromptTarget, health: TargetHealth) -> bool:
+    """
+    Check whether a target's recorded health still stands, as a run judges it after a failed attempt (``_reusable``).
+
+    Args:
+        target (PromptTarget): The target whose health was recorded.
+        health (TargetHealth): Its recorded health.
+
+    Returns:
+        bool: True for unhealthy health however old, and for other health until a request through the target fails
+            after it.
+    """
+    owner = target._health_owner()
+    return health.status is TargetHealthStatus.UNHEALTHY or owner._failed_request_event <= owner._health_event
 
 
 def _reusable(
