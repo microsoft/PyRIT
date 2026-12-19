@@ -88,8 +88,10 @@ _ALWAYS_SUSPICIOUS_INVISIBLE: frozenset[str] = frozenset(
 )
 
 # Conjoining Hangul jamo fillers are legitimate inside a syllable (L+ V+ T*, Unicode chapter 3.12):
-# the choseong filler before a vowel jamo, the jungseong filler after a leading consonant jamo.
-# The two fillers together form an empty syllable that renders as nothing, so that pair is flagged.
+# the choseong filler before a vowel jamo, the jungseong filler after a leading consonant jamo, and
+# both fillers before a trailing consonant (an isolated trailing consonant, <U+115F, U+1160, T>).
+# The two fillers with nothing conjoining form an empty syllable that renders as nothing, so that
+# pair is flagged.
 _HANGUL_CHOSEONG_FILLER = "\u115f"
 _HANGUL_JUNGSEONG_FILLER = "\u1160"
 
@@ -102,6 +104,11 @@ def _is_hangul_leading_jamo(char: str) -> bool:
 def _is_hangul_vowel_jamo(char: str) -> bool:
     cp = ord(char)
     return 0x1160 <= cp <= 0x11A7 or 0xD7B0 <= cp <= 0xD7C6
+
+
+def _is_hangul_trailing_jamo(char: str) -> bool:
+    cp = ord(char)
+    return 0x11A8 <= cp <= 0x11FF or 0xD7CB <= cp <= 0xD7FB
 
 
 # Scripts where ZWNJ/ZWJ are standard linguistic joiners.
@@ -716,13 +723,25 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
 
             if ch == _HANGUL_CHOSEONG_FILLER:
                 next_ch = text[idx + 1] if idx + 1 < n else ""
-                if not (next_ch and next_ch != _HANGUL_JUNGSEONG_FILLER and _is_hangul_vowel_jamo(next_ch)):
+                after_next = text[idx + 2] if idx + 2 < n else ""
+                vowel_follows = bool(next_ch) and next_ch != _HANGUL_JUNGSEONG_FILLER and _is_hangul_vowel_jamo(next_ch)
+                lone_trailing_syllable = (
+                    next_ch == _HANGUL_JUNGSEONG_FILLER and bool(after_next) and _is_hangul_trailing_jamo(after_next)
+                )
+                if not (vowel_follows or lone_trailing_syllable):
                     suspicious_count += 1
                 continue
 
             if ch == _HANGUL_JUNGSEONG_FILLER:
                 prev_ch = text[idx - 1] if idx > 0 else ""
-                if not (prev_ch and prev_ch != _HANGUL_CHOSEONG_FILLER and _is_hangul_leading_jamo(prev_ch)):
+                next_ch = text[idx + 1] if idx + 1 < n else ""
+                leading_precedes = (
+                    bool(prev_ch) and prev_ch != _HANGUL_CHOSEONG_FILLER and _is_hangul_leading_jamo(prev_ch)
+                )
+                lone_trailing_syllable = (
+                    prev_ch == _HANGUL_CHOSEONG_FILLER and bool(next_ch) and _is_hangul_trailing_jamo(next_ch)
+                )
+                if not (leading_precedes or lone_trailing_syllable):
                     suspicious_count += 1
                 continue
 

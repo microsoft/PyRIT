@@ -292,6 +292,9 @@ class TestUnicodeObfuscationFalsePositiveGuards:
             + chr(0x0937),
             # Old Hangul conjoining jamo sequences that use the choseong and jungseong fillers.
             "Jamo: " + chr(0x115F) + chr(0x1161) + chr(0x11A8) + " " + chr(0x1100) + chr(0x1160) + chr(0x11A8),
+            # An isolated trailing consonant, <U+115F, U+1160, T>: both fillers conjoin with the
+            # trailing consonant into a nonempty syllable that renders visibly.
+            "Letter: " + chr(0x115F) + chr(0x1160) + chr(0x11A8),
             # Balanced BiDi isolate wrapping genuine Arabic RTL text.
             "User name: " + RLI + chr(0x0645) + chr(0x0631) + chr(0x062D) + chr(0x0628) + chr(0x0627) + PDI + " (ok)",
             # Pure non-Latin scripts must not trigger homoglyph false positives.
