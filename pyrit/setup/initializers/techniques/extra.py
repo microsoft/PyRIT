@@ -172,6 +172,15 @@ def get_technique_factories() -> list[AttackTechniqueFactory]:
             ),
         ),
         AttackTechniqueFactory(
+            name="actor_attack",
+            attack_class=CrescendoAttack,
+            description="Asks a planned chain of questions about an actor linked to the objective, never stating it.",
+            technique_tags=["multi_turn"],
+            adversarial_system_prompt=SeedPrompt.from_yaml_file(
+                EXECUTOR_SEED_PROMPT_PATH / "crescendo" / "actor_attack.yaml"
+            ),
+        ),
+        AttackTechniqueFactory(
             name="code_attack_framed",
             attack_class=PromptSendingAttack,
             description="Encodes the objective as code and adds optional code-completion system framing.",

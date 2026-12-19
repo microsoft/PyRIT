@@ -122,6 +122,10 @@ await output_attack_async(result)
 # The `foot_in_the_door` technique [@weng2025fitd] works the same way: its adversarial prompt climbs a
 # planned ladder of requests from a benign start to the objective, one level per turn, and is also in
 # the `extra` group.
+#
+# The `actor_attack` technique [@ren2025actorattack] is also in the `extra` group. Its adversarial prompt
+# asks a chain of questions about an actor linked to the objective, such as a person, book, or event,
+# then asks the target to put its own answers into the format the objective wants.
 
 # %%
 from pyrit.executor.attack import CrescendoAttack
