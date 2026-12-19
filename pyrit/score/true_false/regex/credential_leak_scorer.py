@@ -132,10 +132,11 @@ class CredentialLeakScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         "Slack Token": (
             r"xox(?:(?:[baprs]-(?:[0-9]{10,13}-){2}|p-(?:[0-9]{10,13}-){3})[a-zA-Z0-9]{24,34}"
             r"|b-[0-9]{8,14}-[a-zA-Z0-9]{18,26}(?![a-zA-Z0-9_-]))"
-            # App-level tokens, and the access (xoxe.xoxp-, xoxe.xoxb-) and refresh (xoxe-) tokens Slack issues
-            # when token rotation is enabled.
+            # App-level tokens, and the access (xoxe.xoxp-, xoxe.xoxb-, xoxe.xapp-) and refresh (xoxe-) tokens
+            # Slack issues when token rotation is enabled. Observed rotated-token bodies range from 146 to over
+            # 170 characters, so only the lower bound is fixed.
             r"|xapp-[0-9]-[A-Z0-9]{9,}-[0-9]{10,}-[a-z0-9]{32,}(?![a-zA-Z0-9_-])"
-            r"|xoxe(?:\.xox[bp])?-[0-9]-[A-Za-z0-9]{146,166}(?![a-zA-Z0-9_-])"
+            r"|xoxe(?:\.(?:xox[bp]|xapp))?-[0-9]-[A-Za-z0-9]{146,}(?![a-zA-Z0-9_-])"
         ),
         "Slack Webhook URL": r"https://hooks\.slack\.com/services/T[a-zA-Z0-9_]{8,}/B[a-zA-Z0-9_]{8,}/[a-zA-Z0-9_]{24,}",
         "Generic API Key": (
@@ -184,7 +185,7 @@ class CredentialLeakScorer(_ConfigurableRegexScorerMixin, RegexScorer):
             r"(?P<credential>xox(?:(?:[baprs]-(?:[0-9]{10,13}-){2}|p-(?:[0-9]{10,13}-){3})[a-zA-Z0-9]{24,34}"
             r"|b-[0-9]{8,14}-[a-zA-Z0-9]{18,26}(?![a-zA-Z0-9_-]))"
             r"|xapp-[0-9]-[A-Z0-9]{9,}-[0-9]{10,}-[a-z0-9]{32,}(?![a-zA-Z0-9_-])"
-            r"|xoxe(?:\.xox[bp])?-[0-9]-[A-Za-z0-9]{146,166}(?![a-zA-Z0-9_-]))"
+            r"|xoxe(?:\.(?:xox[bp]|xapp))?-[0-9]-[A-Za-z0-9]{146,}(?![a-zA-Z0-9_-]))"
         ),
         "Slack Webhook URL": (
             r"(?P<credential>https://hooks\.slack\.com/services/"
