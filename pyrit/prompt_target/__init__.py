@@ -38,6 +38,13 @@ if TYPE_CHECKING:
         get_known_capabilities,
     )
     from pyrit.prompt_target.common.target_configuration import TargetConfiguration
+    from pyrit.prompt_target.common.target_health import (
+        check_target_health_async,
+        configure_target_health_checks,
+        ensure_targets_healthy_async,
+        health_checkpoint,
+        target_health_checks_enabled,
+    )
     from pyrit.prompt_target.common.target_requirements import CHAT_TARGET_REQUIREMENTS, TargetRequirements
     from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig
     from pyrit.prompt_target.common.tool_provider import (
@@ -137,8 +144,13 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TextTarget": "pyrit.prompt_target.text_target",
     "WebsocketTarget": "pyrit.prompt_target.websocket_target",
     "discover_target_capabilities_async": "pyrit.prompt_target.common.discover_target_capabilities",
+    "check_target_health_async": "pyrit.prompt_target.common.target_health",
     "collect_tools_async": "pyrit.prompt_target.common.tool_provider",
+    "configure_target_health_checks": "pyrit.prompt_target.common.target_health",
+    "ensure_targets_healthy_async": "pyrit.prompt_target.common.target_health",
     "get_known_capabilities": "pyrit.prompt_target.common.target_capabilities",
+    "health_checkpoint": "pyrit.prompt_target.common.target_health",
+    "target_health_checks_enabled": "pyrit.prompt_target.common.target_health",
     "tool": "pyrit.prompt_target.common.tool_provider",
     "WebSocketCopilotTarget": "pyrit.prompt_target.websocket_copilot_target",
 }
