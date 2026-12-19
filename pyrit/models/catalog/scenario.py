@@ -297,7 +297,7 @@ class SeedGroupOutcome(StrEnum):
     SKIPPED = "skipped"
     #: A technique sends only the group's objective instead of the whole group.
     ADAPTED = "adapted"
-    #: The scenario's own seed-group requirements refuse the group; launch fails until it is removed.
+    #: The scenario's own seed-group rules refuse the group; launch fails until it is removed.
     REJECTED = "rejected"
 
 
@@ -306,7 +306,7 @@ class SeedGroupIssue(BaseModel):
 
     index: int = Field(..., ge=0, description="Position of the group in the passed seed groups")
     technique: str | None = Field(
-        None, description="Technique name, 'baseline', or None for the scenario's own requirements"
+        None, description="Technique name, 'baseline', or None for the scenario's own seed-group rules"
     )
     outcome: SeedGroupOutcome
     reason: str = Field(..., min_length=1)

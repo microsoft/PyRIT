@@ -42,7 +42,7 @@ class GroupOutcome:
     """
     How a selected technique, the baseline, or the scenario itself treats one selected group.
 
-    ``technique`` is None for the scenario's own requirements, and ``outcome`` is None when the
+    ``technique`` is None for the scenario's own seed-group rules, and ``outcome`` is None when the
     group runs unchanged. A technique the objective target can't run has a single outcome
     without a group or dataset: it skips every group.
     """
@@ -67,8 +67,8 @@ class SeedGroupIssueReport:
     """
     The passed seed groups' issues, and the selected techniques the issues don't cover.
 
-    ``unresolved_techniques`` names selected techniques that resolve only when the run is initialized,
-    so the issues leave out what they do with each group.
+    ``unresolved_techniques`` names selected techniques that can't be resolved before the run is
+    initialized, so the issues leave out what they do with each group.
     """
 
     issues: list[SeedGroupIssue]

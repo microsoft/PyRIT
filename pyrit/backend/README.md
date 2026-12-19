@@ -283,8 +283,9 @@ are rejected. The typed group isn't saved to a dataset.
 
 The list replaces the scenario's default population and passes to the scenario as inline
 seed groups, each stored row keyed by its dataset's name. Every entry runs, in request
-order within each dataset (typed groups under inline), without caps or resampling; named sources, filters, limits, and fetch overrides
-cannot be combined with it. Techniques treat these groups as they do dataset groups. A
+order within each dataset (typed groups under inline), without caps or resampling; named
+sources, filters, limits, and fetch overrides cannot be combined with it. Techniques treat
+these groups as they do dataset groups. A
 selected technique that can't run a group as given runs only its objective where the
 technique allows, with a warning in the server log. Otherwise, under the default `skip`
 policy, it skips the group with a warning and the request doesn't fail. Under
@@ -299,8 +300,9 @@ preserves objective conditions and decomposition relationships, prompt fields, a
 technique flags.
 
 Launch saves each typed group's media to results storage first, writing an upload once
-however many groups use it, and the saved launch request holds the stored paths, so a rerun or resume never depends on an upload that
-expires. If the launch fails before the run is stored, the files it saved are removed.
+however many groups use it, and the saved launch request holds the stored paths, so a
+rerun or resume never depends on an upload that expires. If the launch fails before the
+run is stored, the files it saved are removed.
 
 Invalid keys, duplicate rows, conflicting dataset settings, unsupported scenarios or group
 shapes, and media a launch can't use return 400. The explicit

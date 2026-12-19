@@ -409,7 +409,7 @@ async def test_estimate_lists_registry_and_scenario_local_techniques_each_on_its
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_estimate_names_a_technique_that_resolves_only_at_initialization() -> None:
+async def test_estimate_names_a_technique_it_cannot_resolve_before_initialization() -> None:
     scenario = _local_technique_scenario("direct", "unknown")
 
     with _registered(_OBJECTIVE_ONLY):
@@ -417,7 +417,10 @@ async def test_estimate_names_a_technique_that_resolves_only_at_initialization()
 
     assert [(issue.index, issue.technique) for issue in estimate.seed_group_issues] == [(1, "direct")]
     assert estimate.note is not None
-    assert "Seed-group issues leave out unknown, which resolve only when the run is initialized." in estimate.note
+    assert (
+        "Seed-group issues leave out unknown, which the estimate can't resolve before the run is initialized."
+        in estimate.note
+    )
 
 
 @pytest.mark.usefixtures("patch_central_database")

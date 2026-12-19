@@ -942,9 +942,9 @@ class Scenario(ABC):
         Estimate without preparation and expose resolved defaults separately from edits.
 
         Passed seed groups never fail the estimate for what a technique, the baseline, or the scenario's
-        seed-group requirements do with them: each such group is listed in ``seed_group_issues`` by position.
-        The note names any selected technique that resolves only when the run is initialized, since the
-        issues leave it out.
+        seed-group rules do with them: each such group is listed in ``seed_group_issues`` by position.
+        The note names any selected technique the estimate can't resolve before the run is initialized,
+        since the issues leave it out.
 
         Returns:
             ScenarioRunSizeEstimate: Estimate with dataset defaults, effective settings, and seed-group issues.
@@ -969,7 +969,7 @@ class Scenario(ABC):
         if report is not None and report.unresolved_techniques:
             notes.append(
                 f"Seed-group issues leave out {', '.join(report.unresolved_techniques)}, "
-                "which resolve only when the run is initialized."
+                "which the estimate can't resolve before the run is initialized."
             )
         if notes:
             update["note"] = " ".join([estimate.note or "", *notes]).strip()
@@ -1512,7 +1512,7 @@ class Scenario(ABC):
 
         The dataset-check factories come first, so scenario overrides apply. When one of them can't be
         resolved, or the technique registry is empty, each technique is taken from the readiness
-        factories, as readiness does; a technique they lack resolves only when the run is initialized.
+        factories, as readiness does; a technique they lack can't be resolved before the run is initialized.
         An empty registry doesn't fail the estimate, since a scenario that builds its own attacks still
         launches without it; launch reports it when the scenario reads the registry.
 
