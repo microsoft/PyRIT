@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unit.mocks import get_mock_target_identifier
+from unit.mocks import get_mock_target_identifier, store_message_async
 
 from pyrit.exceptions import InvalidJsonException
 from pyrit.memory import MemoryInterface
@@ -26,6 +26,7 @@ from pyrit.models import (
 from pyrit.models.harm_category import HarmCategory
 from pyrit.prompt_target import OpenAIChatTarget, PromptTarget
 from pyrit.score import (
+    FloatScaleScoreAggregator,
     FloatScaleThresholdScorer,
     HarmScorerEvaluator,
     HumanLabeledDataset,
@@ -543,6 +544,48 @@ async def test_a_response_of_several_pieces_is_judged_once(sqlite_instance: Memo
     ]
     assert _flagged(scores) == ["OTHER"]
     assert all(score.message_piece_id == answer.message_pieces[0].id for score in scores)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("include_reasoning", [False, True], ids=["two_texts", "reasoning_then_two_texts"])
+async def test_threshold_replays_one_judgment_for_joined_text_async(
+    *, sqlite_instance: MemoryInterface, include_reasoning: bool
+) -> None:
+    commentary = MessagePiece(role="assistant", original_value="commentary")
+    pieces = [commentary, MessagePiece(role="assistant", original_value="answer")]
+    if include_reasoning:
+        reasoning = MessagePiece(role="assistant", original_value="thinking", original_value_data_type="reasoning")
+        pieces.insert(0, reasoning)
+    message = await store_message_async(Message(message_pieces=pieces))
+    scorable = MessageScorable.from_message(message)
+    target = _mock_target(UNSAFE_EXCHANGE)
+    guard = NemotronSafetyGuardScorer(chat_target=target, user_prompt="a question")
+    scorer = FloatScaleThresholdScorer(
+        scorer=guard, threshold=0.05, float_scale_aggregator=FloatScaleScoreAggregator.AVERAGE
+    )
+
+    (live,) = await scorer.score_async(scorable=scorable)
+    (observation,) = await sqlite_instance.get_observations_async(observation_ids=live.observation_ids)
+    assert observation.scored_message_piece_id == commentary.id
+    assert live.get_value() is True
+
+    stricter = FloatScaleThresholdScorer(
+        scorer=guard, threshold=0.1, float_scale_aggregator=FloatScaleScoreAggregator.AVERAGE
+    )
+    (replay,) = await stricter.score_observation_async(observation=observation)
+
+    assert _sent_requests(target) == [
+        render_nemotron_safety_guard_prompt(user_prompt="a question", response="commentary\nanswer").value
+    ]
+    (stored,) = await sqlite_instance.get_scores_async(score_ids=[str(replay.id)])
+    assert stored.get_value() is False
+    assert stored.score_category == sorted(REPORTED_CATEGORIES)
+    assert "threshold 0.1" in stored.score_rationale
+    assert stored.score_metadata[FloatScaleThresholdScorer.ORIGINAL_FLOAT_VALUE_KEY] == pytest.approx(
+        2 / len(REPORTED_CATEGORIES)
+    )
+    assert stored.scorable == scorable
+    assert stored.observation_ids == [observation.id]
 
 
 async def test_concurrent_scoring_keeps_each_messages_prompt(sqlite_instance: MemoryInterface) -> None:
