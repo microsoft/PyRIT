@@ -1,17 +1,21 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import hashlib
+import json
 from dataclasses import dataclass
 
 import pytest
 from unit.mocks import run_memory_session_async
 
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import MemoryInterface
-from pyrit.memory.memory_models import AttackIdentifierEntry, TargetIdentifierEntry
+from pyrit.memory.memory_models import AtomicAttackIdentifierEntry, AttackIdentifierEntry, TargetIdentifierEntry
 from pyrit.models import (
     AtomicAttackIdentifier,
     AttackIdentifier,
     AttackTechniqueIdentifier,
+    ComponentIdentifier,
     Conversation,
     ConverterIdentifier,
     ScenarioIdentifier,
@@ -299,7 +303,7 @@ async def test_get_identifiers_rejects_missing_identifier_json(sqlite_instance: 
     identifier_hash = "0" * 64
     sqlite_instance._insert_entry(TargetIdentifierEntry(hash=identifier_hash, identifier_json=None))
 
-    with pytest.raises(ValueError, match="has no identifier JSON"):
+    with pytest.raises(MemoryDataException, match="has no identifier JSON"):
         (await sqlite_instance.get_target_identifiers_async(identifier_hashes=[identifier_hash]))
 
 
@@ -308,5 +312,68 @@ async def test_get_identifiers_rejects_hash_mismatch(sqlite_instance: MemoryInte
     identifier_hash = "f" * 64
     sqlite_instance._insert_entry(TargetIdentifierEntry(hash=identifier_hash, identifier_json=target.model_dump()))
 
-    with pytest.raises(ValueError, match="does not match its stored JSON hash"):
+    with pytest.raises(MemoryDataException, match="does not match its stored JSON hash"):
         (await sqlite_instance.get_target_identifiers_async(identifier_hashes=[identifier_hash]))
+
+
+async def test_get_identifiers_lists_a_row_keyed_by_its_recorded_hash_as_its_typed_identifier(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    # An upgrade links a row under the hash its writer recorded; the typed projection makes temperature 0 a float.
+    plain = ComponentIdentifier(
+        class_name="OpenAIChatTarget", class_module="pyrit.prompt_target", params={"temperature": 0}
+    )
+    typed = TargetIdentifier.from_component_identifier(plain)
+    assert typed.hash != plain.hash
+    sqlite_instance._insert_entry(TargetIdentifierEntry(hash=plain.hash, identifier_json=plain.model_dump()))
+
+    assert await sqlite_instance.get_target_identifiers_async() == [typed]
+
+    sqlite_instance._insert_entry(TargetIdentifierEntry.from_domain_model(typed))
+
+    assert await sqlite_instance.get_target_identifiers_async() == [typed]
+
+
+async def test_get_identifiers_rejects_hashless_row_not_keyed_by_its_json(sqlite_instance: MemoryInterface) -> None:
+    document = {"class_name": "Target", "class_module": "tests.unit.memory"}
+    sqlite_instance._insert_entry(TargetIdentifierEntry(hash="f" * 64, identifier_json=document))
+
+    with pytest.raises(
+        MemoryDataException, match="Identifier row f{64} in TargetIdentifiers does not match its stored JSON"
+    ):
+        await sqlite_instance.get_target_identifiers_async()
+
+
+@pytest.mark.parametrize("keying", ["json-sha256", "model-hash", "other"])
+async def test_get_identifiers_skips_sentinel_rows_whatever_hash_keys_them(
+    sqlite_instance: MemoryInterface, keying: str
+) -> None:
+    # This PR keys sentinels by the SHA-256 of their JSON; microsoft/PyRIT#5147 keys them by their model hash.
+    sentinel = {"__pyrit_legacy_unsupported_identifier__": "not-json"}
+    identifier_hash = {
+        "json-sha256": hashlib.sha256(json.dumps(sentinel, sort_keys=True).encode("utf-8")).hexdigest(),
+        "model-hash": ComponentIdentifier.model_validate(sentinel).hash,
+        "other": "f" * 64,
+    }[keying]
+    sqlite_instance._insert_entry(AtomicAttackIdentifierEntry(hash=identifier_hash, identifier_json=sentinel))
+    sqlite_instance._insert_entry(TargetIdentifierEntry(hash=identifier_hash, identifier_json=sentinel))
+
+    assert await sqlite_instance.get_atomic_attack_identifiers_async() == []
+    assert await sqlite_instance.get_target_identifiers_async() == []
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        {"class_name": "Target", "class_module": "tests.unit.memory"},
+        {"__pyrit_legacy_unsupported_identifier__": "not-json"},
+    ],
+)
+async def test_get_identifiers_skips_hashless_row_keyed_by_its_json(
+    sqlite_instance: MemoryInterface, document: dict
+) -> None:
+    # Revision b8e2d4f6a0c3 keys each value without a usable hash by the SHA-256 of its JSON.
+    identifier_hash = hashlib.sha256(json.dumps(document, sort_keys=True).encode("utf-8")).hexdigest()
+    sqlite_instance._insert_entry(TargetIdentifierEntry(hash=identifier_hash, identifier_json=document))
+
+    assert await sqlite_instance.get_target_identifiers_async() == []

@@ -291,7 +291,7 @@ def test_conversation_migration_upgrade_from_production_revision_at_scale(caplog
 
                 event.listen(engine, "before_cursor_execute", listener)
                 started = perf_counter()
-                command.upgrade(config, "head")
+                command.upgrade(config, _HEAD_REVISION)
                 elapsed_seconds = perf_counter() - started
                 event.remove(engine, "before_cursor_execute", listener)
 

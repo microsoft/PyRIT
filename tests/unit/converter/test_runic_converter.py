@@ -31,6 +31,8 @@ async def test_runic_converts(prompt, expected):
         ("cocaine", "kokaine"),
         ("javascript", "jawaskript"),
         ("Quiz XY", "Kuiz ZI"),
+        # A letter with a combining mark is kept whole by the converter, so it is not read as a rune.
+        ("cc\u0301 yv\u0301", "kc\u0301 iv\u0301"),
         # Letters with their own rune are unchanged.
         ("hello", "hello"),
     ],
@@ -51,3 +53,10 @@ async def test_runic_reading_encodes_like_the_original():
 async def test_runic_rejects_unsupported_input_type():
     with pytest.raises(ValueError):
         await RunicConverter().convert_async(prompt="hello", input_type="image_path")
+
+
+@pytest.mark.parametrize("text", ["café", "café"])
+async def test_runic_keeps_a_letter_with_a_combining_mark_whole(text):
+    # Decomposed and precomposed accents give the same runes, with the accented letter kept as written.
+    result = await RunicConverter().convert_async(prompt=text)
+    assert result.output_text == "ᚲᚨᚠ" + text[3:]
