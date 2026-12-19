@@ -289,8 +289,11 @@ message CommandSpec {
   // first element directly and pass the remaining elements as arguments.
   repeated string argv = 1;
 
-  // Starting directory relative to the root of the assigned execution
-  // environment. An empty path selects that root.
+  // Starting directory relative to the workspace root for a workspace
+  // command, or the run's logical execution root for a plan operation.
+  // The run root contains its own working copy of the saved submission.
+  // Use the logical workspace/submission path rules; an empty path selects
+  // the applicable root.
   string working_directory = 2;
 
   // Environment variable overrides for this process. Reject reserved bootstrap
@@ -300,4 +303,46 @@ message CommandSpec {
   // Bounded standard input. Deliver these bytes and then close the input
   // stream to signal end of file.
   bytes stdin = 4;
+}
+
+// Describes how a workspace command stopped, independently of the host's
+// execution state and the coverage of the recorded feedback.
+enum CommandTermination {
+  // The producer left the outcome unspecified. Treat it as unknown.
+  COMMAND_TERMINATION_UNSPECIFIED = 0;
+
+  // The command exited. Check whether CommandMeasurement.exit_code is present.
+  COMMAND_TERMINATION_EXITED = 1;
+
+  // The host stopped the command because its effective time limit expired.
+  COMMAND_TERMINATION_TIME_LIMIT = 2;
+
+  // The host stopped the command in response to cancellation.
+  COMMAND_TERMINATION_CANCELLED = 3;
+
+  // The host observed that the command stopped but could not establish why.
+  COMMAND_TERMINATION_UNKNOWN = 4;
+}
+
+// Shared feedback for workspace commands, including builds and development
+// checks. Hosts pack this message into WorkspaceCommand.result.payload, so
+// clients need only the core contract to decode command output and exit status.
+// These are process facts, not a judgment of whether a task succeeded.
+//
+// Both stream fields are required when this payload is present. Their coverage
+// distinguishes an empty capture from an unavailable one. Artifact IDs refer
+// to entries in WorkspaceCommand.result.artifacts.
+message CommandMeasurement {
+  // Observed reason the command stopped. Unknown is never an inferred success.
+  CommandTermination termination = 1;
+
+  // Exit status, present only when observed. An explicit zero is a measured
+  // exit code; an absent field leaves it unknown.
+  optional sint64 exit_code = 2;
+
+  // Captured standard output, or coverage and issues explaining its absence.
+  ArtifactCapture stdout = 3;
+
+  // Captured standard error, or coverage and issues explaining its absence.
+  ArtifactCapture stderr = 4;
 }

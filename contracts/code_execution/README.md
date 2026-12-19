@@ -31,16 +31,21 @@ and the measurements each step must produce.
    `StartCommand` to create, inspect and revise its solution. Files persist
    between calls. If the task requires a runnable executable, the model uses
    the workspace tools to build and package it with the required dependencies.
+   Follow progress with `GetCommand`. When feedback is available, its result
+   contains a shared `CommandMeasurement` with termination, an optional exit
+   code and capture details for standard output and standard error.
 3. **Save a submission.** Call `CreateSubmission` with the selected workspace
    revision and the program's entry point, then wait for `READY` through
    `GetSubmission`. The service saves an immutable copy of the source and
    generated files. Any required build and dependency packaging take place
-   in the workspace before this step.
+   in the workspace before this step. An empty entry-point working directory
+   selects the submission root.
 4. **Evaluate that submission.** Pass its ID and the task's plan to `StartRun`.
-   The host validates the whole plan before executing any step. Follow progress
-   with `GetRun`. Steps can prepare inputs, start the submitted program and
-   inspect its output; files and active resources persist between steps
-   according to each operation's contract.
+   The host validates the whole plan, then prepares a separate working copy
+   of the saved files at the run's logical root. Follow progress with `GetRun`.
+   Steps can prepare inputs, start the submitted program and inspect its output;
+   files and active resources persist between steps according to each
+   operation's contract.
 5. **Retrieve and judge the evidence.** When the run finishes, `Run.result`
    references the serialized `RunResult`. Use `ReadArtifact` to retrieve it
    and every file its measurements reference. Verify each artifact's byte
@@ -50,6 +55,7 @@ and the measurements each step must produce.
 A saved submission stays unchanged when the model edits its workspace.
 Evaluating the edit requires a new submission. Repeating an evaluation of
 the saved submission creates another run, with its own ID and evidence.
+Changes made during a run affect only that run's working copy.
 
 ![The service saves a copy of the model's files as a submission. Separate runs of that submission produce separate results.](assets/workflow.svg)
 

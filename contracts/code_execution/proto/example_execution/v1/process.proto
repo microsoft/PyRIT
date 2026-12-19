@@ -20,7 +20,11 @@ import "google/protobuf/duration.proto";
 // process tree stops and the host finishes collecting output, recording any gaps.
 message RunProgram {
   // Command to run exclusively inside the run's isolated environment using
-  // the accepted host configuration. Supply all input before launch.
+  // the accepted host configuration. RunSpec places a working copy of the
+  // saved submission at the run's logical root. Resolve working_directory
+  // relative to that root; an empty value starts there, so "python hello.py"
+  // reads hello.py from the saved tree's working copy. Supply all input
+  // before launch.
   code_execution.v1.CommandSpec command = 1;
 
   // Positive command time limit within the remaining execution plan budget.

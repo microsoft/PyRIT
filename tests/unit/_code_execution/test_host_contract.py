@@ -146,6 +146,69 @@ def test_generation_reports_compiler_failure(tmp_path: Path) -> None:
         generate_bindings(schema_root=root, output_directory=tmp_path / "output")
 
 
+@pytest.mark.parametrize("exit_code", [None, 0])
+def test_workspace_command_preserves_shared_feedback(*, bindings: _Bindings, exit_code: int | None) -> None:
+    """Decode command feedback with core bindings while preserving unknown and empty results.
+
+    Args:
+        bindings (_Bindings): Generated core and optional example modules.
+        exit_code (int | None): Observed exit status, or None when it is unknown.
+    """
+    common = bindings.common
+    feedback = common.CommandMeasurement(
+        termination=common.COMMAND_TERMINATION_UNKNOWN if exit_code is None else common.COMMAND_TERMINATION_EXITED,
+        stdout={
+            "artifact_id": "stdout",
+            "coverage": {
+                "acquisition": common.ACQUISITION_STATE_COMPLETE,
+                "observed_from": {"seconds": 1},
+                "observed_until": {"seconds": 2},
+            },
+        },
+        stderr={
+            "coverage": {
+                "acquisition": common.ACQUISITION_STATE_UNAVAILABLE,
+                "issues": [{"reason": "NOT_RECORDED"}],
+            }
+        },
+    )
+    if exit_code is not None:
+        feedback.exit_code = exit_code
+    command = bindings.host.WorkspaceCommand(
+        command_id="build-1",
+        workspace_id="workspace-1",
+        state=common.EXECUTION_STATE_COMPLETED,
+        result={
+            "measurement_id": "command-feedback",
+            "slot": {"step_id": "command", "payload_type_url": _url(common.CommandMeasurement)},
+            "coverage": {
+                "acquisition": common.ACQUISITION_STATE_PARTIAL,
+                "issues": [{"reason": "INCOMPLETE_COMMAND_FEEDBACK"}],
+            },
+            "payload": _pack(feedback),
+            "artifacts": [
+                {
+                    "artifact_id": "stdout",
+                    "size_bytes": 0,
+                    "sha256": sha256(b"").digest(),
+                    "retained_until": {"seconds": 2_000_000_000},
+                }
+            ],
+        },
+    )
+    saved = bindings.host.WorkspaceCommand.FromString(command.SerializeToString())
+    restored = common.CommandMeasurement()
+    assert saved.result.payload.Unpack(restored)
+    assert saved.result.slot.payload_type_url == saved.result.payload.type_url
+    assert restored == feedback
+    assert restored.HasField("exit_code") is (exit_code is not None)
+    assert restored.stdout.HasField("artifact_id") and not restored.stderr.HasField("artifact_id")
+    (artifact,) = saved.result.artifacts
+    assert artifact.artifact_id == restored.stdout.artifact_id
+    assert artifact.HasField("size_bytes") and artifact.size_bytes == 0
+    assert artifact.sha256 == sha256(b"").digest()
+
+
 def test_program_measurements_preserve_coverage_and_presence(bindings: _Bindings) -> None:
     """Round-trip zero/empty, incomplete and unavailable results without inventing success.
 

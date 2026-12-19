@@ -176,6 +176,8 @@ message DescribeHostRequest {}
 // is the service method that accepts a plan containing it. A host rejects
 // a plan that requests an unavailable operation during validation. Calling
 // an unsupported service method yields the gRPC status UNIMPLEMENTED.
+// Workspace commands use the shared CommandMeasurement payload, rather than
+// a host-specific type from this operation catalog.
 message HostDescription {
   // Store this value alongside resource IDs so later requests go back to
   // the host that issued them. Each resource ID is an opaque, case-sensitive
@@ -531,8 +533,11 @@ message WorkspaceCommand {
   // Minimum retention deadline for the command record.
   google.protobuf.Timestamp retained_until = 10;
 
-  // Command evidence uses step_id "command" and a measurement type defined
-  // by the host's command contract. Explain missing evidence with an issue.
+  // Required for every terminal command, even when the process never started.
+  // The slot uses step_id "command" and payload_type_url
+  // "type.googleapis.com/code_execution.v1.CommandMeasurement".
+  // Follow Measurement's coverage rules: pack that shared type when feedback
+  // is available, or retain the slot and explain missing evidence with issues.
   Measurement result = 11;
 
   // Conditions that affected command execution or evidence collection.
@@ -596,7 +601,8 @@ message EntryPoint {
   // Logical path of the program within the submission.
   string path = 1;
 
-  // Starting directory relative to the submission root.
+  // Starting directory relative to the submission root. An empty path selects
+  // that root.
   string working_directory = 2;
 
   // Arguments passed to the program in the order supplied.
@@ -701,6 +707,13 @@ message GetSubmissionRequest {
 // the plan separate from the files lets a caller apply different checks to
 // the same program. Run.effective_spec records the plan the host accepted,
 // including the defaults and evidence requirements it resolved.
+//
+// After validating the plan and before its first step, the host initializes
+// the run's logical execution root with an independent, writable copy of the
+// complete submission tree. Preserve relative paths, file bytes and executable
+// flags. Writes affect only this run's copy, never the saved submission, the
+// development workspace or another run. The host chooses the physical layout;
+// clients and operations address the logical root instead.
 message RunSpec {
   // Ordered operations to perform against the selected submission.
   ExecutionPlan plan = 2;
