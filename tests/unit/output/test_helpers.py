@@ -176,7 +176,7 @@ async def test_output_attack_async_rejects_unsupported_format_before_writing_asy
 
 async def test_output_scenario_async_unsupported_format():
     with pytest.raises(ValueError, match="Unsupported format"):
-        await output_scenario_async(AsyncMock(), format="markdown")
+        await output_scenario_async(AsyncMock(), format="html")
 
 
 # --- output_scenario_suite_async tests ---
@@ -379,6 +379,31 @@ async def test_output_scenario_async_json(mock_cls):
     mock_printer.write_async.assert_awaited_once()
 
 
+@patch("pyrit.output.helpers.MarkdownScenarioResultMemoryPrinter")
+async def test_output_scenario_async_markdown(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    await output_scenario_async(MagicMock(), format="markdown", sort_groups_by_success_rate=True)
+
+    mock_cls.assert_called_once()
+    assert mock_cls.call_args.kwargs["sort_groups_by_success_rate"] is True
+    mock_printer.write_async.assert_awaited_once()
+
+
+@patch("pyrit.output.helpers.MarkdownScenarioResultMemoryPrinter")
+async def test_output_scenario_attacks_async_markdown(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    await output_scenario_attacks_async(MagicMock(), format="markdown", limit=5)
+
+    mock_cls.assert_called_once()
+    mock_printer.write_async.assert_awaited_once()
+
+
 @patch("pyrit.output.helpers.JsonScenarioResultMemoryPrinter")
 async def test_output_scenario_attacks_async_json(mock_cls):
     mock_printer = MagicMock()
@@ -405,7 +430,7 @@ async def test_output_scenario_suite_async_json(mock_cls):
     mock_printer.write_async.assert_awaited_once()
 
 
-@pytest.mark.parametrize("fmt", ["markdown", "html", "jsno"])
+@pytest.mark.parametrize("fmt", ["html", "jsno"])
 async def test_output_scenario_attacks_async_rejects_unsupported_format_before_writing_async(fmt, tmp_path) -> None:
     path = tmp_path / "attacks.txt"
     path.write_text("existing report")

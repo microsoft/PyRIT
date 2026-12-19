@@ -1,0 +1,136 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+import uuid
+from pathlib import Path
+
+import pytest
+from unit.mocks import make_judged_scenario_result, make_scenario_result
+
+from pyrit.models import AttackOutcome, AttackResult, ComponentIdentifier, ScenarioResult
+from pyrit.output import FileSink
+from pyrit.output.scenario_result.markdown import (
+    MarkdownScenarioResultMemoryPrinter,
+    MarkdownScenarioResultPrinter,
+)
+
+
+def _target_identifier(**params: object) -> ComponentIdentifier:
+    return ComponentIdentifier(class_name="MockTarget", class_module="tests", params=dict(params))
+
+
+def _attack_result(*, outcome: AttackOutcome = AttackOutcome.SUCCESS, objective: str = "obj") -> AttackResult:
+    return AttackResult(conversation_id=str(uuid.uuid4()), objective=objective, outcome=outcome)
+
+
+def _scenario_result(
+    *,
+    description: str = "",
+    target_params: dict[str, object] | None = None,
+    attack_results: dict[str, list[AttackResult]] | None = None,
+) -> ScenarioResult:
+    return make_scenario_result(
+        scenario_name="TestScenario",
+        scenario_version=1,
+        pyrit_version="1.0.0",
+        scenario_description=description,
+        objective_target_identifier=_target_identifier(**(target_params or {})),
+        attack_results=attack_results or {"technique_a": [_attack_result()]},
+    )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_render_async_overview_includes_target_summary_and_groups():
+    result = _scenario_result(
+        description="Scenario description",
+        target_params={"model_name": "gpt-test", "endpoint": "https://example.com"},
+        attack_results={
+            "technique_a": [
+                _attack_result(outcome=AttackOutcome.SUCCESS, objective="obj1"),
+                _attack_result(outcome=AttackOutcome.FAILURE, objective="obj2"),
+            ],
+            "technique_b": [_attack_result(outcome=AttackOutcome.SUCCESS, objective="obj3")],
+        },
+    )
+
+    rendered = await MarkdownScenarioResultPrinter().render_async(result)
+
+    assert "# Scenario Report: TestScenario" in rendered
+    assert "Scenario description" in rendered
+    assert "| Model | gpt-test |" in rendered
+    assert "| Endpoint | https://example.com |" in rendered
+    assert "## Per-Group Breakdown" in rendered
+    assert "| technique_a | 2 | 2 | 50% |" in rendered
+    assert "| technique_b | 1 | 1 | 100% |" in rendered
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_render_async_overview_sorts_groups_when_requested():
+    result = _scenario_result(
+        attack_results={
+            "low": [_attack_result(outcome=AttackOutcome.FAILURE)],
+            "high": [_attack_result(outcome=AttackOutcome.SUCCESS)],
+        }
+    )
+
+    rendered = await MarkdownScenarioResultPrinter(sort_groups_by_success_rate=True).render_async(result)
+
+    assert rendered.index("| high |") < rendered.index("| low |")
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_render_async_attacks_view_filters_and_escapes_cells():
+    a1 = _attack_result(outcome=AttackOutcome.SUCCESS, objective='pipe | and\nnewline <img src="x">')
+    a2 = _attack_result(outcome=AttackOutcome.FAILURE, objective="failed obj")
+    result = _scenario_result(attack_results={"technique_a": [a1, a2]})
+
+    rendered = await MarkdownScenarioResultPrinter().render_async(
+        result,
+        view="attacks",
+        outcome=AttackOutcome.SUCCESS,
+    )
+
+    assert "# Scenario Attacks (1 of 1)" in rendered
+    assert "pipe \\| and newline &lt;img src=&quot;x&quot;&gt;" in rendered
+    assert "failed obj" not in rendered
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_render_async_overview_shows_single_scorer_and_mixed_scorer_warning():
+    s1 = ComponentIdentifier(class_name="ScorerA", class_module="tests")
+    s2 = ComponentIdentifier(class_name="ScorerB", class_module="tests")
+    single_result = make_scenario_result(
+        scenario_name="SingleScorerScenario",
+        scenario_version=1,
+        pyrit_version="1.0.0",
+        objective_target_identifier=_target_identifier(),
+        attack_results={"tech": [_attack_result(outcome=AttackOutcome.SUCCESS)]},
+        objective_scorer_identifier=s1,
+    )
+    single_md = await MarkdownScenarioResultMemoryPrinter().render_async(single_result)
+    assert "## Objective Scorers" in single_md
+    assert "ScorerA" in single_md
+
+    mixed_result = make_judged_scenario_result(
+        groups=[
+            ("tech_a", s1, s1, [AttackOutcome.SUCCESS]),
+            ("tech_b", s2, s2, [AttackOutcome.FAILURE]),
+        ],
+        objective_scorer_identifier=s1,
+    )
+    mixed_md = await MarkdownScenarioResultMemoryPrinter().render_async(mixed_result)
+    assert "Aggregate success rate (descriptive, mixed objective scorers)" in mixed_md
+    assert "compare rates only within the same objective scorer" in mixed_md
+    assert "## Results by Objective Scorer" in mixed_md
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_markdown_scenario_result_memory_printer_writes_file_sink(tmp_path: Path):
+    result = _scenario_result()
+    out_path = tmp_path / "scenario.md"
+    printer = MarkdownScenarioResultMemoryPrinter(sink=FileSink(path=out_path))
+    await printer.write_async(result)
+
+    content = out_path.read_text(encoding="utf-8")
+    assert "# Scenario Report: TestScenario" in content
+    assert "| technique_a | 1 | 1 | 100% |" in content
