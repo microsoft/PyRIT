@@ -13,11 +13,11 @@ from unit.mocks import (
 )
 
 from pyrit.models import AttackOutcome, ComponentIdentifier, ScenarioSuiteSubmissionState
+from pyrit.output import FileSink
 from pyrit.output.scenario_suite_result.html import (
     HtmlScenarioSuiteResultMemoryPrinter,
     HtmlScenarioSuiteResultPrinter,
 )
-from pyrit.output.sink import FileSink
 
 
 @pytest.fixture
