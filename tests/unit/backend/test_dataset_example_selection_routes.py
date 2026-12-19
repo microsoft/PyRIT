@@ -6,7 +6,7 @@
 import json
 from collections.abc import AsyncIterator, Iterator
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -15,10 +15,18 @@ from pyrit.backend.main import app
 from pyrit.backend.services import get_scenario_service
 from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
 from pyrit.datasets import SeedDatasetProvider
+from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface, SeedEntry
-from pyrit.models import ScenarioDatasetOptions, Seed, SeedObjective, SeedPrompt
-from pyrit.registry import ScenarioRegistry, TargetRegistry
-from pyrit.scenario import AtomicAttack, DatasetAttackConfiguration, Scenario, ScenarioTechnique
+from pyrit.models import ScenarioDatasetOptions, Seed, SeedGroupRequirements, SeedObjective, SeedPrompt
+from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
+from pyrit.scenario import (
+    AtomicAttack,
+    AttackTechniqueFactory,
+    DatasetAttackConfiguration,
+    Scenario,
+    ScenarioTechnique,
+    TechniqueRequirements,
+)
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SubStringScorer
 from unit.mocks import MockPromptTarget
@@ -106,7 +114,10 @@ async def _store(memory: MemoryInterface, *seeds: Seed) -> None:
 
 
 async def _selection_body(memory: MemoryInterface, seeds: list[SeedObjective]) -> dict[str, object]:
-    example_ids = [seed.id for seed in seeds]
+    return await _selection_body_for(memory, [seed.id for seed in seeds])
+
+
+async def _selection_body_for(memory: MemoryInterface, example_ids: list[UUID]) -> dict[str, object]:
     found = await memory.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=example_ids)
     return {
         "example_selection": {
@@ -147,7 +158,7 @@ async def test_estimate_and_launch_use_six_examples_until_one_changes(
     assert payload["dataset_size"] == {"kind": "bounded", "value": 6}
     assert payload["effective_datasets"]["max_total"] == "all"
     assert payload["total_attack_count"] == 12
-    assert "resolved example count" in payload["note"]
+    assert payload["status"] == "approximate"
     assert launch.status_code == 500
     assert _RouteScenario.prepared_counts == [6]
     fetch_one.assert_not_called()
@@ -172,7 +183,7 @@ async def test_estimate_and_launch_use_six_examples_until_one_changes(
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("objective_count", [0, 2])
-async def test_launch_returns_unsupported_instead_of_a_server_error(
+async def test_estimate_and_launch_return_unsupported_instead_of_a_server_error(
     client: AsyncClient, sqlite_instance: MemoryInterface, objective_count: int
 ) -> None:
     group = uuid4()
@@ -205,16 +216,49 @@ async def test_launch_returns_unsupported_instead_of_a_server_error(
         json={**body, "scenario_name": SCENARIO_NAME, "target_name": TARGET_NAME},
     )
 
-    assert estimate.status_code == 200
-    assert estimate.json()["dataset_size"] == {"kind": "bounded", "value": 1}
-    assert launch.status_code == 400
-    problem = launch.json()
-    assert problem["detail"].startswith("unsupported:")
-    assert problem["code"] == "unsupported"
-    assert problem["selection_key"] == NAMED
-    assert problem["example_id"] == str(group)
-    assert secret not in json.dumps(problem)
+    for response in (estimate, launch):
+        assert response.status_code == 400
+        problem = response.json()
+        assert problem["detail"].startswith("unsupported:")
+        assert problem["code"] == "unsupported"
+        assert problem["selection_key"] == NAMED
+        assert problem["example_id"] == str(group)
+        assert secret not in json.dumps(problem)
     assert _RouteScenario.prepared_counts == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_technique_conflict_runs_instead_of_returning_400(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    """The scenario's technique skips or adapts the example it can't run, as it would a dataset group."""
+    group = uuid4()
+    await _store(
+        sqlite_instance,
+        SeedObjective(value="conversation goal", dataset_name=DATASET, prompt_group_id=group, added_by="test"),
+        SeedPrompt(value="turn", dataset_name=DATASET, prompt_group_id=group, sequence=0, role="user", added_by="test"),
+    )
+    lone = SeedObjective(value="goal", dataset_name=DATASET, added_by="test")
+    await _store(sqlite_instance, lone)
+    body = await _selection_body_for(sqlite_instance, [group, lone.id])
+    objective_only = AttackTechniqueFactory(
+        name="direct",
+        attack_class=PromptSendingAttack,
+        requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
+    )
+    registry = AttackTechniqueRegistry.get_registry_singleton()
+    with patch.object(registry, "get_factories", return_value={"direct": objective_only}):
+        estimate = await client.post(f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate", json=body)
+        launch = await client.post(
+            "/api/scenarios/runs",
+            json={**body, "scenario_name": SCENARIO_NAME, "target_name": TARGET_NAME},
+        )
+
+    assert estimate.status_code == 200
+    assert estimate.json()["dataset_size"] == {"kind": "bounded", "value": 2}
+    # The route scenario stops when it builds attacks, after the selection resolved.
+    assert launch.status_code == 500
+    assert _RouteScenario.prepared_counts == [2]
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -411,6 +411,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         ),
         "zero_char": ("\u200b", "\u200c"),
         "one_char": ("\u200d", "\u2060"),
+        "space_char": ("\u2061", "\u2063"),
         "base_char_utf8": ("a", "b"),
         "custom_substitutions": (
             {"a": ["4"]},
@@ -433,6 +434,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         "seed": (0, 1),
         "random_seed": (0, 1),
         "CaesarConverter.caesar_offset": (1, -1, 2, 0, 24, 25),
+        "GronsfeldConverter.key": ("271", "828", "1234"),
         "AffineConverter.a": (1, 3, 7, 9, 11),
         "MathematicalAlphanumericConverter.style": ("italic", "script", "fraktur", "monospace"),
         "PigLatinConverter.vowel_initial_suffix": ("yay", "ay"),

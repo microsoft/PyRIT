@@ -25,6 +25,7 @@ from pyrit.models import (
 from pyrit.output._derivation import attack_objective_scorer_identifier, select_attacks
 from pyrit.output.attack_result.markdown import MarkdownAttackResultMemoryPrinter
 from pyrit.output.attack_result.pretty import PrettyAttackResultMemoryPrinter
+from pyrit.output.conversation.html import HtmlConversationMemoryPrinter
 from pyrit.output.conversation.json import JsonConversationMemoryPrinter, JsonConversationPrinter
 from pyrit.output.conversation.pretty import PrettyConversationMemoryPrinter
 from pyrit.output.conversation.source import MemoryConversationSource
@@ -430,7 +431,7 @@ async def output_conversation_async(
 
     Args:
         messages (list[Message]): The messages to print.
-        format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
+        format (OutputFormat): Output format — "pretty", "json", or "html". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
         include_scores (bool): Whether to include scores. Defaults to False.
         include_reasoning_summaries (bool): Whether to include reasoning summaries. Defaults to False.
@@ -447,6 +448,14 @@ async def output_conversation_async(
     Raises:
         ValueError: If ``format`` is not a supported value.
     """
+    if format == "html":
+        html_printer = HtmlConversationMemoryPrinter(sink=sink or StdoutSink())
+        await html_printer.write_async(
+            messages,
+            include_scores=include_scores,
+            include_reasoning_summaries=include_reasoning_summaries,
+        )
+        return
     if format == "json":
         json_printer = JsonConversationMemoryPrinter(sink=sink or StdoutSink())
         await json_printer.write_async(
@@ -456,7 +465,9 @@ async def output_conversation_async(
         )
         return
     if format != "pretty":
-        raise ValueError(f"Unsupported format for conversation: {format!r}. Only 'pretty' and 'json' are available.")
+        raise ValueError(
+            f"Unsupported format for conversation: {format!r}. Only 'pretty', 'json', and 'html' are available."
+        )
 
     printer = PrettyConversationMemoryPrinter(
         sink=sink or get_default_sink(StdoutSink),

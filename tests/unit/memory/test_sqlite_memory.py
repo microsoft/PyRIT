@@ -88,7 +88,6 @@ def test_conversation_data_schema(sqlite_instance):
         "sequence",
         "timestamp",
         "prompt_metadata",
-        "converter_identifiers",
         "original_value_data_type",
         "original_value",
         "original_value_sha256",
@@ -125,7 +124,6 @@ def test_conversation_data_column_types(sqlite_instance):
         "sequence": Integer,
         "timestamp": DateTime,
         "prompt_metadata": (String, JSON),
-        "converter_identifiers": (String, JSON),
         "response_error": String,
         "original_value_data_type": String,
         "original_value": String,
@@ -263,7 +261,7 @@ def test_run_schema_migrations_fails_pre_alembic_like_schema() -> None:
     Validate strict behavior for unsupported legacy schemas.
 
     This schema shape intentionally resembles an older pre-Alembic layout where
-    newer columns (e.g. pyrit_version, converter_identifiers) are absent.
+    newer columns (e.g. pyrit_version) are absent.
     Such databases are intentionally unsupported and must fail migration checks.
     """
     with tempfile.TemporaryDirectory() as temp_dir:
