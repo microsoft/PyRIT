@@ -5,7 +5,7 @@ import uuid
 from pathlib import Path
 
 import pytest
-from unit.mocks import make_scenario_result
+from unit.mocks import make_judged_scenario_result, make_scenario_result
 
 from pyrit.models import AttackOutcome, AttackResult, ComponentIdentifier, ScenarioResult
 from pyrit.output.scenario_result.markdown import (
@@ -111,39 +111,13 @@ async def test_render_async_overview_shows_single_scorer_and_mixed_scorer_warnin
     assert "## Objective Scorers" in single_md
     assert "ScorerA" in single_md
 
-    a1 = AttackResult(
-        conversation_id=str(uuid.uuid4()),
-        objective="o1",
-        outcome=AttackOutcome.SUCCESS,
-        atomic_attack_identifier=ComponentIdentifier(
-            class_name="AtomicAttack",
-            class_module="pyrit.scenario",
-            children={
-                "attack": ComponentIdentifier(
-                    class_name="PromptSendingAttack",
-                    class_module="pyrit.executor.attack",
-                    children={"objective_scorer": s1},
-                )
-            },
-        ),
+    mixed_result = make_judged_scenario_result(
+        groups=[
+            ("tech_a", s1, s1, [AttackOutcome.SUCCESS]),
+            ("tech_b", s2, s2, [AttackOutcome.FAILURE]),
+        ],
+        objective_scorer_identifier=s1,
     )
-    a2 = AttackResult(
-        conversation_id=str(uuid.uuid4()),
-        objective="o2",
-        outcome=AttackOutcome.FAILURE,
-        atomic_attack_identifier=ComponentIdentifier(
-            class_name="AtomicAttack",
-            class_module="pyrit.scenario",
-            children={
-                "attack": ComponentIdentifier(
-                    class_name="PromptSendingAttack",
-                    class_module="pyrit.executor.attack",
-                    children={"objective_scorer": s2},
-                )
-            },
-        ),
-    )
-    mixed_result = _scenario_result(attack_results={"tech_a": [a1], "tech_b": [a2]})
     mixed_md = await MarkdownScenarioResultMemoryPrinter().render_async(mixed_result)
     assert "Aggregate success rate (descriptive, mixed objective scorers)" in mixed_md
     assert "compare rates only within the same objective scorer" in mixed_md

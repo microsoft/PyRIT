@@ -110,6 +110,7 @@ export function useAttackAnalytics(query: AttackAnalyticsQuery | null) {
               ? await analyticsApi.results(
                 { filters: response.filters, cursor: previous.displayedCursor, limit: ANALYTICS_PAGE_SIZE }, controller.signal,
               ) : response.results
+            // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- abort() can flip this during the await; TS keeps the narrowing from the earlier check
             if (controller.signal.aborted) return
             if (captureResults() === previous) {
               setResultState({
@@ -171,6 +172,7 @@ export function useAttackAnalytics(query: AttackAnalyticsQuery | null) {
         { filters: report.filters, cursor, limit: ANALYTICS_PAGE_SIZE },
         controller.signal,
       )
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- abort() can flip this during the await; TS keeps the narrowing from the earlier check
       if (controller.signal.aborted) return
       setResultState({ ...requestState, results: response, page: requestedPage, displayedCursor: cursor, loading: false })
     } catch (reason: unknown) {

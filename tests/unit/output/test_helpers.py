@@ -38,6 +38,7 @@ from pyrit.output import (
     output_scorer_selection_report_async,
 )
 from pyrit.output.conversation.source import MemoryConversationSource
+from pyrit.output.finding_report.html import HtmlFindingReportPrinter
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import FindingReport, FindingReportEntry, FindingReportField
 from pyrit.output.scenario_result.json import JsonScenarioResultMemoryPrinter
@@ -329,6 +330,21 @@ async def test_output_finding_report_async_writes_markdown_to_the_sink():
     assert sink.written == [await MarkdownFindingReportPrinter().render_async(FINDING_REPORT)]
 
 
+async def test_output_finding_report_async_writes_html_to_the_sink():
+    sink = _RecordingSink()
+
+    await output_finding_report_async(FINDING_REPORT, format="html", sink=sink)
+
+    assert sink.written == [await HtmlFindingReportPrinter().render_async(FINDING_REPORT)]
+
+
+async def test_output_finding_report_async_prints_html_to_stdout_by_default(capsys):
+    with patch("pyrit.common.is_in_ipython_session", return_value=True):
+        await output_finding_report_async(FINDING_REPORT, format="html")
+
+    assert capsys.readouterr().out.startswith("<h1>Findings - Synthetic evaluation</h1>")
+
+
 async def test_output_finding_report_async_rejects_other_formats():
     with pytest.raises(ValueError, match="Unsupported format for finding reports: 'json'"):
         await output_finding_report_async(FINDING_REPORT, format="json")
@@ -493,6 +509,18 @@ async def test_output_conversation_async_json(mock_cls):
     mock_cls.return_value = mock_printer
 
     await output_conversation_async([MagicMock()], format="json")
+
+    mock_cls.assert_called_once()
+    mock_printer.write_async.assert_awaited_once()
+
+
+@patch("pyrit.output.helpers.HtmlConversationMemoryPrinter")
+async def test_output_conversation_async_html(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    await output_conversation_async([MagicMock()], format="html")
 
     mock_cls.assert_called_once()
     mock_printer.write_async.assert_awaited_once()

@@ -39,6 +39,13 @@ export const useSeedTableStyles = makeStyles({
   actionsColumn: {
     width: '3.5rem',
   },
+  editableActionsColumn: {
+    width: '6rem',
+  },
+  actions: {
+    display: 'flex',
+    justifyContent: 'flex-end',
+  },
   headerLabel: {
     fontWeight: tokens.fontWeightSemibold,
   },
@@ -53,6 +60,12 @@ export const useSeedTableStyles = makeStyles({
   },
   selectedRow: {
     backgroundColor: tokens.colorNeutralBackground1Selected,
+  },
+  // A row just added, outlined so it differs from the row whose details are open.
+  addedRow: {
+    outline: `2px solid ${tokens.colorBrandStroke1}`,
+    outlineOffset: '-2px',
+    backgroundColor: tokens.colorBrandBackground2,
   },
   textCell: {
     display: 'flex',
