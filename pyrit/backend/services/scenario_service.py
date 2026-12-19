@@ -369,21 +369,23 @@ class ScenarioService:
         self, *, scenario_name: str, request: ScenarioSeedGroupSearchRequest
     ) -> SeedGroupSearchResponse | None:
         """
-        Find stored seed groups an exact list for the scenario can draw from, marked with their issues.
+        Find stored seed groups for an exact list for the scenario, marked with their issues.
 
-        The datasets searched are the loaded ones the scenario can draw from under the request's scan
-        settings, or the requested subset of them; the response names them in catalog order. Each row
-        is marked with the issues the estimate of an exact list of the page's rows reports, under the
-        same settings, and a row that can't be built into a seed group is marked ``rejected``. Rows
-        are built from the members the page read, so the search reads them once. Rows with issues
-        stay listed, so ``total`` and paging stay exact.
+        By default the search reads the loaded datasets the scenario draws from under the request's scan
+        settings; requested ``dataset_names`` may name any loaded named dataset instead. The response
+        names the datasets in catalog order. Each row is marked with the issues the estimate of an exact
+        list of the page's rows reports, under the same settings, and the response carries that
+        estimate's note, which names what the marks leave out. A row that can't be built into a seed
+        group is marked ``rejected``. Rows are built from the members the page read, so the search reads
+        them once. Rows with issues stay listed, so ``total`` and paging stay exact.
 
         Returns:
             SeedGroupSearchResponse | None: The marked page, or None for an unknown scenario.
 
         Raises:
             DatasetExampleSelectionError: ``unsupported`` if the scenario doesn't run exact seed-group lists.
-            ValueError: If a requested dataset isn't one the scenario can draw from, or the cursor is invalid.
+            ValueError: If a requested dataset isn't loaded, the search would read more datasets than one
+                read covers, or the cursor is invalid.
         """
         try:
             scenario_class = self._registry.get_class(scenario_name)
@@ -395,12 +397,7 @@ class ScenarioService:
         reject_non_external_params(
             params=request.scenario_params or {}, declared=scenario_class.supported_parameters(), owner=scenario_name
         )
-        selection_keys = await self._get_exact_selection_datasets_async(scenario_name=scenario_name, request=request)
-        if request.dataset_names is not None:
-            outside = [name for name in request.dataset_names if name not in selection_keys]
-            if outside:
-                raise ValueError(f"Scenario '{scenario_name}' can't draw seed groups from: {', '.join(outside)}.")
-            selection_keys = {name: key for name, key in selection_keys.items() if name in request.dataset_names}
+        selection_keys = await self._get_search_datasets_async(scenario_name=scenario_name, request=request)
         page, rows = await get_dataset_service().search_seed_groups_async(
             selection_keys=selection_keys,
             cursor_scope=scenario_name,
@@ -413,8 +410,8 @@ class ScenarioService:
         )
         if not page.items:
             return page
-        issues = await self._get_row_issues_async(scenario_name=scenario_name, request=request, rows=rows)
-        return page.model_copy(update={"seed_group_issues": issues})
+        issues, note = await self._get_row_issues_async(scenario_name=scenario_name, request=request, rows=rows)
+        return page.model_copy(update={"seed_group_issues": issues, "note": note})
 
     async def _get_row_issues_async(
         self,
@@ -422,16 +419,17 @@ class ScenarioService:
         scenario_name: str,
         request: ScenarioSeedGroupSearchRequest,
         rows: list[ResolvedDatasetExample],
-    ) -> list[SeedGroupIssue]:
+    ) -> tuple[list[SeedGroupIssue], str | None]:
         """
-        Estimate an exact list of found rows and return its issues by row position.
+        Estimate an exact list of found rows and return its issues by row position, with its note.
 
         Each row is built once from the members the page read. A row that can't be built into a
         seed group is marked ``rejected`` with its reason, as an exact list holding it is refused,
         and the other rows are estimated without it, so one malformed row doesn't fail the page.
 
         Returns:
-            list[SeedGroupIssue]: The rows' issues, in row order.
+            tuple[list[SeedGroupIssue], str | None]: The rows' issues, in row order, and the estimate's
+                note, or None when no row could be estimated.
         """
         groups, failures = await asyncio.to_thread(build_selected_seed_groups, rows, inspect_only=True)
         rejected = [
@@ -440,7 +438,7 @@ class ScenarioService:
             for problem in failure.problems
         ]
         if not groups:
-            return rejected
+            return rejected, None
         positions = list(groups)
         estimate = await self._run_configured_estimate_with_capacity_async(
             scenario_name=scenario_name,
@@ -448,19 +446,40 @@ class ScenarioService:
             dataset_config=selected_groups_dataset_configuration(list(groups.values())),
         )
         estimated = [issue.model_copy(update={"index": positions[issue.index]}) for issue in estimate.seed_group_issues]
-        return sorted([*rejected, *estimated], key=lambda issue: issue.index)
+        return sorted([*rejected, *estimated], key=lambda issue: issue.index), estimate.note
 
-    async def _get_exact_selection_datasets_async(
+    async def _get_search_datasets_async(
         self, *, scenario_name: str, request: ScenarioSeedGroupSearchRequest
     ) -> dict[str, str]:
         """
-        Find the loaded datasets an exact list can draw from under the request's scan settings.
+        Find the loaded datasets a search reads under the request's scan settings.
+
+        The scenario checks the scan settings and picks the default scope. Requested names replace that
+        scope and may name any loaded named dataset: an exact list takes rows from any of them, and its
+        estimate marks the rows the scenario can't run.
 
         Returns:
             dict[str, str]: Each dataset's selection key by name, in catalog order.
+
+        Raises:
+            ValueError: If a requested name isn't a loaded named dataset.
         """
+        requested = request.dataset_names
         async with self._configured_scenario_async(scenario_name=scenario_name, request=request) as scenario:
-            items = await self._list_chosen_datasets_async(choose=scenario.get_exact_selection_dataset_names_async)
+
+            async def choose_async(*, dataset_names: Sequence[str], loaded_dataset_names: Collection[str]) -> list[str]:
+                # Picking the default scope also checks the scan settings, so it runs even when names replace it.
+                default_scope = await scenario.get_exact_selection_dataset_names_async(
+                    dataset_names=dataset_names, loaded_dataset_names=loaded_dataset_names
+                )
+                if requested is None:
+                    return default_scope
+                unloaded = [name for name in requested if name not in loaded_dataset_names]
+                if unloaded:
+                    raise ValueError(f"These datasets aren't loaded: {', '.join(unloaded)}.")
+                return list(requested)
+
+            items = await self._list_chosen_datasets_async(choose=choose_async)
         return {item.name: item.selection_key for item in items}
 
     @contextlib.asynccontextmanager

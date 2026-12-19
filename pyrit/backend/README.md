@@ -273,24 +273,30 @@ can't (for example, a scenario that builds its prompts from its own corpus), and
 `max_seed_groups` (100).
 
 Find stored seed groups with
-`POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. It searches every
-loaded dataset the scenario can draw from (the ones its dataset options permit, without
-the ones it reads in full as required data), or the `dataset_names` you send from those.
-A dataset isn't left out because some of its rows don't fit the scenario; those rows are
-marked. It takes the estimate's scan settings (`techniques`, `technique_override`,
-`include_baseline`, targets, `scenario_params`, `objective_scorer`) and the filters
-`search`, `seed_types`, `harm_categories`, and `data_types`, newest first, paged with
-`limit` and `cursor`. The response's `dataset_names` lists the datasets searched, in
-catalog order, so a search without `dataset_names` names every dataset you can pick
-from. Each item is a seed-example summary with its `dataset_name`, `selection_key`, and
-`fingerprint`. Rows are marked, not hidden: `seed_group_issues` gives the issues the
-estimate of an exact list of the page's rows reports under the same settings, by position
-in `items`, so `total` and paging stay exact. A row that can't be built into a seed group
-at all, such as one without an objective, is marked `rejected` with its reason. A scenario that can't run an exact list
-returns 400 `unsupported` with its reason, and a dataset outside the scenario or an invalid
-cursor returns 400.
-`GET /api/datasets/seeds?selection_key=...` also lists one dataset's rows with their
-fingerprints.
+`POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. By default it searches
+every loaded dataset the scenario draws from: the ones its dataset options permit, without
+the ones it reads in full as required data. Send `dataset_names` to search other loaded
+datasets instead, since an exact list can hold rows from any of them. One search reads at
+most 1,500 datasets.
+
+The request takes the estimate's scan settings (`techniques`, `technique_override`,
+`include_baseline`, targets, `scenario_params`, `objective_scorer`), the filters `search`,
+`seed_types`, `harm_categories`, and `data_types`, and `limit` and `cursor` for paging.
+Rows come newest first.
+
+Each of the response's `items` is a seed-example summary with its `dataset_name`,
+`selection_key`, and `fingerprint`. `total` counts every match, and `dataset_names` lists
+the datasets searched, in catalog order. Rows are marked, not hidden: `seed_group_issues`
+gives the issues the estimate of an exact list of the page's rows reports under the same
+settings, by position in `items`, and a row that can't be a seed group at all, such as one
+without an objective, is marked `rejected` with its reason. `note` is that estimate's note;
+it names what the issues leave out, such as a technique the estimate can't resolve before
+the run starts.
+
+A scenario that can't run an exact list returns 400 `unsupported` with its reason. A
+dataset that isn't loaded, more than 1,500 datasets, or a cursor from a search with other
+datasets or filters returns 400. `GET /api/datasets/seeds?selection_key=...` also lists one
+dataset's rows with their fingerprints.
 
 Send the list as `example_selection` to `POST /api/scenarios/catalog/{scenario_name}/estimate`
 or `POST /api/scenarios/runs`. Each entry is a stored row or a seed group typed in place,

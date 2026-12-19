@@ -838,6 +838,10 @@ class MemoryInterface(abc.ABC):
     # for backends with higher limits (e.g., Azure SQL supports 2100).
     _MAX_BIND_VARS: int = 500
 
+    # The most datasets one multi-dataset seed read covers, on every backend. Its statements bind each name once plus
+    # about 430 more for filters of 100 values each, so they stay within SQL Server's 2,100 parameters.
+    _MAX_SEED_SEARCH_DATASETS: int = 1_500
+
     # Evidence resolved per batch: each batch's ID lists stay within SQL Server's 2100-parameter limit.
     _RESOLVED_EVIDENCE_BATCH_SIZE: int = 500
 
@@ -7447,6 +7451,31 @@ class MemoryInterface(abc.ABC):
         return member_conditions
 
     @staticmethod
+    def _get_ordered_seed_members(*, session: Session, conditions: Sequence[Any]) -> Sequence[SeedEntry]:
+        """
+        Read the stored seeds that match every condition in member order.
+
+        Every reader of a logical example's members uses this order, so an example's fingerprint
+        is the same whichever reader built it.
+
+        Args:
+            session (Session): The session to read with.
+            conditions (Sequence[Any]): SQLAlchemy conditions to combine with AND.
+
+        Returns:
+            Sequence[SeedEntry]: Objectives first, then seeds by sequence and ID.
+        """
+        return session.scalars(
+            select(SeedEntry)
+            .where(*conditions)
+            .order_by(
+                case((SeedEntry.seed_type == "objective", 0), else_=1),
+                SeedEntry.sequence,
+                func.lower(sql_cast(SeedEntry.id, String(36))),
+            )
+        ).all()
+
+    @staticmethod
     def _get_seed_example_seeds(
         *, session: Session, scope: "ColumnElement[bool]", example_ids: Sequence[uuid.UUID]
     ) -> dict[uuid.UUID, list[SeedRecord]]:
@@ -7458,15 +7487,9 @@ class MemoryInterface(abc.ABC):
             order of ``example_ids``. Objectives come first, then seeds by sequence and ID.
         """
         logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-        entries = session.scalars(
-            select(SeedEntry)
-            .where(scope, logical_id.in_(example_ids))
-            .order_by(
-                case((SeedEntry.seed_type == "objective", 0), else_=1),
-                SeedEntry.sequence,
-                func.lower(sql_cast(SeedEntry.id, String(36))),
-            )
-        ).all()
+        entries = MemoryInterface._get_ordered_seed_members(
+            session=session, conditions=[scope, logical_id.in_(example_ids)]
+        )
         seeds: dict[uuid.UUID, list[SeedRecord]] = {example_id: [] for example_id in example_ids}
         for entry in entries:
             seeds[entry.prompt_group_id or entry.id].append(entry.get_seed_record())
@@ -7623,18 +7646,13 @@ class MemoryInterface(abc.ABC):
         if not keys:
             return {}
         logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-        entries = session.scalars(
-            select(SeedEntry)
-            .where(
+        entries = MemoryInterface._get_ordered_seed_members(
+            session=session,
+            conditions=[
                 SeedEntry.dataset_name.in_(sorted({name for name, _ in keys})),
                 logical_id.in_(sorted({example_id for _, example_id in keys})),
-            )
-            .order_by(
-                case((SeedEntry.seed_type == "objective", 0), else_=1),
-                SeedEntry.sequence,
-                func.lower(sql_cast(SeedEntry.id, String(36))),
-            )
-        ).all()
+            ],
+        )
         seeds: dict[tuple[str, uuid.UUID], list[SeedRecord]] = {key: [] for key in keys}
         for entry in entries:
             key = (entry.dataset_name, entry.prompt_group_id or entry.id)
@@ -7700,15 +7718,10 @@ class MemoryInterface(abc.ABC):
                 }
                 if not newest:
                     continue
-                entries = session.scalars(
-                    select(SeedEntry)
-                    .where(SeedEntry.dataset_name.in_(list(newest)), logical_id.in_(list(newest.values())))
-                    .order_by(
-                        case((SeedEntry.seed_type == "objective", 0), else_=1),
-                        SeedEntry.sequence,
-                        func.lower(sql_cast(SeedEntry.id, String(36))),
-                    )
-                ).all()
+                entries = self._get_ordered_seed_members(
+                    session=session,
+                    conditions=[SeedEntry.dataset_name.in_(list(newest)), logical_id.in_(list(newest.values()))],
+                )
                 for entry in entries:
                     if newest[entry.dataset_name] == (entry.prompt_group_id or entry.id):
                         examples.setdefault(entry.dataset_name, []).append(entry.get_seed_record())
@@ -13049,11 +13062,11 @@ class MemoryInterface(abc.ABC):
         by dataset name, all descending, so the returned cursor names the last example's dataset.
 
         The count and page statements each bind every dataset name once, plus one parameter per filter
-        value and a few more. SQL Server accepts at most 2,100 parameters in a statement, so on Azure SQL
-        one search covers at most about 2,000 datasets.
+        value and a few more. SQL Server accepts at most 2,100 parameters in a statement, so one read
+        covers at most 1,500 datasets on every backend.
 
         Args:
-            dataset_names: Non-empty dataset names to read from.
+            dataset_names: Non-empty dataset names to read from, at most 1,500.
             limit: The maximum number of examples to return.
             after: The sort key of the last example on the previous page, including its dataset name.
             data_types: Match seeds with any of these data types.
@@ -13068,11 +13081,16 @@ class MemoryInterface(abc.ABC):
             number of examples that match the filters; and the sort key of the last example when more follow.
 
         Raises:
-            ValueError: If no dataset name is given, or ``after`` has no dataset name.
+            ValueError: If no dataset name is given, more than 1,500 are, or ``after`` has no dataset name.
         """
         names = list(dict.fromkeys(dataset_names))
         if not names or not all(names):
             raise ValueError("Read seed examples from at least one named dataset.")
+        most = self._MAX_SEED_SEARCH_DATASETS
+        if len(names) > most:
+            raise ValueError(
+                f"One search reads at most {most:,} datasets, not {len(names):,}; pass at most {most:,} dataset_names."
+            )
         return await self._run_database_operation_async(
             self._execute_get_dataset_seed_examples,
             dataset_names=names,

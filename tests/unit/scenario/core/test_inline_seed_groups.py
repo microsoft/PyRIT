@@ -18,6 +18,8 @@ from pyrit.memory import MemoryInterface
 from pyrit.models import (
     BoundedDatasetSize,
     DatasetExampleSelectionError,
+    DatasetSelectionMode,
+    ScenarioDatasetOptions,
     SeedGroup,
     SeedGroupOutcome,
     SeedGroupRequirements,
@@ -446,7 +448,9 @@ async def test_estimate_names_the_techniques_an_empty_registry_leaves_unresolved
 
 
 class _IngredientScenario(_MatrixScenario):
-    """Reads one dataset in full to build its attacks."""
+    """Reads one dataset in full to build its attacks, and runs only some other datasets."""
+
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=["stored", "unloaded"])
 
     def get_required_data(self) -> ScenarioRequiredData:
         return ScenarioRequiredData(sources=[DatasetSource(name="ingredients")])
@@ -457,7 +461,7 @@ class _OwnDataScenario(_MatrixScenario):
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_exact_lists_draw_from_loaded_datasets_other_than_required_data() -> None:
+async def test_exact_lists_search_loaded_permitted_datasets_other_than_required_data_by_default() -> None:
     scenario = _IngredientScenario()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
 
@@ -466,7 +470,8 @@ async def test_exact_lists_draw_from_loaded_datasets_other_than_required_data() 
         loaded_dataset_names={"ingredients", "stored", "other"},
     )
 
-    assert names == ["stored", "other"]
+    # "other" is loaded, but the scenario's dataset options don't permit it.
+    assert names == ["stored"]
 
 
 @pytest.mark.usefixtures("patch_central_database")

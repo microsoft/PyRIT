@@ -606,14 +606,18 @@ class ScenarioRunSizeEstimateRequest(_ScenarioScanRequest, _DatasetRequestModel)
 
 class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
     """
-    Find stored seed groups an exact list for a scenario can draw from, across its datasets.
+    Find stored seed groups for an exact list for a scenario, across several datasets.
 
     The scan settings are the estimate's, so each found row is marked with the issues an exact
     list of the page's rows would report.
     """
 
     dataset_names: _RequestNames | None = Field(
-        None, description="Datasets to search, from those the scenario can draw from; omit to search all of them"
+        None,
+        description=(
+            "Loaded datasets to search; omit to search every loaded dataset the scenario draws from "
+            "under these scan settings"
+        ),
     )
     search: str | None = Field(
         None,

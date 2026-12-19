@@ -304,7 +304,10 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
     responses={
         400: {
             "model": _SelectionOrProblemDetail,
-            "description": "Unsupported scenario, invalid scan settings or cursor, or a dataset outside the scenario",
+            "description": (
+                "Unsupported scenario, invalid scan settings or cursor, a dataset that isn't loaded, "
+                "or more datasets than one search reads"
+            ),
         },
         404: {"model": ProblemDetail, "description": "Scenario not found"},
     },
@@ -313,13 +316,14 @@ async def search_scenario_seed_groups_async(
     *, scenario_name: IdentifierStr, request: ScenarioSeedGroupSearchRequest
 ) -> SeedGroupSearchResponse:
     """
-    Find stored seed groups an exact list for this scenario can draw from, across its datasets.
+    Find stored seed groups for an exact list for this scenario, across several datasets.
 
     Rows are newest first and marked, not hidden, with the issues the estimate of an exact list of
     them reports under the same scan settings. Read a row's members with GET /api/datasets/seeds/{example_id}.
 
     Returns:
-        SeedGroupSearchResponse: The page, its pagination data, the number of matches, and the rows' issues.
+        SeedGroupSearchResponse: The page, its pagination data, the number of matches, and the rows' issues
+            with the estimate's note.
     """
     try:
         result = await get_scenario_service().search_seed_groups_async(scenario_name=scenario_name, request=request)

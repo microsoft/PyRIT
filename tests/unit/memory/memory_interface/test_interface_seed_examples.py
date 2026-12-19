@@ -584,11 +584,18 @@ async def test_dataset_seed_examples_bind_the_dataset_names_once_whatever_the_fi
     assert all(parameters.count("alpha") <= 1 for parameters in bound)
 
 
-async def test_dataset_seed_examples_need_names_and_a_named_cursor(sqlite_instance: MemoryInterface) -> None:
+async def test_dataset_seed_examples_need_one_to_1500_names_and_a_named_cursor(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    names = [f"dataset-{index}" for index in range(1_501)]
     with pytest.raises(ValueError, match="at least one named dataset"):
         await sqlite_instance.get_dataset_seed_examples_async(dataset_names=[], limit=1)
     with pytest.raises(ValueError, match="at least one named dataset"):
         await sqlite_instance.get_dataset_seed_examples_async(dataset_names=[""], limit=1)
+    # SQL Server binds each name, so one read stops short of its 2,100-parameter limit on every backend.
+    assert await sqlite_instance.get_dataset_seed_examples_async(dataset_names=names[:1_500], limit=1) == ({}, 0, None)
+    with pytest.raises(ValueError, match="at most 1,500 datasets, not 1,501; pass at most 1,500 dataset_names"):
+        await sqlite_instance.get_dataset_seed_examples_async(dataset_names=names, limit=1)
     with pytest.raises(ValueError, match="names its dataset"):
         await sqlite_instance.get_dataset_seed_examples_async(
             dataset_names=["alpha"], limit=1, after=DecodedKeysetCursor(timestamp=T0, identifier=str(uuid4()))

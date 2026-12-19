@@ -291,7 +291,7 @@ class SeedGroupSearchResponse(BaseModel):
         ...,
         description=(
             "The datasets searched, in catalog order: the requested ones, or else every loaded dataset "
-            "an exact list for the scenario can draw from under these scan settings"
+            "the scenario draws from under these scan settings"
         ),
     )
     seed_group_issues: list[SeedGroupIssue] = Field(
@@ -300,6 +300,13 @@ class SeedGroupSearchResponse(BaseModel):
             "Why a selected technique or the baseline would skip or adapt a row, or why the scenario rejects it, "
             "by the row's position in items, as the estimate of an exact list of these rows gives them. "
             "Rows with issues stay listed"
+        ),
+    )
+    note: str | None = Field(
+        None,
+        description=(
+            "The note of the estimate of an exact list of these rows. It names what the issues leave out, "
+            "such as a technique the estimate can't resolve before the run starts"
         ),
     )
 

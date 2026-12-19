@@ -1634,12 +1634,13 @@ class Scenario(ABC):
         self, *, dataset_names: Sequence[str], loaded_dataset_names: Collection[str]
     ) -> list[str]:
         """
-        Return the stored datasets an exact seed-group list for this scenario can draw from.
+        Return the stored datasets to search by default for an exact seed-group list for this scenario.
 
         These are the loaded datasets the scenario's dataset options permit, without the ingredient
         datasets it reads in full as required data. Their contents aren't read: an exact list is
         judged row by row, so a row the scenario can't run is marked when its list is estimated
-        rather than hidden by leaving out its dataset.
+        rather than hidden by leaving out its dataset. An exact list may also hold rows from other
+        datasets; this is only the default scope.
 
         Args:
             dataset_names (Sequence[str]): Named catalog datasets, in the order to return them.

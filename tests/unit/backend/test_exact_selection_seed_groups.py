@@ -25,6 +25,9 @@ from pyrit.models import (
     STAGED_UPLOAD_PREFIX,
     DatasetExampleSelection,
     DatasetExampleSelectionError,
+    DatasetSelectionMode,
+    Parameter,
+    ScenarioDatasetOptions,
     ScenarioResult,
     Seed,
     SeedGroupInput,
@@ -57,6 +60,8 @@ SCENARIO_NAME = "test.exact_seed_groups"
 OWN_DATA_SCENARIO_NAME = "test.own_data_seed_groups"
 OWN_DATA_REASON = "Runs only the prompts it builds from its own corpus."
 OTHER_SCENARIO_NAME = "test.other_seed_groups"
+FIRST_DATASET_SCENARIO_NAME = "test.first_dataset_seed_groups"
+SCAN_SETTINGS_SCENARIO_NAME = "test.scan_settings_seed_groups"
 TARGET_NAME = "seed-groups-target"
 ESTIMATE_URL = f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate"
 SEARCH_URL = f"/api/scenarios/catalog/{SCENARIO_NAME}/seed-groups/search"
@@ -71,6 +76,7 @@ _ADAPTING = AttackTechniqueFactory(
     attack_class=PromptSendingAttack,
     requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True)),
 )
+_PLAIN = AttackTechniqueFactory(name="plain", attack_class=PromptSendingAttack)
 
 
 class _Technique(ScenarioTechnique):
@@ -82,13 +88,25 @@ class _Technique(ScenarioTechnique):
         return {"all"}
 
 
+class _TwoTechniques(ScenarioTechnique):
+    ALL = ("all", {"all"})
+    DIRECT = ("direct", set())
+    PLAIN = ("plain", set())
+
+    @classmethod
+    def get_aggregate_tags(cls) -> set[str]:
+        return {"all"}
+
+
 class _SeedGroupScenario(Scenario):
     """Stops when it builds attacks, after its population resolved."""
+
+    TECHNIQUE_CLASS: type[ScenarioTechnique] = _Technique
 
     def __init__(self) -> None:
         super().__init__(
             version=1,
-            technique_class=_Technique,
+            technique_class=self.TECHNIQUE_CLASS,
             objective_scorer=SubStringScorer(substring="yes"),
             default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="unused-default")]),
         )
@@ -101,14 +119,39 @@ class _OwnDataScenario(_SeedGroupScenario):
     EXACT_SELECTION_UNSUPPORTED_REASON = OWN_DATA_REASON
 
 
+class _FirstDatasetScenario(_SeedGroupScenario):
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=[FIRST])
+
+
+class _ScanSettingsScenario(_SeedGroupScenario):
+    """Runs two techniques, and its parameter makes it refuse rows without a user prompt."""
+
+    TECHNIQUE_CLASS = _TwoTechniques
+
+    @classmethod
+    def additional_parameters(cls) -> list[Parameter]:
+        return [
+            Parameter(name="requires_user_prompt", description="Refuse rows without a user prompt", param_type=bool)
+        ]
+
+    def get_dataset_requirements(self) -> SeedGroupRequirements:
+        return SeedGroupRequirements(required_user_prompt=bool(self.params.get("requires_user_prompt")))
+
+
 @pytest.fixture
 async def client(
     patch_central_database: MagicMock, compatibility_headers: dict[str, str]
 ) -> AsyncIterator[AsyncClient]:
     registry = ScenarioRegistry.get_registry_singleton()
-    registry.register_class(_SeedGroupScenario, name=SCENARIO_NAME)
-    registry.register_class(_OwnDataScenario, name=OWN_DATA_SCENARIO_NAME)
-    registry.register_class(_SeedGroupScenario, name=OTHER_SCENARIO_NAME)
+    scenarios = {
+        SCENARIO_NAME: _SeedGroupScenario,
+        OWN_DATA_SCENARIO_NAME: _OwnDataScenario,
+        OTHER_SCENARIO_NAME: _SeedGroupScenario,
+        FIRST_DATASET_SCENARIO_NAME: _FirstDatasetScenario,
+        SCAN_SETTINGS_SCENARIO_NAME: _ScanSettingsScenario,
+    }
+    for name, scenario_class in scenarios.items():
+        registry.register_class(scenario_class, name=name)
     TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name=TARGET_NAME, replace=True)
     get_scenario_service.cache_clear()
     transport = ASGITransport(app=app, raise_app_exceptions=False)
@@ -127,9 +170,8 @@ async def client(
             async with AsyncClient(transport=transport, base_url="http://test", headers=compatibility_headers) as http:
                 yield http
     finally:
-        registry._classes.pop(SCENARIO_NAME, None)
-        registry._classes.pop(OWN_DATA_SCENARIO_NAME, None)
-        registry._classes.pop(OTHER_SCENARIO_NAME, None)
+        for name in scenarios:
+            registry._classes.pop(name, None)
         registry._metadata_cache = None
         get_scenario_service.cache_clear()
 
@@ -666,18 +708,41 @@ async def test_search_marks_rows_exactly_as_the_estimate_of_those_rows(
         ),
         SeedObjective(value="ordered goal", dataset_name=FIRST, prompt_group_id=group, added_by="test"),
     )
-    settings = {"target_name": TARGET_NAME, "include_baseline": False}
+    # Each setting changes the marks: all techniques would add the direct technique's adapted rows, and
+    # without the parameter the scenario would accept the rows that have no user prompt.
+    settings = {
+        "target_name": TARGET_NAME,
+        "include_baseline": False,
+        "techniques": ["plain"],
+        "scenario_params": {"requires_user_prompt": True},
+    }
+    catalog = f"/api/scenarios/catalog/{SCAN_SETTINGS_SCENARIO_NAME}"
 
     # The search marks the rows it read without reading them again.
-    with patch.object(sqlite_instance, "get_seed_examples_by_ids_async", new=AsyncMock()) as reread:
-        found = (await client.post(SEARCH_URL, json={**settings, "limit": 10})).json()
-    examples = [{key: item[key] for key in ("selection_key", "example_id", "fingerprint")} for item in found["items"]]
-    estimate = await client.post(ESTIMATE_URL, json={**settings, "example_selection": {"examples": examples}})
+    with patch.object(
+        AttackTechniqueRegistry.get_registry_singleton(),
+        "get_factories",
+        return_value={"direct": _ADAPTING, "plain": _PLAIN},
+    ):
+        with patch.object(sqlite_instance, "get_seed_examples_by_ids_async", new=AsyncMock()) as reread:
+            found = (await client.post(f"{catalog}/seed-groups/search", json={**settings, "limit": 10})).json()
+        examples = [
+            {key: item[key] for key in ("selection_key", "example_id", "fingerprint")} for item in found["items"]
+        ]
+        estimate = await client.post(
+            f"{catalog}/estimate", json={**settings, "example_selection": {"examples": examples}}
+        )
 
     reread.assert_not_awaited()
     assert estimate.status_code == 200
     assert found["seed_group_issues"] == estimate.json()["seed_group_issues"]
-    assert len(found["seed_group_issues"]) == 3
+    assert sorted(
+        (found["items"][issue["index"]]["preview"], issue["technique"], issue["outcome"])
+        for issue in found["seed_group_issues"]
+    ) == [("first goal", None, "rejected"), ("second goal", None, "rejected")]
+    # The estimate's note, which names what the marks leave out, comes with the page.
+    assert found["note"] == estimate.json()["note"]
+    assert found["note"]
 
 
 async def test_search_marks_what_the_target_skips_only_when_the_target_is_named(
@@ -774,7 +839,26 @@ async def test_search_marks_rows_that_cannot_be_seed_groups_and_the_estimate_lis
     assert _issues(only_templates) == [(0, None, "rejected"), (1, None, "rejected")]
 
 
-async def test_search_rejects_an_unsupported_scenario_and_a_dataset_outside_it(
+async def test_search_defaults_to_the_scenarios_datasets_and_searches_any_loaded_one_named(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+    url = f"/api/scenarios/catalog/{FIRST_DATASET_SCENARIO_NAME}/seed-groups/search"
+
+    default = (await client.post(url, json={"target_name": TARGET_NAME})).json()
+    named = (await client.post(url, json={"target_name": TARGET_NAME, "dataset_names": [SECOND]})).json()
+
+    # The scenario's dataset options leave SECOND out of the default scope, but an exact list can hold its rows.
+    assert default["dataset_names"] == [FIRST]
+    assert sorted(_found(default)) == [(FIRST, "first conversation"), (FIRST, "first goal")]
+    assert named["dataset_names"] == [SECOND]
+    assert sorted(_found(named)) == [(SECOND, "second conversation"), (SECOND, "second goal")]
+    assert [named["items"][issue["index"]]["preview"] for issue in named["seed_group_issues"]] == [
+        "second conversation"
+    ]
+
+
+async def test_search_rejects_an_unsupported_scenario_an_undeclared_parameter_and_an_unloaded_dataset(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     await _store_two_datasets(sqlite_instance)
@@ -782,7 +866,9 @@ async def test_search_rejects_an_unsupported_scenario_and_a_dataset_outside_it(
     unsupported = await client.post(
         f"/api/scenarios/catalog/{OWN_DATA_SCENARIO_NAME}/seed-groups/search", json={"target_name": TARGET_NAME}
     )
-    outside = await client.post(
+    with patch.object(ScenarioRegistry.get_registry_singleton(), "create_instance") as build:
+        undeclared = await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "scenario_params": {"extra": 1}})
+    unloaded = await client.post(
         SEARCH_URL, json={"target_name": TARGET_NAME, "dataset_names": [FIRST, "provider_only"]}
     )
     unknown = await client.post("/api/scenarios/catalog/test.missing/seed-groups/search", json={})
@@ -790,15 +876,39 @@ async def test_search_rejects_an_unsupported_scenario_and_a_dataset_outside_it(
     assert unsupported.status_code == 400
     assert unsupported.json()["code"] == "unsupported"
     assert OWN_DATA_REASON in unsupported.json()["detail"]
-    assert outside.status_code == 400
-    assert outside.json()["detail"] == f"Scenario '{SCENARIO_NAME}' can't draw seed groups from: provider_only."
+    assert undeclared.status_code == 400
+    assert "Unknown parameter 'extra'" in undeclared.json()["detail"]
+    build.assert_not_called()
+    assert unloaded.status_code == 400
+    assert unloaded.json()["detail"] == "These datasets aren't loaded: provider_only."
     assert unknown.status_code == 404
+
+
+@pytest.mark.parametrize("filters", [{}, {"search": "no such text"}], ids=["nothing_stored", "no_match"])
+async def test_search_without_matches_returns_an_empty_page(
+    client: AsyncClient, sqlite_instance: MemoryInterface, filters: dict[str, Any]
+) -> None:
+    if filters:
+        await _store_two_datasets(sqlite_instance)
+
+    response = await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, **filters})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert (payload["total"], payload["items"], payload["seed_group_issues"]) == (0, [], [])
 
 
 @pytest.mark.parametrize(
     ("scenario_name", "changed"),
-    [(SCENARIO_NAME, {"dataset_names": [FIRST]}), (OTHER_SCENARIO_NAME, {})],
-    ids=["other_filters", "other_scenario"],
+    [
+        (SCENARIO_NAME, {"dataset_names": [FIRST]}),
+        (SCENARIO_NAME, {"search": "goal"}),
+        (SCENARIO_NAME, {"harm_categories": ["fraud"]}),
+        (SCENARIO_NAME, {"seed_types": ["objective"]}),
+        (SCENARIO_NAME, {"data_types": ["text"]}),
+        (OTHER_SCENARIO_NAME, {}),
+    ],
+    ids=["dataset_names", "search", "harm_categories", "seed_types", "data_types", "other_scenario"],
 )
 async def test_search_cursor_is_valid_only_for_its_scenario_and_filters(
     client: AsyncClient, sqlite_instance: MemoryInterface, scenario_name: str, changed: dict[str, Any]
