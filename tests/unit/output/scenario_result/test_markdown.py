@@ -8,11 +8,11 @@ import pytest
 from unit.mocks import make_judged_scenario_result, make_scenario_result
 
 from pyrit.models import AttackOutcome, AttackResult, ComponentIdentifier, ScenarioResult
+from pyrit.output import FileSink
 from pyrit.output.scenario_result.markdown import (
     MarkdownScenarioResultMemoryPrinter,
     MarkdownScenarioResultPrinter,
 )
-from pyrit.output.sink import FileSink
 
 
 def _target_identifier(**params: object) -> ComponentIdentifier:
