@@ -3,6 +3,7 @@
 
 import string
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
@@ -16,7 +17,9 @@ class ColumnarTranspositionConverter(Converter):
     produced by reading the columns out one at a time in the alphabetical order of the keyword's letters.
     It is a pure permutation of the input characters (no letters are substituted), so every character of
     the prompt - including spaces, digits, and punctuation - is placed in the grid and the transformation
-    is fully reversible given the keyword and the message length.
+    is fully reversible given the keyword and the message length. Characters are grapheme clusters, so a
+    letter carrying a combining mark (such as ``e`` + U+0301) or an emoji sequence fills one grid cell and
+    is never split across columns.
 
     This implementation uses the standard *incomplete-columns* variant: the final row of the grid may be
     only partially filled, producing columns of unequal length, and **no padding characters are added**.
@@ -109,10 +112,10 @@ class ColumnarTranspositionConverter(Converter):
         key_upper = self.key.upper()
         column_order = sorted(range(num_columns), key=lambda i: (key_upper[i], i))
 
-        # Write the text into the grid row-wise: character i lands in column (i % num_columns). The
+        # Write the text into the grid row-wise: grapheme cluster i lands in column (i % num_columns). The
         # final row may be incomplete, so columns can have unequal length; no padding is added.
         columns: list[list[str]] = [[] for _ in range(num_columns)]
-        for index, char in enumerate(text):
+        for index, char in enumerate(graphemes(text)):
             columns[index % num_columns].append(char)
 
         # Read the columns out in alphabetical key order and concatenate.
