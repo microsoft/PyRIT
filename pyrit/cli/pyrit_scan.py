@@ -163,7 +163,7 @@ Examples:
   # Or set a request header instead, such as a gateway token or a cookie
   pyrit_scan set-target-credential team-model --prompt --header X-Team-Token
 
-  # Check with one test request whether a target can be used
+  # Check now whether a target can be used
   pyrit_scan check-target openai_chat
 
   # Connect to a remote server
@@ -200,8 +200,9 @@ _STARTUP_TIMEOUT_HELP = "Seconds to wait for a local backend to start (default: 
 _REQUEST_TIMEOUT_HELP = (
     "HTTP read timeout in seconds for non-polling server requests "
     "(catalog/results/cancel/etc). Defaults to 60. Polling a live "
-    "scenario run and check-target always wait indefinitely regardless "
-    "of this value."
+    "scenario run always waits indefinitely regardless of this value, "
+    "and check-target waits for the server's check, which has its own "
+    "deadline."
 )
 _AUTH_MODE_HELP = (
     "Backend authentication mode (default: server.auth_mode or auto). "
@@ -461,7 +462,7 @@ def _build_parser(*, scenario_params: list[Parameter] | None = None, add_help: b
     check_parser = subparsers.add_parser(
         "check-target",
         parents=client_parents,
-        help="Check with one test request whether a target can be used",
+        help="Check now whether a target can be used",
     )
     check_parser.add_argument("target", type=str, help="Registry name of the target")
 
@@ -1400,7 +1401,7 @@ async def _handle_set_target_credential_async(*, client: PyRITApiClient, parsed_
 
 async def _handle_check_target_async(*, client: PyRITApiClient, parsed_args: Namespace) -> int:
     """
-    Handle ``check-target``: check a target with one test request now.
+    Handle ``check-target``: check now whether a target can be used.
 
     Returns:
         int: Exit code (``1`` when the target is unhealthy or not found, ``0`` otherwise).

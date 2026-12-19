@@ -911,16 +911,17 @@ async def test_start_run_preserves_explicit_all_async(
 async def test_get_scenario_run_async(client, mock_httpx_client):
     import httpx as _httpx
 
-    mock_httpx_client.get.return_value = _make_response(json_data=_run_summary_payload(status="IN_PROGRESS"))
+    mock_httpx_client.request = AsyncMock(
+        return_value=_make_response(json_data=_run_summary_payload(status="IN_PROGRESS"))
+    )
     result = await client.get_scenario_run_async(scenario_result_id="abc")
     assert isinstance(result, ScenarioRunSummary)
     assert result.status == ScenarioRunState.IN_PROGRESS
     # Polling uses read=None so a busy server doesn't trip the client default
     # timeout while a scenario is executing.
-    mock_httpx_client.get.assert_awaited_once()
-    args, kwargs = mock_httpx_client.get.call_args
-    assert args == ("/api/scenarios/runs/abc",)
-    assert kwargs["params"] is None
+    mock_httpx_client.request.assert_awaited_once()
+    args, kwargs = mock_httpx_client.request.call_args
+    assert args == ("GET", "/api/scenarios/runs/abc")
     timeout = kwargs["timeout"]
     assert isinstance(timeout, _httpx.Timeout)
     assert timeout.read is None
@@ -928,7 +929,7 @@ async def test_get_scenario_run_async(client, mock_httpx_client):
 
 
 async def test_get_scenario_run_async_wraps_connect_error(client, mock_httpx_client):
-    mock_httpx_client.get.side_effect = httpx.ConnectError("nope")
+    mock_httpx_client.request = AsyncMock(side_effect=httpx.ConnectError("nope"))
     with pytest.raises(ServerNotAvailableError, match="Cannot connect"):
         await client.get_scenario_run_async(scenario_result_id="abc")
 

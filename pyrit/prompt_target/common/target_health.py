@@ -116,8 +116,10 @@ async def check_target_health_async(*, target: PromptTarget, max_age_seconds: fl
     Check whether a target can be used, reusing its recorded health while it's recent enough.
 
     The target's health (``PromptTarget.health``) is recorded by every request through it, and by every check that
-    sends a test request. When it's unknown or older than ``max_age_seconds``, the check sends one, and concurrent
-    checks of the same target share it. Changing the target's credentials forgets its health.
+    sends a test request. When it's unknown or older than ``max_age_seconds``, the check sends one if the target's
+    class takes test requests, and concurrent checks of the same target share it. A target whose class isn't sent
+    test requests answers with its recorded health, however old, when it has one; so does a round robin, whose
+    health combines its inner targets'. Changing the target's credentials forgets its health.
 
     Args:
         target (PromptTarget): The target to check.
@@ -128,7 +130,13 @@ async def check_target_health_async(*, target: PromptTarget, max_age_seconds: fl
     Returns:
         TargetHealth: Whether the target is healthy, unhealthy, or the check couldn't tell.
     """
-    return await target._check_health_async(max_age_seconds=max_age_seconds)
+    health = await target._check_health_async(max_age_seconds=max_age_seconds)
+    recorded = target.health
+    # A target that isn't sent test requests is known only through what was recorded, which outweighs a check that
+    # sent nothing. A probe-capable target's failed check stays the answer, rather than older health.
+    if health.source is None and not target._SUPPORTS_HEALTH_PROBE and recorded is not None:
+        return recorded
+    return health
 
 
 def health_checkpoint() -> int:

@@ -98,15 +98,15 @@ async def detect_capabilities_async(
 )
 async def check_health_async(target_registry_name: IdentifierStr) -> TargetInstance:
     """
-    Check a registered target with one test request now, and return it with the result.
+    Check now whether a registered target can be used, and return it with the result.
 
     The result is the target's ``health``: healthy when the target answered; unhealthy when the provider rejected
     its credentials, has no such model or deployment, or couldn't be reached; inconclusive otherwise. An unhealthy
-    target is still returned with 200. The request is sent even when health checks are turned off for runs, and can
-    incur charges.
+    target is still returned with 200. A target whose class takes test requests is sent one, even when health checks
+    are turned off for runs, and it can incur charges. Any other target is checked through what its requests showed.
 
     Returns:
-        TargetInstance: The target with its new health.
+        TargetInstance: The target with the check's result in its health.
     """
     target = await get_target_service().check_health_async(target_registry_name=target_registry_name)
     if target is None:
