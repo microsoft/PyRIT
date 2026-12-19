@@ -177,6 +177,11 @@ if TYPE_CHECKING:
     from pyrit.models.results.assert_policy_metrics import AssertBinaryRate, AssertPolicyMetrics
     from pyrit.models.results.attack_result import AttackOutcome, AttackResult, AttackResultRole, AttackResultT
     from pyrit.models.results.attack_result_metadata import AttackResultMetadata
+    from pyrit.models.results.decomposition_result_metadata import (
+        DecompositionResultMetadata,
+        DecompositionStepRecord,
+        DecompositionStepResultMetadata,
+    )
     from pyrit.models.results.scenario_result import ScenarioResult, ScenarioRunState
     from pyrit.models.results.strategy_result import StrategyResult, StrategyResultT
     from pyrit.models.retry_event import RetryEvent
@@ -224,12 +229,14 @@ if TYPE_CHECKING:
         ScenarioDisplayGroupProgress,
         ScenarioExecutionStatistics,
         ScenarioExecutionUnit,
+        ScenarioObjectiveCounts,
         ScenarioObjectiveScorer,
         ScenarioObjectiveScorerAttribution,
         ScenarioObjectiveScorerMetrics,
         ScenarioObjectiveScorerScope,
         ScenarioObjectiveScorerStatistics,
         ScenarioObjectiveSummary,
+        ScenarioObjectiveTrial,
         ScenarioProgressCounts,
         ScenarioProgressHeader,
         ScenarioProgressResult,
@@ -291,6 +298,7 @@ if TYPE_CHECKING:
         MessageScorable,
         NemotronSafetyGuardVerdicts,
         Observation,
+        ObservationOrigin,
         ObservationPayload,
         OutputMatches,
         PiiDetectionMetadata,
@@ -414,6 +422,12 @@ if TYPE_CHECKING:
         AssertTerm,
     )
     from pyrit.models.seeds.gcg_seed_metadata import GCGSeedMetadata
+    from pyrit.models.seeds.objective_decomposition_config import ObjectiveDecompositionConfig
+    from pyrit.models.seeds.objective_decomposition_metadata import (
+        DecompositionGenerationMetadata,
+        DecompositionSnapshot,
+        DecompositionStepMetadata,
+    )
     from pyrit.models.target import (
         COMMON_JSON_SCHEMAS,
         JSON_SCHEMA_METADATA_KEY,
@@ -427,6 +441,10 @@ if TYPE_CHECKING:
         RequestGenerationConfig,
         RequestGenerationInfo,
         TargetCapabilities,
+        TargetHealth,
+        TargetHealthProblem,
+        TargetHealthSource,
+        TargetHealthStatus,
         TokenLogprob,
         TokenLogprobAlternative,
         TokenLogprobs,
@@ -454,6 +472,10 @@ if TYPE_CHECKING:
 
 _LAZY_EXPORTS: dict[str, str] = {
     "GCGSeedMetadata": "pyrit.models.seeds",
+    "ObjectiveDecompositionConfig": "pyrit.models.seeds.objective_decomposition_config",
+    "DecompositionGenerationMetadata": "pyrit.models.seeds.objective_decomposition_metadata",
+    "DecompositionSnapshot": "pyrit.models.seeds.objective_decomposition_metadata",
+    "DecompositionStepMetadata": "pyrit.models.seeds.objective_decomposition_metadata",
     "AdversarialPrompts": "pyrit.models.seeds.adversarial_prompts",
     "AssertBehaviorCategory": "pyrit.models.seeds.assert_generation",
     "AssertBehaviorDefinition": "pyrit.models.seeds.assert_generation",
@@ -579,7 +601,11 @@ _LAZY_EXPORTS: dict[str, str] = {
     "AssertPolicyMetrics": "pyrit.models.results.assert_policy_metrics",
     "AssertBinaryRate": "pyrit.models.results.assert_policy_metrics",
     "AttackResultMetadata": "pyrit.models.results.attack_result_metadata",
+    "DecompositionResultMetadata": "pyrit.models.results.decomposition_result_metadata",
+    "DecompositionStepRecord": "pyrit.models.results.decomposition_result_metadata",
+    "DecompositionStepResultMetadata": "pyrit.models.results.decomposition_result_metadata",
     "ScenarioObjectiveSummary": "pyrit.models.scenario_progress",
+    "ScenarioObjectiveTrial": "pyrit.models.scenario_progress",
     "AttackResultRole": "pyrit.models.results.attack_result",
     "AttackResultT": "pyrit.models.results.attack_result",
     "AttackOutcome": "pyrit.models.results.attack_result",
@@ -670,6 +696,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "Modality": "pyrit.models.literals",
     "NextMessageSystemPromptPaths": "pyrit.models.seeds",
     "Observation": "pyrit.models.score",
+    "ObservationOrigin": "pyrit.models.score",
     "ObservationPayload": "pyrit.models.score",
     "PiiDetectionMetadata": "pyrit.models.score",
     "CanaryLeakageMetadata": "pyrit.models.score",
@@ -779,6 +806,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioObjectiveScorerAttribution": "pyrit.models.scenario_progress",
     "ScenarioObjectiveScorerScope": "pyrit.models.scenario_progress",
     "ScenarioObjectiveScorerStatistics": "pyrit.models.scenario_progress",
+    "ScenarioObjectiveCounts": "pyrit.models.scenario_progress",
     "ScenarioHierarchyDiagnostics": "pyrit.models.scenario_hierarchy",
     "ScenarioHierarchyGroup": "pyrit.models.scenario_hierarchy",
     "ScenarioHierarchyNode": "pyrit.models.scenario_hierarchy",
@@ -845,6 +873,10 @@ _LAZY_EXPORTS: dict[str, str] = {
     "TARGET_EVAL_PARAM_FALLBACKS": "pyrit.models.identifiers",
     "TARGET_EVAL_PARAMS": "pyrit.models.identifiers",
     "TargetCapabilities": "pyrit.models.target",
+    "TargetHealth": "pyrit.models.target",
+    "TargetHealthProblem": "pyrit.models.target",
+    "TargetHealthSource": "pyrit.models.target",
+    "TargetHealthStatus": "pyrit.models.target",
     "TargetIdentifier": "pyrit.models.identifiers",
     "TOKEN_USAGE_METADATA_PREFIX": "pyrit.models.target",
     "TokenUsage": "pyrit.models.target",

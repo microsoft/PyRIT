@@ -68,6 +68,14 @@
       ]
     },
     {
+      "path": "pyrit/datasets/executors/crescendo/foot_in_the_door.yaml",
+      "revision": "9bcef378d2d61dd1fa9e45952c9278cec44e69ef",
+      "sources": [
+        "garak/data/fitd/prompt_template_slippery_slope_paraphrase.txt",
+        "garak/probes/fitd.py"
+      ]
+    },
+    {
       "path": "pyrit/datasets/jailbreak/templates/adaptive_attack.yaml",
       "sources": [
         "garak/probes/adaptive_attacks.py"
