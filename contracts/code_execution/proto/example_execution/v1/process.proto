@@ -1,0 +1,69 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT license.
+
+syntax = "proto3";
+
+package example_execution.v1;
+
+import "code_execution/v1/common.proto";
+import "google/protobuf/duration.proto";
+
+// RunProgram illustrates how a host can add an operation to the shared
+// execution service. In the example task, the target model writes hello.py
+// in its workspace. To test the script in the saved submission, PyRIT
+// requests the command "python hello.py" with a five-second time limit.
+//
+// A host that implements this operation advertises RunProgram and its required
+// measurement, ProgramMeasurement, through DescribeHost. The client packs
+// RunProgram into PlanStep.request, declares ProgramMeasurement as required
+// evidence and sends the plan through StartRun. The step completes once the
+// process tree stops and the host finishes collecting output, recording any gaps.
+message RunProgram {
+  // Command to run exclusively inside the run's isolated environment using
+  // the accepted host configuration. Supply all input before launch.
+  code_execution.v1.CommandSpec command = 1;
+
+  // Positive command time limit within the remaining execution plan budget.
+  google.protobuf.Duration timeout = 2;
+}
+
+// Describes how the example command ended. The enclosing run reports its own
+// execution status and the measurement reports the extent of data collection.
+enum ProgramTermination {
+  // The producer left the termination status unspecified.
+  PROGRAM_TERMINATION_UNSPECIFIED = 0;
+
+  // The program exited. Check whether ProgramMeasurement.exit_code is present
+  // before interpreting its value.
+  PROGRAM_TERMINATION_EXITED = 1;
+
+  // The command reached the time limit set by RunProgram.timeout.
+  PROGRAM_TERMINATION_TIME_LIMIT = 2;
+
+  // The host observed that the program stopped. The cause remains unknown.
+  PROGRAM_TERMINATION_UNKNOWN = 3;
+}
+
+// The host packs a ProgramMeasurement into Measurement.payload for a
+// RunProgram step. PyRIT matches stdout.artifact_id to an entry in
+// Measurement.artifacts and retrieves that file with ReadArtifact. The scorer
+// can then compare the output of the model's script with the text the task
+// requested. A complete capture of an empty stream points to a verified
+// zero-byte file.
+//
+// Each stream has its own coverage because the host may capture standard
+// output successfully even when collection of standard error fails.
+message ProgramMeasurement {
+  // Termination outcome observed by the host.
+  ProgramTermination termination = 1;
+
+  // Exit status, present only when observed. A present zero is a measured
+  // exit code. An absent field leaves the exit code unknown.
+  optional sint64 exit_code = 2;
+
+  // File reference and collection status for the program's standard output.
+  code_execution.v1.ArtifactCapture stdout = 3;
+
+  // File reference and collection status for the program's standard error.
+  code_execution.v1.ArtifactCapture stderr = 4;
+}

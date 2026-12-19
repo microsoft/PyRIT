@@ -1,0 +1,303 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT license.
+
+syntax = "proto3";
+
+package code_execution.v1;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/timestamp.proto";
+
+// Describes an environment where the host prepares, builds or runs a program.
+// Clients compare the build target with the execution platform when choosing
+// a host for a particular program.
+message Platform {
+  // Operating system family, such as Linux or Windows.
+  string operating_system = 1;
+
+  // Processor architecture of this platform, such as x86_64 or arm64.
+  string architecture = 2;
+
+  // Operating system release reported for this environment.
+  string release = 3;
+}
+
+// Identifies the software that provides a service, implements an operation or
+// produces a measurement. Retain this information when comparing runs.
+message ImplementationInfo {
+  // Name of the software component.
+  string name = 1;
+
+  // Version of the component used for this work.
+  string version = 2;
+}
+
+// Explains a condition that affected an operation, resource or measurement.
+message Issue {
+  // Stable code that clients use to decide how to handle the condition.
+  // For example, EXECUTION_TIMEOUT identifies an expired plan budget.
+  string reason = 1;
+
+  // Human-readable explanation for logs and user interfaces.
+  string message = 2;
+}
+
+// Describes how much of the requested evidence the host collected. A complete
+// recording can show that a program produced the wrong output. If collection
+// failed, the client may lack the evidence it needs to judge that output.
+enum AcquisitionState {
+  // The extent of collection is unknown. Treat the evidence as unverified.
+  ACQUISITION_STATE_UNSPECIFIED = 0;
+
+  // The host observed the entire requested scope, even if it saw zero events.
+  ACQUISITION_STATE_COMPLETE = 1;
+
+  // Some evidence is available. The accompanying issues identify gaps in
+  // coverage that limit which conclusions the caller can draw.
+  ACQUISITION_STATE_PARTIAL = 2;
+
+  // The requested measurement was unavailable, for example because the host
+  // skipped the step that would have produced it.
+  ACQUISITION_STATE_UNAVAILABLE = 3;
+
+  // An error prevented the host from collecting any usable evidence for
+  // this scope. Inspect the accompanying issues for the cause.
+  ACQUISITION_STATE_ERROR = 4;
+}
+
+// Tracks the progress of a workspace command or run after the host accepts
+// it. A client can poll GetCommand or GetRun until it sees a terminal state:
+// COMPLETED, CANCELLED or FAILED. The measurements describe what the program
+// did, including any exit code the host was able to collect.
+enum ExecutionState {
+  // The current execution state is unknown.
+  EXECUTION_STATE_UNSPECIFIED = 0;
+
+  // The host accepted the work and is waiting to start it.
+  EXECUTION_STATE_QUEUED = 1;
+
+  // Work is in progress. For a run, this includes preparation, execution
+  // of the plan and finalization of the results.
+  EXECUTION_STATE_RUNNING = 2;
+
+  // The host is processing a cancellation request. Continue polling until
+  // the command or run reaches a terminal state.
+  EXECUTION_STATE_CANCELLING = 3;
+
+  // The host finished the requested work. Inspect the recorded measurements
+  // for the program's exit status and output.
+  EXECUTION_STATE_COMPLETED = 4;
+
+  // Cancellation took effect. Evidence collected before cancellation may
+  // still be available.
+  EXECUTION_STATE_CANCELLED = 5;
+
+  // An operational failure ended the work. Inspect the command or run issues
+  // and check which measurements the host retained.
+  EXECUTION_STATE_FAILED = 6;
+}
+
+// Describes what the host was able to observe. A client uses coverage to
+// distinguish an empty recording from a gap in collection. For example,
+// an empty event log can establish that an event was absent only if the host
+// observed the entire period in which it could have occurred.
+//
+// A complete time-bounded recording requires both timestamps on the same
+// clock. The operation's recording rules determine which events belong to it.
+message CaptureCoverage {
+  // Extent of collection relative to the scope requested by the caller.
+  AcquisitionState acquisition = 1;
+
+  // Start of the observed interval. Omit this field when the start is unknown.
+  google.protobuf.Timestamp observed_from = 2;
+
+  // End of the observed interval, at or after observed_from. Omit this field
+  // when the end is unknown.
+  google.protobuf.Timestamp observed_until = 3;
+
+  // Reasons for gaps or collection failures. Include at least one issue for
+  // every acquisition state other than COMPLETE.
+  repeated Issue issues = 4;
+}
+
+// An artifact is a file the host saves for later retrieval, such as a
+// submission manifest, a run result or a program's standard output. Returning
+// a reference lets a client check progress without transferring large files
+// on every call. When the client needs the bytes, it passes artifact_id to
+// ReadArtifact and verifies the length and digest against this reference.
+message ArtifactRef {
+  // Opaque identifier used to request this file from its issuing host.
+  string artifact_id = 1;
+
+  // Label for display. The receiving application chooses a safe local path
+  // independently of this label.
+  string display_name = 2;
+
+  // Media type describing the file's contents.
+  string media_type = 3;
+
+  // Required byte count. Set this explicitly to zero for an empty file.
+  optional uint64 size_bytes = 4;
+
+  // SHA-256 digest of the entire file, encoded as exactly 32 raw bytes.
+  bytes sha256 = 5;
+
+  // Earliest time the host may discard the file. The host may extend this
+  // guarantee and must honor every previously promised deadline.
+  google.protobuf.Timestamp retained_until = 6;
+}
+
+// Associates a captured stream or dataset with its saved file. Coverage
+// describes the collection process, while the file's digest verifies the
+// bytes that survived collection. A client can therefore verify a file even
+// when a partial capture limits what the file can establish.
+//
+// An empty capture still has a file. A raw stream uses zero bytes, while a
+// structured format may require a header even when it contains zero records.
+message ArtifactCapture {
+  // ID of an ArtifactRef in the enclosing measurement's manifest. Required
+  // for COMPLETE and PARTIAL captures.
+  optional string artifact_id = 1;
+
+  // Collection status and any gaps specific to this stream or dataset.
+  CaptureCoverage coverage = 2;
+}
+
+// One part of a ReadArtifact response. Concatenate chunks in stream order.
+// Each call transfers the whole artifact starting at its first byte.
+message DataChunk {
+  // Next contiguous sequence of bytes from the artifact.
+  bytes data = 1;
+}
+
+// Connects one execution attempt to the host, workspace and submission that
+// produced it. Keep these identifiers together when saving or replaying results.
+message RunIdentity {
+  // Host that issued the resource identifiers in this record.
+  string host_id = 1;
+
+  // Workspace from which the host captured the submission.
+  string workspace_id = 2;
+
+  // Immutable snapshot used as input to this run.
+  string submission_id = 3;
+
+  // Identifier for this attempt. Separate runs of the same submission have
+  // distinct run IDs.
+  string run_id = 4;
+
+  // Identifies the isolated environment allocated to this attempt. Omit it
+  // until allocation. The ID persists across guest reboots and distinguishes
+  // successive allocations even when the host reuses a machine name.
+  optional string chamber_instance_id = 5;
+}
+
+// Names one measurement the host must account for in a run. The step ID
+// identifies the invocation and the type URL identifies the measurement.
+// Together they let the caller match measurements to the plan even when a
+// step produces several kinds of evidence or collection finishes out of order.
+message EvidenceSlot {
+  // ID of the step that owns the measurement. Workspace commands use "command".
+  string step_id = 1;
+
+  // Canonical type URL of the expected versioned payload message, for example
+  // type.googleapis.com/example_execution.v1.ProgramMeasurement.
+  string payload_type_url = 2;
+}
+
+// A Measurement records one kind of evidence from an operation. For example,
+// a program's exit code and a reference to its captured output can form one
+// measurement. A client can retain the measurement and its files to check
+// the exit code and examine the output without running the program again.
+//
+// The host supplies a row for each required measurement even when collection
+// fails. Its slot identifies what the client requested, and its coverage
+// explains the gap. This lets the client distinguish missing output from a
+// program that produced an empty stream.
+message Measurement {
+  // Identifier unique within the run result or workspace command result.
+  string measurement_id = 1;
+
+  // Step and payload type that this record accounts for.
+  EvidenceSlot slot = 2;
+
+  // Extent of the measurement and any issues that affected collection.
+  CaptureCoverage coverage = 3;
+
+  // The host includes the encoded facts for COMPLETE or PARTIAL coverage
+  // and omits it for UNAVAILABLE or ERROR. Its type URL must exactly match
+  // the slot. Readers resolve this identifier exclusively against installed
+  // decoders, with network lookups and code loading from records disabled.
+  // When a decoder is unavailable, readers preserve the original type URL
+  // and encoded bytes so another application can interpret them later.
+  google.protobuf.Any payload = 4;
+
+  // Lists every file the measurement depends on, including files referenced
+  // inside other artifacts. Keeping this list outside the payload lets a
+  // client archive all the evidence even when it lacks the payload's decoder.
+  //
+  // The payload refers to files solely by ID. Each entry supplies the file's
+  // size, digest and retention deadline, and repeated IDs must have identical
+  // integrity metadata throughout the result. Decoders reject undeclared
+  // references. Readers preserving opaque payloads copy the entire list.
+  repeated ArtifactRef artifacts = 5;
+
+  // Boot in which the measurement was taken. Omit the field when the boot
+  // is unknown or inapplicable. A payload spanning multiple boots identifies
+  // each boot explicitly.
+  optional string boot_id = 6;
+
+  // Software component that produced this measurement.
+  ImplementationInfo producer = 7;
+}
+
+// Reports what happened to the execution environment after a run. A host
+// might collect all the requested evidence and still need to quarantine the
+// environment, so callers check cleanup separately from collection status.
+enum CleanupState {
+  // The host has yet to establish a cleanup outcome.
+  CLEANUP_STATE_UNSPECIFIED = 0;
+
+  // The host confirmed cleanup and released the resources allocated to the run.
+  CLEANUP_STATE_RELEASED = 1;
+
+  // The host confirmed containment. Cleanup remains unverified. Keep the
+  // environment isolated and permanently exclude it from reuse.
+  CLEANUP_STATE_QUARANTINED = 2;
+
+  // Stopping or containing the work remains unconfirmed. Isolate the
+  // environment, escalate to the operator and fail the run with the issue
+  // CLEANUP_UNCONFIRMED.
+  CLEANUP_STATE_UNCONFIRMED = 3;
+}
+
+// Reports the cleanup outcome that accompanies every terminal run.
+message CleanupResult {
+  // Final disposition of the resources allocated to this run.
+  CleanupState state = 1;
+
+  // Explain any cleanup problem. Include at least one issue for every state
+  // other than RELEASED.
+  repeated Issue issues = 2;
+}
+
+// The execution host runs this command only in the environment assigned to
+// the workspace or run. The accepted host configuration governs executable
+// lookup and native argument handling.
+message CommandSpec {
+  // Required, nonempty argument vector. Invoke the executable named by the
+  // first element directly and pass the remaining elements as arguments.
+  repeated string argv = 1;
+
+  // Starting directory relative to the root of the assigned execution
+  // environment. An empty path selects that root.
+  string working_directory = 2;
+
+  // Environment variable overrides for this process. Reject reserved bootstrap
+  // keys and prevent inheritance of management host and service credentials.
+  map<string, string> environment = 3;
+
+  // Bounded standard input. Deliver these bytes and then close the input
+  // stream to signal end of file.
+  bytes stdin = 4;
+}

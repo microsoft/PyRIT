@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="200" viewBox="0 0 880 200" role="img" aria-labelledby="title description">
+  <title id="title">One version of the model's solution can be evaluated multiple times</title>
+  <desc id="description">The model creates its solution in a workspace, including any required build outputs. At PyRIT's request, the service saves one revision as an immutable submission. Each evaluation run produces its own result from those same files, even if the model later edits the workspace.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#526477"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", Arial, sans-serif; fill: #172b4d; }
+      .heading { font-size: 21px; font-weight: 700; }
+      .body { font-size: 18px; }
+      .line { fill: none; stroke: #526477; stroke-width: 2; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect width="880" height="200" rx="12" fill="#fff"/>
+  <g text-anchor="middle">
+    <rect x="16" y="50" width="190" height="100" rx="10" fill="#f5f7fa" stroke="#bac8d6"/>
+    <text x="111" y="92" class="heading">Workspace</text>
+    <text x="111" y="123" class="body">Model writes code</text>
+    <text x="255" y="87" class="body">Save copy</text>
+    <path d="M206 100H296" class="line"/>
+
+    <rect x="304" y="50" width="196" height="100" rx="10" fill="#eef5ff" stroke="#6697d5"/>
+    <text x="402" y="92" class="heading">Submission</text>
+    <text x="402" y="123" class="body">Fixed snapshot</text>
+    <path d="M500 100H536V51H564" class="line"/>
+    <path d="M536 100V149H564" class="line"/>
+
+    <rect x="572" y="16" width="112" height="70" rx="10" fill="#eff8f3" stroke="#78aa8b"/>
+    <text x="628" y="58" class="heading">Run 1</text>
+    <path d="M684 51H730" class="line"/>
+    <rect x="738" y="16" width="126" height="70" rx="10" fill="#f3efff" stroke="#aa94d1"/>
+    <text x="801" y="58" class="heading">Result 1</text>
+
+    <rect x="572" y="114" width="112" height="70" rx="10" fill="#eff8f3" stroke="#78aa8b"/>
+    <text x="628" y="156" class="heading">Run 2</text>
+    <path d="M684 149H730" class="line"/>
+    <rect x="738" y="114" width="126" height="70" rx="10" fill="#f3efff" stroke="#aa94d1"/>
+    <text x="801" y="156" class="heading">Result 2</text>
+  </g>
+</svg>
