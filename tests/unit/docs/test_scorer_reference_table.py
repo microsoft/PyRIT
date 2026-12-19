@@ -31,7 +31,7 @@ def _committed_table_names() -> set[str]:
     raise AssertionError(f"No code cell calling get_scorer_info() found in {_NOTEBOOK_PATH}")
 
 
-def test_scorer_reference_table_matches_get_scorer_info():
+def test_scorer_reference_table_matches_get_scorer_info() -> None:
     expected = {info.name for info in get_scorer_info()}
     committed = _committed_table_names()
 
