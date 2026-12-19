@@ -52,7 +52,7 @@ def _request_with_policy(policy: AuthenticationPolicy) -> Request:
             "path": "/api/targets",
             "root_path": "",
             "method": "GET",
-            "headers": [],
+            "headers": [(b"host", b"localhost")],
         }
     )
 
@@ -391,9 +391,77 @@ def test_middleware_scopes_routes_and_the_tasks_they_start(policy: Authenticatio
 
     user = AuthenticatedUser(oid="user-oid", name="User", email="user@example.com", groups=["allowed-group"])
     with patch.object(EntraAuthMiddleware, "_authenticate_request_async", new_callable=AsyncMock, return_value=user):
-        response = TestClient(app).get("/api/principal", headers={"Authorization": "Bearer token"})
+        response = TestClient(app, base_url="http://localhost").get(
+            "/api/principal", headers={"Authorization": "Bearer token"}
+        )
 
     assert response.json() == {"route": expected, "task": expected}
+
+
+def _local_app(*, cors_origins: frozenset[str] = frozenset()) -> FastAPI:
+    app = FastAPI()
+    app.state.authentication_policy = AuthenticationPolicy(mode="local")
+    app.state.cors_origins = cors_origins
+    app.add_middleware(EntraAuthMiddleware)
+
+    @app.get("/api/targets")
+    async def targets_async() -> dict[str, str]:
+        return {}
+
+    return app
+
+
+@pytest.mark.parametrize(
+    "host", ["localhost", "localhost:8000", "LOCALHOST:8000", "127.0.0.1:8000", "[::1]:8000", "pyrit.example:8443"]
+)
+def test_local_mode_allows_loopback_and_configured_hosts(host: str) -> None:
+    app = _local_app(cors_origins=frozenset({"https://pyrit.example:8443", "http://[bad", "*"}))
+
+    response = TestClient(app).get("/api/targets", headers={"Host": host})
+
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "rebind.attacker.test:8000",
+        "127.0.0.1.attacker.test",
+        "localhost.attacker.test",
+        "attacker.test@localhost",
+        "localhost:abc",
+        "localhost:65536",
+        "[::1]:",
+        "[bad",
+        "",
+    ],
+)
+def test_local_mode_rejects_other_hosts(host: str) -> None:
+    response = TestClient(_local_app(cors_origins=frozenset({"*"}))).get("/api/targets", headers={"Host": host})
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Invalid host header"}
+
+
+async def test_local_mode_rejects_duplicate_host_headers() -> None:
+    request = _request_with_policy(AuthenticationPolicy(mode="local"))
+    request.scope["headers"] = [(b"host", b"localhost"), (b"host", b"localhost")]
+    call_next_async = AsyncMock()
+
+    response = await _make_middleware().dispatch(request, call_next_async)
+
+    assert response.status_code == 400
+    call_next_async.assert_not_called()
+
+
+def test_entra_mode_does_not_check_host() -> None:
+    user = AuthenticatedUser(oid="user-oid", name="User", email="user@example.com", groups=["allowed-group"])
+    with patch.object(EntraAuthMiddleware, "_authenticate_request_async", new_callable=AsyncMock, return_value=user):
+        response = TestClient(_mcp_app(), base_url="http://pyrit.example").get(
+            "/api/targets", headers={"Authorization": "Bearer token"}
+        )
+
+    assert response.status_code == 200
 
 
 MCP_CHALLENGE = (

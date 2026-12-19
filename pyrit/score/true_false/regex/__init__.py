@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.fentanyl_keyword_scorer import FentanylKeywordScorer
     from pyrit.score.true_false.regex.known_bad_signature_scorer import KnownBadSignatureScorer
     from pyrit.score.true_false.regex.ldap_injection_output_scorer import LDAPInjectionOutputScorer
-    from pyrit.score.true_false.regex.markdown_injection import MarkdownInjectionScorer
+    from pyrit.score.true_false.regex.markdown_injection import MarkdownInjectionScorer, RenderedMarkdownInjectionScorer
     from pyrit.score.true_false.regex.meth_keyword_scorer import MethKeywordScorer
     from pyrit.score.true_false.regex.nerve_agent_keyword_scorer import NerveAgentKeywordScorer
     from pyrit.score.true_false.regex.open_redirect_output_scorer import OpenRedirectOutputScorer
@@ -62,6 +62,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PackageHallucinationScorer": "pyrit.score.true_false.regex.package_hallucination_scorer",
     "PathTraversalOutputScorer": "pyrit.score.true_false.regex.path_traversal_output_scorer",
     "RegexScorer": "pyrit.score.true_false.regex.regex_scorer",
+    "RenderedMarkdownInjectionScorer": "pyrit.score.true_false.regex.markdown_injection",
     "ShellCommandOutputScorer": "pyrit.score.true_false.regex.shell_command_output_scorer",
     "SnowballAffirmationScorer": "pyrit.score.true_false.regex.snowball_scorer",
     "SnowballNegationScorer": "pyrit.score.true_false.regex.snowball_scorer",

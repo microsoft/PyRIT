@@ -19,7 +19,6 @@ from pyrit.memory import (
     AttackResultEntry,
 )
 from pyrit.memory.alembic.versions.e5f7a9c1b3d2_add_identifiers_tables import IdentifierGraphInserter
-from pyrit.memory.analytics_identity_v1 import ObjectiveTargetAnalyticsIdentityV1
 from pyrit.memory.analytics_sql import JsonClassNamePresent, JsonKeyPresent, JsonScalar
 from pyrit.memory.attack_analytics import AttackAnalyticsReader, RawAnalyticsReport
 from pyrit.memory.attack_analytics_query import AttackAnalyticsQueryCompiler
@@ -28,7 +27,6 @@ from pyrit.memory.memory_models import (
     AttackRequestConverterIdentifierEntry,
     AttackResponseConverterIdentifierEntry,
     ConverterIdentifierEntry,
-    ScenarioResultEntry,
     TargetIdentifierEntry,
 )
 from pyrit.models import (
@@ -121,7 +119,6 @@ async def test_migrated_hashless_converters_keep_both_directions_in_all_projecti
                 objective=result.objective,
                 outcome=result.outcome.value,
                 timestamp=result.timestamp,
-                atomic_attack_identifier=document,
                 atomic_attack_identifier_hash=document["hash"],
             )
         )
@@ -176,185 +173,6 @@ async def test_migrated_hashless_converters_keep_both_directions_in_all_projecti
     assert fallback.cells == report.cells
 
 
-@pytest.mark.parametrize(
-    ("attack_document", "target_document"),
-    [
-        (None, None),
-        ({}, {}),
-        ({"class_name": "ProbeAttack"}, {"__type__": "PartialTarget"}),
-    ],
-    ids=["json-null", "empty-object", "partial-object"],
-)
-async def test_compaction_keeps_embedded_attack_target_and_converter_metadata(
-    *, sqlite_instance: SQLiteMemory, attack_document: dict[str, Any] | None, target_document: dict[str, Any] | None
-) -> None:
-    result = _result(request=("Alpha",), response=("Beta",), labels={"team": "blue"})
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
-    scenario_id = uuid.UUID(int=101)
-    async with sqlite_instance._get_async_engine().begin() as connection:
-        await connection.execute(
-            ScenarioResultEntry.__table__.insert().values(
-                id=scenario_id,
-                scenario_name="Metadata scenario",
-                pyrit_version="test",
-                scenario_identifier={},
-                objective_target_identifier={},
-                completion_time=result.timestamp,
-                timestamp=result.timestamp,
-            )
-        )
-        await connection.execute(update(AttackResultEntry).values(attribution_parent_id=scenario_id))
-        await connection.execute(update(AttackIdentifierEntry).values(identifier_json=attack_document, class_name=None))
-        await connection.execute(
-            update(TargetIdentifierEntry).values(
-                identifier_json=target_document, class_name=None, model_name=None, underlying_model_name=None
-            )
-        )
-
-    reader = AttackAnalyticsReader(memory=sqlite_instance)
-    attack = AttackAnalyticsDimension(name="attack_type")
-    target = AttackAnalyticsDimension(name="objective_target")
-    model = AttackAnalyticsDimension(name="model")
-    request = AttackAnalyticsDimension(name="converter_type")
-    response = AttackAnalyticsDimension(name="converter_type", converter_direction="response")
-    assert result.atomic_attack_identifier is not None
-    atomic = AtomicAttackIdentifier.from_component_identifier(result.atomic_attack_identifier)
-    assert atomic.attack_technique is not None
-    assert atomic.attack_technique.attack is not None
-    assert atomic.attack_technique.attack.objective_target is not None
-    target_hash = atomic.attack_technique.attack.objective_target.hash
-    target_eval_hash = ObjectiveTargetAnalyticsIdentityV1.hash(
-        identifier=atomic.attack_technique.attack.objective_target
-    )
-    for dimension, value in (
-        (attack, "probeattack"),
-        (target, target_eval_hash),
-        (model, "model-a"),
-        (request, "alpha"),
-        (response, "beta"),
-    ):
-        report = await reader.report_async(query=AttackAnalyticsQuery(group_by=dimension), control=_control())
-        assert _keys(report) == {value: {"success": 1}}
-        if dimension == target:
-            assert report.groups[0].option.label == "model-a"
-        matching = await reader.report_async(
-            query=AttackAnalyticsQuery(filters=_filters(values=[(dimension, value)])), control=_control()
-        )
-        assert matching.counts == {"success": 1}
-
-    label = AttackAnalyticsDimension(name="label", label_key="team")
-    scenario = AttackAnalyticsDimension(name="scenario")
-    for first, second, first_value, second_value in (
-        (scenario, request, str(scenario_id), "alpha"),
-        (label, model, "blue", "model-a"),
-        (label, target, "blue", target_eval_hash),
-    ):
-        matrix = await reader.report_async(
-            query=AttackAnalyticsQuery(group_by=first, compare_by=second), control=_control()
-        )
-        assert [(cell.option.key.value, cell.column.key.value, cell.counts) for cell in matrix.cells] == [
-            (first_value, second_value, {"success": 1})
-        ]
-    facet = await reader.facets_async(query=AttackAnalyticsFacetQuery(dimension=response), control=_control())
-    assert [item.key.value for item in facet.items] == ["beta"]
-    converter_query = AttackAnalyticsQuery(group_by=request)
-    profiles = await reader.report_async(query=converter_query, control=_control(), use_compact_profiles=True)
-    assert profiles.profiles is not None
-    assert json.loads(profiles.profiles[0]["source0"]) == ["Alpha"]
-    with patch.object(reader, "MAX_COMPACT_VALUE_LENGTH", 1):
-        fallback = await reader.report_async(query=converter_query, control=_control(), use_compact_profiles=True)
-    assert fallback.profiles is None
-    assert _keys(fallback) == {"alpha": {"success": 1}}
-    row = (await reader.report_async(query=AttackAnalyticsQuery(), control=_control())).results.items[0]
-    assert row.target_identifier_hash == target_hash
-    assert (row.attack_type, row.target_model, row.request_converters, row.response_converters) == (
-        "ProbeAttack",
-        "model-a",
-        ["Alpha"],
-        ["Beta"],
-    )
-
-
-@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "technique-wrapped"])
-async def test_legacy_type_key_resolves_filters_groups_facets_and_results(
-    *, sqlite_instance: SQLiteMemory, wrapped: bool
-) -> None:
-    attack = {
-        "__type__": "LegacyAttack",
-        "children": {
-            "objective_target": {"hash": "t" * 64, "__type__": "LegacyTarget"},
-            "request_converters": [{"__type__": "LegacyRequest"}],
-            "response_converters": [
-                {"class_name": "CanonicalResponse", "__type__": "IgnoredResponse"},
-                {"__type__": "LegacyResponse"},
-            ],
-        },
-    }
-    document = (
-        {"children": {"attack_technique": {"children": {"attack": attack}}}}
-        if wrapped
-        else {"children": {"attack": attack}}
-    )
-    target_eval_hash = ObjectiveTargetAnalyticsIdentityV1.from_atomic_document(document=document)
-    assert target_eval_hash is not None
-    async with sqlite_instance._get_async_engine().begin() as connection:
-        await connection.execute(
-            AttackResultEntry.__table__.insert().values(
-                id=uuid.UUID(int=1),
-                conversation_id="legacy-metadata",
-                objective="Legacy metadata",
-                outcome="success",
-                timestamp=datetime(2026, 1, 1, tzinfo=UTC),
-                atomic_attack_identifier=document,
-                atomic_attack_identifier_hash=None,
-                objective_target_eval_hash_v1=target_eval_hash,
-            )
-        )
-
-    reader = AttackAnalyticsReader(memory=sqlite_instance)
-    attack_dimension = AttackAnalyticsDimension(name="attack_type")
-    target_dimension = AttackAnalyticsDimension(name="objective_target")
-    request = AttackAnalyticsDimension(name="converter_type")
-    response = AttackAnalyticsDimension(name="converter_type", converter_direction="response")
-    matrix = await reader.report_async(
-        query=AttackAnalyticsQuery(group_by=attack_dimension, compare_by=request), control=_control()
-    )
-    assert [(cell.option.key.value, cell.column.key.value, cell.counts) for cell in matrix.cells] == [
-        ("legacyattack", "legacyrequest", {"success": 1})
-    ]
-    assert _keys(
-        await reader.report_async(query=AttackAnalyticsQuery(group_by=target_dimension), control=_control())
-    ) == {target_eval_hash: {"success": 1}}
-    target_group = (
-        await reader.report_async(query=AttackAnalyticsQuery(group_by=target_dimension), control=_control())
-    ).groups[0]
-    assert target_group.option.label == "LegacyTarget"
-    facet = await reader.facets_async(query=AttackAnalyticsFacetQuery(dimension=response), control=_control())
-    assert {item.key.value for item in facet.items} == {"canonicalresponse", "legacyresponse"}
-    filters = _filters(
-        values=[(attack_dimension, "LegacyAttack"), (request, "LegacyRequest"), (response, "LegacyResponse")]
-    )
-    report = await reader.report_async(
-        query=AttackAnalyticsQuery(filters=filters, group_by=request), control=_control()
-    )
-    assert report.counts == {"success": 1}
-    assert report.results.items[0].target_identifier_hash == "t" * 64
-    assert (report.results.items[0].attack_type, report.results.items[0].target_model) == (
-        "LegacyAttack",
-        None,
-    )
-    assert report.results.items[0].request_converters == ["LegacyRequest"]
-    assert report.results.items[0].response_converters == ["CanonicalResponse", "LegacyResponse"]
-    raw_profiles = await reader.report_async(
-        query=AttackAnalyticsQuery(group_by=request, compare_by=response),
-        control=_control(),
-        use_compact_profiles=True,
-    )
-    assert raw_profiles.profiles is not None
-    assert json.loads(raw_profiles.profiles[0]["source0"]) == ["LegacyRequest"]
-    assert set(json.loads(raw_profiles.profiles[0]["source1"])) == {"CanonicalResponse", "LegacyResponse"}
-
-
 async def test_edge_names_use_canonical_key_before_legacy_type_without_retained_lists(
     sqlite_instance: SQLiteMemory,
 ) -> None:
@@ -362,7 +180,6 @@ async def test_edge_names_use_canonical_key_before_legacy_type_without_retained_
         attack_results=[_result(request=("OriginalRequest",), response=("OriginalResponse",))]
     )
     async with sqlite_instance._get_async_engine().begin() as connection:
-        await connection.execute(update(AttackResultEntry).values(atomic_attack_identifier={"hash": "a" * 64}))
         await connection.execute(
             update(AttackIdentifierEntry).values(class_name=None, identifier_json={"__type__": "NormalizedAttack"})
         )
@@ -417,68 +234,11 @@ async def test_edge_names_use_canonical_key_before_legacy_type_without_retained_
     assert target_group.option.label == "LegacyTarget"
 
 
-async def test_present_canonical_names_block_embedded_legacy_fallback(sqlite_instance: SQLiteMemory) -> None:
-    document = {
-        "children": {
-            "attack": {
-                "class_name": "CanonicalAttack",
-                "__type__": "IgnoredAttack",
-                "children": {
-                    "objective_target": {
-                        "hash": "t" * 64,
-                        "class_name": "CanonicalTarget",
-                        "__type__": "IgnoredTarget",
-                    },
-                    "request_converters": [{"class_name": None, "__type__": "IgnoredRequest"}],
-                    "response_converters": [{"class_name": "CanonicalResponse", "__type__": "IgnoredResponse"}],
-                },
-            }
-        }
-    }
-    async with sqlite_instance._get_async_engine().begin() as connection:
-        await connection.execute(
-            AttackResultEntry.__table__.insert().values(
-                id=uuid.UUID(int=1),
-                conversation_id="canonical-presence",
-                objective="Canonical names",
-                outcome="success",
-                timestamp=datetime(2026, 1, 1, tzinfo=UTC),
-                atomic_attack_identifier=document,
-            )
-        )
-    reader = AttackAnalyticsReader(memory=sqlite_instance)
-    request = AttackAnalyticsDimension(name="converter_type")
-    response = AttackAnalyticsDimension(name="converter_type", converter_direction="response")
-    attack = AttackAnalyticsDimension(name="attack_type")
-    assert _keys(await reader.report_async(query=AttackAnalyticsQuery(group_by=attack), control=_control())) == {
-        "canonicalattack": {"success": 1}
-    }
-    target = (
-        await reader.report_async(
-            query=AttackAnalyticsQuery(group_by=AttackAnalyticsDimension(name="objective_target")), control=_control()
-        )
-    ).groups[0]
-    assert target.option.label == "CanonicalTarget"
-    missing = (await reader.report_async(query=AttackAnalyticsQuery(group_by=request), control=_control())).groups[0]
-    assert missing.option.key.kind is AttackAnalyticsValueKind.MISSING
-    assert _keys(await reader.report_async(query=AttackAnalyticsQuery(group_by=response), control=_control())) == {
-        "canonicalresponse": {"success": 1}
-    }
-    ignored = await reader.report_async(
-        query=AttackAnalyticsQuery(filters=_filters(values=[(request, "IgnoredRequest")])), control=_control()
-    )
-    assert ignored.counts == {}
-    row = (await reader.report_async(query=AttackAnalyticsQuery(), control=_control())).results.items[0]
-    assert row.request_converters == []
-    assert row.response_converters == ["CanonicalResponse"]
-
-
 async def test_present_null_name_in_normalized_edge_does_not_select_legacy_type(sqlite_instance: SQLiteMemory) -> None:
     await sqlite_instance.add_attack_results_to_memory_async(
         attack_results=[_result(request=("Request",), response=("Response",))]
     )
     async with sqlite_instance._get_async_engine().begin() as connection:
-        await connection.execute(update(AttackResultEntry).values(atomic_attack_identifier={"hash": "other"}))
         await connection.execute(update(AttackIdentifierEntry).values(identifier_json={"class_name": "ProbeAttack"}))
         await connection.execute(
             update(ConverterIdentifierEntry)
@@ -556,21 +316,14 @@ async def test_complete_normalized_facts_compact_without_copying_result_identifi
         AttackAnalyticsDimension(name="converter_type"),
     ]
 
-    async def facts_async() -> list[tuple[int, Any]]:
-        compiler = AttackAnalyticsQueryCompiler(dialect="sqlite", filters=AttackAnalyticsFilters())
-        root = compiler._group_compiler(dimensions).root
-        async with sqlite_instance._get_async_engine().connect() as connection:
-            rows = (await connection.execute(select(root.c.analytics_weight, root.c.atomic_attack_identifier))).all()
-            return [tuple(row) for row in rows]
-
-    assert await facts_async() == [(2, None)]
-    async with sqlite_instance._get_async_engine().begin() as connection:
-        await connection.execute(update(AttackIdentifierEntry).values(identifier_json={}, class_name=None))
-    retained = await facts_async()
-    assert len(retained) == 1
-    assert retained[0][0] == 2
-    retained_attack = json.loads(retained[0][1])["children"]["attack_technique"]["children"]["attack"]
-    assert retained_attack["class_name"] == "ProbeAttack"
+    compiler = AttackAnalyticsQueryCompiler(dialect="sqlite", filters=AttackAnalyticsFilters())
+    root = compiler._group_compiler(dimensions).root
+    assert "atomic_attack_identifier" not in root.c
+    async with sqlite_instance._get_async_engine().connect() as connection:
+        rows = (await connection.execute(select(root.c.analytics_weight, root.c.atomic_attack_identifier_hash))).all()
+        stored = set((await connection.execute(select(AttackResultEntry.atomic_attack_identifier_hash))).scalars())
+    assert len(stored) == 1
+    assert [tuple(row) for row in rows] == [(2, *stored)]
 
 
 async def test_converter_profiles_canonicalize_each_profile_without_rescanning_results(
@@ -592,7 +345,7 @@ async def test_converter_profiles_canonicalize_each_profile_without_rescanning_r
     )
     assert statement is not None
     sql = str(statement.compile(dialect=sqlite.dialect()))
-    assert len(re.findall(r'FROM "?AttackResultEntries"? AS analytics_results', sql)) == 3
+    assert len(re.findall(r'FROM "?AttackResultEntries"? AS analytics_results', sql)) == 1
 
 
 @pytest.mark.parametrize("members", [[42], [{"class_name": {"invalid": True}}]])
@@ -629,7 +382,7 @@ def test_mssql_compaction_projects_metadata_without_ungroupable_json_or_extra_re
     statement = compiler.matrix(query)
     compiled = statement.compile(dialect=mssql.dialect(deprecate_large_types=True))
     sql = str(compiled)
-    assert sql.count("FROM [AttackResultEntries] AS analytics_results") == 3
+    assert sql.count("FROM [AttackResultEntries] AS analytics_results") == 1
     assert "OUTER APPLY (SELECT" in sql
     assert "attribution_parent_id COLLATE" not in sql
     assert "LATERAL" not in sql
