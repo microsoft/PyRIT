@@ -8501,6 +8501,8 @@ class MemoryInterface(abc.ABC):
                 or only the newest matching result per conversation. Defaults to
                 ``LATEST_PER_CONVERSATION`` for compatibility. ``ALL_RESULTS`` preserves
                 different result IDs sharing a conversation without conversation deduplication.
+                Results with an empty ``conversation_id`` have no conversation and are never
+                deduplicated against each other.
             min_turns (int | None, optional): If set, only return attacks whose
                 ``executed_turns`` is greater than or equal to this value. Applied after
                 result selection, so ``LATEST_PER_CONVERSATION`` never resurfaces an older
@@ -8850,8 +8852,8 @@ class MemoryInterface(abc.ABC):
         Apply result selection in SQL and return one recency-ordered page of results.
 
         ``ALL_RESULTS`` returns every matching result ID without conversation deduplication.
-        ``LATEST_PER_CONVERSATION`` keeps only the newest row per ``conversation_id`` with a correlated ``NOT EXISTS``
-        anti-join: a row survives when no other row that passes the same ``conditions``
+        ``LATEST_PER_CONVERSATION`` keeps only the newest row per non-empty ``conversation_id``
+        with a correlated ``NOT EXISTS`` anti-join: a row survives when no other row that passes the same ``conditions``
         shares its conversation and sorts later on ``(timestamp, id)``. This reproduces the
         post-fetch Python dedup but *before* pagination so page sizes stay correct. The
         ``min_turns``/``max_turns`` bounds are applied to the surviving winners (not inside
@@ -8906,14 +8908,14 @@ class MemoryInterface(abc.ABC):
 
     def _attack_results_not_superseded_condition(self, *, conditions: list[Any]) -> Any:
         """
-        Build the anti-join predicate keeping only the newest matching row per conversation.
+        Build the anti-join predicate keeping only the newest matching row per non-empty conversation.
 
         Args:
             conditions (list[Any]): The same filters applied to the outer query, so dedup
                 picks the newest row *among matching rows*.
 
         Returns:
-            Any: A condition that is true when no later matching row shares the conversation.
+            Any: A condition that is true when no later matching row shares the non-empty conversation.
         """
         candidates = select(
             AttackResultEntry.conversation_id.label("conversation_id"),
@@ -8939,6 +8941,10 @@ class MemoryInterface(abc.ABC):
                 .where(
                     and_(
                         newer.c.conversation_id == AttackResultEntry.conversation_id,
+                        # Empty conversation_id means no conversation (for
+                        # example a SequentialAttack envelope), not a shared
+                        # conversation, so such rows never supersede each other.
+                        newer.c.conversation_id != "",
                         or_(
                             newer.c.timestamp > AttackResultEntry.timestamp,
                             and_(
@@ -8985,17 +8991,21 @@ class MemoryInterface(abc.ABC):
         Deduplicate AttackResultEntry rows by conversation_id and convert to AttackResult.
 
         When duplicate rows exist (legacy bug), keeps only the newest entry per conversation_id.
+        Entries with an empty conversation_id have no conversation (for example
+        SequentialAttack envelopes), so they are keyed by their own ID and never
+        supersede each other.
 
         Returns:
             list[AttackResult]: Deduplicated attack results.
         """
-        seen: dict[str, AttackResultEntry] = {}
+        seen: dict[str | tuple[str, str], AttackResultEntry] = {}
         for entry in entries:
-            prev = seen.get(entry.conversation_id)
+            key: str | tuple[str, str] = str(entry.conversation_id) if entry.conversation_id else ("", str(entry.id))
+            prev = seen.get(key)
             # Timestamp ties break by the greater id, the same rule the
             # paginated SQL anti-join applies, so both paths keep one row.
             if prev is None or (entry.timestamp, str(entry.id)) > (prev.timestamp, str(prev.id)):
-                seen[entry.conversation_id] = entry
+                seen[key] = entry
         return [entry.get_attack_result() for entry in seen.values()]
 
     def _execute_get_unique_attack_labels(
@@ -13513,7 +13523,9 @@ class MemoryInterface(abc.ABC):
                 removed per-scenario error_attack_result_ids manifest. Defaults to None.
             result_selection (AttackResultSelection): Return each distinct saved result ID with
                 ``ALL_RESULTS``, or the newest matching result per conversation with
-                ``LATEST_PER_CONVERSATION``. The default preserves existing callers.
+                ``LATEST_PER_CONVERSATION``. The default preserves existing callers. Results with
+                an empty ``conversation_id`` have no conversation and are never deduplicated
+                against each other.
             min_turns (int | None, optional): If set, only return attacks whose
                 ``executed_turns`` is greater than or equal to this value. Applied after
                 result selection, so the latest-per-conversation mode never resurfaces
