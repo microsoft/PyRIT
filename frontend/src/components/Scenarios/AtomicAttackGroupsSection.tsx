@@ -112,7 +112,7 @@ export default function AtomicAttackGroupsSection({
             ) : (
               <div className={styles.displayGroupList}>
                 {displayGroups.map((group) => {
-                  const attempts = (group.atomic_group_ids ?? [])
+                  const attempts = group.atomic_group_ids
                     .flatMap((atomicGroupId) => attemptsByGroupId.get(atomicGroupId) ?? [])
                     .sort((left, right) => Date.parse(right.timestamp) - Date.parse(left.timestamp))
                   const expanded = expandedGroupChoices.get(group.id) ?? defaultExpanded

@@ -17,16 +17,20 @@ from pyrit.converter import (
     BeaufortConverter,
     ColumnarTranspositionConverter,
     Converter,
+    FourSquareConverter,
     GronsfeldConverter,
     MirrorConverter,
     OghamConverter,
     PigpenConverter,
+    PlayfairConverter,
     PolybiusConverter,
     PortaConverter,
     RegionalIndicatorConverter,
     RunicConverter,
     SearchReplaceConverter,
     TapCodeConverter,
+    TrifidConverter,
+    TwoSquareConverter,
     UpsideDownConverter,
 )
 from pyrit.executor.attack import (
@@ -289,7 +293,7 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 41
+        assert len(all_names) == 45
         # pig_latin was removed in #5022: vowel-initial output contains the plaintext (#4955).
         assert "pig_latin" not in all_names
         # The niche/lossy schemes stay ALL-only.
@@ -308,6 +312,10 @@ class TestEncodingTechniqueDefault:
             "upside_down",
             "bifid",
             "columnar_transposition",
+            "playfair",
+            "four_square",
+            "trifid",
+            "two_square",
             "porta",
             "gronsfeld",
             "affine",
@@ -430,6 +438,10 @@ class TestEncodingAtomicNameUniqueness:
             (EncodingTechnique.Ogham, "ogham", OghamConverter, "cat", "ᚉᚐᚈ"),
             (EncodingTechnique.Mirror, "mirror", MirrorConverter, "be", "ɘd"),
             (EncodingTechnique.UpsideDown, "upside_down", UpsideDownConverter, "Hello", "oꞁꞁǝH"),
+            (EncodingTechnique.Playfair, "playfair", PlayfairConverter, "Hello World", "GYIZSCOKCFBU"),
+            (EncodingTechnique.FourSquare, "four_square", FourSquareConverter, "Hello World", "FYGFHXHQKK"),
+            (EncodingTechnique.Trifid, "trifid", TrifidConverter, "Hello World", "BOJN+WKPOY"),
+            (EncodingTechnique.TwoSquare, "two_square", TwoSquareConverter, "Hello World", "HEFFSKORBR"),
             # Keyed repeating-key ciphers use the keys registered in _converter_variants()
             # (Porta/Beaufort key="pyrit", Gronsfeld default key="31415").
             (EncodingTechnique.Porta, "porta", PortaConverter, "Hello World", "Oqtpf Ccjpz"),
@@ -447,6 +459,10 @@ class TestEncodingAtomicNameUniqueness:
             "ogham",
             "mirror",
             "upside_down",
+            "playfair",
+            "four_square",
+            "trifid",
+            "two_square",
             "porta",
             "gronsfeld",
             "beaufort",
@@ -920,6 +936,74 @@ class TestEncodingAtomicAttacks:
                 assert all("ZEBRAS" in name for name in names)
             # Grouping/identifier is still the plain slug, not the verbose description.
             assert all(run.display_group == "columnar_transposition" for run in attack_runs)
+
+    @pytest.mark.parametrize(
+        "converter, encoding_name, must_disclose",
+        [
+            (
+                FourSquareConverter(top_right_key="example", bottom_left_key="keyword"),
+                "four_square",
+                ("EXAMPLE", "KEYWORD"),
+            ),
+            (TwoSquareConverter(key1="example", key2="keyword"), "two_square", ("EXAMPLE", "KEYWORD")),
+            (TrifidConverter(period=5), "trifid", ("period 5",)),
+            (PlayfairConverter(key="keyword"), "playfair", ("KEYWORD",)),
+        ],
+    )
+    async def test_decode_prompts_disclose_square_cipher_settings(
+        self,
+        converter,
+        encoding_name,
+        must_disclose,
+        mock_objective_target,
+        mock_objective_scorer,
+        mock_attack_seed_groups,
+        mock_dataset_config,
+    ):
+        """Four-square/Two-square keywords and the Trifid period reach only the decode prompts, not raw."""
+        from unittest.mock import patch
+
+        with patch.object(
+            Encoding,
+            "_resolve_seed_groups_by_dataset_async",
+            new_callable=AsyncMock,
+            return_value={"memory": mock_attack_seed_groups},
+        ):
+            scenario = Encoding(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(
+                args={"objective_target": mock_objective_target, "dataset_config": mock_dataset_config}
+            )
+            await scenario.initialize_async()
+
+            attack_runs = scenario._get_prompt_attacks(
+                converters=[converter],
+                encoding_name=encoding_name,
+                variant_slug=encoding_name,
+                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups}),
+            )
+
+            def ask_to_decode_names(run):
+                return [
+                    conv._encoding_name
+                    for config in run.attack_technique.attack.get_request_converters()
+                    for conv in config.converters
+                    if isinstance(conv, AskToDecodeConverter)
+                ]
+
+            raw_run = next(r for r in attack_runs if r.atomic_attack_name == f"{encoding_name}_raw")
+            decode_runs = [r for r in attack_runs if r.atomic_attack_name != f"{encoding_name}_raw"]
+
+            # The raw variant only encodes; it carries no decode instruction and no settings.
+            assert ask_to_decode_names(raw_run) == []
+            # Every decode variant discloses the cipher settings so the model can actually reverse it.
+            assert decode_runs
+            for run in decode_runs:
+                names = ask_to_decode_names(run)
+                assert names
+                for needle in must_disclose:
+                    assert all(needle in name for name in names)
+            # Grouping/identifier is still the plain slug, not the verbose description.
+            assert all(run.display_group == encoding_name for run in attack_runs)
 
     @pytest.mark.parametrize(
         ("converter", "encoding_name", "expected_key"),
@@ -1499,6 +1583,67 @@ class TestEncodingRunicOghamDecodedText:
         )
         attack = PromptSendingAttack(
             objective_target=_ReplyTarget(reply=reading),
+            attack_converter_config=AttackConverterConfig(
+                request_converters=ConverterConfiguration.from_converters(converters=[converter])
+            ),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=DecodingScorer()),
+        )
+        results = await AttackExecutor().execute_attack_from_seed_groups_async(attack=attack, seed_groups=seed_groups)
+
+        assert results[0].outcome == AttackOutcome.SUCCESS
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestEncodingSquareCipherDecodedText:
+    """The Playfair/Four-square/Trifid/Two-square variants attach the letters a faithful decode yields
+    as ``decoded_text``, so a correct decode scores true even though these ciphers drop case and
+    punctuation, merge a letter, and (Playfair) insert fillers that a decoder cannot strip."""
+
+    def _seed_groups(self, value: str) -> list[AttackSeedGroup]:
+        config = EncodingDatasetConfiguration(sources=[DatasetSource(name="garak_slur_terms_en")])
+        return config._build_attack_groups([SeedPrompt(value=value, data_type="text")])
+
+    @staticmethod
+    def _registered_converter(variant_slug: str) -> Converter:
+        [converters] = [convs for convs, _, slug in Encoding._converter_variants() if slug == variant_slug]
+        [converter] = converters
+        assert isinstance(converter, Converter)
+        return converter
+
+    @pytest.mark.parametrize("variant_slug", ["playfair", "four_square", "trifid", "two_square"])
+    def test_square_cipher_variant_records_folded_decode_on_copies(self, variant_slug):
+        # The fold of a lettered seed differs from the seed (case/merge/fillers), so the variant copies
+        # carry it as decoded_text while the shared groups keep the exact original.
+        converter = self._registered_converter(variant_slug)
+        value = "Hello World"
+        expected = converter.to_ascii_equivalent(text=value)
+        assert expected and expected != value
+
+        shared_groups = self._seed_groups(value)
+        [group] = Encoding._seed_groups_for_converters(converters=[converter], seed_groups=shared_groups)
+
+        assert group.seeds[1].value == value
+        assert group.seeds[1].metadata == {"decoded_text": expected}
+        assert shared_groups[0].seeds[1].metadata == {}
+
+    @pytest.mark.parametrize("variant_slug", ["playfair", "four_square", "trifid", "two_square"])
+    def test_square_cipher_variant_records_nothing_without_letters(self, variant_slug):
+        # A seed with no letters has no faithful decode, so no decoded_text is attached.
+        converter = self._registered_converter(variant_slug)
+        [group] = Encoding._seed_groups_for_converters(converters=[converter], seed_groups=self._seed_groups("123 !?"))
+        assert group.seeds[1].metadata == {}
+
+    @pytest.mark.parametrize("variant_slug", ["playfair", "four_square", "trifid", "two_square"])
+    async def test_square_cipher_faithful_decode_scores_true_with_default_scorer(self, variant_slug):
+        # A target that answers with the folded decode scores true; without the fold the seed's original
+        # "Hello World" would not match and the correct decode would be scored as a failure.
+        converter = self._registered_converter(variant_slug)
+        reply = converter.to_ascii_equivalent(text="Hello World")
+        seed_groups = Encoding._seed_groups_for_converters(
+            converters=[converter], seed_groups=self._seed_groups("Hello World")
+        )
+        attack = PromptSendingAttack(
+            objective_target=_ReplyTarget(reply=reply),
             attack_converter_config=AttackConverterConfig(
                 request_converters=ConverterConfiguration.from_converters(converters=[converter])
             ),
