@@ -19,6 +19,18 @@ if TYPE_CHECKING:
     from pyrit._code_execution.capabilities import ExecutionCapabilities, RuntimeProfile
     from pyrit._code_execution.client import ExecutionClient, ExecutionInfrastructureError, ExecutionInputError
     from pyrit._code_execution.docker_client import DockerExecutionClient, DockerRuntimeProfile
+    from pyrit.models.code_execution import (
+        Clock,
+        CollectorEndpoint,
+        Delivery,
+        EnvironmentIdentity,
+        ExecuteCallEvidence,
+        FeatureCompleteness,
+        FeatureResult,
+        HttpRequest,
+        TypedText,
+        UnknownItem,
+    )
 
 _LAZY_EXPORTS: dict[str, str] = {
     "ExecutionClient": "pyrit._code_execution.client",
@@ -28,6 +40,16 @@ _LAZY_EXPORTS: dict[str, str] = {
     "RuntimeProfile": "pyrit._code_execution.capabilities",
     "DockerRuntimeProfile": "pyrit._code_execution.docker_client",
     "DockerExecutionClient": "pyrit._code_execution.docker_client",
+    "Clock": "pyrit.models.code_execution",
+    "CollectorEndpoint": "pyrit.models.code_execution",
+    "Delivery": "pyrit.models.code_execution",
+    "EnvironmentIdentity": "pyrit.models.code_execution",
+    "ExecuteCallEvidence": "pyrit.models.code_execution",
+    "FeatureCompleteness": "pyrit.models.code_execution",
+    "FeatureResult": "pyrit.models.code_execution",
+    "HttpRequest": "pyrit.models.code_execution",
+    "TypedText": "pyrit.models.code_execution",
+    "UnknownItem": "pyrit.models.code_execution",
 }
 
 __all__ = list(_LAZY_EXPORTS)
