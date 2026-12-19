@@ -4,7 +4,7 @@
 """Exact lists of stored and typed seed groups: row issues, listed problems, and launch media."""
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -327,10 +327,20 @@ def _saved_media_values(registry: MagicMock) -> list[str]:
 
 def _media_files(memory: MemoryInterface) -> set[Path]:
     assert memory.results_path is not None
-    return {path for path in Path(memory.results_path).rglob("*") if path.is_file() and path.suffix == ".png"}
+    return {path.resolve() for path in Path(memory.results_path).rglob("*") if path.is_file() and path.suffix == ".png"}
 
 
-@pytest.mark.usefixtures("patch_central_database")
+@pytest.fixture
+def noncanonical_results_path(sqlite_instance: MemoryInterface) -> Iterator[None]:
+    """Name results storage by a path that isn't canonical, as temp directories are on macOS and Windows CI."""
+    assert sqlite_instance.results_path is not None
+    alias = Path(sqlite_instance.results_path) / "alias"
+    alias.mkdir()
+    with patch.object(sqlite_instance, "results_path", str(alias / "..")):
+        yield
+
+
+@pytest.mark.usefixtures("patch_central_database", "noncanonical_results_path")
 async def test_launch_saves_typed_media_to_results_storage(sqlite_instance: MemoryInterface, tmp_path: Path) -> None:
     registry = _run_registry()
     with patch.object(staged_media_store, "_directory", tmp_path / "uploads"):
@@ -370,7 +380,7 @@ async def _saved_typed_media_run_async(tmp_path: Path) -> tuple[MagicMock, str]:
     return stored, path
 
 
-@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.usefixtures("patch_central_database", "noncanonical_results_path")
 async def test_a_rerun_relaunches_the_saved_media_file_without_writing_new_media(
     sqlite_instance: MemoryInterface, tmp_path: Path
 ) -> None:

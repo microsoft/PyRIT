@@ -295,10 +295,13 @@ async def _stored_media_value_async(*, media: SeedGroupInputMedia, index: int, c
             result = await persist_media_value_async(
                 value=value, data_type=media.data_type, mime_type=media.mime_type, created_paths=created_paths
             )
-            return result.value
-        if value.lower().startswith(("http://", "https://")):
+            if result.value.lower().startswith(("http://", "https://")):
+                return result.value
+            # Save the canonical path a rerun's check of this file gives, so a rerun saves the same value.
+            path = await validate_local_media_path_async(path=result.value)
+        elif value.lower().startswith(("http://", "https://")):
             return await _stored_media_url_async(url=value)
-        if value.startswith("/api/media?"):
+        elif value.startswith("/api/media?"):
             # The API's own reference to a stored file resolves to that file, as it does for messages.
             path = Path((await persist_media_value_async(value=value, data_type=media.data_type)).value)
         else:
