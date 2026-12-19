@@ -30,7 +30,6 @@ from pydantic import (
 
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
-from pyrit.models.literals import PromptDataType, SeedType
 from pyrit.models.parameter import Parameter
 from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, MAX_LABEL_KEY_LENGTH, MAX_LABEL_VALUE_LENGTH
 from pyrit.models.results.scenario_result import ScenarioRunState
@@ -53,8 +52,6 @@ from pyrit.models.technique_edit import TechniqueOverride
 
 # Technique tokens can append converter modifiers (``technique:converter.<name>:...``).
 _MAX_REQUEST_TECHNIQUE_LENGTH = 4_096
-# A seed-group search cursor also carries a dataset name, which JSON may escape to several times its length.
-_SEARCH_CURSOR_LENGTH = 4_096
 _RequestName = Annotated[str, Field(max_length=MAX_IDENTIFIER_LENGTH)]
 _RequestNames = Annotated[list[_RequestName], Field(max_length=MAX_ITEMS)]
 _RequestTechniques = Annotated[
@@ -571,8 +568,8 @@ class RegisteredScenario(BaseModel):
     )
 
 
-class _ScenarioScanRequest(BaseModel):
-    """Scan settings an estimate and a seed-group search resolve: techniques, targets, baseline, and parameters."""
+class ScenarioRunSizeEstimateRequest(_DatasetRequestModel):
+    """Request-specific scenario run-size configuration."""
 
     technique_override: TechniqueOverride | None = None
     objective_scorer: RegisteredComponentReference | None = None
@@ -598,49 +595,6 @@ class _ScenarioScanRequest(BaseModel):
         None,
         description="Scenario-declared parameters such as Jailbreak template and attempt counts",
     )
-
-
-class ScenarioRunSizeEstimateRequest(_ScenarioScanRequest, _DatasetRequestModel):
-    """Request-specific scenario run-size configuration."""
-
-
-class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
-    """
-    Find stored seed groups an exact list for a scenario can draw from, across its datasets.
-
-    The scan settings are the estimate's, so each found row is marked with the issues an exact
-    list of the page's rows would report.
-    """
-
-    dataset_names: _RequestNames | None = Field(
-        None, description="Datasets to search, from those the scenario can draw from; omit to search all of them"
-    )
-    search: str | None = Field(
-        None,
-        max_length=1_000,
-        description="Case-insensitive literal text to find in text prompt and objective values",
-    )
-    seed_types: list[SeedType] | None = Field(None, max_length=MAX_ITEMS, description="Seed types, OR-matched")
-    harm_categories: list[Annotated[str, Field(max_length=MAX_LABEL_VALUE_LENGTH)]] | None = Field(
-        None, max_length=MAX_ITEMS, description="Whole harm categories, case-insensitive, OR-matched"
-    )
-    data_types: list[PromptDataType] | None = Field(None, max_length=MAX_ITEMS, description="Data types, OR-matched")
-    limit: int = Field(20, ge=1, le=MAX_ITEMS, description="Maximum seed groups per page")
-    cursor: str | None = Field(
-        None,
-        max_length=_SEARCH_CURSOR_LENGTH,
-        description="The next_cursor of the previous page, valid only with the same datasets and filters",
-    )
-
-    def to_estimate_request(self) -> ScenarioRunSizeEstimateRequest:
-        """
-        Build the estimate request with these scan settings, for the found rows' seed groups.
-
-        Returns:
-            ScenarioRunSizeEstimateRequest: The scan settings, without a population.
-        """
-        scan = self.model_dump(include=set(_ScenarioScanRequest.model_fields), exclude_unset=True)
-        return ScenarioRunSizeEstimateRequest.model_validate(scan)
 
 
 class RunScenarioRequest(_DatasetRequestModel, _ScenarioLaunchOptions):

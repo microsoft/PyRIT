@@ -36,7 +36,7 @@ from pyrit.backend.models import (
     ScenarioRunListResponse,
 )
 from pyrit.backend.models.common import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, CursorStr, IdentifierStr, LabelFilterStr
-from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse, SeedGroupSearchResponse
+from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse
 from pyrit.backend.routes.common import parse_label_query_params
 from pyrit.backend.services import get_scenario_run_service, get_scenario_service
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
@@ -54,13 +54,8 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
     ScenarioRunState,
-    ScenarioSeedGroupSearchRequest,
 )
-from pyrit.models.catalog import (
-    RegisteredScenario,
-    RunScenarioRequest,
-    ScenarioRunSummary,
-)
+from pyrit.models.catalog import RegisteredScenario, RunScenarioRequest, ScenarioRunSummary
 from pyrit.models.scenario_readiness import ScenarioReadiness
 
 router = APIRouter(prefix="/scenarios", tags=["scenarios"])
@@ -296,41 +291,6 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
             detail=f"Scenario '{scenario_name}' not found",
         )
     return estimate
-
-
-@router.post(
-    "/catalog/{scenario_name}/seed-groups/search",
-    response_model=SeedGroupSearchResponse,
-    responses={
-        400: {
-            "model": _SelectionOrProblemDetail,
-            "description": "Unsupported scenario, invalid scan settings or cursor, or a dataset outside the scenario",
-        },
-        404: {"model": ProblemDetail, "description": "Scenario not found"},
-    },
-)
-async def search_scenario_seed_groups_async(
-    *, scenario_name: IdentifierStr, request: ScenarioSeedGroupSearchRequest
-) -> SeedGroupSearchResponse:
-    """
-    Find stored seed groups an exact list for this scenario can draw from, across its datasets.
-
-    Rows are newest first and marked, not hidden, with the issues the estimate of an exact list of
-    them reports under the same scan settings. Read a row's members with GET /api/datasets/seeds/{example_id}.
-
-    Returns:
-        SeedGroupSearchResponse: The page, its pagination data, the number of matches, and the rows' issues.
-    """
-    try:
-        result = await get_scenario_service().search_seed_groups_async(scenario_name=scenario_name, request=request)
-    except DatasetExampleSelectionError:
-        # The app-level handler returns the RFC 7807 problem with the selection error's code.
-        raise
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
-    if result is None:
-        raise HTTPException(status_code=404, detail=f"Scenario '{scenario_name}' not found")
-    return result
 
 
 @router.post(

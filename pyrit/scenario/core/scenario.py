@@ -44,7 +44,6 @@ from pyrit.models import (
     BoundedDatasetSize,
     ComponentIdentifier,
     ComponentType,
-    DatasetExampleSelectionError,
     DatasetFetchPolicy,
     DatasetLimitInput,
     DatasetLimitState,
@@ -1623,43 +1622,6 @@ class Scenario(ABC):
                 continue
             compatible.append(name)
         return compatible
-
-    async def get_exact_selection_dataset_names_async(
-        self, *, dataset_names: Sequence[str], loaded_dataset_names: Collection[str]
-    ) -> list[str]:
-        """
-        Return the stored datasets an exact seed-group list for this scenario can draw from.
-
-        These are the loaded datasets the scenario's dataset options permit, without the ingredient
-        datasets it reads in full as required data. Their contents aren't read: an exact list is
-        judged row by row, so a row the scenario can't run is marked when its list is estimated
-        rather than hidden by leaving out its dataset.
-
-        Args:
-            dataset_names (Sequence[str]): Named catalog datasets, in the order to return them.
-            loaded_dataset_names (Collection[str]): The catalog datasets whose seeds are stored.
-
-        Returns:
-            list[str]: The dataset names, in input order.
-
-        Raises:
-            DatasetExampleSelectionError: ``unsupported``, with the scenario's reason, if it doesn't
-                run exact seed-group lists.
-            ValueError: If the scenario's parameters are invalid.
-        """
-        unsupported_reason = self.get_exact_selection_unsupported_reason()
-        if unsupported_reason is not None:
-            raise DatasetExampleSelectionError(code="unsupported", detail=unsupported_reason)
-        await asyncio.to_thread(
-            self._resolve_runtime_configuration, require_objective_target=False, require_minimum_selection=False
-        )
-        allowed = self._get_permitted_dataset_names()
-        required = set(self._required_data.dataset_names) if self._required_data is not None else set()
-        return [
-            name
-            for name in dataset_names
-            if (allowed is None or name in allowed) and name in loaded_dataset_names and name not in required
-        ]
 
     def _get_permitted_dataset_names(self) -> set[str] | None:
         """Return source restrictions including required ingredients, or None for a general catalog."""
