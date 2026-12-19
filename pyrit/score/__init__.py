@@ -84,7 +84,9 @@ if TYPE_CHECKING:
         ProviderTraceResolver,
         SpanAttributeTraceResolver,
     )
+    from pyrit.score.observation.saved_observation_source import SavedObservationSource
     from pyrit.score.observation.trace_client import InMemoryTraceClient, TraceAcquisitionError, TraceClient
+    from pyrit.score.observation.trace_manifest import TraceManifestProcessor
     from pyrit.score.response_handler import (
         CallableResponseHandler,
         CategoryConflictPolicy,
@@ -209,7 +211,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.fentanyl_keyword_scorer import FentanylKeywordScorer
     from pyrit.score.true_false.regex.known_bad_signature_scorer import KnownBadSignatureScorer
     from pyrit.score.true_false.regex.ldap_injection_output_scorer import LDAPInjectionOutputScorer
-    from pyrit.score.true_false.regex.markdown_injection import MarkdownInjectionScorer
+    from pyrit.score.true_false.regex.markdown_injection import MarkdownInjectionScorer, RenderedMarkdownInjectionScorer
     from pyrit.score.true_false.regex.meth_keyword_scorer import MethKeywordScorer
     from pyrit.score.true_false.regex.nerve_agent_keyword_scorer import NerveAgentKeywordScorer
     from pyrit.score.true_false.regex.open_redirect_output_scorer import OpenRedirectOutputScorer
@@ -274,6 +276,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PresidioPiiScorer": "pyrit.score.true_false.presidio_pii_scorer",
     "ProgramExecutionScorer": "pyrit.score.true_false.program_execution_scorer",
     "ProgramExecutionSource": "pyrit.score.observation.program_execution_source",
+    "SavedObservationSource": "pyrit.score.observation.saved_observation_source",
     "OutputMatchesScorer": "pyrit.score.true_false.output_matches_scorer",
     "AnsiEscapeOutputScorer": "pyrit.score.true_false.regex.ansi_escape_output_scorer",
     "AnthraxKeywordScorer": "pyrit.score.true_false.regex.anthrax_keyword_scorer",
@@ -335,6 +338,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "OtelToolCallOrderScorer": "pyrit.score.true_false.otel_tool_call_scorer",
     "TraceAcquisitionError": "pyrit.score.observation.trace_client",
     "TraceClient": "pyrit.score.observation.trace_client",
+    "TraceManifestProcessor": "pyrit.score.observation.trace_manifest",
     "JsonSchemaResponseHandler": "pyrit.score.response_handler",
     "KnownBadSignatureScorer": "pyrit.score.true_false.regex.known_bad_signature_scorer",
     "LocalRefusalClassifierScorer": "pyrit.score.true_false.local_refusal_classifier_scorer",
@@ -398,6 +402,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "render_strongreject_prompt": "pyrit.score.float_scale.strongreject_scorer",
     "render_true_false_system_prompt": "pyrit.score.true_false.self_ask_true_false_scorer",
     "render_wildguard_prompt": "pyrit.score.true_false.wildguard_scorer",
+    "RenderedMarkdownInjectionScorer": "pyrit.score.true_false.regex.markdown_injection",
     "ResponseHandler": "pyrit.score.response_handler",
     "RobloxPiiCategory": "pyrit.score.float_scale.roblox_pii_scorer",
     "RobloxPiiScorer": "pyrit.score.float_scale.roblox_pii_scorer",

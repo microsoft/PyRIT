@@ -240,6 +240,7 @@ await output_score_async([attack_result.last_score])
 #
 # await output_scenario_suite_async(execution)
 # await output_scenario_suite_async(execution, format="json")
+# await output_scenario_suite_async(execution, format="markdown")
 # ```
 #
 # Each entry's success rate is computed like the scenario report's: only the latest outcome
@@ -253,13 +254,18 @@ await output_score_async([attack_result.last_score])
 # `build_finding_selection_async` reads an Operation's selected findings from memory, each with its
 # sub-findings and evidence. `build_finding_report` lays the selection out as a report, and
 # `output_finding_report_async` prints it. Pass `link_for` to `build_finding_report` to add links
-# that open each piece of evidence in a PyRIT dashboard.
+# that open each piece of evidence in a PyRIT dashboard; each link must be an absolute http or https
+# URL, such as the dashboard's origin plus its route.
+#
+# Markdown, HTML, and Word share one layout: Markdown and HTML print through a sink, and Word returns
+# a document's bytes for you to save.
 
 # %%
 from uuid import UUID
 
 from pyrit.models import Finding, FindingEvidence, Operation
 from pyrit.output import build_finding_report, build_finding_selection_async, output_finding_report_async
+from pyrit.output.finding_report.word import WordFindingReportFormat
 from pyrit.setup.finding_fields import get_active_finding_fields
 
 operation = await memory.add_operation_async(Operation(name="Output guide"))
@@ -273,7 +279,10 @@ await memory.add_finding_evidence_async(
 
 fields = get_active_finding_fields()
 selection = await build_finding_selection_async(operation_id=operation.id, finding_ids=[finding.id], fields=fields)
-await output_finding_report_async(build_finding_report(selection=selection, fields=fields))
+report = build_finding_report(selection=selection, fields=fields)
+await output_finding_report_async(report)
+await output_finding_report_async(report, format="html")
+docx_bytes = WordFindingReportFormat().render_report(report)
 
 # %% [markdown]
 # ## Sinks — Redirecting Output
@@ -387,6 +396,7 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # ├── conversation/              # Conversation/message rendering
 # ├── score/                     # Individual Score object rendering
 # ├── scorer/                    # Scorer metrics/evaluation display
+# ├── finding_report/            # Finding reports in one layout: Markdown, HTML, and Word
 # ├── scenario_result/           # Scenario result printing
 # └── scenario_suite_result/     # Suite snapshot and per-entry result summaries
 # ```
@@ -416,14 +426,14 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # |----------|--------|---------|
 # | `output_attack_async` | Attack results | `pretty`, `markdown` |
 # | `output_scenario_async` | Scenario results | `pretty`, `json` |
-# | `output_scenario_suite_async` | Suite snapshot and child results | `pretty`, `json` |
+# | `output_scenario_suite_async` | Suite snapshot and child results | `pretty`, `json`, `markdown` |
 # | `output_scenario_attacks_async` | Scenario attack table | `pretty`, `json` |
 # | `output_scenario_conversations_async` | Scenario conversations | `json` |
 # | `output_scenario_full_async` | Scenario overview + conversations | `json`, `html` |
 # | `output_scorer_async` | Scorer info/metrics | `pretty`, `json` |
-# | `output_conversation_async` | Conversation history | `pretty`, `json` |
+# | `output_conversation_async` | Conversation history | `pretty`, `json`, `html` |
 # | `output_score_async` | Score list | `pretty`, `json` |
-# | `output_finding_report_async` | Finding report | `markdown` |
+# | `output_finding_report_async` | Finding report | `markdown`, `html` |
 #
 # All accept `format=` and `sink=` keyword arguments with sensible defaults.
 
