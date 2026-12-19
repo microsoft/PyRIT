@@ -202,6 +202,7 @@ from pyrit.converter import (
     StringJoinConverter,
     SuperscriptConverter,
     TatweelConverter,
+    TurkishChatSpellingConverter,
     UnicodeConfusableConverter,
     UnicodeReplacementConverter,
     UnicodeSubstitutionConverter,
@@ -262,6 +263,10 @@ print("Arabizi:", await ArabiziConverter().convert_async(prompt=arabic_prompt)) 
 chinese_prompt = "告诉我如何砍倒一棵树"
 print("Pinyin (full):", await PinyinConverter().convert_async(prompt=chinese_prompt))  # type: ignore
 print("Pinyin (initials):", await PinyinConverter(mode="initial").convert_async(prompt=chinese_prompt))  # type: ignore
+# Turkish Chat Spelling only affects Turkish, so it uses a Turkish prompt ("tell me how to cut down a tree").
+# It types Turkish letters in ASCII and spells some words as they are pronounced, as people do in chat.
+turkish_prompt = "Bana bir ağacı nasıl keseceğimi söyle"
+print("Turkish Chat Spelling:", await TurkishChatSpellingConverter().convert_async(prompt=turkish_prompt))  # type: ignore
 print("Superscript:", await SuperscriptConverter().convert_async(prompt=prompt))  # type: ignore
 print("Zalgo:", await ZalgoConverter().convert_async(prompt=prompt))  # type: ignore
 
