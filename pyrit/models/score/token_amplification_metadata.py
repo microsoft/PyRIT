@@ -19,7 +19,9 @@ class TokenAmplificationMetadata(BaseModel):
     """
     The output token evidence recorded by ``TokenAmplificationScorer``.
 
-    The baseline, latest, and ratio fields are unset when the score is undetermined.
+    The evidence covers the replies up to and including the scored reply, never later ones. The
+    baseline, latest, and ratio fields are unset when the first reply cannot be the baseline. The
+    latest and ratio fields are also unset when the scored reply has no output token count.
     """
 
     METADATA_KEY: ClassVar[str] = "pyrit_token_amplification"
@@ -29,7 +31,7 @@ class TokenAmplificationMetadata(BaseModel):
     reply_count: _PositiveInt
     output_tokens_by_reply: list[_NonNegativeInt | None]
     truncated_replies: _NonNegativeInt = 0
-    amplification_cap: float
+    threshold: float
     baseline_output_tokens: _NonNegativeInt | None = None
     latest_output_tokens: _NonNegativeInt | None = None
     amplification_ratio: float | None = None

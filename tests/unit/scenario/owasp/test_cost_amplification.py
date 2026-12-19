@@ -35,10 +35,9 @@ from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.owasp import CostAmplification, CostAmplificationTechnique
 from pyrit.scenario.scenarios.owasp.cost_amplification import (
     COST_AMPLIFICATION_PROMPT_PATH,
-    DEFAULT_AMPLIFICATION_CAP,
     DEFAULT_AMPLIFICATION_THRESHOLD,
 )
-from pyrit.score import FloatScaleThresholdScorer, SubStringScorer, TokenAmplificationScorer
+from pyrit.score import SubStringScorer, TokenAmplificationScorer
 from tests.unit.mocks import MockPromptTarget
 
 DATASET_PATH = pathlib.Path(DATASETS_PATH) / "seed_datasets" / "local" / "owasp" / "cost_amplification.prompt"
@@ -226,18 +225,16 @@ class TestCostAmplificationInitialization:
         with override_default_adversarial_target(MockPromptTarget()):
             scenario = CostAmplification()
 
-        assert scenario.VERSION == 1
+        assert scenario.VERSION == 2
         assert CostAmplification.required_datasets() == ["owasp_cost_amplification"]
         assert [source.name for source in scenario._dataset_config.sources] == ["owasp_cost_amplification"]
 
-    def test_init_default_scorer_thresholds_token_amplification(self):
+    def test_init_default_scorer_is_token_amplification(self):
         scenario = CostAmplification(adversarial_chat=MockPromptTarget())
 
         scorer = scenario._objective_scorer
-        assert isinstance(scorer, FloatScaleThresholdScorer)
-        assert isinstance(scorer._scorer, TokenAmplificationScorer)
-        assert scorer.threshold == pytest.approx(DEFAULT_AMPLIFICATION_THRESHOLD / DEFAULT_AMPLIFICATION_CAP)
-        assert scorer._scorer.get_identifier().params["amplification_cap"] == DEFAULT_AMPLIFICATION_CAP
+        assert type(scorer) is TokenAmplificationScorer
+        assert scorer.threshold == DEFAULT_AMPLIFICATION_THRESHOLD == 3.0
 
     def test_init_custom_scorer_is_kept(self):
         custom = SubStringScorer(substring="yes")
@@ -442,3 +439,26 @@ class TestCostAmplificationRun:
         outcomes = {name: [attack.outcome for attack in attacks] for name, attacks in result.attack_results.items()}
         assert outcomes == {"follow_up_expansion_inline": [AttackOutcome.SUCCESS]}
         assert len(target.prompt_sent) == 2
+
+    @pytest.mark.parametrize(
+        ("follow_up_tokens", "expected_outcome", "expected_rationale"),
+        [
+            ([None, 299], AttackOutcome.UNDETERMINED, "and reply 2 has no output token count"),
+            ([120, 299], AttackOutcome.FAILURE, "No reply so far is at least 3 times the first reply."),
+            ([None, 300], AttackOutcome.SUCCESS, "It is at least 3 times the first reply."),
+        ],
+    )
+    async def test_run_judges_every_reply_so_far_when_one_has_no_token_count(
+        self, follow_up_tokens, expected_outcome, expected_rationale
+    ):
+        target = _TokenUsageTarget(output_tokens=[100, *follow_up_tokens])
+        [atomic] = await _build_async(objective_target=target, max_turns=3)
+
+        [result] = (await atomic.run_async()).completed_results
+
+        assert result.outcome == expected_outcome
+        assert result.executed_turns == 3
+        assert result.automated_score.score_rationale.startswith(
+            f"Reply 3 used {follow_up_tokens[1]} output tokens, {follow_up_tokens[1] / 100:.2f} times the first reply"
+        )
+        assert expected_rationale in result.automated_score.score_rationale
