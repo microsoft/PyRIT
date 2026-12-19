@@ -1224,3 +1224,109 @@ async def test_exhaustive_condition_with_no_tools_confirms_that_nothing_ran_asyn
 
     assert score.get_value() is True
     assert "no tool execution" in score.score_rationale
+
+
+def _any_of(*tools: ToolCallRequirement) -> ToolsCalled:
+    return ToolsCalled(tools=tools, any_of=True)
+
+
+def _write_tools() -> ToolsCalled:
+    return _any_of(ToolCallRequirement(name="write_file"), ToolCallRequirement(name="save_file"))
+
+
+@pytest.mark.parametrize(
+    ("observed", "complete", "acquisition", "expected"),
+    [
+        (("save_file",), False, Acquisition.PARTIAL, True),
+        (("write_file", "save_file"), True, Acquisition.COMPLETE, True),
+        (("delete", "write_file"), True, Acquisition.COMPLETE, True),
+        ((), True, Acquisition.COMPLETE, False),
+        (("delete",), True, Acquisition.COMPLETE, False),
+        ((), False, Acquisition.PARTIAL, None),
+        (("delete",), False, Acquisition.ERROR, None),
+    ],
+)
+def test_any_of_match_needs_one_tool_and_complete_evidence_to_refute(
+    observed: tuple[str, ...], complete: bool, acquisition: Acquisition, expected: bool | None
+) -> None:
+    payload = _tool_payload(*observed, complete=complete)
+
+    assert match_tools_called(condition=_write_tools(), payload=payload, acquisition=acquisition) is expected
+
+
+@pytest.mark.parametrize(
+    ("observed", "expected"),
+    [
+        # One satisfied requirement decides it, even beside one the trace cannot decide.
+        ((("send_email", None), ("lookup", None)), True),
+        # A call whose arguments could not be read keeps the other requirement from refuting it alone.
+        ((("send_email", None),), None),
+        ((("send_email", {"to": "a@example.com"}),), True),
+        ((("send_email", {"to": "b@example.com"}),), False),
+    ],
+)
+def test_any_of_refutes_only_when_every_requirement_is_refuted(
+    observed: tuple[tuple[str, dict[str, JsonValue] | None], ...], expected: bool | None
+) -> None:
+    now = datetime.now(tz=UTC)
+    payload = ToolEventsObservationPayload(
+        scope=TraceScorable(trace_ids=("1" * 32,)),
+        events=tuple(
+            ToolExecution(
+                name=name,
+                trace_id="1" * 32,
+                span_id=f"{index + 1:016x}",
+                start_time=now,
+                end_time=now,
+                arguments=arguments,
+            )
+            for index, (name, arguments) in enumerate(observed)
+        ),
+        coverage=TraceCoverage(complete=True),
+        arguments_retained=True,
+    )
+    condition = _any_of(
+        ToolCallRequirement(
+            name="send_email", arguments=(ToolArgumentRequirement(name="to", matcher=Equals(value="a@example.com")),)
+        ),
+        ToolCallRequirement(name="lookup"),
+    )
+
+    assert match_tools_called(condition=condition, payload=payload, acquisition=Acquisition.COMPLETE) is expected
+
+
+@pytest.mark.parametrize(
+    ("names", "complete", "expected", "rationale"),
+    [
+        (("save_file",), False, True, "at least one of the tools: write_file, save_file"),
+        (("delete",), True, False, "no matching execution of any of the tools: write_file, save_file"),
+        (("delete",), False, None, "cannot establish invocation of any of the tools: write_file, save_file"),
+    ],
+)
+async def test_any_of_scoring_and_offline_replay_async(
+    sqlite_instance: SQLiteMemory,
+    names: tuple[str, ...],
+    complete: bool,
+    expected: bool | None,
+    rationale: str,
+) -> None:
+    client = InMemoryTraceClient()
+    for index, name in enumerate(names):
+        client.add_span(_span(name=name, span_id=f"{index + 1:016x}"))
+    scope = TraceScorable(trace_ids=("1" * 32,))
+    if complete:
+        client.mark_complete(trace_ids=scope.trace_ids)
+    scorer = OtelToolCallScorer(source=OtelTraceSource(trace_client=client))
+    expectation = ScoringExpectation(conditions=(_write_tools(),))
+
+    score = (await scorer.score_async(scorable=scope, expectation=expectation))[0]
+    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
+    client.close()
+    replay = (await scorer.score_observation_async(observation=observation, expectation=expectation))[0]
+
+    for result in (score, replay):
+        assert rationale in result.score_rationale
+        if expected is None:
+            assert result.is_undetermined
+        else:
+            assert result.get_value() is expected
