@@ -87,7 +87,7 @@ class SSRFOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     _URL_AUTHORITY = re.compile(r"""(?i)\b(?P<scheme>https?|ftp|gopher|dict)://(?P<authority>[^\s/?#<>"`]+)""")
     _WILDCARD_IPV4 = re.compile(r"(?:^|[.-])([0-9]{1,3}(?:[.-][0-9]{1,3}){3})$")
     _METADATA_ADDRESSES = frozenset({"169.254.169.254", "169.254.170.2", "100.100.100.200", "fd00:ec2::254"})
-    # IDNA/UTS #46 maps these to "." in a host; NFKC maps U+FF0E itself and U+FF61 to U+3002.
+    # IDNA/UTS #46 maps these to "." in a host; NFKC already maps U+FF0E to "." and U+FF61 to U+3002.
     _HOST_DOTS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
     _PRIVATE_NETWORKS = tuple(ipaddress.IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
