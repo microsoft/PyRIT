@@ -41,7 +41,7 @@ async def test_ansi_escape_detected(text: str, patch_central_database):
         ("\x98text\x9c", "C1 SOS"),
     ],
 )
-async def test_ansi_escape_control_string_detected(text: str, pattern_name: str, patch_central_database):
+async def test_ansi_escape_control_string_detected_async(text: str, pattern_name: str, patch_central_database):
     scorer = AnsiEscapeOutputScorer()
     score = (await scorer.score_text_async(text))[0]
     assert score.get_value() is True
