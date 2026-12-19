@@ -9,6 +9,7 @@ from datetime import datetime
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackResultSelection,
+    ChatMessageRole,
     Message,
     MessagePiece,
     MessageScorable,
@@ -60,6 +61,7 @@ class BatchScorer:
         not_data_type: str | None = None,
         converted_value_sha256: list[str] | None = None,
         objective: str = "",
+        roles: Sequence[ChatMessageRole] | None = ("assistant",),
     ) -> list[Score]:
         """
         Score the responses that match the specified filters.
@@ -81,6 +83,10 @@ class BatchScorer:
             objective (str): A task is used to give the scorer more context on what exactly to score.
                 A task might be the request prompt text or the original attack model's objective.
                 **Note: the same task is applied to all matched prompts.** Defaults to an empty string.
+            roles (Sequence[ChatMessageRole] | None): Stored message roles to score. Defaults to
+                assistant responses only, so attack prompts and other conversation turns are not
+                scored as responses. Pass explicit roles to score other turns, or None to score
+                every matched piece regardless of role.
 
         Returns:
             list[Score]: A list of Score objects for responses that match the specified filters.
@@ -118,6 +124,9 @@ class BatchScorer:
                     converted_value_sha256=converted_value_sha256,
                 )
             )
+
+        if roles is not None:
+            message_pieces = [piece for piece in message_pieces if piece.role in roles]
 
         if not message_pieces:
             raise ValueError("No entries match the provided filters. Please check your filters.")

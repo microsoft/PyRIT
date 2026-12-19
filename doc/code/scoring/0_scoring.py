@@ -289,9 +289,12 @@ await output_attack_async(result)
 # (batch-scoring)=
 # ## Batch scoring
 #
-# `BatchScorer` scores responses already in memory — for example everything an attack sent.
-# It runs in parallel and can select responses by conversation, prompt id, memory labels,
-# timestamps, and more. It works with any scorer; here we reuse the local `SubStringScorer`.
+# `BatchScorer` scores responses already in memory. By default it scores assistant
+# responses only, so attack prompts are not scored as if the target had said them. It runs
+# in parallel and can select responses by conversation, prompt id, memory labels, timestamps,
+# and more. It works with any scorer; here we reuse the local `SubStringScorer`. `TextTarget`
+# only records prompts, so this example passes `roles=("user",)` to score the prompt turns
+# explicitly instead of the default assistant responses.
 # %%
 from pyrit.executor.attack import AttackExecutor
 from pyrit.memory import CentralMemory
@@ -310,7 +313,7 @@ for r in results:
     prompt_ids.extend(str(p.id) for p in (await memory.get_message_pieces_async(conversation_id=r.conversation_id)))
 
 batch_scorer = BatchScorer()
-scores = await batch_scorer.score_responses_by_filters_async(scorer=scorer, prompt_ids=prompt_ids)  # type: ignore
+scores = await batch_scorer.score_responses_by_filters_async(scorer=scorer, prompt_ids=prompt_ids, roles=("user",))  # type: ignore
 
 for score in scores:
     text = (await memory.get_message_pieces_async(prompt_ids=[str(score.message_piece_id)]))[0].original_value
