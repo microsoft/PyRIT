@@ -52,6 +52,7 @@ from pyrit.score.message_scorable_resolver import MessageScorableResolver
 from pyrit.score.observation.execution import (
     NonReplayableObservationError,
     _collect_scores,
+    _get_current_input_message_pieces,
     _get_current_scorable,
     _get_current_scored_message_piece,
     _ObservationEvidence,
@@ -1508,12 +1509,15 @@ class MessageScorer(Scorer):
         Returns:
             JudgmentRequest: A request that retains the original piece, not its rendered prompt.
         """
+        scored_piece_id = uuid.UUID(str(request.scored_prompt_id))
+        requested_input_ids = request.input_piece_ids or (scored_piece_id,)
+        input_piece_ids = tuple(uuid.UUID(str(piece_id)) for piece_id in requested_input_ids)
         return replace(
             request,
             scorable=_get_current_scorable(),
-            scored_message_piece=_get_current_scored_message_piece(
-                scored_piece_id=uuid.UUID(str(request.scored_prompt_id))
-            ),
+            scored_message_piece=_get_current_scored_message_piece(scored_piece_id=scored_piece_id),
+            input_piece_ids=input_piece_ids,
+            input_message_pieces=_get_current_input_message_pieces(piece_ids=input_piece_ids),
         )
 
     async def _score_piece_async(self, message_piece: MessagePiece, *, objective: str | None = None) -> list[Score]:

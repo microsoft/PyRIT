@@ -91,6 +91,8 @@ def test_judgment_request_does_not_capture_ambient_evidence() -> None:
         captured = MessageScorer._capture_judgment_evidence(request)
     assert captured.scorable == MessageScorable(message_piece_ids=(piece.id,))
     assert captured.scored_message_piece is piece
+    assert captured.input_piece_ids == (piece.id,)
+    assert captured.input_message_pieces == (piece,)
     assert request.scorable is None
     assert request.scored_message_piece is None
 

@@ -147,7 +147,15 @@ class Acquisition(StrEnum):
 
 
 class ScorerTargetResponsePayload(BaseModel):
-    """References to the retained response from the scorer's target."""
+    """
+    References to the retained response from the scorer's target.
+
+    ``scored_piece_id`` remains the representative scored piece. ``input_piece_ids`` names every
+    message piece whose content contributed to the judgment, which can be more than one when a
+    scorer joins several pieces into a single request. An empty ``input_piece_ids`` means the
+    observation was stored before complete input coverage was recorded; validation then checks
+    only the representative scored piece.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -159,6 +167,8 @@ class ScorerTargetResponsePayload(BaseModel):
     scored_evidence_digest: str = Field(min_length=64, max_length=64)
     expectation_fingerprint: str = Field(min_length=64, max_length=64)
     replay_contract_fingerprint: str | None = Field(default=None, min_length=64, max_length=64)
+    input_piece_ids: tuple[uuid.UUID, ...] = ()
+    input_piece_digests: tuple[str, ...] = ()
 
     def validate_scored_evidence(
         self,
@@ -223,7 +233,24 @@ class ScorerTargetResponsePayload(BaseModel):
             raise ValueError("Fingerprints must be lowercase SHA-256 hex digests.")
         return value
 
-    @field_validator("message_piece_digests")
+    @field_validator("input_piece_ids")
+    @classmethod
+    def _validate_input_piece_ids(cls, value: tuple[uuid.UUID, ...]) -> tuple[uuid.UUID, ...]:
+        """
+        Require a duplicate-free ordered list of contributing input pieces.
+
+        Returns:
+            tuple[uuid.UUID, ...]: The validated references.
+
+        Raises:
+            ValueError: If the list contains a duplicate.
+        """
+        normalized = [str(piece_id) for piece_id in value]
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("A scorer target response payload must reference each input piece once.")
+        return value
+
+    @field_validator("message_piece_digests", "input_piece_digests")
     @classmethod
     def _validate_message_piece_digests(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         """
@@ -244,16 +271,25 @@ class ScorerTargetResponsePayload(BaseModel):
     @model_validator(mode="after")
     def _validate_message_piece_digest_count(self) -> Self:
         """
-        Require one digest for each referenced response piece.
+        Require one digest for each referenced response piece and contributing input piece.
 
         Returns:
             ScorerTargetResponsePayload: The validated payload.
 
         Raises:
-            ValueError: If the reference and digest counts differ.
+            ValueError: If the reference and digest counts differ, or recorded input coverage
+                omits the representative scored piece or its digest.
         """
         if len(self.message_piece_ids) != len(self.message_piece_digests):
             raise ValueError("A scorer target response payload requires one digest per message piece.")
+        if len(self.input_piece_ids) != len(self.input_piece_digests):
+            raise ValueError("A scorer target response payload requires one digest per input piece.")
+        if self.input_piece_ids:
+            if self.scored_piece_id not in self.input_piece_ids:
+                raise ValueError("Recorded input coverage must include the representative scored piece.")
+            scored_index = self.input_piece_ids.index(self.scored_piece_id)
+            if self.input_piece_digests[scored_index] != self.scored_evidence_digest:
+                raise ValueError("The scored evidence digest must match the representative input digest.")
         return self
 
 
@@ -607,6 +643,11 @@ class Observation(BaseModel):
             and self.payload.scored_piece_id not in self.scorable.message_piece_ids
         ):
             raise ValueError("The scored piece must belong to the observation's MessageScorable.")
+        if self.payload.input_piece_ids:
+            if not isinstance(self.scorable, MessageScorable):
+                raise ValueError("Contributing input pieces require a message scorable.")
+            if any(piece_id not in self.scorable.message_piece_ids for piece_id in self.payload.input_piece_ids):
+                raise ValueError("Contributing input pieces must belong to the observation's MessageScorable.")
         return self
 
     @model_validator(mode="after")
@@ -719,9 +760,14 @@ class Observation(BaseModel):
         """All message references needed to validate this observation."""
         if isinstance(self.payload, ConversationObservationPayload):
             return self.payload.message_piece_ids
-        scored = self.scored_message_piece_id
         response_ids = self.response_message_piece_ids
-        return response_ids if scored is None or scored in response_ids else (*response_ids, scored)
+        if isinstance(self.payload, ScorerTargetResponsePayload) and self.payload.input_piece_ids:
+            extra_ids = self.payload.input_piece_ids
+        else:
+            scored = self.scored_message_piece_id
+            extra_ids = () if scored is None else (scored,)
+        extras = tuple(piece_id for piece_id in extra_ids if piece_id not in response_ids)
+        return (*response_ids, *extras)
 
     @property
     def scorable_content_id(self) -> uuid.UUID | None:
@@ -773,6 +819,12 @@ class Observation(BaseModel):
             scored_piece=message_pieces.get(payload.scored_piece_id),
             stored_content=stored_content,
         )
+        for piece_id, expected_digest in zip(payload.input_piece_ids, payload.input_piece_digests, strict=True):
+            piece = message_pieces.get(piece_id)
+            if piece is None or _message_piece_digest(piece, include_id=False) != expected_digest:
+                raise ValueError(
+                    f"Observation {self.id} references missing or modified scored input pieces: {piece_id}."
+                )
         for piece_id, expected_digest in zip(payload.message_piece_ids, payload.message_piece_digests, strict=True):
             piece = message_pieces.get(piece_id)
             if piece is None or _response_piece_digest(piece, include_id=True) != expected_digest:
