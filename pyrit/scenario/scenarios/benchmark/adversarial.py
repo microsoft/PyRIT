@@ -9,6 +9,7 @@ import ast
 import asyncio
 import logging
 import uuid
+from collections import Counter
 from functools import cache
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -18,6 +19,7 @@ from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH, SCORER_SEED_PROMPT_PATH
 from pyrit.common.utils import to_sha256
 from pyrit.models import (
+    AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
     BoundedDatasetSize,
@@ -30,6 +32,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
     ScorerEvaluationIdentifier,
+    SeedIdentifier,
     SeedPrompt,
     scenario_dataset_size_from_limit,
 )
@@ -813,9 +816,16 @@ class AdversarialBenchmark(Scenario):
         """
         Select the newest exact compatible result for each objective.
 
-        Reuse requires matching objective content, technique/system-prompt identity,
-        objective-target identity, effective outcome scorer, atomic-attack slot, and
-        benchmark class/version. ``ERROR`` and ``UNDETERMINED`` rows are never reused.
+        Reuse requires matching objective content, seed-group identity,
+        technique/system-prompt identity, objective-target identity, effective outcome
+        scorer, atomic-attack slot, and benchmark class/version. Objective text alone
+        does not identify the attack input: seed prompts, history, and objective
+        conditions live in the seed group, so a result recorded for a different group
+        with the same objective is not reusable. Rows without a recorded seed-group
+        identity are not reused, and neither are rows whose atomic attack identifier
+        records a different group than their attribution claims, unless the extra
+        seeds are exactly the technique seeds merged into the current group.
+        ``ERROR`` and ``UNDETERMINED`` rows are never reused.
 
         Args:
             atomic_attacks: Candidate attacks for this run.
@@ -837,6 +847,11 @@ class AdversarialBenchmark(Scenario):
             if expected_scorer_hash is None:
                 continue
             objectives_by_hash = {to_sha256(objective): objective for objective in attack.objectives}
+            seed_groups_by_hash = {
+                to_sha256(seed_group.objective.value): seed_group
+                for seed_group in attack.seed_groups
+                if seed_group.objective is not None
+            }
             selected_by_hash: dict[str, AttackResult] = {}
             for result in self._cached_results_by_name.get(attack.atomic_attack_name, []):
                 objective_hash = to_sha256(result.objective)
@@ -847,6 +862,9 @@ class AdversarialBenchmark(Scenario):
                 if result.attribution_parent_id not in compatible_parent_ids:
                     continue
                 if objectives_by_hash.get(objective_hash) != result.objective:
+                    continue
+                seed_group = seed_groups_by_hash.get(objective_hash)
+                if seed_group is None or not self._result_matches_seed_group(result=result, seed_group=seed_group):
                     continue
                 if self._get_result_scorer_eval_hash(result=result) != expected_scorer_hash:
                     continue
@@ -929,6 +947,62 @@ class AdversarialBenchmark(Scenario):
             attack_identifier = technique_identifier.get_child("attack") if technique_identifier else None
             scorer_identifier = attack_identifier.get_child("objective_scorer") if attack_identifier else None
         return ScorerEvaluationIdentifier(scorer_identifier).eval_hash if scorer_identifier else None
+
+    @staticmethod
+    def _result_matches_seed_group(*, result: AttackResult, seed_group: AttackSeedGroup) -> bool:
+        """
+        Return whether a cached result was recorded for the current seed group.
+
+        Attribution alone is not trusted when the atomic attack identifier also
+        records seed identifiers: a copy reattributed to a changed group keeps
+        the original identifier, so the two disagree. The one legitimate
+        disagreement is an enriched result whose identifier seeds are the
+        current group plus the technique seeds merged into it (and, when the
+        technique appends it, the objective as a final prompt). That allowance
+        does not apply to cache copies, whose attribution was stamped by the
+        copy rather than by the original execution: a copy whose identifier
+        seeds are not exactly the current group is not reused, because a
+        removed seed that happens to match a technique seed would otherwise
+        be indistinguishable from enrichment.
+
+        Args:
+            result: Cached result to inspect.
+            seed_group: Current seed group the result would be reused for.
+
+        Returns:
+            bool: True only when every recorded identity agrees with the group.
+        """
+        attributed_id = (result.attribution_data or {}).get("seed_group_id")
+        if isinstance(attributed_id, str) and attributed_id and attributed_id != seed_group.logical_id:
+            return False
+        if result.atomic_attack_identifier is None:
+            return attributed_id == seed_group.logical_id
+        identifier = AtomicAttackIdentifier.from_component_identifier(result.atomic_attack_identifier)
+        if not identifier.seed_identifiers:
+            return attributed_id == seed_group.logical_id
+        if identifier.logical_seed_group_id == seed_group.logical_id:
+            return True
+        if result.metadata.get("cached_from_attack_result_id"):
+            return False
+        current = [SeedIdentifier.from_seed(seed).hash for seed in seed_group.seeds]
+        extra: Counter[str] = Counter()
+        matched = 0
+        for seed in identifier.seed_identifiers:
+            if matched < len(current) and seed.hash == current[matched]:
+                matched += 1
+            else:
+                extra[seed.hash] += 1
+        if matched < len(current):
+            return False
+        technique = identifier.attack_technique
+        technique_seeds = Counter(seed.hash for seed in technique.technique_seeds) if technique else Counter()
+        if extra == technique_seeds:
+            return True
+        params = technique.params if technique else {}
+        if not (params.get("append_objective_prompt") or params.get("continue_final_assistant_message")):
+            return False
+        objective_prompt = SeedIdentifier.from_seed(SeedPrompt(value=seed_group.objective.value)).hash
+        return extra == technique_seeds + Counter([objective_prompt])
 
     def _get_planned_seed_groups(self, *, atomic_attack: AtomicAttack) -> Sequence[AttackSeedGroup]:
         """
