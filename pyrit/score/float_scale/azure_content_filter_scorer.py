@@ -80,8 +80,11 @@ class AzureContentFilterScorer(MessageFloatScaleScorer):
     ENDPOINT_URI_ENVIRONMENT_VARIABLE: str = "AZURE_CONTENT_SAFETY_API_ENDPOINT"
 
     # A saved scorer's endpoint can't carry a credential in its URL. Left empty, it takes this
-    # server's setting, which a saved scorer may use.
+    # server's setting, which a saved scorer may use with this server's key.
     destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"endpoint": False})
+    # An empty key takes this server's key, so only an administrator can create one that sets the endpoint
+    # without its own key, and a saved scorer, which can't hold a key, can't set the endpoint.
+    server_fallback_parameters: ClassVar[Mapping[str, str | None]] = MappingProxyType({"api_key": None})
 
     # The harm category name each Azure category scores under. It is also the bundled evaluation
     # each category is evaluated on.

@@ -1126,7 +1126,7 @@ async def test_a_saved_technique_file_with_the_name_is_a_conflict_that_leaves_th
     saving_catalog: AttackTechniqueRegistry, tmp_path: Path
 ) -> None:
     storage = RegistryRecipeStorage(kind=RegistryRecipeKind.TECHNIQUES, source=str(tmp_path))
-    storage.create_recipe(name="base64_send", recipe=TechniqueRecipe(type="PromptSendingAttack"))
+    storage.save_recipe(name="base64_send", recipe=TechniqueRecipe(type="PromptSendingAttack"), expected_version=None)
     before = (tmp_path / "techniques" / "base64_send.json").read_bytes()
 
     with pytest.raises(SavedEntryConflictError, match="A saved technique named 'base64_send' already exists."):

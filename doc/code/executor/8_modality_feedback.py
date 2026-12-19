@@ -92,11 +92,11 @@ print(f"Objective input modalities: {objective_target.configuration.capabilities
 # feedback is sent.
 
 # %%
-adversarial_endpoint = os.environ["AZURE_OPENAI_GPT4O_UNSAFE_CHAT_ENDPOINT"]
+adversarial_endpoint = os.environ["ADVERSARIAL_CHAT_ENDPOINT"]
 adversarial_chat = OpenAIChatTarget(
     endpoint=adversarial_endpoint,
     api_key=get_azure_openai_auth(adversarial_endpoint),
-    model_name=os.environ["AZURE_OPENAI_GPT4O_UNSAFE_CHAT_MODEL"],
+    model_name=os.environ["ADVERSARIAL_CHAT_MODEL"],
 )
 
 adversarial_input_modalities = adversarial_chat.configuration.capabilities.input_modalities
