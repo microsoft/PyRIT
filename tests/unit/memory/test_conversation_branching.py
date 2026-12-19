@@ -12,7 +12,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 from sqlalchemy.dialects import mssql, sqlite
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
@@ -645,6 +645,76 @@ class TestAtomicConversationBranching:
                 attack_result_id=str(uuid.uuid4()), conversation_id=str(uuid.uuid4())
             )
         )
+
+    @pytest.mark.parametrize("foreign_keys", [False, True])
+    async def test_replace_conversation_pieces_deletes_converter_links(
+        self, *, file_memory: SQLiteMemory, foreign_keys: bool
+    ) -> None:
+        def enable_foreign_keys(dbapi_connection: Any, _: Any) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        def read_foreign_keys(session: Session) -> Any:
+            return session.execute(text("PRAGMA foreign_keys")).scalar_one()
+
+        # The async write path opens its own connections, so enforcement has to be switched on for the
+        # async engine and verified through the same sessions the writes use.
+        async_engine = file_memory._get_async_engine()
+        if foreign_keys:
+            event.listen(async_engine.sync_engine, "connect", enable_foreign_keys)
+            await async_engine.dispose()
+        try:
+            pragma = await run_memory_session_async(memory=file_memory, operation=read_foreign_keys)
+            assert pragma == int(foreign_keys)
+
+            attack, source = await _store_attack_async(file_memory)
+            converter = ConverterIdentifier(class_name="Base64Converter", class_module="pyrit.converter")
+            original = MessagePiece(
+                conversation_id=source.conversation_id,
+                role="user",
+                original_value="original",
+                converted_value="b3JpZ2luYWw=",
+                sequence=0,
+                converter_identifiers=[converter],
+            )
+            await file_memory.add_message_pieces_to_memory_async(message_pieces=[original])
+            replacement = MessagePiece(
+                conversation_id=source.conversation_id,
+                role="user",
+                original_value="updated",
+                converted_value="dXBkYXRlZA==",
+                sequence=0,
+                converter_identifiers=[converter],
+            )
+            stored = await file_memory.add_conversation_branches_to_attack_async(
+                attack_result_id=attack.attack_result_id,
+                conversations=[source],
+                message_pieces=[replacement],
+                replace_conversation_pieces={source.conversation_id: [original]},
+            )
+            assert stored
+        finally:
+            if foreign_keys:
+                event.remove(async_engine.sync_engine, "connect", enable_foreign_keys)
+                await async_engine.dispose()
+
+        def load_links(session: Session) -> tuple[list[Any], list[Any]]:
+            stale_links = session.scalars(
+                select(PromptConverterIdentifierEntry).where(
+                    PromptConverterIdentifierEntry.prompt_memory_entry_id == original.id
+                )
+            ).all()
+            current_links = session.scalars(
+                select(PromptConverterIdentifierEntry).where(
+                    PromptConverterIdentifierEntry.prompt_memory_entry_id == replacement.id
+                )
+            ).all()
+            return list(stale_links), list(current_links)
+
+        stale_links, current_links = await run_memory_session_async(memory=file_memory, operation=load_links)
+        assert stale_links == []
+        assert len(current_links) == 1
 
 
 @pytest.mark.parametrize("dialect", [sqlite.dialect(), mssql.dialect()])
