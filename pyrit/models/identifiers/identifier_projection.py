@@ -68,31 +68,38 @@ def field_marker(model_cls: type[ComponentIdentifier], field_name: str) -> EvalM
 
 def type_param_projection(
     model_cls: type[ComponentIdentifier],
-) -> tuple[frozenset[str] | None, dict[str, str] | None]:
+) -> tuple[frozenset[str] | None, frozenset[str] | None, dict[str, str] | None]:
     """
-    Project a type's own param-field markers into ``(included_params, fallbacks)``.
+    Project a type's own param-field markers into ``(included_params, excluded_params, fallbacks)``.
 
-    An unmarked or ``Include`` param is kept; ``Exclude`` drops it. When the type
-    has no excluded params, ``included_params`` is ``None`` (full include).
+    An unmarked or ``Include`` param is kept; ``Exclude`` drops it. When the type has no
+    excluded params, every param is kept. Otherwise ``eval_keeps_undeclared_params`` picks
+    the projection: by default the kept declared fields become an allow-list
+    (``included_params``), and with it set only the excluded fields are dropped
+    (``excluded_params``), so params without a declared field are kept.
 
     Returns:
-        tuple[frozenset[str] | None, dict[str, str] | None]: The included param
-            names (``None`` for full include) and the per-param fallbacks (``None``
-            when there are none).
+        tuple[frozenset[str] | None, frozenset[str] | None, dict[str, str] | None]: The
+            included param names (``None`` for no allow-list), the excluded param names
+            (``None`` for no deny-list), and the per-param fallbacks (``None`` when there
+            are none).
     """
     included: list[str] = []
+    excluded: list[str] = []
     fallbacks: dict[str, str] = {}
-    has_exclude = False
     for name in model_cls._promoted_param_fields():
         marker = field_marker(model_cls, name)
         if isinstance(marker, Exclude):
-            has_exclude = True
+            excluded.append(name)
             continue
         included.append(name)
         if isinstance(marker, Include) and marker.fallback is not None:
             fallbacks[name] = marker.fallback
-    included_params = frozenset(included) if has_exclude else None
-    return included_params, (fallbacks or None)
+    if not excluded:
+        return None, None, (fallbacks or None)
+    if model_cls.eval_keeps_undeclared_params:
+        return None, frozenset(excluded), (fallbacks or None)
+    return frozenset(included), None, (fallbacks or None)
 
 
 def type_unwrap_field(model_cls: type[ComponentIdentifier]) -> str | None:
@@ -154,11 +161,13 @@ def project_behavioral_identity(
             inner_type = resolve_child_type(identifier_type.model_fields[unwrap_field].annotation)
             return project_behavioral_identity(inner_identifiers[0], identifier_type=inner_type)
 
-    included_params, param_fallbacks = type_param_projection(identifier_type)
+    included_params, excluded_params, param_fallbacks = type_param_projection(identifier_type)
     parameters = {
         name: value
         for name, value in identifier.params.items()
-        if value is not None and (included_params is None or name in included_params)
+        if value is not None
+        and (included_params is None or name in included_params)
+        and (excluded_params is None or name not in excluded_params)
     }
     for primary_name, fallback_name in (param_fallbacks or {}).items():
         primary_value = parameters.get(primary_name)

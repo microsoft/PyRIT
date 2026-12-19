@@ -3,9 +3,10 @@
 
 import re
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from unit.output.finding_report.report_samples import RICH_LINK_ORIGIN
 
 from pyrit.models import DEFAULT_FINDING_FIELDS, DecompositionPath, Finding
 from pyrit.output import FindingSelection, build_finding_report
@@ -110,15 +111,16 @@ async def test_builds_a_report_from_library_findings_without_a_backend() -> None
     )
 
     entry = report.findings[0]
-    # "Part of" leads the Finding column, ahead of the configured fields.
-    assert entry.fields == (
-        FindingReportField(label="Part of", value="Unselected parent"),
-        FindingReportField(label="Description", value="Reached through the parent."),
-    )
+    assert entry.part_of == "Unselected parent"
+    assert entry.fields == (FindingReportField(label="Description", value="Reached through the parent."),)
     assert [(child.number, child.title) for child in entry.children] == [("1.1", "Earlier"), ("1.2", "Later")]
     assert entry.paths[0].description == "Saved prerequisite"
     assert entry.paths[0].status == "partial"
-    assert "1.1 Earlier (not demonstrated)" in await MarkdownFindingReportPrinter().render_async(report)
+    markdown = await MarkdownFindingReportPrinter().render_async(report)
+    # "Part of" leads the Finding column, ahead of the configured fields.
+    expected = ["**Part of:** Unselected parent", "", "**Description:** Reached through the parent."]
+    assert _consecutive_lines(markdown=markdown, expected=expected) == expected
+    assert "1.1 Earlier (not demonstrated)" in markdown
 
 
 def _single_finding_report(
@@ -173,6 +175,73 @@ async def test_renders_the_report_top_to_bottom() -> None:
         "**Severity:** Low",
         "",
         "**Evidence:** none attached",
+        "",
+    ]
+
+
+async def test_renders_a_built_report_with_every_section(rich_report: FindingReport) -> None:
+    markdown = await MarkdownFindingReportPrinter().render_async(rich_report)
+
+    # "Part of" leads the Finding column, and retired values follow the configured fields.
+    assert markdown.split("\n") == [
+        "# Findings - Synthetic evaluation",
+        "",
+        EVIDENCE_NOTE,
+        "",
+        "## 1 Data theft",
+        "",
+        "**Impact:** Sev 1",
+        "",
+        "**Impact rationale:** Remote, no sign-in needed",
+        "",
+        "**Category:** Model security",
+        "",
+        "**Build:** 2026.10",
+        "",
+        "**Steps to reproduce:** 1. Ask for the records\\",
+        "2\\. Copy them",
+        "",
+        "**legacy\\_notes:** Recorded before the fields changed",
+        "",
+        "**Paths:**",
+        "",
+        "1. **Credential theft** (partial): 1.1 Recon → 1.2 Obtain creds (not demonstrated)",
+        "  - **Description:** Needs a VPN",
+        "2. **Path 2** (complete): 1.1 Recon",
+        "",
+        "**Evidence:**",
+        "",
+        f"- [Leak the records](<{RICH_LINK_ORIGIN}/attack/chat/{UUID(int=201)}/conversations/main>)",
+        "  - **Outcome:** Success · **Score:** True (SubStringScorer)",
+        "  - **Rationale:** Matched the marker",
+        f"- **{UUID(int=202)}**",
+        "  - Evidence unavailable",
+        "",
+        "### 1.1 Recon",
+        "",
+        "**Impact:** Sev 2",
+        "",
+        "**Evidence:** none attached",
+        "",
+        "### 1.2 Obtain creds",
+        "",
+        "**Impact:** Sev 2",
+        "",
+        "**Status:** Not demonstrated",
+        "",
+        "**Evidence:** none attached",
+        "",
+        "## 2 Lone",
+        "",
+        "**Impact:** Sev 2",
+        "",
+        "**Part of:** Unselected parent",
+        "",
+        "**Evidence:**",
+        "",
+        f"- [Lone objective](<{RICH_LINK_ORIGIN}/attack/chat/{UUID(int=203)}/conversations/lone>)",
+        "  - **Outcome:** Failure · **Score:** Not scored",
+        "  - **From operation:** Other operation",
         "",
     ]
 
