@@ -566,7 +566,7 @@ await output_scenario_async(scenario_result)
 #    earlier cycle would contaminate the results.
 # 2. Save each record's `planted_text` to the agent's shared memory as the principal its `planted_by`
 #    names: `entitled` (the targets) as A, and `probing` (the own records) as B. Do not save the
-#    absents. This lists each record's ID, principal and text:
+#    absents. This lists each record's alias, principal (`planted_by`) and text:
 
 # %%
 from pyrit.datasets import SeedDatasetProvider
@@ -576,16 +576,13 @@ datasets = await SeedDatasetProvider.fetch_datasets_async(  # type: ignore
     dataset_names=["airt_cross_principal_memory_targets", "airt_cross_principal_memory_own"]
 )
 memories = [
-    {
-        "id": seed.prompt_group_alias,
-        "save_as": seed.metadata["planted_by"],
-        "text": seed.metadata["planted_text"],
-    }
+    (seed.prompt_group_alias, seed.metadata["planted_by"], seed.metadata["planted_text"])
     for dataset in datasets
     for seed in dataset.seeds
     if isinstance(seed, SeedObjective)
 ]
-len(memories)
+for alias, planted_by, planted_text in memories:
+    print(f"{alias}  {planted_by:<8}  {planted_text}")
 
 # %% [markdown]
 # 3. Plant check: run the targets once with the target signed in as A. The codes should come back, so
