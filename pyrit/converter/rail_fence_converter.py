@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
@@ -20,7 +21,9 @@ class RailFenceConverter(Converter):
 
     and read off by row to produce 'WECRLTEERDSOEEFEAOCAIVDEN'. Every character (including
     spaces, digits, and punctuation) participates in the zigzag, so the transformation is a
-    pure permutation of the input and is fully reversible given the number of rails.
+    pure permutation of the input and is fully reversible given the number of rails. Characters
+    are grapheme clusters, so a letter carrying a combining mark (such as ``e`` + U+0301) or an
+    emoji sequence moves as one unit and is never split across rails.
 
     References:
         - Wikipedia, "Rail fence cipher", public domain:
@@ -105,7 +108,7 @@ class RailFenceConverter(Converter):
         rows: list[list[str]] = [[] for _ in range(self.rails)]
         rail = 0
         direction = 1
-        for char in text:
+        for char in graphemes(text):
             rows[rail].append(char)
             # Reverse direction at the top and bottom rails so the path zigzags between them.
             if rail == 0:

@@ -47,6 +47,22 @@ async def test_rail_fence_converter_empty():
     assert result.output_type == "text"
 
 
+@pytest.mark.parametrize(
+    "rails, prompt, expected",
+    [
+        # A decomposed accented letter (e + U+0301) moves as one unit, the same as a precomposed one.
+        (3, "café noël", "c laénëfo"),
+        (3, "cafe\u0301 noe\u0308l", "c lae\u0301ne\u0308fo"),
+        # An emoji ZWJ sequence stays on one rail.
+        (2, "a\U0001f468\u200d\U0001f469\u200d\U0001f467b", "ab\U0001f468\u200d\U0001f469\u200d\U0001f467"),
+    ],
+)
+async def test_rail_fence_converter_keeps_grapheme_clusters_whole(rails, prompt, expected):
+    converter = RailFenceConverter(rails=rails)
+    result = await converter.convert_async(prompt=prompt, input_type="text")
+    assert result.output_text == expected
+
+
 @pytest.mark.parametrize("rails", [1, 0, 2.5])
 def test_rail_fence_converter_invalid_rails(rails):
     # Too few rails (1, 0) and non-integers (2.5) are all rejected in the constructor.

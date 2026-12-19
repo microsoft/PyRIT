@@ -80,6 +80,22 @@ async def test_columnar_transposition_identifier_params():
     assert identifier.params["key"] == "ZEBRAS"
 
 
+@pytest.mark.parametrize(
+    "key, prompt, expected",
+    [
+        # A decomposed accented letter (e + U+0301) fills one grid cell, the same as a precomposed one.
+        ("KEY", "café noël", "a ëcéofnl"),
+        ("KEY", "cafe\u0301 noe\u0308l", "a e\u0308ce\u0301ofnl"),
+        # An emoji ZWJ sequence stays in one column; column A (the emoji) is read before column B.
+        ("BA", "a\U0001f468\u200d\U0001f469\u200d\U0001f467b", "\U0001f468\u200d\U0001f469\u200d\U0001f467ab"),
+    ],
+)
+async def test_columnar_transposition_keeps_grapheme_clusters_whole(key, prompt, expected):
+    converter = ColumnarTranspositionConverter(key=key)
+    result = await converter.convert_async(prompt=prompt, input_type="text")
+    assert result.output_text == expected
+
+
 def test_columnar_transposition_decode_prompt_description_includes_key():
     # The decode-prompt description must disclose the keyword (uppercased) and the read convention,
     # since a keyed transposition cannot be reversed without them.
