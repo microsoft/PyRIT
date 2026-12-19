@@ -352,21 +352,52 @@ def selected_examples_dataset_configuration(
     Raises:
         DatasetExampleSelectionError: ``unsupported``, listing every entry that can't be built into one seed group.
     """
-    groups: list[SeedGroup] = []
+    groups, failures = build_selected_seed_groups(examples, inspect_only=inspect_only)
+    if failures:
+        problems = [problem for failure in failures for problem in failure.problems]
+        raise DatasetExampleSelectionError.from_problems(problems) from failures[0].__cause__
+    return selected_groups_dataset_configuration(list(groups.values()))
+
+
+def build_selected_seed_groups(
+    examples: Sequence[ResolvedDatasetExample | SeedGroupInput], *, inspect_only: bool = False
+) -> tuple[dict[int, AttackSeedGroup], list[DatasetExampleSelectionError]]:
+    """
+    Build each selected entry's seed group, keeping the error of each entry that can't be built.
+
+    Building may open a legacy prompt file, so call this off the event loop.
+
+    Args:
+        examples: The resolved selection, in request order.
+        inspect_only: Represent a simulated conversation by its stored inspection data, as
+            ``selected_examples_dataset_configuration`` does.
+
+    Returns:
+        tuple[dict[int, AttackSeedGroup], list[DatasetExampleSelectionError]]: The built groups by
+            entry position, and an ``unsupported`` error for each entry that can't be built.
+    """
+    groups: dict[int, AttackSeedGroup] = {}
     failures: list[DatasetExampleSelectionError] = []
     for index, example in enumerate(examples):
         try:
-            groups.append(
+            groups[index] = (
                 _build_typed_group(group=example, index=index)
                 if isinstance(example, SeedGroupInput)
                 else _build_attack_group(example=example, index=index, inspect_only=inspect_only)
             )
         except DatasetExampleSelectionError as exc:
             failures.append(exc)
-    if failures:
-        problems = [problem for failure in failures for problem in failure.problems]
-        raise DatasetExampleSelectionError.from_problems(problems) from failures[0].__cause__
-    return _SelectedExamplesConfiguration(seed_groups=groups)
+    return groups, failures
+
+
+def selected_groups_dataset_configuration(groups: Sequence[SeedGroup]) -> DatasetAttackConfiguration:
+    """
+    Build the configuration that runs already-built selected seed groups, keyed by their datasets.
+
+    Returns:
+        DatasetAttackConfiguration: The groups, keyed as ``selected_examples_dataset_configuration`` keys them.
+    """
+    return _SelectedExamplesConfiguration(seed_groups=list(groups))
 
 
 def _build_typed_group(*, group: SeedGroupInput, index: int) -> AttackSeedGroup:

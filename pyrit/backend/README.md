@@ -254,7 +254,8 @@ from. Each item is a seed-example summary with its `dataset_name`, `selection_ke
 estimate of an exact list of the page's rows reports under the same settings, by position
 in `items`, so `total` and paging stay exact. A row that can't be built into a seed group
 at all, such as one without an objective, is marked `rejected` with its reason. A scenario that can't run an exact list
-returns 400 `unsupported` with its reason, and a dataset outside the scenario returns 400.
+returns 400 `unsupported` with its reason, and a dataset outside the scenario or an invalid
+cursor returns 400.
 `GET /api/datasets/seeds?selection_key=...` also lists one dataset's rows with their
 fingerprints.
 

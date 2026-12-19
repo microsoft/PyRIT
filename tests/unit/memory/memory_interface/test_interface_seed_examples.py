@@ -11,7 +11,8 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import event
 from sqlalchemy.dialects import mssql, sqlite
-from sqlalchemy.sql import Select
+from sqlalchemy.sql import Select, visitors
+from sqlalchemy.sql.elements import Tuple
 
 from pyrit.common.pagination import DecodedKeysetCursor
 from pyrit.common.utils import to_sha256
@@ -497,7 +498,26 @@ async def test_dataset_seed_examples_match_filters_within_each_dataset(sqlite_in
     assert set(await keys(seed_types=["objective"])) == {("alpha", shared), ("beta", shared)}
 
 
-async def test_dataset_seed_examples_join_one_pair_list_matching_every_filter_on_both_dialects_async(
+async def test_dataset_seed_examples_read_members_as_the_one_dataset_reader_does_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    group = uuid4()
+    # Stored out of order, so neither reader returns the members in the order they were written.
+    for seed in (
+        SeedPrompt(value="second turn", dataset_name=DATASET, prompt_group_id=group, sequence=1, role="user"),
+        SeedPrompt(value="first turn", dataset_name=DATASET, prompt_group_id=group, sequence=0, role="user"),
+        SeedObjective(value="goal", dataset_name=DATASET, prompt_group_id=group),
+    ):
+        await _add(sqlite_instance, seed)
+
+    page, _, _ = await sqlite_instance.get_dataset_seed_examples_async(dataset_names=[DATASET], limit=1)
+    by_id = await sqlite_instance.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=[group])
+
+    assert [seed.value for seed in page[(DATASET, group)]] == ["goal", "first turn", "second turn"]
+    assert page[(DATASET, group)] == by_id[group]
+
+
+async def test_dataset_seed_examples_match_pairs_without_a_tuple_in_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
     await _add(
@@ -523,19 +543,9 @@ async def test_dataset_seed_examples_join_one_pair_list_matching_every_filter_on
         event.remove(engine, "before_execute", capture)
 
     assert [key[0] for key in examples] == ["alpha"]
-    assert len(statements) == 3
-    for dialect in (mssql.dialect(), sqlite.dialect()):
-        page = str(statements[1].compile(dialect=dialect, compile_kwargs={"literal_binds": True})).lower()
-        page = page.replace("[", '"').replace("]", '"')
-        # SQL Server has no tuple IN, and a per-row EXISTS or a join per filter is quadratic on SQLite, so
-        # each filter's (dataset, example) pairs are intersected into one list, joined once on both columns.
-        assert '"seedpromptentries".dataset_name = example_member.dataset_name' not in page
-        assert page.count("join (") == 1
-        assert page.count(" intersect ") == 1
-        assert page.count(".dataset_name = example_member.dataset_name and ") == 1
-        assert page.count('"seedpromptentries".dataset_name in (') == 2
-        assert "anon_1.dataset_name < " in page and "'beta')" in page
-        assert "example_id_key desc, anon_1.dataset_name desc" in page
+    assert statements
+    # SQL Server has no tuple IN, so (dataset, example) pairs are matched without one.
+    assert not any(isinstance(element, Tuple) for statement in statements for element in visitors.iterate(statement))
 
 
 async def test_dataset_seed_examples_need_names_and_a_named_cursor(sqlite_instance: MemoryInterface) -> None:

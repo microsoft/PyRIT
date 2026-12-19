@@ -632,18 +632,15 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
         description="The next_cursor of the previous page, valid only with the same datasets and filters",
     )
 
-    def to_estimate_request(self, *, example_selection: DatasetExampleSelection) -> ScenarioRunSizeEstimateRequest:
+    def to_estimate_request(self) -> ScenarioRunSizeEstimateRequest:
         """
-        Build the estimate request for an exact list under these scan settings.
-
-        Args:
-            example_selection (DatasetExampleSelection): The exact list to estimate.
+        Build the estimate request with these scan settings, for the found rows' seed groups.
 
         Returns:
-            ScenarioRunSizeEstimateRequest: The scan settings with the exact list.
+            ScenarioRunSizeEstimateRequest: The scan settings, without a population.
         """
         scan = self.model_dump(include=set(_ScenarioScanRequest.model_fields), exclude_unset=True)
-        return ScenarioRunSizeEstimateRequest.model_validate({**scan, "example_selection": example_selection})
+        return ScenarioRunSizeEstimateRequest.model_validate(scan)
 
 
 class RunScenarioRequest(_DatasetRequestModel, _ScenarioLaunchOptions):

@@ -307,10 +307,6 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
             "description": "Unsupported scenario, invalid scan settings or cursor, or a dataset outside the scenario",
         },
         404: {"model": ProblemDetail, "description": "Scenario not found"},
-        409: {
-            "model": DatasetExampleSelectionProblemDetail,
-            "description": "A found seed group changed while its issues were being checked",
-        },
     },
 )
 async def search_scenario_seed_groups_async(

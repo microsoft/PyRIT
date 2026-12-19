@@ -36,6 +36,7 @@ from pyrit.models import (
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.request_limits import MAX_ITEMS
+from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
 from pyrit.scenario import (
     AtomicAttack,
@@ -55,6 +56,7 @@ SECOND = "seed-groups-second"
 SCENARIO_NAME = "test.exact_seed_groups"
 OWN_DATA_SCENARIO_NAME = "test.own_data_seed_groups"
 OWN_DATA_REASON = "Runs only the prompts it builds from its own corpus."
+OTHER_SCENARIO_NAME = "test.other_seed_groups"
 TARGET_NAME = "seed-groups-target"
 ESTIMATE_URL = f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate"
 SEARCH_URL = f"/api/scenarios/catalog/{SCENARIO_NAME}/seed-groups/search"
@@ -106,6 +108,7 @@ async def client(
     registry = ScenarioRegistry.get_registry_singleton()
     registry.register_class(_SeedGroupScenario, name=SCENARIO_NAME)
     registry.register_class(_OwnDataScenario, name=OWN_DATA_SCENARIO_NAME)
+    registry.register_class(_SeedGroupScenario, name=OTHER_SCENARIO_NAME)
     TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name=TARGET_NAME, replace=True)
     get_scenario_service.cache_clear()
     transport = ASGITransport(app=app, raise_app_exceptions=False)
@@ -126,6 +129,7 @@ async def client(
     finally:
         registry._classes.pop(SCENARIO_NAME, None)
         registry._classes.pop(OWN_DATA_SCENARIO_NAME, None)
+        registry._classes.pop(OTHER_SCENARIO_NAME, None)
         registry._metadata_cache = None
         get_scenario_service.cache_clear()
 
@@ -645,15 +649,85 @@ async def test_search_marks_rows_exactly_as_the_estimate_of_those_rows(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     await _store_two_datasets(sqlite_instance)
+    group = uuid4()
+    # Members stored out of order still read in the order the estimate reads them, so the row's fingerprint holds.
+    await _store(
+        sqlite_instance,
+        *(
+            SeedPrompt(
+                value=f"ordered turn {sequence}",
+                dataset_name=FIRST,
+                prompt_group_id=group,
+                sequence=sequence,
+                role="user",
+                added_by="test",
+            )
+            for sequence in (1, 0)
+        ),
+        SeedObjective(value="ordered goal", dataset_name=FIRST, prompt_group_id=group, added_by="test"),
+    )
     settings = {"target_name": TARGET_NAME, "include_baseline": False}
 
-    found = (await client.post(SEARCH_URL, json={**settings, "limit": 10})).json()
+    # The search marks the rows it read without reading them again.
+    with patch.object(sqlite_instance, "get_seed_examples_by_ids_async", new=AsyncMock()) as reread:
+        found = (await client.post(SEARCH_URL, json={**settings, "limit": 10})).json()
     examples = [{key: item[key] for key in ("selection_key", "example_id", "fingerprint")} for item in found["items"]]
     estimate = await client.post(ESTIMATE_URL, json={**settings, "example_selection": {"examples": examples}})
 
+    reread.assert_not_awaited()
     assert estimate.status_code == 200
     assert found["seed_group_issues"] == estimate.json()["seed_group_issues"]
-    assert len(found["seed_group_issues"]) == 2
+    assert len(found["seed_group_issues"]) == 3
+
+
+async def test_search_marks_what_the_target_skips_only_when_the_target_is_named(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+    audio_only = AttackTechniqueFactory(
+        name="direct",
+        attack_class=PromptSendingAttack,
+        requirements=TechniqueRequirements(
+            objective_target=TargetRequirements(required_input_modalities=frozenset({frozenset({"audio_path"})}))
+        ),
+    )
+
+    with patch.object(
+        AttackTechniqueRegistry.get_registry_singleton(), "get_factories", return_value={"direct": audio_only}
+    ):
+        untargeted = (await client.post(SEARCH_URL, json={"include_baseline": False})).json()
+        targeted = (await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "include_baseline": False})).json()
+
+    assert untargeted["total"] == targeted["total"] == 4
+    assert untargeted["seed_group_issues"] == []
+    assert _issues(targeted) == [(index, "direct", "skipped") for index in range(4)]
+
+
+async def test_search_finds_rows_with_a_member_of_a_requested_data_type(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+    group = uuid4()
+    await _store(
+        sqlite_instance,
+        SeedObjective(value="pictured goal", dataset_name=SECOND, prompt_group_id=group, added_by="test"),
+        SeedPrompt(
+            value="/data/needle.png",
+            data_type="image_path",
+            dataset_name=SECOND,
+            prompt_group_id=group,
+            sequence=0,
+            role="user",
+            added_by="test",
+        ),
+    )
+
+    images = (await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "data_types": ["image_path"]})).json()
+    texts = (await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "data_types": ["text"]})).json()
+
+    assert _found(images) == [(SECOND, "pictured goal")]
+    assert images["total"] == 1
+    assert texts["total"] == 5
 
 
 async def test_search_marks_rows_that_cannot_be_seed_groups_and_the_estimate_lists_each(
@@ -693,6 +767,11 @@ async def test_search_marks_rows_that_cannot_be_seed_groups_and_the_estimate_lis
         (index, "unsupported") for index in templates
     ]
     assert "SECRET_TEMPLATE" not in estimate.text
+    # A page of rows that can't be seed groups is marked without an estimate.
+    only_templates = (
+        await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "search": "secret_template"})
+    ).json()
+    assert _issues(only_templates) == [(0, None, "rejected"), (1, None, "rejected")]
 
 
 async def test_search_rejects_an_unsupported_scenario_and_a_dataset_outside_it(
@@ -716,8 +795,13 @@ async def test_search_rejects_an_unsupported_scenario_and_a_dataset_outside_it(
     assert unknown.status_code == 404
 
 
-async def test_search_cursor_is_valid_only_for_its_filters(
-    client: AsyncClient, sqlite_instance: MemoryInterface
+@pytest.mark.parametrize(
+    ("scenario_name", "changed"),
+    [(SCENARIO_NAME, {"dataset_names": [FIRST]}), (OTHER_SCENARIO_NAME, {})],
+    ids=["other_filters", "other_scenario"],
+)
+async def test_search_cursor_is_valid_only_for_its_scenario_and_filters(
+    client: AsyncClient, sqlite_instance: MemoryInterface, scenario_name: str, changed: dict[str, Any]
 ) -> None:
     await _store_two_datasets(sqlite_instance)
     first = (await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "limit": 1})).json()
@@ -725,7 +809,8 @@ async def test_search_cursor_is_valid_only_for_its_filters(
     assert cursor is not None
 
     response = await client.post(
-        SEARCH_URL, json={"target_name": TARGET_NAME, "limit": 1, "cursor": cursor, "dataset_names": [FIRST]}
+        f"/api/scenarios/catalog/{scenario_name}/seed-groups/search",
+        json={"target_name": TARGET_NAME, "limit": 1, "cursor": cursor, **changed},
     )
 
     assert response.status_code == 400
